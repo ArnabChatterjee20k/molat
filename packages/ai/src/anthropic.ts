@@ -3,11 +3,13 @@
 
 import { ModelProviderError } from "./errors.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
-import { defaultOutputLimit, partsOf } from "./model.ts";
+import { partsOf } from "./model.ts";
 import { guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
 
 export const anthropicDefaultModel = "claude-opus-5-5";
 const apiVersion = "2026-10-21";
+/** Anthropic requires max_tokens; this is sent when the request sets none. */
+const anthropicDefaultOutputLimit = 8192;
 
 const stopReasons: Record<string, StopReason> = {
   end_turn: "end",
@@ -22,17 +24,19 @@ export function createAnthropicProvider(options: ProviderOptions): ModelProvider
   const { apiKey } = options;
   const baseUrl = (options.baseUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
   const defaultModel = options.defaultModel ?? anthropicDefaultModel;
+  const defaultOutputLimit = options.defaultOutputLimit ?? anthropicDefaultOutputLimit;
   const name = "anthropic";
 
   return {
     name,
     defaultModel,
+    defaultOutputLimit,
     async *stream(request) {
       const events = await postForEvents({
         provider: name,
         url: `${baseUrl}/v1/messages`,
         headers: { "x-api-key": apiKey, "anthropic-version": apiVersion },
-        body: requestBody(request, defaultModel),
+        body: requestBody(request, defaultModel, defaultOutputLimit),
         apiKey,
         signal: request.signal,
         fetch: options.fetch,
@@ -42,7 +46,7 @@ export function createAnthropicProvider(options: ProviderOptions): ModelProvider
   };
 }
 
-function requestBody(request: ModelRequest, defaultModel: string): Record<string, unknown> {
+function requestBody(request: ModelRequest, defaultModel: string, defaultOutputLimit: number): Record<string, unknown> {
   const body: Record<string, unknown> = {
     model: request.model ?? defaultModel,
     max_tokens: request.maxOutputTokens ?? defaultOutputLimit,

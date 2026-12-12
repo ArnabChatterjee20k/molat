@@ -8,7 +8,10 @@ import { partsOf } from "./model.ts";
 import { guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
 
 export const openAIDefaultModel = "gpt-6.3-astra";
+/** gpt-6.3-astra's documented maximum, which is also what a request without a limit may use. */
+const openAIDefaultOutputLimit = 128_000;
 
+/** For servers other than OpenAI, set `defaultOutputLimit` to the default model's maximum output. */
 export type OpenAICompatibleOptions = Omit<ProviderOptions, "apiKey"> & {
   /** Optional: local servers such as Ollama and vLLM usually run without one. */
   apiKey?: string;
@@ -37,6 +40,7 @@ export function createOpenAICompatibleProvider(options: OpenAICompatibleOptions)
   const name = options.name ?? "openai";
   const baseUrl = (options.baseUrl ?? "https://api.openai.com/v1").replace(/\/+$/, "");
   const defaultModel = options.defaultModel ?? openAIDefaultModel;
+  const defaultOutputLimit = options.defaultOutputLimit ?? openAIDefaultOutputLimit;
   const query = options.query && Object.keys(options.query).length ? `?${new URLSearchParams(options.query)}` : "";
   const headers: Record<string, string> = {};
   if (apiKey) {
@@ -47,6 +51,7 @@ export function createOpenAICompatibleProvider(options: OpenAICompatibleOptions)
   return {
     name,
     defaultModel,
+    defaultOutputLimit,
     async *stream(request) {
       const events = await postForEvents({
         provider: name,

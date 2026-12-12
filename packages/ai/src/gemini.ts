@@ -7,6 +7,8 @@ import { partsOf } from "./model.ts";
 import { guardAbort, parseJson, postForEvents, redact, type ServerSentEvent } from "./sse.ts";
 
 export const geminiDefaultModel = "gemini-3.8-flash";
+/** gemini-3.8-flash's documented output token limit, thinking included. */
+const geminiDefaultOutputLimit = 65_536;
 
 const filteredReasons = new Set([
   "SAFETY",
@@ -31,10 +33,12 @@ export function createGeminiProvider(options: ProviderOptions): ModelProvider {
   const name = "gemini";
   const baseUrl = (options.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta").replace(/\/+$/, "");
   const defaultModel = options.defaultModel ?? geminiDefaultModel;
+  const defaultOutputLimit = options.defaultOutputLimit ?? geminiDefaultOutputLimit;
 
   return {
     name,
     defaultModel,
+    defaultOutputLimit,
     async *stream(request) {
       const model = request.model ?? defaultModel;
       const events = await postForEvents({

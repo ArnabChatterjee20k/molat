@@ -48,7 +48,7 @@ export type ModelRequest = {
   system?: string;
   messages: Message[];
   tools?: ToolDefinition[];
-  /** Defaults to the provider's own limit (`defaultOutputLimit` for Anthropic, which requires one). */
+  /** Defaults to the provider's `defaultOutputLimit`. */
   maxOutputTokens?: number;
   /** Not sent to Anthropic: API version 2026-10-21 rejects sampling parameters. */
   temperature?: number;
@@ -83,6 +83,8 @@ export type ModelEvent =
 export interface ModelProvider {
   readonly name: string;
   readonly defaultModel: string;
+  /** The output limit (reasoning included) a call gets when the request sets none. Budgets hold this much. */
+  readonly defaultOutputLimit: number;
   stream(request: ModelRequest): AsyncIterable<ModelEvent>;
 }
 
@@ -90,14 +92,14 @@ export type ProviderOptions = {
   apiKey: string;
   baseUrl?: string;
   defaultModel?: string;
+  /** Overrides the provider's `defaultOutputLimit`, for a default model with a different maximum. */
+  defaultOutputLimit?: number;
   /** Injected for tests and custom runtimes; defaults to the global fetch. */
   fetch?: typeof fetch;
 };
 
 export type MessagePart = TextPart | ReasoningPart | ToolCallPart | ToolResultPart;
 
-/** An output limit every supported model accepts; used when a limit is needed and none was given. */
-export const defaultOutputLimit = 8192;
 
 /** A message's content as parts; a plain string is one text part. */
 export function partsOf(message: Message): MessagePart[] {

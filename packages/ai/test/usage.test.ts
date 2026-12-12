@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createAnthropicProvider,
+  createGeminiProvider,
   createOpenAICompatibleProvider,
   meterProvider,
   MemoryUsageLedger,
@@ -66,6 +67,30 @@ describe("meterProvider", () => {
     expect(fake.calls[0]?.body.max_tokens).toBe(8192);
   });
 
+  it("leaves Gemini and OpenAI at their own default output limit when the budget is large", async () => {
+    const gemini = fakeFetch(fixture("gemini-text.sse"), { maxOutputLimit: 65_536 });
+    const openai = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 128_000 });
+    const options = { workspaceId: "ws_1", ledger: new MemoryUsageLedger(), budget: { maxTokens: 2_000_000 } };
+    await collect(meterProvider(createGeminiProvider({ apiKey: "k", fetch: gemini.fetch }), options).stream(request));
+    await collect(meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: openai.fetch }), options).stream(request));
+    // Same body as without a budget: the model's own default applies, reasoning included.
+    expect(gemini.calls[0]?.body.generationConfig).toBeUndefined();
+    expect(openai.calls[0]?.body).not.toHaveProperty("max_completion_tokens");
+  });
+
+  it("lowers Gemini's limit to the remaining budget once that is below the model default", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 80_000, outputTokens: 0, provider: "gemini", model: "m" });
+    const fake = fakeFetch(fixture("gemini-text.sse"), { maxOutputLimit: 65_536 });
+    const metered = meterProvider(createGeminiProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 100_000 },
+    });
+    await collect(metered.stream(request));
+    expect(fake.calls[0]?.body.generationConfig).toEqual({ maxOutputTokens: 20_000 });
+  });
+
   it("caps output to a small remaining budget even when the caller set no limit", async () => {
     const ledger = new MemoryUsageLedger();
     await ledger.record("ws_1", { inputTokens: 1990, outputTokens: 0, provider: "openai", model: "m" });
@@ -86,6 +111,7 @@ describe("meterProvider", () => {
     const gated: ModelProvider = {
       name: "gated",
       defaultModel: "m",
+      defaultOutputLimit: 8192,
       async *stream(req) {
         limits.push(req.maxOutputTokens);
         if (limits.length === 1) {
@@ -113,6 +139,36 @@ describe("meterProvider", () => {
     expect(await ledger.total("ws_1")).toEqual({ inputTokens: 30, outputTokens: 30 });
   });
 
+  it("shrinks a call's hold as its output is recorded, so it is not counted twice", async () => {
+    const limits: Array<number | undefined> = [];
+    let finishFirst!: () => void;
+    const firstMayFinish = new Promise<void>((resolve) => (finishFirst = resolve));
+    const gated: ModelProvider = {
+      name: "gated",
+      defaultModel: "m",
+      defaultOutputLimit: 8192,
+      async *stream(req) {
+        limits.push(req.maxOutputTokens);
+        if (limits.length === 1) {
+          yield { type: "usage", inputTokens: 1000, outputTokens: 7000 };
+          await firstMayFinish;
+        }
+        yield { type: "stop", reason: "end" };
+      },
+    };
+    const ledger = new MemoryUsageLedger();
+    const metered = meterProvider(gated, { workspaceId: "ws_1", ledger, budget: { maxTokens: 10_000 } });
+
+    const first = metered.stream({ ...request, maxOutputTokens: 8000 })[Symbol.asyncIterator]();
+    await first.next(); // 8000 recorded, of which 7000 was output from the 8000 held
+    await collect(metered.stream({ ...request, maxOutputTokens: 8000 }));
+    // 10000 - 8000 recorded - 1000 still held by the first call
+    expect(limits).toEqual([8000, 1000]);
+    finishFirst();
+    while (!(await first.next()).done);
+    expect(await ledger.hold("ws_1", 5000, 10_000)).toBe(2000);
+  });
+
   it("refuses a call while other calls in flight hold the whole remainder", async () => {
     const ledger = new MemoryUsageLedger();
     expect(await ledger.hold("ws_1", 500, 500)).toBe(500);
@@ -132,6 +188,7 @@ describe("meterProvider", () => {
     const scripted: ModelProvider = {
       name: "scripted",
       defaultModel: "m",
+      defaultOutputLimit: 8192,
       async *stream(req) {
         seenSignal = req.signal;
         try {

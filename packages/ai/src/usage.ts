@@ -1,6 +1,5 @@
 // Usage metering per workspace, with a token budget that ends a run cleanly.
 
-import { defaultOutputLimit } from "./model.ts";
 import type { ModelEvent, ModelProvider, ModelRequest, TokenUsage } from "./model.ts";
 
 /** Tokens one model call used, and which provider and model used them. */
@@ -69,12 +68,13 @@ export type MeteredProviderOptions = {
  * Wraps a provider so every call's usage is recorded in the ledger under the workspace.
  *
  * With a budget, each call first holds its output limit in the ledger (the caller's
- * `maxOutputTokens`, or `defaultOutputLimit`), lowered to what is left after recorded usage and
- * other calls' holds; that is the limit sent to the provider, so it never exceeds what the
- * caller asked for or what every model accepts. A call ends with `stop: budget_exceeded`
+ * `maxOutputTokens`, or the provider's `defaultOutputLimit`), lowered to what is left after
+ * recorded usage and other calls' holds. The request is sent unchanged unless the budget lowered
+ * the limit, so a large budget never changes output length. The hold shrinks as output is
+ * recorded and the rest is released when the call ends. A call ends with `stop: budget_exceeded`
  * when nothing is left to hold, or mid-stream once recorded usage reaches the cap (the request
- * is aborted). The hold is released when the call ends. Prompts are not held, since their size
- * is known only from the provider's report, so concurrent calls can overshoot by their prompts.
+ * is aborted). Prompts are not held, since their size is known only from the provider's report,
+ * so concurrent calls can overshoot by their prompts.
  */
 export function meterProvider(provider: ModelProvider, options: MeteredProviderOptions): ModelProvider {
   const { workspaceId, ledger, budget } = options;
@@ -82,10 +82,13 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
   return {
     name: provider.name,
     defaultModel: provider.defaultModel,
+    defaultOutputLimit: provider.defaultOutputLimit,
     async *stream(request: ModelRequest): AsyncGenerator<ModelEvent> {
       const model = request.model ?? provider.defaultModel;
-      const held = budget ? await ledger.hold(workspaceId, request.maxOutputTokens ?? defaultOutputLimit, budget.maxTokens) : 0;
-      if (budget && held === 0) {
+      const wanted = request.maxOutputTokens ?? provider.defaultOutputLimit;
+      const granted = budget ? await ledger.hold(workspaceId, wanted, budget.maxTokens) : 0;
+      let held = granted;
+      if (budget && granted === 0) {
         yield { type: "stop", reason: "budget_exceeded" };
         return;
       }
@@ -93,7 +96,8 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
       try {
         const controller = new AbortController();
         const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal;
-        const metered: ModelRequest = budget ? { ...request, signal, maxOutputTokens: held } : { ...request, signal };
+        const metered: ModelRequest = { ...request, signal };
+        if (budget && (request.maxOutputTokens !== undefined || granted < wanted)) metered.maxOutputTokens = granted;
 
         // Usage events are running totals for this call; the ledger gets the increments.
         let reported: TokenUsage = { inputTokens: 0, outputTokens: 0 };
@@ -111,6 +115,12 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
             outputTokens: Math.max(reported.outputTokens, event.outputTokens),
           };
           if (sum(increment) > 0) await ledger.record(workspaceId, { ...increment, provider: provider.name, model });
+          // Output now recorded no longer needs holding; otherwise other calls would count it twice.
+          const spentFromHold = Math.min(increment.outputTokens, held);
+          if (spentFromHold > 0) {
+            held -= spentFromHold;
+            await ledger.release(workspaceId, spentFromHold);
+          }
           yield event;
           // Re-read the ledger, so usage recorded by other calls counts too.
           if (budget && sum(await ledger.total(workspaceId)) >= budget.maxTokens) {
