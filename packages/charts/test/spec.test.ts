@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ChartError, parseChartSpec } from "../src/index.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 function codeOf(input: unknown): string {
   try {
@@ -58,6 +59,16 @@ describe("chart spec", () => {
     expect(codeOf({ version: 1, type: "line", future: deep })).toBe("invalid_spec");
     expect(codeOf({ version: 1, type: "line", future: () => 1 })).toBe("invalid_spec");
     expect(codeOf({ version: 1, type: "line", future: Array.from({ length: 100_000 }, () => 0) })).toBe("invalid_spec");
+  });
+
+  it("refuses a long sparse array in an unknown field quickly, with ChartError", () => {
+    const sparse = (length: number) => ({ version: 1, type: "line", future: { list: new Array(length) } });
+    codeOf(sparse(1e6));
+    for (const length of [1e8]) {
+      const started = performance.now();
+      expect(codeOf(sparse(length))).toBe("invalid_spec");
+      expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    }
   });
 
   it("counts kept unknown fields against the spec size limit when the spec arrives as an object", () => {

@@ -112,6 +112,25 @@ describe("histogram bins", () => {
     );
     expect(histogramBins([-8e307, 8e307], 200).counts.length).toBeLessThanOrEqual(200);
   });
+
+  it("bins a span near the largest number, or refuses it with ChartError, for any bin count", () => {
+    expect(() => histogramBins([-1.7e308, 0], 1)).toThrow(ChartError);
+    expect(() => histogramBins([0, 1.7e308], 1)).toThrow(ChartError);
+    fc.assert(
+      fc.property(
+        fc.array(fc.double({ min: -1.7e308, max: 1.7e308, noNaN: true }), { minLength: 1, maxLength: 20 }),
+        fc.integer({ min: 1, max: 200 }),
+        (values, wanted) => {
+          try {
+            expect(histogramBins(values, wanted).counts.length).toBeLessThanOrEqual(200);
+          } catch (error) {
+            expect(error).toBeInstanceOf(ChartError);
+          }
+        },
+      ),
+      { numRuns: propertyRuns() },
+    );
+  });
 });
 
 describe("theme contrast", () => {
