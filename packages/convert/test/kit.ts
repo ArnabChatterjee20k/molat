@@ -1,0 +1,134 @@
+// Test helpers: build documents, strip ids for comparison, pack hand-written parts into a .docx.
+import { strToU8, unzipSync, strFromU8, zipSync } from "fflate";
+import type { Block, Doc, Inline, Mark } from "@molat/engine";
+
+let counter = 0;
+const nextId = () => `b${++counter}`;
+
+export const text = (value: string, ...marks: Mark[]): Inline => (marks.length > 0 ? { text: value, marks } : { text: value });
+export const bold: Mark = { type: "bold" };
+export const italic: Mark = { type: "italic" };
+export const underline: Mark = { type: "underline" };
+export const strike: Mark = { type: "strike" };
+export const code: Mark = { type: "code" };
+export const sub: Mark = { type: "subscript" };
+export const sup: Mark = { type: "superscript" };
+export const link = (href: string): Mark => ({ type: "link", attrs: { href } });
+export const highlight = (color: string | null): Mark => ({ type: "highlight", attrs: { color } });
+export const hardBreak: Inline = { type: "hard_break" };
+
+export const p = (...content: Inline[]): Block => ({ id: nextId(), type: "paragraph", content });
+export const h = (level: number, ...content: Inline[]): Block => ({ id: nextId(), type: "heading", attrs: { level }, content });
+export const codeBlock = (value: string, language: string | null = null): Block => ({
+  id: nextId(),
+  type: "code_block",
+  attrs: { language },
+  content: value ? [{ text: value }] : [],
+});
+export const hr = (): Block => ({ id: nextId(), type: "horizontal_rule" });
+export const image = (src: string, alt: string | null, width: number, height: number): Block => ({
+  id: nextId(),
+  type: "image",
+  attrs: { src, alt, width, height },
+});
+export const quote = (...children: Block[]): Block => ({ id: nextId(), type: "blockquote", children });
+export const li = (...children: Block[]): Block => ({ id: nextId(), type: "list_item", children });
+export const task = (checked: boolean, ...children: Block[]): Block => ({ id: nextId(), type: "task_item", attrs: { checked }, children });
+export const ul = (...items: Block[]): Block => ({ id: nextId(), type: "bullet_list", children: items });
+export const ol = (...items: Block[]): Block => ({ id: nextId(), type: "ordered_list", children: items });
+export const tasks = (...items: Block[]): Block => ({ id: nextId(), type: "task_list", children: items });
+export const doc = (...blocks: Block[]): Doc => ({ blocks });
+
+/** The document without block ids, for comparing structure. */
+export function withoutIds(value: Doc): unknown {
+  const strip = (block: Block): unknown => {
+    const { id: _id, children, ...rest } = block;
+    return children ? { ...rest, children: children.map(strip) } : rest;
+  };
+  return value.blocks.map(strip);
+}
+
+/** A 1×1 PNG. */
+export const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+export const pngDataUrl = `data:image/png;base64,${pngBase64}`;
+export const pngBytes = Uint8Array.from(atob(pngBase64), (c) => c.charCodeAt(0));
+
+export function unzipText(file: Uint8Array): Record<string, string> {
+  const files = unzipSync(file);
+  const out: Record<string, string> = {};
+  for (const [name, bytes] of Object.entries(files)) if (/\.(xml|rels)$/.test(name)) out[name] = strFromU8(bytes);
+  return out;
+}
+
+/** One element per line, indented, for readable golden files. `<w:t>` content stays on its line. */
+export function prettyXml(xml: string): string {
+  const lines = xml.replace(/></g, ">\n<").split("\n");
+  let depth = 0;
+  const out: string[] = [];
+  for (const line of lines) {
+    const isClosing = line.startsWith("</");
+    const isOpening = line.startsWith("<") && !isClosing && !line.startsWith("<?") && !line.endsWith("/>") && !/<\/[^>]+>$/.test(line);
+    if (isClosing) depth--;
+    out.push("  ".repeat(Math.max(depth, 0)) + line);
+    if (isOpening) depth++;
+  }
+  return out.join("\n") + "\n";
+}
+
+export const wordNamespaces =
+  'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+  'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' +
+  'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" ' +
+  'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' +
+  'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture" ' +
+  'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" ' +
+  'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" ' +
+  'xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office" mc:Ignorable="w14"';
+
+const relNs = "http://schemas.openxmlformats.org/package/2006/relationships";
+const officeRel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+
+export interface FixtureParts {
+  /** Inner XML of `<w:body>`. */
+  readonly body: string;
+  readonly styles?: string;
+  readonly numbering?: string;
+  /** Extra relationships of the main document: id → [type suffix, target, external?]. */
+  readonly rels?: Readonly<Record<string, readonly [string, string, boolean?]>>;
+  readonly media?: Readonly<Record<string, Uint8Array>>;
+  /** Main document path, to check that it is found through `_rels/.rels`. */
+  readonly mainPath?: string;
+  /** Namespace declarations for the document root; defaults to Word's prefixes. */
+  readonly namespaces?: string;
+  readonly rootName?: string;
+}
+
+/** Packs hand-written WordprocessingML into a .docx, the way Word lays out a package. */
+export function buildDocx(parts: FixtureParts): Uint8Array {
+  const mainPath = parts.mainPath ?? "word/document.xml";
+  const dir = mainPath.slice(0, mainPath.lastIndexOf("/") + 1);
+  const name = mainPath.slice(dir.length);
+  const rels: string[] = [];
+  if (parts.styles) rels.push(`<Relationship Id="rIdStyles" Type="${officeRel}/styles" Target="styles.xml"/>`);
+  if (parts.numbering) rels.push(`<Relationship Id="rIdNumbering" Type="${officeRel}/numbering" Target="numbering.xml"/>`);
+  for (const [id, [type, target, isExternal]] of Object.entries(parts.rels ?? {})) {
+    rels.push(`<Relationship Id="${id}" Type="${officeRel}/${type}" Target="${target}"${isExternal ? ' TargetMode="External"' : ""}/>`);
+  }
+  const root = parts.rootName ?? "w";
+  const files: Record<string, Uint8Array> = {
+    "[Content_Types].xml": strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
+        `<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>` +
+        `<Override PartName="/${mainPath}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+    ),
+    "_rels/.rels": strToU8(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="${relNs}"><Relationship Id="rId1" Type="${officeRel}/officeDocument" Target="${mainPath}"/></Relationships>`),
+    [mainPath]: strToU8(
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<${root}:document ${parts.namespaces ?? wordNamespaces}><${root}:body>${parts.body}</${root}:body></${root}:document>`,
+    ),
+    [`${dir}_rels/${name}.rels`]: strToU8(`<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="${relNs}">${rels.join("")}</Relationships>`),
+  };
+  if (parts.styles) files[`${dir}styles.xml`] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><w:styles ${wordNamespaces}>${parts.styles}</w:styles>`);
+  if (parts.numbering) files[`${dir}numbering.xml`] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><w:numbering ${wordNamespaces}>${parts.numbering}</w:numbering>`);
+  for (const [path, bytes] of Object.entries(parts.media ?? {})) files[path] = bytes;
+  return zipSync(files);
+}

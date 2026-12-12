@@ -1,0 +1,88 @@
+// Image bytes: data URLs, file extensions and pixel sizes read from file headers.
+
+/** An image's file contents and MIME type, e.g. `image/png`. */
+export interface ImageBytes {
+  readonly bytes: Uint8Array;
+  readonly mime: string;
+}
+
+const extensionByMime: Readonly<Record<string, string>> = {
+  "image/png": "png",
+  "image/jpeg": "jpeg",
+  "image/gif": "gif",
+  "image/bmp": "bmp",
+  "image/tiff": "tiff",
+  "image/webp": "webp",
+  "image/svg+xml": "svg",
+  "image/x-emf": "emf",
+  "image/x-wmf": "wmf",
+};
+
+export function extensionOf(mime: string): string | undefined {
+  return extensionByMime[mime.toLowerCase()];
+}
+
+export function mimeOfExtension(extension: string): string {
+  const lower = extension.toLowerCase();
+  if (lower === "jpg") return "image/jpeg";
+  if (lower === "tif") return "image/tiff";
+  for (const [mime, ext] of Object.entries(extensionByMime)) if (ext === lower) return mime;
+  return "application/octet-stream";
+}
+
+export function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+export function toDataUrl(image: ImageBytes): string {
+  return `data:${image.mime};base64,${toBase64(image.bytes)}`;
+}
+
+/** Decodes a `data:` URL. Returns null for anything else or a malformed one. */
+export function fromDataUrl(src: string): ImageBytes | null {
+  const match = /^data:([^;,]*)((?:;[^;,]*)*?)(;base64)?,(.*)$/is.exec(src);
+  if (!match) return null;
+  const mime = (match[1] || "text/plain").toLowerCase();
+  const payload = match[4] ?? "";
+  try {
+    if (match[3]) {
+      const binary = atob(payload.replace(/\s+/g, ""));
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return { bytes, mime };
+    }
+    return { bytes: new TextEncoder().encode(decodeURIComponent(payload)), mime };
+  } catch {
+    return null;
+  }
+}
+
+/** Pixel size from a PNG, GIF or JPEG header; null when the format is unknown or the header is cut short. */
+export function pixelSizeOf(bytes: Uint8Array): { width: number; height: number } | null {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return { width: view.getUint32(16), height: view.getUint32(20) };
+  }
+  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) {
+    return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+  }
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let offset = 2;
+    while (offset + 9 < bytes.length) {
+      if (bytes[offset] !== 0xff) return null;
+      const marker = bytes[offset + 1]!;
+      const segmentLength = view.getUint16(offset + 2);
+      // Start-of-frame markers carry the size; C4, C8 and CC are other tables.
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        return { width: view.getUint16(offset + 7), height: view.getUint16(offset + 5) };
+      }
+      offset += 2 + segmentLength;
+    }
+  }
+  return null;
+}
