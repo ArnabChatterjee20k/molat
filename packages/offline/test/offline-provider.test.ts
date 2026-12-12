@@ -103,6 +103,44 @@ async function storedUncounted(setup: { databaseName: string; documentId: string
   }
 }
 
+async function openDatabase(name: string): Promise<IDBDatabase> {
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(name);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+/** Adds to a document's stored `uncountedEdits`, as a closing tab would. */
+async function addStoredUncounted(setup: { databaseName: string; documentId: string }, count: number): Promise<void> {
+  const db = await openDatabase(setup.databaseName);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("documents", "readwrite");
+      const store = tx.objectStore("documents");
+      const get = store.get(setup.documentId);
+      get.onsuccess = () => store.put({ ...get.result, uncountedEdits: (get.result.uncountedEdits ?? 0) + count });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function storedEditCount(setup: { databaseName: string; documentId: string }): Promise<number> {
+  const db = await openDatabase(setup.databaseName);
+  try {
+    return await new Promise<number>((resolve, reject) => {
+      const get = db.transaction("documents").objectStore("documents").get(setup.documentId);
+      get.onsuccess = () => resolve(get.result.editCount);
+      get.onerror = () => reject(get.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
 async function reopenLocally(setup: { databaseName: string; documentId: string }, extra: Partial<OfflineProviderOptions> = {}) {
   const provider = open({ ...setup, ...extra });
   await provider.whenLoaded;
@@ -299,7 +337,7 @@ describe("OfflineProvider", () => {
     expect(serverText(server, setup.documentId)).toBe("on the train");
   });
 
-  it("asks for a token before every connection and sends it as a query parameter", async () => {
+  it("asks for a token before every connection and sends it as a subprotocol, never in the URL", async () => {
     const setup = newSetup();
     const first = await serve();
     let issued = 0;
@@ -311,6 +349,68 @@ describe("OfflineProvider", () => {
     expect(first.tokens).toEqual(["token-1"]);
     expect(second.tokens.at(-1)).toBe(`token-${issued}`);
     expect(issued).toBeGreaterThanOrEqual(2);
+    for (const url of [...first.requestUrls, ...second.requestUrls]) {
+      expect(url).toBe(`/collab/${setup.documentId}`);
+    }
+  });
+
+  it("closes and retries when the server selects another subprotocol, instead of hanging in connecting", async () => {
+    const setup = newSetup();
+    const server = await serve({ selectProtocol: (offered) => [...offered].find((p) => p.startsWith("molat.token.")) ?? false });
+    const provider = open({ ...setup, url: server.url, token: "t" });
+    await waitFor(() => server.acceptedConnections >= 2, "a second attempt");
+    expect(provider.status).not.toBe("synced");
+    expect(provider.error).toBeNull();
+  });
+
+  it("stops with invalid-token, without retrying, when the token can't be sent as a subprotocol", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    let issued = 0;
+    const secret = "a+b/c= d";
+    const provider = open({ ...setup, url: server.url, token: () => (issued++, secret) });
+    await waitFor(() => provider.error?.code === "invalid-token", "invalid-token", 2_000);
+    expect(provider.status).toBe("error");
+    expect(provider.error?.message).not.toContain(secret);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(issued).toBe(1);
+    expect(server.acceptedConnections).toBe(0);
+  });
+
+  it("stops with unauthorized when access is revoked and a fresh token is refused too", async () => {
+    const setup = newSetup();
+    let isRevoked = false;
+    const server = await serve({ access: () => (isRevoked ? null : "edit") });
+    let issued = 0;
+    const provider = open({ ...setup, url: server.url, token: () => `token-${++issued}` });
+    await waitFor(() => provider.status === "synced", "synced");
+    isRevoked = true;
+    server.closeConnections(4401, "authorization revoked");
+    await waitFor(() => provider.error?.code === "unauthorized", "unauthorized");
+    expect(provider.status).toBe("error");
+    // One refresh-and-retry, then nothing more. (Node's WebSocket may repeat a refused upgrade request
+    // itself, so count the tokens the provider asked for, not the requests the server saw.)
+    const attempts = server.tokens.length;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(server.tokens.length).toBe(attempts);
+    expect(issued).toBe(2);
+    // Edits stay local and pending.
+    type(provider, "kept");
+    expect(provider.pendingChanges).toBe(1);
+  });
+
+  it("stops with unauthorized when the retried connection is revoked as well", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    let issued = 0;
+    const provider = open({ ...setup, url: server.url, token: () => `token-${++issued}` });
+    await waitFor(() => provider.status === "synced", "synced");
+    server.closeConnections(4401, "authorization revoked");
+    await waitFor(() => server.acceptedConnections === 2 && provider.status === "synced", "the one retry");
+    server.closeConnections(4401, "authorization revoked");
+    await waitFor(() => provider.error?.code === "unauthorized", "unauthorized");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(server.acceptedConnections).toBe(2);
   });
 
   it("reconnects at once with a fresh token after the server closes with 4401", async () => {
@@ -322,11 +422,16 @@ describe("OfflineProvider", () => {
       ...setup,
       url: server.url,
       token: () => `token-${++issued}`,
-      timing: { ...fastTiming, initialRetryDelayMs: 60_000, maxRetryDelayMs: 60_000 },
+      timing: { ...fastTiming, initialRetryDelayMs: 60_000, maxRetryDelayMs: 60_000, authorizationRetryWindowMs: 100 },
     });
     await waitFor(() => provider.status === "synced", "synced on the second connection", 2_000);
     expect(server.tokens).toEqual(["token-1", "token-2"]);
     expect(server.acceptedConnections).toBe(2);
+    // An expiry much later (past the retry window), after a good session, gets its own refresh-and-retry.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    server.closeConnections(4401, "authorization expired");
+    await waitFor(() => server.acceptedConnections === 3 && provider.status === "synced", "reconnected again", 2_000);
+    expect(provider.error).toBeNull();
   });
 
   it("counts an edit made while a tab takes over the connection, on top of the previous leader's count", async () => {
@@ -571,6 +676,136 @@ describe("OfflineProvider", () => {
     expect(text(reopened.doc)).toBe("only on this device");
   });
 
+  it("never counts an older build's stored edits as confirmed before the server has them", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "the new build leads, synced");
+    // A tab of the previous build, following the same lock: it posts its edit without a version and
+    // stores it, then closes without any leader reporting it applied, so it records it as uncounted.
+    const older = new Y.Doc();
+    older.getText("body").insert(0, "older build");
+    const update = Y.encodeStateAsUpdate(older);
+    const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
+    channel.postMessage({ type: "update", update, isEdit: true, from: "older-tab", editNumber: 1 });
+    channel.close();
+    const { LocalStore } = await import("../src/local-store.ts");
+    const olderStore = await LocalStore.open(setup.documentId, { indexedDB, databaseName: setup.databaseName, encryptionKey: null });
+    await olderStore.append(update);
+    await olderStore.addUncountedEdits(1);
+    olderStore.close();
+    // The leader's next save folds that edit into its count and has the server confirm it.
+    type(leader, "!");
+    await waitFor(async () => (await storedUncounted(setup)) === 0, "the fold");
+    await waitFor(() => leader.status === "synced", "synced again");
+    expect(serverText(server, setup.documentId)).toContain("older build");
+  });
+
+  it("counts edits another tab only stored as confirmed only once the server has them", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leads, synced");
+    // A tab that stored an edit and closed before its broadcast reached the leader.
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "stored only");
+    const { LocalStore } = await import("../src/local-store.ts");
+    const store = await LocalStore.open(setup.documentId, { indexedDB, databaseName: setup.databaseName, encryptionKey: null });
+    await store.append(Y.encodeStateAsUpdate(other));
+    await store.addUncountedEdits(1);
+    store.close();
+    type(leader, "!");
+    await waitFor(async () => (await storedUncounted(setup)) === 0, "the fold");
+    await waitFor(() => leader.status === "synced", "synced again");
+    expect(serverText(server, setup.documentId)).toContain("stored only");
+    expect(text(leader.doc)).toContain("stored only");
+  });
+
+  it("reads tab messages of older and newer builds, and ignores what it can't read", async () => {
+    const setup = newSetup();
+    const provider = open(setup);
+    await provider.whenLoaded;
+    const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
+    const edit = (value: string) => {
+      const other = new Y.Doc();
+      other.getText("body").insert(0, value);
+      return Y.encodeStateAsUpdate(other);
+    };
+    channel.postMessage({ type: "update", update: edit("older build"), isEdit: true });
+    channel.postMessage({ type: "update", update: edit("newer build"), isEdit: true, version: 99, addedLater: true });
+    channel.postMessage({ type: "a-later-message", update: edit("unknown message"), version: 99 });
+    channel.postMessage({ type: "update", update: edit("odd version"), isEdit: true, version: "2" });
+    await waitFor(() => text(provider.doc).includes("older build"), "the version 0 edit");
+    await waitFor(() => text(provider.doc).includes("newer build"), "the newer edit");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    channel.close();
+    expect(text(provider.doc)).not.toContain("unknown message");
+    expect(text(provider.doc)).not.toContain("odd version");
+  });
+
+  it("follows an older build's leader, whose state has no read-only flag", async () => {
+    const setup = newSetup();
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url: "ws://127.0.0.1:1", platform: { locks: neverGranted } });
+    await follower.whenLoaded;
+    const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
+    channel.postMessage({
+      type: "sync-state",
+      state: { connection: "open", pendingChanges: 0, lastSyncedAt: 1, editCount: 0, confirmedCount: 0, appliedEdits: [] },
+    });
+    await waitFor(() => follower.status === "synced", "the follower to take the older leader's state");
+    channel.close();
+    expect(follower.error).toBeNull();
+  });
+
+  it("re-reads the stored counts when a takeover's reload fails, instead of saving stale ones", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const url = `ws://127.0.0.1:${port}`;
+    const platform = { isOnline: () => false };
+    const first = open({ ...setup, url, platform });
+    await waitFor(() => first.isLeader && first.status === "offline", "first leads");
+    // A second tab loads now (0 edits stored), then waits behind the first.
+    const second = open({ ...setup, url, platform });
+    await second.whenLoaded;
+    type(first, "1");
+    type(first, "2");
+    await waitFor(() => second.pendingChanges === 2, "the follower to see 2");
+    const { LocalStore } = await import("../src/local-store.ts");
+    const prototype = LocalStore.prototype;
+    const original = prototype.load;
+    prototype.load = () => Promise.reject(new Error("the reload failed"));
+    restorers.push(() => {
+      prototype.load = original;
+    });
+    await closeProvider(first);
+    await waitFor(() => second.isLeader && second.status === "offline", "the second tab leads");
+    prototype.load = original;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(second.pendingChanges).toBe(2);
+    await closeProvider(second);
+    const reopened = open({ ...setup, url, platform });
+    await waitFor(() => reopened.isLeader && reopened.status === "offline", "reopened");
+    expect(reopened.pendingChanges).toBe(2);
+  });
+
+  it("never leaves the stored count lower than a fold made it, however saves queue up", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const url = `ws://127.0.0.1:${port}`;
+    const platform = { isOnline: () => false };
+    const leader = open({ ...setup, url, platform });
+    await waitFor(() => leader.isLeader && leader.status === "offline", "leads");
+    type(leader, "1");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // A closing tab stores 2 uncounted edits; two saves are then queued back to back.
+    await addStoredUncounted(setup, 2);
+    const save = (leader as unknown as { saveProgress(): Promise<void> }).saveProgress.bind(leader);
+    await Promise.all([save(), save()]);
+    expect(await storedEditCount(setup)).toBe(3);
+    expect(leader.pendingChanges).toBe(3);
+  });
+
   it("counts edits another tab stored as uncounted from the moment a new leader takes over", async () => {
     const setup = newSetup();
     const port = await unusedPort();
@@ -813,7 +1048,117 @@ describe("OfflineProvider", () => {
     expect(serverText(server, setup.documentId)).toBe("a very large paste");
   });
 
-  it("reports read-only refusal as an error and stops reconnecting", async () => {
+  it("stops on 1009 (a message over the server's limit) instead of resending it forever", async () => {
+    const setup = newSetup();
+    const server = await serve({
+      onWrite: (update) => (Y.decodeUpdate(update).structs.length > 0 ? { code: 1009, reason: "message too big" } : null),
+    });
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "a step 2 over the limit");
+    await waitFor(() => provider.error?.code === "document-too-large", "too large");
+    const connections = server.acceptedConnections;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(server.acceptedConnections).toBe(connections);
+    expect(provider.pendingChanges).toBe(1);
+  });
+
+  it("backs off after 4529 as after 4429", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4529, "too many messages");
+      },
+    });
+    const floor = 400;
+    open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: floor } });
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(floor);
+  });
+
+  it("stops on a 44xx close it has no rule for, and retries a 45xx one", async () => {
+    const setup = newSetup();
+    const stopping = await serve({ afterSync: (close) => close(4450, "not for this client") });
+    const stopped = open({ ...setup, url: stopping.url });
+    await waitFor(() => stopped.error?.code === "refused", "refused");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(stopping.acceptedConnections).toBe(1);
+
+    const other = newSetup();
+    let closes = 0;
+    const retrying = await serve({ afterSync: (close) => closes++ === 0 && close(4503, "try again later") });
+    const retried = open({ ...other, url: retrying.url });
+    await waitFor(() => retrying.acceptedConnections === 2 && retried.status === "synced", "the retry");
+    expect(retried.error).toBeNull();
+  });
+
+  it("waits at least a second, with jitter, on a retry-after hint of 0", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4429, "too many connections; retry-after=0");
+      },
+    });
+    open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: 50 } });
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it("keeps a rate-limit wait across a takeover and a reload", async () => {
+    const setup = newSetup();
+    const connectedAt: number[] = [];
+    let closedAt = 0;
+    const server = await serve({
+      afterSync: (close) => {
+        connectedAt.push(Date.now());
+        if (connectedAt.length === 1) {
+          closedAt = Date.now();
+          close(4429, "too many connections; retry-after=1.5");
+        }
+      },
+    });
+    const first = open({ ...setup, url: server.url });
+    await waitFor(() => first.isLeader && connectedAt.length === 1, "first connects");
+    const second = open({ ...setup, url: server.url });
+    await second.whenLoaded;
+    await waitFor(() => closedAt > 0 && first.status === "offline", "the 4429");
+    // The leader goes away while it waits: the next tab takes over and must not connect sooner.
+    await closeProvider(first);
+    await waitFor(() => second.isLeader, "the takeover");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // ...and a reload of that tab must not either.
+    await closeProvider(second);
+    const reloaded = open({ ...setup, url: server.url });
+    await waitFor(() => connectedAt.length === 2, "the retry", 4_000);
+    expect(connectedAt[1]! - closedAt).toBeGreaterThanOrEqual(1_500);
+    await waitFor(() => reloaded.status === "synced", "synced");
+  });
+
+  it("reconnects read-only when the role is lowered, and keeps receiving updates", async () => {
+    const setup = newSetup();
+    let role: "edit" | "read" = "edit";
+    const server = await serve({ access: (token) => (token === "writer" ? "edit" : role) });
+    const provider = open({ ...setup, url: server.url, token: () => "reader" });
+    const writer = open({ databaseName: `${setup.databaseName}-writer`, documentId: setup.documentId, url: server.url, token: () => "writer" });
+    await waitFor(() => provider.status === "synced" && writer.status === "synced", "both synced");
+    role = "read";
+    type(provider, "not allowed");
+    await waitFor(() => provider.error?.code === "read-only", "read-only");
+    await waitFor(() => server.acceptedConnections === 3, "the read-only reconnect");
+    type(writer, "from the writer");
+    await waitFor(() => text(provider.doc).includes("from the writer"), "the writer's edit to arrive");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    // It never sends its own edit again, so the server never refuses it again.
+    expect(server.acceptedConnections).toBe(3);
+    expect(serverText(server, setup.documentId)).toBe("from the writer");
+    expect(provider.pendingChanges).toBe(1);
+  });
+
+  it("reports read-only refusal as an error and reconnects read-only once", async () => {
     const setup = newSetup();
     const server = await serve({ access: () => "read" });
     const provider = open({ ...setup, url: server.url });
@@ -822,7 +1167,8 @@ describe("OfflineProvider", () => {
     await waitFor(() => provider.status === "error", "the refusal");
     expect(provider.error?.code).toBe("read-only");
     await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(server.acceptedConnections).toBe(1);
+    // One read-only reconnect, then no more.
+    expect(server.acceptedConnections).toBe(2);
     expect(text(provider.doc)).toBe("not allowed");
   });
 

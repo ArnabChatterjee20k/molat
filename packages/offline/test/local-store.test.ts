@@ -184,6 +184,25 @@ describe("LocalStore", () => {
     reopened.close();
   });
 
+  it("keeps another leader's unconfirmed edits pending when two leaders save over each other", async () => {
+    const databaseName = newDatabaseName();
+    // Two tabs lead at once for a moment (the heartbeat fallback); both loaded the same counts.
+    const first = await LocalStore.open("doc", { indexedDB, databaseName });
+    const second = await LocalStore.open("doc", { indexedDB, databaseName });
+    await first.load();
+    await second.load();
+    await first.saveProgress({ editCount: 5, confirmedCount: 0, lastSyncedAt: null });
+    // The second has confirmed all of its own 3 edits; its save must not store "nothing pending".
+    const folded = await second.saveProgress({ editCount: 3, confirmedCount: 3, lastSyncedAt: 1 });
+    expect(folded).toBe(5);
+    const { progress } = await second.readProgress();
+    expect(progress.editCount - progress.confirmedCount).toBe(5);
+    // Once it is the only writer again, nothing more is added.
+    expect(await second.saveProgress({ editCount: 8, confirmedCount: 8, lastSyncedAt: 2 })).toBe(0);
+    first.close();
+    second.close();
+  });
+
   describe("encryption", () => {
     it("round-trips through AES-GCM and never stores the plaintext", async () => {
       const databaseName = newDatabaseName();

@@ -8,7 +8,8 @@ import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 
 /**
- * A small in-process stand-in for molat-server (PR #6): the same URL, token parameter, message tags,
+ * A small in-process stand-in for molat-server (PRs #6 and #20): the same URL, the token as a
+ * `molat.token.<token>` subprotocol next to `molat` (which the server selects), message tags,
  * handshake (the server sends sync step 1 on join and answers every step 1 with a step 2), awareness relay
  * and close codes. Documents live in `docs`, which a test can carry across a restart.
  */
@@ -22,12 +23,16 @@ export interface TestServer {
   readonly acceptedConnections: number;
   /** Tokens seen, in order. */
   readonly tokens: string[];
+  /** The request URL of every upgrade, in order. */
+  readonly requestUrls: string[];
   /** Every document update clients sent (sync step 2 and updates), in order. */
   readonly receivedUpdates: Uint8Array[];
   /** Connections closed because they sent too many messages before the server joined them (1008). */
   readonly tooManyMessagesCloses: number;
   /** When true, the server reads messages but never answers (a stalled connection). */
   isUnresponsive: boolean;
+  /** Closes every open connection with `code` and `reason`, and keeps listening (e.g. 4401 "authorization revoked"). */
+  closeConnections(code: number, reason: string): void;
   /** Closes every client with `code` (1012 = restarting) and stops listening. */
   close(code?: number): Promise<void>;
 }
@@ -35,7 +40,10 @@ export interface TestServer {
 export interface TestServerOptions {
   port?: number;
   docs?: Map<string, Y.Doc>;
-  /** Access for a token; null refuses the upgrade with 401. Default: every token may edit. */
+  /**
+   * Access for a token; null refuses the upgrade with 401. Checked on upgrade and again on every write, so a
+   * test can lower a role mid-session (the write is then closed with 4403). Default: every token may edit.
+   */
   access?: (token: string | null) => "edit" | "read" | null;
   /** Close the first accepted connection with this code right after the handshake starts (e.g. 4401). */
   closeFirstConnectionWith?: number;
@@ -51,9 +59,13 @@ export interface TestServerOptions {
   afterSync?: (close: (code: number, reason: string) => void) => void;
   /** Called for each update a client sends; returning a close closes it unapplied (e.g. 4413). */
   onWrite?: (update: Uint8Array) => { code: number; reason: string } | null;
+  /** Picks the subprotocol from those offered, in place of `molat` (e.g. a server that echoes the token). */
+  selectProtocol?: (offered: Set<string>) => string | false;
 }
 
 const maxMessagesWhileLoading = 100;
+const subprotocol = "molat";
+const tokenProtocolPrefix = "molat.token.";
 
 export async function startTestServer(options: TestServerOptions = {}): Promise<TestServer> {
   const docs = options.docs ?? new Map<string, Y.Doc>();
@@ -61,6 +73,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   const awarenessByDoc = new Map<string, awarenessProtocol.Awareness>();
   const peers = new Map<string, Set<WebSocket>>();
   const tokens: string[] = [];
+  const requestUrls: string[] = [];
   const receivedUpdates: Uint8Array[] = [];
   let acceptedConnections = 0;
   let tooManyMessagesCloses = 0;
@@ -68,7 +81,11 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   let isClosing = false;
 
   const http: Server = createServer((_, response) => response.writeHead(404).end());
-  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    handleProtocols: options.selectProtocol ?? ((offered) => (offered.has(subprotocol) ? subprotocol : false)),
+  });
 
   const server: TestServer = {
     url: "",
@@ -84,8 +101,12 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       return tooManyMessagesCloses;
     },
     tokens,
+    requestUrls,
     receivedUpdates,
     isUnresponsive: false,
+    closeConnections(code: number, reason: string) {
+      for (const socket of sockets) socket.close(code, reason);
+    },
     async close(code = 1012) {
       isClosing = true;
       for (const ws of sockets) ws.close(code, "server restarting");
@@ -141,12 +162,18 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
+    requestUrls.push(request.url ?? "");
     const url = new URL(request.url ?? "/", "http://localhost");
     const documentId = /^\/collab\/([^/]+)$/.exec(url.pathname)?.[1];
-    const token = url.searchParams.get("token");
+    const offered = (request.headers["sec-websocket-protocol"] ?? "").split(",").map((protocol) => protocol.trim());
+    const protocolToken = offered.find((protocol) => protocol.startsWith(tokenProtocolPrefix))?.slice(tokenProtocolPrefix.length);
+    if (protocolToken !== undefined && !offered.includes(subprotocol)) {
+      socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    const token = protocolToken ?? url.searchParams.get("token");
     if (token !== null) tokens.push(token);
-    const level = access(token);
-    if (!documentId || level === null) {
+    if (!documentId || access(token) === null) {
       socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
@@ -196,7 +223,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
             ws.close(refusal.code, refusal.reason);
             return;
           }
-          if (level === "read") {
+          if (access(token) === "read") {
             const { structs, ds } = Y.decodeUpdate(update);
             if (structs.length > 0 || ds.clients.size > 0) ws.close(4403, "read-only");
             return;

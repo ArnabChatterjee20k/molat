@@ -25,10 +25,37 @@ export const closeCode = {
   rateLimited: 4429,
 } as const;
 
+/**
+ * What the connection does when the server closes with a code, in one table so it follows #107's ranges:
+ * 4400-4499 don't retry, 4500-4599 retry later.
+ * - `too-large`: stop until `retry()` (4413, and 1009 for a message over the server's limit): resending fails again.
+ * - `refresh-token`: refresh the token and retry once (4401).
+ * - `read-only`: reconnect read-only (4403).
+ * - `rate-limited`: retry after the server's hint or a growing floor (4429 today; 4529 once #107 moves it).
+ * - `stop`: any other 44xx; no retries (`refused`).
+ * - `retry`: everything else, 45xx included: retry with backoff.
+ */
+export type CloseRule = "too-large" | "refresh-token" | "read-only" | "rate-limited" | "stop" | "retry";
+
+export function closeRuleOf(code: number): CloseRule {
+  if (code === closeCode.documentTooLarge || code === 1009) return "too-large";
+  if (code === closeCode.authorizationExpired) return "refresh-token";
+  if (code === closeCode.readOnly) return "read-only";
+  if (code === closeCode.rateLimited || code === 4529) return "rate-limited";
+  if (code >= 4400 && code <= 4499) return "stop";
+  return "retry";
+}
+
 /** The longest `retry-after` hint honoured, so a wrong hint can't park the connection for hours. */
-const maxRetryHintMs = 10 * 60_000;
+export const maxRetryHintMs = 10 * 60_000;
+/** The shortest wait after a rate limit, whatever the hint says, so a hint of 0 can't make a hot loop. */
+const minRetryHintMs = 1_000;
 /** A 4429 this long after the previous one starts the rate-limit backoff over. */
 const rateLimitMemoryMs = 5 * 60_000;
+
+/** The subprotocol molat-server selects. The token rides along as `molat.token.<token>` and is never echoed back. */
+export const subprotocol = "molat";
+const tokenProtocolPrefix = "molat.token.";
 
 /** Where a token comes from. A function is called before every connection attempt, so it can refresh. */
 export type TokenSource = string | (() => string | Promise<string>);
@@ -40,10 +67,16 @@ export type TokenSource = string | (() => string | Promise<string>);
  * - `open`: the server has everything we had when we connected.
  * - `waiting`: closed, a retry is scheduled.
  * - `paused`: closed because the host is offline; `resume` connects again.
- * - `refused`: the server refused this client for good (read-only); no retries.
- * - `too-large`: the server refused an edit that would make the document too large (4413). Resending the same
- *   edits can't help, so it stops; `retry()` connects again (e.g. after content was deleted elsewhere).
+ * - `refused`: the server refused this client for good (a 4403 while read-only, or a 44xx without a rule); no retries.
+ * - `unauthorized`: access is gone (4401 twice in a row, or a fresh token refused); no retries. The app should
+ *   ask the user to sign in again and open a new provider.
+ * - `invalid-token`: the token has characters a subprotocol can't carry (see `isSendableToken`); no retries.
+ * - `too-large`: the server refused a message or edit as too large (4413, or 1009 for a message over its limit).
+ *   Resending the same edits can't help, so it stops; `retry()` connects again (e.g. after content was deleted elsewhere).
  * - `closed`: stopped on purpose; final.
+ *
+ * A 4403 (the server lowered this user's role) is not a state: the connection reconnects at once read-only
+ * (`isReadOnly`), sends no edits, never claims them confirmed, and keeps receiving updates.
  *
  * `start` and `resume` connect from idle, waiting or paused. `pause` works from any state but refused and closed.
  */
@@ -55,6 +88,8 @@ export type ConnectionState =
   | "waiting"
   | "paused"
   | "refused"
+  | "unauthorized"
+  | "invalid-token"
   | "too-large"
   | "closed";
 
@@ -69,10 +104,25 @@ export interface ConnectionTiming {
   /** Edits are confirmed in batches: one round trip after this long. */
   confirmDelayMs: number;
   /**
+   * A 4401 gets one refresh-and-retry. Another 4401 within this long after it means access is gone
+   * (`unauthorized`); later ones (a token that expired again after a good session) get a retry of their own.
+   */
+  authorizationRetryWindowMs: number;
+  /**
    * After a 4429 (rate limited), the first retry waits at least this long; each further 4429 doubles it up to
    * `maxRetryDelayMs`, even if connections synced in between. A `retry-after=<seconds>` hint in the close reason wins.
    */
   rateLimitDelayMs: number;
+}
+
+/** The server's last rate limit on this document, kept so a new connection (another tab, a reload) honours it. */
+export interface RateLimit {
+  /** No connection before this (epoch ms). */
+  until: number;
+  /** Rate limits in a row, none more than `rateLimitMemoryMs` apart; a successful sync doesn't reset it. */
+  strikes: number;
+  /** When the last one arrived (epoch ms). */
+  at: number;
 }
 
 export interface ServerConnectionOptions extends ConnectionTiming {
@@ -90,6 +140,10 @@ export interface ServerConnectionOptions extends ConnectionTiming {
   /** The awareness client ids of this browser's tabs, re-announced on every new connection. */
   localAwarenessClients(): number[];
   onConfirmed(editCount: number): void;
+  /** A rate limit an earlier connection received, to honour from the start. */
+  rateLimit?: RateLimit | null;
+  /** Called on every rate limit, so it can be kept for the next connection. */
+  onRateLimited?(rateLimit: RateLimit): void;
   onState(state: ConnectionState): void;
   /** Presence from the server, as received, for other tabs. */
   onRemoteAwareness(update: Uint8Array): void;
@@ -101,11 +155,8 @@ export class ServerConnection {
   private socket: WebSocket | null = null;
   private state: ConnectionState = "idle";
   private failedAttempts = 0;
-  /** 4429s in a row (none more than `rateLimitMemoryMs` apart); a successful sync doesn't reset it. */
-  private rateLimitStrikes = 0;
-  private lastRateLimitedAt = 0;
-  /** No connection before this (epoch ms): the server rate-limited us. `resume` respects it too. */
-  private rateLimitedUntil = 0;
+  /** The last rate limit; `start` and `resume` wait it out too. */
+  private rateLimit: RateLimit = { until: 0, strikes: 0, at: 0 };
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   private replyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -114,39 +165,52 @@ export class ServerConnection {
   private awaitingReplies: (number | null)[] = [];
   private lastHeardAt = 0;
   private hasAnsweredServer = false;
+  private isReadOnlyNow = false;
+  /** When the last 4401 arrived, or null. */
+  private lastAuthorizationCloseAt: number | null = null;
+  /** This attempt retries a 4401 with a fresh token: if it fails before opening, access is gone. */
+  private isRetryingAuthorization = false;
+  private hasOpened = false;
   /** Bumped per socket, so events from an old socket are ignored. */
   private generation = 0;
 
   constructor(options: ServerConnectionOptions) {
     this.options = options;
+    if (options.rateLimit) this.rateLimit = { ...options.rateLimit, until: Math.min(options.rateLimit.until, Date.now() + maxRetryHintMs) };
   }
 
   get currentState(): ConnectionState {
     return this.state;
   }
 
+  /** True once the server lowered this user's role (4403): connected read-only from then on. */
+  get isReadOnly(): boolean {
+    return this.isReadOnlyNow;
+  }
+
   start(): void {
-    if (this.canConnect()) void this.connect();
+    if (this.canConnect()) this.connectUnlessRateLimited();
   }
 
   /** Connects now, skipping any backoff, e.g. when the network comes back. No-op while connected or connecting. */
   resume(): void {
     if (!this.canConnect()) return;
-    // Rate limited: the network or the page coming back doesn't make the server ready sooner.
-    const wait = this.rateLimitedUntil - Date.now();
-    if (wait > 0) {
-      if (this.state === "waiting") return;
-      this.setState("waiting");
-      this.retryTimer = setTimeout(() => void this.connect(), wait);
-      return;
-    }
     this.failedAttempts = 0;
-    void this.connect();
+    this.connectUnlessRateLimited();
+  }
+
+  /** Connects, or waits out a rate limit first: a new tab, a reload or the network coming back doesn't make the server ready sooner. */
+  private connectUnlessRateLimited(): void {
+    const wait = this.rateLimit.until - Date.now();
+    if (wait <= 0) return void this.connect();
+    if (this.state === "waiting" && this.retryTimer) return;
+    this.setState("waiting");
+    this.retryTimer = setTimeout(() => void this.connect(), wait);
   }
 
   /** Closes the socket until `resume` (the host reports it is offline). */
   pause(): void {
-    if (this.state === "closed" || this.state === "refused" || this.state === "too-large") return;
+    if (this.isFinal()) return;
     this.closeSocket();
     this.setState("paused");
   }
@@ -163,13 +227,18 @@ export class ServerConnection {
     this.setState("closed");
   }
 
+  /** A state no event leaves. */
+  private isFinal(): boolean {
+    return this.state === "closed" || this.state === "refused" || this.state === "unauthorized" || this.state === "invalid-token";
+  }
+
   private canConnect(): boolean {
     return this.state === "idle" || this.state === "waiting" || this.state === "paused";
   }
 
   sendUpdate(update: Uint8Array): void {
     // Before the server has joined us, edits wait: the step 2 we answer its step 1 with carries them, merged.
-    if (!this.isOpen() || !this.hasAnsweredServer) return;
+    if (!this.isOpen() || !this.hasAnsweredServer || this.isReadOnlyNow) return;
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageType.sync);
     syncProtocol.writeUpdate(encoder, update);
@@ -187,15 +256,15 @@ export class ServerConnection {
     if (!this.isOpen() || !this.hasAnsweredServer) return;
     clearTimeout(this.confirmTimer);
     this.confirmTimer = undefined;
-    this.requestReply(this.options.editCount());
+    this.requestReply(this.confirmableCount());
   }
 
   /** Asks the server to confirm edits soon. */
   scheduleConfirmation(): void {
-    if (!this.isOpen() || !this.hasAnsweredServer || this.confirmTimer) return;
+    if (!this.isOpen() || !this.hasAnsweredServer || this.isReadOnlyNow || this.confirmTimer) return;
     this.confirmTimer = setTimeout(() => {
       this.confirmTimer = undefined;
-      this.requestReply(this.options.editCount());
+      this.requestReply(this.confirmableCount());
     }, this.options.confirmDelayMs);
   }
 
@@ -204,17 +273,22 @@ export class ServerConnection {
     this.retryTimer = undefined;
     const generation = ++this.generation;
     this.setState("connecting");
-    let url: string;
+    let token: string | undefined;
     try {
-      url = documentUrl(this.options.url, this.options.documentId, await resolveToken(this.options.token));
+      token = await resolveToken(this.options.token);
     } catch {
       if (generation === this.generation) this.scheduleRetry();
       return;
     }
     if (generation !== this.generation) return;
+    // The WebSocket constructor would throw on it, and every retry would too.
+    if (token !== undefined && !isSendableToken(token)) return this.setState("invalid-token");
+    this.hasOpened = false;
+    // The token goes in the subprotocol list, never the URL, which proxies and access logs can record.
+    const protocols = token === undefined ? [subprotocol] : [subprotocol, tokenProtocolPrefix + token];
     let socket: WebSocket;
     try {
-      socket = new this.options.WebSocket(url);
+      socket = new this.options.WebSocket(documentUrl(this.options.url, this.options.documentId), protocols);
     } catch {
       this.scheduleRetry();
       return;
@@ -236,6 +310,18 @@ export class ServerConnection {
   }
 
   private onOpen(): void {
+    if (this.socket?.protocol !== subprotocol) {
+      // Not molat-server (or one that predates the subprotocol): this attempt failed.
+      const socket = this.socket;
+      this.generation += 1;
+      this.socket = null;
+      // close() accepts only 1000 and 3000-4999; 1002 would throw and leave this attempt hanging.
+      socket?.close(1000, "unsupported subprotocol");
+      this.onClose(1002);
+      return;
+    }
+    this.hasOpened = true;
+    this.isRetryingAuthorization = false;
     this.setState("syncing");
     this.lastHeardAt = Date.now();
     this.hasAnsweredServer = false;
@@ -244,7 +330,7 @@ export class ServerConnection {
     this.heartbeatTimer = setInterval(() => {
       const isQuiet = Date.now() - this.lastHeardAt >= this.options.heartbeatIntervalMs;
       if (this.hasAnsweredServer && this.awaitingReplies.length === 0 && isQuiet) {
-        this.requestReply(this.options.editCount());
+        this.requestReply(this.confirmableCount());
       }
     }, Math.max(1, Math.floor(this.options.heartbeatIntervalMs / 2)));
   }
@@ -259,8 +345,9 @@ export class ServerConnection {
       else if (type === messageType.awareness) this.onAwarenessMessage(decoding.readVarUint8Array(decoder));
       // Other tags (e.g. a future one) are ignored, as y-protocols peers do.
     } catch {
-      // A message we can't read: reconnect and let the handshake repair the state.
-      this.socket?.close(closeCode.malformedMessage, "malformed message");
+      // A message we can't read: reconnect and let the handshake repair the state. Our own 4400 isn't the
+      // server's "don't retry", so the socket is dropped here rather than through its close event.
+      this.abandonSocket(closeCode.malformedMessage, "malformed message");
     }
   }
 
@@ -270,12 +357,14 @@ export class ServerConnection {
     const payload = decoding.readVarUint8Array(decoder);
     const { doc, serverOrigin } = this.options;
     if (syncType === syncProtocol.messageYjsSyncStep1) {
-      // The server's state vector: send everything it lacks, then ask it to confirm.
-      const update = Y.encodeStateAsUpdate(doc, readStateVector(payload));
+      // The server's state vector: send everything it lacks, then ask it to confirm. Read-only, send
+      // nothing (the server would refuse local edits again), but still answer the handshake.
+      const stateVector = readStateVector(payload);
+      const update = this.isReadOnlyNow ? emptyUpdate : Y.encodeStateAsUpdate(doc, stateVector);
       this.send(syncMessage(syncProtocol.messageYjsSyncStep2, update));
       this.hasAnsweredServer = true;
       this.announcePresence();
-      this.requestReply(this.options.editCount());
+      this.requestReply(this.confirmableCount());
     } else if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
       applyRemoteUpdate(doc, payload, serverOrigin);
       if (syncType === syncProtocol.messageYjsSyncStep2) this.onReply();
@@ -303,38 +392,60 @@ export class ServerConnection {
     clearTimeout(this.replyTimer);
     this.replyTimer = undefined;
     if (this.awaitingReplies.length > 0) this.startReplyTimer();
-    if (confirmed === undefined || confirmed === null) return;
-    if (this.state === "syncing") {
+    if (confirmed === undefined) return;
+    // Open once a reply confirms edits; read-only (no edits to confirm), once the server has joined us.
+    const isUsable = confirmed !== null || (this.isReadOnlyNow && this.hasAnsweredServer);
+    if (this.state === "syncing" && isUsable) {
       this.failedAttempts = 0;
       this.setState("open");
     }
+    if (confirmed === null) return;
     this.options.onConfirmed(confirmed);
   }
 
   private onClose(code: number, reason = ""): void {
     this.socket = null;
     this.clearSessionTimers();
-    if (this.state === "closed" || this.state === "refused" || this.state === "too-large" || this.state === "paused") return;
-    if (code === closeCode.documentTooLarge) {
+    if (this.isFinal() || this.state === "paused") return;
+    const rule = closeRuleOf(code);
+    if (rule === "too-large") {
       // The local edits are what makes it too large; resending them gets the same answer.
       this.setState("too-large");
       return;
     }
-    if (code === closeCode.rateLimited) {
+    if (rule === "rate-limited") {
       this.scheduleRateLimitedRetry(reason);
       return;
     }
-    if (code === closeCode.readOnly) {
-      this.setState("refused");
-      return;
-    }
-    // An expired token is refreshed on the next attempt, so retry at once the first time.
-    if (code === closeCode.authorizationExpired && this.failedAttempts === 0) {
-      this.failedAttempts = 1;
+    if (rule === "stop") return this.setState("refused");
+    if (rule === "read-only") {
+      if (this.isReadOnlyNow) return this.setState("refused");
+      // The role was lowered: reconnect at once, read-only.
+      this.isReadOnlyNow = true;
       void this.connect();
       return;
     }
+    if (rule === "refresh-token") {
+      // Expired or revoked: refresh the token and retry at once, once. A second 4401 soon after means access is gone.
+      const now = Date.now();
+      const last = this.lastAuthorizationCloseAt;
+      if (this.isRetryingAuthorization || (last !== null && now - last < this.options.authorizationRetryWindowMs)) {
+        return this.setState("unauthorized");
+      }
+      this.lastAuthorizationCloseAt = now;
+      this.isRetryingAuthorization = true;
+      void this.connect();
+      return;
+    }
+    // The retry with a fresh token never opened: browsers report a refused upgrade (401) only as 1006.
+    if (this.isRetryingAuthorization && !this.hasOpened) return this.setState("unauthorized");
+    this.isRetryingAuthorization = false;
     this.scheduleRetry();
+  }
+
+  /** The edit count a reply may confirm; null while read-only, since edits aren't sent then. */
+  private confirmableCount(): number | null {
+    return this.isReadOnlyNow ? null : this.options.editCount();
   }
 
   private requestReply(editCount: number | null): void {
@@ -351,30 +462,39 @@ export class ServerConnection {
     this.replyTimer = setTimeout(() => {
       // No answer: the connection is dead even if the socket hasn't noticed.
       this.replyTimer = undefined;
-      const socket = this.socket;
-      this.generation += 1;
-      this.socket = null;
-      socket?.close();
-      this.onClose(1006);
+      this.abandonSocket();
     }, this.options.replyTimeoutMs);
   }
 
-  /** Retries after a 4429: a hint in the reason if there is one, else a backoff with a floor that grows per 4429. */
+  /** Closes the socket from this side and retries with backoff, ignoring the close event it will fire. */
+  private abandonSocket(code?: number, reason?: string): void {
+    const socket = this.socket;
+    this.generation += 1;
+    this.socket = null;
+    socket?.close(code, reason);
+    this.onClose(1006);
+  }
+
+  /**
+   * Retries after a rate limit: after the hint in the reason if there is one (at least a second), else after
+   * a floor that doubles per rate limit in a row. Either way with jitter, so clients told the same thing
+   * don't all come back in the same instant.
+   */
   private scheduleRateLimitedRetry(reason: string): void {
     const now = Date.now();
-    if (now - this.lastRateLimitedAt > rateLimitMemoryMs) this.rateLimitStrikes = 0;
-    this.lastRateLimitedAt = now;
-    this.rateLimitStrikes += 1;
+    const strikes = now - this.rateLimit.at > rateLimitMemoryMs ? 1 : this.rateLimit.strikes + 1;
     const hint = retryHintMs(reason);
     let delay: number;
     if (hint !== null) {
-      delay = Math.min(hint, maxRetryHintMs);
+      const base = Math.min(Math.max(hint, minRetryHintMs), maxRetryHintMs);
+      delay = base + Math.random() * base * 0.2;
     } else {
       const floor = this.options.rateLimitDelayMs;
-      const ceiling = Math.min(Math.max(floor, this.options.maxRetryDelayMs), floor * 2 ** (this.rateLimitStrikes - 1));
+      const ceiling = Math.min(Math.max(floor, this.options.maxRetryDelayMs), floor * 2 ** (strikes - 1));
       delay = Math.max(floor, ceiling / 2 + Math.random() * (ceiling / 2));
     }
-    this.rateLimitedUntil = now + delay;
+    this.rateLimit = { until: Math.ceil(now + delay), strikes, at: now };
+    this.options.onRateLimited?.(this.rateLimit);
     this.setState("waiting");
     this.retryTimer = setTimeout(() => void this.connect(), delay);
   }
@@ -504,12 +624,21 @@ async function resolveToken(token: TokenSource | undefined): Promise<string | un
   return typeof token === "function" ? await token() : token;
 }
 
-/** `<base>/collab/<documentId>`, with the token as a query parameter (browsers can't set WebSocket headers). */
-export function documentUrl(base: string, documentId: string, token: string | undefined): string {
-  const url = new URL(`collab/${encodeURIComponent(documentId)}`, base.endsWith("/") ? base : `${base}/`);
-  if (token !== undefined) url.searchParams.set("token", token);
-  return url.toString();
+/**
+ * True when the token can ride in a subprotocol: RFC 7230 token characters only, which base64url tokens and
+ * JWTs are. Anything else (standard base64's `/` and `=`, spaces, `:`) makes the WebSocket constructor throw.
+ */
+export function isSendableToken(token: string): boolean {
+  return /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(token);
 }
+
+/** `<base>/collab/<documentId>`. The token is never part of it: it goes in the subprotocol list. */
+export function documentUrl(base: string, documentId: string): string {
+  return new URL(`collab/${encodeURIComponent(documentId)}`, base.endsWith("/") ? base : `${base}/`).toString();
+}
+
+/** An update that changes nothing: the read-only answer to the server's sync step 1. */
+const emptyUpdate = Y.encodeStateAsUpdate(new Y.Doc());
 
 /** A `retry-after=<seconds>` hint in a close reason, in ms; null if there is none or it isn't a sane number. */
 export function retryHintMs(reason: string): number | null {

@@ -44,7 +44,11 @@ export type CommandName = keyof CommandArgs;
 
 // A command builds a draft. A step that fails aborts the whole command; the state stays as it was.
 class Abort {
-  constructor(readonly error: MolatError) {}
+  readonly error: MolatError;
+
+  constructor(error: MolatError) {
+    this.error = error;
+  }
 }
 
 function abort(code: string, message: string, fix?: string, details?: Record<string, unknown>): never {
