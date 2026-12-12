@@ -60,7 +60,7 @@ If `match`, `frame`, a widget or `imageSource` throws, `<molat-embed>` shows the
 - **Click to load.** Players show a thumbnail and a play button. No provider script, frame or cookie loads until the reader activates it. The thumbnail itself is an image from the provider (for YouTube, `i.ytimg.com`) unless you proxy or turn off images. YouTube uses `youtube-nocookie.com`; Vimeo gets `dnt=1`.
 - **Sandboxed frames.** Every iframe has a `sandbox` with the fewest tokens the provider needs (never `allow-top-navigation`), an `allow` list per provider, `loading="lazy"` and `referrerpolicy="strict-origin-when-cross-origin"` (YouTube and Google Maps require a referrer; no provider gets the full page URL).
 - **Reserved space.** The frame box has its aspect ratio or height before anything loads.
-- **Posts are static cards.** X, Bluesky, Threads, Instagram, Reddit and Gist show author, avatar, text, media, date and a link, built from server-fetched oEmbed and OpenGraph data. The official widget is opt-in (`<molat-embed widgets>`). It runs in a `srcdoc` frame without `allow-same-origin`, under its own CSP that allows only that provider's scripts and frames.
+- **Posts are static cards.** X, Bluesky, Threads, Instagram, Reddit and Gist show author, avatar, text, media, date and a link, built from server-fetched oEmbed and OpenGraph data. The official widget is opt-in (`<molat-embed widgets>`). It runs in a `srcdoc` frame without `allow-same-origin`, under its own CSP that allows only that provider's scripts and frames, plus one first-party script that reports the content's height (see [Widget height](#widget-height)).
 - **Text is text.** Every string is cleaned (control and bidi-override characters removed, length capped) and rendered with `textContent`. URLs must be http(s) without credentials. Provider HTML is kept only for providers with a widget, and only ever shown in the sandboxed `srcdoc` frame.
 - **Images.** Thumbnails, avatars and media load with `referrerpolicy="no-referrer"`. That hides your page from the image host, but the host still sees the reader's IP address.
 
@@ -72,6 +72,13 @@ By default, the facade and cards load their images straight from provider CDNs a
 - **No images.** `<molat-embed thumbnails="none">` loads no images. Players show the play button and caption on a plain backdrop, and cards show text only.
 
 Posts are cards in both modes; the opt-in `widgets` attribute loads provider scripts and is not part of this mode.
+
+## Widget height
+
+An opt-in widget's frame takes the height of its content. Its `srcdoc` carries one first-party script, allowed by hash (`WIDGET_SIZE_SCRIPT_HASH`), which posts `{ type: "molat-embed-size", height }` to the page whenever the document's height changes. The message holds only a number.
+
+- `<molat-embed>` accepts the message only from its own widget frame, and only with a finite number. It clamps the height to 80–4000 px and sets it at once, with no animation.
+- Each new height is dispatched as a bubbling, composed `molat-embed-resize` event with `detail: { height }`. Store it in the block's `height`: the frame starts at `embed.height`, else at the last height seen for that URL on the page (up to 500 URLs), else 560 px, so a widget seen before loads without shifting the page.
 
 ## Server unfurl
 
@@ -187,7 +194,7 @@ img-src 'self' https://i.ytimg.com https://i.vimeocdn.com https://cdn.loom.com h
 
 If you proxy images through `imageSource`, `img-src 'self'` is enough. Card images also come from any site a link card points to; without a proxy that needs `img-src https:`.
 
-**Opt-in widgets.** A `srcdoc` frame inherits the embedding page's CSP, so turning on `widgets` also needs the provider's script and frame origins in your `script-src` and `frame-src`: `https://platform.x.com https://platform.twitter.com` (X), `https://embed.bsky.app` (Bluesky), `https://www.threads.com https://www.threads.net` (Threads), `https://www.instagram.com` (Instagram), `https://embed.reddit.com` (Reddit), `https://gist.github.com` plus `style-src https://github.githubassets.com` (Gist). The script hosts for X, Bluesky and Reddit match the markup their oEmbed endpoints return as of December 2026.
+**Opt-in widgets.** A `srcdoc` frame inherits the embedding page's CSP, so turning on `widgets` also needs the provider's script and frame origins in your `script-src` and `frame-src`: `https://platform.x.com https://platform.twitter.com` (X), `https://embed.bsky.app` (Bluesky), `https://www.threads.com https://www.threads.net` (Threads), `https://www.instagram.com` (Instagram), `https://embed.reddit.com` (Reddit), `https://gist.github.com` plus `style-src https://github.githubassets.com` (Gist). The script hosts for X, Bluesky and Reddit match the markup their oEmbed endpoints return as of December 2026. Add the widget size script's hash too, `WIDGET_SIZE_SCRIPT_HASH` (quoted, e.g. `'sha256-…'`), or widgets keep their starting height.
 
 ## Notes per provider
 
