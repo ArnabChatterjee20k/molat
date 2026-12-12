@@ -111,6 +111,59 @@ describe("Room", () => {
     expect(viewer.closedWith).toBeNull();
   });
 
+  it("checks a viewer's step 2 against a document with 20,000 deleted ranges within the time budget", async () => {
+    // Every other character deleted: the room's delete set and the viewer's step 2 each hold 20,000 ranges.
+    const source = new Y.Doc();
+    const body = source.getText("body");
+    body.insert(0, "ab".repeat(20_000));
+    source.transact(() => {
+      for (let index = 20_000 - 1; index >= 0; index--) body.delete(index * 2 + 1, 1);
+    });
+    const stepTwo = Y.encodeStateAsUpdate(source, Y.encodeStateVector(source));
+    expect(Y.decodeUpdate(stepTwo).ds.clients.get(source.clientID)?.length).toBe(20_000);
+    const join = async () => {
+      const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+      const editor = fakePeer("edit");
+      room.join(editor);
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(source)));
+      const viewer = fakePeer("read", "bob");
+      room.join(viewer);
+      const started = performance.now();
+      for (let message = 0; message < 10; message++) room.receive(viewer, updateMessage(stepTwo));
+      return { viewer, elapsed: performance.now() - started };
+    };
+    await join(); // warm-up
+    const { viewer, elapsed } = await join();
+    expect(viewer.closedWith).toBeNull();
+    expect(elapsed).toBeLessThan(timeBudgetMs());
+  });
+
+  it("closes a read-only peer whose delete set reaches past what the document holds", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "hello");
+    source.getText("body").delete(0, 5);
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(source)));
+    const viewer = fakePeer("read", "bob");
+    room.join(viewer);
+    // The room has client clocks 0-4 deleted; this claims 0-9 and an unknown client.
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, 0); // no structs
+    encoding.writeVarUint(update, 2); // two clients in the delete set
+    encoding.writeVarUint(update, source.clientID);
+    encoding.writeVarUint(update, 1);
+    encoding.writeVarUint(update, 0);
+    encoding.writeVarUint(update, 10);
+    encoding.writeVarUint(update, 987654);
+    encoding.writeVarUint(update, 1);
+    encoding.writeVarUint(update, 0);
+    encoding.writeVarUint(update, 1);
+    room.receive(viewer, updateMessage(encoding.toUint8Array(update)));
+    expect(viewer.closedWith?.code).toBe(closeCode.readOnly);
+  });
+
   it("still closes a read-only peer that deletes something the document has not deleted", async () => {
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const editor = fakePeer("edit");

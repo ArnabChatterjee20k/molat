@@ -369,28 +369,45 @@ interface AwarenessChange {
   removed: number[];
 }
 
-/** True when applying `update` would add content `doc` lacks or delete something `doc` hasn't deleted. */
+/**
+ * True when applying `update` would add content `doc` lacks or delete something `doc` hasn't deleted.
+ * Linear in the update (plus a log factor) and in the structs its deletions cover; it never scans the whole document.
+ */
 function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
-  const known = Y.decodeStateVector(Y.encodeStateVector(doc));
   const { structs, ds } = Y.decodeUpdate(update);
   // Each struct on its own: a client's structs may start above clock 0, which a state vector of the update hides.
   for (const struct of structs) {
     if (struct instanceof Y.Skip) continue;
-    if (struct.id.clock + struct.length > (known.get(struct.id.client) ?? 0)) return true;
+    if (struct.id.clock + struct.length > Y.getState(doc.store, struct.id.client)) return true;
   }
-  if (ds.clients.size === 0) return false;
-  const deleted = Y.createDeleteSetFromStructStore(doc.store).clients;
   for (const [client, ranges] of ds.clients) {
-    for (const range of ranges) {
-      if (range.len > 0 && !isCovered(deleted.get(client) ?? [], range.clock, range.clock + range.len)) return true;
-    }
+    if (!isAlreadyDeleted(doc, client, ranges)) return true;
   }
   return false;
 }
 
-/** True when [start, end) lies inside one of `ranges` (sorted and merged, as Yjs builds a delete set). */
-function isCovered(ranges: readonly { clock: number; len: number }[], start: number, end: number): boolean {
-  return ranges.some((range) => range.clock <= start && end <= range.clock + range.len);
+/** True when every clock in `ranges` names a struct `doc` holds and has deleted. */
+function isAlreadyDeleted(doc: Y.Doc, client: number, ranges: readonly { clock: number; len: number }[]): boolean {
+  const sorted = ranges.filter((range) => range.len > 0).sort((left, right) => left.clock - right.clock);
+  if (sorted.length === 0) return true;
+  const known = Y.getState(doc.store, client);
+  const held = doc.store.clients.get(client);
+  if (!held) return false;
+  // Clocks below `checked` are known to be deleted, so overlapping ranges never walk the same structs twice.
+  let checked = 0;
+  for (const range of sorted) {
+    const end = range.clock + range.len;
+    if (end > known) return false;
+    let clock = Math.max(range.clock, checked);
+    if (clock >= end) continue;
+    for (let index = Y.findIndexSS(held, clock); clock < end; index++) {
+      const struct = held[index]!;
+      if (!struct.deleted) return false;
+      clock = struct.id.clock + struct.length;
+    }
+    checked = clock;
+  }
+  return true;
 }
 
 /** The client ids an awareness update touches. Throws on malformed input, before anything is applied. */
