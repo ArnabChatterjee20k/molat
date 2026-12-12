@@ -106,6 +106,7 @@ export type Flaw =
   | "reader-presence-refused"
   | "missing-as-empty"
   | "reader-save-stored"
+  | "access-checked-on-create-only"
   | "save-creates-missing"
   | "create-reuses-id"
   | "create-not-stored"
@@ -139,6 +140,8 @@ interface UpdateLog {
   seen: Set<string>;
   /** For the "limit-counts-total" flaw: bytes stored so far. */
   totalBytes: number;
+  /** For the "cursor-skips-rarely" flaw: the highest `seq` a loadSince cursor has covered. */
+  highestCovered: number;
 }
 
 interface PresenceRoom {
@@ -180,7 +183,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   function logOf(documentId: string): UpdateLog {
     let log = logs.get(documentId);
     if (!log) {
-      log = { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set(), totalBytes: 0 };
+      log = { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set(), totalBytes: 0, highestCovered: 0 };
       logs.set(documentId, log);
     }
     return log;
@@ -321,8 +324,10 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         await sleep(entry.seq % 2 === 1 ? 10 : 0);
         store(this.documentId, log, entry);
       } else if (has("cursor-skips-rarely")) {
-        // Like "cursor-skips", but on one send in ten.
-        if (random() < 0.1) await sleep(3);
+        // Like "cursor-skips", but only every 7th send, which commits once a loadSince cursor has moved past it.
+        if (entry.seq % 7 === 0) {
+          for (let waited = 0; log.highestCovered <= entry.seq && waited < 200; waited++) await sleep(1);
+        }
         store(this.documentId, log, entry);
       } else if (has("send-not-atomic")) {
         // Reads the log, waits, and writes it back: a send landing in between is lost.
@@ -374,6 +379,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
           : has("cursor-backwards")
             ? Math.max(0, (after > 0 ? after : log.counter) - 1)
             : Math.max(after, log.counter);
+      log.highestCovered = Math.max(log.highestCovered, covered);
       return { updates, cursor: cursorFor(log, covered) };
     }
 
@@ -547,9 +553,9 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     return {
       async load(documentId): Promise<LoadedDocument | null> {
         await tick();
-        const refused = refusal(actor, documentId, "read");
-        if (refused) throw refused;
         const stored = current(documentId);
+        const refused = stored && has("access-checked-on-create-only") ? undefined : refusal(actor, documentId, "read");
+        if (refused) throw refused;
         if (!stored) return has("missing-as-empty") ? { doc: { blocks: [] }, version: "" } : null;
         const isReadOnly = accessFor(actor, documentId) === "read" && !has("load-hides-read-only");
         return { doc: JSON.parse(stored.json) as Doc, version: stored.version, ...(isReadOnly ? { isReadOnly } : {}) };
@@ -565,7 +571,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       },
       async save(documentId, doc, baseVersion) {
         await tick();
-        const refused = refusal(actor, documentId, "edit");
+        const refused = current(documentId) && has("access-checked-on-create-only") ? undefined : refusal(actor, documentId, "edit");
         if (refused && has("reader-save-stored") && accessFor(actor, documentId) === "read") {
           documents.set(documentId, { json: JSON.stringify(doc), version: `v${++versionCount}` });
         }
@@ -617,7 +623,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
             logOf(documentId).entries = [...entries];
             return;
           }
-          logs.set(documentId, { incarnation: newIncarnation(), entries: [...entries], counter, unwritten: [], seen: new Set(), totalBytes: 0 });
+          logs.set(documentId, { incarnation: newIncarnation(), entries: [...entries], counter, unwritten: [], seen: new Set(), totalBytes: 0, highestCovered: 0 });
         },
       };
     },

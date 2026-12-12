@@ -196,25 +196,37 @@ const noLiveCursor: UpdateRule = {
   },
 };
 
+/** How many items the updates hold, counted from their per-client clock ranges, so empty diffs and re-encodings count by content. */
+function itemsIn(updates: readonly Uint8Array[]): number {
+  if (updates.length === 0) return 0;
+  const { from, to } = Y.parseUpdateMeta(Y.mergeUpdates([...updates]));
+  let items = 0;
+  for (const [client, end] of to) items += end - (from.get(client) ?? 0);
+  return items;
+}
+
 const cursorForward: UpdateRule = {
   id: "cursor-forward",
-  title: "a cursor never moves backwards: with nothing new sent, each loadSince returns no update the previous one didn't",
+  title: "a cursor never moves backwards: with nothing new sent, following cursors never returns more content call after call",
   async check(subject, context) {
     const documentId = context.documentId();
     const writer = await replica(subject, documentId, context);
     for (let i = 0; i < 5; i++) await send(writer, writer.edit(context.random), context);
     const follower = new Replica(await succeeds(subject.open(documentId, "editor"), "open", context.timeoutMs));
+    // The contract lets loadSince(c) also return updates c covers, so one call may return more than the call before
+    // (say, after the backend compacted on its own side). A cursor that moves backwards returns more on every call.
     let cursor: string | null = null;
-    let previous: Set<string> | null = null;
+    let previous: number | null = null;
+    let growth = 0;
     for (let call = 0; call < 6; call++) {
       const loaded: { updates: readonly Uint8Array[]; cursor: string } = await succeeds(follower.channel.loadSince(cursor), "loadSince", context.timeoutMs);
-      const returned = new Set(loaded.updates.map((update) => update.join(",")));
-      if (previous !== null) {
-        const before = previous;
-        const again = [...returned].filter((update) => !before.has(update));
-        expectThat(again.length === 0, `with nothing new sent, loadSince call ${call + 1} returned ${again.length} update(s) the call before didn't: its cursor moved backwards`);
-      }
-      previous = returned;
+      const items = itemsIn(loaded.updates);
+      growth = previous !== null && items > previous ? growth + 1 : 0;
+      expectThat(
+        growth < 2,
+        `with nothing new sent, loadSince calls ${call} and ${call + 1} each returned more content than the call before (now ${items} items): its cursor moved backwards`,
+      );
+      previous = items;
       cursor = loaded.cursor;
     }
     writer.close();
