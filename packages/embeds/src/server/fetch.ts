@@ -21,6 +21,7 @@ export type UnfurlErrorCode =
 export class UnfurlError extends Error {
   readonly code: UnfurlErrorCode;
 
+  // No parameter properties: Node runs this file by stripping types, which can't rewrite them.
   constructor(code: UnfurlErrorCode, message: string = code) {
     super(message);
     this.code = code;
