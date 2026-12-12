@@ -342,6 +342,22 @@ describe("the caret after text that undo or redo puts back (#200, #201)", () => 
     state = must(replay(state, ann, "redo", { time: 3000 }, path)).state;
     expect(show(state)).toBe("<p>0123b|</p>");
   });
+
+  // The user deletes 6 and the agent types I; the user undoes (6 comes back before I, the caret
+  // stays after I). The agent undoes its I and types O at the start, before 6. The user redoes:
+  // 6 goes again, and O was before the caret all along, so the caret is after O on both paths.
+  it.each(["auto", "mapped"] as const)("redo keeps the caret after text inserted before the text the step put back (#220) (%s)", (path) => {
+    let state = stateOf("<p>|6</p>");
+    state = must(runCommand(state, "deleteForward", undefined, ann, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "I" }] }], actor: agent }, { time: 100 })).state;
+    expect(show(state)).toBe("<p>I|</p>");
+    state = must(undo(state, ann, { time: 1000 })).state;
+    state = must(undo(state, agent, { time: 2000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "O" }] }], actor: agent }, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p>O6</p>");
+    state = must(replay(state, ann, "redo", { time: 4000 }, path)).state;
+    expect(show(state)).toBe("<p>O|</p>");
+  });
 });
 
 describe("text restored just before a range the undo removes (#214)", () => {
