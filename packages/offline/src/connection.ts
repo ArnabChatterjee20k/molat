@@ -34,6 +34,7 @@ export type TokenSource = string | (() => string | Promise<string>);
  * - `refused`: the server refused this client for good; no retries.
  * - `unauthorized`: access is gone (4401 twice in a row, or a fresh token refused); no retries. The app should
  *   ask the user to sign in again and open a new provider.
+ * - `invalid-token`: the token has characters a subprotocol can't carry (see `isSendableToken`); no retries.
  * - `closed`: stopped on purpose; final.
  *
  * A 4403 (the server lowered this user's role) is not a state: the connection reconnects at once read-only
@@ -50,6 +51,7 @@ export type ConnectionState =
   | "paused"
   | "refused"
   | "unauthorized"
+  | "invalid-token"
   | "closed";
 
 export interface ConnectionTiming {
@@ -138,7 +140,7 @@ export class ServerConnection {
 
   /** Closes the socket until `resume` (the host reports it is offline). */
   pause(): void {
-    if (this.state === "closed" || this.state === "refused" || this.state === "unauthorized") return;
+    if (this.isFinal()) return;
     this.closeSocket();
     this.setState("paused");
   }
@@ -146,6 +148,11 @@ export class ServerConnection {
   stop(): void {
     this.closeSocket();
     this.setState("closed");
+  }
+
+  /** A state no event leaves. */
+  private isFinal(): boolean {
+    return this.state === "closed" || this.state === "refused" || this.state === "unauthorized" || this.state === "invalid-token";
   }
 
   private canConnect(): boolean {
@@ -197,6 +204,8 @@ export class ServerConnection {
       return;
     }
     if (generation !== this.generation) return;
+    // The WebSocket constructor would throw on it, and every retry would too.
+    if (token !== undefined && !isSendableToken(token)) return this.setState("invalid-token");
     this.hasOpened = false;
     // The token goes in the subprotocol list, never the URL, which proxies and access logs can record.
     const protocols = token === undefined ? [subprotocol] : [subprotocol, tokenProtocolPrefix + token];
@@ -229,7 +238,8 @@ export class ServerConnection {
       const socket = this.socket;
       this.generation += 1;
       this.socket = null;
-      socket?.close(1002, "unsupported subprotocol");
+      // close() accepts only 1000 and 3000-4999; 1002 would throw and leave this attempt hanging.
+      socket?.close(1000, "unsupported subprotocol");
       this.onClose(1002);
       return;
     }
@@ -318,7 +328,7 @@ export class ServerConnection {
   private onClose(code: number): void {
     this.socket = null;
     this.clearSessionTimers();
-    if (this.state === "closed" || this.state === "refused" || this.state === "unauthorized" || this.state === "paused") return;
+    if (this.isFinal() || this.state === "paused") return;
     if (code === closeCode.readOnly) {
       if (this.isReadOnlyNow) return this.setState("refused");
       // The role was lowered: reconnect at once, read-only.
@@ -494,6 +504,14 @@ function awarenessMessage(update: Uint8Array): Uint8Array {
 
 async function resolveToken(token: TokenSource | undefined): Promise<string | undefined> {
   return typeof token === "function" ? await token() : token;
+}
+
+/**
+ * True when the token can ride in a subprotocol: RFC 7230 token characters only, which base64url tokens and
+ * JWTs are. Anything else (standard base64's `/` and `=`, spaces, `:`) makes the WebSocket constructor throw.
+ */
+export function isSendableToken(token: string): boolean {
+  return /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(token);
 }
 
 /** `<base>/collab/<documentId>`. The token is never part of it: it goes in the subprotocol list. */

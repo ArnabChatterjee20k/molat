@@ -36,6 +36,8 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
  *   it keeps receiving updates, sends no edits, and keeps local edits as pending (they are not on the server).
  * - `unauthorized`: the server revoked access (4401), and a fresh token was refused too. It no longer connects;
  *   ask the user to sign in again, then open a new provider. Local edits stay in the local copy.
+ * - `invalid-token`: `token` returned a value with characters a WebSocket subprotocol can't carry (it must use RFC 7230
+ *   token characters; base64url and JWTs are fine). It no longer connects; fix the token source and open a new provider.
  * - `local-copy-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
  * - `local-copy-cleared`: `clearLocalCopy` deleted the local copy (sign-out) while this provider had it open; nothing more is written.
  * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
@@ -44,6 +46,7 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
 export type SyncErrorCode =
   | "read-only"
   | "unauthorized"
+  | "invalid-token"
   | "local-copy-unreadable"
   | "local-copy-cleared"
   | "storage-full"
@@ -59,7 +62,10 @@ export interface OfflineProviderOptions {
   doc: Y.Doc;
   /** molat-server base URL (ws: or wss:). Leave out to keep the document local only. */
   url?: string;
-  /** Sent as `?token=`. A function is called before every connection attempt. Never logged. */
+  /**
+   * Sent as the `molat.token.<token>` subprotocol, so it must use RFC 7230 token characters (base64url and JWTs
+   * do). A function is called before every connection attempt. Never logged.
+   */
   token?: TokenSource;
   /** Presence for this tab. Created for the doc when left out. */
   awareness?: awarenessProtocol.Awareness;
@@ -223,6 +229,9 @@ export class OfflineProvider {
     if (this.localError) return this.localError;
     const state = this.connectionState;
     if (state === "unauthorized") return { code: "unauthorized", message: "the server no longer accepts this user; sign in again" };
+    if (state === "invalid-token") {
+      return { code: "invalid-token", message: "the token has characters a WebSocket subprotocol can't carry; use base64url" };
+    }
     if (state === "refused" || this.isServerReadOnly) {
       return { code: "read-only", message: "the server does not accept edits from this client" };
     }

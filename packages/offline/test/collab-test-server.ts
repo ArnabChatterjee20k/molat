@@ -52,6 +52,8 @@ export interface TestServerOptions {
    * buffered, and more than 100 of them close the connection with 1008.
    */
   joinDelayMs?: number;
+  /** Picks the subprotocol from those offered, in place of `molat` (e.g. a server that echoes the token). */
+  selectProtocol?: (offered: Set<string>) => string | false;
 }
 
 const maxMessagesWhileLoading = 100;
@@ -75,7 +77,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   const wss = new WebSocketServer({
     noServer: true,
     perMessageDeflate: false,
-    handleProtocols: (offered) => (offered.has(subprotocol) ? subprotocol : false),
+    handleProtocols: options.selectProtocol ?? ((offered) => (offered.has(subprotocol) ? subprotocol : false)),
   });
 
   const server: TestServer = {

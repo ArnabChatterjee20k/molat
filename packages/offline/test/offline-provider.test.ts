@@ -354,6 +354,29 @@ describe("OfflineProvider", () => {
     }
   });
 
+  it("closes and retries when the server selects another subprotocol, instead of hanging in connecting", async () => {
+    const setup = newSetup();
+    const server = await serve({ selectProtocol: (offered) => [...offered].find((p) => p.startsWith("molat.token.")) ?? false });
+    const provider = open({ ...setup, url: server.url, token: "t" });
+    await waitFor(() => server.acceptedConnections >= 2, "a second attempt");
+    expect(provider.status).not.toBe("synced");
+    expect(provider.error).toBeNull();
+  });
+
+  it("stops with invalid-token, without retrying, when the token can't be sent as a subprotocol", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    let issued = 0;
+    const secret = "a+b/c= d";
+    const provider = open({ ...setup, url: server.url, token: () => (issued++, secret) });
+    await waitFor(() => provider.error?.code === "invalid-token", "invalid-token", 2_000);
+    expect(provider.status).toBe("error");
+    expect(provider.error?.message).not.toContain(secret);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(issued).toBe(1);
+    expect(server.acceptedConnections).toBe(0);
+  });
+
   it("stops with unauthorized when access is revoked and a fresh token is refused too", async () => {
     const setup = newSetup();
     let isRevoked = false;

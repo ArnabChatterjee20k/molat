@@ -37,7 +37,7 @@ export type TabMessage =
   | { type: "leader-resign"; tabId: string };
 
 const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
-  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "unauthorized", "closed",
+  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "unauthorized", "invalid-token", "closed",
 ]);
 
 /**
@@ -47,8 +47,9 @@ const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
  * `readTabMessage` to fill in what older versions leave out.
  * - 0 (no `version` field): before `isReadOnly` and the `unauthorized` state.
  * - 1: `sync-state` carries `isReadOnly`.
+ * - 2: the `invalid-token` connection state.
  */
-export const tabMessageVersion = 1;
+export const tabMessageVersion = 2;
 
 /**
  * A message from a tab of any build, as this build reads it: older versions get the fields they lack, and
