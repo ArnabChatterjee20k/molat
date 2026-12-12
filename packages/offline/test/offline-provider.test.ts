@@ -761,6 +761,32 @@ describe("OfflineProvider", () => {
     expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(600);
   });
 
+  it("keeps a 4429 wait when the network or the page comes back meanwhile", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4429, "too many messages; retry-after=0.8");
+      },
+    });
+    const network = new EventTarget();
+    let isOnline = true;
+    open({ ...setup, url: server.url, platform: { network, isOnline: () => isOnline } });
+    await waitFor(() => syncedAt.length === 1, "the first sync");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Waiting: the network comes back (resume while waiting)...
+    network.dispatchEvent(new Event("online"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // ...then drops and returns (resume after a pause cleared the timer).
+    isOnline = false;
+    network.dispatchEvent(new Event("offline"));
+    isOnline = true;
+    network.dispatchEvent(new Event("online"));
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(800);
+  });
+
   it("stops on 4413, keeps the edits locally, and reconnects when asked from any tab", async () => {
     const setup = newSetup();
     let isTooLarge = true;

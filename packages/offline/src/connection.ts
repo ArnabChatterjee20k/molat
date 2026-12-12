@@ -104,6 +104,8 @@ export class ServerConnection {
   /** 4429s in a row (none more than `rateLimitMemoryMs` apart); a successful sync doesn't reset it. */
   private rateLimitStrikes = 0;
   private lastRateLimitedAt = 0;
+  /** No connection before this (epoch ms): the server rate-limited us. `resume` respects it too. */
+  private rateLimitedUntil = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   private replyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -130,6 +132,14 @@ export class ServerConnection {
   /** Connects now, skipping any backoff, e.g. when the network comes back. No-op while connected or connecting. */
   resume(): void {
     if (!this.canConnect()) return;
+    // Rate limited: the network or the page coming back doesn't make the server ready sooner.
+    const wait = this.rateLimitedUntil - Date.now();
+    if (wait > 0) {
+      if (this.state === "waiting") return;
+      this.setState("waiting");
+      this.retryTimer = setTimeout(() => void this.connect(), wait);
+      return;
+    }
     this.failedAttempts = 0;
     void this.connect();
   }
@@ -364,6 +374,7 @@ export class ServerConnection {
       const ceiling = Math.min(Math.max(floor, this.options.maxRetryDelayMs), floor * 2 ** (this.rateLimitStrikes - 1));
       delay = Math.max(floor, ceiling / 2 + Math.random() * (ceiling / 2));
     }
+    this.rateLimitedUntil = now + delay;
     this.setState("waiting");
     this.retryTimer = setTimeout(() => void this.connect(), delay);
   }
