@@ -74,17 +74,32 @@ export class Room {
   private compactFailures = 0;
   /** Epoch ms before which a failed compaction isn't retried on flush. */
   private compactRetryAt = 0;
+  /**
+   * Set when stored data failed the check and was left out of `doc`. The store still holds it, so the room
+   * never compacts: a snapshot of `doc` would replace stored content the room never loaded. Edits are still
+   * saved as update rows. An operator finds the document by the `stored-update.skipped` log event.
+   */
+  private hasSkippedStoredData = false;
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
     const doc = new Y.Doc();
-    // Anything Yjs could not encode again is skipped, so one bad row can't make the room unusable.
-    for (const update of [...(stored.snapshot ? [stored.snapshot] : []), ...stored.updates]) {
+    // Anything that fails the check is skipped, so one bad row can't make the room unusable. It stays in the
+    // store, and the room then never compacts (see `hasSkippedStoredData`), so nothing is written over it.
+    let isSnapshotSkipped = false;
+    let skippedUpdates = 0;
+    if (stored.snapshot) {
       // Stored snapshots can be far bigger than one message, so no byte cap.
-      if (isSafePeerUpdate(update, { doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(doc, update);
-      else countRejection(metrics, "unsafe-stored-update");
+      if (isSafePeerUpdate(stored.snapshot, { doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(doc, stored.snapshot);
+      else isSnapshotSkipped = true;
     }
-    return new Room(documentId, doc, store, options, metrics, stored);
+    for (const update of stored.updates) {
+      if (isSafePeerUpdate(update, { doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(doc, update);
+      else skippedUpdates += 1;
+    }
+    const room = new Room(documentId, doc, store, options, metrics, stored);
+    if (isSnapshotSkipped || skippedUpdates > 0) room.skipStoredData(isSnapshotSkipped, skippedUpdates);
+    return room;
   }
 
   private constructor(
@@ -366,7 +381,20 @@ export class Room {
     }, this.options.flushIntervalMs);
   }
 
+  /** Records stored data left out of the room's document, and stops compaction so it is never written over. */
+  private skipStoredData(isSnapshotSkipped: boolean, skippedUpdates: number): void {
+    this.hasSkippedStoredData = true;
+    for (let i = 0; i < Number(isSnapshotSkipped) + skippedUpdates; i++) countRejection(this.metrics, "unsafe-stored-update");
+    logEvent("error", "stored-update.skipped", {
+      documentId: this.documentId,
+      snapshotVersion: this.snapshotVersion,
+      isSnapshotSkipped,
+      skippedUpdates,
+    });
+  }
+
   private async compact(): Promise<void> {
+    if (this.hasSkippedStoredData) return;
     try {
       await this.enqueue(async () => {
         const snapshot = await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc), this.snapshotVersion);
@@ -374,7 +402,7 @@ export class Room {
         this.updatesSinceSnapshot = 0;
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
         if (isSafePeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(this.doc, snapshot.state, fromStore);
-        else countRejection(this.metrics, "unsafe-stored-update");
+        else this.skipStoredData(true, 0);
       });
       this.metrics.snapshotsWritten += 1;
       this.compactFailures = 0;

@@ -176,7 +176,7 @@ describe("stored data that fails the check is never lost", () => {
     const memory = createMemoryStore();
     const otherWriter = Y.encodeStateAsUpdate(documentWithOneOverLimitMark());
     // Like the Postgres store, compaction folds in rows other writers saved; here one of them is over the limit.
-    const store = { ...memory, compact: (documentId: string, state: Uint8Array) => memory.compact(documentId, Y.mergeUpdates([state, otherWriter])) };
+    const store = { ...memory, compact: (documentId: string, state: Uint8Array, basedOn: number | null) => memory.compact(documentId, Y.mergeUpdates([state, otherWriter]), basedOn) };
     const metrics = createMetrics();
     const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, metrics);
     const alice = fakePeer();
@@ -204,8 +204,8 @@ describe("stored data that fails the check is never lost", () => {
     const reread = new Y.Doc();
     Y.applyUpdate(reread, stored.snapshot!);
     for (const update of stored.updates) Y.applyUpdate(reread, update);
-    expect(reread.getText("t").toString()).toContain("two one ");
-    expect(reread.getText("t").toString()).toContain("a whole document of text");
+    // Where the other writer's text lands among the room's edits depends on Yjs client ids, so check each part.
+    for (const part of ["one ", "two ", "a whole document of text"]) expect(reread.getText("t").toString()).toContain(part);
     expect(events).toContainEqual(expect.objectContaining({ level: "error", event: "stored-update.skipped", documentId: "doc" }));
   });
 });
