@@ -6,7 +6,7 @@ import "@ui-sdk/web/listbox";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts";
-import { clampIndex as clamp, fitSlide, headingLevel, slideStep } from "./slide-frame.ts";
+import { clampIndex as clamp, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
 
 type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
 type ListboxElement = HTMLElement & { value: string | null };
@@ -33,10 +33,11 @@ const INTERACTIVE = "a[href], button, input, select, textarea, [contenteditable]
  * anyone show up live. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, O for
  * the overview, Escape to leave. With `deep-link`, the URL names the slide (`#slide=<slide id>`).
  * With `presenter-channel="name"`, a `<molat-presenter channel="name">` in another window of the
- * same origin follows the deck and drives it. Fires `slidechange` with `{ index, slide, via }` while open.
+ * same origin follows the deck and drives it. `notes-type` names the top-level block that holds
+ * speaker notes (default "notes"), which the deck never shows. Fires `slidechange` with `{ index, slide, via }` while open.
  */
 export class MolatPresentation extends EditorElement {
-  static observedAttributes = ["heading-level", "theme", "presenter-channel"];
+  static observedAttributes = ["heading-level", "notes-type", "theme", "presenter-channel"];
 
   #slides: Slide[] = [];
   #index = 0;
@@ -187,7 +188,7 @@ export class MolatPresentation extends EditorElement {
     if (name === "presenter-channel" && this.isConnected) this.#connectPresenter();
     if (!this.#parts) return;
     if (name === "theme") this.#parts.content.dataset.theme = this.getAttribute("theme") ?? "light";
-    if (name === "heading-level") {
+    if (name === "heading-level" || name === "notes-type") {
       this.#doc = null;
       this.#readDoc();
       this.#render("api", false);
@@ -267,6 +268,7 @@ export class MolatPresentation extends EditorElement {
     super.connectedCallback();
     this.ownerDocument.addEventListener("fullscreenchange", this.#onFullscreenChange);
     this.ownerDocument.defaultView?.addEventListener("hashchange", this.#onHashChange);
+    this.ownerDocument.defaultView?.addEventListener("pagehide", this.#onPageHide);
     if (this.#parts) {
       this.#resize?.observe(this.#parts.slide);
       // Content that grows after it renders, such as an image that loads late, is fitted again.
@@ -279,14 +281,23 @@ export class MolatPresentation extends EditorElement {
     super.disconnectedCallback();
     this.ownerDocument.removeEventListener("fullscreenchange", this.#onFullscreenChange);
     this.ownerDocument.defaultView?.removeEventListener("hashchange", this.#onHashChange);
+    this.ownerDocument.defaultView?.removeEventListener("pagehide", this.#onPageHide);
     this.#resize?.disconnect();
+    this.#disconnectPresenter();
+  }
+
+  /** Tells presenter windows on the current channel that the deck is gone, then leaves the channel. */
+  #disconnectPresenter(): void {
     this.#presenter?.post({ type: "slide", id: null, index: 0, isOpen: false });
     this.#presenter?.close();
     this.#presenter = null;
   }
 
+  // The audience window is closing or navigating away: it can't answer any more.
+  readonly #onPageHide = () => this.#presenter?.post({ type: "slide", id: null, index: 0, isOpen: false });
+
   #connectPresenter(): void {
-    this.#presenter?.close();
+    this.#disconnectPresenter();
     const name = this.getAttribute("presenter-channel");
     this.#presenter = name ? new PresenterChannel(name, (message) => this.#onPresenterMessage(message)) : null;
     this.#postPosition();
@@ -294,14 +305,21 @@ export class MolatPresentation extends EditorElement {
 
   #onPresenterMessage(message: PresenterMessage): void {
     if (message.type === "hello") this.#postPosition();
-    // The presenter moves the deck only while it is showing; opening it is the speaker's call.
-    else if (message.type === "go" && this.isOpen) this.goTo(message.id, "api");
+    else if (message.type === "go") {
+      // The presenter moves the deck only while it is showing; opening it is the speaker's call.
+      const before = this.#index;
+      if (this.isOpen) this.goTo(message.id, "api");
+      // A move that didn't happen (deck closed, unknown id, already there) is answered with where
+      // the deck is, so the presenter drops its own guess.
+      if (this.#index === before) this.#postPosition(this.isOpen, this.#slides[before]?.id === message.id ? undefined : message.id);
+    }
   }
 
   /** Tells presenter windows where the deck is. */
-  #postPosition(isOpen = this.isOpen): void {
+  #postPosition(isOpen = this.isOpen, declined?: string): void {
     const slide = this.#slides[this.#index];
-    this.#presenter?.post({ type: "slide", id: slide?.id ?? null, index: this.#index, isOpen });
+    const position = { type: "slide", id: slide?.id ?? null, index: this.#index, isOpen } as const;
+    this.#presenter?.post(declined === undefined ? position : { ...position, declined });
   }
 
   readonly #onHashChange = () => this.#followHash();
@@ -338,7 +356,7 @@ export class MolatPresentation extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(doc, { headingLevel: headingLevel(this) });
+    this.#slides = toSlides(doc, { headingLevel: headingLevel(this), notesType: notesType(this) });
   }
 
   /** A slide index for an index or a slide id, or null if there is no such slide. */

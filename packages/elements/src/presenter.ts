@@ -4,7 +4,7 @@ import { renderReadOnly, type ReadOnlyBlocks } from "@molat/view";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { PresenterChannel, type PresenterMessage } from "./presenter-channel.ts";
-import { clampIndex, fitSlide, headingLevel, slideStep } from "./slide-frame.ts";
+import { clampIndex, fitSlide, headingLevel, notesType, slideStep } from "./slide-frame.ts";
 
 /** How long the presenter window trusts its own move over what the deck last said. */
 const PENDING_MS = 1000;
@@ -26,7 +26,7 @@ interface Frame {
  * keys. Give it a controller for the same document; only the position in the deck is shared.
  */
 export class MolatPresenter extends EditorElement {
-  static observedAttributes = ["channel", "heading-level", "theme"];
+  static observedAttributes = ["channel", "heading-level", "notes-type", "theme"];
 
   #slides: Slide[] = [];
   #index = 0;
@@ -120,7 +120,7 @@ export class MolatPresenter extends EditorElement {
     if (name === "channel" && this.isConnected) this.#connectChannel();
     if (!this.#parts) return;
     if (name === "theme") this.#parts.root.dataset.theme = this.getAttribute("theme") ?? "light";
-    if (name === "heading-level") {
+    if (name === "heading-level" || name === "notes-type") {
       this.#doc = null;
       this.#readDoc();
       this.#render();
@@ -229,7 +229,7 @@ export class MolatPresenter extends EditorElement {
     const doc = this.controller?.doc;
     if (!doc || doc === this.#doc) return;
     this.#doc = doc;
-    this.#slides = toSlides(doc, { headingLevel: headingLevel(this) });
+    this.#slides = toSlides(doc, { headingLevel: headingLevel(this), notesType: notesType(this) });
   }
 
   #connectChannel(): void {
@@ -249,7 +249,8 @@ export class MolatPresenter extends EditorElement {
     // The deck started: the talk has begun.
     this.startTimer();
     const pending = this.#pending;
-    if (pending && pending.id !== message.id && Date.now() < pending.until) return;
+    // The deck's answer to our own move, if it declined it, settles that move at once.
+    if (pending && pending.id !== message.id && message.declined !== pending.id && Date.now() < pending.until) return;
     this.#pending = null;
     const index = this.#slides.findIndex((slide) => slide.id === message.id);
     const next = index >= 0 ? index : clampIndex(message.index, this.#slides.length);
@@ -261,8 +262,10 @@ export class MolatPresenter extends EditorElement {
   readonly #onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
     const target = event.target as Element | null;
-    // Buttons, fields and editors keep their own keys.
-    if (target?.closest?.("button, a[href], input, select, textarea, [contenteditable]:not([contenteditable=false])")) return;
+    // Fields and editors keep their own keys. Buttons and links keep only Enter and Space, so a
+    // clicker's arrows and PageDown still move the deck after Start or Next was clicked.
+    if (target?.closest?.("input, select, textarea, [contenteditable]:not([contenteditable=false])")) return;
+    if ((event.key === "Enter" || event.key === " ") && target?.closest?.("button, a[href]")) return;
     const step = slideStep(event);
     if (!step) return;
     event.preventDefault();

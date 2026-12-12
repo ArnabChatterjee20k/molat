@@ -63,6 +63,8 @@ describe("readPresenterMessage", () => {
       { v: "1", type: "hello" },
       { v: 1, type: "constructor" },
       { v: 1, type: "__proto__" },
+      { v: 1, type: "slide", id: "a", index: 0, isOpen: true, declined: "" },
+      { v: 1, type: "slide", id: "a", index: 0, isOpen: true, declined: 7 },
       { v: 1, type: "toString" },
       JSON.parse('{"__proto__": {"v": 1, "type": "hello"}}'),
       inherited,
@@ -80,6 +82,10 @@ describe("readPresenterMessage", () => {
       { v: 1, type: "slide", id: 3, index: 1, isOpen: true },
     ];
     for (const data of hostile) expect(readPresenterMessage(data), JSON.stringify(data) ?? String(data)).toBeNull();
+  });
+
+  test("reads the id of a declined go", () => {
+    expect(readPresenterMessage({ v: 1, type: "slide", id: "a", index: 0, isOpen: true, declined: "b" })).toEqual({ type: "slide", id: "a", index: 0, isOpen: true, declined: "b" });
   });
 
   test("keeps only the fields it knows", () => {
@@ -311,7 +317,7 @@ describe("<molat-presenter>", () => {
     heard.length = 0;
     listener.postMessage(encodePresenterMessage({ type: "go", id: "gone" }));
     await settle();
-    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: true }]);
+    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: true, declined: "gone" }]);
     heard.length = 0;
     // Already there: still an answer, so the presenter's pending move settles.
     listener.postMessage(encodePresenterMessage({ type: "go", id: "plan" }));
@@ -323,8 +329,22 @@ describe("<molat-presenter>", () => {
     heard.length = 0;
     listener.postMessage(encodePresenterMessage({ type: "go", id: "end" }));
     await settle();
-    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: false }]);
+    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: false, declined: "end" }]);
     listener.close();
+  });
+
+  test("a presenter whose move the deck declined goes back to where the deck is", async () => {
+    const { element: presentation, editor } = await mountElement<MolatPresentation>('<molat-presentation presenter-channel="talk"></molat-presentation>');
+    // The presenter reads a document with a slide the deck doesn't have.
+    const { element: presenter } = await mountElement<MolatPresenter>('<molat-presenter channel="talk"></molat-presenter>', { blocks: [...deck.blocks, h("extra", "Extra")] });
+    void editor;
+    presentation.open(2);
+    await settle();
+    expect(presenter.index).toBe(2);
+    presenter.goTo("extra");
+    await settle();
+    expect(presentation.index).toBe(2);
+    expect(presenter.index).toBe(2);
   });
 
   test("notes-type names the speaker-notes block, which the deck never shows", async () => {
@@ -342,7 +362,7 @@ describe("<molat-presenter>", () => {
     presentation.open();
     await settle();
     expect(presentation.slides[0]!.body.map((block) => block.id)).toEqual(["i1"]);
-    expect(presentation.querySelector(".molat-slide-body")!.textContent).not.toContain("Secret");
+    expect(document.querySelector(".molat-presentation .molat-slide-body")!.textContent).toBe("IntroHello");
     expect(presenterPart(presenter, ".molat-presenter-notes-body").textContent).toBe("Secret");
   });
 

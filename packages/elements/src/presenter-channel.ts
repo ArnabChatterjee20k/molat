@@ -5,7 +5,14 @@
  */
 export type PresenterMessage =
   /** Deck → presenter: where the deck is. Sent on every slide change, on open and close, and in answer to `hello`. */
-  | { readonly type: "slide"; readonly id: string | null; readonly index: number; readonly isOpen: boolean }
+  | {
+      readonly type: "slide";
+      readonly id: string | null;
+      readonly index: number;
+      readonly isOpen: boolean;
+      /** In answer to a `go` the deck couldn't follow: that `go`'s id. */
+      readonly declined?: string;
+    }
   /** Presenter → deck: tell me where you are. */
   | { readonly type: "hello" }
   /** Presenter → deck: show the slide with this id. */
@@ -33,7 +40,7 @@ export function readPresenterMessage(data: unknown): PresenterMessage | null {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
   // Only the message's own fields count, never ones inherited through its prototype.
   const message: Record<string, unknown> = Object.create(null);
-  for (const key of ["v", "type", "id", "index", "isOpen"]) {
+  for (const key of ["v", "type", "id", "index", "isOpen", "declined"]) {
     if (Object.hasOwn(data, key)) message[key] = (data as Record<string, unknown>)[key];
   }
   if (message.v !== VERSION) return null;
@@ -43,11 +50,12 @@ export function readPresenterMessage(data: unknown): PresenterMessage | null {
     case "go":
       return isId(message.id) ? { type: "go", id: message.id } : null;
     case "slide": {
-      const { id, index, isOpen } = message;
+      const { id, index, isOpen, declined } = message;
       if (!(id === null || isId(id))) return null;
       if (typeof index !== "number" || !Number.isInteger(index) || index < 0 || index > MAX_INDEX) return null;
       if (typeof isOpen !== "boolean") return null;
-      return { type: "slide", id, index, isOpen };
+      if (declined === undefined) return { type: "slide", id, index, isOpen };
+      return isId(declined) ? { type: "slide", id, index, isOpen, declined } : null;
     }
     default:
       return null;

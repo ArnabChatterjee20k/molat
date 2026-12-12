@@ -27,6 +27,11 @@ export function clampIndex(index: number, length: number): number {
   return Math.max(0, Math.min(index, length - 1));
 }
 
+/** Reads a `notes-type` attribute: the top-level block type that holds speaker notes, default "notes". */
+export function notesType(element: Element): string {
+  return element.getAttribute("notes-type") || "notes";
+}
+
 /** Reads a `heading-level` attribute: 1 to 6, else 1. */
 export function headingLevel(element: Element): number {
   const level = Number(element.getAttribute("heading-level") ?? 1);
