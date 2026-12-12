@@ -130,6 +130,25 @@ describe("<molat-bubble-menu>", () => {
     expect(press.defaultPrevented).toBe(true);
   });
 
+  test("stays open when a press hands focus back to the editor", async () => {
+    const { controller } = setup();
+    const { popover, content } = await mountMenu(controller);
+    controller.select(range("p1", 0, 5));
+    await settle();
+
+    // ui-sdk focuses the pressed toggle; returning focus to the editor reads as focus-out.
+    button(content, "Bold").dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    popover.api.setOpen(false, { reason: "focus-out" });
+    pointer("pointerup");
+    await settle();
+    expect(popover.open).toBe(true);
+
+    // Focus leaving later, with no press, still closes it.
+    popover.api.setOpen(false, { reason: "focus-out" });
+    await settle();
+    expect(popover.open).toBe(false);
+  });
+
   test("the link button hands over to the link popover", async () => {
     const { controller } = setup();
     const { root, popover, content } = await mountMenu(controller);

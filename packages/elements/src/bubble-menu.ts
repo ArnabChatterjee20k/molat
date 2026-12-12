@@ -57,8 +57,27 @@ export class MolatBubbleMenu extends EditorElement {
     this.#content = this.querySelector("ui-popover-content")!;
 
     const popover = this.#popover();
+    // ui-sdk focuses a toolbar toggle when it's pressed, even with the pointer, and the
+    // press then hands focus back to the editor. That isn't the person leaving the menu.
+    let isPressing = false;
+    this.#content.addEventListener(
+      "pointerdown",
+      () => {
+        isPressing = true;
+        // Cleared after the click and the microtask that refocuses the editor.
+        const stop = onPointerRelease(() => {
+          stop();
+          setTimeout(() => (isPressing = false));
+        });
+      },
+      { capture: true },
+    );
     popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
+      if (!value && reason === "focus-out" && isPressing) {
+        event.preventDefault();
+        return;
+      }
       if (!value && reason !== "imperative" && this.controller) {
         this.#dismissedOver = selectionKey(this.controller.selection);
       }
