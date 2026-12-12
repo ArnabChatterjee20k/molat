@@ -24,6 +24,11 @@ interface DocumentRecord extends SyncProgress {
   /** Names this local copy. Clearing deletes the record, so a store still holding the old id writes nothing more. */
   copyId: string;
   keyCheck: StoredBytes | null;
+  /**
+   * Edits a closing tab made that no leader reported counting. Kept apart from `editCount`, which the
+   * leader overwrites, and folded into it by the leader's next save. Absent in records written before.
+   */
+  uncountedEdits?: number;
 }
 
 interface UpdateRecord extends StoredBytes {
@@ -174,18 +179,26 @@ export class LocalStore {
     });
   }
 
-  /** Adds edits to the stored count in one transaction, for a tab that never led. */
-  async addEdits(count: number): Promise<void> {
+  /** Records edits a closing tab made that no leader reported counting; the next leader save folds them in. */
+  async addUncountedEdits(count: number): Promise<void> {
     await this.write([], (tx, record) => {
-      const progress = progressOf(record);
-      tx.objectStore(documentsStore).put({ ...record, ...progress, editCount: progress.editCount + count } satisfies DocumentRecord);
+      const uncountedEdits = Math.min(Number.MAX_SAFE_INTEGER, uncountedOf(record) + count);
+      tx.objectStore(documentsStore).put({ ...record, uncountedEdits } satisfies DocumentRecord);
     });
   }
 
-  async saveProgress(progress: SyncProgress): Promise<void> {
+  /**
+   * Saves the leader's counts, folding in any uncounted edits other tabs recorded, in one transaction.
+   * Returns how many were folded in, for the leader to add to its own count.
+   */
+  async saveProgress(progress: SyncProgress): Promise<number> {
+    let folded = 0;
     await this.write([], (tx, record) => {
-      tx.objectStore(documentsStore).put({ ...record, ...progress } satisfies DocumentRecord);
+      folded = uncountedOf(record);
+      const editCount = Math.min(Number.MAX_SAFE_INTEGER, progress.editCount + folded);
+      tx.objectStore(documentsStore).put({ ...record, ...progress, editCount, uncountedEdits: 0 } satisfies DocumentRecord);
     });
+    return folded;
   }
 
   close(): void {
@@ -280,7 +293,8 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
         if (!isForced) {
           for (const record of records.result as DocumentRecord[]) {
             const { editCount, confirmedCount } = progressOf(record);
-            if (editCount > confirmedCount && pending.size < maxReportedDocuments) pending.add(String(record.documentId));
+            const hasPending = editCount > confirmedCount || uncountedOf(record) > 0;
+            if (hasPending && pending.size < maxReportedDocuments) pending.add(String(record.documentId));
           }
         }
         if (pending.size > 0) return;
@@ -430,6 +444,10 @@ function progressOf(record: DocumentRecord | undefined): SyncProgress {
   const { editCount, confirmedCount, lastSyncedAt } = record ?? emptyRecord("");
   if (!isCount(editCount) || !isCount(confirmedCount)) return { editCount: 0, confirmedCount: 0, lastSyncedAt: null };
   return { editCount, confirmedCount, lastSyncedAt: isCount(lastSyncedAt) ? lastSyncedAt : null };
+}
+
+function uncountedOf(record: DocumentRecord | undefined): number {
+  return isCount(record?.uncountedEdits) ? record.uncountedEdits : 0;
 }
 
 function isCount(value: unknown): value is number {

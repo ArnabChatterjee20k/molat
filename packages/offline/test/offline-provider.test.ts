@@ -489,6 +489,66 @@ describe("OfflineProvider", () => {
     await clearLocalCopy("all", { databaseName: setup.databaseName });
   });
 
+  it("keeps counting and sending a follower's edits while the leader waits to close", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const timing = { ...fastTiming, confirmDelayMs: 100 };
+    const leader = open({ ...setup, url: server.url, timing });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url: server.url, timing, platform: { locks: neverGranted } });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    type(leader, "A");
+    const leaderClosed = leader.destroy();
+    type(follower, "B-edit");
+    await follower.destroy();
+    await leaderClosed;
+    const outcome = await clearLocalCopy("all", { databaseName: setup.databaseName }).then(
+      () => "cleared",
+      (error: { code?: string }) => error.code,
+    );
+    // Whatever happens, a clear that succeeds never loses an edit the server lacks.
+    expect(serverText(server, setup.documentId)).toBe("AB-edit");
+    expect(outcome).toBe("cleared");
+  });
+
+  it("lets a follower sign out right after typing: its destroy waits for the leader's confirmation", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const timing = { ...fastTiming, confirmDelayMs: 100 };
+    const leader = open({ ...setup, url: server.url, timing });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    const follower = open({ ...setup, url: server.url, timing });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    type(follower, "from the follower");
+    await follower.destroy();
+    expect(serverText(server, setup.documentId)).toBe("from the follower");
+    expect(leader.pendingChanges).toBe(0);
+  });
+
+  it("stores a closing follower's unreported edits even when a leader has already stopped listening", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const url = `ws://127.0.0.1:${port}`;
+    const platform = { isOnline: () => false };
+    const leader = open({ ...setup, url, platform });
+    await waitFor(() => leader.isLeader && leader.status === "offline", "offline leader");
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url, platform: { ...platform, locks: neverGranted } });
+    await waitFor(() => follower.status === "offline", "follower heard the leader");
+    const leaderClosed = leader.destroy();
+    type(follower, "only on this device");
+    await follower.destroy();
+    await leaderClosed;
+    await expect(clearLocalCopy("all", { databaseName: setup.databaseName, pendingQueryMs: 0 })).rejects.toMatchObject({
+      code: "pending-changes",
+    });
+    const reopened = open({ ...setup, url, platform });
+    await waitFor(() => reopened.isLeader && reopened.status === "offline", "reopened");
+    await waitFor(() => reopened.pendingChanges === 1, "the edit counted as pending", 1_000);
+    expect(text(reopened.doc)).toBe("only on this device");
+  });
+
   it("makes a second destroy call wait as long as the first", async () => {
     const setup = newSetup();
     const server = await serve();
