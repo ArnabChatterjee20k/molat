@@ -6,10 +6,12 @@
   "description": "Molat's editor UI as custom elements built on @ui-sdk/web.",
   "exports": {
     ".": "./src/index.ts",
+    "./define": "./src/define.ts",
     "./styles.css": "./styles.css"
   },
   "dependencies": {
     "@molat/engine": "*",
+    "@molat/view": "*",
     "@ui-sdk/core": "0.1.0-beta.25",
     "@ui-sdk/web": "0.1.0-beta.25"
   },

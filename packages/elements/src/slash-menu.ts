@@ -14,7 +14,7 @@ type TriggerMenuElement = HTMLElement & {
 /**
  * `<molat-slash-menu>`: typing "/" in the editor lists the blocks it can become,
  * narrowed as you type. Keyboard first, and it opens and closes without animation.
- * Point it at the element people type in with `surface="id"` or the `surface` property.
+ * Point it at the element people type in with `surface="id"` or the `surface` property (an element or an id).
  */
 export class MolatSlashMenu extends EditorElement {
   #surface: HTMLElement | null = null;
@@ -38,8 +38,14 @@ export class MolatSlashMenu extends EditorElement {
     return id ? ((this.getRootNode() as Document).getElementById?.(id) ?? null) : null;
   }
 
-  set surface(surface: HTMLElement | null) {
-    this.#surface = surface;
+  /** An element, or the id of one: frameworks set a `surface="id"` prop as this property. */
+  set surface(surface: HTMLElement | string | null) {
+    if (typeof surface === "string") {
+      this.#surface = null;
+      this.setAttribute("surface", surface);
+    } else {
+      this.#surface = surface;
+    }
     if (this.controller && this.isConnected) this.#connectEditor(this.controller);
   }
 
