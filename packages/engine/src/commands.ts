@@ -845,6 +845,7 @@ function replayUnmapped(
   conflict: (cause: MolatError) => Result<never>,
 ): Result<AppliedTransaction> {
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const mirrors: number[] = [];
   for (let i = own.length - 1; i >= 0; i--) {
     const inverse = invertOperation(own[i]!.applied.op);
@@ -915,6 +916,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   for (const point of selected) point.through(logRange(history, step.start, step.end));
   followTogether(pending, selected, logRange(history, step.end));
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const undone: ChainLink[] = [];
   const mirrors: number[] = [];
   for (const [i, rebase] of pending.entries()) {

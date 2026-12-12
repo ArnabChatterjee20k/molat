@@ -10,6 +10,8 @@ export { createSchema } from "./create-schema.ts";
 export type { Schema } from "./create-schema.ts";
 export { defaultSchema, defaultSchemaSpec } from "./default-schema.ts";
 export { validateDoc } from "./validate.ts";
+export { findUnknownContent } from "./unknown.ts";
+export type { UnknownContent } from "./unknown.ts";
 
 // Documents and blocks.
 export { createBlockId } from "./block-id.ts";
