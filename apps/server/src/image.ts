@@ -104,6 +104,8 @@ const errorStatus: Readonly<Record<string, number>> = {
   "invalid-url": 400,
   "blocked-address": 400,
   "blocked-port": 400,
+  // A provider-host image that redirects off the provider hosts is not one the proxy serves.
+  "blocked-redirect": 404,
   "unsupported-content": 415,
   "too-large": 413,
   timeout: 504,
@@ -163,7 +165,10 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
       const target = parseEmbedUrl(new URL(request.url, "http://localhost").searchParams.get("url") ?? "", policy.ports);
       if (target === null) return refuse("invalid", 400, "invalid-url");
       const key = target.href;
-      if (!isProviderImage(target, providers) && !allowed.has(key)) return refuse("unknown", 404, "unknown-image");
+      const isUnfurled = allowed.has(key);
+      if (!isUnfurled && !isProviderImage(target, providers)) return refuse("unknown", 404, "unknown-image");
+      // Only a signed-in /unfurl chose where an image may redirect; a provider-host image stays on those hosts.
+      const followsRedirect = isUnfurled ? undefined : (next: URL) => isProviderImage(next, providers);
       const cached = cache.get(key);
       if (cached !== undefined) return serve("cached", cached);
       const running = inFlight.get(key);
@@ -186,7 +191,7 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
         promise: slots.run(
           address,
           async () => {
-            const image = await read(target, { ...policy, maxPixels: limits.maxPixels, signal: waitLimit });
+            const image = await read(target, { ...policy, maxPixels: limits.maxPixels, signal: waitLimit, ...(followsRedirect === undefined ? {} : { followsRedirect }) });
             cache.set(key, image, lifetimeMs);
             return image;
           },

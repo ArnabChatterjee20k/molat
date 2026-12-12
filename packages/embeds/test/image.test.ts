@@ -17,7 +17,9 @@ const bytes = (...parts: number[][]) => new Uint8Array(parts.flat());
 
 const png = (width: number, height: number) =>
   bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], u32be(13), ascii("IHDR"), u32be(width), u32be(height), [8, 6, 0, 0, 0], u32be(0));
-const gif = (width: number, height: number) => bytes(ascii("GIF89a"), u16le(width), u16le(height), [0, 0, 0], ascii(";"));
+/** A GIF whose logical screen is `width` × `height`, with one frame covering it unless `frame` says otherwise. */
+const gif = (width: number, height: number, frame = { left: 0, top: 0, width, height }, beforeFrame: number[][] = []) =>
+  bytes(ascii("GIF89a"), u16le(width), u16le(height), [0, 0, 0], ...beforeFrame, [0x2c], u16le(frame.left), u16le(frame.top), u16le(frame.width), u16le(frame.height), [0], [2, 0], ascii(";"));
 /** A JPEG with an APP0 segment before its baseline frame header (SOF0). */
 const jpeg = (width: number, height: number, frameMarker = 0xc0) =>
   bytes([0xff, 0xd8], [0xff, 0xe0], u16be(16), ascii("JFIF"), [0, 1, 1, 0, 0, 1, 0, 1, 0, 0], [0xff, frameMarker], u16be(17), [8], u16be(height), u16be(width), [3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1], [0xff, 0xd9]);
@@ -73,6 +75,50 @@ describe("imageSizeOf", () => {
     const ispe = (width: number, height: number) => box("ispe", [0, 0, 0, 0], u32be(width), u32be(height));
     const file = bytes(box("ftyp", ascii("avif")), box("meta", [0, 0, 0, 0], box("iprp", box("ipco", ispe(64, 64), box("pixi", [0, 0, 0, 0, 1, 8]), ispe(100_000, 100_000), ispe(32, 32)))));
     expect(imageSizeOf(file, "image/avif")).toEqual({ width: 100_000, height: 100_000 });
+  });
+
+  it("holds a GIF to its first frame where that frame reaches past the logical screen", () => {
+    expect(imageSizeOf(gif(1, 1, { left: 0, top: 0, width: 60_000, height: 60_000 }), "image/gif")).toEqual({ width: 60_000, height: 60_000 });
+    expect(imageSizeOf(gif(100, 100, { left: 50, top: 0, width: 100, height: 10 }), "image/gif")).toEqual({ width: 150, height: 100 });
+    // A global colour table (flag 0x80, 2 entries), a graphic control extension and an application extension come first.
+    const colours = bytes(ascii("GIF89a"), u16le(10), u16le(10), [0x80, 0, 0], new Array(6).fill(0));
+    const extensions = [[0x21, 0xf9, 4, 0, 0, 0, 0, 0], [0x21, 0xff, 11, ...ascii("NETSCAPE2.0"), 3, 1, 0, 0, 0]];
+    const frame = [0x2c, ...u16le(0), ...u16le(0), ...u16le(30_000), ...u16le(20), 0, 2, 0, 0x3b];
+    expect(imageSizeOf(bytes([...colours], ...extensions, frame), "image/gif")).toEqual({ width: 30_000, height: 20 });
+  });
+
+  it("refuses a GIF without a frame, or with one it can't reach", () => {
+    expect(imageSizeOf(bytes(ascii("GIF89a"), u16le(10), u16le(10), [0, 0, 0], ascii(";")), "image/gif")).toBeNull();
+    expect(imageSizeOf(gif(10, 10).subarray(0, 18), "image/gif")).toBeNull();
+    expect(imageSizeOf(gif(10, 10, undefined, [[0x21, 0xf9, 200, 0]]), "image/gif")).toBeNull();
+    expect(imageSizeOf(gif(10, 10, undefined, [[0x99]]), "image/gif")).toBeNull();
+  });
+
+  it("refuses an AVIF whose properties run past the number it reads", () => {
+    const ispe = (width: number, height: number) => box("ispe", [0, 0, 0, 0], u32be(width), u32be(height));
+    const fillers = new Array(63).fill(box("pixi", [0, 0, 0, 0, 1, 8]));
+    const file = bytes(box("ftyp", ascii("avif")), box("meta", [0, 0, 0, 0], box("iprp", box("ipco", ispe(64, 64), ...fillers, ispe(100_000, 100_000)))));
+    expect(imageSizeOf(file, "image/avif")).toBeNull();
+    // A malformed property ends the list early, so it is refused too.
+    const cut = bytes(box("ftyp", ascii("avif")), box("meta", [0, 0, 0, 0], box("iprp", box("ipco", ispe(64, 64), [...u32be(4), ...ascii("ispe")]))));
+    expect(imageSizeOf(cut, "image/avif")).toBeNull();
+  });
+
+  it("holds an AVIF's widest and tallest images to the side cap separately", () => {
+    const ispe = (width: number, height: number) => box("ispe", [0, 0, 0, 0], u32be(width), u32be(height));
+    const file = bytes(box("ftyp", ascii("avif")), box("meta", [0, 0, 0, 0], box("iprp", box("ipco", ispe(150, 150), ispe(20_000, 1)))));
+    expect(imageSizeOf(file, "image/avif")).toEqual({ width: 20_000, height: 150 });
+  });
+
+  it("refuses animated AVIF, whose frames are sized outside meta", () => {
+    const properties = box("meta", [0, 0, 0, 0], box("iprp", box("ipco", box("ispe", [0, 0, 0, 0], u32be(10), u32be(10)))));
+    expect(imageSizeOf(bytes(box("ftyp", ascii("avis"), u32be(0), ascii("avif")), properties), "image/avif")).toBeNull();
+    expect(imageSizeOf(bytes(box("ftyp", ascii("avif"), u32be(0), ascii("mif1"), ascii("avis")), properties), "image/avif")).toBeNull();
+    expect(imageSizeOf(bytes(box("ftyp", ascii("avif"), u32be(0), ascii("mif1")), properties, box("moov")), "image/avif")).toBeNull();
+    // A 64-bit box size (mdat) and a last box running to the end are still read past.
+    const large = [...u32be(1), ...ascii("mdat"), ...u32be(0), ...u32be(16)];
+    const toEnd = [...u32be(0), ...ascii("free"), 1, 2, 3];
+    expect(imageSizeOf(bytes(box("ftyp", ascii("avif")), large, properties, toEnd), "image/avif")).toEqual({ width: 10, height: 10 });
   });
 
   it("skips JPEG tables that share the frame-header range", () => {
@@ -169,11 +215,12 @@ describe("fetchImage", () => {
     files.set("/many-pixels.png", { type: "image/png", body: png(10_000, 10_000) });
     files.set("/no-size.png", { type: "image/png", body: png(1, 1).subarray(0, 16) });
     files.set("/heavy.png", { type: "image/png", body: new Uint8Array([...png(10, 10), ...new Array(5000).fill(0)]) });
+    files.set("/to-elsewhere", { type: "text/plain", body: "", status: 302, location: "http://elsewhere.test/photo.png" });
     files.set("/to-internal", { type: "text/plain", body: "", status: 302, location: "http://internal.test/photo.png" });
     server = createServer((request, response) => {
       const file = files.get(new URL(request.url ?? "/", "http://x").pathname);
       if (file === undefined) return void response.writeHead(404).end();
-      response.writeHead(file.status ?? 200, { "content-type": file.type, ...(file.location === undefined ? {} : { location: file.location.replace("internal.test", `internal.test:${port}`) }) });
+      response.writeHead(file.status ?? 200, { "content-type": file.type, ...(file.location === undefined ? {} : { location: file.location.replace(/(internal|elsewhere)\.test/, `$1.test:${port}`) }) });
       response.end(file.body);
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -185,7 +232,7 @@ describe("fetchImage", () => {
     await new Promise((resolve) => server.close(resolve));
   });
 
-  const dns: Record<string, readonly string[]> = { "images.test": ["127.0.0.1"], "internal.test": ["10.0.0.5"], "mapped.test": ["::ffff:192.168.1.1"] };
+  const dns: Record<string, readonly string[]> = { "images.test": ["127.0.0.1"], "internal.test": ["10.0.0.5"], "mapped.test": ["::ffff:192.168.1.1"], "elsewhere.test": ["127.0.0.1"] };
   const options = (extra: ImageFetchOptions = {}): ImageFetchOptions => ({
     ports: [port],
     timeoutMs: 2000,
@@ -224,6 +271,13 @@ describe("fetchImage", () => {
     expect(await failure(fetchImage(at("/photo.png", "internal.test"), options()))).toBe("blocked-address");
     expect(await failure(fetchImage(at("/photo.png", "mapped.test"), options()))).toBe("blocked-address");
     expect(await failure(fetchImage(at("/to-internal"), options()))).toBe("blocked-address");
+  });
+
+  it("follows a redirect only to a URL the caller allows", async () => {
+    expect(await fetchImage(at("/to-elsewhere"), options())).toMatchObject({ width: 640, height: 480 });
+    const stayOnImagesTest = (url: URL) => url.hostname === "images.test";
+    expect(await failure(fetchImage(at("/to-elsewhere"), options({ followsRedirect: stayOnImagesTest })))).toBe("blocked-redirect");
+    expect(await fetchImage(at("/photo.png"), options({ followsRedirect: stayOnImagesTest }))).toMatchObject({ width: 640, height: 480 });
   });
 
   it("stops when its signal aborts", async () => {

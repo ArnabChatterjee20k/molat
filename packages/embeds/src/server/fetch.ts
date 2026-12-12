@@ -11,6 +11,7 @@ export type UnfurlErrorCode =
   | "blocked-address"
   | "blocked-port"
   | "too-many-redirects"
+  | "blocked-redirect"
   | "timeout"
   | "too-large"
   | "unsupported-content"

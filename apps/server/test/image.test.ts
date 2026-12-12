@@ -237,6 +237,7 @@ describe("GET /image", () => {
       ["unsupported-content", 415],
       ["too-large", 413],
       ["blocked-address", 400],
+      ["blocked-redirect", 404],
       ["timeout", 504],
       ["upstream-status", 502],
     ];
@@ -257,6 +258,19 @@ describe("GET /image", () => {
     const { ask, fetchImage } = setup({ limits: { ...roomy, maxBytes: 1234, maxPixels: 5678 } });
     await ask(thumbnail);
     expect(fetchImage.mock.calls[0]![1]).toMatchObject({ maxBytes: 1234, maxPixels: 5678 });
+  });
+
+  it("keeps provider-host fetches on the provider image hosts, and lets /unfurl images redirect anywhere", async () => {
+    const { route, ask, fetchImage } = setup();
+    await ask(thumbnail);
+    const follows = fetchImage.mock.calls[0]![1].followsRedirect;
+    expect(follows).toBeTypeOf("function");
+    expect(follows!(new URL("https://i.ytimg.com/vi/xyz/maxresdefault.jpg"))).toBe(true);
+    expect(follows!(new URL("https://elsewhere.example/photo.png"))).toBe(false);
+    expect(follows!(new URL("http://i.ytimg.com/vi/abc/hqdefault.jpg"))).toBe(false);
+    route.allow({ provider: "link", id: "", url: "https://news.example/story", image: cardImage });
+    await ask(cardImage);
+    expect(fetchImage.mock.calls[1]![1].followsRedirect).toBeUndefined();
   });
 
   it("counts how each request ended, for /metrics", async () => {

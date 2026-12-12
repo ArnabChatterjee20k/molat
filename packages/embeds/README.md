@@ -88,7 +88,7 @@ Every request:
 
 Options: `cache` (any `{ get, set(key, value, ttlSeconds) }`; `memoryCache(maxEntries, now, maxBytes)` for one process, bounded by entries and by bytes), `ttlSeconds` (default one day), `timeoutMs`, `maxBytes`, `maxRedirects`, `ports`, `accessTokens` (oEmbed tokens by provider name, e.g. `{ instagram: "…" }`), `providers`, `signal` (stops the unfurl early), and for tests `resolve` and `isAllowedAddress`.
 
-Errors are `UnfurlError` with a `code`: `invalid-url`, `blocked-address`, `blocked-port`, `too-many-redirects`, `timeout`, `too-large`, `unsupported-content`, `upstream-status`, `network`. The handler answers 400 for the first three, 504 for timeouts and 502 otherwise.
+Errors are `UnfurlError` with a `code`: `invalid-url`, `blocked-address`, `blocked-port`, `too-many-redirects`, `blocked-redirect` (`fetchImage` with `followsRedirect` only), `timeout`, `too-large`, `unsupported-content`, `upstream-status`, `network`. The handler answers 400 for the first three, 504 for timeouts and 502 otherwise.
 
 `createUnfurlHandler` has no caller checks or rate limits; mount it only behind your own. An open unfurl endpoint is a fetch proxy for anyone who finds it.
 
@@ -157,10 +157,14 @@ element.imageSource = (url) => "/image?url=" + encodeURIComponent(url);
 An `<img>` can't send a token, so the route limits *what* it fetches rather than *who* asks:
 
 - **Only known images.** It serves images on a provider's declared image hosts (the `img-src` column below, over https on the default port), and the thumbnail, image and avatar of an `/unfurl` answer, for `MOLAT_IMAGE_CACHE_SECONDS` after that answer. Any other URL gets 404 without a fetch.
+  - A provider-host image may redirect only to another provider image host; a redirect anywhere else gets 404. Images from an `/unfurl` answer follow redirects, since a signed-in caller chose them.
+  - The list of `/unfurl` images lives in each server process's memory. A restart empties it, and with several instances each has its own, so `/image` answers 404 for an image another instance unfurled. Run one instance, route a document's readers to the same instance, or have the client unfurl again when an image fails. An app that stores `EmbedData` and never unfurls again loses its card images once they expire.
 - **The same address checks as `/unfurl`.** Every fetch goes through `fetchPublic`: no private, loopback or metadata addresses, on any redirect.
 - **Only raster images, checked by their bytes.** The first bytes must be PNG, JPEG, GIF, WebP or AVIF, whatever the upstream `Content-Type` says, so HTML and SVG are refused (415).
   - The size declared in the header must be readable, at most 16,384 pixels a side and `MOLAT_IMAGE_MAX_PIXELS` in all (413).
   - The body may be at most `MOLAT_IMAGE_MAX_BYTES` (413).
+  - A GIF's size counts its first frame where that frame reaches past the logical screen, as browsers draw it. An AVIF's widest and tallest images are both held to the caps.
+  - Animated AVIF (the `avis` brand, or a `moov` track) is refused, since its frame sizes live outside the header read here. So is an AVIF with more than 64 boxes on a level or a malformed box.
   - Reading the header is bounded work, tested against hostile files.
 - **Inert answers.** Upstream headers are never copied. Answers carry the checked type, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Referrer-Policy: no-referrer`.
 - **Limits.** Each address (IPv4, or an IPv6 /64) has a budget, and fetches are queued fairly across addresses, as for `/unfurl`.

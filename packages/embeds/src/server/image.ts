@@ -23,6 +23,8 @@ export interface ImageFetchOptions extends FetchPolicy {
   maxSide?: number;
   /** Stops the fetch early, e.g. when nobody waits for it any more. Fails as "timeout". */
   signal?: AbortSignal;
+  /** Whether to follow a redirect to `url`. A redirect it refuses fails as "blocked-redirect". Default: follow all. */
+  followsRedirect?: (url: URL) => boolean;
 }
 
 /**
@@ -40,8 +42,9 @@ export function imageTypeOf(bytes: Uint8Array): string | null {
 
 /**
  * The width and height an image declares in its header, or null when the header is missing,
- * cut short or malformed. Work is bounded: JPEG segments are walked forward only, and the AVIF
- * box search visits at most 64 boxes on each of four levels.
+ * cut short or malformed. A GIF counts its first frame where that reaches past the screen, and an
+ * AVIF its widest and tallest images. Work is bounded: GIF blocks and JPEG segments are walked
+ * forward only, and the AVIF box search visits at most 64 boxes on each of four levels.
  */
 export function imageSizeOf(bytes: Uint8Array, contentType: string): { width: number; height: number } | null {
   switch (contentType) {
@@ -49,7 +52,7 @@ export function imageSizeOf(bytes: Uint8Array, contentType: string): { width: nu
       // IHDR is the first chunk: width and height, big-endian, at 16 and 20.
       return isAscii(bytes, 12, "IHDR") ? sized(u32be(bytes, 16), u32be(bytes, 20)) : null;
     case "image/gif":
-      return sized(u16le(bytes, 6), u16le(bytes, 8));
+      return gifSize(bytes);
     case "image/jpeg":
       return jpegSize(bytes);
     case "image/webp":
@@ -85,7 +88,13 @@ export function isProviderImage(url: URL, providers: readonly EmbedProvider[] = 
 export async function fetchImage(url: URL, options: ImageFetchOptions = {}): Promise<PublicImage> {
   const deadline = AbortSignal.timeout(options.timeoutMs ?? 5000);
   const signal = options.signal === undefined ? deadline : AbortSignal.any([deadline, options.signal]);
-  const response = await fetchPublic(url, { accept: ACCEPTED_TYPES, as: "bytes", signal }, options);
+  const followsRedirect = options.followsRedirect;
+  const stopAt = followsRedirect === undefined ? undefined : (next: URL) => !followsRedirect(next);
+  const response = await fetchPublic(url, { accept: ACCEPTED_TYPES, as: "bytes", signal, ...(stopAt === undefined ? {} : { stopAt }) }, options);
+  // fetchPublic answers a stopped redirect with the URL it would have followed and no bytes.
+  if (stopAt !== undefined && response.bytes.length === 0 && response.contentType === "") {
+    throw new UnfurlError("blocked-redirect", "The image redirects to a host it may not leave for");
+  }
   const contentType = imageTypeOf(response.bytes);
   if (contentType === null) throw new UnfurlError("unsupported-content", "Not a PNG, JPEG, GIF, WebP or AVIF image");
   const size = imageSizeOf(response.bytes, contentType);
@@ -126,6 +135,40 @@ function u32be(bytes: Uint8Array, at: number): number {
 /** A size only when both sides are known and positive. */
 function sized(width: number, height: number): { width: number; height: number } | null {
   return width > 0 && height > 0 ? { width, height } : null;
+}
+
+/**
+ * The logical screen grown to fit the first frame, as browsers draw it. Walks past the global
+ * colour table and extension blocks to the first image descriptor; every step moves forward.
+ */
+function gifSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const screenWidth = u16le(bytes, 6);
+  const screenHeight = u16le(bytes, 8);
+  if (bytes.length < 13) return null;
+  const flags = bytes[10]!;
+  let at = 13 + ((flags & 0x80) !== 0 ? 3 * (2 << (flags & 0x07)) : 0);
+  while (at < bytes.length) {
+    const introducer = bytes[at]!;
+    if (introducer === 0x2c) {
+      // Image descriptor: left, top, width and height.
+      const left = u16le(bytes, at + 1);
+      const top = u16le(bytes, at + 3);
+      const width = u16le(bytes, at + 5);
+      const height = u16le(bytes, at + 7);
+      if (height < 0) return null;
+      return sized(Math.max(screenWidth, left + width), Math.max(screenHeight, top + height));
+    }
+    if (introducer !== 0x21 || at + 2 > bytes.length) return null;
+    // Extension: introducer, label, then data sub-blocks until an empty one.
+    at += 2;
+    while (true) {
+      if (at >= bytes.length) return null;
+      const length = bytes[at]!;
+      at += 1 + length;
+      if (length === 0) break;
+    }
+  }
+  return null;
 }
 
 /** Walks JPEG segments to the first frame header. Every step moves forward, so this is linear. */
@@ -178,39 +221,66 @@ function webpSize(bytes: Uint8Array): { width: number; height: number } | null {
 }
 
 /**
- * The largest `ispe` (image spatial extents) property in meta → iprp → ipco. A file can hold several,
- * for the primary item, alpha, thumbnails or grid tiles; the largest is what the caps must hold for.
- * Visits at most 64 boxes on each level.
+ * The widest and tallest `ispe` (image spatial extents) properties in meta → iprp → ipco. A file can
+ * hold several, for the primary item, alpha, thumbnails or grid tiles; the caps must hold for each.
+ * Fails closed: refuses animated files (`avis` brand or a `moov` box), whose frames are sized in
+ * tracks, and any level with more than 64 boxes or a malformed one, since what follows is unseen.
  */
 function avifSize(bytes: Uint8Array): { width: number; height: number } | null {
-  let start = 0;
-  let end = bytes.length;
+  const top = childBoxes(bytes, 0, bytes.length);
+  const fileType = top?.[0];
+  if (top === null || fileType?.name !== "ftyp" || top.some((child) => child.name === "moov")) return null;
+  // ftyp: major brand, minor version, then compatible brands.
+  for (let at = fileType.start; at + 4 <= fileType.end; at += at === fileType.start ? 8 : 4) {
+    if (isAscii(bytes, at, "avis")) return null;
+  }
+  let children = top;
   for (const name of ["meta", "iprp", "ipco"]) {
-    const found = childBoxes(bytes, start, end).find((child) => child.name === name);
+    const found = children.find((child) => child.name === name);
     if (found === undefined) return null;
     // meta is a full box: version and flags take 4 bytes before its children.
-    start = name === "meta" ? found.start + 4 : found.start;
-    end = found.end;
+    const next = childBoxes(bytes, name === "meta" ? found.start + 4 : found.start, found.end);
+    if (next === null) return null;
+    children = next;
   }
-  let largest: { width: number; height: number } | null = null;
-  for (const child of childBoxes(bytes, start, end)) {
+  let width = 0;
+  let height = 0;
+  for (const child of children) {
     // ispe: version and flags, then width and height.
-    if (child.name !== "ispe" || child.start + 12 > child.end) continue;
+    if (child.name !== "ispe") continue;
+    if (child.start + 12 > child.end) return null;
     const size = sized(u32be(bytes, child.start + 4), u32be(bytes, child.start + 8));
     if (size === null) return null;
-    if (largest === null || size.width * size.height > largest.width * largest.height) largest = size;
+    width = Math.max(width, size.width);
+    height = Math.max(height, size.height);
   }
-  return largest;
+  return sized(width, height);
 }
 
-/** The first 64 boxes between `start` and `end`: name and content range. Stops at a malformed box. */
-function childBoxes(bytes: Uint8Array, start: number, end: number): Array<{ name: string; start: number; end: number }> {
+/**
+ * Every box between `start` and `end`: name and content range. Null past 64 boxes or at a malformed
+ * one, so a caller never decides on a partial list. Reads 64-bit sizes and a last box that runs to `end`.
+ */
+function childBoxes(bytes: Uint8Array, start: number, end: number): Array<{ name: string; start: number; end: number }> | null {
   const boxes: Array<{ name: string; start: number; end: number }> = [];
   let at = start;
-  while (boxes.length < 64 && at + 8 <= end) {
-    const size = u32be(bytes, at);
-    if (size < 8 || at + size > end) break;
-    boxes.push({ name: String.fromCharCode(bytes[at + 4]!, bytes[at + 5]!, bytes[at + 6]!, bytes[at + 7]!), start: at + 8, end: at + size });
+  while (at < end) {
+    if (boxes.length === 64 || at + 8 > end) return null;
+    const name = String.fromCharCode(bytes[at + 4]!, bytes[at + 5]!, bytes[at + 6]!, bytes[at + 7]!);
+    let size = u32be(bytes, at);
+    let header = 8;
+    if (size === 1) {
+      // A 64-bit size follows the name.
+      const high = u32be(bytes, at + 8);
+      const low = u32be(bytes, at + 12);
+      if (high < 0 || low < 0) return null;
+      size = high * 0x100000000 + low;
+      header = 16;
+    } else if (size === 0) {
+      size = end - at;
+    }
+    if (size < header || at + size > end) return null;
+    boxes.push({ name, start: at + header, end: at + size });
     at += size;
   }
   return boxes;
