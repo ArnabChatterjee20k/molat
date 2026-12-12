@@ -3,8 +3,8 @@
 import { ModelProviderError } from "./errors.ts";
 import type { ModelEvent, ModelProvider, ModelRequest, TokenUsage } from "./model.ts";
 
-/** An output limit every supported model accepts, for a model whose own maximum is unknown. */
-const outputLimitAnyModelAccepts = 8192;
+/** The output limit, under a budget, for a model whose maximum is not configured. Every supported model accepts it. */
+const unknownModelOutputLimit = 8192;
 
 /** Tokens one model call used, and which provider and model used them. */
 export type UsageRecord = TokenUsage & { provider: string; model: string };
@@ -66,24 +66,29 @@ export type MeteredProviderOptions = {
   workspaceId: string;
   ledger: UsageLedger;
   budget?: UsageBudget;
+  /** Maximum output tokens per model id, for models other than the provider's default. Used only under a budget. */
+  outputLimits?: Record<string, number>;
 };
 
 /**
  * Wraps a provider so every call's usage is recorded in the ledger under the workspace.
  *
- * With a budget, each call first holds its output limit in the ledger, lowered to what is left
- * after recorded usage and other calls' holds. The limit is the caller's `maxOutputTokens`, else
- * the provider's `defaultOutputLimit` for its default model, else 8192 for any other model (whose
- * maximum is unknown, so a lowered limit must be one every model accepts). The request is sent
- * unchanged unless the budget lowered the limit, so a large budget never changes output length.
- * If the provider rejects a limit the budget set, the error says so. The hold shrinks as output is
- * recorded and the rest is released when the call ends. A call ends with `stop: budget_exceeded`
- * when nothing is left to hold, or mid-stream once recorded usage reaches the cap (the request
- * is aborted). Prompts are not held, since their size is known only from the provider's report,
- * so concurrent calls can overshoot by their prompts.
+ * A budget is a hard cap. Under a budget every call is sent an explicit output limit, and the
+ * same amount is held in the ledger first: the smallest of the caller's `maxOutputTokens`, the
+ * model's maximum, and what is left after recorded usage and other calls' holds. The model's
+ * maximum comes from `outputLimits`, or the provider's `defaultOutputLimit` for its default
+ * model. For any other model it is 8192, so output from a model missing from `outputLimits` is
+ * cut at 8192 tokens, reasoning included: configure `outputLimits` for the models you use.
+ * The hold shrinks as output is recorded and the rest is released when the call ends. A call
+ * ends with `stop: budget_exceeded` when nothing is left to hold, or mid-stream once recorded
+ * usage reaches the cap (the request is aborted). If the provider rejects the limit the budget
+ * set, the error says so. Prompts are not held, since their size is known only from the
+ * provider's report, so concurrent calls can overshoot by their prompts.
+ *
+ * Without a budget, requests are sent unchanged and usage is only recorded.
  */
 export function meterProvider(provider: ModelProvider, options: MeteredProviderOptions): ModelProvider {
-  const { workspaceId, ledger, budget } = options;
+  const { workspaceId, ledger, budget, outputLimits } = options;
 
   return {
     name: provider.name,
@@ -91,8 +96,9 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
     defaultOutputLimit: provider.defaultOutputLimit,
     async *stream(request: ModelRequest): AsyncGenerator<ModelEvent> {
       const model = request.model ?? provider.defaultModel;
-      const isDefaultModel = request.model === undefined || request.model === provider.defaultModel;
-      const wanted = request.maxOutputTokens ?? (isDefaultModel ? provider.defaultOutputLimit : outputLimitAnyModelAccepts);
+      const modelLimit =
+        outputLimits?.[model] ?? (model === provider.defaultModel ? provider.defaultOutputLimit : unknownModelOutputLimit);
+      const wanted = Math.min(request.maxOutputTokens ?? modelLimit, modelLimit);
       const granted = budget ? await ledger.hold(workspaceId, wanted, budget.maxTokens) : 0;
       let held = granted;
       if (budget && granted === 0) {
@@ -104,12 +110,12 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
         const controller = new AbortController();
         const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal;
         const metered: ModelRequest = { ...request, signal };
-        const budgetLoweredLimit = budget !== undefined && granted < wanted;
-        if (budget && (request.maxOutputTokens !== undefined || budgetLoweredLimit)) metered.maxOutputTokens = granted;
+        const budgetSetLimit = budget !== undefined && granted !== request.maxOutputTokens;
+        if (budget) metered.maxOutputTokens = granted;
 
         // Usage events are running totals for this call; the ledger gets the increments.
         let reported: TokenUsage = { inputTokens: 0, outputTokens: 0 };
-        for await (const event of explainRejectedLimit(provider.stream(metered), budgetLoweredLimit ? granted : undefined)) {
+        for await (const event of explainRejectedLimit(provider.stream(metered), budgetSetLimit ? granted : undefined)) {
           if (event.type !== "usage") {
             yield event;
             continue;
@@ -156,7 +162,7 @@ async function* explainRejectedLimit(events: AsyncIterable<ModelEvent>, limit: n
       provider: error.provider,
       ...(error.status !== undefined ? { status: error.status } : {}),
       message: `${error.message.slice(error.provider.length + 2)} (the workspace budget set the output limit to ${limit})`,
-      fix: "Pass maxOutputTokens within the model's output maximum, or set the provider's defaultOutputLimit to the default model's maximum.",
+      fix: "Set the model's maximum in outputLimits (or the provider's defaultOutputLimit for its default model), or pass maxOutputTokens within it.",
     });
   }
 }

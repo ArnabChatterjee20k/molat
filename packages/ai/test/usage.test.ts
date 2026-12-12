@@ -68,17 +68,6 @@ describe("meterProvider", () => {
     expect(fake.calls[0]?.body.max_tokens).toBe(8192);
   });
 
-  it("leaves Gemini and OpenAI at their own default output limit when the budget is large", async () => {
-    const gemini = fakeFetch(fixture("gemini-text.sse"), { maxOutputLimit: 65_536 });
-    const openai = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 128_000 });
-    const options = { workspaceId: "ws_1", ledger: new MemoryUsageLedger(), budget: { maxTokens: 2_000_000 } };
-    await collect(meterProvider(createGeminiProvider({ apiKey: "k", fetch: gemini.fetch }), options).stream(request));
-    await collect(meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: openai.fetch }), options).stream(request));
-    // Same body as without a budget: the model's own default applies, reasoning included.
-    expect(gemini.calls[0]?.body.generationConfig).toBeUndefined();
-    expect(openai.calls[0]?.body).not.toHaveProperty("max_completion_tokens");
-  });
-
   it("lowers Gemini's limit to the remaining budget once that is below the model default", async () => {
     const ledger = new MemoryUsageLedger();
     await ledger.record("ws_1", { inputTokens: 80_000, outputTokens: 0, provider: "gemini", model: "m" });
@@ -90,34 +79,6 @@ describe("meterProvider", () => {
     });
     await collect(metered.stream(request));
     expect(fake.calls[0]?.body.generationConfig).toEqual({ maxOutputTokens: 20_000 });
-  });
-
-  it("uses a server's own defaultOutputLimit, as set for a smaller OpenAI-compatible model", async () => {
-    const ledger = new MemoryUsageLedger();
-    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 8192 });
-    const groq = createOpenAICompatibleProvider({ name: "groq", apiKey: "k", defaultOutputLimit: 8192, fetch: fake.fetch });
-    expect(groq.defaultOutputLimit).toBe(8192);
-    const metered = meterProvider(groq, { workspaceId: "ws_1", ledger, budget: { maxTokens: 12_000 } });
-    await collect(metered.stream(request)); // 8192 fits: no limit sent
-    await collect(metered.stream(request)); // 18 used, 11982 left: still fits
-    await ledger.record("ws_1", { inputTokens: 7000, outputTokens: 0, provider: "groq", model: "m" });
-    await collect(metered.stream(request)); // 4964 left: lowered
-    expect(fake.calls.map((call) => call.body.max_completion_tokens)).toEqual([undefined, undefined, 12_000 - 36 - 7000]);
-  });
-
-  it("does not lower the limit from the default model's maximum for another model", async () => {
-    const ledger = new MemoryUsageLedger();
-    await ledger.record("ws_1", { inputTokens: 940_000, outputTokens: 0, provider: "openai", model: "m" });
-    // A model whose output maximum (32K) is below what is left (60K) and below the default model's (128K).
-    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 32_000 });
-    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
-      workspaceId: "ws_1",
-      ledger,
-      budget: { maxTokens: 1_000_000 },
-    });
-    const events = await collect(metered.stream({ ...request, model: "gpt-small" }));
-    expect(events.at(-1)).toMatchObject({ type: "stop", reason: "end" });
-    expect(fake.calls[0]?.body).not.toHaveProperty("max_completion_tokens");
   });
 
   it("lowers another model's limit only below a value every model accepts", async () => {
@@ -148,6 +109,80 @@ describe("meterProvider", () => {
     expect(error.code).toBe("bad_request");
     expect(error.message).toContain("the workspace budget set the output limit to 5000");
     expect(error.fix).toContain("maxOutputTokens");
+  });
+
+  it("always sends the default model's own limit under a budget, which matches its maximum", async () => {
+    const gemini = fakeFetch(fixture("gemini-text.sse"), { maxOutputLimit: 65_536 });
+    const openai = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 128_000 });
+    const options = { workspaceId: "ws_1", ledger: new MemoryUsageLedger(), budget: { maxTokens: 2_000_000 } };
+    await collect(meterProvider(createGeminiProvider({ apiKey: "k", fetch: gemini.fetch }), options).stream(request));
+    await collect(meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: openai.fetch }), options).stream(request));
+    expect(gemini.calls[0]?.body.generationConfig).toEqual({ maxOutputTokens: 65_536 });
+    expect(openai.calls[0]?.body.max_completion_tokens).toBe(128_000);
+  });
+
+  it("changes nothing without a budget", async () => {
+    const fake = fakeFetch(fixture("openai-text.sse"));
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger: new MemoryUsageLedger(),
+      outputLimits: { "gpt-small": 32_000 },
+    });
+    await collect(metered.stream(request));
+    await collect(metered.stream({ ...request, model: "gpt-small" }));
+    expect(fake.calls.map((call) => call.body.max_completion_tokens)).toEqual([undefined, undefined]);
+  });
+
+  it("is a hard cap for another model: 50K left of 100K caps a configured model at 50K", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 50_000, outputTokens: 0, provider: "openai", model: "m" });
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 128_000 });
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 100_000 },
+      outputLimits: { "gpt-big": 128_000 },
+    });
+    await collect(metered.stream({ ...request, model: "gpt-big" }));
+    expect(fake.calls[0]?.body.max_completion_tokens).toBe(50_000);
+  });
+
+  it("caps a configured model at its own limit when more budget is left", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 940_000, outputTokens: 0, provider: "openai", model: "m" });
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 32_000 });
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 1_000_000 },
+      outputLimits: { "gpt-small": 32_000 },
+    });
+    await collect(metered.stream({ ...request, model: "gpt-small", maxOutputTokens: 100_000 }));
+    expect(fake.calls[0]?.body.max_completion_tokens).toBe(32_000);
+  });
+
+  it("caps an unconfigured model at 8192 under a budget, so it cannot overshoot", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 50_000, outputTokens: 0, provider: "openai", model: "m" });
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 32_000 });
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 100_000 },
+    });
+    await collect(metered.stream({ ...request, model: "gpt-unknown" }));
+    expect(fake.calls[0]?.body.max_completion_tokens).toBe(8192);
+  });
+
+  it("uses a server's own defaultOutputLimit, as set for a smaller OpenAI-compatible model", async () => {
+    const ledger = new MemoryUsageLedger();
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 8192 });
+    const groq = createOpenAICompatibleProvider({ name: "groq", apiKey: "k", defaultOutputLimit: 8192, fetch: fake.fetch });
+    const metered = meterProvider(groq, { workspaceId: "ws_1", ledger, budget: { maxTokens: 12_000 } });
+    await collect(metered.stream(request));
+    await ledger.record("ws_1", { inputTokens: 7000, outputTokens: 0, provider: "groq", model: "m" });
+    await collect(metered.stream(request)); // 12000 - 18 - 7000 = 4982 left
+    expect(fake.calls.map((call) => call.body.max_completion_tokens)).toEqual([8192, 4982]);
   });
 
   it("caps output to a small remaining budget even when the caller set no limit", async () => {
