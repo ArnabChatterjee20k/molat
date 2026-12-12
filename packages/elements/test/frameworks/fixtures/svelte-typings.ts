@@ -9,7 +9,7 @@ declare const controller: EditorController;
 declare const doc: Doc;
 
 export const accepted: EditorProps = { controller, docChangeDelay: 200, "onmolat-change": (event) => event.detail.docChanged };
-export const acceptedDoc: EditorProps = { doc, value: '{"blocks":[]}', "onmolat-error": (event) => event.detail.code };
+export const acceptedDoc: EditorProps = { doc, value: "", "onmolat-error": (event) => event.detail.code };
 
 // @ts-expect-error a controller is an EditorController, not a string
 export const wrongController: EditorProps = { controller: "nope" };

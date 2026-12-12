@@ -541,6 +541,14 @@ describe("<molat-editor> with no controller", () => {
     expect(shown(element)).toBe("ab");
   });
 
+  it("treats its own controller set back as `controller` as no explicit controller", () => {
+    const element = editor((element) => (element.doc = paragraphs("one")));
+    element.controller = element.controller; // a host sharing editor.controller with every molat-* element
+    element.doc = paragraphs("two");
+    expect(shown(element)).toBe("two");
+    expect(docText(element.controller!.doc)).toBe("two");
+  });
+
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
     const element = editor((element) => (element.doc = paragraphs("hi")));
     element.controller!.focus();

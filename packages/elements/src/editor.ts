@@ -67,6 +67,8 @@ export class MolatEditor extends ElementBase {
   #explicitController: EditorController | null = null;
   /** The element's own editor, made from `doc`, `value` or nothing. */
   #ownController: EditorController | null = null;
+  /** Every own editor this element has made. */
+  #ownControllers = new WeakSet<EditorController>();
   /** The controller the view shows (or will, once the element is in the page). */
   #controller: EditorController | null = null;
   #schema: Schema | undefined;
@@ -102,7 +104,8 @@ export class MolatEditor extends ElementBase {
   }
 
   set controller(controller: EditorController | null) {
-    this.#explicitController = controller ?? null;
+    // One of its own editors set back (a host sharing editor.controller with every element) isn't explicit.
+    this.#explicitController = controller && !this.#ownControllers.has(controller) ? controller : null;
     this.#show();
   }
 
@@ -347,6 +350,7 @@ export class MolatEditor extends ElementBase {
       get: (target, key) => (key === "rectOf" ? rectOf : key === "focus" ? focus : Reflect.get(target, key)),
     });
     this.#ownController = controller;
+    this.#ownControllers.add(controller);
     return true;
   }
 

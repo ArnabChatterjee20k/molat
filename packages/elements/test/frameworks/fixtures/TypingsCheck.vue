@@ -9,7 +9,7 @@ defineProps<{ controller: EditorController; doc: Doc }>();
 <template>
   <molat-editor :controller.prop="controller" :doc-change-delay="200" @molat-change="(event) => event.detail.docChanged" />
   <molat-editor @molat-doc-change="(event) => event.detail.doc.blocks" class="doc" />
-  <molat-editor :doc.prop="doc" value='{"blocks":[]}' @molat-error="(event) => event.detail.code" />
+  <molat-editor :doc.prop="doc" value="" @molat-error="(event) => event.detail.code" />
   <molat-toolbar :controller.prop="controller" link-popover="links" />
   <!-- @vue-expect-error a controller is an EditorController, not a string -->
   <molat-editor controller="nope" />

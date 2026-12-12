@@ -8,6 +8,6 @@
 
 <molat-editor {controller} docChangeDelay={200} onmolat-change={(event) => event.detail.docChanged}></molat-editor>
 <molat-editor onmolat-doc-change={(event) => event.detail.doc.blocks} doc-change-delay="200" class="doc"></molat-editor>
-<molat-editor {doc} value={'{"blocks":[]}'} onmolat-error={(event) => event.detail.code}></molat-editor>
+<molat-editor {doc} value="" onmolat-error={(event) => event.detail.code}></molat-editor>
 <molat-toolbar {controller} link-popover="links"></molat-toolbar>
 <molat-slash-menu {controller} surface="notes"></molat-slash-menu>

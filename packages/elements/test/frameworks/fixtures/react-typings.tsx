@@ -12,7 +12,7 @@ export const accepted = [
   <molat-slash-menu controller={controller} surface="notes" />,
   <molat-editor ref={(editor) => void editor?.view?.focus()} />,
   <molat-editor doc={doc} onmolat-error={(event) => event.detail.code} />,
-  <molat-editor value='{"blocks":[]}' />,
+  <molat-editor value="" />,
 ];
 
 export const rejected = [
