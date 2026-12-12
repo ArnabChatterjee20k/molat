@@ -1,4 +1,4 @@
-import type { ConnectionState } from "./connection.ts";
+import { maxMessageBytes, type ConnectionState } from "./connection.ts";
 
 /** What the connection-owning tab tells the others about sync. */
 export interface SharedSyncState {
@@ -23,6 +23,52 @@ export type TabMessage =
   | { type: "leader-query" }
   | { type: "leader-resign"; tabId: string };
 
+const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
+  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "closed",
+]);
+
+function isBytes(value: unknown): value is Uint8Array {
+  return value instanceof Uint8Array && value.byteLength <= maxMessageBytes;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Messages come from any script on the origin, so each field is checked before use. */
+export function isTabMessage(value: unknown): value is TabMessage {
+  if (typeof value !== "object" || value === null) return false;
+  const message = value as Record<string, unknown>;
+  switch (message.type) {
+    case "update":
+      return isBytes(message.update) && typeof message.isEdit === "boolean";
+    case "sync-request":
+      return typeof message.tabId === "string" && isBytes(message.stateVector);
+    case "sync-reply":
+      return typeof message.to === "string" && isBytes(message.update) && isBytes(message.stateVector);
+    case "awareness":
+      return isBytes(message.update) && typeof message.isFromTab === "boolean";
+    case "sync-state": {
+      const state = message.state as Record<string, unknown> | null;
+      if (typeof state !== "object" || state === null) return false;
+      return (
+        typeof state.connection === "string" &&
+        connectionStates.has(state.connection) &&
+        isCount(state.pendingChanges) &&
+        (state.lastSyncedAt === null || isCount(state.lastSyncedAt))
+      );
+    }
+    case "sync-state-request":
+    case "leader-query":
+      return true;
+    case "leader-heartbeat":
+    case "leader-resign":
+      return typeof message.tabId === "string";
+    default:
+      return false;
+  }
+}
+
 /** A BroadcastChannel for one document, shared by its tabs. */
 export class TabChannel {
   private readonly channel: BroadcastChannel;
@@ -31,9 +77,15 @@ export class TabChannel {
   constructor(Channel: typeof BroadcastChannel, name: string) {
     this.channel = new Channel(name);
     this.channel.onmessage = (event: MessageEvent) => {
-      const message = event.data as TabMessage;
-      if (typeof message !== "object" || message === null || typeof message.type !== "string") return;
-      for (const listener of this.listeners) listener(message);
+      const message: unknown = event.data;
+      if (!isTabMessage(message)) return;
+      for (const listener of this.listeners) {
+        try {
+          listener(message);
+        } catch {
+          // Well-formed but unusable (e.g. bytes that aren't a Yjs update): ignore it, keep the channel alive.
+        }
+      }
     };
   }
 

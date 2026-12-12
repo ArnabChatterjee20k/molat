@@ -88,7 +88,7 @@ export class LocalStore {
             updateCount = count.result;
             const stored = get.result as DocumentRecord | undefined;
             record = { ...emptyRecord(documentId, newCopyId), ...stored };
-            if (!record.copyId) record.copyId = newCopyId;
+            if (typeof record.copyId !== "string" || record.copyId === "") record.copyId = newCopyId;
             if (!record.keyCheck && newKeyCheck && updateCount === 0) record.keyCheck = newKeyCheck;
             documents.put(record);
           };
@@ -96,7 +96,7 @@ export class LocalStore {
         return () => ({ record: record!, updateCount });
       });
       if (record.keyCheck) {
-        if (!key || !(await isKeyCheckValid(record.keyCheck, key, documentId))) {
+        if (!isStoredBytes(record.keyCheck) || !key || !(await isKeyCheckValid(record.keyCheck, key, documentId))) {
           throw new LocalStoreError("unreadable", "the local copy was encrypted with a different key");
         }
       } else if (key && updateCount > 0) {
@@ -112,11 +112,23 @@ export class LocalStore {
   /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
   async load(): Promise<LoadedDocument> {
     const { records, record } = await this.readAll();
+    return { updates: await this.openAll(records), progress: progressOf(record) };
+  }
+
+  /** Decrypts and checks every record. Throws "unreadable" for one that is malformed, tampered with or under another key. */
+  private async openAll(records: UpdateRecord[]): Promise<Uint8Array[]> {
     try {
-      const updates = await Promise.all(records.map((stored) => open(stored, this.key, this.documentId)));
-      return { updates, progress: progressOf(record) };
+      const updates = await Promise.all(
+        records.map((stored) => {
+          if (!isStoredBytes(stored)) throw new Error("malformed record");
+          return open(stored, this.key, this.documentId);
+        }),
+      );
+      // Decoded once here (linear in size), so a corrupt update can't throw later from deep inside Yjs.
+      for (const update of updates) Y.decodeUpdate(update);
+      return updates;
     } catch (error) {
-      throw new LocalStoreError("unreadable", "a stored update could not be decrypted", { cause: error });
+      throw new LocalStoreError("unreadable", "a stored update could not be read", { cause: error });
     }
   }
 
@@ -135,12 +147,7 @@ export class LocalStore {
     const { keys, records } = await this.readAll();
     if (records.length === 0 && !extra) return;
     if (records.length === 1 && !extra) return;
-    let updates: Uint8Array[];
-    try {
-      updates = await Promise.all(records.map((stored) => open(stored, this.key, this.documentId)));
-    } catch (error) {
-      throw new LocalStoreError("unreadable", "a stored update could not be decrypted", { cause: error });
-    }
+    const updates = await this.openAll(records);
     if (extra) updates.push(extra);
     const snapshot = await seal(Y.mergeUpdates(updates), this.key, this.documentId);
     await this.write([updatesStore], (tx) => {
@@ -346,7 +353,19 @@ function emptyRecord(documentId: string, copyId = ""): DocumentRecord {
   return { documentId, copyId, keyCheck: null, editCount: 0, confirmedCount: 0, lastSyncedAt: null };
 }
 
+/** Progress from a stored record; anything malformed reads as none. */
 function progressOf(record: DocumentRecord | undefined): SyncProgress {
   const { editCount, confirmedCount, lastSyncedAt } = record ?? emptyRecord("");
-  return { editCount, confirmedCount, lastSyncedAt };
+  if (!isCount(editCount) || !isCount(confirmedCount)) return { editCount: 0, confirmedCount: 0, lastSyncedAt: null };
+  return { editCount, confirmedCount, lastSyncedAt: isCount(lastSyncedAt) ? lastSyncedAt : null };
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isStoredBytes(value: unknown): value is StoredBytes {
+  if (typeof value !== "object" || value === null) return false;
+  const { iv, bytes } = value as Record<string, unknown>;
+  return bytes instanceof Uint8Array && (iv === null || (iv instanceof Uint8Array && iv.byteLength === 12));
 }

@@ -2,11 +2,17 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import type { WebSocketConstructor } from "./platform.ts";
 
 /** Message tags on the wire, as molat-server reads them: a varUint tag, then the y-protocols payload. */
 export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
+
+/** The largest message, update or state vector accepted from the server or another tab. */
+export const maxMessageBytes = 64 * 1024 * 1024;
+
+/** Deepest nesting accepted in a presence state; deeper JSON would overflow the stack when re-encoded. */
+const maxPresenceDepth = 64;
 
 /** Close codes molat-server sends besides the standard ones. */
 export const closeCode = { malformedMessage: 4400, authorizationExpired: 4401, readOnly: 4403 } as const;
@@ -189,30 +195,42 @@ export class ServerConnection {
   private onMessage(message: Uint8Array): void {
     this.lastHeardAt = Date.now();
     try {
+      if (message.byteLength > maxMessageBytes) throw new Error("message too large");
       const decoder = decoding.createDecoder(message);
       const type = decoding.readVarUint(decoder);
-      if (type === messageType.sync) {
-        const reply = encoding.createEncoder();
-        encoding.writeVarUint(reply, messageType.sync);
-        const syncType = syncProtocol.readSyncMessage(decoder, reply, this.options.doc, this.options.serverOrigin);
-        if (syncType === syncProtocol.messageYjsSyncStep1) {
-          // The server's state vector: send everything it lacks, then ask it to confirm.
-          this.send(encoding.toUint8Array(reply));
-          this.hasAnsweredServer = true;
-          this.announcePresence();
-          this.requestReply(this.options.editCount());
-        } else if (syncType === syncProtocol.messageYjsSyncStep2) {
-          this.onReply();
-        }
-      } else if (type === messageType.awareness) {
-        const update = decoding.readVarUint8Array(decoder);
-        awarenessProtocol.applyAwarenessUpdate(this.options.awareness, update, this.options.serverOrigin);
-        this.options.onRemoteAwareness(update);
-      }
+      if (type === messageType.sync) this.onSyncMessage(decoder);
+      else if (type === messageType.awareness) this.onAwarenessMessage(decoding.readVarUint8Array(decoder));
+      // Other tags (e.g. a future one) are ignored, as y-protocols peers do.
     } catch {
       // A message we can't read: reconnect and let the handshake repair the state.
       this.socket?.close(closeCode.malformedMessage, "malformed message");
     }
+  }
+
+  /** Throws on anything malformed; the caller drops the connection. */
+  private onSyncMessage(decoder: decoding.Decoder): void {
+    const syncType = decoding.readVarUint(decoder);
+    const payload = decoding.readVarUint8Array(decoder);
+    const { doc, serverOrigin } = this.options;
+    if (syncType === syncProtocol.messageYjsSyncStep1) {
+      // The server's state vector: send everything it lacks, then ask it to confirm.
+      const update = Y.encodeStateAsUpdate(doc, readStateVector(payload));
+      this.send(syncMessage(syncProtocol.messageYjsSyncStep2, update));
+      this.hasAnsweredServer = true;
+      this.announcePresence();
+      this.requestReply(this.options.editCount());
+    } else if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
+      applyRemoteUpdate(doc, payload, serverOrigin);
+      if (syncType === syncProtocol.messageYjsSyncStep2) this.onReply();
+    } else {
+      throw new Error("unknown sync message");
+    }
+  }
+
+  private onAwarenessMessage(update: Uint8Array): void {
+    awarenessUpdateClients(update);
+    awarenessProtocol.applyAwarenessUpdate(this.options.awareness, update, this.options.serverOrigin);
+    this.options.onRemoteAwareness(update);
   }
 
   /** Sends this browser's tabs' presence; the server drops a connection's presence when it closes. */
@@ -318,6 +336,75 @@ export class ServerConnection {
     this.state = state;
     this.options.onState(state);
   }
+}
+
+function syncMessage(syncType: number, payload: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.sync);
+  encoding.writeVarUint(encoder, syncType);
+  encoding.writeVarUint8Array(encoder, payload);
+  return encoding.toUint8Array(encoder);
+}
+
+/** Checks a state vector from outside this tab, throwing on anything malformed. */
+export function readStateVector(bytes: Uint8Array): Uint8Array {
+  const decoder = decoding.createDecoder(bytes);
+  for (let count = decoding.readVarUint(decoder); count > 0; count--) {
+    decoding.readVarUint(decoder); // client
+    decoding.readVarUint(decoder); // clock
+  }
+  if (decoding.hasContent(decoder)) throw new Error("trailing bytes in state vector");
+  return bytes;
+}
+
+/**
+ * Applies an update from outside this tab. It is fully decoded first (linear in its size),
+ * so a malformed one throws before anything is applied.
+ */
+export function applyRemoteUpdate(doc: Y.Doc, update: Uint8Array, origin: unknown): void {
+  if (update.byteLength > maxMessageBytes) throw new Error("update too large");
+  Y.decodeUpdate(update);
+  Y.applyUpdate(doc, update, origin);
+}
+
+/**
+ * The client ids a presence update is about. Throws on malformed input, trailing bytes,
+ * a state that isn't JSON, or one nested deeper than `maxPresenceDepth`, before anything is applied.
+ */
+export function awarenessUpdateClients(update: Uint8Array): number[] {
+  if (update.byteLength > maxMessageBytes) throw new Error("presence update too large");
+  const decoder = decoding.createDecoder(update);
+  const ids: number[] = [];
+  for (let count = decoding.readVarUint(decoder); count > 0; count--) {
+    ids.push(decoding.readVarUint(decoder));
+    decoding.readVarUint(decoder); // clock
+    const state = decoding.readVarString(decoder);
+    if (jsonDepth(state) > maxPresenceDepth) throw new Error("presence state nested too deeply");
+    JSON.parse(state);
+  }
+  if (decoding.hasContent(decoder)) throw new Error("trailing bytes in presence update");
+  return ids;
+}
+
+/** The deepest bracket nesting in a JSON text, in one pass without recursion. */
+function jsonDepth(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  let isInString = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text.charCodeAt(i);
+    if (isInString) {
+      if (char === 0x5c) i++; // backslash: skip the escaped character
+      else if (char === 0x22) isInString = false;
+    } else if (char === 0x22) {
+      isInString = true;
+    } else if (char === 0x5b || char === 0x7b) {
+      deepest = Math.max(deepest, ++depth);
+    } else if (char === 0x5d || char === 0x7d) {
+      depth--;
+    }
+  }
+  return deepest;
 }
 
 function awarenessMessage(update: Uint8Array): Uint8Array {

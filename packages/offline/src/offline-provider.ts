@@ -1,7 +1,14 @@
-import * as decoding from "lib0/decoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
-import { ServerConnection, type ConnectionState, type ConnectionTiming, type TokenSource } from "./connection.ts";
+import {
+  applyRemoteUpdate,
+  awarenessUpdateClients,
+  readStateVector,
+  ServerConnection,
+  type ConnectionState,
+  type ConnectionTiming,
+  type TokenSource,
+} from "./connection.ts";
 import {
   clearChannelName,
   defaultDatabaseName,
@@ -306,24 +313,26 @@ export class OfflineProvider {
     if (this.isDestroyed) return;
     switch (message.type) {
       case "update":
-        Y.applyUpdate(this.doc, message.update, message.isEdit ? tabEditOrigin : tabRelayOrigin);
+        applyRemoteUpdate(this.doc, message.update, message.isEdit ? tabEditOrigin : tabRelayOrigin);
         break;
       case "sync-request":
         this.channel?.post({
           type: "sync-reply",
           to: message.tabId,
-          update: Y.encodeStateAsUpdate(this.doc, message.stateVector),
+          update: Y.encodeStateAsUpdate(this.doc, readStateVector(message.stateVector)),
           stateVector: Y.encodeStateVector(this.doc),
         });
         break;
       case "sync-reply":
         if (message.to !== this.tabId) break;
-        Y.applyUpdate(this.doc, message.update, tabEditOrigin);
-        this.channel?.post({ type: "update", update: Y.encodeStateAsUpdate(this.doc, message.stateVector), isEdit: true });
+        applyRemoteUpdate(this.doc, message.update, tabEditOrigin);
+        this.channel?.post({ type: "update", update: Y.encodeStateAsUpdate(this.doc, readStateVector(message.stateVector)), isEdit: true });
         break;
       case "awareness":
+        // Checked first: a malformed or too deeply nested state throws here, before anything is applied.
+        const clients = awarenessUpdateClients(message.update);
         if (message.isFromTab) {
-          for (const id of awarenessClientIds(message.update)) this.tabClients.add(id);
+          for (const id of clients) this.tabClients.add(id);
           if (this.leadership.isLeader) this.connection?.sendAwareness(message.update);
         }
         awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, tabEditOrigin);
@@ -574,16 +583,4 @@ interface AwarenessChange {
   added: number[];
   updated: number[];
   removed: number[];
-}
-
-/** The client ids an awareness update is about. Throws on malformed input. */
-function awarenessClientIds(update: Uint8Array): number[] {
-  const decoder = decoding.createDecoder(update);
-  const ids: number[] = [];
-  for (let count = decoding.readVarUint(decoder); count > 0; count--) {
-    ids.push(decoding.readVarUint(decoder));
-    decoding.readVarUint(decoder); // clock
-    decoding.readVarString(decoder); // state
-  }
-  return ids;
 }
