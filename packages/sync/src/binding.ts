@@ -289,7 +289,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const resortText = (key: string, parentOf: (id: BlockId) => BlockId | null | undefined, pin?: (id: BlockId, derived: string) => string | undefined): void => {
     const shared = sharedTexts.get(key);
     if (shared === undefined) return;
-    for (const segment of shared.segments.all()) if (segment.boundary !== null) textSortKey.delete(segment.boundary.block);
+    for (const segment of shared.segments.all()) {
+      // A leftover boundary of a block whose entry names another text must not clear the key that text gave it.
+      const id = segment.boundary?.block;
+      if (id !== undefined && (places.get(id)?.text ?? key) === key) textSortKey.delete(id);
+    }
     for (const [id, sortKey] of textSortKeys(shownInText(shared, parentOf), pin)) textSortKey.set(id, sortKey);
   };
 
@@ -499,7 +503,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     entries.set(block.id, createEntry(block, parent, order, textPlace));
     setStored(block.id, { parent, order });
     typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
-    if (textPlace !== undefined) places.set(block.id, textPlace);
+    if (textPlace !== undefined) {
+      places.set(block.id, textPlace);
+      // Blocks after it in that text may take their key from it.
+      restacked.add(textPlace.text);
+    }
     place(block.id, parent, order);
     const children = block.children ?? [];
     // Blocks a peer put under this id while it was removed are hidden; the inserted block
