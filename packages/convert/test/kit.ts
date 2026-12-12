@@ -134,12 +134,12 @@ export function buildDocx(parts: FixtureParts): Uint8Array {
 }
 
 /**
- * A package whose central directory lists `copies` extra entries that all point at one stored (uncompressed) entry
- * of `size` bytes and declare their unpacked size as 0.
+ * A package whose central directory lists `copies` extra entries that all point at one entry of `size` bytes, stored
+ * (level 0) or deflated, and declare their unpacked size as 0.
  */
-export function sharedStoredEntries(base: Uint8Array, size: number, copies: number): Uint8Array {
-  const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = { ...unzipSync(base) };
-  files["big.xml"] = [new Uint8Array(size).fill(0x20), { level: 0 }];
+export function sharedEntries(base: Uint8Array, size: number, copies: number, level: 0 | 9 = 0): Uint8Array {
+  const files: Record<string, Uint8Array | [Uint8Array, { level: 0 | 9 }]> = { ...unzipSync(base) };
+  files["big.xml"] = [new Uint8Array(size).fill(0x20), { level }];
   const zip = zipSync(files);
   const view = new DataView(zip.buffer);
   let end = zip.length - 22;
@@ -182,5 +182,38 @@ export function sharedStoredEntries(base: Uint8Array, size: number, copies: numb
   outView.setUint16(at + 8, count + copies, true);
   outView.setUint16(at + 10, count + copies, true);
   outView.setUint32(at + 12, cdSize + extraLength, true);
+  return out;
+}
+
+/** The same package with a Zip64 end of central directory, the way writers that always use Zip64 lay it out. */
+export function withZip64End(zip: Uint8Array): Uint8Array {
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  let end = zip.length - 22;
+  while (view.getUint32(end, true) !== 0x06054b50) end--;
+  const count = view.getUint16(end + 10, true);
+  const cdSize = view.getUint32(end + 12, true);
+  const cdOffset = view.getUint32(end + 16, true);
+  const out = new Uint8Array(end + 56 + 20 + 22);
+  out.set(zip.subarray(0, end));
+  const o = new DataView(out.buffer);
+  const zip64End = end;
+  o.setUint32(zip64End, 0x06064b50, true);
+  o.setUint32(zip64End + 4, 44, true); // size of the rest of the record
+  o.setUint16(zip64End + 12, 45, true);
+  o.setUint16(zip64End + 14, 45, true);
+  o.setUint32(zip64End + 24, count, true);
+  o.setUint32(zip64End + 32, count, true);
+  o.setUint32(zip64End + 40, cdSize, true);
+  o.setUint32(zip64End + 48, cdOffset, true);
+  const locator = zip64End + 56;
+  o.setUint32(locator, 0x07064b50, true);
+  o.setUint32(locator + 8, zip64End, true);
+  o.setUint32(locator + 16, 1, true);
+  const eocd = locator + 20;
+  o.setUint32(eocd, 0x06054b50, true);
+  o.setUint16(eocd + 8, 0xffff, true);
+  o.setUint16(eocd + 10, 0xffff, true);
+  o.setUint32(eocd + 12, 0xffffffff, true);
+  o.setUint32(eocd + 16, 0xffffffff, true);
   return out;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { DocxImportError, importDocx } from "../src/index.ts";
-import { buildDocx, pngBytes, sharedStoredEntries, withoutIds } from "./kit.ts";
+import { buildDocx, pngBytes, sharedEntries, withoutIds, withZip64End } from "./kit.ts";
 
 // Styles the way Word 365 writes them: built-in ids, localized names, outline levels, and a numbered heading style.
 const wordStyles = `
@@ -286,12 +286,32 @@ describe("DOCX import of untrusted or damaged files", () => {
     await expect(importDocx(withJunk, { maxUnpackedBytes: 2048 })).resolves.toBeDefined();
   });
 
-  it("counts stored entries by their real size, so entries sharing one stretch of data cannot pass the limit", async () => {
+  it("counts a stored entry by its real size, not the size it declares", async () => {
     const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
-    // 40 entries × 64 KiB really unpacked, each declaring 0 bytes.
-    const file = sharedStoredEntries(base, 64 * 1024, 40);
-    await expect(importDocx(file, { maxUnpackedBytes: 1024 * 1024 })).rejects.toMatchObject({ code: "too_large" });
-    await expect(importDocx(sharedStoredEntries(base, 1024, 2), { maxUnpackedBytes: 1024 * 1024 })).resolves.toBeDefined();
+    // One stored entry of 2 MiB that declares 0 bytes unpacked.
+    await expect(importDocx(sharedEntries(base, 2 * 1024 * 1024, 0), { maxUnpackedBytes: 1024 * 1024 })).rejects.toMatchObject({ code: "too_large" });
+    await expect(importDocx(sharedEntries(base, 1024, 0), { maxUnpackedBytes: 1024 * 1024 })).resolves.toBeDefined();
+  });
+
+  it("refuses stored entries that share one stretch of data", async () => {
+    const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
+    await expect(importDocx(sharedEntries(base, 1024, 2), { maxUnpackedBytes: 1024 * 1024 })).rejects.toMatchObject({ code: "too_large" });
+  });
+
+  it("reads the directory of a Zip64 package for the same checks", async () => {
+    const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
+    await expect(importDocx(withZip64End(sharedEntries(base, 1024, 2)))).rejects.toMatchObject({ code: "too_large" });
+    expect(withoutIds(await importDocx(withZip64End(base)))).toEqual([{ type: "paragraph", content: [{ text: "hi" }] }]);
+  });
+
+  it("refuses, without inflating, entries that share one deflated stretch of data", async () => {
+    const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
+    // 8 MiB of spaces deflate to a few KiB; 300 more directory records point at the same data.
+    const file = sharedEntries(base, 8 * 1024 * 1024, 300, 9);
+    const started = performance.now();
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
+    expect(performance.now() - started).toBeLessThan(1000);
+    await expect(importDocx(base)).resolves.toBeDefined();
   });
 
   it("refuses a package with too many entries", async () => {
