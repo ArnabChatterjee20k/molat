@@ -1,0 +1,104 @@
+// @vitest-environment happy-dom
+import type { Doc, Operation, Selection } from "@molat/engine";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { mountView, type EditorView } from "../src/index.ts";
+import { docText, FakeController, paragraphs } from "./fake-controller.ts";
+
+/** A stand-in for Chromium's EditContext: holds text and selection; the test plays the IME. */
+class FakeEditContext extends EventTarget {
+  text = "";
+  selectionStart = 0;
+  selectionEnd = 0;
+  updateText(start: number, end: number, text: string): void {
+    this.text = this.text.slice(0, start) + text + this.text.slice(end);
+  }
+  updateSelection(start: number, end: number): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+  updateControlBounds(): void {}
+  updateSelectionBounds(): void {}
+  updateCharacterBounds(): void {}
+
+  /** The IME replaces [from, to) with `text` and puts the caret after it, like a composition step. */
+  compose(from: number, to: number, text: string): void {
+    this.updateText(from, to, text);
+    this.updateSelection(from + text.length, from + text.length);
+    const event = Object.assign(new Event("textupdate"), {
+      updateRangeStart: from,
+      updateRangeEnd: to,
+      text,
+      selectionStart: from + text.length,
+      selectionEnd: from + text.length,
+    });
+    this.dispatchEvent(event);
+  }
+}
+
+let view: EditorView | undefined;
+let editContext: FakeEditContext | undefined;
+const win = window as unknown as { EditContext?: unknown };
+
+beforeEach(() => {
+  win.EditContext = class extends FakeEditContext {
+    constructor() {
+      super();
+      editContext = this;
+    }
+  };
+});
+
+afterEach(() => {
+  view?.destroy();
+  view = undefined;
+  editContext = undefined;
+  delete win.EditContext;
+  document.body.replaceChildren();
+});
+
+const at = (blockId: string, offset: number): Selection => ({ kind: "text", anchor: { blockId, offset }, head: { blockId, offset } });
+
+function mount(doc: Doc, selection: Selection) {
+  const el = document.createElement("div");
+  document.body.append(el);
+  const controller = new FakeController(doc, selection);
+  view = mountView(el, controller, { input: "editcontext" });
+  view.focus();
+  return { el, controller, ec: editContext! };
+}
+
+describe("composition (EditContext)", () => {
+  it("is the input path when the browser has EditContext", () => {
+    mount(paragraphs("ab"), at("p1", 1));
+    expect(view!.inputMode).toBe("editcontext");
+  });
+
+  it("commits a multi-step composition as one insertText", () => {
+    const { controller, ec } = mount(paragraphs("ab"), at("p1", 1));
+    ec.dispatchEvent(new Event("compositionstart"));
+    ec.compose(1, 1, "n");
+    ec.compose(1, 2, "に");
+    ec.compose(1, 2, "日本");
+    ec.dispatchEvent(new Event("compositionend"));
+    expect(docText(controller.doc)).toBe("a日本b");
+    expect(controller.calls.filter((c) => c.command === "insertText")).toEqual([{ command: "insertText", args: { text: "日本" } }]);
+  });
+
+  // The block composed in is removed by someone else mid-composition: the text stays near it.
+  const removals: [string, Doc, Operation[], string][] = [
+    ["a next block exists", paragraphs("ab", "zz"), [{ type: "remove_block", blockId: "p1" }], "Xzz"],
+    ["only a previous block", paragraphs("zz", "ab"), [{ type: "remove_block", blockId: "p2" }], "zzX"],
+  ];
+  for (const [name, doc, ops, expected] of removals) {
+    it(`keeps text composed in a block someone removes: ${name}`, () => {
+      const composedIn = doc.blocks.find((b) => b.content?.[0] && "text" in b.content[0] && b.content[0].text === "ab")!.id;
+      const { el, controller, ec } = mount(doc, at(composedIn, 1));
+      ec.dispatchEvent(new Event("compositionstart"));
+      ec.compose(1, 1, "X");
+      controller.apply({ ops, actor: { kind: "agent", id: "a" }, addToHistory: false });
+      ec.dispatchEvent(new Event("compositionend"));
+      expect(docText(controller.doc)).toBe(expected);
+      expect(el.textContent).toBe(expected);
+    });
+  }
+});

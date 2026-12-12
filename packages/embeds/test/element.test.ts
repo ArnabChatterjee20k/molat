@@ -1,0 +1,326 @@
+// @vitest-environment happy-dom
+// @vitest-environment-options { "settings": { "disableIframePageLoading": true, "disableJavaScriptFileLoading": true, "disableCSSFileLoading": true, "handleDisabledFileLoadingAsSuccess": true } }
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { MolatEmbed, defineMolatEmbed, matchEmbed, widgetDocument, x, type EmbedData } from "../src/index.ts";
+
+beforeAll(() => defineMolatEmbed());
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+function mount(embed: EmbedData | null, attributes: Record<string, string> = {}): MolatEmbed {
+  const element = document.createElement("molat-embed") as MolatEmbed;
+  for (const [name, value] of Object.entries(attributes)) element.setAttribute(name, value);
+  if (embed !== null) element.embed = embed;
+  document.body.append(element);
+  return element;
+}
+
+const shadow = (element: MolatEmbed) => element.shadowRoot!;
+const youtube = () => ({ ...matchEmbed("https://youtu.be/dQw4w9WgXcQ?t=43")!, title: "A video" });
+
+describe("<molat-embed>", () => {
+  it("shows a facade button and loads nothing from the provider", () => {
+    const element = mount(youtube());
+    const button = shadow(element).querySelector("button")!;
+    expect(button.type).toBe("button");
+    expect(button.getAttribute("aria-label")).toBe("Load YouTube: A video");
+    expect(shadow(element).querySelector("iframe")).toBeNull();
+    const thumbnail = shadow(element).querySelector("img")!;
+    expect(thumbnail.getAttribute("loading")).toBe("lazy");
+    expect(thumbnail.getAttribute("alt")).toBe("");
+    expect(thumbnail.getAttribute("referrerpolicy")).toBe("no-referrer");
+  });
+
+  it("reserves the frame's aspect ratio before anything loads", () => {
+    const element = mount(youtube());
+    const box = shadow(element).querySelector<HTMLElement>(".frame")!;
+    expect(box.style.aspectRatio).toMatch(/^1\.7777/);
+    const spotify = mount(matchEmbed("https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT"));
+    expect(shadow(spotify).querySelector<HTMLElement>(".frame")!.style.height).toBe("152px");
+  });
+
+  it("swaps in a sandboxed, lazy iframe on click and moves focus to it", () => {
+    const element = mount(youtube());
+    shadow(element).querySelector("button")!.click();
+    const iframe = shadow(element).querySelector("iframe")!;
+    expect(iframe.getAttribute("src")).toBe("https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&start=43");
+    expect(iframe.getAttribute("sandbox")).toBe("allow-scripts allow-same-origin allow-presentation allow-popups allow-popups-to-escape-sandbox");
+    expect(iframe.getAttribute("allow")).toContain("encrypted-media");
+    expect(iframe.getAttribute("loading")).toBe("lazy");
+    expect(iframe.getAttribute("referrerpolicy")).toBe("strict-origin-when-cross-origin");
+    expect(iframe.getAttribute("title")).toBe("YouTube: A video");
+    expect(shadow(element).querySelector("button")).toBeNull();
+    expect(shadow(element).activeElement).toBe(iframe);
+  });
+
+  it("renders provider text as text, never as markup", () => {
+    const element = mount({ ...youtube(), title: '<img src=x onerror="alert(1)">' });
+    expect(shadow(element).querySelector("img[onerror]")).toBeNull();
+    expect(shadow(element).querySelector(".caption .title")!.textContent).toBe('<img src=x onerror="alert(1)">');
+  });
+
+  it("cleans embeds it is given", () => {
+    const element = mount({ provider: "link", id: "", url: "https://example.com/", thumbnail: "javascript:alert(1)", title: "ok" } as EmbedData);
+    expect(element.embed?.thumbnail).toBeUndefined();
+    expect(mount({ provider: "link", id: "", url: "javascript:alert(1)" } as EmbedData).embed).toBeNull();
+  });
+
+  it("shows a post as a static card with author, text, date and link", () => {
+    const element = mount({
+      ...matchEmbed("https://x.com/Interior/status/463440424141459456")!,
+      author: "Someone",
+      avatar: "https://pbs.twimg.com/a.jpg",
+      description: "Sunsets don't get much better",
+      published: "May 5, 2014",
+      image: "https://pbs.twimg.com/m.jpg",
+      html: "<blockquote>…</blockquote>",
+    });
+    const card = shadow(element).querySelector<HTMLAnchorElement>("a.card")!;
+    expect(card.href).toBe("https://x.com/Interior/status/463440424141459456");
+    expect(card.rel).toBe("noopener noreferrer nofollow");
+    expect(card.target).toBe("_blank");
+    expect(card.querySelector(".author")!.textContent).toBe("Someone");
+    expect(card.querySelector(".site")!.textContent).toBe("X");
+    expect(card.querySelector(".text")!.textContent).toBe("Sunsets don't get much better");
+    expect(card.querySelector(".meta")!.textContent).toBe("May 5, 2014 · x.com");
+    expect(card.querySelectorAll("img")).toHaveLength(2);
+    expect(shadow(element).querySelector("iframe")).toBeNull();
+  });
+
+  it("loads the official widget only when turned on, in an opaque-origin sandbox under a CSP", () => {
+    const embed = { ...matchEmbed("https://x.com/Interior/status/463440424141459456")!, html: '<blockquote>Hi</blockquote><script async src="https://platform.x.com/widgets.js"></script><meta http-equiv="refresh" content="0;url=https://elsewhere.test">' };
+    const element = mount(embed, { widgets: "" });
+    const iframe = shadow(element).querySelector("iframe")!;
+    const sandbox = iframe.getAttribute("sandbox")!.split(" ");
+    expect(sandbox).toContain("allow-scripts");
+    expect(sandbox).not.toContain("allow-same-origin");
+    expect(iframe.getAttribute("srcdoc")).toContain("script-src https://platform.x.com https://platform.twitter.com");
+    expect(iframe.getAttribute("srcdoc")).toContain("<blockquote>Hi</blockquote>");
+    expect(iframe.getAttribute("srcdoc")).not.toContain("elsewhere.test");
+  });
+
+  it("builds the Gist widget from the id alone", () => {
+    const element = mount(matchEmbed("https://gist.github.com/someone/aa5a315d61ae9438b18d"), { widgets: "" });
+    expect(shadow(element).querySelector("iframe")!.getAttribute("srcdoc")).toContain('<script src="https://gist.github.com/someone/aa5a315d61ae9438b18d.js"></script>');
+  });
+
+  it("uses the host attribute for providers that need the embedding host", () => {
+    const element = mount(matchEmbed("https://www.twitch.tv/monstercat"), { host: "docs.example.com" });
+    element.activate();
+    expect(shadow(element).querySelector("iframe")!.getAttribute("src")).toBe("https://player.twitch.tv/?channel=monstercat&parent=docs.example.com");
+  });
+
+  it("frames a Maps place when given a key (ids with spaces survive cleaning)", () => {
+    const element = mount(matchEmbed("https://www.google.com/maps/place/Eiffel+Tower"));
+    element.context = { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" };
+    element.activate();
+    expect(shadow(element).querySelector("iframe")?.getAttribute("src")).toBe("https://www.google.com/maps/embed/v1/place?key=AIzaSyA-abcdefghijklmnopqrstuvwxyz&q=Eiffel%20Tower");
+  });
+
+  it("loads images only when the shared image policy allows the final URL", () => {
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.imageSource = () => "data:image/svg+xml;base64,PHN2Zz4=";
+    element.embed = youtube();
+    document.body.append(element);
+    expect(shadow(element).querySelector("img")).toBeNull();
+    const proxied = document.createElement("molat-embed") as MolatEmbed;
+    proxied.imageSource = (url) => `/img?u=${encodeURIComponent(url)}`;
+    proxied.embed = youtube();
+    expect(shadow(proxied).querySelector("img")!.getAttribute("src")).toBe("/img?u=https%3A%2F%2Fi.ytimg.com%2Fvi%2FdQw4w9WgXcQ%2Fhqdefault.jpg");
+  });
+
+  it("keeps a playing frame when unfurl data arrives after the click", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    const element = mount(null, { unfurl: "/api/unfurl", src: "https://youtu.be/dQw4w9WgXcQ" });
+    element.activate();
+    const playing = shadow(element).querySelector("iframe")!;
+    expect(shadow(element).activeElement).toBe(playing);
+    answer(new Response(JSON.stringify({ ...matchEmbed("https://youtu.be/dQw4w9WgXcQ"), title: "Late title" })));
+    await vi.waitFor(() => expect(element.embed?.title).toBe("Late title"));
+    expect(shadow(element).querySelector("iframe")).toBe(playing);
+    expect(playing.getAttribute("title")).toBe("YouTube: Late title");
+    expect(shadow(element).activeElement).toBe(playing);
+  });
+
+  it("keeps a playing frame when an attribute changes but its source doesn't", () => {
+    const element = mount(youtube());
+    element.activate();
+    const playing = shadow(element).querySelector("iframe")!;
+    element.setAttribute("widgets", "");
+    element.setAttribute("host", "docs.example.com");
+    expect(shadow(element).querySelector("iframe")).toBe(playing);
+  });
+
+  it("loads no images at all with thumbnails=\"none\"", () => {
+    const facade = mount(youtube(), { thumbnails: "none" });
+    expect(shadow(facade).querySelector("img")).toBeNull();
+    const card = mount({ ...matchEmbed("https://x.com/Interior/status/463440424141459456")!, avatar: "https://pbs.twimg.com/a.jpg", image: "https://pbs.twimg.com/m.jpg" }, { thumbnails: "none" });
+    expect(shadow(card).querySelector("img")).toBeNull();
+    expect(shadow(card).querySelector("a.card")).not.toBeNull();
+  });
+
+  it("matches the src attribute and falls back to a link card", () => {
+    const element = mount(null, { src: "https://vimeo.com/76979871" });
+    expect(element.embed).toMatchObject({ provider: "vimeo", id: "76979871" });
+    const link = mount(null, { src: "https://example.com/article" });
+    expect(shadow(link).querySelector<HTMLAnchorElement>("a.card")!.href).toBe("https://example.com/article");
+  });
+
+  it("fills the card from the unfurl endpoint", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ provider: "link", id: "", url: "https://example.com/article", title: "Fetched title" }), { headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const element = mount(null, { unfurl: "/api/unfurl", src: "https://example.com/article" });
+    await vi.waitFor(() => expect(shadow(element).querySelector(".card .title")?.textContent).toBe("Fetched title"));
+    expect(fetchMock).toHaveBeenCalledWith("/api/unfurl?url=https%3A%2F%2Fexample.com%2Farticle", expect.objectContaining({ credentials: "same-origin" }));
+  });
+
+  it("never sends the link fragment to the unfurl endpoint, and keeps it in the card link", async () => {
+    const url = "https://excalidraw.com/#json=abcDEF12345,secretKEY";
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ provider: "excalidraw", id: "json:abcDEF12345", url: "https://excalidraw.com/", title: "Excalidraw" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const element = mount(null, { unfurl: "/api/unfurl", src: url });
+    await vi.waitFor(() => expect(shadow(element).querySelector(".card .title")?.textContent).toBe("Excalidraw"));
+    expect(fetchMock).toHaveBeenCalledWith("/api/unfurl?url=https%3A%2F%2Fexcalidraw.com%2F", expect.anything());
+    expect(shadow(element).querySelector<HTMLAnchorElement>("a.card")!.href).toBe(url);
+  });
+
+  it("animates only transform and opacity, gates hover, and honors reduced motion", () => {
+    const css = shadow(mount(youtube())).querySelector("style")!.textContent!;
+    expect(css).not.toMatch(/transition:\s*all/);
+    for (const transition of css.match(/transition:[^;]+/g) ?? []) {
+      for (const part of transition.replace("transition:", "").split(",")) expect(part.trim().split(" ")[0]).toMatch(/^(transform|opacity)$/);
+    }
+    expect(css).toContain("@media (hover: hover) and (pointer: fine)");
+    expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+});
+
+describe("widgetDocument", () => {
+  it("starts with a CSP that denies everything the provider doesn't need", () => {
+    const html = widgetDocument("<p>hi</p>", x)!;
+    expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf("<p>hi</p>"));
+    expect(html).toContain("default-src 'none'");
+    expect(html).toContain("form-action 'none'");
+  });
+});
+
+describe("<molat-embed> with a block it can't render", () => {
+  it("shows the link card for a stored id that is half an emoji", () => {
+    vi.stubGlobal("reportError", vi.fn());
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.context = { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" };
+    document.body.append(element);
+    expect(() => {
+      element.embed = { provider: "google-maps", kind: "place", id: `${"a".repeat(199)}\uD83D`, url: "https://www.google.com/maps/place/x" };
+    }).not.toThrow();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://www.google.com/maps/place/x");
+  });
+
+  const throwingMatch = { name: "broken-match", label: "Broken", hosts: ["broken.test"], match: () => { throw new TypeError("bad match"); }, csp: { frame: [], img: [] }, docs: [] };
+
+  it("shows the link card when a provider's match() throws from setAttribute(\"src\")", () => {
+    vi.stubGlobal("reportError", vi.fn());
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.providers = [throwingMatch];
+    document.body.append(element);
+    expect(() => element.setAttribute("src", "https://broken.test/1")).not.toThrow();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://broken.test/1");
+  });
+
+  it("reports each caught error once, after the call returns, through reportError and a bubbling molat-embed-error event", async () => {
+    const reportError = vi.fn();
+    vi.stubGlobal("reportError", reportError);
+    const events: CustomEvent[] = [];
+    const listener = (event: Event) => events.push(event as CustomEvent);
+    document.body.addEventListener("molat-embed-error", listener);
+    try {
+      const element = document.createElement("molat-embed") as MolatEmbed;
+      element.providers = [throwingMatch];
+      document.body.append(element);
+      element.setAttribute("src", "https://broken.test/1");
+      expect(reportError).not.toHaveBeenCalled();
+      expect(events).toHaveLength(0);
+      await Promise.resolve();
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect((reportError.mock.calls[0]![0] as Error).message).toBe("bad match");
+      expect(events).toHaveLength(1);
+      expect(events[0]!.bubbles).toBe(true);
+      expect(events[0]!.detail).toEqual({ error: reportError.mock.calls[0]![0], src: "https://broken.test/1" });
+
+      // A frame() that throws, and an imageSource that throws inside the fallback card too, is one failure per render.
+      const drawing = document.createElement("molat-embed") as MolatEmbed;
+      drawing.providers = [{ name: "broken", label: "Broken", hosts: ["broken.test"], match: () => ({ id: "1" }), frame: () => { throw new TypeError("bad frame"); }, csp: { frame: [], img: [] }, docs: [] }];
+      drawing.imageSource = () => { throw new TypeError("bad image"); };
+      document.body.append(drawing);
+      reportError.mockClear();
+      events.length = 0;
+      drawing.embed = { provider: "broken", id: "1", url: "https://broken.test/1", thumbnail: "https://broken.test/1.png" };
+      await Promise.resolve();
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect((reportError.mock.calls[0]![0] as Error).message).toBe("bad frame");
+      expect(events.map((event) => (event.detail as { src: string }).src)).toEqual(["https://broken.test/1"]);
+      expect(shadow(drawing).querySelector("a.card")?.textContent).toBe("https://broken.test/1");
+    } finally {
+      document.body.removeEventListener("molat-embed-error", listener);
+    }
+  });
+
+  it("logs with console.error when reportError is missing, and never throws", async () => {
+    vi.stubGlobal("reportError", undefined);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const element = document.createElement("molat-embed") as MolatEmbed;
+      element.providers = [throwingMatch];
+      expect(() => element.setAttribute("src", "https://broken.test/1")).not.toThrow();
+      await Promise.resolve();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect((log.mock.calls[0]![0] as Error).message).toBe("bad match");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("reports a failing embed once even when an error listener re-applies it", async () => {
+    const reportError = vi.fn();
+    vi.stubGlobal("reportError", reportError);
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.providers = [{ name: "broken", label: "Broken", hosts: ["broken.test"], match: () => ({ id: "1" }), frame: () => { throw new TypeError("bad frame"); }, csp: { frame: [], img: [] }, docs: [] }];
+    document.body.append(element);
+    let events = 0;
+    // An editor re-syncing from its store does this.
+    element.addEventListener("molat-embed-error", () => {
+      events++;
+      element.embed = element.embed;
+    });
+    expect(() => {
+      element.embed = { provider: "broken", id: "1", url: "https://broken.test/1" };
+    }).not.toThrow();
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(events).toBe(1);
+    expect(reportError).toHaveBeenCalledTimes(1);
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://broken.test/1");
+
+    // A different failing value is a new failure.
+    element.embed = { provider: "broken", id: "2", url: "https://broken.test/2" };
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(events).toBe(2);
+  });
+
+  it("shows the link card when a provider throws, from the setter and both callbacks", () => {
+    vi.stubGlobal("reportError", vi.fn());
+    const throwing = { name: "broken", label: "Broken", hosts: ["broken.test"], match: () => ({ id: "1" }), frame: () => { throw new TypeError("bad"); }, csp: { frame: [], img: [] }, docs: [] };
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.providers = [throwing];
+    expect(() => {
+      element.embed = { provider: "broken", id: "1", url: "https://broken.test/1" };
+    }).not.toThrow();
+    expect(() => document.body.append(element)).not.toThrow();
+    expect(() => element.setAttribute("host", "example.com")).not.toThrow();
+    expect(() => element.activate()).not.toThrow();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://broken.test/1");
+    expect(shadow(element).querySelector("iframe")).toBeNull();
+  });
+});
