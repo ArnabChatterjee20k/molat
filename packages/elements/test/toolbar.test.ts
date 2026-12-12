@@ -157,6 +157,18 @@ describe("<molat-toolbar>", () => {
     expect(content().hasAttribute("data-molat-instant")).toBe(false);
   });
 
+  test("a hovered tooltip animates even right after typing", async () => {
+    const { controller } = setup();
+    const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
+    const tooltip = root.querySelector("ui-tooltip") as HTMLElement & {
+      api: { open(options: { payload: string; reason: string }): Promise<unknown> };
+    };
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+    void tooltip.api.open({ payload: "bold", reason: "trigger-hover" });
+    await settle();
+    expect(document.querySelector("[data-tooltip-for]")!.hasAttribute("data-molat-instant")).toBe(false);
+  });
+
   test("the block menu opened from the keyboard appears without animation", async () => {
     const { controller } = setup();
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);

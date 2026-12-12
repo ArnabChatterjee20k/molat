@@ -4,7 +4,7 @@ import type { EditorController } from "@molat/engine";
 import { formatShortcut } from "@ui-sdk/web";
 import { findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
-import { markInstant } from "./input-modality.ts";
+import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 
 export interface Hint {
   readonly label: string;
@@ -60,10 +60,13 @@ export function connectTooltip(root: Element, tooltipId: string, hints: Readonly
   const tooltip = root.querySelector(`#${tooltipId}`);
   // The tooltip moves its content while it's open, so look it up each time.
   const content = () => (root.getRootNode() as ParentNode).querySelector(`[data-tooltip-for="${tooltipId}"]`);
-  // A tooltip reached with Tab appears and leaves without animation.
-  tooltip?.addEventListener("openchange", () => {
+  // A tooltip reached with Tab appears and leaves without animation. Hover and press
+  // are the pointer's, even when the last key pressed was typing in the editor.
+  const pointerReasons = new Set(["trigger-hover", "trigger-press", "outside-press"]);
+  tooltip?.addEventListener("openchange", (event) => {
     const popup = content();
-    if (popup) markInstant(popup);
+    const { reason } = (event as CustomEvent).detail;
+    if (popup) markInstant(popup, !pointerReasons.has(reason) && lastInputWasKeyboard());
   });
   tooltip?.addEventListener("payloadchange", (event) => {
     const hint = hints[String((event as CustomEvent).detail.value)];
