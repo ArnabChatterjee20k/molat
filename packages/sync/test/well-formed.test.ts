@@ -6,6 +6,7 @@ import type { Block, Operation } from "@molat/engine";
 import { readDoc } from "../src/index.ts";
 import { Network } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 const lone = "\uD800";
 
@@ -137,5 +138,37 @@ describe("a surrogate pair split across operations in one batch", () => {
     expect(JSON.stringify(written)).toContain("\uFFFD");
     expect(readDoc(b.ydoc, testSchema)).toStrictEqual(written);
     expect(textOf(b.doc)).toStrictEqual(textOf(written));
+  });
+});
+
+describe("many lone halves in one batch", () => {
+  // One operation whose inlines each end in a lone high half and alternate marks, so no two join:
+  // every half is replaced with U+FFFD, and that replacement stays linear in the batch.
+  const lonely = (count: number): Operation => ({
+    type: "insert_inline",
+    blockId: "x",
+    offset: 0,
+    inlines: Array.from({ length: count }, (_, i) => (i % 2 === 0 ? { text: "x\uD83D" } : { text: "x\uD83D", marks: [{ type: "bold" }] })),
+  });
+
+  const timed = (count: number) => {
+    const { net, a, b } = pair();
+    a.binding.applyOperations([insert({ id: "x", type: "paragraph", content: [{ text: "hi" }] })]);
+    const started = performance.now();
+    a.binding.applyOperations([lonely(count)]);
+    const elapsed = performance.now() - started;
+    return { net, a, b, elapsed };
+  };
+
+  it("are all replaced within the time budget", () => {
+    timed(100);
+    const { net, a, b, elapsed } = timed(8000);
+    expect(elapsed).toBeLessThan(timeBudgetMs());
+    net.settle();
+    const written = readDoc(a.ydoc, testSchema);
+    const text = JSON.stringify(written);
+    expect(text).not.toMatch(/\\ud[89a-f]/i);
+    expect(text.split("\uFFFD").length - 1).toBe(8000);
+    expect(readDoc(b.ydoc, testSchema)).toStrictEqual(written);
   });
 });
