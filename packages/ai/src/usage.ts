@@ -27,6 +27,9 @@ export class MemoryUsageLedger implements UsageLedger {
   }
 }
 
+/** An output limit small enough for every supported model to accept. */
+const safeOutputLimit = 4096;
+
 export type UsageBudget = {
   /** Input plus output tokens the workspace may use in total. */
   maxTokens: number;
@@ -42,8 +45,9 @@ export type MeteredProviderOptions = {
  * Wraps a provider so every call is recorded in the ledger under the workspace, and a call
  * ends with `stop: budget_exceeded` once the workspace's budget is spent: before the request
  * is sent, or mid-stream as soon as reported usage crosses the cap (the request is aborted).
- * Output is also capped to the remaining budget, so providers that report usage only at the
- * end cannot overshoot by more than the prompt.
+ * Output is also capped to the remaining budget (when the caller set a limit, or the remainder
+ * is small), so providers that report usage only at the end overshoot by at most the prompt
+ * plus the provider's own default output limit.
  */
 export function meterProvider(provider: ModelProvider, options: MeteredProviderOptions): ModelProvider {
   const { workspaceId, ledger, budget } = options;
@@ -64,7 +68,9 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
       const capped: ModelRequest = { ...request, signal };
       if (budget) {
         const remaining = budget.maxTokens - spent;
-        capped.maxOutputTokens = Math.min(request.maxOutputTokens ?? remaining, remaining);
+        // Without a caller limit, cap only when the remainder is a limit every model accepts.
+        if (request.maxOutputTokens !== undefined) capped.maxOutputTokens = Math.min(request.maxOutputTokens, remaining);
+        else if (remaining <= safeOutputLimit) capped.maxOutputTokens = remaining;
       }
 
       // Usage events are running totals for this call; the ledger gets the increments.

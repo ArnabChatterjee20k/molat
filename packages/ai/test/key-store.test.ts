@@ -46,6 +46,13 @@ describe("EncryptedKeyStore", () => {
     expect(await store.reveal(ref)).toBe(apiKey);
   });
 
+  it("falls back to the env var when masterKey is passed as undefined", async () => {
+    vi.stubEnv("MOLAT_KEY_ENCRYPTION_KEY", masterKey);
+    const store = new EncryptedKeyStore({ storage: new MemoryKeyRecordStorage(), masterKey: undefined });
+    await store.put(ref, apiKey);
+    expect(await store.reveal(ref)).toBe(apiKey);
+  });
+
   it("refuses to store or reveal keys when the master key is missing, with a fix", async () => {
     vi.stubEnv("MOLAT_KEY_ENCRYPTION_KEY", "");
     const storage = new MemoryKeyRecordStorage();

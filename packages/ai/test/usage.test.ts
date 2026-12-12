@@ -53,6 +53,30 @@ describe("meterProvider", () => {
     expect(fake.calls[0]?.body.max_completion_tokens).toBe(100);
   });
 
+  it("leaves the provider's default output limit alone when the remaining budget is large", async () => {
+    const fake = fakeFetch(fixture("anthropic-text.sse"));
+    const metered = meterProvider(createAnthropicProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger: new MemoryUsageLedger(),
+      budget: { maxTokens: 2_000_000 },
+    });
+    await collect(metered.stream(request));
+    expect(fake.calls[0]?.body.max_tokens).toBe(8192);
+  });
+
+  it("caps output to a small remaining budget even when the caller set no limit", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 1990, outputTokens: 0, provider: "openai", model: "m" });
+    const fake = fakeFetch(fixture("openai-text.sse"));
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 2000 },
+    });
+    await collect(metered.stream(request));
+    expect(fake.calls[0]?.body.max_completion_tokens).toBe(10);
+  });
+
   it("stops a stream cleanly mid-way when usage crosses the budget, and aborts the request", async () => {
     let seenSignal: AbortSignal | undefined;
     let providerClosed = false;

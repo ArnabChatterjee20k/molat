@@ -84,7 +84,7 @@ export class EncryptedKeyStore implements KeyStore {
 
   constructor(options: EncryptedKeyStoreOptions) {
     this.#storage = options.storage;
-    this.#masterKey = "masterKey" in options ? options.masterKey : readEnv(masterKeyEnvVar);
+    this.#masterKey = options.masterKey || readEnv(masterKeyEnvVar);
     this.#now = options.now ?? (() => new Date());
   }
 
