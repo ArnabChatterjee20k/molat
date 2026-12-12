@@ -442,6 +442,9 @@ export class Room {
       this.refuse(peer, "state-vector-too-long", closeCode.malformedMessage, "state vector too long");
       return;
     }
+    // Decoded on arrival, so a malformed vector is refused here and never reaches the encode timer; the length check
+    // above bounds the cost.
+    const target = Y.decodeStateVector(stateVector);
     const waiting = this.waiters.get(peer);
     if (waiting) {
       // The client needs only the answer to its latest request; the one it replaces gets an empty reply, sent first.
@@ -449,7 +452,6 @@ export class Room {
       waiting.replaced += 1;
       return;
     }
-    const target = Y.decodeStateVector(stateVector);
     const want = this.wantOf(target);
     if (this.isKept(want)) return void this.answer(peer, want, target);
     this.waiters.set(peer, { peer, stateVector: stateVector.slice(), replaced: 0 });

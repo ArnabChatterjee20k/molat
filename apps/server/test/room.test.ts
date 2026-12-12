@@ -503,6 +503,30 @@ describe("Room", () => {
     expect(viewer.closedWith).toBeNull();
   });
 
+  it("refuses a malformed state vector that replaces a waiting request, and still answers other peers", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "hello");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    const viewer = fakePeer("read", "bob");
+    const other = fakePeer("read", "carol");
+    room.join(viewer);
+    room.join(other);
+    room.receive(viewer, stepOneWith(new Uint8Array([1, 57, 1])));
+    room.receive(other, stepOneWith(new Uint8Array([1, 58, 1])));
+    expect(room.waitingRequests).toBe(2);
+    // Names one client, then ends before its clock.
+    room.receive(viewer, stepOneWith(new Uint8Array([1, 57])));
+    expect(viewer.closedWith).toEqual({ code: closeCode.malformedMessage, reason: "malformed-message" });
+    await settle();
+    const replica = new Y.Doc();
+    applyReplies(other, 0, replica);
+    expect(replica.getText("body").toString()).toBe("hello");
+    expect(other.closedWith).toBeNull();
+  });
+
   it("keeps the up-to-date reply across typing, so an editor alternating edits and step 1 doesn't force an encode each time", async () => {
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);
