@@ -100,7 +100,6 @@ export type ProviderOptions = {
 
 export type MessagePart = TextPart | ReasoningPart | ToolCallPart | ToolResultPart;
 
-
 /** A message's content as parts; a plain string is one text part. */
 export function partsOf(message: Message): MessagePart[] {
   return typeof message.content === "string" ? [{ type: "text", text: message.content }] : message.content;

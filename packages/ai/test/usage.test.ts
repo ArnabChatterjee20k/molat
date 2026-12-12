@@ -91,6 +91,19 @@ describe("meterProvider", () => {
     expect(fake.calls[0]?.body.generationConfig).toEqual({ maxOutputTokens: 20_000 });
   });
 
+  it("uses a server's own defaultOutputLimit, as set for a smaller OpenAI-compatible model", async () => {
+    const ledger = new MemoryUsageLedger();
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 8192 });
+    const groq = createOpenAICompatibleProvider({ name: "groq", apiKey: "k", defaultOutputLimit: 8192, fetch: fake.fetch });
+    expect(groq.defaultOutputLimit).toBe(8192);
+    const metered = meterProvider(groq, { workspaceId: "ws_1", ledger, budget: { maxTokens: 12_000 } });
+    await collect(metered.stream(request)); // 8192 fits: no limit sent
+    await collect(metered.stream(request)); // 18 used, 11982 left: still fits
+    await ledger.record("ws_1", { inputTokens: 7000, outputTokens: 0, provider: "groq", model: "m" });
+    await collect(metered.stream(request)); // 4964 left: lowered
+    expect(fake.calls.map((call) => call.body.max_completion_tokens)).toEqual([undefined, undefined, 12_000 - 36 - 7000]);
+  });
+
   it("caps output to a small remaining budget even when the caller set no limit", async () => {
     const ledger = new MemoryUsageLedger();
     await ledger.record("ws_1", { inputTokens: 1990, outputTokens: 0, provider: "openai", model: "m" });
