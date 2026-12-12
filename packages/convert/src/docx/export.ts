@@ -26,8 +26,9 @@ export interface DocxExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only.
    * When it returns null, the image is written as a linked picture that points at `src` if `src` is an http(s) URL;
-   * any other source it cannot embed is left out. Sources that fail `isSafeImageUrl` (after decoding character
-   * references) or name a network path are never loaded or linked. Images whose format Word cannot hold are left out too.
+   * any other source it cannot embed is left out. `data:` sources skip `isSafeImageUrl` and are only ever embedded;
+   * any other source that fails `isSafeImageUrl` (as written or with character references decoded) or names a
+   * network path is never loaded or linked. Images whose format Word cannot hold are left out too.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
   /** Custom blocks (from `defineBlock`): each is written as a paragraph of its `toInlines`, e.g. an embed as a link. */
@@ -180,14 +181,24 @@ function isNetworkPath(url: string): boolean {
   return /^[\\/]{2}/.test(url.replace(/[\u0000- \u007f]/g, ""));
 }
 
-/** Numeric and the few named character references that can spell a scheme or path separator. */
+/**
+ * Numeric and the few named character references that can spell a scheme or path separator. Like a
+ * browser, it takes any number of digits (so leading zeros cannot hide a reference) and turns zero,
+ * surrogate and out-of-range code points into U+FFFD.
+ */
 function decodeCharacterReferences(text: string): string {
   if (!text.includes("&")) return text;
-  return text.replace(/&(?:#[xX]([0-9a-fA-F]{1,6})|#([0-9]{1,7})|(colon|sol|bsol|tab|newline|amp));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
+  return text.replace(/&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(colon|sol|bsol|tab|newline|amp));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
     if (name) return namedReferences.get(name.toLowerCase()) ?? whole;
-    const code = hex ? parseInt(hex, 16) : Number(decimal);
-    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    const code = codePointOf(hex ?? decimal!, hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
   });
+}
+
+/** The value of a run of digits, or Infinity when it has more significant digits than any code point needs. */
+function codePointOf(digits: string, radix: 16 | 10): number {
+  const significant = digits.replace(/^0+/, "");
+  return significant.length > 7 ? Infinity : significant === "" ? 0 : parseInt(significant, radix);
 }
 
 const namedReferences = new Map([["colon", ":"], ["sol", "/"], ["bsol", "\\"], ["tab", "\t"], ["newline", "\n"], ["amp", "&"]]);
