@@ -1,4 +1,4 @@
-import type { Doc, EditorChange, EditorController } from "@molat/engine";
+import { createEditor, type Doc, type EditorChange, type EditorController, type Schema } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { define } from "./editor-element.ts";
 
@@ -7,6 +7,9 @@ const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
 
 /** How long the document must stay unchanged before `molat-doc-change` fires, by default. */
 export const DEFAULT_DOC_CHANGE_DELAY = 300;
+
+/** The longest `value` the element parses, in characters (JSON from a page or a server is untrusted). */
+export const MAX_VALUE_LENGTH = 16 * 1024 * 1024;
 
 /** Labels set on `<molat-editor>` that belong on the text box inside it. */
 const SURFACE_LABELS = ["aria-label", "aria-labelledby", "aria-describedby"];
@@ -20,17 +23,29 @@ export interface MolatEditorEventMap {
   "molat-change": CustomEvent<EditorChange>;
   /** Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts (leaving the page, a new controller) with a change pending. */
   "molat-doc-change": CustomEvent<{ readonly doc: Doc }>;
+  /** A `doc` or `value` it couldn't load; it keeps showing what it showed. Codes: invalid_value, too_large, and the engine's (schema_violation, too_deep, …). */
+  "molat-error": CustomEvent<{ readonly code: string; readonly message: string }>;
 }
 
 /**
- * `<molat-editor>`: the editable document. Give it a `controller` and it renders the controller's
- * document into a text box inside itself with @molat/view, then reports changes as DOM events.
+ * `<molat-editor>`: the editable document. It renders a controller's document into a text box
+ * inside itself with @molat/view, then reports changes as DOM events. The controller is the one
+ * you set, or else its own editor (with history), made from `doc`, `value` or an empty document.
  * The element's own attributes stay with whoever renders it (a framework, a template).
  */
 export class MolatEditor extends ElementBase {
-  static readonly observedAttributes = SURFACE_LABELS;
+  static readonly observedAttributes = [...SURFACE_LABELS, "value"];
 
+  /** Set through `controller`; wins over the element's own editor. */
+  #explicitController: EditorController | null = null;
+  /** The element's own editor, made from `doc`, `value` or nothing. */
+  #ownController: EditorController | null = null;
+  /** The controller the view shows (or will, once the element is in the page). */
   #controller: EditorController | null = null;
+  #schema: Schema | undefined;
+  /** The last document this element reported: when a host sets it back as `doc`, nothing changes. */
+  #lastReportedDoc: Doc | null = null;
+  #lastValue: string | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
   /** The document the view was mounted in: its listeners and styles live there. */
@@ -39,17 +54,66 @@ export class MolatEditor extends ElementBase {
   #docChangeTimer: ReturnType<typeof setTimeout> | undefined;
   #docChangeDelay: number | undefined;
 
+  /**
+   * The controller in use: the one you set, or else the element's own editor (once it has a `doc` or
+   * `value`), or null. Set one to show it; set null to go back to the element's own editor, which keeps
+   * its document meanwhile.
+   */
   get controller(): EditorController | null {
-    return this.#controller;
+    return this.#explicitController ?? this.#ownController;
   }
 
   set controller(controller: EditorController | null) {
-    if (controller === this.#controller) return;
-    const pendingDoc = this.#unmount();
-    this.#controller = controller;
-    if (this.isConnected) this.#mount();
-    // After the swap, so a listener that sets `controller` again finds a settled element.
-    if (pendingDoc) this.#reportDoc(pendingDoc);
+    this.#explicitController = controller ?? null;
+    this.#show();
+  }
+
+  /**
+   * The document shown. Setting one gives the element's own editor that document, with a new
+   * history; it shows once no explicit `controller` is set. The document this element last
+   * reported in `molat-doc-change` is ignored, so feeding reports back doesn't reset the caret.
+   * null and undefined are ignored. A document that isn't valid fires `molat-error`.
+   */
+  get doc(): Doc | null {
+    return this.controller?.doc ?? null;
+  }
+
+  set doc(doc: Doc | null | undefined) {
+    if (doc == null || doc === this.#ownController?.doc || doc === this.#lastReportedDoc) return;
+    this.#loadOwnDoc(doc);
+  }
+
+  /**
+   * The document as Molat JSON. Setting it (or the `value` attribute) loads it like `doc`; an empty
+   * string is an empty document. At most MAX_VALUE_LENGTH characters.
+   */
+  get value(): string {
+    const doc = this.doc;
+    return doc ? JSON.stringify(doc) : "";
+  }
+
+  set value(value: string | null | undefined) {
+    if (value == null || value === this.#lastValue) return;
+    if (value.length > MAX_VALUE_LENGTH) return this.#fail("too_large", `A value is at most ${MAX_VALUE_LENGTH} characters.`);
+    // Its own document, or the last one it reported, coming back: nothing to load.
+    if (this.#ownController && value === JSON.stringify(this.#ownController.doc)) return;
+    if (this.#lastReportedDoc && value === JSON.stringify(this.#lastReportedDoc)) return;
+    let doc: Doc | undefined;
+    try {
+      doc = value === "" ? undefined : (JSON.parse(value) as Doc);
+    } catch {
+      return this.#fail("invalid_value", "A value is a Molat JSON document: { \"blocks\": [...] }.");
+    }
+    if (this.#loadOwnDoc(doc)) this.#lastValue = value;
+  }
+
+  /** The schema for the element's own editor. Read when that editor is made (a new `doc` or `value`). */
+  get schema(): Schema | undefined {
+    return this.#schema;
+  }
+
+  set schema(schema: Schema | undefined) {
+    this.#schema = schema;
   }
 
   /** Read when the view mounts (a new controller, or joining the page); later changes wait for the next mount. */
@@ -96,10 +160,60 @@ export class MolatEditor extends ElementBase {
   }
 
   attributeChangedCallback(name: string, _old: string | null, value: string | null): void {
+    if (name === "value") {
+      this.value = value;
+      return;
+    }
     const surface = this.#view?.dom;
     if (!surface) return;
     if (value === null) surface.removeAttribute(name);
     else surface.setAttribute(name, value);
+  }
+
+  /** Shows the controller in use, if it isn't shown already. `dropPending`: forget an unreported change. */
+  #show(dropPending = false): void {
+    const next = this.controller;
+    if (next === this.#controller) return;
+    const pendingDoc = this.#unmount();
+    this.#controller = next;
+    if (this.isConnected) this.#mount();
+    // After the swap, so a listener that sets `controller` again finds a settled element.
+    if (pendingDoc && !dropPending) this.#reportDoc(pendingDoc);
+  }
+
+  /** Gives the own editor `doc` (or an empty one). Returns false (after `molat-error`) when the engine refuses it. */
+  #loadOwnDoc(doc: Doc | undefined): boolean {
+    if (!this.#makeOwnEditor(doc)) return false;
+    this.#lastReportedDoc = null;
+    // The host replaced the content, so a change it hasn't been told about no longer matters.
+    this.#show(true);
+    return true;
+  }
+
+  #makeOwnEditor(doc?: Doc): boolean {
+    let editor: EditorController;
+    try {
+      editor = createEditor({ ...(doc ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
+    } catch (error) {
+      const { code, message } = error as { code?: unknown; message?: unknown };
+      this.#fail(typeof code === "string" ? code : "invalid_value", typeof message === "string" ? message : "The document can't be loaded.");
+      return false;
+    }
+    // The headless editor can't measure or focus; its view can.
+    const view = () => (this.#controller === controller ? this.#view : null);
+    const controller: EditorController = new Proxy(editor, {
+      get: (target, key) => {
+        if (key === "rectOf") return (target_: Parameters<EditorController["rectOf"]>[0]) => view()?.rectOf(target_) ?? null;
+        if (key === "focus") return () => view()?.focus();
+        return Reflect.get(target, key);
+      },
+    });
+    this.#ownController = controller;
+    return true;
+  }
+
+  #fail(code: string, message: string): void {
+    this.dispatchEvent(new CustomEvent("molat-error", { detail: { code, message } }));
   }
 
   #mount(): void {
@@ -144,6 +258,7 @@ export class MolatEditor extends ElementBase {
   }
 
   #reportDoc(doc: Doc): void {
+    this.#lastReportedDoc = doc;
     this.dispatchEvent(new CustomEvent("molat-doc-change", { detail: { doc } }));
   }
 }
