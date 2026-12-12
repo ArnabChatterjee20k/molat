@@ -359,3 +359,69 @@ describe("the caret after text that undo or redo puts back (#200, #201)", () => 
     expect(show(state)).toBe("<p>O|</p>");
   });
 });
+
+describe("text restored just before a range the undo removes (#214)", () => {
+  const agent2: Actor = { kind: "agent", id: "editor", model: "m", runId: "r2" };
+  const remove = (state: EditorState, actor: Actor, offset: number, time: number) =>
+    must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "b1", offset, length: 1 }], actor }, { time })).state;
+
+  // The user types Q after 0123bC. The agent removes b, another agent removes C, and both undo:
+  // b and C are back before Q. Undoing Q removes Q only, on the direct path and when mapping alike.
+  it.each(["auto", "mapped"] as const)("undo removes only the user's text, not the text another actor put back before it (%s)", (path) => {
+    let state = stateOf("<p>0123bC|</p>");
+    state = type(state, "Q", 0);
+    state = remove(state, agent, 4, 1000);
+    state = remove(state, agent2, 4, 2000);
+    state = must(undo(state, agent, { time: 3000 })).state;
+    state = must(undo(state, agent2, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>0123CbQ</p>");
+    state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
+    expect(show(state)).toBe("<p>0123Cb|</p>");
+  });
+
+  it.each(["auto", "mapped"] as const)("undo keeps the text other actors put back in a different order (ab: a and b removed and put back) (%s)", (path) => {
+    let state = stateOf("<p>ab|</p>");
+    state = type(state, "Q", 0);
+    state = remove(state, agent, 0, 1000);
+    state = remove(state, agent2, 0, 2000);
+    state = must(undo(state, agent, { time: 3000 })).state;
+    state = must(undo(state, agent2, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>baQ</p>");
+    state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
+    expect(show(state)).toBe("<p>ba|</p>");
+  });
+
+  // From review of #229: the user types abcd, the agent removes a (at the range start), another
+  // agent removes c, a third removes b, and the agent undoes. a is the user's text again, so
+  // undoing the typing removes it along with d.
+  it.each(["auto", "mapped"] as const)("undo removes the user's text that another actor removed at the range start and put back (%s)", (path) => {
+    const agent3: Actor = { kind: "agent", id: "checker", model: "m", runId: "r3" };
+    let state = stateOf("<p>|</p>");
+    state = type(state, "abcd", 0);
+    state = remove(state, agent, 0, 1000);
+    state = remove(state, agent2, 1, 2000);
+    state = remove(state, agent3, 0, 3000);
+    expect(render(state.doc)).toBe("<p>d</p>");
+    state = must(undo(state, agent, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>ad</p>");
+    state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
+    expect(render(state.doc)).toBe("<p></p>");
+  });
+
+  // From the history property (seeds -1061194006 and -118475777): the user types cd, the agent
+  // puts L between c and d, the user undoes with the caret after d (d, then c, removed), the
+  // agent undoes L, and the user redoes. The text comes back as cd, with the caret after d.
+  it.each(["auto", "mapped"] as const)("redo puts typed text and the caret back in order after another actor's insert inside it came and went (%s)", (path) => {
+    let state = stateOf("<p>|</p>");
+    state = type(state, "cd", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "L" }] }], actor: agent }, { time: 100 })).state;
+    const end = { blockId: "b1", offset: 3 };
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: end, head: end } })).state;
+    state = must(undo(state, ann, { time: 1000 })).state;
+    expect(render(state.doc)).toBe("<p>L</p>");
+    state = must(undo(state, agent, { time: 2000 })).state;
+    expect(render(state.doc)).toBe("<p></p>");
+    state = must(replay(state, ann, "redo", { time: 3000 }, path)).state;
+    expect(show(state)).toBe("<p>cd|</p>");
+  });
+});

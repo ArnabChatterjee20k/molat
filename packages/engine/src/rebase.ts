@@ -32,7 +32,7 @@ interface TextPos {
   gone: boolean;
   recoveries: Recovery[];
   readonly isAnchor?: boolean;
-  /** For a selection point: removals it was past, whose text goes back before it when undone. */
+  /** Removals it was past, whose text goes back before it when undone. Unset for a later edit's position, which is moved past plain inverses only. */
   readonly removedBefore?: Set<number>;
 }
 
@@ -86,6 +86,11 @@ export function withReplayLimits<T>(ids: ReadonlySet<number>, budget: number, re
 
 function textPos(blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
   return { blockId, offset, bias, gone: false, recoveries: [] };
+}
+
+/** A position of an operation, a point or an anchor: it remembers the removals it was past. */
+function followedPos(blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
+  return { ...textPos(blockId, offset, bias), removedBefore: new Set() };
 }
 
 function takeRecovery(recoveries: Recovery[], link: ChainLink, kind: Recovery["kind"]): Recovery | undefined {
@@ -143,7 +148,7 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (op.blockId !== pos.blockId || pos.offset < op.offset) return;
       // Positions at either edge of the removed text, or inside it, return exactly when it does.
       if (pos.offset <= op.offset + op.length) {
-        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...textPos(op.blockId, op.offset, -1), isAnchor: true } });
+        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...followedPos(op.blockId, op.offset, -1), isAnchor: true } });
         pos.offset = op.offset;
       } else {
         if (canKeep(link)) pos.removedBefore?.add(link.id);
@@ -247,7 +252,16 @@ interface Range {
 }
 
 function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
-  return { blockId, offset, bias, gone: pos.gone, recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)), ...(pos.isAnchor ? { isAnchor: true } : {}) };
+  if (pos.removedBefore && (workLeft -= pos.removedBefore.size) < 0) throw new WorkExhausted();
+  return {
+    blockId,
+    offset,
+    bias,
+    gone: pos.gone,
+    recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)),
+    ...(pos.isAnchor ? { isAnchor: true } : {}),
+    ...(pos.removedBefore ? { removedBefore: new Set(pos.removedBefore) } : {}),
+  };
 }
 
 /** A new edge inside a range: it shares the edge's block history, but not the removed text the edge waits for at its own offset. */
@@ -271,7 +285,7 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     const restoredEnd = copyPos(start, op.blockId, op.offset, -1);
     restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset ? { ...r, delta: r.length } : r));
     const before: Range = { start, end: restoredEnd, splitBy: link.id };
-    const afterStart = op.type === "insert_inline" ? textPos(op.blockId, op.offset + contentLength(op.inlines), 1) : textPos(op.newBlockId, 0, 1);
+    const afterStart = op.type === "insert_inline" ? followedPos(op.blockId, op.offset + contentLength(op.inlines), 1) : followedPos(op.newBlockId, 0, 1);
     mapText(start, link);
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
@@ -384,14 +398,14 @@ class Tracked {
     switch (op.type) {
       case "insert_inline":
       case "split_block":
-        this.texts.push(textPos(op.blockId, op.offset, -1));
+        this.texts.push(followedPos(op.blockId, op.offset, -1));
         break;
       case "remove_inline":
-        this.ranges.push({ start: textPos(op.blockId, op.offset, 1), end: textPos(op.blockId, op.offset + op.length, -1) });
+        this.ranges.push({ start: followedPos(op.blockId, op.offset, 1), end: followedPos(op.blockId, op.offset + op.length, -1) });
         break;
       case "add_mark":
       case "remove_mark":
-        this.ranges.push({ start: textPos(op.blockId, op.from, 1), end: textPos(op.blockId, op.to, -1) });
+        this.ranges.push({ start: followedPos(op.blockId, op.from, 1), end: followedPos(op.blockId, op.to, -1) });
         break;
       case "insert_block":
         this.places.push({ parent: op.parentId === null ? null : this.block(op.parentId), index: op.index, recoveries: [] });
@@ -406,7 +420,7 @@ class Tracked {
         break;
       case "merge_block":
         this.block(op.blockId);
-        this.texts.push(textPos(op.intoBlockId, 0, -1));
+        this.texts.push(followedPos(op.intoBlockId, 0, -1));
         break;
     }
   }
@@ -574,7 +588,7 @@ export class PointRebase {
   private readonly pos: TextPos;
 
   constructor(point: { readonly blockId: BlockId; readonly offset: number }) {
-    this.pos = { ...textPos(point.blockId, point.offset, -1), removedBefore: new Set() };
+    this.pos = followedPos(point.blockId, point.offset, -1);
   }
 
   through(chain: Iterable<ChainLink>): this {
