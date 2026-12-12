@@ -135,12 +135,45 @@ export function rebaseOperation(op: Operation, over: AppliedOperation): Operatio
   }
 }
 
-/** Rebases a list of operations past every applied operation, in order. */
-export function rebaseOperations(ops: readonly Operation[], over: readonly AppliedOperation[]): Operation[] {
-  let current = ops as Operation[];
+const ROOT = "\u0000root";
+
+/** Blocks (and parents, ROOT for the top level) an operation reads or changes. */
+function idsOf(op: Operation, applied?: AppliedOperation): string[] {
+  switch (op.type) {
+    case "insert_block":
+      return [op.parentId ?? ROOT, op.block.id];
+    case "remove_block":
+      return [op.blockId, ...(op.removed ? [op.removed.parentId ?? ROOT] : [])];
+    case "move_block":
+      return [op.blockId, op.parentId ?? ROOT, ...(op.from ? [op.from.parentId ?? ROOT] : [])];
+    case "split_block":
+      return [op.blockId, op.newBlockId, ...(applied?.insertedAt ? [applied.insertedAt.parentId ?? ROOT] : [])];
+    case "merge_block":
+      return [op.blockId, op.intoBlockId, ...(op.removed ? [op.removed.parentId ?? ROOT] : [])];
+    default:
+      return [op.blockId];
+  }
+}
+
+/** Whether `over` can change where `op` applies. Conservative: false only when they share no block or parent. */
+function isAffected(op: Operation, over: AppliedOperation, overIds: ReadonlySet<string>): boolean {
+  for (const id of idsOf(op)) {
+    if (overIds.has(id) || over.removedIds?.has(id)) return true;
+  }
+  return false;
+}
+
+/** Rebases a list of operations past every applied operation, in order. Returns the same array when none changed. */
+export function rebaseOperations(ops: readonly Operation[], over: readonly AppliedOperation[]): readonly Operation[] {
+  let current = ops;
   for (const applied of over) {
+    const overIds = new Set(idsOf(applied.op, applied));
+    if (!current.some((op) => isAffected(op, applied, overIds))) continue;
     const next: Operation[] = [];
-    for (const op of current) next.push(...rebaseOperation(op, applied));
+    for (const op of current) {
+      if (isAffected(op, applied, overIds)) next.push(...rebaseOperation(op, applied));
+      else next.push(op);
+    }
     current = next;
   }
   return current;

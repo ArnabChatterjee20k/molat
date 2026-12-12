@@ -143,6 +143,14 @@ describe("undo per actor", () => {
     expect(render(state.doc)).toBe("<p>abcd</p>");
   });
 
+  it("leaves another actor's steps untouched (same objects) when typing elsewhere", () => {
+    let state = stateOf("<p>|</p><p>x</p>");
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b2", offset: 1, inlines: [{ text: "y" }] }], actor: agent }, { time: 0 })).state;
+    const before = state.history.actors.get("agent:writer");
+    state = type(state, "a", 100);
+    expect(state.history.actors.get("agent:writer")).toBe(before);
+  });
+
   it("drops the user's step when the agent removed its block", () => {
     let state = stateOf("<p>ab|</p><p>cd</p>");
     state = type(state, "Z", 0);

@@ -80,14 +80,21 @@ function joinTyping(top: HistoryEntry, ops: readonly Operation[], inverse: reado
 
 export type HistoryMode = "record" | "skip" | "undo" | "redo";
 
-function rebaseEntries(entries: readonly HistoryEntry[], applied: readonly AppliedOperation[]): HistoryEntry[] {
+/** Rebases steps past applied ops. Steps the ops do not touch stay the same objects, and so does the list when none changed. */
+function rebaseEntries(entries: readonly HistoryEntry[], applied: readonly AppliedOperation[]): readonly HistoryEntry[] {
+  let changed = false;
   const out: HistoryEntry[] = [];
   for (const entry of entries) {
     const ops = rebaseOperations(entry.ops, applied);
+    if (ops === entry.ops) {
+      out.push(entry);
+      continue;
+    }
+    changed = true;
     // A rebased step can no longer join typing: its offsets are not the user's caret any more.
     if (ops.length > 0) out.push({ ops, selection: entry.selection, time: entry.time });
   }
-  return out;
+  return changed ? out : entries;
 }
 
 /**
@@ -115,7 +122,8 @@ export function recordHistory(
     }
     const undo = rebaseEntries(stacks.undo, applied);
     const redo = rebaseEntries(stacks.redo, applied);
-    if (undo.length || redo.length) actors.set(otherKey, { undo, redo });
+    if (undo === stacks.undo && redo === stacks.redo) actors.set(otherKey, stacks);
+    else if (undo.length || redo.length) actors.set(otherKey, { undo, redo });
   }
   if (mode === "skip") return { actors };
 
