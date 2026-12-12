@@ -42,8 +42,6 @@ const maxRecentUpdates = 256;
 const maxRecentBytes = 1024 * 1024;
 /** Clients named across one generation's updates, which every sync request scans. */
 const maxRecentClients = 1024;
-/** What one client's entry in a state vector is charged as: a client id and a clock, each up to 8 bytes. */
-const stateVectorEntryBytes = 16;
 /** Shortest time between two measures of a document near its size limit. */
 const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
@@ -411,8 +409,6 @@ export class Room {
   private syncReply(peer: Peer, stateVector: Uint8Array): Uint8Array | null {
     const target = Y.decodeStateVector(stateVector);
     if (target.size === 0) return (this.replyCache.full ??= this.encodeReply());
-    // Comparing against the document's state vector is O(clients): the peer pays for it like a reply of that size.
-    if (!this.charge(peer, this.recentFrom.size * stateVectorEntryBytes)) return null;
     if (isAtLeast(target, this.recentFrom)) {
       // A step 2 always carries the whole delete set; the recent updates this client lacks add its missing structs.
       const inSync = (this.replyCache.inSync ??= this.encodeReply(Y.encodeStateVector(this.doc)));
@@ -570,8 +566,12 @@ interface RecentUpdate {
   readonly ends: Map<number, number>;
 }
 
-/** True when `stateVector` has every client at least at its clock in `floor`. O(clients). */
+/**
+ * True when `stateVector` has every client at least at its clock in `floor`. O(size of `stateVector`), which the
+ * peer that sent it paid for in message bytes: `floor` has no zero clocks, so a smaller `stateVector` can't cover it.
+ */
 function isAtLeast(stateVector: Map<number, number>, floor: Map<number, number>): boolean {
+  if (stateVector.size < floor.size) return false;
   for (const [client, clock] of floor) if ((stateVector.get(client) ?? 0) < clock) return false;
   return true;
 }
