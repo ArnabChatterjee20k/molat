@@ -132,6 +132,70 @@ describe("custom block elements", () => {
   });
 });
 
+describe("events from inside a custom block's element", () => {
+  function inner(el: HTMLElement): HTMLButtonElement {
+    const element = counterEl(el);
+    const root = element.shadowRoot ?? element.attachShadow({ mode: "open" });
+    const button = document.createElement("button");
+    root.append(button);
+    return button;
+  }
+
+  it("leaves keys, paste and input to the element", () => {
+    const { el, editor } = mount({ blocks: [paragraph("p", "ab"), { id: "c", type: "counter", attrs: { count: 2 } }] });
+    caret(editor, "p", 1);
+    const before = editor.doc;
+    const button = inner(el);
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true });
+    button.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    const pasted = new Event("paste", { bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", { value: { getData: () => "zz" } });
+    button.dispatchEvent(pasted);
+    expect(pasted.defaultPrevented).toBe(false);
+    const typed = new InputEvent("beforeinput", { inputType: "insertText", data: "q", bubbles: true, composed: true, cancelable: true });
+    button.dispatchEvent(typed);
+    expect(typed.defaultPrevented).toBe(false);
+    expect(editor.doc).toBe(before);
+  });
+
+  it("selects the block on a click outside the element's controls, and leaves clicks on them alone", () => {
+    const { el, editor } = mount({ blocks: [paragraph("p", "ab"), { id: "c", type: "counter", attrs: { count: 2 } }] });
+    const button = inner(el);
+    const onControl = new MouseEvent("mousedown", { button: 0, bubbles: true, composed: true, cancelable: true });
+    button.dispatchEvent(onControl);
+    expect(onControl.defaultPrevented).toBe(false);
+    expect(editor.selection.kind).toBe("text");
+    const onBlock = new MouseEvent("mousedown", { button: 0, bubbles: true, composed: true, cancelable: true });
+    counterEl(el).dispatchEvent(onBlock);
+    expect(onBlock.defaultPrevented).toBe(true);
+    expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+  });
+
+  it("reports an element whose attrs setter throws, and renders the rest of the document", () => {
+    class Faulty extends HTMLElement {
+      set attrs(_value: Attrs) {
+        throw new Error("faulty element");
+      }
+    }
+    customElements.define("faulty-block", Faulty);
+    const faulty = defineBlock({ type: "faulty", spec: { kind: "atom" }, element: "faulty-block" });
+    const reported: unknown[] = [];
+    const original = globalThis.reportError;
+    globalThis.reportError = (error: unknown) => reported.push(error);
+    try {
+      const editor = createEditor({ blocks: [faulty], doc: { blocks: [{ id: "f", type: "faulty" }, paragraph("p", "after")] } });
+      const el = document.createElement("div");
+      document.body.append(el);
+      view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [faulty] });
+      expect(el.querySelector('[data-block-id="p"]')?.textContent).toBe("after");
+      expect(reported).toHaveLength(1);
+    } finally {
+      globalThis.reportError = original;
+    }
+  });
+});
+
 describe("pasting a line a custom block recognizes", () => {
   it("on an empty line: the block goes in, and undo turns it back into its text form", () => {
     const { el, editor } = mount({ blocks: [paragraph("a", "first"), paragraph("p")] });
@@ -150,12 +214,22 @@ describe("pasting a line a custom block recognizes", () => {
     expect(editor.doc.blocks[1]).toEqual(paragraph("p"));
   });
 
-  it("inside text: only the text form goes in", () => {
+  it("inside text: pastes as it was copied", () => {
     const { el, editor } = mount({ blocks: [paragraph("p", "ab")] });
     caret(editor, "p", 1);
     paste(el, "+7");
-    expect(editor.doc.blocks).toHaveLength(1);
-    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "a" }, { text: "+7", marks: [{ type: "bold" }] }, { text: "b" }]);
+    expect(editor.doc.blocks).toEqual([paragraph("p", "a+7b")]);
+  });
+
+  it("survives a definition whose toInlines returns nothing", () => {
+    const broken = defineBlock({ type: "broken", spec: { kind: "atom" }, fromMarkdown: () => ({}), toInlines: () => undefined as never });
+    const editor = createEditor({ blocks: [broken], doc: { blocks: [paragraph("p")] } });
+    const el = document.createElement("div");
+    document.body.append(el);
+    view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [broken] });
+    caret(editor, "p", 0);
+    expect(() => paste(el, "x")).not.toThrow();
+    expect(editor.doc.blocks).toEqual([paragraph("p", "x")]);
   });
 
   it("anything else pastes as plain text", () => {

@@ -1,7 +1,7 @@
 // The embed block: <molat-embed> wired into the editor through defineBlock.
 
 import { defineBlock, fail, findBlock, findPlace, isSafeImageUrl, isSafeLinkUrl, ok } from "@molat/engine";
-import type { Attrs, Block, JsonValue } from "@molat/engine";
+import type { AttrSpec, Attrs, Block, JsonValue } from "@molat/engine";
 import { toBlockAttrs } from "./embed.ts";
 import { linkEmbed, matchEmbed } from "./match.ts";
 import { cleanNumber, cleanText, cleanUrl, isWellFormed } from "./text.ts";
@@ -12,10 +12,28 @@ const optional = (check: (value: JsonValue) => boolean) => ({ default: null, val
 const isCleanText = (max: number) => (value: JsonValue) => isString(value) && cleanText(value, max) === value;
 const isSize = (value: JsonValue) => typeof value === "number" && cleanNumber(value) === value;
 
+/** What each embed attr may hold. Attrs come from documents, peers and agents. */
+const embedAttrSpecs: Readonly<Record<string, AttrSpec>> = {
+  provider: { validate: (value) => isString(value) && /^[a-z0-9-]{1,40}$/.test(value) },
+  id: { default: "", validate: (value) => isString(value) && value.length <= 512 && isWellFormed(value) && !/[\u0000-\u001F\u007F]/.test(value) },
+  url: { validate: isPageUrl },
+  kind: optional(isCleanText(300)),
+  start: optional((value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1e7),
+  title: optional(isCleanText(300)),
+  thumbnail: optional((value) => isString(value) && cleanUrl(value) === value && isSafeImageUrl(value)),
+  width: optional(isSize),
+  height: optional(isSize),
+  aspect: optional(isSize),
+};
+
 /** The URL an embed block points at, if its attrs hold a safe one. */
 function urlOf(block: Block): string | null {
   const url = block.attrs?.url;
   return typeof url === "string" && isPageUrl(url) ? url : null;
+}
+
+function fitsSpec(attrs: Attrs): boolean {
+  return Object.entries(attrs).every(([name, value]) => Object.hasOwn(embedAttrSpecs, name) && embedAttrSpecs[name]!.validate!(value));
 }
 
 /** Attrs for an http(s) URL: the provider's embed when one knows it, else a link card. Null for anything else. */
@@ -23,8 +41,12 @@ export function embedAttrsFor(text: string): Attrs | null {
   const line = text.trim();
   // Only a URL written with its scheme: "notes.md" on its own line stays text.
   if (line.length > 2048 || !/^https?:\/\/\S+$/i.test(line)) return null;
-  const embed = matchEmbed(line) ?? linkEmbed(line);
-  return embed === null ? null : toBlockAttrs(embed);
+  // A provider match the block can't store (an over-long id, a decoded line break) is a link card instead.
+  for (const embed of [matchEmbed(line), linkEmbed(line)]) {
+    const attrs = embed === null ? null : toBlockAttrs(embed);
+    if (attrs !== null && fitsSpec(attrs)) return attrs;
+  }
+  return null;
 }
 
 function escapeHtml(text: string): string {
@@ -38,21 +60,7 @@ function escapeHtml(text: string): string {
  */
 export const embedBlock = defineBlock({
   type: "embed",
-  spec: {
-    kind: "atom",
-    attrs: {
-      provider: { validate: (value) => isString(value) && /^[a-z0-9-]{1,40}$/.test(value) },
-      id: { default: "", validate: (value) => isString(value) && value.length <= 512 && isWellFormed(value) && !/[\u0000-\u001F\u007F]/.test(value) },
-      url: { validate: isPageUrl },
-      kind: optional(isCleanText(300)),
-      start: optional((value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1e7),
-      title: optional(isCleanText(300)),
-      thumbnail: optional((value) => isString(value) && cleanUrl(value) === value && isSafeImageUrl(value)),
-      width: optional(isSize),
-      height: optional(isSize),
-      aspect: optional(isSize),
-    },
-  },
+  spec: { kind: "atom", attrs: embedAttrSpecs },
   element: "molat-embed",
   toMarkdown: (block) => urlOf(block) ?? "",
   fromMarkdown: embedAttrsFor,

@@ -88,6 +88,23 @@ describe("the embed block in Markdown and HTML", () => {
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 
+  it("gives only attrs the block can store: a provider match it can't is a link card, or nothing", () => {
+    const urls = [
+      "https://www.google.com/maps/embed?pb=!" + "1m".repeat(300),
+      "https://www.google.com/maps?q=Times%0ASquare",
+      "https://www.google.com/maps/place/A%0AB",
+      "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=99999999",
+      "https://example.com/" + "é".repeat(400),
+    ];
+    for (const url of urls) {
+      const attrs = embedAttrsFor(url);
+      if (attrs === null) continue;
+      expect(codeOf(() => editorWith({ blocks: [embed("e", attrs)] })), url.slice(0, 60)).toBeUndefined();
+    }
+    expect(embedAttrsFor("https://www.google.com/maps?q=Times%0ASquare")).toMatchObject({ provider: "link" });
+    expect(embedAttrsFor("https://example.com/" + "é".repeat(400))).toBeNull();
+  });
+
   it("round-trips through its Markdown line", () => {
     for (const attrs of [videoAttrs(), embedAttrsFor("https://example.com/a?b=1#c")!]) {
       const line = embedBlock.toMarkdown!(embed("e", attrs));
@@ -157,11 +174,12 @@ describe("pasting a URL in the editor", () => {
     expect(el.querySelector("a")?.getAttribute("href")).toBe(VIDEO);
   });
 
-  it("mid-sentence, makes a link and no embed", () => {
+  it("mid-sentence, pastes the text as it was copied", () => {
     const { el, editor } = mount({ blocks: [paragraph("p", "see ")] });
     editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: { blockId: "p", offset: 4 }, head: { blockId: "p", offset: 4 } }, addToHistory: false });
-    paste(el, VIDEO);
-    expect(editor.doc.blocks).toEqual([{ id: "p", type: "paragraph", content: [{ text: "see " }, { text: VIDEO, marks: [{ type: "link", attrs: { href: VIDEO } }] }] }]);
+    const copied = `${VIDEO}&list=PLabc&si=xyz`;
+    paste(el, copied);
+    expect(editor.doc.blocks).toEqual([{ id: "p", type: "paragraph", content: [{ text: `see ${copied}` }] }]);
   });
 });
 

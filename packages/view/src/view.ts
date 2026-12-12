@@ -13,6 +13,7 @@ import {
   type Keymap,
 } from "./keymap.ts";
 import {
+  BLOCK_ATTR,
   BlockTree,
   blockText,
   defaultAtomRenderers,
@@ -227,8 +228,12 @@ class View implements EditorView, InputHost {
       element.contentEditable = "true";
       this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
       this.#listen(element, "input", (e) => this.#onInput(e as InputEvent));
-      this.#listen(element, "compositionstart", () => this.#onCompositionStart());
-      this.#listen(element, "compositionend", (e) => this.#onCompositionEnd(e as CompositionEvent));
+      this.#listen(element, "compositionstart", (e) => {
+        if (!this.#isFromCustomElement(e)) this.#onCompositionStart();
+      });
+      this.#listen(element, "compositionend", (e) => {
+        if (!this.#isFromCustomElement(e)) this.#onCompositionEnd(e as CompositionEvent);
+      });
     }
     const unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#cleanup.push(unsubscribe);
@@ -320,12 +325,25 @@ class View implements EditorView, InputHost {
     if (event.button !== 0 || !(event.target instanceof Node)) return;
     const block = this.mapping.blockAt(event.target);
     if (block?.kind !== "atom") return;
-    // Inside a custom block's element (its buttons, inputs): the element handles its own clicks.
-    if (this.#customTypes.has(block.block.type) && event.composedPath()[0] !== block.dom) return;
+    // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
+    if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
     event.preventDefault();
     if (!this.hasFocus()) this.root.focus({ preventScroll: true });
     this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
     this.mapping.setDOMSelection(this.controller.selection);
+  }
+
+  /** Whether an event comes from inside a custom block's element (its own controls), which handles it itself. */
+  #isFromCustomElement(event: Event): boolean {
+    if (this.#customTypes.size === 0) return false;
+    for (const target of event.composedPath()) {
+      if (target === this.root) return false;
+      if (!(target instanceof Element)) continue;
+      const id = target.getAttribute(BLOCK_ATTR);
+      const entry = id === null ? undefined : this.tree.get(id);
+      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return true;
+    }
+    return false;
   }
 
   pointFromDOM(node: Node, offset: number): Point | null {
@@ -459,14 +477,14 @@ class View implements EditorView, InputHost {
   #onKeyDown(event: KeyboardEvent): void {
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
-    if (this.isComposing || event.isComposing || event.keyCode === 229) return;
+    if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     this.#commitComposition();
     if (this.handleShortcut(event)) return;
     this.#editContext?.onKeyDown(event);
   }
 
   #onPaste(event: ClipboardEvent): void {
-    if (this.isComposing) return;
+    if (this.isComposing || this.#isFromCustomElement(event)) return;
     event.preventDefault();
     this.#commitComposition();
     this.readDOMSelection();
@@ -475,7 +493,7 @@ class View implements EditorView, InputHost {
   }
 
   #onCut(event: ClipboardEvent): void {
-    if (this.isComposing) return;
+    if (this.isComposing || this.#isFromCustomElement(event)) return;
     const sel = this.root.ownerDocument.getSelection();
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
@@ -501,6 +519,7 @@ class View implements EditorView, InputHost {
   }
 
   #onBeforeInput(event: InputEvent): void {
+    if (this.#isFromCustomElement(event)) return;
     const type = event.inputType;
     if (event.isComposing) return; // The IME owns the DOM until compositionend.
     if (this.isComposing) {
@@ -738,4 +757,16 @@ function union(rects: DOMRect[]): Rect {
   const right = Math.max(...rects.map((r) => r.right));
   const bottom = Math.max(...rects.map((r) => r.bottom));
   return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** Elements that act on a click themselves. */
+const CONTROLS = "a[href], button, input, select, textarea, iframe, summary, [contenteditable=''], [contenteditable='true'], [tabindex]";
+
+/** Whether the event path reaches a control before it reaches `host` (the custom block's element). */
+function hasControlBefore(path: readonly EventTarget[], host: Element): boolean {
+  for (const target of path) {
+    if (target === host) return false;
+    if (target instanceof Element && target.matches(CONTROLS)) return true;
+  }
+  return false;
 }

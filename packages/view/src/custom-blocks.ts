@@ -19,8 +19,14 @@ export interface CustomBlockElement extends HTMLElement {
 
 function show(element: HTMLElement, block: Block): void {
   const target = element as CustomBlockElement;
-  target.blockId = block.id;
-  target.attrs = block.attrs ?? {};
+  try {
+    target.blockId = block.id;
+    target.attrs = block.attrs ?? {};
+  } catch (error) {
+    // The element is app code: a failing setter is reported, and the rest of the document still renders.
+    if (typeof globalThis.reportError === "function") globalThis.reportError(error);
+    else console.error(error);
+  }
 }
 
 /** Renderers for the custom blocks that name an element. */
@@ -109,7 +115,8 @@ export function pasteCustomBlock(controller: EditorController, actor: Actor, blo
   const { blockId, offset } = selection.head;
   const target = findBlock(controller.doc, blockId);
   if (!target?.content) return false;
-  const wasEmpty = contentLength(target.content) === 0;
+  // Only a line pasted on an empty line becomes a block; elsewhere it pastes as it was copied.
+  if (contentLength(target.content) !== 0) return false;
 
   for (const definition of blocks) {
     if (!definition.fromMarkdown || !definition.toInlines) continue;
@@ -119,10 +126,10 @@ export function pasteCustomBlock(controller: EditorController, actor: Actor, blo
       attrs = definition.fromMarkdown(line);
       if (attrs === null) continue;
       inlines = definition.toInlines({ id: blockId, type: definition.type, attrs });
+      if (!Array.isArray(inlines) || inlines.length === 0) continue;
     } catch {
       continue;
     }
-    if (inlines.length === 0) continue;
     const length = contentLength(inlines);
     const asText = controller.apply({
       ops: [{ type: "insert_inline", blockId, offset, inlines }],
@@ -132,8 +139,8 @@ export function pasteCustomBlock(controller: EditorController, actor: Actor, blo
     if (!asText.ok) continue;
     const filled = findBlock(controller.doc, blockId);
     const place = findPlace(controller.doc, blockId);
-    if (!wasEmpty || !filled?.content || !place || !sameInlines(filled.content, inlines)) return true;
-    // The line stood alone: put the block before the (now empty again) text block.
+    if (!filled?.content || !place || !sameInlines(filled.content, inlines)) return true;
+    // Put the block before the (now empty again) text block. If the engine refuses it there, the text form stays.
     const doc = controller.doc;
     const id = createBlockId((candidate) => findBlock(doc, candidate) !== undefined);
     controller.apply({
