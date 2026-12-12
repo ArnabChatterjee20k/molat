@@ -49,6 +49,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     }
     const id = typeof block.id === "string" && block.id !== "" ? block.id : undefined;
     if (id === undefined) report(`${path}.id`, "missing_id", "Every block needs a non-empty string id.");
+    else if (id.startsWith("$")) report(`${path}.id`, "invalid_id", `Block ids never start with "$" (reserved).`, id);
     else if (seenIds.has(id)) report(`${path}.id`, "duplicate_id", `Id "${id}" is used by another block.`, id);
     else seenIds.add(id);
     const type = block.type;

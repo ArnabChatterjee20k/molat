@@ -33,6 +33,7 @@ describe("validateDoc", () => {
         { id: "f", type: "image" },
         { id: "g", type: "callout", attrs: { tone: Number.NaN }, children: [{ id: "h", type: "heading", content: [{ type: "spark" }] }] },
         { id: "i", type: "nope" },
+        { id: "$j", type: "paragraph", content: [] },
       ],
     };
     expect(problems(d)).toEqual([
@@ -55,6 +56,7 @@ describe("validateDoc", () => {
       { path: "blocks[7].children[0].attrs.level", code: "missing_attr" },
       { path: "blocks[7].children[0].content[0].type", code: "unknown_atom" },
       { path: "blocks[8].type", code: "unknown_block" },
+      { path: "blocks[9].id", code: "invalid_id" },
     ]);
   });
 
