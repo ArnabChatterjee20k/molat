@@ -74,7 +74,8 @@ describeUpdateChannel("my backend", {
   roles: ["reader", "outsider", "signed-out"], // every role your test setup can sign in as
   maxUpdateBytes: 512 * 1024,                   // the limit the backend enforces
   // restart, backup, cursorBeyond: only when they are real (see below)
-}, { timeoutMs: 5000 });
+  // settleMs: on the subject too, for a backend over a network (see below)
+}, { timeoutMs: 5000 });                        // kit options: timeoutMs, seed, knownGaps
 ```
 
 - **Roles.** Make one test account each for `reader` (read only) and `outsider` (signed in, no access). `signed-out` is a client with no or invalid credentials. A role you don't list is skipped, so list every role you can make.
@@ -82,7 +83,7 @@ describeUpdateChannel("my backend", {
   - `restart` must crash the backend: SIGKILL a process, or kill a container with no shutdown hooks. A graceful restart proves nothing about "saved", so pass none rather than a fake one.
   - `backup` must follow the restore procedure in `update-channel.md`.
   - A hosted backend usually has neither. The kit then skips those rules, and you check them by hand (step 5).
-- **Over a network**, raise `timeoutMs` and set `settleMs` to about the slowest relay time, around 1000 ms for a hosted backend.
+- **Over a network**, raise `timeoutMs` (a kit option) and set `settleMs` on the subject, not in the kit options, to about the slowest relay time: around 1000 ms for a hosted backend. A `settleMs` in the kit options is ignored without an error, and the default 150 ms can pass a broken backend.
 - **A backend you can't run in CI** (a hosted service) can be mocked at the HTTP level, so the adapter still runs through the real SDK. Write the mock from the provider's API reference, not from what the adapter happens to send, and say in the README that it is a mock. See `examples/backends/appwrite/test/mock-appwrite.ts`.
 
 Run it with `npx vitest run path/to/conformance.test.ts`, then loop:
@@ -100,10 +101,15 @@ Then check that the kit can fail. Break one thing on purpose, such as removing t
 If the backend can't keep a rule today, and the fix is tracked somewhere, declare it, with where it is tracked:
 
 ```ts
-describeUpdateChannel("my backend", subject, { knownGaps: { "survives-restart": "server writes after answering; issue #123" } });
+describeUpdateChannel("my backend", subject, {
+  knownGaps: {
+    "survives-restart": "server writes after answering; issue #123",
+    "cursors-checked": { reason: "no failover check yet; issue #124", failsWith: /beyond the backend's current position/ },
+  },
+});
 ```
 
-That rule then runs as an expected failure. Once the backend keeps it, the test fails until the entry is removed.
+That rule then runs as an expected failure. Once the backend keeps it, the test fails until the entry is removed. Prefer the `{ reason, failsWith }` form when you know how the rule fails: `failsWith` (a phrase or pattern matched against the rule's failure message) keeps a different break in the same rule from hiding behind the gap. With only a reason, any failure of that rule counts as the expected one.
 
 Skipped rules aren't passed. List them for the developer, with how to check each one by hand:
 

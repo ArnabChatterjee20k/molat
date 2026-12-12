@@ -10,6 +10,16 @@ const skill = readFileSync(new URL("skills/molat-backend-adapter/SKILL.md", root
 const ruleIds = [...kit.updateChannelRules, ...kit.presenceChannelRules, ...kit.documentStoreRules].map((rule) => rule.id);
 const roles: readonly kit.Role[] = ["editor", "reader", "outsider", "signed-out"];
 const knownNames = new Set<string>([...ruleIds, ...roles, ...backendErrorKinds]);
+// What goes in the kit's options (the third argument) and what goes on a subject. Listing every key through
+// `satisfies Record<keyof ...>` makes the type checker fail this file when either type gains or loses one.
+const kitOptionNames = new Set(Object.keys({ timeoutMs: true, seed: true, knownGaps: true } satisfies Record<keyof kit.KitOptions, true>));
+const subjectFieldNames = new Set([
+  ...Object.keys({ open: true, roles: true, maxUpdateBytes: true, cursorBeyond: true, backup: true, restart: true, settleMs: true } satisfies Record<keyof kit.UpdateChannelSubject, true>),
+  ...Object.keys({ open: true, roles: true, isIdentityVerified: true, displayNameOf: true, drop: true, advanceTime: true, settleMs: true } satisfies Record<keyof kit.PresenceChannelSubject, true>),
+  ...Object.keys({ open: true, roles: true, restart: true, settleMs: true } satisfies Record<keyof kit.DocumentStoreSubject, true>),
+]);
+/** The skill's prose, without its code samples. */
+const prose = skill.replace(/^```[\s\S]*?^```$/gm, "");
 
 describe("the backend adapter skill", () => {
   it("has a name and a description", () => {
@@ -35,6 +45,26 @@ describe("the backend adapter skill", () => {
       // A bare page name is one of docs/backend's, as the skill introduces them.
       const path = page.includes("/") ? page : `docs/backend/${page}`;
       expect(existsSync(new URL(path, root)), path).toBe(true);
+    }
+  });
+
+  it("passes only kit options as the kit's options", () => {
+    // The options object a sample passes after the subject: `}, { name: ...` or `subject, {` then `name: ...` on the next line.
+    const passed = [...skill.matchAll(/(?:\}|subject),\s*\{\s*(\w+):/g)].map((match) => match[1]!);
+    expect(passed.length).toBeGreaterThan(1);
+    for (const name of passed) expect(kitOptionNames, name).toContain(name);
+  });
+
+  it("says where each setting goes when it names a kit option and a subject field together", () => {
+    // `settleMs` is on the subject, `timeoutMs` in the kit's options. Named in one breath, an agent puts both in the
+    // same place, and a misplaced one is silently ignored (vitest doesn't type-check).
+    for (const line of prose.split("\n")) {
+      const names = [...line.matchAll(/`(\w+)`/g)].map((match) => match[1]!);
+      const options = names.filter((name) => kitOptionNames.has(name) && !subjectFieldNames.has(name));
+      const fields = names.filter((name) => subjectFieldNames.has(name) && !kitOptionNames.has(name));
+      if (options.length === 0 || fields.length === 0) continue;
+      expect(line, `${options.join(", ")} and ${fields.join(", ")}`).toMatch(/kit option/);
+      expect(line, `${options.join(", ")} and ${fields.join(", ")}`).toMatch(/subject/);
     }
   });
 });
