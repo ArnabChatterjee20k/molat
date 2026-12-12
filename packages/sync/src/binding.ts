@@ -111,6 +111,19 @@ interface Located {
 /** See `BindingOptions.textCapacity`. Splits in the middle of a block must stay in its text, so they can grow it past this. */
 const defaultTextCapacity = 128;
 
+/** Whether a text change added or removed a block boundary (rather than only changing content). */
+function boundariesChanged(change: TextChange): boolean {
+  const tokens = new Set<string>();
+  for (const segment of change.consumed) if (segment.boundary !== null) tokens.add(segment.boundary.token);
+  let rebuiltWithBoundary = 0;
+  for (const segment of change.rebuilt.keys()) {
+    if (segment.boundary === null) continue;
+    if (!tokens.has(segment.boundary.token)) return true;
+    rebuiltWithBoundary++;
+  }
+  return rebuiltWithBoundary !== tokens.size;
+}
+
 /**
  * Binds a Y.Doc to an editor. The editor's Doc must equal `readDoc(ydoc)` at this moment.
  * Local changes go in through `applyOperations`; every other change to the Y.Doc comes out as
@@ -776,7 +789,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       ownTransactions.add(transaction);
       for (const op of ops) {
         applyOne(op);
-        settleSortKeys();
+        // Only texts where a block was placed, moved or removed (see `restacked`); typing settles nothing.
+        if (restacked.size > 0) settleSortKeys();
       }
     }, origin ?? null);
   };
@@ -809,9 +823,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const changes: TextChange[] = [];
     // Each changed shared text's segments by token before this transaction.
     const textsBefore = new Map<string, ReadonlyMap<string, Segment>>();
+    // Shared texts where a block boundary appeared or went; plain typing changes no boundary.
+    const reshaped = new Set<string>();
     const record = (key: string, change: TextChange): void => {
       changes.push(change);
       if (!textsBefore.has(key)) textsBefore.set(key, change.before);
+      if (!reshaped.has(key) && boundariesChanged(change)) reshaped.add(key);
     };
     const created = new Set<string>();
     for (const event of textEvents) {
@@ -906,9 +923,15 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
     // Sort keys of blocks that sort by their text, in every shared text whose blocks changed; the
     // shown ones whose key changed move.
-    const resorted = new Set<string>([...textsBefore.keys(), ...created]);
-    for (const place of previousPlaces.values()) if (place !== undefined) resorted.add(place.text);
-    for (const id of [...previousPlaces.keys(), ...next.keys()]) {
+    // Only texts whose keys can change: a boundary or an entry's place, position or flag changed.
+    const resorted = new Set<string>([...reshaped, ...created]);
+    for (const [id, before] of previousPlaces) {
+      const after = places.get(id);
+      if (before?.token === after?.token && before?.text === after?.text && !structural.has(id)) continue;
+      if (before !== undefined) resorted.add(before.text);
+      if (after !== undefined) resorted.add(after.text);
+    }
+    for (const id of next.keys()) {
       const text = places.get(id)?.text;
       if (text !== undefined) resorted.add(text);
     }
