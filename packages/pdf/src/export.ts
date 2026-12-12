@@ -229,9 +229,10 @@ const imageLoadConcurrency = 4;
 /** Image file bytes one export loads, in total; past it the export fails with `too_large`. */
 export const maxImageBytes = 128 * 1024 * 1024;
 /**
- * Work one export spends on images, in the units of `imageWork`: about 10 seconds on the CI machine for the costliest
- * mix of formats and content (see the calibration in perf.test.ts). PNGs past it are drawn as placeholders and
- * reported with `over_budget`. JPEGs are copied as they are, so they cost nothing here.
+ * Work one export spends on images, in the units of `imageWork`. Calibrated on the CI machine with the costliest
+ * content (noise) in the costliest formats, plus many tiny images: 7.8 ns a unit, so the whole budget takes about
+ * 8 seconds there; perf.test.ts fails on CI past 10 ns a unit. PNGs past it are drawn as placeholders and reported
+ * with `over_budget`. JPEGs are copied as they are, so they cost nothing here.
  */
 export const maxImageWork = 1_000_000_000;
 /** Images embedded in one export, PNG and JPEG together; the rest are placeholders reported with `over_budget`. */

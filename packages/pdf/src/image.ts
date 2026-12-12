@@ -99,7 +99,7 @@ export interface ImageHeader {
 
 /**
  * The work, in units, that decoding and writing one PNG costs beyond its pixels: reading the file, one inflate and
- * up to two deflate stream round trips. Measured at about 3 ms on the CI machine, the time of this many units.
+ * up to two deflate stream round trips: about 2 ms on the CI machine, the time of this many units there.
  */
 export const imageWorkPerImage = 262_144;
 
