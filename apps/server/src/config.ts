@@ -1,3 +1,5 @@
+import { defaultLimits, type Rate } from "./limits.ts";
+
 /** Server settings, read from MOLAT_* environment variables. The PR lists each one. */
 export interface Config {
   host: string;
@@ -15,9 +17,16 @@ export interface Config {
   maxMessageBytes: number;
   flushIntervalMs: number;
   compactAfterUpdates: number;
+  maxDocumentBytes: number;
+  messageRate: Rate;
+  byteRate: Rate;
+  maxConnectionsPerActor: number;
+  /** When set, /metrics asks for it as a bearer token. */
+  metricsToken: string | undefined;
 }
 
 const minimumSecretLength = 32;
+const minimumMetricsTokenLength = 16;
 
 /** Reads the config, or throws one error naming every missing or invalid variable. */
 export function readConfig(env: Record<string, string | undefined>): Config {
@@ -54,6 +63,16 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     problems.push(`MOLAT_AUTH_SECRET must be at least ${minimumSecretLength} characters`);
   }
 
+  const maxMessageBytes = integer("MOLAT_MAX_MESSAGE_BYTES", 1024 * 1024, 1024, 64 * 1024 * 1024);
+  const byteBurst = integer("MOLAT_BYTE_BURST", defaultLimits.byteRate.burst, 1024);
+  if (byteBurst < maxMessageBytes) {
+    problems.push(`MOLAT_BYTE_BURST must be at least MOLAT_MAX_MESSAGE_BYTES (${maxMessageBytes}), or the largest messages are always refused`);
+  }
+  const metricsToken = optional("MOLAT_METRICS_TOKEN");
+  if (metricsToken !== undefined && metricsToken.length < minimumMetricsTokenLength) {
+    problems.push(`MOLAT_METRICS_TOKEN must be at least ${minimumMetricsTokenLength} characters`);
+  }
+
   const config: Config = {
     host: env.MOLAT_HOST || "0.0.0.0",
     port: integer("MOLAT_PORT", 8080, 0, 65535),
@@ -67,9 +86,17 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       forcePathStyle: pathStyle === undefined ? endpoint !== undefined : pathStyle === "true",
     },
     authSecret,
-    maxMessageBytes: integer("MOLAT_MAX_MESSAGE_BYTES", 1024 * 1024, 1024, 64 * 1024 * 1024),
+    maxMessageBytes,
     flushIntervalMs: integer("MOLAT_FLUSH_INTERVAL_MS", 200, 0, 60_000),
     compactAfterUpdates: integer("MOLAT_COMPACT_AFTER_UPDATES", 500, 1),
+    maxDocumentBytes: integer("MOLAT_MAX_DOCUMENT_BYTES", defaultLimits.maxDocumentBytes, 1024, 1024 * 1024 * 1024),
+    messageRate: {
+      perSecond: integer("MOLAT_MESSAGES_PER_SECOND", defaultLimits.messageRate.perSecond, 1),
+      burst: integer("MOLAT_MESSAGE_BURST", defaultLimits.messageRate.burst, 1),
+    },
+    byteRate: { perSecond: integer("MOLAT_BYTES_PER_SECOND", defaultLimits.byteRate.perSecond, 1024), burst: byteBurst },
+    maxConnectionsPerActor: integer("MOLAT_MAX_CONNECTIONS_PER_ACTOR", defaultLimits.maxConnectionsPerActor, 1),
+    metricsToken,
   };
   if (problems.length > 0) throw new Error(`Invalid configuration:\n- ${problems.join("\n- ")}`);
   return config;

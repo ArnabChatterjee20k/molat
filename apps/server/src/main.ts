@@ -33,6 +33,11 @@ const server = createCollabServer({
   maxMessageBytes: config.maxMessageBytes,
   flushIntervalMs: config.flushIntervalMs,
   compactAfterUpdates: config.compactAfterUpdates,
+  maxDocumentBytes: config.maxDocumentBytes,
+  messageRate: config.messageRate,
+  byteRate: config.byteRate,
+  maxConnectionsPerActor: config.maxConnectionsPerActor,
+  ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
 });
 const address = await server.listen(config.port, config.host);
 logEvent("info", "server.listening", { host: address.address, port: address.port });
