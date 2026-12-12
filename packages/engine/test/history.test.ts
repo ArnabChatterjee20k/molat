@@ -191,6 +191,26 @@ describe("undo per actor", () => {
     expect(render(state.doc)).toBe("<p>78Y9</p>");
   });
 
+  it("undoing typing removes a letter that undoing a later backspace put back after the user typed and deleted there (789cd: c deleted, b typed and deleted, agent Y@3)", () => {
+    const caretAt = (state: EditorState, offset: number) =>
+      must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset }, head: { blockId: "b1", offset } } })).state;
+    let state = stateOf("<p>789|</p>");
+    state = type(state, "cd", 0);
+    state = must(runCommand(caretAt(state, 4), "deleteBackward", undefined, ann, { time: 2000 })).state;
+    state = type(caretAt(state, 3), "b", 4000);
+    state = must(runCommand(caretAt(state, 3), "deleteForward", undefined, ann, { time: 6000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 3, inlines: [{ text: "Y" }] }], actor: agent }, { time: 7000 })).state;
+    expect(render(state.doc)).toBe("<p>789Yd</p>");
+    const undone: string[] = [];
+    for (let time = 8000; ; time += 1000) {
+      const result = undo(state, ann, { time });
+      if (!result.ok) break;
+      state = result.value.state;
+      undone.push(render(state.doc));
+    }
+    expect(undone).toEqual(["<p>789bYd</p>", "<p>789Yd</p>", "<p>789cYd</p>", "<p>789Y</p>"]);
+  });
+
   it("redo maps past the agent's edit made after the undo", () => {
     let state = stateOf("<p>abc|</p>");
     state = type(state, "x", 0);
