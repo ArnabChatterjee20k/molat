@@ -222,6 +222,9 @@ function selectedSegments(d: Draft): Segment[] {
 function rangeHasMark(d: Draft, segments: readonly Segment[], type: string, attrs: Attrs | undefined): boolean {
   let covered = 0;
   for (const segment of segments) {
+    // Text in blocks that cannot take the mark (code) neither has nor lacks it.
+    const allowed = marksAllowed(d, block(d, segment.blockId).type);
+    if (allowed && !allowed.has(type)) continue;
     let pos = 0;
     for (const inline of block(d, segment.blockId).content ?? []) {
       const start = pos;
@@ -470,7 +473,7 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   lines.forEach((line, i) => {
     if (i > 0) {
       setCaret(d, point);
-      splitBlockCommand(d);
+      splitBlockCommand(d, false);
       point = requireCaret(d);
     }
     if (line.length === 0) return;
@@ -550,7 +553,8 @@ function joinForwardCommand(d: Draft): void {
   setCaret(d, point);
 }
 
-function splitBlockCommand(d: Draft): void {
+/** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
+function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   deleteSelectionIfAny(d);
   const point = requireCaret(d);
   const target = block(d, point.blockId);
@@ -577,7 +581,7 @@ function splitBlockCommand(d: Draft): void {
     const itemId = place.parentId!;
     const item = block(d, itemId);
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
-    if (text.length === 0 && item.children!.length === 1) return liftItem(d, itemId);
+    if (exitsEmptyItem && text.length === 0 && item.children!.length === 1) return liftItem(d, itemId);
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const listId = parentOf(d, itemId)!;
@@ -762,7 +766,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
   deleteSelection: deleteSelectionCommand,
-  splitBlock: splitBlockCommand,
+  splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
   joinForward: joinForwardCommand,
   toggleMark: toggleMarkCommand,

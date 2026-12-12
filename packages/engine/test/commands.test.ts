@@ -41,6 +41,8 @@ table("insertText", [
   ["<p>a|b</p>", "<p>aX</p><p>Y|b</p>", { text: "X\nY" }],
   ["<pre>a|</pre>", "<pre>ax\ny|</pre>", { text: "x\ny" }],
   ["<ul><li><p>a|</p></li></ul>", "<ul><li><p>ax</p></li><li><p>y|</p></li></ul>", { text: "x\ny" }],
+  // A blank line in pasted text stays in the list (it is not Enter in an empty item).
+  ["<ul><li><p>a|</p></li></ul>", "<ul><li><p>ax</p></li><li><p></p></li><li><p>y|</p></li></ul>", { text: "x\n\ny" }],
 ]);
 
 table("deleteBackward", [
@@ -99,6 +101,8 @@ table("toggleMark", [
   ['<p>[ab]</p>', '<p><a href="x">[ab</a>]</p>', { type: "link", attrs: { href: "x" } }],
   ['<p><a href="x">[ab</a>]</p>', '<p><a href="y">[ab</a>]</p>', { type: "link", attrs: { href: "y" } }],
   ["<p>[a<sub>b</sub>]</p>", "<p><sup>[ab</sup>]</p>", { type: "superscript" }],
+  // Text in blocks that do not allow the mark (code) does not count when deciding on or off.
+  ["<p><b>[ab</b></p><pre>c]</pre>", "<p>[ab</p><pre>c]</pre>", { type: "bold" }],
 ]);
 
 table("setMark", [["<p>[a<b>b</b>]</p>", "<p><mark color=\"red\">[a<b>b</b></mark>]</p>".replace("<mark color=\"red\">[a<b>b</b></mark>", "<mark color=\"red\">[a</mark><b><mark color=\"red\">b</mark></b>"), { type: "highlight", attrs: { color: "red" } }]]);
@@ -175,6 +179,14 @@ describe("command preconditions", () => {
   it("rejects attrs the schema does not allow", () => {
     const result = runCommand(stateOf("<p>a|</p>"), "setBlockType", { type: "heading", attrs: { level: 9 } }, user);
     expect(!result.ok && result.error.code).toBe("schema_violation");
+  });
+});
+
+describe("isActive over blocks that do not allow the mark", () => {
+  it("is true when all text that can have the mark has it", async () => {
+    const { isActive } = await import("../src/index.ts");
+    expect(isActive(stateOf("<p><b>[ab</b></p><pre>c]</pre>"), "bold")).toBe(true);
+    expect(isActive(stateOf("<pre>[c]</pre>"), "bold")).toBe(false);
   });
 });
 
