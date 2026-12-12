@@ -1,0 +1,73 @@
+![Molat: write together, agents too](.github/assets/cover.png)
+
+<p>
+  <a href="https://github.com/ArnabChatterjee20k/molat/actions/workflows/ci.yml"><img alt="CI status" src="https://shieldcn.dev/github/ci/ArnabChatterjee20k/molat.svg?workflow=ci.yml&variant=secondary" /></a>
+  <a href="https://github.com/ArnabChatterjee20k/molat/commits/main"><img alt="Last commit" src="https://shieldcn.dev/github/last-commit/ArnabChatterjee20k/molat.svg?variant=secondary" /></a>
+  <a href="https://github.com/ArnabChatterjee20k/molat/stargazers"><img alt="GitHub stars" src="https://shieldcn.dev/github/stars/ArnabChatterjee20k/molat.svg?variant=secondary" /></a>
+</p>
+
+# Molat
+
+Molat is a rich-text editor for the web. It has its own document engine, a UI made of web components, real-time collaboration and offline sync, and an API that coding agents can use as easily as people use the keyboard.
+
+The name is Bengali: *মলাট* (molat) is the paper cover you wrap around a book to keep it safe.
+
+> [!NOTE]
+> Molat is in early development. Nothing is published to npm yet; to try it, run it from this repository.
+
+### How Molat works
+
+- **Its own engine.** `@molat/engine` holds the document model, operations, transactions, undo history and commands. It has no DOM and no framework, so the same code runs in browsers, Node, Bun and workers.
+- **Web components.** The editor UI (`<molat-toolbar>`, `<molat-slash-menu>`, `<molat-bubble-menu>`, `<molat-link-popover>`) is built on [ui-sdk](https://ui-sdk.dev). It works in plain HTML and in React, Vue, Svelte or Angular with no wrapper package.
+- **Built for agents.** Every block has a stable ID, every change is a transaction attributed to an actor, and undo is per actor: undoing your own edits leaves what an agent wrote in place.
+- **Collaboration and offline.** Documents sync through Yjs. Edits made offline are kept in IndexedDB and sent when the connection comes back, with one connection shared across tabs.
+- **Your backend or ours.** The editor states what it needs from a backend as a few small contracts. Use `molat-server` (Postgres and any S3-compatible store), or connect your own: Appwrite, a REST API, a server in Go, or nothing at all. See [docs/backend](docs/backend/README.md).
+
+### Packages
+
+| Package | What it does |
+|---|---|
+| [`@molat/engine`](packages/engine) | Document model, operations, commands and undo. No DOM. |
+| [`@molat/view`](packages/view) | Renders a document to the DOM, maps the selection and handles input, including IME composition. |
+| [`@molat/elements`](packages/elements) | The toolbar, menus and popovers as custom elements. |
+| [`@molat/sync`](packages/sync) | Keeps a Molat document and a Yjs document in step, with presence and remote cursors. |
+| [`@molat/offline`](packages/offline) | Offline-first sync: IndexedDB storage and a reconnecting connection shared by every tab. |
+| [`@molat/backend`](packages/backend) | Types for the backend contracts: documents, updates, presence, identity. |
+| [`@molat/embeds`](packages/embeds) | Paste a link, get an embed: YouTube, tweets and more, with a server-side link preview handler. |
+| [`@molat/convert`](packages/convert) | DOCX import and export. |
+| [`@molat/present`](packages/present) | Turns a document into slides, one per heading. |
+| [`@molat/ai`](packages/ai) | Model providers with your own API key, encrypted key storage and usage budgets. |
+| [`@molat/auth`](packages/auth) | OIDC and SAML sign-in, SCIM provisioning, roles for people and agents, an audit log. |
+| [`molat-server`](apps/server) | Collaboration rooms with Postgres and S3-compatible storage. |
+
+## Run it locally
+
+You need Node 22 or newer.
+
+```bash
+git clone https://github.com/ArnabChatterjee20k/molat.git
+cd molat
+npm install
+npm run dev -w @molat/playground
+```
+
+To run the collaboration server with Postgres and MinIO:
+
+```bash
+docker compose -f deploy/compose/docker-compose.yml up
+```
+
+Every port binds to `127.0.0.1`. Set `MOLAT_AUTH_SECRET` before you expose the server.
+
+## Contributing
+
+Work is tracked in [GitHub Issues](https://github.com/ArnabChatterjee20k/molat/issues). Read [AGENTS.md](AGENTS.md) before opening a pull request: it covers the hard rules, the package layout and how to run tests. The same file is what coding agents read when they work on this repo.
+
+```bash
+npm run typecheck
+npx vitest run packages/engine
+```
+
+## License
+
+No license has been chosen yet. Until one is added, all rights are reserved.
