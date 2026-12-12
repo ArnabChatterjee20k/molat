@@ -186,12 +186,15 @@ export class LocalStore {
   }
 }
 
-/** Deletes the local copy of one document, or of every document when no id is given (for sign-out). */
+/** Deletes the local copy of one document, or of every document (for sign-out). Close their providers first. */
 export async function clearLocalData(
-  documentId: string | null,
-  options: { indexedDB: IDBFactory; databaseName?: string },
+  scope: { documentId: string } | "all",
+  options: { indexedDB?: IDBFactory; databaseName?: string } = {},
 ): Promise<void> {
-  const db = await openDatabase(options.indexedDB, options.databaseName ?? defaultDatabaseName);
+  const factory = options.indexedDB ?? (typeof indexedDB === "object" ? indexedDB : null);
+  if (!factory) throw new LocalStoreError("unavailable", "IndexedDB is not available");
+  const documentId = scope === "all" ? null : scope.documentId;
+  const db = await openDatabase(factory, options.databaseName ?? defaultDatabaseName);
   try {
     await transact(db, [documentsStore, updatesStore], "readwrite", (tx) => {
       const documents = tx.objectStore(documentsStore);

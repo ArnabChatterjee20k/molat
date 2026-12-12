@@ -99,7 +99,8 @@ describe("LocalStore", () => {
   it("loses nothing when the process dies in the middle of the compaction write", async () => {
     const databaseName = newDatabaseName();
     const store = await LocalStore.open("doc", { indexedDB, databaseName });
-    for (const update of textUpdates(["one ", "two ", "three"])) await store.append(update);
+    const originals = textUpdates(["one ", "two ", "three"]);
+    for (const update of originals) await store.append(update);
     // The snapshot is written, then the transaction dies before the old records are deleted.
     let deletes = 0;
     patchObjectStore("delete", (original, objectStore, args) => {
@@ -114,7 +115,8 @@ describe("LocalStore", () => {
     const reopened = await LocalStore.open("doc", { indexedDB, databaseName });
     const { updates } = await reopened.load();
     expect(textOf(updates)).toBe("one two three");
-    expect(updates).toHaveLength(3);
+    // Exactly the records from before the compaction: no half-written snapshot.
+    expect(updates).toEqual(originals);
     reopened.close();
   });
 
@@ -216,7 +218,7 @@ describe("LocalStore", () => {
       await store.saveProgress({ editCount: 1, confirmedCount: 0, lastSyncedAt: null });
       store.close();
     }
-    await clearLocalData("a", { indexedDB, databaseName });
+    await clearLocalData({ documentId: "a" }, { indexedDB, databaseName });
     const after = async (id: string) => {
       const store = await LocalStore.open(id, { indexedDB, databaseName });
       const loaded = await store.load();
@@ -226,7 +228,7 @@ describe("LocalStore", () => {
     expect((await after("a")).updates).toHaveLength(0);
     expect((await after("a")).progress.editCount).toBe(0);
     expect(textOf((await after("b")).updates)).toBe("b");
-    await clearLocalData(null, { indexedDB, databaseName });
+    await clearLocalData("all", { indexedDB, databaseName });
     expect((await after("b")).updates).toHaveLength(0);
     expect((await after("c")).updates).toHaveLength(0);
   });

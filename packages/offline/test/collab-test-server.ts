@@ -1,0 +1,177 @@
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import { WebSocketServer, type WebSocket } from "ws";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+
+/**
+ * A small in-process stand-in for molat-server (PR #6): the same URL, token parameter, message tags,
+ * handshake (the server sends sync step 1 on join and answers every step 1 with a step 2), awareness relay
+ * and close codes. Documents live in `docs`, which a test can carry across a restart.
+ */
+export interface TestServer {
+  readonly url: string;
+  readonly port: number;
+  readonly docs: Map<string, Y.Doc>;
+  /** Open sockets right now. */
+  readonly openConnections: number;
+  /** Every connection accepted so far. */
+  readonly acceptedConnections: number;
+  /** Tokens seen, in order. */
+  readonly tokens: string[];
+  /** When true, the server reads messages but never answers (a stalled connection). */
+  isUnresponsive: boolean;
+  /** Closes every client with `code` (1012 = restarting) and stops listening. */
+  close(code?: number): Promise<void>;
+}
+
+export interface TestServerOptions {
+  port?: number;
+  docs?: Map<string, Y.Doc>;
+  /** Access for a token; null refuses the upgrade with 401. Default: every token may edit. */
+  access?: (token: string | null) => "edit" | "read" | null;
+}
+
+export async function startTestServer(options: TestServerOptions = {}): Promise<TestServer> {
+  const docs = options.docs ?? new Map<string, Y.Doc>();
+  const access = options.access ?? (() => "edit");
+  const awarenessByDoc = new Map<string, awarenessProtocol.Awareness>();
+  const peers = new Map<string, Set<WebSocket>>();
+  const tokens: string[] = [];
+  let acceptedConnections = 0;
+  const sockets = new Set<WebSocket>();
+  let isClosing = false;
+
+  const http: Server = createServer((_, response) => response.writeHead(404).end());
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+
+  const server: TestServer = {
+    url: "",
+    port: 0,
+    docs,
+    get openConnections() {
+      return sockets.size;
+    },
+    get acceptedConnections() {
+      return acceptedConnections;
+    },
+    tokens,
+    isUnresponsive: false,
+    async close(code = 1012) {
+      isClosing = true;
+      for (const ws of sockets) ws.close(code, "server restarting");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      for (const ws of sockets) ws.terminate();
+      for (const awareness of awarenessByDoc.values()) awareness.destroy();
+      wss.close();
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+    },
+  };
+
+  function docFor(documentId: string): { doc: Y.Doc; awareness: awarenessProtocol.Awareness; room: Set<WebSocket> } {
+    let doc = docs.get(documentId);
+    if (!doc) {
+      doc = new Y.Doc();
+      docs.set(documentId, doc);
+    }
+    let awareness = awarenessByDoc.get(documentId);
+    if (!awareness || awareness.doc !== doc) {
+      awareness = new awarenessProtocol.Awareness(doc);
+      awareness.setLocalState(null);
+      awarenessByDoc.set(documentId, awareness);
+      const room = peersOf(documentId);
+      const currentDoc = doc;
+      currentDoc.on("update", (update: Uint8Array, origin: unknown) => {
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, 0);
+        syncProtocol.writeUpdate(encoder, update);
+        const message = encoding.toUint8Array(encoder);
+        for (const peer of room) if (peer !== origin && docs.get(documentId) === currentDoc) peer.send(message);
+      });
+      awareness.on("update", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }) => {
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, 1);
+        encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(awareness!, added.concat(updated, removed)));
+        const message = encoding.toUint8Array(encoder);
+        for (const peer of room) peer.send(message);
+      });
+    }
+    return { doc, awareness, room: peersOf(documentId) };
+  }
+
+  function peersOf(documentId: string): Set<WebSocket> {
+    let room = peers.get(documentId);
+    if (!room) peers.set(documentId, (room = new Set()));
+    return room;
+  }
+
+  http.on("upgrade", (request, socket, head) => {
+    if (isClosing) {
+      // Like molat-server while shutting down.
+      socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const documentId = /^\/collab\/([^/]+)$/.exec(url.pathname)?.[1];
+    const token = url.searchParams.get("token");
+    if (token !== null) tokens.push(token);
+    const level = access(token);
+    if (!documentId || level === null) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      acceptedConnections += 1;
+      sockets.add(ws);
+      const { doc, awareness, room } = docFor(documentId);
+      room.add(ws);
+      const owned = new Set<number>();
+      ws.on("close", () => {
+        sockets.delete(ws);
+        room.delete(ws);
+        if (owned.size > 0) awarenessProtocol.removeAwarenessStates(awareness, [...owned], null);
+      });
+      ws.on("message", (data: Buffer) => {
+        if (server.isUnresponsive) return;
+        const decoder = decoding.createDecoder(new Uint8Array(data));
+        const type = decoding.readVarUint(decoder);
+        if (type === 0) {
+          const syncType = decoding.readVarUint(decoder);
+          if (syncType === syncProtocol.messageYjsSyncStep1) {
+            const reply = encoding.createEncoder();
+            encoding.writeVarUint(reply, 0);
+            syncProtocol.writeSyncStep2(reply, doc, decoding.readVarUint8Array(decoder));
+            ws.send(encoding.toUint8Array(reply));
+            return;
+          }
+          const update = decoding.readVarUint8Array(decoder);
+          if (level === "read") {
+            const { structs, ds } = Y.decodeUpdate(update);
+            if (structs.length > 0 || ds.clients.size > 0) ws.close(4403, "read-only");
+            return;
+          }
+          Y.applyUpdate(doc, update, ws);
+        } else if (type === 1) {
+          const update = decoding.readVarUint8Array(decoder);
+          const before = new Set(awareness.getStates().keys());
+          awarenessProtocol.applyAwarenessUpdate(awareness, update, ws);
+          for (const id of awareness.getStates().keys()) if (!before.has(id)) owned.add(id);
+        }
+      });
+      const step1 = encoding.createEncoder();
+      encoding.writeVarUint(step1, 0);
+      syncProtocol.writeSyncStep1(step1, doc);
+      ws.send(encoding.toUint8Array(step1));
+    });
+  });
+
+  const address = await new Promise<AddressInfo>((resolve) =>
+    http.listen(options.port ?? 0, "127.0.0.1", () => resolve(http.address() as AddressInfo)),
+  );
+  Object.assign(server, { url: `ws://127.0.0.1:${address.port}`, port: address.port });
+  return server;
+}

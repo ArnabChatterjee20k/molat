@@ -1,0 +1,527 @@
+import * as decoding from "lib0/decoding";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as Y from "yjs";
+import { ServerConnection, type ConnectionState, type ConnectionTiming, type TokenSource } from "./connection.ts";
+import { defaultDatabaseName, LocalStore, LocalStoreError, type SyncProgress } from "./local-store.ts";
+import { detectPlatform, type Platform } from "./platform.ts";
+import { Leadership, TabChannel, type SharedSyncState, type TabMessage } from "./tabs.ts";
+
+/**
+ * - `offline`: not connected; edits are kept locally and sent on reconnect.
+ * - `connecting`: opening the connection.
+ * - `syncing`: connected, some edits are not confirmed by the server yet.
+ * - `synced`: connected, the server has every edit.
+ * - `error`: see `error`; local edits are still kept in memory.
+ */
+export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "error";
+
+/**
+ * - `read-only`: the server refused edits from this client; it stops reconnecting.
+ * - `local-data-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
+ * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
+ * - `storage-unavailable`: IndexedDB is missing or failing; edits are not kept across reloads.
+ */
+export type SyncErrorCode = "read-only" | "local-data-unreadable" | "storage-full" | "storage-unavailable";
+
+export interface SyncError {
+  code: SyncErrorCode;
+  message: string;
+}
+
+export interface OfflineProviderOptions {
+  documentId: string;
+  doc: Y.Doc;
+  /** molat-server base URL (ws: or wss:). Leave out to keep the document local only. */
+  url?: string;
+  /** Sent as `?token=`. A function is called before every connection attempt. Never logged. */
+  token?: TokenSource;
+  /** Presence for this tab. Created for the doc when left out. */
+  awareness?: awarenessProtocol.Awareness;
+  /** AES-GCM key (e.g. derived from the session) to encrypt the local copy with. */
+  encryptionKey?: CryptoKey | null;
+  databaseName?: string;
+  /** Merge the stored updates into one snapshot after this many. Default 200. */
+  compactAfterUpdates?: number;
+  /** Also merge them after this long without a write. Default 10 s. */
+  compactWhenIdleMs?: number;
+  timing?: Partial<ConnectionTiming & { leaderLeaseMs: number }>;
+  /** Host APIs; each defaults to the global one. Pass `null` for one to run without it. */
+  platform?: Partial<Platform>;
+}
+
+const defaultTiming: ConnectionTiming & { leaderLeaseMs: number } = {
+  initialRetryDelayMs: 500,
+  maxRetryDelayMs: 30_000,
+  heartbeatIntervalMs: 15_000,
+  replyTimeoutMs: 10_000,
+  confirmDelayMs: 100,
+  leaderLeaseMs: 3_000,
+};
+
+/** Origins of the updates the provider applies itself. */
+const storeOrigin = Symbol("molat-offline/store");
+const serverOrigin = Symbol("molat-offline/server");
+/** An edit made in another tab. */
+const tabEditOrigin = Symbol("molat-offline/tab-edit");
+/** A server update another tab relayed. */
+const tabRelayOrigin = Symbol("molat-offline/tab-relay");
+
+/**
+ * Keeps a Y.Doc in IndexedDB, in step with the other tabs that have it open, and synced with
+ * molat-server whenever there is a connection. One tab per document owns the connection.
+ */
+export class OfflineProvider {
+  readonly documentId: string;
+  readonly doc: Y.Doc;
+  readonly awareness: awarenessProtocol.Awareness;
+  /** Resolves once the local copy is in `doc` (or could not be read; see `error`). */
+  readonly whenLoaded: Promise<void>;
+
+  private readonly options: OfflineProviderOptions;
+  private readonly platform: Platform;
+  private readonly timing: typeof defaultTiming;
+  private readonly tabId: string;
+  private readonly channel: TabChannel | null;
+  private readonly leadership: Leadership;
+  private readonly ownsAwareness: boolean;
+  private readonly listeners = new Set<() => void>();
+  private readonly cleanups: (() => void)[] = [];
+  private store: LocalStore | null = null;
+  private connection: ServerConnection | null = null;
+  /** Writes to the store, one at a time. */
+  private writes: Promise<void>;
+  private recordCount = 0;
+  /** A write failed, so the store lacks something `doc` has; the next write stores the whole state. */
+  private isLocalCopyBehind = false;
+  private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private progressTimer: ReturnType<typeof setTimeout> | undefined;
+  private progress: SyncProgress = { editCount: 0, confirmedCount: 0, lastSyncedAt: null };
+  /** The leader's state, as last heard (followers only). */
+  private sharedState: SharedSyncState | null = null;
+  private localError: SyncError | null = null;
+  /** Awareness client ids of this browser's other tabs. */
+  private readonly tabClients = new Set<number>();
+  private isLoadedFromStore = false;
+  private isDestroyed = false;
+
+  constructor(options: OfflineProviderOptions) {
+    this.options = options;
+    this.documentId = options.documentId;
+    this.doc = options.doc;
+    this.ownsAwareness = !options.awareness;
+    this.awareness = options.awareness ?? new awarenessProtocol.Awareness(options.doc);
+    this.platform = { ...detectPlatform(), ...options.platform };
+    this.timing = { ...defaultTiming, ...options.timing };
+    this.tabId = crypto.randomUUID();
+    const name = `molat-offline/${options.databaseName ?? defaultDatabaseName}/${options.documentId}`;
+    this.channel = this.platform.BroadcastChannel ? new TabChannel(this.platform.BroadcastChannel, name) : null;
+    this.leadership = new Leadership({
+      name,
+      tabId: this.tabId,
+      locks: this.platform.locks,
+      channel: this.channel,
+      leaseMs: this.timing.leaderLeaseMs,
+      onChange: (isLeader) => void this.onLeadershipChange(isLeader),
+    });
+
+    const onUpdate = (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin);
+    this.doc.on("update", onUpdate);
+    this.cleanups.push(() => this.doc.off("update", onUpdate));
+    const onAwareness = (change: AwarenessChange, origin: unknown) => this.onAwarenessUpdate(change, origin);
+    this.awareness.on("update", onAwareness);
+    this.cleanups.push(() => this.awareness.off("update", onAwareness));
+    if (this.channel) this.cleanups.push(this.channel.listen((message) => this.onTabMessage(message)));
+    this.watchNetwork();
+
+    this.whenLoaded = this.load();
+    this.writes = this.whenLoaded;
+    void this.whenLoaded.then(() => {
+      if (this.isDestroyed) return;
+      this.channel?.post({ type: "sync-request", tabId: this.tabId, stateVector: Y.encodeStateVector(this.doc) });
+      this.channel?.post({ type: "sync-state-request" });
+      this.leadership.start();
+    });
+  }
+
+  get status(): SyncStatus {
+    if (this.error) return "error";
+    const connection = this.connectionState;
+    if (connection === "connecting") return "connecting";
+    if (connection === "syncing") return "syncing";
+    if (connection === "open") return this.pendingChanges > 0 ? "syncing" : "synced";
+    return this.sharedState === null && !this.leadership.isLeader && this.channel ? "connecting" : "offline";
+  }
+
+  /** Edits the server has not confirmed yet, counted by the tab that owns the connection. */
+  get pendingChanges(): number {
+    if (this.leadership.isLeader) return Math.max(0, this.progress.editCount - this.progress.confirmedCount);
+    return this.sharedState?.pendingChanges ?? 0;
+  }
+
+  /** Epoch ms when the server last confirmed every edit, or null if it never has. */
+  get lastSyncedAt(): number | null {
+    if (this.leadership.isLeader) return this.progress.lastSyncedAt;
+    return this.sharedState?.lastSyncedAt ?? null;
+  }
+
+  get error(): SyncError | null {
+    if (this.localError) return this.localError;
+    if (this.connectionState === "refused") return { code: "read-only", message: "the server does not accept edits from this client" };
+    return null;
+  }
+
+  /** True when this tab owns the server connection for the document. */
+  get isLeader(): boolean {
+    return this.leadership.isLeader;
+  }
+
+  /** Calls `listener` whenever status, pending changes, last sync time or error change. Returns an unsubscribe function. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  /** Stops syncing and waits for pending local writes. The local copy stays; use `clearLocalData` to remove it. */
+  async destroy(): Promise<void> {
+    if (this.isDestroyed) return;
+    awarenessProtocol.removeAwarenessStates(this.awareness, [this.awareness.clientID], "local");
+    this.isDestroyed = true;
+    for (const cleanup of this.cleanups.splice(0)) cleanup();
+    const wasLeader = this.leadership.isLeader;
+    this.leadership.stop();
+    this.connection?.stop();
+    this.connection = null;
+    clearTimeout(this.idleTimer);
+    clearTimeout(this.progressTimer);
+    await this.writes.catch(() => {});
+    if (wasLeader) await this.saveProgress();
+    this.store?.close();
+    this.store = null;
+    this.channel?.close();
+    if (this.ownsAwareness) this.awareness.destroy();
+    this.listeners.clear();
+  }
+
+  private get connectionState(): ConnectionState | null {
+    if (this.leadership.isLeader) return this.connection?.currentState ?? null;
+    return this.sharedState?.connection ?? null;
+  }
+
+  private async load(): Promise<void> {
+    const { indexedDB } = this.platform;
+    if (!indexedDB) {
+      this.setLocalError({ code: "storage-unavailable", message: "IndexedDB is not available" });
+      return;
+    }
+    try {
+      this.store = await LocalStore.open(this.documentId, {
+        indexedDB,
+        databaseName: this.options.databaseName,
+        encryptionKey: this.options.encryptionKey ?? null,
+      });
+      if (this.isDestroyed) return this.closeStore();
+      await this.loadFromStore();
+      this.isLoadedFromStore = true;
+      if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+    } catch (error) {
+      this.closeStore();
+      if (error instanceof LocalStoreError && error.code === "unreadable") {
+        this.setLocalError({ code: "local-data-unreadable", message: error.message });
+      } else {
+        this.setLocalError({ code: "storage-unavailable", message: "the local copy could not be opened" });
+      }
+    }
+  }
+
+  private async loadFromStore(): Promise<void> {
+    if (!this.store) return;
+    const { updates, progress } = await this.store.load();
+    if (this.isDestroyed) return;
+    this.recordCount = updates.length;
+    this.progress = progress;
+    if (updates.length > 0) Y.applyUpdate(this.doc, Y.mergeUpdates(updates), storeOrigin);
+  }
+
+  private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
+    if (this.isDestroyed || origin === storeOrigin || origin === tabRelayOrigin) return;
+    if (origin === serverOrigin) {
+      this.persist(update);
+      this.channel?.post({ type: "update", update, isEdit: false });
+      return;
+    }
+    const isOwnEdit = origin !== tabEditOrigin;
+    if (isOwnEdit) {
+      // Tell the other tabs first: that can't fail, and they keep the edit if this tab dies before writing it.
+      this.channel?.post({ type: "update", update, isEdit: true });
+      this.persist(update);
+    }
+    if (this.leadership.isLeader) {
+      this.progress.editCount += 1;
+      this.connection?.sendUpdate(update);
+      this.scheduleProgressSave();
+      this.emitChange();
+    }
+  }
+
+  private onAwarenessUpdate({ added, updated, removed }: AwarenessChange, origin: unknown): void {
+    if (origin === serverOrigin || origin === tabEditOrigin) return;
+    const changed = added.concat(updated, removed);
+    if (changed.length === 0) return;
+    const update = awarenessProtocol.encodeAwarenessUpdate(this.awareness, changed);
+    this.channel?.post({ type: "awareness", update, isFromTab: true });
+    if (this.leadership.isLeader) this.connection?.sendAwareness(update);
+  }
+
+  private onTabMessage(message: TabMessage): void {
+    if (this.isDestroyed) return;
+    switch (message.type) {
+      case "update":
+        Y.applyUpdate(this.doc, message.update, message.isEdit ? tabEditOrigin : tabRelayOrigin);
+        break;
+      case "sync-request":
+        this.channel?.post({
+          type: "sync-reply",
+          to: message.tabId,
+          update: Y.encodeStateAsUpdate(this.doc, message.stateVector),
+          stateVector: Y.encodeStateVector(this.doc),
+        });
+        break;
+      case "sync-reply":
+        if (message.to !== this.tabId) break;
+        Y.applyUpdate(this.doc, message.update, tabEditOrigin);
+        this.channel?.post({ type: "update", update: Y.encodeStateAsUpdate(this.doc, message.stateVector), isEdit: true });
+        break;
+      case "awareness":
+        if (message.isFromTab) {
+          for (const id of awarenessClientIds(message.update)) this.tabClients.add(id);
+          if (this.leadership.isLeader) this.connection?.sendAwareness(message.update);
+        }
+        awarenessProtocol.applyAwarenessUpdate(this.awareness, message.update, tabEditOrigin);
+        break;
+      case "sync-state":
+        if (this.leadership.isLeader) break;
+        this.sharedState = message.state;
+        this.emitChange();
+        break;
+      case "sync-state-request":
+        if (this.leadership.isLeader) this.broadcastState();
+        break;
+    }
+  }
+
+  private async onLeadershipChange(isLeader: boolean): Promise<void> {
+    if (this.isDestroyed) return;
+    if (!isLeader) {
+      this.connection?.stop();
+      this.connection = null;
+      this.emitChange();
+      return;
+    }
+    this.sharedState = null;
+    // A tab may have written updates this one never heard about (it closed mid-broadcast); pick them up.
+    if (this.isLoadedFromStore) {
+      await this.writes.catch(() => {});
+      try {
+        await this.loadFromStore();
+      } catch {
+        // Already loaded once; keep what we have.
+      }
+    }
+    if (this.isDestroyed || !this.leadership.isLeader) return;
+    const { url, token } = this.options;
+    const { WebSocket } = this.platform;
+    if (url && WebSocket) {
+      this.connection = new ServerConnection({
+        ...this.timing,
+        url,
+        token,
+        documentId: this.documentId,
+        doc: this.doc,
+        awareness: this.awareness,
+        WebSocket,
+        serverOrigin,
+        editCount: () => this.progress.editCount,
+        localAwarenessClients: () => [this.awareness.clientID, ...this.tabClients],
+        onConfirmed: (editCount) => this.onConfirmed(editCount),
+        onState: () => this.onConnectionState(),
+        onRemoteAwareness: (update) => this.channel?.post({ type: "awareness", update, isFromTab: false }),
+      });
+      if (this.platform.isOnline()) this.connection.start();
+      else this.connection.pause();
+    }
+    this.broadcastState();
+    this.emitChange();
+  }
+
+  private onConnectionState(): void {
+    this.broadcastState();
+    this.emitChange();
+  }
+
+  private onConfirmed(editCount: number): void {
+    if (editCount <= this.progress.confirmedCount && this.progress.lastSyncedAt !== null) return;
+    this.progress.confirmedCount = Math.max(this.progress.confirmedCount, editCount);
+    if (this.progress.confirmedCount >= this.progress.editCount) this.progress.lastSyncedAt = Date.now();
+    this.scheduleProgressSave();
+    this.broadcastState();
+    this.emitChange();
+  }
+
+  private broadcastState(): void {
+    if (!this.leadership.isLeader || !this.channel) return;
+    this.channel.post({
+      type: "sync-state",
+      state: {
+        connection: this.connection?.currentState ?? "stopped",
+        pendingChanges: this.pendingChanges,
+        lastSyncedAt: this.lastSyncedAt,
+      },
+    });
+  }
+
+  private persist(update: Uint8Array): void {
+    this.writes = this.writes.then(() => this.write(update));
+  }
+
+  private async write(update: Uint8Array): Promise<void> {
+    const store = this.store;
+    if (!store) return;
+    try {
+      if (this.isLocalCopyBehind) {
+        await store.compact(Y.encodeStateAsUpdate(this.doc));
+        this.recordCount = 1;
+        this.isLocalCopyBehind = false;
+        this.clearStorageError();
+      } else {
+        await store.append(update);
+        this.recordCount += 1;
+      }
+    } catch (error) {
+      await this.recoverFromWriteFailure(store, error);
+      return;
+    }
+    if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+    else this.scheduleIdleCompaction();
+  }
+
+  /** A write failed: compact everything (this update included) into one record, else keep it in memory and say so. */
+  private async recoverFromWriteFailure(store: LocalStore, error: unknown): Promise<void> {
+    const isFull = error instanceof LocalStoreError && error.code === "storage-full";
+    if (isFull) {
+      try {
+        await store.compact(Y.encodeStateAsUpdate(this.doc));
+        this.recordCount = 1;
+        this.clearStorageError();
+        return;
+      } catch {
+        // Still full.
+      }
+    }
+    this.isLocalCopyBehind = true;
+    this.setLocalError(
+      isFull
+        ? { code: "storage-full", message: "the browser's storage is full; edits are kept in memory until there is room" }
+        : { code: "storage-unavailable", message: "the local copy could not be written" },
+    );
+  }
+
+  private async compact(): Promise<void> {
+    if (!this.store) return;
+    clearTimeout(this.idleTimer);
+    try {
+      await this.store.compact();
+      this.recordCount = await this.store.recordCount();
+    } catch {
+      // The records are untouched; the next compaction tries again.
+    }
+  }
+
+  private scheduleIdleCompaction(): void {
+    clearTimeout(this.idleTimer);
+    if (this.recordCount <= 1) return;
+    this.idleTimer = setTimeout(() => {
+      this.writes = this.writes.then(() => this.compact());
+    }, this.options.compactWhenIdleMs ?? 10_000);
+  }
+
+  private get compactAfterUpdates(): number {
+    return this.options.compactAfterUpdates ?? 200;
+  }
+
+  private scheduleProgressSave(): void {
+    if (this.progressTimer) return;
+    this.progressTimer = setTimeout(() => {
+      this.progressTimer = undefined;
+      void this.saveProgress();
+    }, 50);
+  }
+
+  private async saveProgress(): Promise<void> {
+    clearTimeout(this.progressTimer);
+    this.progressTimer = undefined;
+    const store = this.store;
+    if (!store) return;
+    const progress = { ...this.progress };
+    this.writes = this.writes.then(() => store.saveProgress(progress)).catch(() => {});
+    await this.writes;
+  }
+
+  private watchNetwork(): void {
+    const { network, page } = this.platform;
+    if (network) {
+      const online = () => this.connection?.retryNow();
+      const offline = () => this.connection?.pause();
+      network.addEventListener("online", online);
+      network.addEventListener("offline", offline);
+      this.cleanups.push(() => {
+        network.removeEventListener("online", online);
+        network.removeEventListener("offline", offline);
+      });
+    }
+    if (page) {
+      const visibility = () => {
+        if (page.visibilityState !== "hidden") this.connection?.retryNow();
+      };
+      page.addEventListener("visibilitychange", visibility);
+      this.cleanups.push(() => page.removeEventListener("visibilitychange", visibility));
+    }
+  }
+
+  private setLocalError(error: SyncError): void {
+    this.localError = error;
+    this.emitChange();
+  }
+
+  private clearStorageError(): void {
+    if (this.localError?.code !== "storage-full" && this.localError?.code !== "storage-unavailable") return;
+    this.localError = null;
+    this.emitChange();
+  }
+
+  private closeStore(): void {
+    this.store?.close();
+    this.store = null;
+  }
+
+  private emitChange(): void {
+    for (const listener of this.listeners) listener();
+  }
+}
+
+interface AwarenessChange {
+  added: number[];
+  updated: number[];
+  removed: number[];
+}
+
+/** The client ids an awareness update is about. Throws on malformed input. */
+function awarenessClientIds(update: Uint8Array): number[] {
+  const decoder = decoding.createDecoder(update);
+  const ids: number[] = [];
+  for (let count = decoding.readVarUint(decoder); count > 0; count--) {
+    ids.push(decoding.readVarUint(decoder));
+    decoding.readVarUint(decoder); // clock
+    decoding.readVarString(decoder); // state
+  }
+  return ids;
+}

@@ -1,0 +1,455 @@
+import "fake-indexeddb/auto";
+import { createServer } from "node:net";
+import { afterEach, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { OfflineProvider, type OfflineProviderOptions } from "../src/index.ts";
+import { startTestServer, type TestServer } from "./collab-test-server.ts";
+
+const fastTiming = {
+  initialRetryDelayMs: 20,
+  maxRetryDelayMs: 100,
+  heartbeatIntervalMs: 5_000,
+  replyTimeoutMs: 600,
+  confirmDelayMs: 5,
+  leaderLeaseMs: 300,
+};
+
+let testCount = 0;
+const providers: OfflineProvider[] = [];
+const servers: TestServer[] = [];
+const restorers: (() => void)[] = [];
+
+afterEach(async () => {
+  for (const restore of restorers.splice(0)) restore();
+  await Promise.all(providers.splice(0).map((provider) => provider.destroy()));
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+});
+
+/** A database and document id of its own for each test, so tests can't see each other's data or tabs. */
+function newSetup() {
+  testCount += 1;
+  return { databaseName: `agent-offline-db-${testCount}`, documentId: `doc-${testCount}` };
+}
+
+function open(options: Partial<OfflineProviderOptions> & { databaseName: string; documentId: string }): OfflineProvider {
+  const provider = new OfflineProvider({ doc: new Y.Doc(), timing: fastTiming, ...options });
+  providers.push(provider);
+  return provider;
+}
+
+async function serve(options: Parameters<typeof startTestServer>[0] = {}): Promise<TestServer> {
+  const server = await startTestServer(options);
+  servers.push(server);
+  return server;
+}
+
+async function stop(server: TestServer): Promise<void> {
+  servers.splice(servers.indexOf(server), 1);
+  await server.close();
+}
+
+async function closeProvider(provider: OfflineProvider): Promise<void> {
+  providers.splice(providers.indexOf(provider), 1);
+  await provider.destroy();
+}
+
+/** A port nothing listens on (yet), for a server that is "down". */
+async function unusedPort(): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const { port } = probe.address() as { port: number };
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+async function waitFor(check: () => boolean, what: string, timeoutMs = 5_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function text(doc: Y.Doc): string {
+  return doc.getText("body").toString();
+}
+
+function type(provider: OfflineProvider, value: string): void {
+  const body = provider.doc.getText("body");
+  body.insert(body.length, value);
+}
+
+function serverText(server: TestServer, documentId: string): string {
+  const doc = server.docs.get(documentId);
+  return doc ? text(doc) : "";
+}
+
+async function reopenLocally(setup: { databaseName: string; documentId: string }, extra: Partial<OfflineProviderOptions> = {}) {
+  const provider = open({ ...setup, ...extra });
+  await provider.whenLoaded;
+  return provider;
+}
+
+describe("OfflineProvider", () => {
+  it("opens from the local copy before the network answers", async () => {
+    const setup = newSetup();
+    const first = open(setup);
+    await first.whenLoaded;
+    type(first, "written earlier");
+    await closeProvider(first);
+
+    const port = await unusedPort();
+    const second = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await second.whenLoaded;
+    expect(text(second.doc)).toBe("written earlier");
+    expect(["connecting", "offline"]).toContain(second.status);
+  });
+
+  it("keeps edits made offline and converges with the server when it comes back", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const provider = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await provider.whenLoaded;
+    await waitFor(() => provider.isLeader && provider.status === "offline", "the provider to give up connecting");
+
+    type(provider, "offline edit");
+    await waitFor(() => provider.pendingChanges === 1, "one pending change");
+    expect(provider.lastSyncedAt).toBeNull();
+
+    // Meanwhile someone else edited on the server.
+    const serverDoc = new Y.Doc();
+    serverDoc.getText("other").insert(0, "server edit");
+    const server = await serve({ port, docs: new Map([[setup.documentId, serverDoc]]) });
+
+    await waitFor(() => provider.status === "synced", "synced");
+    expect(serverText(server, setup.documentId)).toBe("offline edit");
+    expect(provider.doc.getText("other").toString()).toBe("server edit");
+    expect(provider.pendingChanges).toBe(0);
+    expect(provider.lastSyncedAt).not.toBeNull();
+  });
+
+  it("keeps both tabs' offline edits, shares them live, and uses one connection", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const url = `ws://127.0.0.1:${port}`;
+    const tabA = open({ ...setup, url });
+    const tabB = open({ ...setup, url });
+    await Promise.all([tabA.whenLoaded, tabB.whenLoaded]);
+    await waitFor(() => Number(tabA.isLeader) + Number(tabB.isLeader) === 1, "one leader");
+
+    type(tabA, "A");
+    type(tabB, "B");
+    await waitFor(() => text(tabA.doc).length === 2 && text(tabB.doc) === text(tabA.doc), "both tabs to see both edits");
+
+    const server = await serve({ port });
+    await waitFor(() => tabA.status === "synced" && tabB.status === "synced", "both tabs synced");
+    expect(serverText(server, setup.documentId)).toBe(text(tabA.doc));
+    expect(server.acceptedConnections).toBe(1);
+
+    await closeProvider(tabA);
+    await closeProvider(tabB);
+    const reopened = await reopenLocally(setup);
+    expect(text(reopened.doc)).toBe(text(server.docs.get(setup.documentId)!));
+  });
+
+  it("keeps both tabs' edits even without BroadcastChannel or Web Locks", async () => {
+    const setup = newSetup();
+    const platform = { BroadcastChannel: null, locks: null };
+    const tabA = open({ ...setup, platform });
+    const tabB = open({ ...setup, platform });
+    await Promise.all([tabA.whenLoaded, tabB.whenLoaded]);
+    type(tabA, "from A ");
+    type(tabB, "from B");
+    await closeProvider(tabA);
+    await closeProvider(tabB);
+
+    const reopened = await reopenLocally(setup);
+    expect(text(reopened.doc)).toContain("from A ");
+    expect(text(reopened.doc)).toContain("from B");
+  });
+
+  it("hands the connection to another tab when the leader closes", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const tabA = open({ ...setup, url: server.url });
+    await tabA.whenLoaded;
+    await waitFor(() => tabA.status === "synced", "tab A synced");
+    const tabB = open({ ...setup, url: server.url });
+    await tabB.whenLoaded;
+    await waitFor(() => tabB.status === "synced", "tab B to mirror the leader");
+    expect(tabB.isLeader).toBe(false);
+
+    await closeProvider(tabA);
+    await waitFor(() => tabB.isLeader && tabB.status === "synced", "tab B to take over");
+    type(tabB, "after handover");
+    await waitFor(() => serverText(server, setup.documentId) === "after handover", "the edit to reach the server");
+  });
+
+  it("elects one leader with the heartbeat fallback when Web Locks are missing", async () => {
+    const setup = newSetup();
+    const tabA = open({ ...setup, platform: { locks: null } });
+    const tabB = open({ ...setup, platform: { locks: null } });
+    await Promise.all([tabA.whenLoaded, tabB.whenLoaded]);
+    await waitFor(() => Number(tabA.isLeader) + Number(tabB.isLeader) === 1, "one leader");
+    // Stays at one through several heartbeats.
+    await new Promise((resolve) => setTimeout(resolve, fastTiming.leaderLeaseMs * 2));
+    expect(Number(tabA.isLeader) + Number(tabB.isLeader)).toBe(1);
+
+    const [leader, follower] = tabA.isLeader ? [tabA, tabB] : [tabB, tabA];
+    await closeProvider(leader);
+    await waitFor(() => follower.isLeader, "the other tab to take over");
+  });
+
+  it("resyncs after a server restart, including edits made while it was down", async () => {
+    const setup = newSetup();
+    const first = await serve();
+    const provider = open({ ...setup, url: first.url });
+    type(provider, "before ");
+    await waitFor(() => provider.status === "synced", "synced");
+
+    const persisted = first.docs;
+    await stop(first);
+    await waitFor(() => provider.status === "offline" || provider.status === "connecting", "disconnected");
+    type(provider, "during");
+    const second = await serve({ port: first.port, docs: persisted });
+    await waitFor(() => provider.status === "synced", "synced again");
+    expect(serverText(second, setup.documentId)).toBe("before during");
+  });
+
+  it("re-sends confirmed edits a restarted server lost", async () => {
+    const setup = newSetup();
+    const first = await serve();
+    const provider = open({ ...setup, url: first.url });
+    type(provider, "kept ");
+    await waitFor(() => provider.status === "synced", "synced");
+    const olderState = Y.encodeStateAsUpdate(first.docs.get(setup.documentId)!);
+    type(provider, "confirmed then lost");
+    await waitFor(() => provider.status === "synced" && serverText(first, setup.documentId).length > 5, "second edit confirmed");
+
+    // The server comes back from a backup taken before the second edit.
+    await stop(first);
+    const restored = new Y.Doc();
+    Y.applyUpdate(restored, olderState);
+    const second = await serve({ port: first.port, docs: new Map([[setup.documentId, restored]]) });
+    await waitFor(() => serverText(second, setup.documentId) === "kept confirmed then lost", "the lost edit to be re-sent");
+  });
+
+  it("reconnects when the server stops answering", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    server.isUnresponsive = true;
+    type(provider, "x");
+    await waitFor(() => server.acceptedConnections >= 2, "a new connection after the reply timeout");
+    server.isUnresponsive = false;
+    await waitFor(() => provider.status === "synced" && serverText(server, setup.documentId) === "x", "synced again");
+  });
+
+  it("goes offline and back with the browser's network events", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const network = new EventTarget();
+    const provider = open({ ...setup, url: server.url, platform: { network } });
+    await waitFor(() => provider.status === "synced", "synced");
+
+    network.dispatchEvent(new Event("offline"));
+    expect(provider.status).toBe("offline");
+    await waitFor(() => server.openConnections === 0, "the socket to close");
+    type(provider, "on the train");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(provider.status).toBe("offline");
+    expect(provider.pendingChanges).toBe(1);
+
+    network.dispatchEvent(new Event("online"));
+    await waitFor(() => provider.status === "synced", "synced again");
+    expect(serverText(server, setup.documentId)).toBe("on the train");
+  });
+
+  it("asks for a token before every connection and sends it as a query parameter", async () => {
+    const setup = newSetup();
+    const first = await serve();
+    let issued = 0;
+    const provider = open({ ...setup, url: first.url, token: async () => `token-${++issued}` });
+    await waitFor(() => provider.status === "synced", "synced");
+    await stop(first);
+    const second = await serve({ port: first.port, docs: first.docs });
+    await waitFor(() => provider.status === "synced" && second.tokens.length > 0, "reconnected");
+    expect(first.tokens).toEqual(["token-1"]);
+    expect(second.tokens.at(-1)).toBe(`token-${issued}`);
+    expect(issued).toBeGreaterThanOrEqual(2);
+  });
+
+  it("reports read-only refusal as an error and stops reconnecting", async () => {
+    const setup = newSetup();
+    const server = await serve({ access: () => "read" });
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "not allowed");
+    await waitFor(() => provider.status === "error", "the refusal");
+    expect(provider.error?.code).toBe("read-only");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(server.acceptedConnections).toBe(1);
+    expect(text(provider.doc)).toBe("not allowed");
+  });
+
+  it("shares presence between tabs and through the server", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const tabA = open({ ...setup, url: server.url });
+    const tabB = open({ ...setup, url: server.url });
+    // Another person, in another browser (another database).
+    const other = open({ databaseName: `${setup.databaseName}-other`, documentId: setup.documentId, url: server.url });
+    await waitFor(() => [tabA, tabB, other].every((p) => p.status === "synced"), "all synced");
+
+    tabA.awareness.setLocalState({ name: "tab A" });
+    tabB.awareness.setLocalState({ name: "tab B" });
+    other.awareness.setLocalState({ name: "other" });
+    const names = (provider: OfflineProvider) =>
+      [...provider.awareness.getStates().values()].map((state) => state.name as string).sort();
+    await waitFor(() => names(tabA).length === 3 && names(tabB).length === 3 && names(other).length === 3, "everyone to see everyone");
+    expect(names(other)).toEqual(["other", "tab A", "tab B"]);
+  });
+
+  it("keeps the pending count across a reload", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const first = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await first.whenLoaded;
+    await waitFor(() => first.isLeader, "leader");
+    type(first, "1");
+    type(first, "2");
+    type(first, "3");
+    expect(first.pendingChanges).toBe(3);
+    await closeProvider(first);
+
+    const second = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await waitFor(() => second.isLeader, "leader");
+    expect(second.pendingChanges).toBe(3);
+    const server = await serve({ port });
+    await waitFor(() => second.status === "synced", "synced");
+    expect(second.pendingChanges).toBe(0);
+    expect(serverText(server, setup.documentId)).toBe("123");
+  });
+
+  it("compacts after the configured number of updates without losing any", async () => {
+    const setup = newSetup();
+    const provider = open({ ...setup, compactAfterUpdates: 5 });
+    await provider.whenLoaded;
+    for (let i = 0; i < 12; i++) type(provider, String(i % 10));
+    await closeProvider(provider);
+    const reopened = await reopenLocally(setup);
+    expect(text(reopened.doc)).toBe("012345678901");
+    expect(await countRecords(setup.databaseName)).toBeLessThanOrEqual(5);
+  });
+
+  describe("storage quota", () => {
+    it("compacts to make room, then surfaces storage-full and recovers once there is room", async () => {
+      const setup = newSetup();
+      const provider = open(setup);
+      await provider.whenLoaded;
+      type(provider, "a");
+      type(provider, "b");
+
+      // One failed append: compacting everything into one record makes room.
+      let failNextAdd = true;
+      patchObjectStore("add", (original, store, args) => {
+        if (failNextAdd) {
+          failNextAdd = false;
+          throw new DOMException("quota", "QuotaExceededError");
+        }
+        return original.apply(store, args as Parameters<IDBObjectStore["add"]>);
+      });
+      type(provider, "c");
+      await waitFor(() => !failNextAdd, "the failing write");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(provider.error).toBeNull();
+
+      // Now nothing fits: the error surfaces, the edit stays in memory.
+      const isFull = { value: true };
+      patchObjectStore("put", (original, store, args) => {
+        if (isFull.value) throw new DOMException("quota", "QuotaExceededError");
+        return original.apply(store, args as Parameters<IDBObjectStore["put"]>);
+      });
+      patchObjectStore("add", (original, store, args) => {
+        if (isFull.value) throw new DOMException("quota", "QuotaExceededError");
+        return original.apply(store, args as Parameters<IDBObjectStore["add"]>);
+      });
+      type(provider, "d");
+      await waitFor(() => provider.status === "error", "storage-full");
+      expect(provider.error?.code).toBe("storage-full");
+      expect(text(provider.doc)).toBe("abcd");
+
+      // Space is freed: the next edit stores the whole state, the error clears.
+      isFull.value = false;
+      type(provider, "e");
+      await waitFor(() => provider.error === null, "the error to clear");
+      await closeProvider(provider);
+      for (const restore of restorers.splice(0)) restore();
+      const reopened = await reopenLocally(setup);
+      expect(text(reopened.doc)).toBe("abcde");
+    });
+  });
+
+  describe("encryption", () => {
+    it("round-trips an encrypted local copy and refuses a wrong key without touching it", async () => {
+      const setup = newSetup();
+      const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+      const writer = open({ ...setup, encryptionKey: key });
+      await writer.whenLoaded;
+      type(writer, "private notes");
+      await closeProvider(writer);
+
+      const wrongKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+      const intruder = await reopenLocally(setup, { encryptionKey: wrongKey });
+      expect(intruder.status).toBe("error");
+      expect(intruder.error?.code).toBe("local-data-unreadable");
+      expect(text(intruder.doc)).toBe("");
+      type(intruder, "must not be written");
+      await closeProvider(intruder);
+
+      const reader = await reopenLocally(setup, { encryptionKey: key });
+      expect(reader.error).toBeNull();
+      expect(text(reader.doc)).toBe("private notes");
+    });
+  });
+
+  it("clears the local copy on sign-out", async () => {
+    const { clearLocalData } = await import("../src/index.ts");
+    const setup = newSetup();
+    const provider = open(setup);
+    await provider.whenLoaded;
+    type(provider, "to be cleared");
+    await closeProvider(provider);
+    await clearLocalData("all", { databaseName: setup.databaseName });
+    const reopened = await reopenLocally(setup);
+    expect(text(reopened.doc)).toBe("");
+  });
+});
+
+function patchObjectStore<K extends "add" | "put">(
+  method: K,
+  replacement: (original: IDBObjectStore[K], store: IDBObjectStore, args: unknown[]) => IDBRequest,
+): void {
+  const prototype = globalThis.IDBObjectStore.prototype;
+  const original = prototype[method];
+  (prototype as unknown as Record<string, unknown>)[method] = function (this: IDBObjectStore, ...args: unknown[]) {
+    return replacement(original, this, args);
+  };
+  restorers.unshift(() => {
+    (prototype as unknown as Record<string, unknown>)[method] = original;
+  });
+}
+
+async function countRecords(databaseName: string): Promise<number> {
+  const db = await new Promise<IDBDatabase>((resolve) => {
+    const request = indexedDB.open(databaseName);
+    request.onsuccess = () => resolve(request.result);
+  });
+  const count = await new Promise<number>((resolve) => {
+    const request = db.transaction("updates").objectStore("updates").count();
+    request.onsuccess = () => resolve(request.result);
+  });
+  db.close();
+  return count;
+}
