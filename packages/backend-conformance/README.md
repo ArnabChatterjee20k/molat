@@ -4,6 +4,16 @@ This kit checks that your backend adapter keeps the rules in [`docs/backend/`](.
 
 The kit also ships `createMemoryBackend`, an in-memory backend that keeps every rule. Use it as a worked example, or as a stand-in backend in your own tests.
 
+## With a coding agent
+
+[`skills/molat-backend-adapter/SKILL.md`](../../skills/molat-backend-adapter/SKILL.md) guides a coding agent through the whole job:
+- detect the backend;
+- pick the contracts;
+- write the adapter;
+- run this kit until it passes, declaring any known gaps.
+
+Point your agent at that file.
+
 ## Run it
 
 ```ts
