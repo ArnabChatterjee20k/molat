@@ -99,6 +99,35 @@ describe("DOCX export", () => {
     expect(parts["word/_rels/document.xml.rels"]).not.toMatch(/javascript|file:/);
   });
 
+  it("never writes image sources the engine refuses as external relationships, nor hands them to loadImage", async () => {
+    const refused = [
+      "file:///etc/passwd.png",
+      "file://host/share/x.png",
+      "javascript:alert(1)",
+      "\\\\host\\share\\x.png",
+      "//host/share/x.png",
+      "&#102;ile://host/share/x.png",
+      "&#x66;ile:///x.png",
+      "javascript&#58;alert(1)",
+      "&#92;&#92;host&#92;share&#92;x.png",
+      "&#47;/host/share/x.png",
+    ];
+    const loaded: string[] = [];
+    const file = await exportDocx(doc(...refused.map((src) => image(src, null, 10, 10)), image(pngDataUrl, null, 10, 10), image("https://example.com/x.png", null, 10, 10)), {
+      loadImage: (src) => {
+        loaded.push(src);
+        return src.startsWith("data:") ? { bytes: pngBytes, mime: "image/png" } : null;
+      },
+    });
+    const parts = unzipText(file);
+    const rels = parts["word/_rels/document.xml.rels"]!;
+    const external = [...rels.matchAll(/<Relationship [^>]*TargetMode="External"[^>]*>/g)].map((match) => match[0]);
+    expect(external).toEqual([expect.stringContaining('Target="https://example.com/x.png"')]);
+    expect(rels).toContain('Target="media/image1.png"');
+    expect(loaded).toEqual([pngDataUrl, "https://example.com/x.png"]);
+    expect(parts["word/document.xml"]!.match(/<w:drawing>/g)).toHaveLength(2);
+  });
+
   it("scales images wider than the text column down to fit, keeping the aspect ratio", async () => {
     const xml = unzipText(await exportDocx(doc(image(pngDataUrl, null, 1248, 200))))["word/document.xml"]!;
     expect(xml).toContain(`<wp:extent cx="${624 * 9525}" cy="${100 * 9525}"/>`);
