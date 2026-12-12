@@ -5,3 +5,6 @@ export { createUnfurlHandler, memoryCache, unfurl, type UnfurlCache, type Unfurl
 // What a server needs from the main entry, without loading <molat-embed>.
 export { parseEmbedUrl } from "../match.ts";
 export type { EmbedData } from "../embed.ts";
+export { IMAGE_TYPES, fetchImage, imageTypeOf, isProviderImage, type PublicImage } from "./image.ts";
+export { defaultProviders } from "../providers/index.ts";
+export type { EmbedProvider } from "../provider.ts";
