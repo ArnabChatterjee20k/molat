@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
+    "@molat/sync": "*",
     "lib0": "^0.2.121",
     "postgres": "^4.3.0",
     "ws": "^8.23.2",
