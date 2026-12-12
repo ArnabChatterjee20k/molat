@@ -13,7 +13,7 @@ The goal is not to open a PR. The goal is to do the thing correctly. More code i
 - One issue = one unit of work: one PR, finding or problem, with its description and solution attached.
 - Split big tasks into sub-issues; each one names its parent issue (`Parent: #N`) in its body.
 - Before filing, search existing issues (`gh issue list --search`). If one exists, reference it instead of filing a duplicate.
-- Move the issue as it progresses with its status label: `status: backlog` → `status: in-progress` → `status: in-review`, and close it when the PR merges (put `Closes #N` in the PR body so GitHub closes it). Also label priority (`P0`–`P3`) and area (`area: <package>`).
+- Move the issue as it progresses with its status label: `status: backlog` → `status: in-progress` → `status: in-review`, and close it when the PR merges (put `Closes #N` in the PR body so GitHub closes it). Also label priority (`P0`–`P3`) and area (`area: <name>`: a package or a topic such as `repo` or `docs`; see `gh label list`). A stacked PR doesn't close its issue when it merges into its parent branch, because GitHub only closes issues on merges into `main`: leave the issue `status: in-review` until the stack reaches `main`.
 - Hand tasks to subagents to get more done at once.
 
 ### Subagent brief
