@@ -459,7 +459,7 @@ function liftItem(d: Draft, itemId: BlockId): void {
   if (index < items.length - 1) {
     const tailId = newBlockId(d);
     const listPlace = placeOf(view(d), listId)!;
-    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     items.slice(index + 1).forEach((item, i) => step(d, { type: "move_block", blockId: item.id, parentId: tailId, index: i }));
   }
   const children = block(d, itemId).children!.map((child) => child.id);
@@ -480,7 +480,7 @@ function outdentItem(d: Draft, itemId: BlockId): void {
   if (following.length > 0) {
     const nestedId = newBlockId(d);
     const item = block(d, itemId);
-    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     following.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
   }
   const outerList = parentOf(d, parentItemId)!;
