@@ -160,6 +160,10 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   in all, or when it is not plain JSON (a Y type, a class instance, BigInt, binary, NaN). The block,
   mark or atom keeps its other attributes. Yjs decodes a `__proto__` key as the object's prototype,
   so such attrs are not plain and are refused whole.
+- **Local values are stored the same way**, so the writer's Y.Doc matches its peers' and a relay
+  accepts its updates. Values past the limits are dropped from what is stored. The writer's editor
+  still holds them until the document is read again, because the engine's schema is what should
+  reject them. An `undefined` attr value is left out, and doesn't count as refused.
 - **`canonicalJson`** uses an explicit stack, so it handles any depth, and writes non-JSON values as `null`.
 - **Order keys** that are not order keys read as `""` and sort first. A local insert next to them
   gives them valid keys.
@@ -169,7 +173,8 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   `JSON.stringify` and decodes other values with a recursive reader. A few thousand levels of
   nesting therefore make any Y.Doc holding them throw a stack overflow whenever it encodes an
   update or a snapshot, before this package sees anything. `isSafePeerUpdate(update)` decodes an
-  update and returns false if any JSON in it is deeper or bigger than the attrs limits allow. A
+  update and returns false if any JSON in it is deeper or bigger than the attrs limits allow, or if it
+  holds a subdocument (the binding never writes one). A
   server should call it before applying or forwarding each update.
 
 ## Known limits of this layout

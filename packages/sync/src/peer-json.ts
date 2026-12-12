@@ -23,6 +23,8 @@ function isAcceptable(value: unknown, budget: { nodes: number }, maxDepth: numbe
   while (stack.length > 0) {
     const { value: current, depth } = stack.pop()!;
     if (--budget.nodes < 0) return false;
+    // Yjs keeps undefined; readers leave such attributes out (see readPeerAttrs).
+    if (current === undefined) continue;
     if (current === null || typeof current === "string" || typeof current === "boolean") continue;
     if (typeof current === "number") {
       if (!Number.isFinite(current)) return false;
@@ -53,7 +55,8 @@ export function readPeerAttrs(value: unknown): Attrs | undefined {
   const keys = Object.keys(value);
   for (const key of keys) {
     const item = value[key];
-    if (isAcceptable(item, budget)) kept.push([key, item]);
+    // An undefined value is no attribute: left out without spending the budget.
+    if (item !== undefined && isAcceptable(item, budget)) kept.push([key, item]);
   }
   if (kept.length === 0) return undefined;
   if (kept.length === keys.length) return value as Attrs;
@@ -77,17 +80,20 @@ export function isSafePeerUpdate(update: Uint8Array): boolean {
   } catch {
     return false;
   }
-  // Mark values are attrs objects (one level more than attrs values); atom embeds hold attrs (two).
+  // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
+  // an atom embed `{ type, attrs }` adds two levels and three values.
   const maxDepth = jsonLimits.depth + 2;
   for (const struct of structs) {
     if (!(struct instanceof Y.Item)) continue;
     const content: unknown = struct.content;
+    // The binding never writes subdocuments, and their options are JSON too.
+    if (content instanceof Y.ContentDoc) return false;
     const values =
       content instanceof Y.ContentFormat ? [content.value]
       : content instanceof Y.ContentEmbed ? [content.embed]
       : content instanceof Y.ContentAny || content instanceof Y.ContentJSON ? content.arr
       : [];
-    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 2 }, maxDepth)) return false;
+    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth)) return false;
   }
   return true;
 }

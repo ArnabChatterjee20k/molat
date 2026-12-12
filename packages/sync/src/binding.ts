@@ -29,6 +29,7 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
+import { readPeerAttrs } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
@@ -570,7 +571,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return;
       }
       case "remove_mark": {
-        const wanted = op.attrs === undefined ? undefined : canonicalJson(op.attrs);
+        const wanted = op.attrs === undefined ? undefined : canonicalJson(readPeerAttrs(op.attrs) ?? {});
         // Also drop marks hidden by a conflicting mark, so removing that mark cannot reveal them.
         return clearMarks(op.blockId, op.from, op.to, (key, value, shown) => {
           if (!shown.has(key)) return true;

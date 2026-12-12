@@ -88,7 +88,8 @@ export function writeTextPlace(entry: Y.Map<unknown>, place: TextPlace): void {
 /** Type and attrs are always written together, so concurrent changes keep a matching pair. */
 export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: Attrs | undefined): void {
   entry.set(field.type, type);
-  entry.set(field.attrs, { ...(attrs ?? {}) });
+  // Stored as every reader reads it (see peer-json.ts), so the writer and its peers agree.
+  entry.set(field.attrs, { ...(readPeerAttrs(attrs) ?? {}) });
 }
 
 /** Parent and order are always written together, so concurrent moves keep a matching pair. */
@@ -148,11 +149,11 @@ export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
 }
 
 export function markKey(mark: Mark, marks: MarkEncoding): string {
-  return marks.overlapping.has(mark.type) ? mark.type + overlapSeparator + canonicalJson(mark.attrs ?? {}) : mark.type;
+  return marks.overlapping.has(mark.type) ? mark.type + overlapSeparator + canonicalJson(readPeerAttrs(mark.attrs) ?? {}) : mark.type;
 }
 
 function markValue(mark: Mark): JsonValue {
-  return mark.attrs !== undefined && Object.keys(mark.attrs).length > 0 ? (mark.attrs as JsonValue) : true;
+  return (readPeerAttrs(mark.attrs) as JsonValue | undefined) ?? true;
 }
 
 /** The mark type a formatting key stands for. */
@@ -214,7 +215,8 @@ export interface DeltaInsert {
 
 /** An inline atom is stored as a Y.Text embed: `{ type, attrs? }`. */
 export function atomToEmbed(atom: InlineAtom): Record<string, unknown> {
-  return atom.attrs !== undefined && Object.keys(atom.attrs).length > 0 ? { type: atom.type, attrs: atom.attrs } : { type: atom.type };
+  const attrs = readPeerAttrs(atom.attrs);
+  return attrs === undefined ? { type: atom.type } : { type: atom.type, attrs };
 }
 
 export function embedToAtom(embed: object, marks: Mark[]): InlineAtom {
