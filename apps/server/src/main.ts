@@ -35,6 +35,7 @@ const server = createCollabServer({
   compactAfterUpdates: config.compactAfterUpdates,
   acceptQueryToken: config.acceptQueryToken,
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,
+  reauthorizeMaxStaleMs: config.reauthorizeMaxStaleMs,
   ...(config.adminToken ? { adminToken: config.adminToken } : {}),
 });
 const address = await server.listen(config.port, config.host);
