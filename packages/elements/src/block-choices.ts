@@ -44,7 +44,7 @@ const list = (value: string, label: string, glyph: string, keywords: string[]): 
 });
 
 // Engine gap: horizontal rules and images are inserted with "insertBlock", which the
-// agreed command list doesn't name yet (board issue 24). `can` disables them until then.
+// agreed command list doesn't name yet (#40). `can` disables them until then.
 const inserted = (value: string, label: string, glyph: string, keywords: string[]): BlockChoice => ({
   value,
   label,
