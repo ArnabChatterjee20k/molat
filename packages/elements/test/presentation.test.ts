@@ -254,4 +254,143 @@ describe("<molat-presentation>", () => {
     element.open();
     expect(content.querySelector("[contenteditable=true]")).toBeNull();
   });
+  test("an edit while the overview is open keeps the overview and its focus", async () => {
+    const { element, editor, content } = await present();
+    element.open();
+    press(content, "o");
+    await settle();
+    const items = () => [...content.querySelectorAll<HTMLElement>("ui-listbox-item")];
+    const before = items();
+    before[2]!.focus();
+    // An edit inside a slide changes no title: the overview is left as it is.
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 8, inlines: [{ text: " and two" }] }], actor: { kind: "user", id: "other" } });
+    await settle();
+    expect(items()).toEqual(before);
+    expect(document.activeElement).toBe(before[2]);
+    // A new slide rebuilds it, and focus stays on the same slide.
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: h("new", "New first") }], actor: { kind: "user", id: "other" } });
+    await settle();
+    expect(items().map((item) => item.textContent)).toEqual(["1New first", "2Intro", "3Plan", "4Slide 4"]);
+    expect(document.activeElement?.getAttribute("value")).toBe("q");
+    expect(items()[1]!.getAttribute("aria-current")).toBe("true");
+  });
+
+  test("when the slide on screen is removed, the one in its place is announced, with via edit", async () => {
+    const { element, editor, content } = await present(deck, "deep-link");
+    element.open();
+    press(content, "ArrowRight");
+    const changes: SlideChangeDetail[] = [];
+    element.addEventListener("slidechange", (event) => changes.push((event as CustomEvent<SlideChangeDetail>).detail));
+    editor.apply({ ops: [{ type: "remove_block", blockId: "plan" }, { type: "remove_block", blockId: "p1" }, { type: "remove_block", blockId: "plan-detail" }], actor: { kind: "user", id: "other" } });
+    expect(element.index).toBe(1);
+    expect(changes.map((c) => [c.index, c.slide.id, c.via])).toEqual([[1, "q", "edit"]]);
+    expect(location.hash).toBe("#slide=q");
+    expect(part("[role=status]").textContent).toBe("Slide 2 of 2");
+  });
+
+  test("edits while closed fire no slidechange", async () => {
+    const { element, editor } = await present();
+    let changes = 0;
+    element.addEventListener("slidechange", () => changes++);
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: h("new", "New first") }], actor: { kind: "user", id: "other" } });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "new" }, { type: "remove_block", blockId: "intro" }, { type: "remove_block", blockId: "i1" }], actor: { kind: "user", id: "other" } });
+    expect(changes).toBe(0);
+  });
+
+  test("slidechange says how the change came about", async () => {
+    const { element, content } = await present();
+    element.open();
+    const via: string[] = [];
+    element.addEventListener("slidechange", (event) => via.push((event as CustomEvent<SlideChangeDetail>).detail.via));
+    press(content, "ArrowRight");
+    element.goTo(2);
+    expect(via).toEqual(["key", "api"]);
+  });
+
+  test("Enter and Space on a link in a slide are left to the link", async () => {
+    const linked: Doc = { blocks: [h("a", "A"), { id: "pa", type: "paragraph", content: [{ text: "docs", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }] }, h("b", "B")] };
+    const { element, content } = await present(linked);
+    element.open();
+    await settle();
+    const link = content.querySelector<HTMLAnchorElement>(".molat-slide-body a[href]")!;
+    expect(link).not.toBeNull();
+    for (const key of ["Enter", " "]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      link.dispatchEvent(event);
+      expect(event.defaultPrevented, key).toBe(false);
+    }
+    expect(element.index).toBe(0);
+  });
+
+  test("O closes the overview even when a slide title starts with O", async () => {
+    const outlined: Doc = { blocks: [h("a", "Agenda"), h("o", "Outline"), h("b", "Objectives")] };
+    const { element, content } = await present(outlined);
+    element.open();
+    press(content, "o");
+    await settle();
+    const item = content.querySelector<HTMLElement>("ui-listbox-item")!;
+    item.focus();
+    item.dispatchEvent(new KeyboardEvent("keydown", { key: "o", bubbles: true, cancelable: true }));
+    await settle();
+    expect(element.isOverviewOpen).toBe(false);
+    expect(element.index).toBe(0);
+  });
+
+  test("the click crossfade doesn't replay when the overview opens or closes", async () => {
+    const { element, content } = await present();
+    element.open();
+    const stage = content.querySelector<HTMLElement>(".molat-stage")!;
+    stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 900, height: 500, right: 900, bottom: 500, x: 0, y: 0, toJSON() {} }) as DOMRect;
+    stage.dispatchEvent(new PointerEvent("pointerdown", { clientX: 700, clientY: 100, button: 0, pointerType: "mouse", bubbles: true }));
+    stage.dispatchEvent(new PointerEvent("pointerup", { clientX: 700, clientY: 100, button: 0, pointerType: "mouse", bubbles: true }));
+    expect(part(".molat-slide").hasAttribute("data-entering")).toBe(true);
+    press(content, "o");
+    await settle();
+    element.hideOverview();
+    expect(part(".molat-slide").hasAttribute("data-entering")).toBe(false);
+  });
+
+  test("watches the slide's content for size changes, so late images are fitted again", async () => {
+    const observed: Element[] = [];
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe(target: Element) {
+        observed.push(target);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      await present();
+      expect(observed).toContain(part(".molat-slide-body"));
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  test("leaving full screen from the overview closes only the overview", async () => {
+    let fullscreenElement: Element | null = null;
+    Object.defineProperty(document, "fullscreenEnabled", { configurable: true, get: () => true });
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreenElement });
+    try {
+      const { element, content } = await present(deck, "fullscreen");
+      content.requestFullscreen = () => {
+        fullscreenElement = content;
+        return Promise.resolve();
+      };
+      element.open();
+      await settle();
+      press(content, "o");
+      await settle();
+      // The browser takes Escape to leave full screen; the page sees only fullscreenchange.
+      fullscreenElement = null;
+      document.dispatchEvent(new Event("fullscreenchange"));
+      await settle();
+      expect(element.isOverviewOpen).toBe(false);
+      expect(element.isOpen).toBe(true);
+    } finally {
+      delete (document as { fullscreenEnabled?: boolean }).fullscreenEnabled;
+      delete (document as { fullscreenElement?: Element | null }).fullscreenElement;
+    }
+  });
 });

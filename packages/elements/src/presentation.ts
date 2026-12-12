@@ -9,23 +9,28 @@ import { escapeHtml } from "./formatting.ts";
 type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
 type ListboxElement = HTMLElement & { value: string | null };
 
-/** How a slide change was asked for: keys change slides instantly, a click crossfades. */
-export type SlideNavigation = "key" | "pointer" | "api";
+/**
+ * How a slide change came about: keys change slides instantly, a click crossfades, `api` is a
+ * call from code, and `edit` is a collaborator's edit that removed or moved the slide on screen.
+ */
+export type SlideNavigation = "key" | "pointer" | "api" | "edit";
 
 export interface SlideChangeDetail {
   readonly index: number;
   readonly slide: Slide;
+  readonly via: SlideNavigation;
 }
 
 const SWIPE_DISTANCE = 40;
 const HASH_PREFIX = "#slide=";
+const INTERACTIVE = "a[href], button, input, select, textarea, [contenteditable]:not([contenteditable=false])";
 
 /**
  * `<molat-presentation>`: shows the document as slides, full screen. Set its `controller` and call
  * `open()`. Headings at `heading-level` (default 1) and horizontal rules start slides; edits from
  * anyone show up live. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, O for
  * the overview, Escape to leave. With `deep-link`, the URL names the slide (`#slide=<slide id>`).
- * Fires `slidechange` with `{ index, slide }`.
+ * Fires `slidechange` with `{ index, slide, via }` while open.
  */
 export class MolatPresentation extends EditorElement {
   static observedAttributes = ["heading-level", "theme"];
@@ -37,6 +42,8 @@ export class MolatPresentation extends EditorElement {
   #pointer: { x: number; y: number; type: string } | null = null;
   #enteredFullscreen = false;
   #resize: ResizeObserver | null = null;
+  // The ids and titles the overview lists, so an edit elsewhere doesn't rebuild it.
+  #overviewTitles: string[] | null = null;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
   #parts!: {
     dialog: DialogElement;
@@ -111,27 +118,65 @@ export class MolatPresentation extends EditorElement {
 
   showOverview(): void {
     if (!this.#parts || this.#slides.length === 0) return;
-    const { overview, list, stage } = this.#parts;
-    list.innerHTML = this.#slides
-      .map((slide) => {
-        const title = escapeHtml(slideTitleText(slide) || `Slide ${slide.index + 1}`);
-        const current = slide.index === this.#index ? ' aria-current="true" data-current=""' : "";
-        return `<ui-listbox-item value="${slide.index}" label="${title}"${current}><span class="molat-overview-number" aria-hidden="true">${slide.index + 1}</span><span class="molat-overview-title">${title}</span></ui-listbox-item>`;
-      })
-      .join("");
-    // Nothing selected, so choosing any slide, the current one included, is a change.
-    list.value = null;
+    const { overview, stage, slide } = this.#parts;
+    slide.removeAttribute("data-entering");
+    this.#overviewTitles = null;
+    this.#listSlides();
     stage.hidden = true;
     overview.hidden = false;
-    queueMicrotask(() => list.querySelector<HTMLElement>(`ui-listbox-item[value="${this.#index}"]`)?.focus({ preventScroll: false }));
+    const id = this.#slides[this.#index]?.id;
+    queueMicrotask(() => this.#overviewItem(id)?.focus({ preventScroll: false }));
   }
 
   hideOverview(): void {
     if (!this.#parts) return;
+    this.#parts.slide.removeAttribute("data-entering");
     this.#parts.overview.hidden = true;
     this.#parts.stage.hidden = false;
     this.#parts.stage.focus({ preventScroll: true });
     this.#fit();
+  }
+
+  /**
+   * Fills the overview with one item per slide. Rebuilds only when the ids or titles changed, and
+   * keeps focus on the item it was on; otherwise only the current-slide mark moves.
+   */
+  #listSlides(): void {
+    if (!this.#parts) return;
+    const { list } = this.#parts;
+    const titles = this.#slides.map((slide) => `${slide.id}\u0000${slideTitleText(slide)}`);
+    const unchanged = this.#overviewTitles !== null && titles.length === this.#overviewTitles.length && titles.every((title, i) => title === this.#overviewTitles![i]);
+    if (!unchanged) {
+      const focusedId = (list.ownerDocument.activeElement?.closest?.("ui-listbox-item") as HTMLElement | null)?.getAttribute("value") ?? null;
+      list.innerHTML = this.#slides
+        .map((slide) => {
+          const title = escapeHtml(slideTitleText(slide) || `Slide ${slide.index + 1}`);
+          return `<ui-listbox-item value="${escapeHtml(slide.id)}" label="${title}"><span class="molat-overview-number" aria-hidden="true">${slide.index + 1}</span><span class="molat-overview-title">${title}</span></ui-listbox-item>`;
+        })
+        .join("");
+      // Nothing selected, so choosing any slide, the current one included, is a change.
+      list.value = null;
+      this.#overviewTitles = titles;
+      if (focusedId !== null) {
+        const id = this.#overviewItem(focusedId) ? focusedId : this.#slides[this.#index]?.id;
+        queueMicrotask(() => this.#overviewItem(id)?.focus({ preventScroll: true }));
+      }
+    }
+    const currentId = this.#slides[this.#index]?.id;
+    for (const item of list.querySelectorAll<HTMLElement>("ui-listbox-item")) {
+      const isCurrent = item.getAttribute("value") === currentId;
+      item.toggleAttribute("data-current", isCurrent);
+      if (isCurrent) item.setAttribute("aria-current", "true");
+      else item.removeAttribute("aria-current");
+    }
+  }
+
+  #overviewItem(id: string | undefined | null): HTMLElement | null {
+    if (!this.#parts || id == null) return null;
+    for (const item of this.#parts.list.querySelectorAll<HTMLElement>("ui-listbox-item")) {
+      if (item.getAttribute("value") === id) return item;
+    }
+    return null;
   }
 
   attributeChangedCallback(name: string): void {
@@ -147,7 +192,7 @@ export class MolatPresentation extends EditorElement {
   protected build(): void {
     setMarkup(this, `
       <ui-dialog class="molat-presentation-dialog">
-        <ui-dialog-content class="molat-presentation" hidden aria-label="Presentation" data-theme="${escapeHtml(this.getAttribute("theme") ?? "light")}">
+        <ui-dialog-content class="molat-presentation" hidden initial-focus=".molat-stage" aria-label="Presentation" data-theme="${escapeHtml(this.getAttribute("theme") ?? "light")}">
           <div class="molat-stage" tabindex="-1">
             <section class="molat-slide" role="group" aria-roledescription="slide">
               <div class="molat-slide-body"></div>
@@ -189,13 +234,26 @@ export class MolatPresentation extends EditorElement {
       this.#onClose();
     });
     content.addEventListener("keydown", (event) => this.#onKeyDown(event));
+    // O closes the overview before the listbox's typeahead can take it for a slide title.
+    content.addEventListener(
+      "keydown",
+      (event) => {
+        if (!this.isOverviewOpen || event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.key !== "o" && event.key !== "O") return;
+        event.preventDefault();
+        event.stopPropagation();
+        this.hideOverview();
+      },
+      { capture: true },
+    );
+    stage.addEventListener("animationend", () => this.#parts.slide.removeAttribute("data-entering"));
     stage.addEventListener("pointerdown", (event) => this.#onPointerDown(event));
     stage.addEventListener("pointerup", (event) => this.#onPointerUp(event));
     list.addEventListener("valuechange", (event) => {
       const value = (event as CustomEvent).detail.value as string | null;
       if (value === null) return;
       this.hideOverview();
-      this.goTo(Number(value), "key");
+      this.goTo(value, "key");
     });
     if (typeof ResizeObserver !== "undefined") this.#resize = new ResizeObserver(() => this.#fit());
   }
@@ -204,7 +262,11 @@ export class MolatPresentation extends EditorElement {
     super.connectedCallback();
     this.ownerDocument.addEventListener("fullscreenchange", this.#onFullscreenChange);
     this.ownerDocument.defaultView?.addEventListener("hashchange", this.#onHashChange);
-    if (this.#parts) this.#resize?.observe(this.#parts.slide);
+    if (this.#parts) {
+      this.#resize?.observe(this.#parts.slide);
+      // Content that grows after it renders, such as an image that loads late, is fitted again.
+      this.#resize?.observe(this.#parts.body);
+    }
   }
 
   override disconnectedCallback(): void {
@@ -219,7 +281,10 @@ export class MolatPresentation extends EditorElement {
   readonly #onFullscreenChange = () => {
     if (this.ownerDocument.fullscreenElement || !this.#enteredFullscreen) return;
     this.#enteredFullscreen = false;
-    this.close();
+    // The browser takes the first Escape to leave full screen: like Escape elsewhere, it steps
+    // out of the overview first and leaves the presentation open.
+    if (this.isOverviewOpen) this.hideOverview();
+    else this.close();
   };
 
   protected update(_controller: EditorController, change?: EditorChange): void {
@@ -229,11 +294,12 @@ export class MolatPresentation extends EditorElement {
     // Stay on the same slide while others edit around it; if it went away, stay at its place.
     const kept = previous ? this.#slides.findIndex((slide) => slide.id === previous.id) : -1;
     const index = clamp(kept >= 0 ? kept : this.#index, this.#slides.length);
-    const moved = index !== this.#index || !previous;
+    // A different slide on screen is a change; the same slide at a new place is not.
+    const moved = this.#slides[index]?.id !== previous?.id;
     this.#index = index;
     if (!change) this.#followHash();
-    if (this.isOverviewOpen) this.showOverview();
-    this.#render("api", moved && change !== undefined);
+    if (this.isOverviewOpen) this.#listSlides();
+    this.#render("edit", moved && change !== undefined && this.isOpen);
   }
 
   protected override release(): void {
@@ -285,7 +351,7 @@ export class MolatPresentation extends EditorElement {
         section.removeAttribute("data-entering");
       }
       this.#writeHash(slide);
-      this.dispatchEvent(new CustomEvent<SlideChangeDetail>("slidechange", { detail: { index: this.#index, slide } }));
+      this.dispatchEvent(new CustomEvent<SlideChangeDetail>("slidechange", { detail: { index: this.#index, slide, via } }));
     }
     this.#fit();
   }
@@ -307,14 +373,11 @@ export class MolatPresentation extends EditorElement {
   #onKeyDown(event: KeyboardEvent): void {
     if (event.defaultPrevented || event.isComposing) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
-    if (this.isOverviewOpen) {
-      if (event.key === "o" || event.key === "O") {
-        event.preventDefault();
-        this.hideOverview();
-      }
-      return; // The listbox moves through the slides and picks one.
-    }
+    // The listbox moves through the slides and picks one; O is taken in the capture phase.
+    if (this.isOverviewOpen) return;
     const key = event.key;
+    // Enter and Space on a link or control in a slide belong to it.
+    if ((key === "Enter" || key === " ") && (event.target as Element | null)?.closest?.(INTERACTIVE)) return;
     let handled = true;
     if (/^[0-9]$/.test(key)) {
       this.#digits = (this.#digits + key).slice(-6);
