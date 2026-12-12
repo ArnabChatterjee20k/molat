@@ -108,12 +108,14 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
   function startPolling(): () => void {
     let isStopped = false;
     let mark: number | undefined;
+    let sleeping: ReturnType<typeof setTimeout> | undefined;
+    let wake = () => {};
     void (async () => {
       while (!isStopped && !isClosed) {
         try {
-          if (mark === undefined) mark = await session.run(() => lastSeq());
+          if (mark === undefined) mark = await tracked(session.run(() => lastSeq()));
           else {
-            const page = await session.run(() => tables.listRows<UpdateRow>(ofDocument(updatesTable, Query.greaterThan("seq", mark!), Query.orderAsc("seq"), Query.limit(pageRows))));
+            const page = await tracked(session.run(() => tables.listRows<UpdateRow>(ofDocument(updatesTable, Query.greaterThan("seq", mark!), Query.orderAsc("seq"), Query.limit(pageRows)))));
             for (const row of page.rows) {
               if (isStopped || !Number.isSafeInteger(row.seq)) break;
               if (!deliveredLive.delete(row.$id)) deliver(row);
@@ -123,22 +125,69 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
         } catch {
           // Status and the editor's own loadSince deal with errors; the poll tries again next time.
         }
-        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+          sleeping = setTimeout(resolve, pollMs);
+        });
       }
     })();
-    return () => (isStopped = true);
+    return () => {
+      isStopped = true;
+      clearTimeout(sleeping);
+      wake();
+    };
   }
 
-  // Online once Appwrite says who this is and that they may read the document.
-  void session
-    .run(async (user) => {
-      await incarnation();
-      return user;
-    })
-    .then(
-      (user) => setStatus({ state: "online", isReadOnly: !user.isEditor, limits: { maxUpdateBytes } }),
-      (error: unknown) => setStatus({ state: "offline", error: backendErrorFrom(error) }),
+  // Status follows what Appwrite last said. Online once it says who this is and that they may read; offline (or
+  // unavailable) when a call fails for that reason, and online again on the next call that succeeds. While offline,
+  // the channel asks again with growing backoff, so it comes back by itself.
+  let isReadOnly = false;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let retries = 0;
+
+  function noteSuccess(): void {
+    retries = 0;
+    if (status.state !== "online") setStatus({ state: "online", isReadOnly, limits: { maxUpdateBytes } });
+  }
+
+  function noteFailure(cause: unknown): void {
+    const error = backendErrorFrom(cause);
+    // Refusals of one call, not of the channel: a reader's send, an oversize update, a stale cursor.
+    if (isClosed || error.kind === "too-large" || error.kind === "conflict" || error.kind === "invalid" || (error.kind === "forbidden" && isReadOnly)) return;
+    setStatus({ state: "offline", isReadOnly, limits: { maxUpdateBytes }, error });
+    if ((error.kind === "offline" || error.kind === "unavailable" || error.kind === "rate-limited") && retryTimer === undefined) {
+      const delay = Math.max(error.retryAfterMs ?? 0, Math.min(30_000, 1000 * 2 ** Math.min(retries++, 5)));
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        probe();
+      }, delay);
+    }
+  }
+
+  /** Records how a call went in `status`, and passes its result or error on. */
+  function tracked<T>(work: Promise<T>): Promise<T> {
+    return work.then(
+      (result) => {
+        noteSuccess();
+        return result;
+      },
+      (error: unknown) => {
+        noteFailure(error);
+        throw error;
+      },
     );
+  }
+
+  function probe(): void {
+    if (isClosed) return;
+    void tracked(
+      session.run(async (user) => {
+        isReadOnly = !user.isEditor;
+        await incarnation();
+      }),
+    ).catch(() => {});
+  }
+  probe();
 
   return {
     get status() {
@@ -167,7 +216,7 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
       if (update.byteLength > maxUpdateBytes) return Promise.reject(new BackendError("too-large", `the update is over ${maxUpdateBytes} bytes`));
       const bytes = toBase64(update);
       return whileOpen(
-        session.run(async () => {
+        tracked(session.run(async () => {
           await ensureIncarnation();
           for (let claim = 0; claim < maxClaims; claim++) {
             const seq = (await lastSeq()) + 1;
@@ -181,13 +230,13 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
             }
           }
           throw new BackendError("unavailable", "too many clients are sending to this document at once", { retryAfterMs: 500 });
-        }),
+        })),
       );
     },
 
     loadSince(cursor) {
       return whileOpen(
-        session.run(async () => {
+        tracked(session.run(async () => {
           let since = 0;
           const current = await incarnation();
           if (cursor !== null && cursor !== emptyCursor) {
@@ -209,7 +258,7 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
             if (page.rows.length < pageRows) break;
           }
           return { updates, cursor: current === undefined ? emptyCursor : `${current}:${since}` };
-        }),
+        })),
       );
     },
 
@@ -218,6 +267,7 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
       isClosed = true;
       unsubscribe();
       stopPolling?.();
+      clearTimeout(retryTimer);
       for (const reject of rejectPending) reject(new BackendError("offline", "the channel is closed"));
       rejectPending = [];
       setStatus({ state: "closed" });

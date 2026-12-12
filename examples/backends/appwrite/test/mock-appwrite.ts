@@ -52,6 +52,8 @@ export interface MockAppwrite {
   readonly project: string;
   /** A session secret for a new user with these labels. */
   signIn(user: MockUser): string;
+  /** While true, every request gets a 503, as during an outage. */
+  setUnavailable(isUnavailable: boolean): void;
   /** Ends a session, as an expiry or a sign-out elsewhere would. */
   signOut(secret: string): void;
   /** Rows of a table, for tests that look behind the adapter. */
@@ -85,6 +87,7 @@ export async function startMockAppwrite(options: MockAppwriteOptions): Promise<M
   const presences = new Map<string, Presence>();
   const sockets = new Set<Socket>();
   let sequence = 0;
+  let isUnavailable = false;
 
   const rolesOf = (user: MockUser | undefined): Set<string> =>
     new Set(user ? ["any", "users", `user:${user.id}`, ...user.labels.map((label) => `label:${label}`)] : ["any", "guests"]);
@@ -121,6 +124,7 @@ export async function startMockAppwrite(options: MockAppwriteOptions): Promise<M
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? "/", "http://localhost");
     const parts = url.pathname.split("/").filter((part) => part !== "").map(decodeURIComponent);
+    if (isUnavailable) throw new AppwriteError(503, "general_server_error", "Service unavailable.");
     if (parts[0] !== "v1" || request.headers["x-appwrite-project"] !== project) throw new AppwriteError(404, "project_not_found", "unknown project");
     const user = sessions.get(String(request.headers["x-appwrite-session"] ?? ""));
     const route = `${request.method} ${parts.slice(1).map((part, index) => (index % 2 === 1 ? ":" : part)).join("/")}`;
@@ -158,7 +162,14 @@ export async function startMockAppwrite(options: MockAppwriteOptions): Promise<M
 
     if (route === "GET presences") {
       if (!user) throw unauthorized();
-      const visible = [...presences.values()].filter((log) => Date.parse(log.expiresAt) > now() && canRead(user, log));
+      let visible = [...presences.values()].filter((log) => Date.parse(log.expiresAt) > now() && canRead(user, log));
+      let limit = 25; // Appwrite's default page
+      for (const { method, values = [] } of queriesOf(url)) {
+        if (method === "limit") limit = values[0] as number;
+        else if (method === "cursorAfter") visible = visible.slice(visible.findIndex((log) => log.$id === values[0]) + 1);
+        else throw new AppwriteError(400, "general_query_invalid", `the mock has no ${method} query on presences`);
+      }
+      visible = visible.slice(0, limit);
       return send(response, 200, { total: visible.length, presences: visible });
     }
 
@@ -258,6 +269,7 @@ export async function startMockAppwrite(options: MockAppwriteOptions): Promise<M
       sessions.set(secret, user);
       return secret;
     },
+    setUnavailable: (value) => void (isUnavailable = value),
     signOut: (secret) => void sessions.delete(secret),
     rows: (table) => tables.get(table) ?? [],
     async close() {

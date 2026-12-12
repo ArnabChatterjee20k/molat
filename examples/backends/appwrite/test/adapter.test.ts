@@ -2,6 +2,7 @@
 // that ends, untrusted presence written past the adapter, uploads, and malformed rows.
 import { isBackendError, type BackendErrorKind, type PresencePeer } from "@molat/backend";
 import { AppwriteException, Client, ID, Presences, TablesDB } from "appwrite";
+import { createManualClock } from "@molat/backend-conformance";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { backendErrorFrom, createAppwriteAssetStore, createAppwriteDocumentStore, createAppwritePresenceChannel, createAppwriteUpdateChannel } from "../src/index.ts";
 import type { MockAppwrite } from "./mock-appwrite.ts";
@@ -102,5 +103,50 @@ describe("Appwrite adapters", () => {
     const { url } = await assets.upload(new Blob(["hello"], { type: "text/plain" }), { documentId: "d", name: "hello.txt" });
     expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1\/storage\/buckets\/assets\/files\/\w+\/view/);
     expect(await kindOf(assets.upload(new Blob([new Uint8Array(2 * 1024 * 1024)]), { documentId: "d", name: "big.bin" }))).toBe("too-large");
+  });
+
+  it("comes online by itself once Appwrite answers again, and says so in status", async () => {
+    appwrite.setUnavailable(true);
+    const channel = createAppwriteUpdateChannel(projectFor(appwrite, "editor"), "outage");
+    await expect.poll(() => channel.status.error?.kind).toBe("unavailable");
+    expect(channel.status.state).toBe("offline");
+    appwrite.setUnavailable(false);
+    await expect.poll(() => channel.status.state, { timeout: 4000 }).toBe("online");
+    channel.close();
+  });
+
+  it("finds a present peer past Appwrite's first page of presence logs", async () => {
+    const others = new Presences(projectFor(appwrite, "editor", "crowd").client);
+    const permissions = ['read("label:molat-member")'];
+    const expiresAt = new Date(Date.now() + 30_000).toISOString();
+    for (let i = 0; i < 30; i++) await others.upsert({ presenceId: `other${i}`, status: "online", permissions, expiresAt, metadata: { documentId: "elsewhere", state: {} } });
+    await new Presences(projectFor(appwrite, "editor", "late").client).upsert({ presenceId: "late", status: "online", permissions, expiresAt, metadata: { documentId: "paged", state: { here: true } } });
+    const bob = createAppwritePresenceChannel(projectFor(appwrite, "editor", "bob2"), "paged");
+    let seen: readonly PresencePeer[] = [];
+    bob.subscribe((peers) => (seen = peers));
+    await expect.poll(() => seen.map((peer) => peer.actor.id)).toEqual(["late"]);
+    bob.close();
+  });
+
+  it("keeps a peer for staleAfterMs by this client's clock, whatever expiry the publisher's clock wrote", async () => {
+    const clock = createManualClock(Date.now());
+    const bob = createAppwritePresenceChannel(projectFor(appwrite, "editor", "bob3"), "skewed", { timer: clock });
+    let seen: readonly PresencePeer[] = [];
+    bob.subscribe((peers) => (seen = peers));
+    await new Promise((resolve) => setTimeout(resolve, 300)); // Realtime's socket is up
+    // A publisher whose clock is a minute behind writes an expiry that is already past here.
+    await new Presences(projectFor(appwrite, "editor", "behind").client).upsert({
+      presenceId: "behind",
+      status: "online",
+      permissions: ['read("label:molat-member")'],
+      expiresAt: new Date(Date.now() - 30_000).toISOString(),
+      metadata: { documentId: "skewed", state: {} },
+    });
+    await expect.poll(() => seen.length).toBe(1);
+    clock.advance(2000);
+    expect(seen).toHaveLength(1);
+    clock.advance(30_000);
+    expect(seen).toHaveLength(0);
+    bob.close();
   });
 });
