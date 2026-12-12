@@ -68,6 +68,15 @@ function textBlockIds(blocks: readonly Block[], out: BlockId[] = []): BlockId[] 
   return out;
 }
 
+/** Every block id in document order. */
+function blockIdsInOrder(blocks: readonly Block[], out: BlockId[] = []): BlockId[] {
+  for (const b of blocks) {
+    out.push(b.id);
+    if (b.children) blockIdsInOrder(b.children, out);
+  }
+  return out;
+}
+
 function findBlock(blocks: readonly Block[], id: BlockId): Block | undefined {
   for (const b of blocks) {
     if (b.id === id) return b;
@@ -190,15 +199,19 @@ export class FakeController implements EditorController {
   #collapse(state: State): State {
     const sel = state.selection;
     if (sel.kind === "blocks") {
-      const ids = textBlockIds(state.doc.blocks);
+      // Caret goes to the start of the next text block after the removed ones, else the end of the previous one.
+      const order = blockIdsInOrder(state.doc.blocks);
+      const removed = new Set(sel.blockIds);
       let doc = state.doc;
       for (const id of sel.blockIds) doc = { blocks: mapBlock(doc.blocks, id, () => []) };
-      if (!doc.blocks.length) {
-        const id = newId();
-        return { doc: { blocks: [{ id, type: "paragraph", content: [] }] }, selection: caret({ blockId: id, offset: 0 }) };
-      }
-      const nextId = textBlockIds(doc.blocks)[0] ?? ids[0]!;
-      return { doc, selection: caret({ blockId: nextId, offset: 0 }) };
+      const remaining = new Set(textBlockIds(doc.blocks));
+      const lastIndex = Math.max(...sel.blockIds.map((id) => order.indexOf(id)));
+      const next = order.slice(lastIndex + 1).find((id) => remaining.has(id) && !removed.has(id));
+      if (next) return { doc, selection: caret({ blockId: next, offset: 0 }) };
+      const prev = order.slice(0, lastIndex).reverse().find((id) => remaining.has(id));
+      if (prev) return { doc, selection: caret({ blockId: prev, offset: this.#units(doc, prev).length }) };
+      const id = newId();
+      return { doc: { blocks: [...doc.blocks, { id, type: "paragraph", content: [] }] }, selection: caret({ blockId: id, offset: 0 }) };
     }
     if (sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset) return state;
     return this.#deleteRange(state.doc, sel.anchor, sel.head);

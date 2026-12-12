@@ -233,7 +233,17 @@ describe("composition (contenteditable)", () => {
     ["identical characters, delete before", "aab", 1, [{ type: "remove_inline", blockId: "p1", offset: 0, length: 1 }], "Xab\nzz"],
     ["split before the caret", "abcd", 3, [{ type: "split_block", blockId: "p1", offset: 1, newBlockId: "p9" }], "a\nbcXd\nzz"],
     ["split after the caret", "abcd", 1, [{ type: "split_block", blockId: "p1", offset: 3, newBlockId: "p9" }], "aXbc\nd\nzz"],
-    ["block removed (falls back to the caret)", "ab", 1, [{ type: "remove_block", blockId: "p1" }], "Xzz"],
+    ["block removed (kept, next to where the block was)", "ab", 1, [{ type: "remove_block", blockId: "p1" }], "Xzz"],
+    [
+      "block removed and re-inserted with the same id (like a remove)",
+      "ab",
+      1,
+      [
+        { type: "remove_block", blockId: "p1" },
+        { type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "Q" }] },
+      ],
+      "XQzz",
+    ],
   ];
 
   for (const [name, text, caret, ops, expected] of interleavings) {
@@ -245,8 +255,7 @@ describe("composition (contenteditable)", () => {
       const p = el.firstElementChild!;
       (p.firstChild as Text).data = text.slice(0, caret) + "X" + text.slice(caret);
       document.getSelection()!.collapse(p.firstChild!, caret + 1);
-      const selectionAfter = ops[0]!.type === "remove_block" ? at("p2", 0) : undefined;
-      controller.apply({ ops, actor: { kind: "agent", id: "a" }, addToHistory: false, ...(selectionAfter ? { selectionAfter } : {}) });
+      controller.apply({ ops, actor: { kind: "agent", id: "a" }, addToHistory: false });
       el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
       vi.runAllTimers();
       expect(docText(controller.doc)).toBe(expected);
@@ -266,6 +275,90 @@ describe("composition (contenteditable)", () => {
     vi.runAllTimers();
     expect(docText(controller.doc)).toBe("abcXd");
     expect(el.textContent).toBe("abcXd");
+  });
+
+  it("composes over a selected block (a rule) like typing: the block is replaced", () => {
+    vi.useFakeTimers();
+    const doc: Doc = {
+      blocks: [
+        { id: "p", type: "paragraph", content: [{ text: "ab" }] },
+        { id: "hr", type: "horizontal_rule" },
+        { id: "z", type: "paragraph", content: [{ text: "zz" }] },
+      ],
+    };
+    const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(controller.selection).toEqual(at("z", 0));
+    const z = el.querySelector('[data-block-id="z"]')!;
+    (z.firstChild as Text).data = "かzz";
+    document.getSelection()!.collapse(z.firstChild!, 1);
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "か", bubbles: true }));
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("ab\nかzz");
+    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", "z"]);
+    expect([...el.children].map((c) => c.textContent)).toEqual(["ab", "かzz"]);
+    expect(el.querySelector("hr")).toBeNull();
+  });
+
+  it("inserts composed text at the caret when the IME wrote it outside the caret's block", () => {
+    vi.useFakeTimers();
+    const doc: Doc = {
+      blocks: [
+        { id: "p", type: "paragraph", content: [{ text: "ab" }] },
+        { id: "hr", type: "horizontal_rule" },
+        { id: "z", type: "paragraph", content: [{ text: "zz" }] },
+      ],
+    };
+    const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    el.insertBefore(document.createTextNode("か"), el.lastChild); // where Chromium composes over a removed block
+    // happy-dom's CompositionEvent drops `data`; browsers set it.
+    const end = new CompositionEvent("compositionend", { bubbles: true });
+    Object.defineProperty(end, "data", { value: "か" });
+    el.dispatchEvent(end);
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("ab\nかzz");
+    expect([...el.childNodes].map((n) => n.textContent)).toEqual(["ab", "かzz"]);
+  });
+
+  it("commits once when Chromium ends a composition with insertText and no compositionend", () => {
+    const doc: Doc = {
+      blocks: [
+        { id: "p", type: "paragraph", content: [{ text: "ab" }] },
+        { id: "hr", type: "horizontal_rule" },
+        { id: "z", type: "paragraph", content: [{ text: "zz" }] },
+      ],
+    };
+    const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const z = el.querySelector('[data-block-id="z"]')!;
+    (z.firstChild as Text).data = "かzz";
+    document.getSelection()!.collapse(z.firstChild!, 1);
+    const commit = beforeInput(el, "insertText", { data: "か" });
+    expect(commit.defaultPrevented).toBe(true);
+    expect(docText(controller.doc)).toBe("ab\nかzz");
+    expect([...el.children].map((c) => c.textContent)).toEqual(["ab", "かzz"]);
+    // A late compositionend for the composition already committed changes nothing.
+    const late = new CompositionEvent("compositionend", { bubbles: true });
+    Object.defineProperty(late, "data", { value: "か" });
+    el.dispatchEvent(late);
+    beforeInput(el, "insertText", { data: "!" });
+    expect(docText(controller.doc)).toBe("ab\nか!zz");
+  });
+
+  it("rebuilds the DOM and inserts the text when no caret can be made for a composition", () => {
+    vi.useFakeTimers();
+    const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }, { id: "hr", type: "horizontal_rule" }] };
+    const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
+    const run = controller.run.bind(controller);
+    vi.spyOn(controller, "run").mockImplementation((command, args) =>
+      command === "deleteSelection" ? { ok: false, error: { code: "refused", message: "refused" } } : run(command, args),
+    );
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    el.append("か"); // where a browser might put it
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "か", bubbles: true }));
+    expect(docText(controller.doc)).toBe("ab");
+    expect([...el.childNodes].map((n) => (n as Element).getAttribute?.("data-block-id"))).toEqual(["p", "hr"]);
   });
 
   it("ignores keys sent to the input method", () => {
@@ -350,6 +443,10 @@ describe("mapCompositionRange", () => {
     ["merge moves it by the join offset", [{ type: "merge_block", blockId: "b", intoBlockId: "a", joinOffset: 7 }], { blockId: "a", from: 9, to: 9 }],
     ["merge without a join offset gives up", [{ type: "merge_block", blockId: "b", intoBlockId: "a" }], null],
     ["block removed gives up", [{ type: "remove_block", blockId: "b" }], null],
+    ["removed and re-inserted with the same id gives up too", [
+      { type: "remove_block", blockId: "b" },
+      { type: "insert_block", parentId: null, index: 0, block: { id: "b", type: "paragraph", content: [] } },
+    ], null],
     ["marks don't move it", [{ type: "add_mark", blockId: "b", from: 0, to: 4, mark: { type: "bold" } }], range],
   ];
   for (const [name, ops, expected] of cases) {

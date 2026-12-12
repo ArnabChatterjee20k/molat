@@ -272,6 +272,13 @@ export class BlockTree {
     this.#schema = schema;
   }
 
+  /** Forgets every rendered block, so the next `update` builds the whole DOM afresh. */
+  reset(): void {
+    this.#rendered.clear();
+    this.#blocks = undefined;
+    this.#root.replaceChildren();
+  }
+
   get(id: BlockId): RenderedBlock | undefined {
     return this.#rendered.get(id);
   }

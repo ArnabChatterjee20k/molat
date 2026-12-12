@@ -66,6 +66,25 @@ test("edits that land during a composition keep the composed text in place (Chro
   await expect(page.locator('[data-block-id="p2"]')).toHaveText("t本");
 });
 
+test("composing over a selected block replaces it, like typing (Chromium, CDP)", async ({ page, browserName, inputMode: mode }) => {
+  test.skip(browserName !== "chromium", "CDP Input.imeSetComposition is Chromium-only");
+  await page.goto(`/?input=${mode}`);
+  await page.waitForFunction(() => !!window.molat);
+  await page.evaluate(() => {
+    window.molat.view.focus();
+    window.molat.controller.apply({ ops: [], actor: { kind: "user", id: "e2e" }, selectionAfter: { kind: "blocks", blockIds: ["rule"] } });
+  });
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "か", selectionStart: 1, selectionEnd: 1 });
+  await cdp.send("Input.insertText", { text: "か" });
+  await expect.poll(() => page.evaluate(() => window.molat.controller.doc.blocks.map((b) => b.id))).toEqual(["title", "intro", "empty", "list", "last"]);
+  await expect.poll(() => docText(page)).toContain("\nかLast paragraph.");
+  await expect(page.locator('[data-block-id="last"]')).toHaveText("かLast paragraph.");
+  await expect(page.locator("#editor hr")).toHaveCount(0);
+  const ran = (await commands(page)).filter((c) => c.command === "insertText");
+  expect(ran).toEqual([{ command: "insertText", args: { text: "か" } }]);
+});
+
 test("a cancelled composition leaves the document unchanged (Chromium, CDP)", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "CDP Input.imeSetComposition is Chromium-only");
   await select(page, ["p2", 1]);

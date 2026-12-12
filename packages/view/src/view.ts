@@ -110,8 +110,15 @@ export interface InputHost {
   hasFocus(): boolean;
   /** Set while an input method composes; the view then leaves the DOM and the model alone. */
   isComposing: boolean;
+  /**
+   * Gets ready for a composition: deletes a text range or a block selection (as typing would), so
+   * the IME composes at a caret in one text block. Returns that block, or null if there is no caret.
+   */
+  prepareComposition(): BlockId | null;
   /** Starts a composition: from now on the view leaves the DOM alone and records incoming transactions. */
   beginComposition(): void;
+  /** Ends a composition whose text isn't in a known block: rebuilds the DOM from the model and inserts `text` at the caret. */
+  endCompositionWithoutCaret(text: string): void;
   /**
    * Ends a composition: catches up with the model, commits `change` (made against the block as it
    * was when composition started) as one edit at the place it maps to now, and rebuilds the block.
@@ -142,6 +149,8 @@ class View implements EditorView, InputHost {
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
   #compositionBlock: BlockId | null = null;
   #commitTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What compositionend said was composed, to fall back on when the IME wrote outside the block. */
+  #composedData = "";
   /** Transactions applied while an IME composed (remote, agent): the composed text is mapped through them. */
   #transactionsDuringComposition: Transaction[] = [];
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
@@ -193,7 +202,7 @@ class View implements EditorView, InputHost {
       this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
       this.#listen(element, "input", (e) => this.#onInput(e as InputEvent));
       this.#listen(element, "compositionstart", () => this.#onCompositionStart());
-      this.#listen(element, "compositionend", () => this.#onCompositionEnd());
+      this.#listen(element, "compositionend", (e) => this.#onCompositionEnd(e as CompositionEvent));
     }
     const unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#cleanup.push(unsubscribe);
@@ -455,7 +464,18 @@ class View implements EditorView, InputHost {
 
   #onBeforeInput(event: InputEvent): void {
     const type = event.inputType;
-    if (this.isComposing || event.isComposing) return; // The IME owns the DOM until compositionend.
+    if (event.isComposing) return; // The IME owns the DOM until compositionend.
+    if (this.isComposing) {
+      // Chromium can end a composition with a plain insertText and no compositionend (seen when the
+      // document changed under it at compositionstart). That text is the composition's: commit it once.
+      if ((type === "insertText" || type === "insertReplacementText") && this.#compositionBlock) {
+        event.preventDefault();
+        this.#composedData = event.data ?? "";
+        this.isComposing = false;
+        this.#commitComposition();
+      }
+      return;
+    }
     if (type === "insertCompositionText" || type === "deleteCompositionText" || type === "insertFromComposition") {
       // Safari sends the committed text after compositionend; let it land, then commit from the DOM.
       if (this.#compositionBlock) return;
@@ -518,15 +538,19 @@ class View implements EditorView, InputHost {
 
   #onCompositionStart(): void {
     this.#commitComposition();
+    this.#compositionBlock = this.prepareComposition();
+    this.beginComposition();
+  }
+
+  prepareComposition(): BlockId | null {
     this.readDOMSelection();
     const sel = this.controller.selection;
-    if (sel.kind === "text" && (sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset)) {
-      // Delete the selection first so the composition happens inside one block.
-      this.run("deleteSelection");
-    }
+    const isCaret = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
+    // Like typing a key: a text range or selected blocks (an image, a rule) are replaced by what's composed.
+    if (!isCaret) this.run("deleteSelection");
     const after = this.controller.selection;
-    this.#compositionBlock = after.kind === "text" ? after.head.blockId : null;
-    this.beginComposition();
+    if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
+    return after.head.blockId;
   }
 
   beginComposition(): void {
@@ -534,7 +558,13 @@ class View implements EditorView, InputHost {
     this.isComposing = true;
   }
 
-  #onCompositionEnd(): void {
+  #onCompositionEnd(event: CompositionEvent): void {
+    if (!this.isComposing) return; // Already committed (Chromium can commit before compositionend).
+    if (!this.#compositionBlock) {
+      this.endCompositionWithoutCaret(event.data ?? "");
+      return;
+    }
+    this.#composedData = event.data ?? "";
     this.isComposing = false;
     // Some browsers (Safari) insert the final text after compositionend; commit once that has landed.
     clearTimeout(this.#commitTimer);
@@ -555,15 +585,33 @@ class View implements EditorView, InputHost {
         ? offsetInBlock(entry.contentDOM, domSel.focusNode, domSel.focusOffset)
         : undefined;
     // Rendering is held back while composing, so the rendered block is still the one composed against.
-    this.commitComposed(blockId, diffText(blockText(entry.block), textFromDOM(entry.contentDOM), caret));
+    const change = diffText(blockText(entry.block), textFromDOM(entry.contentDOM), caret);
+    const data = this.#composedData;
+    this.#composedData = "";
+    // Text was composed but not into the block: the browser placed it elsewhere (e.g. where a block
+    // selection was before we replaced it). Rebuild the DOM and insert it at the caret.
+    if (!change && data) return this.endCompositionWithoutCaret(data);
+    this.commitComposed(blockId, change);
+  }
+
+  endCompositionWithoutCaret(text: string): void {
+    this.#transactionsDuringComposition = [];
+    this.isComposing = false;
+    // The IME wrote wherever the browser put it: rebuild everything from the model.
+    this.tree.reset();
+    this.render();
+    if (text && this.controller.selection.kind === "text") this.run("insertText", { text });
+    this.syncDOMSelection();
   }
 
   commitComposed(blockId: BlockId, change: TextChange | null): void {
     const ops = this.#transactionsDuringComposition.flatMap((t) => t.ops);
     this.#transactionsDuringComposition = [];
     this.isComposing = false;
+    // Rendering was held back, so the DOM still shows where the block was among its neighbours.
+    const neighbours = this.mapping.textBlockNeighbours(blockId);
     this.render();
-    const target = change && this.#composedTarget({ blockId, from: change.from, to: change.to }, ops);
+    const target = change && this.#composedTarget({ blockId, from: change.from, to: change.to }, ops, neighbours);
     if (change && target) this.replaceInBlock(target.blockId, { from: target.from, to: target.to, text: change.text });
     this.render(new Set(target ? [blockId, target.blockId] : [blockId]));
     this.syncDOMSelection();
@@ -574,17 +622,31 @@ class View implements EditorView, InputHost {
   }
 
   /** Where composed text goes now: mapped through the ops applied meanwhile, else at the caret. */
-  #composedTarget(range: CompositionRange, ops: readonly Operation[]): CompositionRange | null {
+  #composedTarget(
+    range: CompositionRange,
+    ops: readonly Operation[],
+    neighbours: { before?: BlockId; after?: BlockId },
+  ): CompositionRange | null {
     const mapped = mapCompositionRange(range, ops);
     const entry = mapped && this.tree.get(mapped.blockId);
     if (mapped && entry?.kind === "text") {
       const length = blockText(entry.block).length;
       return { blockId: mapped.blockId, from: Math.min(mapped.from, length), to: Math.min(mapped.to, length) };
     }
-    // The block went away (removed, or merged without a known join point): use the mapped caret.
+    // The block went away (removed, or merged without a known join point). Keep the text: at the
+    // caret if the controller mapped it somewhere live, else next to where the block was.
     const sel = this.controller.selection;
-    if (sel.kind !== "text" || this.tree.get(sel.head.blockId)?.kind !== "text") return null;
-    return { blockId: sel.head.blockId, from: sel.head.offset, to: sel.head.offset };
+    if (sel.kind === "text" && this.tree.get(sel.head.blockId)?.kind === "text") {
+      return { blockId: sel.head.blockId, from: sel.head.offset, to: sel.head.offset };
+    }
+    const after = neighbours.after ? this.tree.get(neighbours.after) : undefined;
+    if (after?.kind === "text") return { blockId: after.block.id, from: 0, to: 0 };
+    const before = neighbours.before ? this.tree.get(neighbours.before) : undefined;
+    if (before?.kind === "text") {
+      const end = blockText(before.block).length;
+      return { blockId: before.block.id, from: end, to: end };
+    }
+    return null;
   }
 
   rectOfSelection(): DOMRect | null {

@@ -190,6 +190,17 @@ export class SelectionMapping {
     return undefined;
   }
 
+  /** The text blocks right before and after a block, in document order (as rendered). */
+  textBlockNeighbours(id: BlockId): { before?: BlockId; after?: BlockId } {
+    const entry = this.#tree.get(id);
+    const parent = entry?.dom.parentNode;
+    if (!entry || !parent) return {};
+    const index = indexOf(entry.dom);
+    const before = this.#textBlockBefore(parent, index)?.block.id;
+    const after = this.#textBlockAfter(parent, index + 1)?.block.id;
+    return { ...(before ? { before } : {}), ...(after ? { after } : {}) };
+  }
+
   /** The point for a DOM boundary point, or null when it is outside the view or no text block is near. */
   pointFromDOM(node: Node, offset: number): Point | null {
     if (!this.#root.contains(node)) return null;
