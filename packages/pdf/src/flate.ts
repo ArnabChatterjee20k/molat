@@ -15,7 +15,8 @@ export async function deflate(bytes: Uint8Array): Promise<Uint8Array> {
  */
 export async function inflate(bytes: Uint8Array, maxOutput: number): Promise<Uint8Array | null> {
   const reader = stream(bytes, new DecompressionStream("deflate"));
-  const out = new Uint8Array(maxOutput);
+  // The buffer grows by doubling as output arrives, so a file that only claims a large size costs little.
+  let out = new Uint8Array(Math.min(maxOutput, Math.max(1 << 16, bytes.length * 4)));
   let length = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -23,6 +24,11 @@ export async function inflate(bytes: Uint8Array, maxOutput: number): Promise<Uin
     if (length + value.length > maxOutput) {
       await reader.cancel();
       return null;
+    }
+    if (length + value.length > out.length) {
+      const grown = new Uint8Array(Math.min(maxOutput, Math.max(out.length * 2, length + value.length)));
+      grown.set(out.subarray(0, length));
+      out = grown;
     }
     out.set(value, length);
     length += value.length;

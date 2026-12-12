@@ -2,8 +2,8 @@
 import type { Block, Doc } from "@molat/engine";
 import { isSafeImageUrl } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
-import { decodeImage, fromDataUrl, maxPixels, type ImageBytes, type PdfImage } from "./image.ts";
-import { layoutBlocks, type Fragment, type PlacedImageSource } from "./layout/blocks.ts";
+import { decodeImage, fromDataUrl, maxPixels, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
+import { layoutBlocks, type Fragment, type ImageSkipReason, type PlacedImageSource } from "./layout/blocks.ts";
 import { inlineText, layoutLines, plainText } from "./layout/lines.ts";
 import { colors } from "./layout/paint.ts";
 import { paginate } from "./layout/pages.ts";
@@ -46,9 +46,15 @@ export interface PdfExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only. It is called only for sources
    * the shared image URL check allows (http, https, blob, relative, raster data URLs).
-   * PNG and JPEG are drawn; images that return null or another format are left out.
+   * PNG and JPEG are drawn; anything else becomes a placeholder (see `onImageSkipped`).
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
+  /**
+   * Called once for each image `src` drawn as a placeholder box (with its alt text, tagged as a Figure) instead of
+   * the image: unsafe or missing source, not loaded, not PNG or JPEG, a PNG over `maxPixels`, past the export's
+   * `maxImagePixels`, or data that turned out unreadable while writing.
+   */
+  readonly onImageSkipped?: (image: SkippedImage) => void;
 }
 
 /** Thrown for a document the export won't take on: nested too deep, or too much text. */
@@ -67,8 +73,13 @@ export class PdfExportError extends Error {
 
 /** Blocks nested deeper than this are refused; layout recurses once per level. */
 export const maxBlockDepth = 100;
-/** Characters of text in one document, about 1,000 full pages. */
+/**
+ * The most a document may hold, counted in characters of text, with each block and each line break counted as
+ * `lineCost` characters since each costs layout about a line: about 1,000 full pages, or 100,000 lines.
+ */
 export const maxTextLength = 2_000_000;
+/** What one block or one line break counts toward `maxTextLength`. */
+export const lineCost = 20;
 
 /** Writes a Molat document as a PDF file. Runs in Node, Bun, browsers and workers. */
 export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promise<Uint8Array> {
@@ -78,7 +89,9 @@ export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promi
   const fontSize = options.fontSize ?? 11;
   if (!(fontSize >= 4 && fontSize <= 72)) throw new RangeError(`fontSize must be between 4 and 72 points, got ${options.fontSize}`);
   const fonts = createFontSet(options.fonts);
-  const { images, sources } = await loadImages(doc.blocks, options.loadImage ?? fromDataUrl);
+  const alts = imageAlts(doc.blocks);
+  const reportSkipped = (src: string, reason: ImageSkipReason) => options.onImageSkipped?.({ src, alt: alts.get(src), reason });
+  const { sources, decoders, embedded } = await loadImages(doc.blocks, options.loadImage ?? fromDataUrl, reportSkipped);
 
   const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
   const { fragments, root } = layoutBlocks(doc.blocks, { fonts, images: sources, ...column, fontSize });
@@ -97,7 +110,8 @@ export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promi
     pages: pageItems,
     root,
     faces: fonts.faces,
-    images,
+    images: decoders,
+    onImageUnreadable: (index) => reportSkipped(embedded[index]!, "unreadable"),
     metadata: {
       title: options.title ?? firstHeadingText(doc.blocks),
       author: options.author,
@@ -161,16 +175,36 @@ function checkSize(doc: Doc): void {
       throw new PdfExportError("too_deep", `Blocks are nested more than ${maxBlockDepth} levels deep`, "Flatten the nesting before exporting.");
     }
     for (const block of blocks) {
+      length += lineCost;
       for (const inline of block.content ?? []) {
         // Atoms count by the label they draw, so a mention can't carry unbounded text past this check.
-        length += inlineText(inline).length;
+        const text = inlineText(inline);
+        length += text.length;
+        // Hard breaks and newlines in code each start a line.
+        for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) length += lineCost;
       }
       if (block.children) stack.push({ blocks: block.children, depth: depth + 1 });
     }
     if (length > maxTextLength) {
-      throw new PdfExportError("too_large", `The document has more than ${maxTextLength} characters of text`, "Export it in parts.");
+      throw new PdfExportError("too_large", `The document is larger than ${maxTextLength} characters, counting each block and line break as ${lineCost}`, "Export it in parts.");
     }
   }
+}
+
+/** The first alt text given for each image src, for reports. */
+function imageAlts(blocks: readonly Block[]): Map<string, string> {
+  const alts = new Map<string, string>();
+  const stack: Block[] = [...blocks].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    const { src, alt } = block.attrs ?? {};
+    if (block.type === "image" && typeof alt === "string" && alt.trim()) {
+      const key = typeof src === "string" ? src : "";
+      if (!alts.has(key)) alts.set(key, alt.trim());
+    }
+    if (block.children) for (let k = block.children.length - 1; k >= 0; k--) stack.push(block.children[k]!);
+  }
+  return alts;
 }
 
 function firstHeadingText(blocks: readonly Block[]): string | undefined {
@@ -190,50 +224,105 @@ function firstHeadingText(blocks: readonly Block[]): string | undefined {
 /** How many images `loadImage` fetches at once. */
 const imageLoadConcurrency = 4;
 
-/** Image file bytes one export loads, in total. */
+/** Image file bytes one export loads, in total; past it the export fails with `too_large`. */
 export const maxImageBytes = 128 * 1024 * 1024;
-/** PNG pixels one export decodes, in total: four images at the per-image limit. */
-export const maxImagePixels = 4 * maxPixels;
+/**
+ * PNG pixels one export decodes, in total: fifty 4K screenshots, about a minute of decoding at most.
+ * PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs aren't decoded and don't count.
+ */
+export const maxImagePixels = 50 * 3840 * 2160;
 
+/** An image block drawn as a placeholder, as `onImageSkipped` reports it. */
+export interface SkippedImage {
+  readonly src: string;
+  readonly alt: string | undefined;
+  readonly reason: ImageSkipReason;
+}
+
+interface LoadedImages {
+  /** What layout needs for each `src`: an embedded image's size and index, or why it is skipped. */
+  readonly sources: Map<string, PlacedImageSource>;
+  /** Decoders for the embedded images, in index order; each runs once, while the file is written. */
+  readonly decoders: (() => Promise<PdfImage | null>)[];
+  /** The `src` of each embedded image, by index. */
+  readonly embedded: string[];
+}
+
+/**
+ * Loads every image's bytes, but reads only headers: layout needs sizes, and images are decoded one at a time as
+ * they are written. Images that can't be drawn become placeholders and are reported, never left out.
+ */
 async function loadImages(
   blocks: readonly Block[],
   loadImage: NonNullable<PdfExportOptions["loadImage"]>,
-): Promise<{ images: PdfImage[]; sources: Map<string, PlacedImageSource> }> {
-  // Depth first, in document order, with an explicit stack.
-  const sources = new Set<string>();
+  report: (src: string, reason: ImageSkipReason) => void,
+): Promise<LoadedImages> {
+  // Every image src, depth first in document order, with an explicit stack.
+  const order = new Set<string>();
   const stack: Block[] = [...blocks].reverse();
   while (stack.length > 0) {
     const block = stack.pop()!;
-    const src = block.type === "image" ? block.attrs?.src : undefined;
-    if (typeof src === "string" && src && isSafeImageUrl(src)) sources.add(src);
+    if (block.type === "image") order.add(typeof block.attrs?.src === "string" ? block.attrs.src : "");
     if (block.children) for (let k = block.children.length - 1; k >= 0; k--) stack.push(block.children[k]!);
   }
-  const list = [...sources];
+  const sources = new Map<string, PlacedImageSource>();
+  const skip = (src: string, reason: ImageSkipReason, size?: { width: number; height: number }) => {
+    sources.set(src, { kind: "skipped", reason, ...size });
+    report(src, reason);
+  };
+  const safe = [...order].filter((src) => {
+    const isSafe = src !== "" && isSafeImageUrl(src);
+    if (!isSafe) skip(src, "unsafe_url");
+    return isSafe;
+  });
+
   let loadedBytes = 0;
-  const loaded = await mapWithLimit(list, imageLoadConcurrency, async (src) => {
-    const image = await loadImage(src);
+  const loaded = await mapWithLimit(safe, imageLoadConcurrency, async (src) => {
+    let image: ImageBytes | null;
+    try {
+      image = await loadImage(src);
+    } catch {
+      image = null;
+    }
     loadedBytes += image?.bytes.length ?? 0;
     if (loadedBytes > maxImageBytes) {
       throw new PdfExportError("too_large", `The document's images are larger than ${maxImageBytes} bytes in total`, "Use fewer or smaller images.");
     }
     return image;
   });
-  // Decode one at a time, in document order, so only one image is being expanded at once.
-  const images: PdfImage[] = [];
-  const placed = new Map<string, PlacedImageSource>();
-  let decodedPixels = 0;
-  for (const [index, src] of list.entries()) {
-    const bytes = loaded[index];
-    const image = bytes ? await decodeImage(bytes.bytes) : null;
-    if (!image) continue;
-    if (image.kind === "pixels") decodedPixels += image.width * image.height;
-    if (decodedPixels > maxImagePixels) {
-      throw new PdfExportError("too_large", `The document's PNG images have more than ${maxImagePixels} pixels in total`, "Use fewer or smaller images.");
+
+  const decoders: LoadedImages["decoders"] = [];
+  const embedded: string[] = [];
+  let pngPixels = 0;
+  for (const [index, src] of safe.entries()) {
+    const bytes = loaded[index]?.bytes;
+    if (!bytes) {
+      skip(src, "not_loaded");
+      continue;
     }
-    placed.set(src, { index: images.length, width: image.width, height: image.height });
-    images.push(image);
+    const header = readImageHeader(bytes);
+    if (!header) {
+      skip(src, "unsupported");
+      continue;
+    }
+    const size = { width: header.width, height: header.height };
+    if (header.kind === "png") {
+      const pixels = header.width * header.height;
+      if (pixels > maxPixels) {
+        skip(src, "too_large", size);
+        continue;
+      }
+      if (pngPixels + pixels > maxImagePixels) {
+        skip(src, "over_budget", size);
+        continue;
+      }
+      pngPixels += pixels;
+    }
+    sources.set(src, { kind: "embedded", index: decoders.length, ...size });
+    decoders.push(() => decodeImage(bytes));
+    embedded.push(src);
   }
-  return { images, sources: placed };
+  return { sources, decoders, embedded };
 }
 
 async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {

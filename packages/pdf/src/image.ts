@@ -47,19 +47,60 @@ export function fromDataUrl(src: string): ImageBytes | null {
   }
 }
 
-/** The largest PNG decoded, in pixels: 2^23, enough for a 4K screenshot. Larger PNGs are left out; JPEGs aren't decoded. */
-export const maxPixels = 8_388_608;
 /**
- * The most bytes a PNG's image data may inflate to: 24 MiB, enough for a 4K RGB or a 2880 × 1800 RGBA screenshot.
- * Larger PNGs are left out. It keeps the worst case, a small file that inflates to the limit, within the CI time budget.
+ * The largest PNG decoded, in pixels: 2^24, room for a 5K (5120 × 2880) screenshot. Larger PNGs are drawn as a
+ * placeholder and reported. Its rows inflate to at most 9 bytes a pixel (16-bit RGBA plus a filter byte per row),
+ * and decoding takes about a second per 8 million pixels. JPEGs aren't decoded, so they have no such limit.
  */
-export const maxInflatedBytes = 24 * 1024 * 1024;
+export const maxPixels = 16_777_216;
+
+/** What an image file says about itself, read without decoding it. */
+export interface ImageHeader {
+  readonly kind: "png" | "jpeg";
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Reads a PNG's IHDR or a JPEG's frame header, by signature (the MIME type is not trusted). Null for anything else. */
+export function readImageHeader(bytes: Uint8Array): ImageHeader | null {
+  try {
+    if (isPng(bytes)) {
+      // IHDR is always the first chunk: length 13, then width, height, depth, color type, …, interlace.
+      if (bytes.length < 33 || String.fromCharCode(...bytes.subarray(12, 16)) !== "IHDR") return null;
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const width = view.getUint32(16);
+      const height = view.getUint32(20);
+      const depth = bytes[24]!;
+      const colorType = bytes[25]!;
+      if (!width || !height || !pngChannels.has(colorType) || ![1, 2, 4, 8, 16].includes(depth)) return null;
+      return { kind: "png", width, height };
+    }
+    if (isJpeg(bytes)) {
+      const jpeg = readJpeg(bytes);
+      return jpeg && { kind: "jpeg", width: jpeg.width, height: jpeg.height };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+const isPng = (bytes: Uint8Array) => bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+const isJpeg = (bytes: Uint8Array) => bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8;
+/** Samples per pixel for each PNG color type. */
+const pngChannels = new Map([
+  [0, 1],
+  [2, 3],
+  [3, 1],
+  [4, 2],
+  [6, 4],
+]);
 
 /** Reads a PNG or JPEG by its signature (the MIME type is not trusted). Null for other formats or a broken file. */
 export async function decodeImage(bytes: Uint8Array): Promise<PdfImage | null> {
   try {
-    if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return await decodePng(bytes);
-    if (bytes.length > 4 && bytes[0] === 0xff && bytes[1] === 0xd8) return readJpeg(bytes);
+    if (isPng(bytes)) return await decodePng(bytes);
+    if (isJpeg(bytes)) return readJpeg(bytes);
   } catch {
     return null;
   }
@@ -119,7 +160,7 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
     else if (type === "IEND") break;
     offset += 12 + length;
   }
-  const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colorType];
+  const channels = pngChannels.get(colorType);
   if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth) || (colorType === 3 && !palette)) return null;
   if (width * height > maxPixels) return null;
 
@@ -132,7 +173,6 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
           return passWidth > 0 && passHeight > 0 ? sum + passHeight * (1 + Math.ceil((passWidth * bitsPerPixel) / 8)) : sum;
         }, 0)
       : height * (1 + Math.ceil((width * bitsPerPixel) / 8));
-  if (expected > maxInflatedBytes) return null;
   const raw = await inflate(concat(data), expected);
   if (!raw) return null;
   const pixels = interlace === 1 ? deinterlace(raw, width, height, channels, depth) : unfilter(raw, width, height, channels, depth);

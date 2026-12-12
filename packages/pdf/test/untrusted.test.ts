@@ -4,7 +4,7 @@ import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { Block, Inline } from "@molat/engine";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { exportPdf } from "../src/index.ts";
+import { exportPdf, type SkippedImage } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
 import { decodeImage, fromDataUrl } from "../src/image.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
@@ -86,6 +86,24 @@ describe("worst-case input", () => {
     expect(Number(x)).toBeCloseTo(54 + 8 * 14.3, 1);
   });
 
+  it("counts each block and line break toward the size limit, so empty blocks and hard breaks can't run on unbounded", async () => {
+    // 100,001 blocks at 20 each pass the 2,000,000 limit; so do 100,001 hard breaks in one paragraph.
+    const emptyBlocks = Array.from({ length: 100_001 }, () => p());
+    await expect(exportPdf(doc(...emptyBlocks))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+    const breaks = Array.from({ length: 100_001 }, () => ({ type: "hard_break" }) as unknown as Inline);
+    await expect(exportPdf(doc(p(...breaks)))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+    const newlines = { id: "code", type: "code_block", content: [text("\n".repeat(100_001))] } as unknown as Block;
+    await expect(exportPdf(doc(newlines))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+  });
+
+  it("lays out empty blocks in time linear in their number", async () => {
+    const time = async (count: number) => (await timed(() => exportPdf(doc(...Array.from({ length: count }, () => p()))))).ms;
+    const small = await time(2_000);
+    const large = await time(8_000);
+    // Four times the blocks: linear work takes about four times as long, quadratic sixteen.
+    expect(large / small).toBeLessThan(8);
+  });
+
   it("refuses a document with too much text", async () => {
     const big = Array.from({ length: 21 }, () => p(text("y".repeat(100_000))));
     await expect(exportPdf(doc(...big))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
@@ -103,14 +121,29 @@ describe("worst-case input", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
-  it("decodes the largest PNG data allowed within the time budget, and leaves out larger ones", async () => {
-    // 2560 × 2457 RGBA is 25,162,137 bytes of rows, just under the 24 MiB limit; about 25 KB compressed.
-    const largest = zeroPng(2560, 2457, 6, 8, 2457 * (1 + 2560 * 4));
-    const { ms, result } = await timed(() => decodeImage(largest));
-    expect(result).toMatchObject({ width: 2560, height: 2457 });
+  it("decodes PNG data at a steady rate: 4 MiB of rows within the time budget", async () => {
+    // A throughput check: decoding is linear in the rows, so the product limit (maxPixels) needn't fit the budget.
+    // 1024 × 1024 RGBA is 4.2 MB of rows; about 4 KB compressed.
+    const png = zeroPng(1024, 1024, 6, 8, 1024 * (1 + 1024 * 4));
+    const { ms, result } = await timed(() => decodeImage(png));
+    expect(result).toMatchObject({ width: 1024, height: 1024 });
     expect(ms).toBeLessThan(timeBudgetMs());
-    // 16-bit RGBA doubles the bytes per pixel: 2048 × 1600 is 26 MB of rows, over the limit with only 3.3 million pixels.
-    expect(await decodeImage(zeroPng(2048, 1600, 6, 16, 16))).toBeNull();
+  });
+
+  it("decodes a 5K RGBA screenshot, and draws a reported placeholder for a PNG over maxPixels", async () => {
+    // 5120 × 2880 RGBA: 59 MB of rows, under maxPixels (2^24).
+    expect(await decodeImage(zeroPng(5120, 2880, 6, 8, 2880 * (1 + 5120 * 4)))).toMatchObject({ width: 5120, height: 2880, components: 3 });
+    // In an export, which reads only headers before writing: a 5K header is taken (its short data is then unreadable),
+    // and 4097 × 4097, just over 2^24 pixels, is a placeholder.
+    const skipped: SkippedImage[] = [];
+    await exportPdf(doc(image("https://img.example/5k.png", "Desktop"), image("https://img.example/huge.png", "Huge")), {
+      loadImage: (src) => ({ bytes: src.endsWith("5k.png") ? zeroPng(5120, 2880, 6, 8, 16) : zeroPng(4097, 4097, 6, 8, 16), mime: "image/png" }),
+      onImageSkipped: (image) => skipped.push(image),
+    });
+    expect(skipped).toEqual([
+      { src: "https://img.example/huge.png", alt: "Huge", reason: "too_large" },
+      { src: "https://img.example/5k.png", alt: "Desktop", reason: "unreadable" },
+    ]);
   });
 
   it("measures an interlaced PNG's data exactly, so large interlaced images within the limit still decode", async () => {
@@ -120,14 +153,20 @@ describe("worst-case input", () => {
     expect(await decodeImage(zeroPng(3000, 2000, 6, 8, rows, 1))).toMatchObject({ width: 3000, height: 2000 });
   });
 
-  it("refuses a document whose PNGs add up to more pixels than one export decodes", async () => {
-    // Nine distinct 2048 × 2048 gray PNGs: 37.7 million pixels, over the 33.5 million budget.
-    const sources = Array.from({ length: 9 }, (_, i) => {
-      const png = zeroPng(2048, 2048, 0, 8, 2048 * 2049);
-      png[png.length - 13] = i; // keep the files distinct without changing what they decode to
-      return `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
-    });
-    await expect(exportPdf(doc(...sources.map((src) => image(src, null))))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+  it("exports a document whose PNGs pass the total pixel budget, drawing and reporting placeholders for the rest", async () => {
+    // 26 PNGs that each claim 4096 × 4096 (16.8 million pixels); the budget (fifty 4K screenshots) takes 24 of them.
+    // Their data is cut short, so each of the 24 is found unreadable when it's decoded, one at a time, while writing.
+    const png = zeroPng(4096, 4096, 0, 8, 16);
+    const sources = Array.from({ length: 26 }, (_, i) => `https://img.example/${i}.png`);
+    const skipped: SkippedImage[] = [];
+    const { ms, result } = await timed(() =>
+      exportPdf(doc(...sources.map((src) => image(src, null))), { loadImage: () => ({ bytes: png, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) }),
+    );
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    const second = skipped.slice(skipped.length / 2);
+    expect(second.filter((image) => image.reason === "over_budget").map((image) => image.src)).toEqual(sources.slice(24));
+    expect(second.filter((image) => image.reason === "unreadable")).toHaveLength(24);
   });
 
   it("refuses a document whose image files add up to more bytes than one export loads", async () => {

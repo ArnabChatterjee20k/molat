@@ -66,13 +66,14 @@ describe("the sample document", () => {
       "plain code",
       "Page 1 of 2",
     ]);
-    expect(pdf.pageTexts[1]!.split("\n")).toEqual(["The end.", "Page 2 of 2"]);
+    // The remote image has no loader here, so it is a placeholder that keeps the size the block gives.
+    expect(pdf.pageTexts[1]!.split("\n")).toEqual(["Image not available", "The end.", "Page 2 of 2"]);
 
     expect(pdf.structRoles[0]).toEqual(
       expect.arrayContaining(["Document", "H1", "P", "H2", "H6", "L", "LI", "Lbl", "LBody", "BlockQuote", "Code"]),
     );
     expect(pdf.structRoles[1]).toEqual(expect.arrayContaining(["Figure", "P"]));
-    expect(pdf.figureAlts).toEqual(["A pixel"]);
+    expect(pdf.figureAlts).toEqual(["A pixel", "Image not available"]);
 
     // Without font files, text uses the standard fonts, which are not embedded.
     const fonts = rawObjects(bytes).filter((object) => /\/Type \/Font[ >]/.test(object.dict));

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Block } from "@molat/engine";
-import { exportPdf } from "../src/index.ts";
+import { exportPdf, type SkippedImage } from "../src/index.ts";
 import { createFontSet } from "../src/fonts/faces.ts";
 import { layoutLines } from "../src/layout/lines.ts";
 import { colors } from "../src/layout/paint.ts";
@@ -255,23 +255,68 @@ describe("images", () => {
     expect(pageContents(wide)[0]!).toMatch(/q 451\.28 0 0 225\.64 72 /);
   });
 
-  it("passes JPEG through, loads sources with loadImage, and leaves out what can't be drawn", async () => {
+  it("passes JPEG through, loads sources with loadImage, and draws a reported placeholder for what can't be drawn", async () => {
     const loaded: string[] = [];
-    const bytes = await exportPdf(doc(image("https://cdn.example/photo.jpg", "Photo"), image("https://cdn.example/missing.png", "Gone"), image("data:image/gif;base64,R0lGODlh", "Gif"), image(pngDataUrl, "Pixel")), {
-      loadImage: async (src) => {
-        loaded.push(src);
-        if (src.endsWith("photo.jpg")) return { bytes: jpegBytes, mime: "image/jpeg" };
-        if (src.startsWith("data:")) return { bytes: Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0)), mime: "image/png" };
-        return null;
+    const skipped: SkippedImage[] = [];
+    const bytes = await exportPdf(
+      doc(
+        image("https://cdn.example/photo.jpg", "Photo"),
+        image("https://cdn.example/missing.png", "Gone"),
+        image("https://cdn.example/broken.png", null),
+        image("data:image/gif;base64,R0lGODlh", "Gif"),
+        image(pngDataUrl, "Pixel"),
+      ),
+      {
+        loadImage: async (src) => {
+          loaded.push(src);
+          if (src.endsWith("photo.jpg")) return { bytes: jpegBytes, mime: "image/jpeg" };
+          if (src.endsWith("broken.png")) throw new Error("network down");
+          if (src.startsWith("data:")) return { bytes: Uint8Array.from(atob(src.split(",")[1]!), (c) => c.charCodeAt(0)), mime: "image/png" };
+          return null;
+        },
+        onImageSkipped: (image) => skipped.push(image),
       },
-    });
-    expect(loaded).toHaveLength(4);
-    // Sources the shared image URL check refuses never reach loadImage.
-    await exportPdf(doc(image("file:///etc/passwd", null), image("data:image/svg+xml;base64,PHN2Zy8+", null)), { loadImage: (src) => (loaded.push(src), null) });
-    expect(loaded).toHaveLength(4);
+    );
+    expect(loaded).toHaveLength(5);
+    expect(skipped).toEqual([
+      { src: "https://cdn.example/missing.png", alt: "Gone", reason: "not_loaded" },
+      { src: "https://cdn.example/broken.png", alt: undefined, reason: "not_loaded" },
+      { src: "data:image/gif;base64,R0lGODlh", alt: "Gif", reason: "unsupported" },
+    ]);
     const images = imageObjects(bytes);
     expect(images.filter((dict) => dict.includes("/DCTDecode"))).toEqual([expect.stringMatching(/\/Width 32 \/Height 16 .*\/DeviceRGB/)]);
-    expect((await readPdf(bytes)).figureAlts).toEqual(["Photo", "Pixel"]);
+    const pdf = await readPdf(bytes);
+    // Each placeholder is a Figure whose alt is the image's alt text, or what happened to it; the same text shows in the box.
+    expect(pdf.figureAlts).toEqual(["Photo", "Gone", "Image not available", "Gif", "Pixel"]);
+    expect(pdf.pageTexts[0]!.split("\n")).toEqual(["Gone", "Image not available", "Gif"]);
+
+    // Sources the shared image URL check refuses never reach loadImage; they are reported too.
+    skipped.length = 0;
+    await exportPdf(doc(image("file:///etc/passwd", null), image("data:image/svg+xml;base64,PHN2Zy8+", null), image("", "Empty")), {
+      loadImage: (src) => (loaded.push(src), null),
+      onImageSkipped: (image) => skipped.push(image),
+    });
+    expect(loaded).toHaveLength(5);
+    expect(skipped.map((image) => image.reason)).toEqual(["unsafe_url", "unsafe_url", "unsafe_url"]);
+  });
+
+  it("keeps a skipped image's size from its header, or from the block, for the placeholder", async () => {
+    // A PNG header for 5000 × 4000 pixels (20 million, over maxPixels): never decoded, so the data can be anything.
+    const header = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x13, 0x88, 0, 0, 0x0f, 0xa0, 8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    const skipped: SkippedImage[] = [];
+    const bytes = await exportPdf(doc(image("https://cdn.example/huge.png", "Huge"), image("https://cdn.example/gone.png", null, 300, 150)), {
+      loadImage: (src) => (src.endsWith("huge.png") ? { bytes: header, mime: "image/png" } : null),
+      onImageSkipped: (image) => skipped.push(image),
+    });
+    expect(skipped.map((image) => image.reason)).toEqual(["too_large", "not_loaded"]);
+    const content = pageContents(bytes)[0]!;
+    // 5000 × 4000 at ¾ point a pixel, fitted to the 487.28-point column: 487.28 × 389.82. The block's 300 × 150 is 225 × 112.5.
+    const boxes = [...content.matchAll(/([\d.]+) ([\d.]+) re S/g)].map(([, width, height]) => [Number(width), Number(height)]);
+    expect(boxes).toEqual([
+      [487.28, 389.824],
+      [225, 112.5],
+    ]);
+    expect(imageObjects(bytes)).toEqual([]);
   });
 });
 

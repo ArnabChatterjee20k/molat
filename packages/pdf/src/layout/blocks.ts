@@ -39,12 +39,28 @@ export interface Fragment {
   readonly baseline?: number;
 }
 
-/** An image ready to place: its index in the export's image list and its natural size in pixels. */
-export interface PlacedImageSource {
-  readonly index: number;
-  readonly width: number;
-  readonly height: number;
-}
+/** Why an image block is drawn as a placeholder instead of the image. */
+export type ImageSkipReason =
+  /** No `src`, or one the shared image URL check refuses. */
+  | "unsafe_url"
+  /** `loadImage` returned nothing or threw. */
+  | "not_loaded"
+  /** Not a PNG or JPEG. */
+  | "unsupported"
+  /** A PNG over `maxPixels`. */
+  | "too_large"
+  /** The export already decodes `maxImagePixels` of PNG before this one. */
+  | "over_budget"
+  /** The header read fine but the image data didn't; found while writing, so the box keeps the image's size. */
+  | "unreadable";
+
+/**
+ * What layout knows about an image `src`: an embedded image's index in the export's image list and its size in
+ * pixels, or why it is skipped, with its size when the header gave one.
+ */
+export type PlacedImageSource =
+  | { readonly kind: "embedded"; readonly index: number; readonly width: number; readonly height: number }
+  | { readonly kind: "skipped"; readonly reason: ImageSkipReason; readonly width?: number; readonly height?: number };
 
 export interface BlockLayoutInput {
   readonly fonts: FontSet;
@@ -331,30 +347,93 @@ function shifted(paint: Paint, dy: number): Paint {
 function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode): void {
   const attrs = block.attrs ?? {};
   const src = typeof attrs.src === "string" ? attrs.src : "";
-  const source = src ? flow.input.images.get(src) : undefined;
-  // Images that couldn't be loaded or read are left out, as in the DOCX export.
-  if (!source) return;
+  const source: PlacedImageSource = (src ? flow.input.images.get(src) : undefined) ?? { kind: "skipped", reason: "unsafe_url" };
   const alt = typeof attrs.alt === "string" && attrs.alt.trim() ? attrs.alt.trim() : undefined;
-  const node = child(parent, "Figure", alt);
   const givenWidth = typeof attrs.width === "number" && attrs.width > 0 ? attrs.width : undefined;
   const givenHeight = typeof attrs.height === "number" && attrs.height > 0 ? attrs.height : undefined;
+  // The image's own size, from its header; a placeholder with no header still keeps a size the block gives in full.
+  const natural =
+    source.width !== undefined && source.height !== undefined
+      ? { width: source.width, height: source.height }
+      : givenWidth !== undefined && givenHeight !== undefined
+        ? { width: givenWidth, height: givenHeight }
+        : undefined;
+  if (!natural) {
+    layoutPlaceholder(source.kind === "skipped" ? source.reason : "unreadable", alt, undefined, place, flow, parent);
+    return;
+  }
   let width: number;
   let height: number;
   if (givenWidth !== undefined && givenHeight !== undefined) [width, height] = [givenWidth, givenHeight];
-  else if (givenWidth !== undefined) [width, height] = [givenWidth, (givenWidth * source.height) / source.width];
-  else if (givenHeight !== undefined) [width, height] = [(givenHeight * source.width) / source.height, givenHeight];
-  else [width, height] = [source.width, source.height];
+  else if (givenWidth !== undefined) [width, height] = [givenWidth, (givenWidth * natural.height) / natural.width];
+  else if (givenHeight !== undefined) [width, height] = [(givenHeight * natural.width) / natural.height, givenHeight];
+  else [width, height] = [natural.width, natural.height];
   width *= pointsPerPixel;
   height *= pointsPerPixel;
   // Scale down to fit the column, keeping the aspect ratio.
   const fit = Math.min(1, place.width / width, flow.input.height / height);
   width *= fit;
   height *= fit;
+  if (source.kind === "skipped") {
+    layoutPlaceholder(source.reason, alt, { width, height }, place, flow, parent);
+    return;
+  }
+  const node = child(parent, "Figure", alt);
   const size = flow.input.fontSize;
   pushFragment(flow, place, {
     height,
     before: spacing.imageBefore * size,
     layers: [{ node, paints: [{ kind: "image", x: place.x, y: 0, width, height, image: source.index, isArtifact: false }] }],
+  });
+  flow.gap = spacing.imageAfter * size;
+}
+
+/** What a placeholder says when the image has no alt text. */
+const placeholderLabels: Readonly<Record<ImageSkipReason, string>> = {
+  unsafe_url: "Image not available",
+  not_loaded: "Image not available",
+  unsupported: "Image format not supported",
+  too_large: "Image too large to embed",
+  over_budget: "Image not embedded: the document's images are too large in total",
+  unreadable: "Image could not be read",
+};
+
+/**
+ * A box where an image would be, with its alt text (or why it's missing) inside, tagged as the Figure.
+ * It takes the image's size when known, growing to fit its text, and a text-sized box otherwise.
+ */
+function layoutPlaceholder(reason: ImageSkipReason, alt: string | undefined, box: { width: number; height: number } | undefined, place: Place, flow: Flow, parent: StructNode): void {
+  const size = flow.input.fontSize;
+  const label = alt ?? placeholderLabels[reason];
+  const node = child(parent, "Figure", label);
+  const padding = size * 0.75;
+  const width = Math.min(place.width, Math.max(box?.width ?? place.width, size * 12));
+  const style: TextBlockStyle = { size: size * 0.9, lineHeight: 1.3, bold: false, italic: true, mono: false, color: colors.muted, wrap: "words" };
+  const textLines = layoutLines([{ text: label }], style, place.x + padding, Math.max(width - padding * 2, size * 4), flow.input.fonts);
+  // A long alt text is cut to what fits on one page.
+  const room = Math.max(1, Math.floor((flow.input.height - padding * 2) / (style.size * style.lineHeight)));
+  const shown = textLines.slice(0, room);
+  const textHeight = shown.reduce((sum, line) => sum + line.height, 0);
+  const height = Math.min(flow.input.height, Math.max(box?.height ?? 0, textHeight + padding * 2));
+  const paints: Paint[] = [];
+  let top = (height - textHeight) / 2;
+  for (const line of shown) {
+    paints.push(...line.paints.map((paint) => shifted(paint, top)));
+    top += line.height;
+  }
+  pushFragment(flow, place, {
+    height,
+    before: spacing.imageBefore * size,
+    layers: [
+      {
+        node: null,
+        paints: [
+          { kind: "rect", x: place.x, y: 0, width, height, color: colors.codeBackground, isArtifact: true },
+          { kind: "box", x: place.x, y: 0, width, height, lineWidth: 0.75, color: colors.rule, isArtifact: true },
+        ],
+      },
+      { node, paints },
+    ],
   });
   flow.gap = spacing.imageAfter * size;
 }

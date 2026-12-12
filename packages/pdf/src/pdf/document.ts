@@ -31,7 +31,10 @@ export interface DocumentInput {
   readonly pages: readonly (readonly PageItem[])[];
   readonly root: StructNode;
   readonly faces: readonly Face[];
-  readonly images: readonly PdfImage[];
+  /** Images in the order paints refer to them, decoded one at a time as they are written. */
+  readonly images: readonly (() => Promise<PdfImage | null>)[];
+  /** Called for an image whose data turns out unreadable; a plain box fills its place. */
+  readonly onImageUnreadable?: ((index: number) => void) | undefined;
   readonly metadata: DocumentMetadata;
 }
 
@@ -112,7 +115,7 @@ export async function writeDocument(input: DocumentInput): Promise<Uint8Array> {
   });
 
   const fontIds = await writeFonts(file, input.faces);
-  const imageIds = await writeImages(file, input.images);
+  const imageIds = await writeImages(file, input.images, input.onImageUnreadable);
 
   let resources = "<<";
   if (fontIds.size > 0) resources += ` /Font <<${[...fontIds].map(([resource, id]) => ` ${name(resource)} ${ref(id)}`).join("")}>>`;
@@ -218,9 +221,18 @@ function paintOps(paint: Paint, top: number, pageHeight: number): string {
   }
 }
 
-async function writeImages(file: PdfFile, images: readonly PdfImage[]): Promise<number[]> {
+/** A one-pixel image in the placeholder fill color, drawn where an image's data couldn't be read. */
+const unreadableImage: PdfImage = { kind: "pixels", width: 1, height: 1, components: 1, samples: Uint8Array.of(0xf3), alpha: null };
+
+/** Decodes and writes each image in turn, so only one decoded image is in memory at a time. */
+async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnreadable: DocumentInput["onImageUnreadable"]): Promise<number[]> {
   const ids: number[] = [];
-  for (const image of images) {
+  for (const [index, decode] of images.entries()) {
+    let image = await decode();
+    if (!image) {
+      image = unreadableImage;
+      onUnreadable?.(index);
+    }
     const id = file.allocate();
     const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8`;
     if (image.kind === "jpeg") {
