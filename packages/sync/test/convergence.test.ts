@@ -2,6 +2,7 @@
 // to one Molat Doc that is valid for the schema, and every editor's Doc matches its Y.Doc.
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
+import * as Y from "yjs";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { Network, editorDoc, storedDoc } from "./support/replicas.ts";
 import { IdSource, editRandomly } from "./support/random-edits.ts";
@@ -49,5 +50,33 @@ describe("convergence", () => {
       }),
       { numRuns: propertyRuns() },
     );
+  });
+});
+
+describe("recorded cases", () => {
+  // #132 (seed -1837868728): a move's update arrives before an earlier update from the same
+  // replica. Yjs holds the move's new parent and order back but applies its deletions, so the
+  // moved block is stored for a while with no order. Inserting next to it must still work.
+  it("a block whose order is briefly missing, because an update arrived out of order", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    a.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "q0", type: "quote", children: [{ id: "p1", type: "paragraph", content: [{ text: "quoted" }] }] } }]);
+    net.settle();
+    a.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "n0", type: "quote", children: [{ id: "n1", type: "paragraph", content: [{ text: "x" }] }] } }]);
+    a.edit([{ type: "insert_inline", blockId: "n1", offset: 0, inlines: [{ text: "hello" }] }]);
+    a.edit([{ type: "move_block", blockId: "n0", parentId: "q0", index: 0 }]);
+    // Deliver the insert and the move, but not the typing in between.
+    const [inserted, typed, moved] = net.inFlight.splice(0, 3);
+    for (const message of [inserted!, moved!]) Y.applyUpdate(message.to.ydoc, message.update);
+    expect(b.doc.blocks.map((block) => block.id)).toEqual(["n0", "q0"]);
+    b.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "n2", type: "paragraph", content: [{ text: "xy" }] } }]);
+    Y.applyUpdate(typed!.to.ydoc, typed!.update);
+    net.settle();
+    const expected = storedDoc(a);
+    for (const replica of [a, b]) {
+      expect(storedDoc(replica)).toEqual(expected);
+      expect(editorDoc(replica)).toEqual(expected);
+    }
+    expect(expected.blocks.map((block) => block.id)).toEqual(["n2", "q0"]);
   });
 });
