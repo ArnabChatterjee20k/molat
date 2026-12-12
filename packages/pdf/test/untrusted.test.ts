@@ -94,6 +94,8 @@ describe("worst-case input", () => {
     await expect(exportPdf(doc(p(...breaks)))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
     const newlines = { id: "code", type: "code_block", content: [text("\n".repeat(100_001))] } as unknown as Block;
     await expect(exportPdf(doc(newlines))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+    // Alt text is drawn in a placeholder, so it counts too.
+    await expect(exportPdf(doc(image("https://img.example/a.png", "a".repeat(2_000_001))))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
   });
 
   it("lays out empty blocks in time linear in their number", async () => {
@@ -151,6 +153,17 @@ describe("worst-case input", () => {
     const passes = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
     const rows = passes.reduce((sum, [x0, y0, dx, dy]) => sum + Math.ceil((2000 - y0!) / dy!) * (1 + Math.ceil((3000 - x0!) / dx!) * 4), 0);
     expect(await decodeImage(zeroPng(3000, 2000, 6, 8, rows, 1))).toMatchObject({ width: 3000, height: 2000 });
+  });
+
+  it("decodes a PNG only at the size its first chunk declared, so a second IHDR can't slip past the pixel budget", async () => {
+    const small = zeroPng(1, 1, 0, 8, 2);
+    const large = zeroPng(4096, 4096, 0, 8, 4096 * 4097);
+    // The 1 × 1 file's IHDR, then the large file's chunks (its own IHDR, IDAT, IEND).
+    const sneaky = new Uint8Array([...small.subarray(0, 33), ...large.subarray(8)]);
+    // Compare sizes only: printing a decoded image's samples in a failure message would take minutes.
+    const decoded = await decodeImage(sneaky);
+    expect(decoded && { width: decoded.width, height: decoded.height }).toBeNull();
+    expect(await decodeImage(small)).toMatchObject({ width: 1, height: 1 });
   });
 
   it("exports a document whose PNGs pass the total pixel budget, drawing and reporting placeholders for the rest", async () => {

@@ -148,6 +148,8 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
     const length = view.getUint32(offset);
     const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
     const body = bytes.subarray(offset + 8, offset + 8 + length);
+    // IHDR comes first and only once, so the decoded size is the size readImageHeader reported and was budgeted for.
+    if ((offset === 8) !== (type === "IHDR")) return null;
     if (type === "IHDR") {
       width = view.getUint32(offset + 8);
       height = view.getUint32(offset + 12);
