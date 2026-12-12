@@ -146,6 +146,44 @@ Settings, as environment variables:
 
 `MOLAT_TRUSTED_PROXIES` is 0 by default, so the address is the socket's peer and a client can't choose its own budget by writing the header. Behind one reverse proxy, set it to 1.
 
+### Images from your own origin
+
+molat-server also serves `GET /image?url=<image>`. Point the element at it, and readers' browsers never contact provider image hosts or the sites link cards point to:
+
+```js
+element.imageSource = (url) => "/image?url=" + encodeURIComponent(url);
+```
+
+An `<img>` can't send a token, so the route limits *what* it fetches rather than *who* asks:
+
+- **Only known images.** It serves images on a provider's declared image hosts (the `img-src` column below, over https on the default port), and the thumbnail, image and avatar of an `/unfurl` answer, for `MOLAT_IMAGE_CACHE_SECONDS` after that answer. Any other URL gets 404 without a fetch.
+- **The same address checks as `/unfurl`.** Every fetch goes through `fetchPublic`: no private, loopback or metadata addresses, on any redirect.
+- **Only raster images, checked by their bytes.** The first bytes must be PNG, JPEG, GIF, WebP or AVIF, whatever the upstream `Content-Type` says, so HTML and SVG are refused (415).
+  - The size declared in the header must be readable, at most 16,384 pixels a side and `MOLAT_IMAGE_MAX_PIXELS` in all (413).
+  - The body may be at most `MOLAT_IMAGE_MAX_BYTES` (413).
+  - Reading the header is bounded work, tested against hostile files.
+- **Inert answers.** Upstream headers are never copied. Answers carry the checked type, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Referrer-Policy: no-referrer`.
+- **Limits.** Each address (IPv4, or an IPv6 /64) has a budget, and fetches are queued fairly across addresses, as for `/unfurl`.
+  - Cached images and images already being fetched cost nothing.
+  - A client that disconnects drops its fetch, unless another client is waiting for it.
+  - Refusals are 429 (budget, or too many in progress) and 503 (queue full, or waited too long), with `Retry-After`. Fetch failures are 400, 413, 415, 502 or 504.
+- **Failed images disappear.** `<molat-embed>` removes an image that fails to load, so a refusal shows no broken-image icon.
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `MOLAT_IMAGES` | `off` removes the route | `on` |
+| `MOLAT_IMAGE_ADDRESS_PER_SECOND` | Tokens each address gains per second | 20 |
+| `MOLAT_IMAGE_ADDRESS_BURST` | Most tokens an address can hold | 600 |
+| `MOLAT_IMAGE_MAX_CONCURRENT` | Fetches at once | 16 |
+| `MOLAT_IMAGE_MAX_RUNNING_PER_ADDRESS` | Fetches one address runs at once | 4 |
+| `MOLAT_IMAGE_MAX_QUEUED` | Fetches waiting, server-wide | 512 |
+| `MOLAT_IMAGE_MAX_IN_PROGRESS_PER_ADDRESS` | Fetches one address has running or waiting | 64 |
+| `MOLAT_IMAGE_QUEUE_SECONDS` | Longest wait for an image, queue and fetch together | 10 |
+| `MOLAT_IMAGE_MAX_BYTES` | Largest image fetched | 5242880 (5 MiB) |
+| `MOLAT_IMAGE_MAX_PIXELS` | Most pixels an image may declare | 40000000 |
+| `MOLAT_IMAGE_CACHE_BYTES` | Memory the image cache may hold | 67108864 (64 MiB) |
+| `MOLAT_IMAGE_CACHE_SECONDS` | How long images stay cached, and images from `/unfurl` stay allowed | 86400 |
+
 ## Content-Security-Policy
 
 What your page's CSP needs for each provider. Only list the providers you enable.
@@ -185,7 +223,7 @@ frame-src https://www.youtube-nocookie.com https://player.vimeo.com https://www.
 img-src 'self' https://i.ytimg.com https://i.vimeocdn.com https://cdn.loom.com https://static-cdn.jtvnw.net https://*.tiktokcdn.com https://*.tiktokcdn-us.com https://pbs.twimg.com https://abs.twimg.com https://cdn.bsky.app https://*.cdninstagram.com https://*.fbcdn.net https://*.redd.it https://*.redditmedia.com https://media.licdn.com https://i.scdn.co https://image-cdn-ak.spotifycdn.com https://image-cdn-fa.spotifycdn.com https://i1.sndcdn.com https://*.mzstatic.com https://*.figma.com https://shots.codepen.io https://assets.codepen.io https://codesandbox.io;
 ```
 
-If you proxy images through `imageSource`, `img-src 'self'` is enough. Card images also come from any site a link card points to; without a proxy that needs `img-src https:`.
+If you proxy images through `imageSource`, for example to molat-server's `/image`, `img-src 'self'` is enough. Card images also come from any site a link card points to; without a proxy that needs `img-src https:`.
 
 **Opt-in widgets.** A `srcdoc` frame inherits the embedding page's CSP, so turning on `widgets` also needs the provider's script and frame origins in your `script-src` and `frame-src`: `https://platform.x.com https://platform.twitter.com` (X), `https://embed.bsky.app` (Bluesky), `https://www.threads.com https://www.threads.net` (Threads), `https://www.instagram.com` (Instagram), `https://embed.reddit.com` (Reddit), `https://gist.github.com` plus `style-src https://github.githubassets.com` (Gist). The script hosts for X, Bluesky and Reddit match the markup their oEmbed endpoints return as of December 2026.
 
