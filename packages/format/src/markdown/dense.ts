@@ -79,12 +79,29 @@ export const cheapOpeners = 8;
 // A line that is blank (inside any blockquotes), or that starts a list item or heading at most three
 // spaces in (inside any blockquotes), ends the paragraph before it: such a line can never continue
 // one. Further-indented look-alikes can (they are lazy continuation lines), so they don't reset.
-const endsParagraph = /^(?: {0,3}> ?)*(?:[ \t]*$| {0,3}(?:(?:[-+*]|1[.)])[ \t]+\S|#{1,6}(?:[ \t]|$)))/;
+const endsParagraph = /^(?:[ \t]*$| {0,3}(?:(?:[-+*]|1[.)])[ \t]+\S|#{1,6}(?:[ \t]|$)))/;
+
+/**
+ * Where `line`'s blockquote markers end: each is at most three spaces, `>` and one optional space,
+ * read greedily left to right as micromark does. A loop, not a regex: `(?: {0,3}> ?)*` backtracks
+ * exponentially on a line of many `> ` that fails to match after them.
+ */
+function afterBlockquotes(line: string): number {
+  let end = 0;
+  for (;;) {
+    let at = end;
+    while (at < line.length && at - end < 3 && line[at] === " ") at++;
+    if (line[at] !== ">") return end;
+    at++;
+    if (line[at] === " ") at++;
+    end = at;
+  }
+}
 
 // A line that is one whole HTML comment (`<!-- … -->` at most three spaces in, inside any
 // blockquotes) is an HTML block: it interrupts any paragraph and ends on that line, so it holds no
 // paragraph text. Fallback blocks are written as such lines.
-const commentLine = /^(?: {0,3}> ?)* {0,3}<!--/;
+const commentLine = /^ {0,3}<!--/;
 
 export function mayBeDense(text: string): boolean {
   let delimiters = 0;
@@ -93,7 +110,8 @@ export function mayBeDense(text: string): boolean {
   while (lineStart <= text.length) {
     let lineEnd = text.indexOf("\n", lineStart);
     if (lineEnd === -1) lineEnd = text.length;
-    const line = text.slice(lineStart, lineEnd);
+    const fullLine = text.slice(lineStart, lineEnd);
+    const line = fullLine.slice(afterBlockquotes(fullLine));
     const comment = commentLine.exec(line);
     if (comment && line.includes("-->", comment[0].length)) {
       delimiters = 0;
