@@ -196,10 +196,16 @@ describe("data edge cases", () => {
 
   it("refuses a histogram whose range is too large for a number with ChartError", () => {
     const table = readCsv("v\n-1e308\n1e308\n");
-    expect(() => renderChart(table, { version: v, type: "histogram", x: "v" })).toThrow(ChartError);
-    try {
-      renderChart(table, { version: v, type: "histogram", x: "v", bins: 200 });
-    } catch (error) {
+    for (const bins of [undefined, 200]) {
+      const error = (() => {
+        try {
+          renderChart(table, { version: v, type: "histogram", x: "v", ...(bins ? { bins } : {}) });
+        } catch (caught) {
+          return caught;
+        }
+        return undefined;
+      })();
+      expect(error).toBeInstanceOf(ChartError);
       expect((error as ChartError).code).toBe("value_out_of_range");
     }
   });
