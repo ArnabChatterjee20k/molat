@@ -26,8 +26,9 @@ function isAcceptable(value: unknown, budget: { nodes: number }, maxDepth: numbe
   const stack: Array<{ value: unknown; depth: number; isOptional?: boolean }> = [{ value, depth: 1 }];
   while (stack.length > 0) {
     const { value: current, depth, isOptional } = stack.pop()!;
-    if (--budget.nodes < 0) return false;
+    // Free, as readPeerAttrs leaves such keys out without counting them.
     if (current === undefined && isOptional === true) continue;
+    if (--budget.nodes < 0) return false;
     if (current === null || typeof current === "string" || typeof current === "boolean") continue;
     if (typeof current === "number") {
       if (!Number.isFinite(current)) return false;
@@ -98,6 +99,7 @@ export function isSafePeerUpdate(update: Uint8Array): boolean {
       : content instanceof Y.ContentAny || content instanceof Y.ContentJSON ? content.arr
       : [];
     // Block attrs live in a Y.Map, whose values keep undefined; readers leave those keys out.
+    // Other Y.Map fields (type, order, ...) are read only as strings, so the same rule is harmless there.
     const isAttrs = content instanceof Y.ContentAny;
     for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth, isAttrs)) return false;
   }

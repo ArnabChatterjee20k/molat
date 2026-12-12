@@ -292,6 +292,13 @@ describe("local values past the limits", () => {
     net.settle();
     expect(readDoc(a.ydoc, testSchema).blocks[0]!.attrs).toStrictEqual({ level: 2 });
     expect(isSafePeerUpdate(Y.encodeStateAsUpdate(b.ydoc))).toBe(false);
+    const nestedOnly = new Y.Doc();
+    nestedOnly.getMap("blocks").set("x", { level: 2, deep: { k: undefined } });
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(nestedOnly))).toBe(false);
+    // An attrs object's own undefined values cost nothing, as readers leave them out.
+    const older = new Y.Doc();
+    older.getMap("blocks").set("x", { many: Array.from({ length: jsonLimits.nodes - 1 }, (_, i) => i), u1: undefined, u2: undefined });
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(older))).toBe(true);
   });
 
   it("isSafePeerUpdate accepts atom attrs and block attrs at exactly the value limit", () => {
