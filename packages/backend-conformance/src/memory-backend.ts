@@ -1,0 +1,475 @@
+// The reference backend: every contract in memory, keeping every rule. A model for adapters and a backend for tests.
+import {
+  BackendError,
+  maxPresenceStateBytes,
+  presenceTiming,
+  type Backend,
+  type ChannelStatus,
+  type DocumentStore,
+  type Identity,
+  type LoadedDocument,
+  type PresenceChannel,
+  type PresencePeer,
+  type PresenceState,
+  type UpdateChannel,
+  type UpdatesSince,
+} from "@molat/backend";
+import type { Actor, Doc } from "@molat/engine";
+import { systemClock, type Clock } from "./clock.ts";
+import { seededRandom } from "./support.ts";
+
+/** What an actor may do with a document. */
+export type Access = "edit" | "read" | "none";
+
+/** Imperfect live delivery, which the contract allows: random delays (so reordering) and duplicates. */
+export interface LiveDelivery {
+  readonly maxDelayMs: number;
+  /** Chance, 0 to 1, that a live batch is delivered twice. */
+  readonly duplicateRate: number;
+  readonly seed?: number;
+}
+
+export interface MemoryBackendOptions {
+  /** Default: the system clock. Pass a manual clock to move presence timing forward in tests. */
+  clock?: Clock;
+  /** What each actor may do with each document. Default: everyone edits. */
+  accessFor?(actor: Actor, documentId: string): Access;
+  /** Largest update `send` accepts. Default 1 MiB. */
+  maxUpdateBytes?: number;
+  /** Largest document `save` accepts, as JSON characters. Default 8 MiB. */
+  maxDocumentBytes?: number;
+  /** Whether the backend vouches for identities (it does when it is the one that checked them). Default true. */
+  isIdentityVerified?: boolean;
+  /** Default: every live batch once, on the next tick. */
+  liveDelivery?: LiveDelivery;
+}
+
+export interface MemoryBackend {
+  /** The contracts, as `identity` sees them. */
+  backend(identity: Identity): Backend;
+  /** Restarts as a deploy would: stored documents and updates stay, connections drop and come back, presence resets. */
+  restart(): Promise<void>;
+  /** Ends a presence channel the way a crash would: no leave, no more re-publishing. */
+  drop(channel: PresenceChannel): void;
+}
+
+/**
+ * Ways to break one rule each. Only for proving the conformance kit catches every broken rule; never for use.
+ * @internal
+ */
+export type Flaw =
+  | "ack-before-store"
+  | "lost-on-restart"
+  | "cursor-skips"
+  | "live-cursor-too-far"
+  | "compaction-drops-later"
+  | "compaction-not-atomic"
+  | "duplicate-refused"
+  | "never-online"
+  | "close-hangs"
+  | "plain-errors"
+  | "read-only-hidden"
+  | "oversize-accepted"
+  | "unauthorized-as-forbidden"
+  | "echoes-self"
+  | "publishes-out-of-order"
+  | "actor-from-state"
+  | "leave-ignored"
+  | "never-stale"
+  | "no-republish"
+  | "oversize-relayed"
+  | "missing-as-empty"
+  | "create-overwrites"
+  | "ignores-version"
+  | "save-not-atomic"
+  | "document-lost-on-restart";
+
+export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryBackend {
+  return createFlawedMemoryBackend(options, undefined);
+}
+
+interface StoredUpdate {
+  readonly seq: number;
+  readonly bytes: Uint8Array;
+}
+
+/** One document's updates. Cursors are decimal `seq` numbers; a cursor covers every update with `seq` up to it. */
+interface UpdateLog {
+  entries: StoredUpdate[];
+  /** The highest `seq` handed out. Every update up to it is in `entries` (or in a compaction at or below it). */
+  counter: number;
+  /** For the "lost-on-restart" flaw: updates acknowledged but not yet written. */
+  unwritten: StoredUpdate[];
+  /** For the "duplicate-refused" flaw. */
+  seen: Set<string>;
+}
+
+interface PresenceRoom {
+  readonly peers: Map<string, PresencePeer>;
+  readonly channels: Set<MemoryPresenceChannel>;
+}
+
+interface StoredDocument {
+  readonly json: string;
+  readonly version: string;
+}
+
+const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** @internal See `Flaw`. */
+export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: Flaw | undefined): MemoryBackend {
+  const clock = options.clock ?? systemClock;
+  const accessFor = options.accessFor ?? (() => "edit" as const);
+  const maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
+  const maxDocumentBytes = options.maxDocumentBytes ?? 8 * 1024 * 1024;
+  const isIdentityVerified = options.isIdentityVerified ?? true;
+  const random = seededRandom(options.liveDelivery?.seed ?? 1);
+  const logs = new Map<string, UpdateLog>();
+  const updateChannels = new Map<string, Set<MemoryUpdateChannel>>();
+  const rooms = new Map<string, PresenceRoom>();
+  const documents = new Map<string, StoredDocument>();
+  /** For the "document-lost-on-restart" flaw: saved but not yet written. */
+  const unwrittenDocuments = new Map<string, StoredDocument>();
+  let versionCount = 0;
+  let peerCount = 0;
+  let stopSweep: (() => void) | undefined;
+
+  const has = (value: Flaw) => flaw === value;
+
+  function logOf(documentId: string): UpdateLog {
+    let log = logs.get(documentId);
+    if (!log) {
+      log = { entries: [], counter: 0, unwritten: [], seen: new Set() };
+      logs.set(documentId, log);
+    }
+    return log;
+  }
+
+  function refusal(actor: Actor, documentId: string, needs: "read" | "edit"): BackendError | undefined {
+    const access = accessFor(actor, documentId);
+    if (access === "none") return new BackendError(has("unauthorized-as-forbidden") ? "forbidden" : "unauthorized", "no access to this document");
+    if (needs === "edit" && access === "read") return new BackendError("forbidden", "read access only");
+    return undefined;
+  }
+
+  function closedError(): Error {
+    return has("plain-errors") ? new Error("channel closed") : new BackendError("offline", "channel closed");
+  }
+
+  function parseCursor(cursor: string | null): number {
+    if (cursor === null) return 0;
+    if (!/^\d{1,15}$/.test(cursor)) throw new BackendError("invalid", "not a cursor from this backend");
+    return Number(cursor);
+  }
+
+  function store(documentId: string, log: UpdateLog, entry: StoredUpdate): void {
+    if (has("lost-on-restart")) {
+      log.unwritten.push(entry);
+      setTimeout(() => {
+        const index = log.unwritten.indexOf(entry);
+        if (index >= 0) log.entries.push(...log.unwritten.splice(index, 1));
+      }, 50);
+    } else {
+      log.entries.push(entry);
+    }
+    log.entries.sort((left, right) => left.seq - right.seq);
+    relay(documentId, entry);
+  }
+
+  function relay(documentId: string, entry: StoredUpdate): void {
+    for (const channel of updateChannels.get(documentId) ?? []) channel.deliver(entry);
+  }
+
+  function liveDelay(): number {
+    const delivery = options.liveDelivery;
+    return delivery ? Math.floor(random() * delivery.maxDelayMs) : 0;
+  }
+
+  class MemoryUpdateChannel implements UpdateChannel {
+    status: ChannelStatus = { state: "connecting" };
+    private readonly statusListeners = new Set<(status: ChannelStatus) => void>();
+    private readonly subscribers = new Set<(updates: readonly Uint8Array[], cursor?: string) => void>();
+    /** Updates this channel sent: the memory backend doesn't echo them back. */
+    private readonly sent = new Set<StoredUpdate>();
+    private isClosed = false;
+
+    constructor(
+      private readonly documentId: string,
+      private readonly actor: Actor,
+    ) {
+      let channels = updateChannels.get(documentId);
+      if (!channels) updateChannels.set(documentId, (channels = new Set()));
+      channels.add(this);
+      this.connect();
+    }
+
+    connect(): void {
+      if (has("never-online")) return;
+      queueMicrotask(() => {
+        if (this.isClosed) return;
+        const access = accessFor(this.actor, this.documentId);
+        if (access === "none") this.setStatus({ state: "offline", error: refusal(this.actor, this.documentId, "read")! });
+        else this.setStatus(access === "read" && !has("read-only-hidden") ? { state: "online", isReadOnly: true } : { state: "online" });
+      });
+    }
+
+    /** A restart: the connection drops and comes back. */
+    reconnect(): void {
+      if (this.isClosed) return;
+      this.setStatus({ state: "offline", error: new BackendError("unavailable", "backend restarting") });
+      this.connect();
+    }
+
+    onStatus(listener: (status: ChannelStatus) => void): () => void {
+      this.statusListeners.add(listener);
+      return () => void this.statusListeners.delete(listener);
+    }
+
+    async send(update: Uint8Array): Promise<void> {
+      if (this.isClosed) return this.afterClose();
+      await tick();
+      if (this.isClosed) return this.afterClose();
+      const refused = refusal(this.actor, this.documentId, "edit");
+      if (refused) throw refused;
+      if (update.byteLength > maxUpdateBytes && !has("oversize-accepted")) throw new BackendError("too-large", "update over the size limit");
+      const log = logOf(this.documentId);
+      const bytes = update.slice();
+      if (has("duplicate-refused")) {
+        const key = bytes.join(",");
+        if (log.seen.has(key)) throw new BackendError("invalid", "duplicate update");
+        log.seen.add(key);
+      }
+      const entry = { seq: ++log.counter, bytes };
+      this.sent.add(entry);
+      if (has("cursor-skips")) {
+        // Takes its number now and commits later, so numbers commit out of order.
+        await sleep(entry.seq % 2 === 1 ? 10 : 0);
+        store(this.documentId, log, entry);
+      } else if (has("ack-before-store")) {
+        setTimeout(() => store(this.documentId, log, entry), 20);
+      } else {
+        store(this.documentId, log, entry);
+      }
+    }
+
+    subscribe(listener: (updates: readonly Uint8Array[], cursor?: string) => void): () => void {
+      this.subscribers.add(listener);
+      return () => void this.subscribers.delete(listener);
+    }
+
+    deliver(entry: StoredUpdate): void {
+      if (this.isClosed || this.sent.has(entry)) return;
+      const copies = options.liveDelivery && random() < options.liveDelivery.duplicateRate ? 2 : 1;
+      for (let i = 0; i < copies; i++) {
+        setTimeout(() => {
+          if (this.isClosed) return;
+          // A live cursor would have to cover only what this subscriber has; this backend doesn't track that, so it sends none.
+          const cursor = has("live-cursor-too-far") ? String(entry.seq) : undefined;
+          for (const listener of this.subscribers) listener([entry.bytes], cursor);
+        }, liveDelay());
+      }
+    }
+
+    async loadSince(cursor: string | null): Promise<UpdatesSince> {
+      if (this.isClosed) return this.afterClose();
+      await tick();
+      if (this.isClosed) return this.afterClose();
+      const refused = refusal(this.actor, this.documentId, "read");
+      if (refused) throw refused;
+      const after = parseCursor(cursor);
+      const log = logOf(this.documentId);
+      const stored = has("lost-on-restart") ? [...log.entries, ...log.unwritten].sort((left, right) => left.seq - right.seq) : log.entries;
+      const updates = stored.filter((entry) => entry.seq > after).map((entry) => entry.bytes);
+      const covered = has("cursor-skips") ? Math.max(after, ...stored.map((entry) => entry.seq)) : Math.max(after, log.counter);
+      return { updates, cursor: String(covered) };
+    }
+
+    async compact(merged: Uint8Array, upTo: string): Promise<void> {
+      if (this.isClosed) return this.afterClose();
+      await tick();
+      const refused = refusal(this.actor, this.documentId, "edit");
+      if (refused) throw refused;
+      const log = logOf(this.documentId);
+      const seq = parseCursor(upTo);
+      if (seq > log.counter) throw new BackendError("invalid", "compaction cursor from the future");
+      const entry = { seq, bytes: merged.slice() };
+      if (has("compaction-drops-later")) {
+        log.entries = [entry];
+      } else if (has("compaction-not-atomic")) {
+        log.entries = log.entries.filter((stored) => stored.seq > seq);
+        await sleep(5);
+        log.entries.unshift(entry);
+      } else {
+        log.entries = [entry, ...log.entries.filter((stored) => stored.seq > seq)];
+      }
+    }
+
+    close(): void {
+      if (this.isClosed) return;
+      this.isClosed = true;
+      this.subscribers.clear();
+      updateChannels.get(this.documentId)?.delete(this);
+      this.setStatus({ state: "closed" });
+    }
+
+    private afterClose(): Promise<never> {
+      return has("close-hangs") ? new Promise<never>(() => {}) : Promise.reject(closedError());
+    }
+
+    private setStatus(status: ChannelStatus): void {
+      this.status = status;
+      for (const listener of this.statusListeners) listener(status);
+    }
+  }
+
+  function roomOf(documentId: string): PresenceRoom {
+    let room = rooms.get(documentId);
+    if (!room) rooms.set(documentId, (room = { peers: new Map(), channels: new Set() }));
+    stopSweep ??= clock.every(1000, sweep);
+    return room;
+  }
+
+  function sweep(): void {
+    if (has("never-stale")) return;
+    for (const room of rooms.values()) {
+      let changed = false;
+      for (const [peerId, peer] of room.peers) {
+        if (clock.now() - peer.updatedAt > presenceTiming.staleAfterMs) {
+          room.peers.delete(peerId);
+          changed = true;
+        }
+      }
+      if (changed) notify(room);
+    }
+  }
+
+  function notify(room: PresenceRoom): void {
+    for (const channel of room.channels) queueMicrotask(() => channel.report());
+  }
+
+  function presenceActor(own: Actor, state: PresenceState): Actor {
+    const claimed = state.actor as { id?: unknown; kind?: unknown } | undefined;
+    if (has("actor-from-state") && typeof claimed?.id === "string" && (claimed.kind === "user" || claimed.kind === "agent" || claimed.kind === "system")) {
+      return { id: claimed.id, kind: claimed.kind };
+    }
+    return own;
+  }
+
+  class MemoryPresenceChannel implements PresenceChannel {
+    readonly peerId = `peer-${++peerCount}`;
+    private readonly listeners = new Set<(peers: readonly PresencePeer[]) => void>();
+    private latest: PresenceState | null = null;
+    private stopRepublish: (() => void) | undefined;
+    private isClosed = false;
+
+    constructor(
+      private readonly documentId: string,
+      private readonly actor: Actor,
+    ) {
+      roomOf(documentId).channels.add(this);
+      if (!has("no-republish")) this.stopRepublish = clock.every(presenceTiming.republishMs, () => this.republish());
+    }
+
+    publish(state: PresenceState | null): void {
+      if (this.isClosed) return;
+      this.latest = state;
+      const arrive = () => this.arrive(state);
+      if (has("publishes-out-of-order")) setTimeout(arrive, Math.floor(random() * 20));
+      else arrive();
+    }
+
+    subscribe(listener: (peers: readonly PresencePeer[]) => void): () => void {
+      this.listeners.add(listener);
+      queueMicrotask(() => this.report());
+      return () => void this.listeners.delete(listener);
+    }
+
+    close(): void {
+      if (this.isClosed) return;
+      if (!has("leave-ignored")) this.arrive(null);
+      this.stop();
+    }
+
+    /** A crash: the peer stays in the room until it is stale. */
+    stop(): void {
+      this.isClosed = true;
+      this.stopRepublish?.();
+      this.listeners.clear();
+      roomOf(this.documentId).channels.delete(this);
+    }
+
+    report(): void {
+      const peers = [...roomOf(this.documentId).peers.values()].filter((peer) => has("echoes-self") || peer.peerId !== this.peerId);
+      for (const listener of this.listeners) listener(peers);
+    }
+
+    private republish(): void {
+      if (this.latest !== null) this.arrive(this.latest);
+    }
+
+    private arrive(state: PresenceState | null): void {
+      if (this.isClosed) return;
+      const room = roomOf(this.documentId);
+      if (state === null) {
+        if (has("leave-ignored")) return;
+        room.peers.delete(this.peerId);
+      } else {
+        if (new TextEncoder().encode(JSON.stringify(state)).byteLength > maxPresenceStateBytes && !has("oversize-relayed")) return;
+        room.peers.set(this.peerId, { peerId: this.peerId, actor: presenceActor(this.actor, state), isVerified: isIdentityVerified, state, updatedAt: clock.now() });
+      }
+      notify(room);
+    }
+  }
+
+  function documentStoreFor(actor: Actor): DocumentStore {
+    const current = (documentId: string) => unwrittenDocuments.get(documentId) ?? documents.get(documentId);
+    return {
+      async load(documentId): Promise<LoadedDocument | null> {
+        await tick();
+        const refused = refusal(actor, documentId, "read");
+        if (refused) throw refused;
+        const stored = current(documentId);
+        if (!stored) return has("missing-as-empty") ? { doc: { blocks: [] }, version: "" } : null;
+        const isReadOnly = accessFor(actor, documentId) === "read";
+        return { doc: JSON.parse(stored.json) as Doc, version: stored.version, ...(isReadOnly ? { isReadOnly } : {}) };
+      },
+      async save(documentId, doc, baseVersion) {
+        await tick();
+        const refused = refusal(actor, documentId, "edit");
+        if (refused) throw refused;
+        const json = JSON.stringify(doc);
+        if (json.length > maxDocumentBytes) throw new BackendError("too-large", "document over the size limit");
+        const stored = current(documentId);
+        const isCurrent = baseVersion === null ? stored === undefined || has("create-overwrites") : stored?.version === baseVersion;
+        if (!isCurrent && !has("ignores-version")) throw new BackendError("conflict", "the document changed since that version");
+        if (has("save-not-atomic")) await tick();
+        const version = `v${++versionCount}`;
+        if (has("document-lost-on-restart")) unwrittenDocuments.set(documentId, { json, version });
+        else documents.set(documentId, { json, version });
+        return { version };
+      },
+    };
+  }
+
+  return {
+    backend(identity) {
+      return {
+        identity,
+        documents: documentStoreFor(identity.actor),
+        updates: (documentId) => new MemoryUpdateChannel(documentId, identity.actor),
+        presence: (documentId) => new MemoryPresenceChannel(documentId, identity.actor),
+      };
+    },
+    async restart() {
+      for (const log of logs.values()) log.unwritten = [];
+      unwrittenDocuments.clear();
+      for (const room of rooms.values()) room.peers.clear();
+      await tick();
+      for (const channels of updateChannels.values()) for (const channel of channels) channel.reconnect();
+    },
+    drop(channel) {
+      if (channel instanceof MemoryPresenceChannel) channel.stop();
+    },
+  };
+}
