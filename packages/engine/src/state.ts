@@ -40,12 +40,13 @@ export interface ApplyOptions {
   readonly dryRun?: boolean;
 }
 
-/** Canonical form of a block tree: normalized content, no empty attrs. */
+/** Canonical form of a block tree: normalized content, no empty attrs. Leaves malformed parts for validateDoc to report. */
 function canonicalBlock(block: Block): Block {
+  if (typeof block !== "object" || block === null) return block;
   const out: { id: string; type: string; attrs?: Block["attrs"]; content?: Block["content"]; children?: Block["children"] } = { id: block.id, type: block.type };
   if (block.attrs && Object.keys(block.attrs).length > 0) out.attrs = block.attrs;
-  if (block.content) out.content = normalizeContent(block.content);
-  if (block.children) out.children = block.children.map(canonicalBlock);
+  if (block.content !== undefined) out.content = Array.isArray(block.content) ? normalizeContent(block.content) : block.content;
+  if (block.children !== undefined) out.children = Array.isArray(block.children) ? block.children.map(canonicalBlock) : block.children;
   return out;
 }
 
@@ -69,6 +70,9 @@ export interface StateOptions {
 /** A new editor state. Throws (code "schema_violation" or "invalid_selection", with a fix) when the doc or selection is not valid. */
 export function createState(options: StateOptions = {}): EditorState {
   const schema = options.schema ?? defaultSchema;
+  if (options.doc !== undefined && (typeof options.doc !== "object" || options.doc === null || !Array.isArray(options.doc.blocks))) {
+    throw errorOf({ code: "schema_violation", message: "A document is { blocks: Block[] }.", fix: "Pass an object with a blocks array." });
+  }
   const doc = options.doc ? normalizeDoc(options.doc) : createDoc(schema);
   const valid = validateDoc(doc, schema);
   if (!valid.ok) throw errorOf(valid.error);

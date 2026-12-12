@@ -96,11 +96,11 @@ export function checkBlock(schema: Schema, block: Block): MolatError | null {
   const error = checkAttrs(`Block "${block.id}" (${block.type})`, spec.attrs, block.attrs, details);
   if (error) return error;
   if (spec.kind === "text") {
-    if (!block.content || block.children) return violation(`A ${block.type} is a text block: it needs content and no children.`, "Set content (use [] when empty).", details);
+    if (!Array.isArray(block.content) || block.children) return violation(`A ${block.type} is a text block: it needs content and no children.`, "Set content (use [] when empty).", details);
     return checkContent(schema, block, block.content);
   }
   if (spec.kind === "container") {
-    if (!block.children || block.content) return violation(`A ${block.type} is a container: it needs children and no content.`, "Put text in child blocks.", details);
+    if (!Array.isArray(block.children) || block.content) return violation(`A ${block.type} is a container: it needs children and no content.`, "Put text in child blocks.", details);
     return null;
   }
   if (block.children || block.content) return violation(`A ${block.type} is an atom block: it has no content or children.`, "Remove content and children.", details);
@@ -119,6 +119,7 @@ export function checkChildren(schema: Schema, parent: Block | null, children: re
   }
   if (!allowed) return null;
   for (const child of children) {
+    if (typeof child !== "object" || child === null) return violation("A block must be an object.", "Pass { id, type, content | children }.", details);
     if (!allowed.has(child.type)) {
       return violation(`A ${child.type} is not allowed in ${where}.`, `Allowed: ${[...allowed].join(", ")}.`, { ...details, blockId: child.id, type: child.type });
     }
@@ -127,6 +128,7 @@ export function checkChildren(schema: Schema, parent: Block | null, children: re
 }
 
 function checkTree(schema: Schema, block: Block, seen: Set<BlockId> | null): MolatError | null {
+  if (typeof block !== "object" || block === null) return violation("A block must be an object.", "Pass { id, type, content | children }.", {});
   if (seen) {
     if (seen.has(block.id)) return violation(`Block id "${block.id}" appears twice.`, "Give every block a unique id (createBlockId).", { blockId: block.id });
     seen.add(block.id);

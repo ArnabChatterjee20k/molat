@@ -55,23 +55,18 @@ describe("createEditor", () => {
     expect(editor.doc.blocks).toHaveLength(1);
   });
 
-  it("a throwing listener does not stop the others", async () => {
+  it("a throwing listener does not stop the others; the error reaches the caller after the change is applied", () => {
     const editor = createEditor();
     let called = false;
-    const unhandled: unknown[] = [];
-    const onError = (error: unknown) => unhandled.push(error);
-    process.on("unhandledRejection", onError);
     editor.subscribe(() => {
       throw new Error("listener failed");
     });
     editor.subscribe(() => {
       called = true;
     });
-    editor.run("insertText", { text: "x" });
+    expect(() => editor.run("insertText", { text: "x" })).toThrow("listener failed");
     expect(called).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    process.off("unhandledRejection", onError);
-    expect(unhandled).toHaveLength(1);
+    expect(render(editor.doc)).toBe("<p>x</p>");
   });
 });
 
@@ -97,6 +92,18 @@ describe("schema and state errors", () => {
     expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [] }, { id: "a", type: "paragraph", content: [] }] })).toThrow(/appears twice/);
     expect(bad({ blocks: [{ id: "a", type: "code_block", content: [{ text: "x", marks: [{ type: "bold" }] }] }] })).toThrow(/not allowed in a code_block/);
     expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "code" }, { type: "bold" }] }] }] })).toThrow(/cannot be on the same text/);
+  });
+
+  it("createState rejects a doc of the wrong shape with a code", () => {
+    for (const doc of [{ blocks: null }, null, { blocks: [null] }, { blocks: [{ id: "a", type: "paragraph", content: "text" }] }]) {
+      let error: unknown;
+      try {
+        createState({ doc: doc as unknown as Doc });
+      } catch (caught) {
+        error = caught;
+      }
+      expect((error as { code?: string }).code, JSON.stringify(doc)).toBe("schema_violation");
+    }
   });
 
   it("normalizes runs on load", () => {

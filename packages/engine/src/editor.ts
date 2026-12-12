@@ -30,13 +30,6 @@ export interface Editor extends EditorController {
 
 const localUser: Actor = { kind: "user", id: "local" };
 
-function report(error: unknown): void {
-  // Listener errors must not stop other listeners or undo the change; surface them asynchronously.
-  void Promise.resolve().then(() => {
-    throw error;
-  });
-}
-
 /** Creates a headless editor. Throws (with a code and fix) when the doc or selection is invalid. */
 export function createEditor(options: EditorOptions = {}): Editor {
   let state = createState({ ...(options.schema ? { schema: options.schema } : {}), ...(options.doc ? { doc: options.doc } : {}), ...(options.selection ? { selection: options.selection } : {}) });
@@ -52,13 +45,17 @@ export function createEditor(options: EditorOptions = {}): Editor {
       selectionChanged: !selectionsEqual(applied.state.selection, previous.selection),
       actor: applied.transaction.actor,
     };
+    // A failing listener does not stop the others or undo the change; its error reaches the caller afterwards.
+    const errors: unknown[] = [];
     for (const listener of [...listeners]) {
       try {
         listener(change);
       } catch (error) {
-        report(error);
+        errors.push(error);
       }
     }
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, `${errors.length} editor listeners failed.`);
   }
 
   function run(name: string, args?: Readonly<Record<string, unknown>>): Result {
