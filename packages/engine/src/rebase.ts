@@ -239,6 +239,13 @@ function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): 
   return { blockId, offset, bias, gone: pos.gone, recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)), ...(pos.isAnchor ? { isAnchor: true } : {}) };
 }
 
+/** A new edge inside a range: it shares the edge's block history, but not the removed text the edge waits for at its own offset. */
+function seamPos(edge: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
+  const pos = copyPos(edge, blockId, offset, bias);
+  pos.recoveries = pos.recoveries.filter((r) => r.kind !== "inline");
+  return pos;
+}
+
 /** Maps a range. Text inserted, or a split, strictly inside it splits it in two, so the operation never covers new content. */
 function mapRange(range: Range, link: ChainLink): Range[] {
   const op = link.applied.op;
@@ -258,10 +265,22 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
   }
+  // Text removed strictly inside the range comes back inside it when the removal is undone. Split
+  // the range at the removed text, so both new edges wait for it and return past it, and what is
+  // inserted there meanwhile falls between the pieces.
+  if (link.mirror === undefined && op.type === "remove_inline" && canKeep(link) && !start.gone && !end.gone && start.blockId === op.blockId && end.blockId === op.blockId && op.offset > start.offset && op.offset + op.length < end.offset) {
+    const seam = op.offset + op.length;
+    const before: Range = { start, end: seamPos(end, op.blockId, seam, -1), splitBy: link.id };
+    const after: Range = { start: seamPos(start, op.blockId, seam, 1), end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) };
+    for (const pos of [start, before.end, after.start, end]) mapText(pos, link);
+    return [before, after];
+  }
   // A mirror puts back content that was inside the range when it was removed, so it never splits it.
+  // The new edges sit at the insertion, not at the old edges: they must not inherit removed text
+  // an old edge waits for, or undoing that removal pulls the second piece back over the first.
   if (link.mirror === undefined && !start.gone && !end.gone && start.blockId === end.blockId && (op.type === "insert_inline" || op.type === "split_block") && op.blockId === start.blockId && op.offset > start.offset && op.offset < end.offset) {
-    const before: Range = { start, end: copyPos(end, start.blockId, op.offset, -1), splitBy: link.id };
-    const afterStart = op.type === "insert_inline" ? copyPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : copyPos(start, op.newBlockId, 0, 1);
+    const before: Range = { start, end: seamPos(end, start.blockId, op.offset, -1), splitBy: link.id };
+    const afterStart = op.type === "insert_inline" ? seamPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : seamPos(start, op.newBlockId, 0, 1);
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
   }
@@ -277,7 +296,11 @@ function joinRanges(ranges: Range[], undone: number): Range[] {
   for (const range of ranges) {
     const last = joined[joined.length - 1];
     if (last && last.splitBy === undone && !last.end.gone && !range.start.gone && last.end.blockId === range.start.blockId && last.end.offset === range.start.offset) {
-      joined[joined.length - 1] = { start: last.start, end: range.end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) };
+      // An empty second piece ends where the first does: keep the first's end, which still waits
+      // for its removed text to come back before it, and add what the second's end waits for.
+      const isEmpty = !range.end.gone && range.end.blockId === last.end.blockId && range.end.offset === last.end.offset;
+      if (isEmpty) for (const r of range.end.recoveries) if (!last.end.recoveries.some((q) => q.link === r.link && q.kind === r.kind)) last.end.recoveries.push(r);
+      joined[joined.length - 1] = { start: last.start, end: isEmpty ? last.end : range.end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) };
     } else joined.push(range);
   }
   return joined;
