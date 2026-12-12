@@ -47,6 +47,8 @@ const imageLoadConcurrency = 4;
 /** PowerPoint has nine paragraph levels (0 to 8). */
 const maxLevel = 8;
 const emuPerPixel = 9525;
+/** The largest width or height an image is read as, in pixels; keeps sizes finite in EMUs. */
+const maxPixelSize = 100_000;
 const listStep = 342900;
 const quoteStep = 457200;
 const maxIndent = listStep * (maxLevel + 1);
@@ -281,7 +283,9 @@ async function loadImages(images: readonly Block[], ctx: PackageContext, loadIma
       ctx.mediaExtensions.set(extension, canonicalMime(image.mime));
       ctx.imagePixelSizes.set(src, pixelSizeOf(image.bytes));
       ctx.images.set(src, { kind: "embedded", target: `../${target}` });
-    } else if (!image && !/^data:/i.test(src)) {
+    } else if (!image && /^https?:/i.test(src)) {
+      // Only an absolute web address still resolves once the file leaves the page. Like the DOCX
+      // writer with data: sources, anything else it could not embed (data:, relative, blob:) is left out.
       ctx.images.set(src, { kind: "linked", target: src });
     }
   });
@@ -507,17 +511,26 @@ function runPropsXml(marks: readonly Mark[], base: RunBase, rels: PartRelationsh
   return el("a:rPr", attrs, children);
 }
 
+/** A width or height from the document: a positive finite number, capped, or undefined. */
+function pixelSize(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.min(value, maxPixelSize) : undefined;
+}
+
 function pictureXml(id: number, block: Block, slot: Box, rels: PartRelationships, ctx: PackageContext): string {
   const attrs = block.attrs ?? {};
   const src = attrs.src as string;
   const part = ctx.images.get(src)!;
-  const natural = ctx.imagePixelSizes.get(src) ?? null;
-  const givenWidth = typeof attrs.width === "number" && attrs.width > 0 ? attrs.width : undefined;
-  const givenHeight = typeof attrs.height === "number" && attrs.height > 0 ? attrs.height : undefined;
+  // A header with a zero side says nothing about the image's size, as in the DOCX writer.
+  const header = ctx.imagePixelSizes.get(src);
+  const natural = header && header.width > 0 && header.height > 0 ? header : null;
+  const givenWidth = pixelSize(attrs.width);
+  const givenHeight = pixelSize(attrs.height);
   let width = givenWidth ?? natural?.width ?? 400;
   let height = givenHeight ?? natural?.height ?? 300;
-  if (givenWidth === undefined && givenHeight !== undefined && natural?.height) width = (givenHeight * natural.width) / natural.height;
-  if (givenHeight === undefined && givenWidth !== undefined && natural?.width) height = (givenWidth * natural.height) / natural.width;
+  if (givenWidth === undefined && givenHeight !== undefined && natural) width = (givenHeight * natural.width) / natural.height;
+  if (givenHeight === undefined && givenWidth !== undefined && natural) height = (givenWidth * natural.height) / natural.width;
+  width = Math.min(width, maxPixelSize);
+  height = Math.min(height, maxPixelSize);
   // Keeps its shape and fits the slot, like the deck: never larger than its own size.
   const scale = Math.min(1, slot.cx / (width * emuPerPixel), slot.cy / (height * emuPerPixel));
   const cx = Math.max(1, Math.round(width * emuPerPixel * scale));
