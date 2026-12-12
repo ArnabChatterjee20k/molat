@@ -101,11 +101,10 @@ describe("LocalStore", () => {
     const store = await LocalStore.open("doc", { indexedDB, databaseName });
     const originals = textUpdates(["one ", "two ", "three"]);
     for (const update of originals) await store.append(update);
-    // The snapshot is written, then the transaction dies before the old records are deleted.
-    let deletes = 0;
-    patchObjectStore("delete", (original, objectStore, args) => {
+    // The old records are deleted and the snapshot added, then the process dies before the transaction commits.
+    patchObjectStore("add", (original, objectStore, args) => {
       const request = (original as (...a: unknown[]) => IDBRequest).apply(objectStore, args);
-      if (++deletes === 1) objectStore.transaction.abort();
+      objectStore.transaction.abort();
       return request;
     });
     await expect(store.compact()).rejects.toBeTruthy();

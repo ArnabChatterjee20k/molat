@@ -145,10 +145,10 @@ export class LocalStore {
     const snapshot = await seal(Y.mergeUpdates(updates), this.key, this.documentId);
     await this.write([updatesStore], (tx) => {
       const store = tx.objectStore(updatesStore);
-      // A new record, never an overwrite: a concurrent compaction's snapshot survives next to this one,
-      // and only the records this one covers are deleted. Records appended meanwhile stay.
-      store.add({ documentId: this.documentId, ...snapshot } satisfies UpdateRecord);
+      // Only the records this snapshot covers are deleted (first, so quota recovery never needs room for both),
+      // and it goes under a new key, never over another tab's snapshot. Records appended meanwhile stay.
       for (const key of keys) store.delete(key);
+      store.add({ documentId: this.documentId, ...snapshot } satisfies UpdateRecord);
     });
   }
 
