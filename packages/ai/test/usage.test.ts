@@ -53,14 +53,16 @@ describe("meterProvider", () => {
     expect(fake.calls[0]?.body.max_completion_tokens).toBe(100);
   });
 
-  it("leaves the provider's default output limit alone when the remaining budget is large", async () => {
-    const fake = fakeFetch(fixture("anthropic-text.sse"));
+  it("never asks for more output than the model allows, however large the budget", async () => {
+    // claude-opus-5-5 allows at most 128K output tokens; the fake endpoint rejects more, as the API does.
+    const fake = fakeFetch(fixture("anthropic-text.sse"), { maxOutputLimit: 128_000 });
     const metered = meterProvider(createAnthropicProvider({ apiKey: "k", fetch: fake.fetch }), {
       workspaceId: "ws_1",
       ledger: new MemoryUsageLedger(),
       budget: { maxTokens: 2_000_000 },
     });
-    await collect(metered.stream(request));
+    const events = await collect(metered.stream(request));
+    expect(events.at(-1)).toMatchObject({ type: "stop", reason: "end" });
     expect(fake.calls[0]?.body.max_tokens).toBe(8192);
   });
 
@@ -75,6 +77,53 @@ describe("meterProvider", () => {
     });
     await collect(metered.stream(request));
     expect(fake.calls[0]?.body.max_completion_tokens).toBe(10);
+  });
+
+  it("holds budget for calls in flight, so concurrent calls cannot each spend the same remainder", async () => {
+    const limits: Array<number | undefined> = [];
+    let finishFirst!: () => void;
+    const firstMayFinish = new Promise<void>((resolve) => (finishFirst = resolve));
+    const gated: ModelProvider = {
+      name: "gated",
+      defaultModel: "m",
+      async *stream(req) {
+        limits.push(req.maxOutputTokens);
+        if (limits.length === 1) {
+          yield { type: "text", text: "working" };
+          await firstMayFinish;
+        }
+        yield { type: "usage", inputTokens: 10, outputTokens: 10 };
+        yield { type: "stop", reason: "end" };
+      },
+    };
+    const ledger = new MemoryUsageLedger();
+    const metered = meterProvider(gated, { workspaceId: "ws_1", ledger, budget: { maxTokens: 10_000 } });
+
+    const first = metered.stream({ ...request, maxOutputTokens: 8000 })[Symbol.asyncIterator]();
+    await first.next(); // the first call is now in flight, holding 8000
+    const second = await collect(metered.stream({ ...request, maxOutputTokens: 8000 }));
+    expect(limits).toEqual([8000, 2000]);
+    expect(second.at(-1)).toEqual({ type: "stop", reason: "end" });
+
+    finishFirst();
+    while (!(await first.next()).done);
+    // Both holds are released once the calls end; only recorded usage remains.
+    await collect(metered.stream({ ...request, maxOutputTokens: 8000 }));
+    expect(limits[2]).toBe(8000);
+    expect(await ledger.total("ws_1")).toEqual({ inputTokens: 30, outputTokens: 30 });
+  });
+
+  it("refuses a call while other calls in flight hold the whole remainder", async () => {
+    const ledger = new MemoryUsageLedger();
+    expect(await ledger.hold("ws_1", 500, 500)).toBe(500);
+    const fake = fakeFetch(fixture("openai-text.sse"));
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 500 },
+    });
+    expect(await collect(metered.stream(request))).toEqual([{ type: "stop", reason: "budget_exceeded" }]);
+    expect(fake.calls).toHaveLength(0);
   });
 
   it("stops a stream cleanly mid-way when usage crosses the budget, and aborts the request", async () => {

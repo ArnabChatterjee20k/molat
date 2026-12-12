@@ -17,7 +17,10 @@ export function fixture(name: string): string {
  * A fetch that never touches the network: it records the request and serves `text` as the
  * response body, `chunkSize` bytes per read, so events and UTF-8 characters split across reads.
  */
-export function fakeFetch(text: string, options: { status?: number; chunkSize?: number; crlf?: boolean } = {}): FakeFetch {
+export function fakeFetch(
+  text: string,
+  options: { status?: number; chunkSize?: number; crlf?: boolean; maxOutputLimit?: number } = {},
+): FakeFetch {
   const calls: RecordedCall[] = [];
   let bodyCancelled = false;
   const source = options.crlf ? text.replace(/\n/g, "\r\n") : text;
@@ -33,6 +36,12 @@ export function fakeFetch(text: string, options: { status?: number; chunkSize?: 
       body: JSON.parse(String(init?.body)),
       signal,
     });
+    const requested = outputLimitOf(calls.at(-1)?.body);
+    if (options.maxOutputLimit !== undefined && requested !== undefined && requested > options.maxOutputLimit) {
+      // Real endpoints reject an output limit above the model's maximum.
+      const error = { type: "error", error: { type: "invalid_request_error", message: `max_tokens: ${requested} > ${options.maxOutputLimit}` } };
+      return new Response(JSON.stringify(error), { status: 400, headers: { "content-type": "application/json" } });
+    }
     let offset = 0;
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -66,6 +75,10 @@ export function fakeFetch(text: string, options: { status?: number; chunkSize?: 
       return bodyCancelled;
     },
   };
+}
+
+function outputLimitOf(body: any): number | undefined {
+  return body?.max_tokens ?? body?.max_completion_tokens ?? body?.generationConfig?.maxOutputTokens;
 }
 
 export async function collect<T>(events: AsyncIterable<T>): Promise<T[]> {
