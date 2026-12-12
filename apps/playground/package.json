@@ -13,6 +13,7 @@
     "@molat/elements": "*",
     "@molat/embeds": "*",
     "@molat/engine": "*",
+    "@molat/present": "*",
     "@molat/view": "*"
   },
   "devDependencies": {
