@@ -36,6 +36,30 @@ export function canonicalJson(value: unknown): string {
   return "{" + keys.map((key) => JSON.stringify(key) + ":" + canonicalJson(record[key])).join(",") + "}";
 }
 
+/** How deeply docs and operations may nest (objects and arrays), so walking them never overflows the stack. */
+export const MAX_NESTING = 256;
+
+/** Whether a value nests objects and arrays deeper than MAX_NESTING. Iterative, linear in the value's size. */
+export function isTooDeep(value: unknown): boolean {
+  const stack: [unknown, number][] = [[value, 1]];
+  const seen = new Set<object>();
+  while (stack.length > 0) {
+    const [item, depth] = stack.pop()!;
+    if (item === null || typeof item !== "object" || seen.has(item)) continue;
+    if (depth > MAX_NESTING) return true;
+    seen.add(item);
+    for (const child of Array.isArray(item) ? item : Object.values(item)) {
+      if (child !== null && typeof child === "object") stack.push([child, depth + 1]);
+    }
+  }
+  return false;
+}
+
+/** The value of a record's own property: names that come from input never resolve to built-ins such as "constructor". */
+export function ownValue<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return record !== undefined && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
 /** A 53-bit string hash (cyrb53), as 14 hex digits. Pure JS so it runs anywhere. */
 export function hashString(text: string): string {
   let h1 = 0xdeadbeef;

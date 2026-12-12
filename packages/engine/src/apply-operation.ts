@@ -1,10 +1,11 @@
 import type { Schema } from "./create-schema.ts";
-import { addToIndex, blockOf, commitView, entryOf, isWithin, nextTextBlock, placeOf, previousTextBlock, removeFromIndex, replaceBlock, replaceChildren, setParent, siblingsOf, viewOf } from "./doc-index.ts";
+import { addToIndex, blockOf, commitView, depthOf, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, nextTextBlock, placeOf, previousTextBlock, removeFromIndex, replaceBlock, replaceChildren, setParent, siblingsOf, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { contentLength, insertContent, mapMarks, markEqual, markSpans, normalizeContent, removeContent, sliceContent } from "./inline.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark, Point } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
+import { isTooDeep, MAX_NESTING } from "./json.ts";
 import { fail, ok } from "./result.ts";
 
 /** An operation as applied: filled in, plus what selection mapping and history rebasing need. */
@@ -133,8 +134,13 @@ function conflictsWith(schema: Schema, type: string): ReadonlySet<string> {
 }
 
 /** Applies one operation to the run's working doc. */
+function tooDeep(): Result<never> {
+  return fail("too_deep", `Blocks may nest at most ${MAX_BLOCK_DEPTH} levels deep.`, "Insert or move the block at a shallower level.");
+}
+
 export function runOperation(run: OperationRun, op: Operation): Result<AppliedOperation> {
   if (!isObject(op)) return invalidOp("An operation must be an object.", "See the Operation type.");
+  if (isTooDeep(op)) return fail("too_deep", `The operation nests deeper than ${MAX_NESTING} levels.`, "Send flatter blocks and attrs.");
   const { view, touched, schema } = run;
   let applied: AppliedOperation;
   switch (op.type) {
@@ -210,6 +216,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       }
       const siblings = siblingsOf(view, parentId);
       if (!isOffset(op.index, siblings.length)) return invalidOp(`Index ${String(op.index)} is outside the parent (${siblings.length} children).`, `Use an index from 0 to ${siblings.length}.`);
+      if (isObject(op.block) && depthOf(view, parentId) + treeHeight(op.block) > MAX_BLOCK_DEPTH) return tooDeep();
       const tree = canonicalTree(op.block, view, new Set());
       if (!tree.ok) return tree;
       const block = tree.value;
@@ -247,6 +254,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
         if (!parent.children) return invalidOp(`Block "${parentId}" cannot hold child blocks.`, "Move into a container block or the top level (parentId: null).", { blockId: parentId });
         if (isWithin(view, parentId, block.id)) return invalidOp(`Cannot move block "${block.id}" into itself or its own descendant.`, "Pick a parent outside the moved block.", { blockId: block.id, parentId });
       }
+      if (depthOf(view, parentId) + treeHeight(block) > MAX_BLOCK_DEPTH) return tooDeep();
       const from = placeOf(view, block.id)!;
       const targetLength = siblingsOf(view, parentId).length - (from.parentId === parentId ? 1 : 0);
       if (!isOffset(op.index, targetLength)) return invalidOp(`Index ${String(op.index)} is outside the target parent (${targetLength} children once the block is taken out).`, `Use an index from 0 to ${targetLength}.`);

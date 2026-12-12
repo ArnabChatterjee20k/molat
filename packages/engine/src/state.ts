@@ -11,6 +11,7 @@ import { normalizeContent } from "./inline.ts";
 import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
+import { isTooDeep, MAX_NESTING } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateDoc } from "./validate.ts";
@@ -52,6 +53,7 @@ function canonicalBlock(block: Block): Block {
 
 /** A doc in canonical form (normalized text runs and marks, no empty attrs). Operations keep docs canonical. */
 export function normalizeDoc(doc: Doc): Doc {
+  if (isTooDeep(doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
   return { blocks: doc.blocks.map(canonicalBlock) };
 }
 
@@ -73,6 +75,7 @@ export function createState(options: StateOptions = {}): EditorState {
   if (options.doc !== undefined && (typeof options.doc !== "object" || options.doc === null || !Array.isArray(options.doc.blocks))) {
     throw errorOf({ code: "schema_violation", message: "A document is { blocks: Block[] }.", fix: "Pass an object with a blocks array." });
   }
+  if (options.doc !== undefined && isTooDeep(options.doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
   const doc = options.doc ? normalizeDoc(options.doc) : createDoc(schema);
   const valid = validateDoc(doc, schema);
   if (!valid.ok) throw errorOf(valid.error);

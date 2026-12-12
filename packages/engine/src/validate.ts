@@ -6,6 +6,7 @@ import type { DocView } from "./doc-index.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
 import type { MolatError, Result } from "./operation.ts";
+import { isTooDeep, MAX_NESTING, ownValue } from "./json.ts";
 import { fail, ok } from "./result.ts";
 import type { AttrSpec } from "./schema.ts";
 
@@ -15,7 +16,7 @@ function violation(message: string, fix: string, details: Record<string, unknown
 
 function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | undefined, attrs: Attrs | undefined, details: Record<string, unknown>): MolatError | null {
   for (const [name, value] of Object.entries(attrs ?? {})) {
-    const spec = specs?.[name];
+    const spec = ownValue(specs, name);
     if (!spec) {
       const known = Object.keys(specs ?? {});
       return violation(`${where} has unknown attr "${name}".`, known.length ? `Use only: ${known.join(", ")}.` : "Remove the attrs.", { ...details, attr: name });
@@ -25,7 +26,7 @@ function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | u
     }
   }
   for (const [name, spec] of Object.entries(specs ?? {})) {
-    if (spec.default === undefined && (attrs === undefined || attrs[name] === undefined)) {
+    if (spec.default === undefined && (ownValue(attrs, name) === undefined)) {
       return violation(`${where} is missing the required attr "${name}".`, `Set attrs.${name}.`, { ...details, attr: name });
     }
   }
@@ -149,6 +150,7 @@ function checkTree(schema: Schema, block: Block, seen: Set<BlockId> | null): Mol
 /** Checks a whole document against the schema: types, shapes, attrs, marks, atoms, nesting and unique ids. */
 export function validateDoc(doc: Doc, schema: Schema): Result {
   if (!doc || !Array.isArray(doc.blocks)) return fail("schema_violation", "A document is { blocks: Block[] }.", "Pass an object with a blocks array.");
+  if (isTooDeep(doc)) return fail("too_deep", `The document nests deeper than ${MAX_NESTING} levels.`, "Flatten the document: fewer nested lists or quotes, simpler attrs.");
   const seen = new Set<BlockId>();
   const top = checkChildren(schema, null, doc.blocks);
   if (top) return { ok: false, error: top };

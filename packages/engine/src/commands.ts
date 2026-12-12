@@ -6,7 +6,7 @@ import { invertOperation } from "./apply-operation.ts";
 import { followTogether, PointRebase, Rebase } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
-import { attrsEqual } from "./json.ts";
+import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
@@ -930,7 +930,7 @@ export function isActive(state: EditorState, name: string, attrs?: Attrs): boole
       const b = block(d, current);
       if (b.type === name) {
         const spec = specOf(d, b.type);
-        const matches = Object.entries(attrs ?? {}).every(([key, value]) => attrsEqual({ v: b.attrs?.[key] ?? spec?.attrs?.[key]?.default ?? null }, { v: value }));
+        const matches = Object.entries(attrs ?? {}).every(([key, value]) => attrsEqual({ v: ownValue(b.attrs, key) ?? ownValue(spec?.attrs, key)?.default ?? null }, { v: value }));
         if (matches) return true;
       }
       current = parentOf(d, current);

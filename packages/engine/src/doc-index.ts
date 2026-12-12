@@ -49,6 +49,28 @@ export function viewOf(doc: Doc): DocView {
   return { doc, startDoc: doc, base: baseIndexOf(doc), changes: new Map() };
 }
 
+/** How many levels of blocks a doc may nest. Ops that would go deeper fail with "too_deep". */
+export const MAX_BLOCK_DEPTH = 100;
+
+/** The level of a block: 1 at the top level. 0 for the top level itself (parent null). */
+export function depthOf(view: DocView, id: BlockId | null): number {
+  let depth = 0;
+  for (let current = id; current !== null && depth <= MAX_BLOCK_DEPTH; depth++) current = entryOf(view, current)?.parentId ?? null;
+  return depth;
+}
+
+/** How many levels a block tree spans: 1 for a block without children. Iterative. */
+export function treeHeight(block: Block): number {
+  let height = 0;
+  const stack: [Block, number][] = [[block, 1]];
+  while (stack.length > 0) {
+    const [current, level] = stack.pop()!;
+    height = Math.max(height, level);
+    if (Array.isArray(current.children)) for (const child of current.children) if (child !== null && typeof child === "object") stack.push([child, level + 1]);
+  }
+  return height;
+}
+
 export function entryOf(view: DocView, id: BlockId): IndexEntry | undefined {
   const changed = view.changes.get(id);
   if (changed !== undefined) return changed ?? undefined;
