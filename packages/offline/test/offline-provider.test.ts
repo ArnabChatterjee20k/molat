@@ -105,6 +105,17 @@ describe("OfflineProvider", () => {
     expect(["connecting", "offline"]).toContain(second.status);
   });
 
+  it("stores content the doc already had when the provider was attached", async () => {
+    const setup = newSetup();
+    const seeded = new Y.Doc();
+    seeded.getText("body").insert(0, "from a template");
+    const first = open({ ...setup, doc: seeded });
+    await first.whenLoaded;
+    await closeProvider(first);
+    const reopened = await reopenLocally(setup);
+    expect(text(reopened.doc)).toBe("from a template");
+  });
+
   it("keeps edits made offline and converges with the server when it comes back", async () => {
     const setup = newSetup();
     const port = await unusedPort();

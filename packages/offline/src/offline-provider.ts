@@ -230,8 +230,11 @@ export class OfflineProvider {
         encryptionKey: this.options.encryptionKey ?? null,
       });
       if (this.isDestroyed) return this.closeStore();
+      const hadContent = this.doc.store.clients.size > 0;
       await this.loadFromStore();
       this.isLoadedFromStore = true;
+      // Content the app put in the doc before attaching never passed through an update event.
+      if (hadContent) this.persist(Y.encodeStateAsUpdate(this.doc));
       if (this.recordCount >= this.compactAfterUpdates) await this.compact();
     } catch (error) {
       this.closeStore();
