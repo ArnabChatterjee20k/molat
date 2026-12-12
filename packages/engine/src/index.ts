@@ -1,4 +1,34 @@
+// Contract types.
 export * from "./model.ts";
 export * from "./operation.ts";
 export type * from "./schema.ts";
 export type * from "./editor-state.ts";
+
+// Schema.
+export { createSchema } from "./create-schema.ts";
+export type { Schema } from "./create-schema.ts";
+export { defaultSchema, defaultSchemaSpec } from "./default-schema.ts";
+export { validateDoc } from "./validate.ts";
+
+// Documents and blocks.
+export { createBlockId } from "./block-id.ts";
+export { blockHash, topLevelHash } from "./block-hash.ts";
+export { findBlock, findPlace, textBlocks } from "./doc-index.ts";
+export { contentLength, contentText, normalizeContent, sliceContent } from "./inline.ts";
+export { checkPoint, checkSelection, mapPoint, mapSelection } from "./selection.ts";
+
+// Operations.
+export { applyOperation, invertOperation, invertOperations } from "./apply-operation.ts";
+export type { AppliedOperation } from "./apply-operation.ts";
+
+// State, transactions, history.
+export { applyTransaction, createDoc, createState, normalizeDoc } from "./state.ts";
+export type { AppliedTransaction, ApplyOptions, EditorState, StateOptions } from "./state.ts";
+export { HISTORY_DEPTH, TYPING_GROUP_DELAY } from "./history.ts";
+export type { History, HistoryEntry } from "./history.ts";
+
+// Commands and the headless editor.
+export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
+export type { CommandArgs, CommandName } from "./commands.ts";
+export { createEditor } from "./editor.ts";
+export type { Editor, EditorOptions } from "./editor.ts";
