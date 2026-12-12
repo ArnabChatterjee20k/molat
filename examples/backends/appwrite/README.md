@@ -39,7 +39,7 @@ This gives one workspace with readers and editors. Access per document (for exam
 
 **Storage bucket `assets`**: file security on, create for `label:molat-member`, a maximum file size, and the extensions you accept.
 
-**Presences** need no setup. Each log is readable by `label:molat-member`. The presence channel ignores any log that isn't: Appwrite lets a user grant only roles they hold, so such a log may come from a signed-in user who isn't a member. It also shows at most 8 peers per user (`maxPeersPerActor`), the most recently updated, so one user's flood of logs can't bury the others.
+**Presences** need no setup. Each log is readable by `label:molat-member`. The presence channel ignores any log that isn't: Appwrite lets a user grant only roles they hold, so such a log may come from a signed-in user who isn't a member. It also shows at most 8 peers per user (`maxPeersPerActor`), the most recently updated, so one user's flood of logs can't bury the others. That cap limits what is shown, not what is listed: see the list ceiling under Known limits.
 
 ## How it keeps the rules
 
@@ -65,6 +65,7 @@ A hosted backend can't be crashed, restored or have its clock moved from a test,
 ## Known limits
 
 - **Realtime fans out per table.** Every subscribed client receives every update row it may read, not only those of its own document, and drops the others. The SDK can pass Realtime queries (`Query.equal("documentId", ...)`) to filter on the server, if your Appwrite version supports them.
+- **The presence list reads at most 1000 logs.** Each list reads at most 10 pages of 100 presence logs across the whole project, not only the document's own (`listAll` in `src/presence-channel.ts`). A project with more live logs than that, which one member can cause alone by writing many logs, leaves the rest out of every list. A peer whose log is past the ceiling still arrives through Realtime on its next publish, within 15 s, and is missed only while Realtime is down or before its socket opens. For a larger project, filter the list by document (a `Query.equal` on the metadata, if your Appwrite version supports it) or cap logs per user on the server, for example with an Appwrite Function.
 - **Realtime with a JWT** puts the JWT in the socket URL, which is how the SDK works. In the browser, prefer the session cookie (a custom domain for your Appwrite endpoint), which keeps credentials out of URLs.
 - **Mocked in CI.** CI runs the kit against `test/mock-appwrite.ts`, which serves only the calls these adapters make, with Appwrite's paths, response shapes, error types and permission rules. Running the kit against a real project is issue #175. Until then, run your own check against a project set up as above before relying on this example.
 
