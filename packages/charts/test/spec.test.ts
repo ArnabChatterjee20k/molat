@@ -64,7 +64,7 @@ describe("chart spec", () => {
   it("refuses a long sparse array in an unknown field quickly, with ChartError", () => {
     const sparse = (length: number) => ({ version: 1, type: "line", future: { list: new Array(length) } });
     codeOf(sparse(1e6));
-    for (const length of [1e8]) {
+    for (const length of [1e8, 2 ** 32 - 1]) {
       const started = performance.now();
       expect(codeOf(sparse(length))).toBe("invalid_spec");
       expect(performance.now() - started).toBeLessThan(timeBudgetMs());

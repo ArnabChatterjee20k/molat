@@ -228,7 +228,11 @@ function plainJson(value: unknown, path: string, budget: KeptBudget, depth: numb
     spendCharacters(value.length, budget);
     return value;
   }
-  if (Array.isArray(value)) return value.map((item, i) => plainJson(item, `${path}[${i}]`, budget, depth + 1));
+  if (Array.isArray(value)) {
+    // `map` skips holes but walks the whole length, so a sparse array must fit the budget by its length.
+    if (value.length > budget.nodes) throw invalid(`The spec's unknown fields hold more than ${MAX_KEPT_NODES} values.`);
+    return value.map((item, i) => plainJson(item, `${path}[${i}]`, budget, depth + 1));
+  }
   const prototype = typeof value === "object" ? Object.getPrototypeOf(value) : undefined;
   if (prototype === Object.prototype || prototype === null) {
     const copy: Record<string, unknown> = {};
