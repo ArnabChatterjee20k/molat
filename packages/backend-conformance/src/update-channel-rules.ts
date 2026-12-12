@@ -377,6 +377,33 @@ const statedLimit: UpdateRule = {
   },
 };
 
+const tooBigIsTooLarge: UpdateRule = {
+  id: "too-big-is-too-large",
+  title: "an update too big for the backend is refused as too-large, without the channel going offline",
+  appliesTo: (subject) => subject.maxUpdateBytes !== undefined,
+  async check(subject, context) {
+    const documentId = context.documentId();
+    const writer = await replica(subject, documentId, context);
+    await waitForStatus(writer.channel, (s) => s.state === "online", "the channel should come online", context.timeoutMs);
+    const states: string[] = [];
+    const stop = writer.channel.onStatus((status) => states.push(status.state));
+    writer.text.insert(0, "y".repeat(subject.maxUpdateBytes! + 1));
+    const refusal = writer.channel.send(writer.made.at(-1)!).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    const error = await settles(refusal, "send of an update over the limit", context.timeoutMs);
+    expectThat(
+      isBackendError(error) && error.kind === "too-large",
+      `an update over the limit was refused with ${isBackendError(error) ? error.kind : String(error)}, not too-large; an editor told offline reconnects and sends it again, forever`,
+    );
+    await sleep(20);
+    stop();
+    expectThat(!states.includes("offline"), `an update over the limit took the channel ${states.join(" → ")}; it must stay online and report too-large`);
+    writer.close();
+  },
+};
+
 const compactionChecked: UpdateRule = {
   id: "compaction-checked",
   title: "compact needs edit access and a cursor issued for this document, and changes nothing when refused",
@@ -421,4 +448,5 @@ export const updateChannelRules: readonly UpdateRule[] = [
   readOnly,
   unauthorized,
   statedLimit,
+  tooBigIsTooLarge,
 ];

@@ -79,6 +79,7 @@ export type Flaw =
   | "plain-errors"
   | "read-only-hidden"
   | "oversize-accepted"
+  | "too-big-as-offline"
   | "unauthorized-as-forbidden"
   | "echoes-self"
   | "publishes-out-of-order"
@@ -273,6 +274,13 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       if (this.isClosed) return this.afterClose();
       const refused = refusal(this.actor, this.documentId, "edit");
       if (refused) throw refused;
+      if (update.byteLength > maxUpdateBytes && has("too-big-as-offline")) {
+        // As if a WebSocket close 1009 were reported as a dropped connection.
+        const dropped = new BackendError("offline", "connection closed");
+        this.setStatus({ state: "offline", error: dropped });
+        this.connect();
+        throw dropped;
+      }
       if (update.byteLength > maxUpdateBytes && !has("oversize-accepted")) throw new BackendError("too-large", "update over the size limit");
       const log = logOf(this.documentId);
       if (has("limit-counts-total") && log.totalBytes + update.byteLength > maxUpdateBytes) throw new BackendError("too-large", "document over the size limit");

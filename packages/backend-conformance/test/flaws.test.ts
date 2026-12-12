@@ -30,6 +30,7 @@ const caughtBy: readonly [Flaw, Contract, string][] = [
   ["oversize-accepted", "updates", "stated-limit"],
   ["limit-unstated", "updates", "stated-limit"],
   ["limit-counts-total", "updates", "stated-limit"],
+  ["too-big-as-offline", "updates", "too-big-is-too-large"],
   ["echoes-self", "presence", "sees-others"],
   ["publishes-out-of-order", "presence", "latest-wins"],
   ["actor-from-state", "presence", "identity"],
