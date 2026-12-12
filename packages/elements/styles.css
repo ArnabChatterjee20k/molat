@@ -517,3 +517,7 @@ molat-toolbar .molat-bar {
     animation: none;
   }
 }
+
+molat-editor {
+  display: block;
+}
