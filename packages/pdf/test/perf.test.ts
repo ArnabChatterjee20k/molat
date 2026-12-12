@@ -2,6 +2,7 @@ import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { Block } from "@molat/engine";
 import { exportPdf, maxImageWork } from "../src/index.ts";
+import { deflate, inflate } from "../src/flate.ts";
 import { readImageHeader } from "../src/image.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
 import { bold, codeBlock, doc, h, image, li, link, p, quote, task, tasks, text, ul } from "./kit.ts";
@@ -64,6 +65,30 @@ function noisyPng(width: number, height: number, colorType: 0 | 2 | 3 | 6, depth
   ]);
 }
 
+/** Pseudo-random bytes, the same every run. */
+function noise(length: number, seed = 1): Uint8Array {
+  const bytes = new Uint8Array(length);
+  for (let i = 0, x = seed; i < length; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) >>> 0;
+    bytes[i] = x >>> 24;
+  }
+  return bytes;
+}
+
+/** Deflates and inflates `bytes` the way an export does, then reads every byte once, as decoding pixels does. */
+async function referenceWork(bytes: Uint8Array): Promise<number> {
+  const back = (await inflate(await deflate(bytes), bytes.length))!;
+  let sum = 0;
+  for (let i = 0; i < back.length; i++) sum = (Math.imul(sum, 31) + back[i]!) | 0;
+  return sum;
+}
+
+/**
+ * The reference's ns a byte on the slowest CI runner on record. The check scales the slowest format to it, so it
+ * holds the budget to 10 seconds on that runner whatever runner the test lands on.
+ */
+const slowRunnerReferenceNs = 30;
+
 describe("performance", () => {
   it("spends no more than 10 seconds on CI on maxImageWork units of the slowest format, or of a mix", async () => {
     // The costliest content (noise) in each costly format, plus many tiny images for the fixed cost per image.
@@ -92,24 +117,42 @@ describe("performance", () => {
         run: () => exportPdf(doc(...sameBlocks), { loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) }),
       })),
     ];
+    // The reference: a fixed amount of the work an export does most of (deflate, inflate, a pass over each byte),
+    // timed in the same rounds, so the check can tell a slow decoder from a slow runner.
+    const referenceBytes = noise(1 << 20);
+    runs.push({ units: referenceBytes.length, run: () => referenceWork(referenceBytes) });
     // One untimed pass over everything first, so no format is timed while the code it runs is still being compiled.
-    // Then the best of several rounds, each timing every run once: a burst of load on a shared CI runner (another
-    // test file on the other worker) then slows one sample of each format, not every sample of one.
+    // Then the best of several rounds, each timing every run once in a shuffled order (seeded, so every run of the
+    // test uses the same orders): a burst of load on a shared CI runner (another test file on the other worker) then
+    // slows one sample of each format, not every sample of one, and no run always follows the same one.
     const fastest = runs.map(() => Infinity);
+    const order = runs.map((_, index) => index);
+    let seed = 213;
     for (let round = 0; round <= (process.env.CI ? 5 : 1); round++) {
-      for (const [index, { run }] of runs.entries()) {
+      for (let i = order.length - 1; i > 0; i--) {
+        seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+        const j = seed % (i + 1);
+        [order[i], order[j]] = [order[j]!, order[i]!];
+      }
+      for (const index of order) {
         const start = performance.now();
-        await run();
+        await runs[index]!.run();
         if (round > 0) fastest[index] = Math.min(fastest[index]!, performance.now() - start);
       }
     }
-    const [nsPerUnit = Infinity, ...formats] = runs.map((run, index) => (fastest[index]! * 1e6) / run.units);
+    const nsPerRun = runs.map((run, index) => (fastest[index]! * 1e6) / run.units);
+    const referenceNs = nsPerRun.pop()!;
+    const [nsPerUnit = Infinity, ...formats] = nsPerRun;
     const slowest = Math.max(nsPerUnit, ...formats);
     const perFormat = formats.map((ns, index) => `${names[index]} ${ns.toFixed(1)}`);
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
     console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${fastest[0]!.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
+    // The slowest format against the reference, then at the reference's speed on the slowest runner on record: the
+    // runner's own speed drops out, and the bound is still 10 seconds of real time on that runner.
+    const slowestOnSlowRunner = (slowest / referenceNs) * slowRunnerReferenceNs;
+    console.log(`reference: ${referenceNs.toFixed(2)} ns a byte; slowest format ${(slowest / referenceNs).toFixed(2)} references a unit, ${slowestOnSlowRunner.toFixed(1)} ns a unit on the slow runner, so maxImageWork would take ${((maxImageWork * slowestOnSlowRunner) / 1e9).toFixed(1)} s there`);
     // Checked on CI, where maxImageWork is calibrated; a shared local machine only reports the numbers.
-    if (process.env.CI) expect((maxImageWork * slowest) / 1e9).toBeLessThan(10);
+    if (process.env.CI) expect((maxImageWork * slowestOnSlowRunner) / 1e9).toBeLessThan(10);
   });
 
   it("exports a 200-block document with embedded fonts quickly", async () => {
