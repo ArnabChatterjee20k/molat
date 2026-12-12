@@ -37,7 +37,7 @@ Every agent posts as the same GitHub account, so authorship can't tell a builder
 5. **Start new work** while fewer than 6 builder subagents are running: the highest-priority backlog issues whose dependencies are merged. One issue, one branch, one PR. Set `status: in-progress`.
 6. **File what you find.** Every out-of-scope finding or follow-up becomes an issue with a priority and area label, linked from the PR thread.
 
-**When to stop:** run passes until a pass does nothing in steps 2–5, or 6 hours have passed, whichever comes first. Then post a short summary comment on the pinned coordination issue if one exists (merged, opened, blocked) and stop.
+**When to stop:** run passes until a pass does nothing in steps 2–5 **and** nothing is in flight (no builder or reviewer subagent still running, no CI pending on a PR you are tracking), or 6 hours have passed, whichever comes first. Then post a short summary comment on the pinned coordination issue if one exists (merged, opened, blocked) and stop.
 
 ## Rules for every agent you start
 

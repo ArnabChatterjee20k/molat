@@ -97,7 +97,7 @@ A PR is not done until all of these are true on the current head:
 - Every "out of scope" item has a GitHub issue, linked in the PR.
 - The issue has the `status: in-review` label and the PR body says `Closes #N`.
 
-An agent does not hand back before this unless it is blocked (see §9). "CI still running, check on your side" is not a hand-back.
+An agent does not hand back before this unless it is blocked (see §9). The one exception is the independent review: the coordinator starts it after the builder hands back, so a builder hands back once CI is green and its own `agent-reviewer` pass is S. "CI still running, check on your side" is not a hand-back.
 
 ### Monitoring
 
