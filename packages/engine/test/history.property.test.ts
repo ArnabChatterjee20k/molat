@@ -1,0 +1,196 @@
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { applyTransaction, createState, runCommand, textBlocks, undo } from "../src/index.ts";
+import type { Actor, Block, EditorState } from "../src/index.ts";
+import { replay } from "../src/commands.ts";
+import { parse } from "./doc-text.ts";
+
+const user: Actor = { kind: "user", id: "ann" };
+const agent: Actor = { kind: "agent", id: "writer" };
+
+function randomFrom(seed: number) {
+  let state = seed >>> 0 || 1;
+  const next = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 4294967296;
+  };
+  return {
+    int: (max: number) => Math.floor(next() * (max + 1)),
+    pick: <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!,
+    chance: (p: number) => next() < p,
+  };
+}
+
+const textOf = (block: Block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
+const allText = (state: EditorState) => [...textBlocks(state.doc)].map(textOf).join("");
+
+function must(result: { ok: true; value: { state: EditorState } } | { ok: false; error: { code: string; message: string } }): EditorState {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value.state;
+}
+
+describe("undo per actor (property)", () => {
+  it("undoing all of the user's steps removes exactly the user's edits and keeps everything the agent wrote", () => {
+    fc.assert(
+      fc.property(fc.integer(), fc.integer({ min: 1, max: 40 }), (seed, steps) => {
+        const r = randomFrom(seed);
+        // Digits are the starting text, lowercase is typed by the user, uppercase is inserted by the agent.
+        let state = createState({ doc: parse("<p>0123</p><p>456</p><p>789</p>").doc });
+        const initial = allText(state);
+        const agentLetters: string[] = [];
+        let agentSplit = false;
+        let time = 0;
+        for (let i = 0; i < steps; i++) {
+          time += r.pick([50, 100, 400, 2000]);
+          const blocks = [...textBlocks(state.doc)];
+          const block = r.pick(blocks);
+          const offset = r.int(textOf(block).length);
+          if (r.chance(0.5)) {
+            const caret = { blockId: block.id, offset };
+            state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
+            const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward"] as const);
+            const result = runCommand(state, command, command === "insertText" ? { text: r.pick(["a", "b", "cd"]) } : undefined, user, { time });
+            if (result.ok) state = result.value.state;
+            else expect(result.error.code).toBe("command_not_applicable");
+          } else {
+            const letter = String.fromCharCode(65 + (i % 26));
+            agentLetters.push(letter);
+            const splits = !r.chance(0.8);
+            agentSplit ||= splits;
+            const ops = !splits
+              ? [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }]
+              : [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }, { type: "split_block" as const, blockId: block.id, offset, newBlockId: `s${i}` }];
+            state = must(applyTransaction(state, { ops, actor: agent }, { time }));
+          }
+        }
+        for (let guard = 0; ; guard++) {
+          expect(guard).toBeLessThan(500);
+          const undone = undo(state, user, { time: (time += 1000) });
+          if (!undone.ok) {
+            expect(undone.error.code).toBe("nothing_to_undo");
+            break;
+          }
+          state = undone.value.state;
+        }
+        const text = allText(state);
+        const sorted = (s: string) => [...s].sort().join("");
+        // None of the user's text is left, and all of the agent's is.
+        expect(text.replace(/[a-z]/g, "")).toBe(text);
+        expect(sorted(text.replace(/[^A-Z]/g, ""))).toBe(sorted(agentLetters.join("")));
+        // The starting text is back. Its order is exact unless the agent split blocks: then a merge
+        // the user undoes may have had its text spread over several blocks by the agent.
+        if (agentSplit) expect(sorted(text.replace(/[A-Z]/g, ""))).toBe(sorted(initial));
+        else expect(text.replace(/[A-Z]/g, "")).toBe(initial);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  }, 60_000);
+});
+
+describe("history performance", () => {
+  // Timing bounds are for local runs; CI machines vary too much.
+  it.skipIf(!!process.env.CI)("typing stays fast while an agent has 200 steps of 200 ops", () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 2000; i++) blocks.push({ id: `p${i}`, type: "paragraph", content: [{ text: `Paragraph ${i}.` }] });
+    let state = createState({ doc: { blocks }, selection: { kind: "text", anchor: { blockId: "p0", offset: 0 }, head: { blockId: "p0", offset: 0 } } });
+    for (let s = 0; s < 200; s++) {
+      const ops = [];
+      for (let o = 0; o < 200; o++) ops.push({ type: "insert_inline" as const, blockId: `p${1 + ((s * 7 + o) % 1999)}`, offset: 0, inlines: [{ text: "a" }] });
+      state = must(applyTransaction(state, { ops, actor: agent }, { time: s * 1000 }));
+    }
+    const times: number[] = [];
+    for (let i = 0; i < 200; i++) {
+      const start = performance.now();
+      const typed = runCommand(state, "insertText", { text: "x" }, user, { time: 300_000 + i * 50 });
+      if (!typed.ok) throw new Error(typed.error.message);
+      state = typed.value.state;
+      times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    const p95 = times[Math.floor(times.length * 0.95)]!;
+    expect(p95).toBeLessThan(8);
+    // Undo maps the step past everything after it, only when it runs: here a 100-keystroke typing
+    // step past 40,000 agent ops. A one-off action, so the bound is looser than for a keystroke.
+    for (let s = 0; s < 200; s++) {
+      const ops = [];
+      for (let o = 0; o < 200; o++) ops.push({ type: "insert_inline" as const, blockId: `p${1 + ((s * 7 + o) % 1999)}`, offset: 0, inlines: [{ text: "b" }] });
+      state = must(applyTransaction(state, { ops, actor: agent }, { time: 400_000 + s }));
+    }
+    // Undo is a pure function of the state: the fastest of three runs keeps machine noise out.
+    let undoTime = Infinity;
+    for (let run = 0; run < 3; run++) {
+      const start = performance.now();
+      must(undo(state, user));
+      undoTime = Math.min(undoTime, performance.now() - start);
+    }
+    expect(undoTime).toBeLessThan(250);
+    console.log(`typing p95 ${p95.toFixed(2)} ms with 200x200 agent history; undo past 40,000 agent ops ${undoTime.toFixed(1)} ms`);
+    // Undo still works, and undoes all the typing in its groups.
+    while (undo(state, user).ok) state = must(undo(state, user));
+    expect(textOf(state.doc.blocks[0]!)).toBe("Paragraph 0.");
+  });
+
+  it("the direct path for steps nothing touched since gives what mapping through everything gives", () => {
+    fc.assert(
+      fc.property(fc.integer(), fc.integer({ min: 1, max: 30 }), (seed, steps) => {
+        const r = randomFrom(seed);
+        let state = createState({ doc: parse("<p>0123</p><p>456</p><p>789</p>").doc });
+        let time = 0;
+        const both = (mode: "undo" | "redo") => {
+          const auto = replay(state, user, mode, { time });
+          const mapped = replay(state, user, mode, { time }, "mapped");
+          expect(auto.ok).toBe(mapped.ok);
+          if (!auto.ok || !mapped.ok) return null;
+          expect(auto.value.state.doc).toEqual(mapped.value.state.doc);
+          expect(auto.value.state.selection).toEqual(mapped.value.state.selection);
+          return auto.value.state;
+        };
+        for (let i = 0; i < steps; i++) {
+          time += r.pick([50, 100, 400, 2000]);
+          const blocks = [...textBlocks(state.doc)];
+          const block = r.pick(blocks);
+          const offset = r.int(textOf(block).length);
+          const roll = r.int(9);
+          if (roll === 0) {
+            // A step away from the caret: the user adds a block at the end with the caret elsewhere.
+            const caret = { blockId: block.id, offset };
+            state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
+            const block2 = { id: `u${i}`, type: "paragraph", content: [{ text: "u" }] };
+            state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: state.doc.blocks.length, block: block2 }], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }, { time }));
+          } else if (roll <= 3) {
+            const caret = { blockId: block.id, offset };
+            state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
+            const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward", "splitBlock"] as const);
+            const result = runCommand(state, command, command === "insertText" ? { text: r.pick(["a", "b", "cd"]) } : undefined, user, { time });
+            if (result.ok) state = result.value.state;
+          } else if (roll === 6 && textOf(block).length > offset) {
+            // The agent removes a range, which collapses positions inside it until it is undone.
+            const length = 1 + r.int(textOf(block).length - offset - 1);
+            state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: block.id, offset, length }], actor: agent }, { time }));
+          } else if (roll <= 6) {
+            const letter = String.fromCharCode(65 + (i % 26));
+            const ops = r.chance(0.8)
+              ? [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }]
+              : [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }, { type: "split_block" as const, blockId: block.id, offset, newBlockId: `s${i}` }];
+            state = must(applyTransaction(state, { ops, actor: agent }, { time }));
+          } else if (roll === 9 && r.chance(0.5)) {
+            // The agent undoes its own last step, so later links mirror each other.
+            const undone = undo(state, agent, { time });
+            if (undone.ok) state = undone.value.state;
+          } else {
+            state = both(roll === 7 ? "undo" : "redo") ?? state;
+          }
+        }
+        for (let guard = 0; guard < 100; guard++) {
+          const next = both("undo");
+          if (!next) break;
+          state = next;
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});

@@ -1,6 +1,6 @@
 ---
 name: engineering-workflow
-description: How to run engineering work end to end in the Molat repo: track tasks on the file-based board, hand them to subagents, open small tested PRs with plain-language descriptions, follow CI and review findings until the PR is clean, and debug with evidence (reproduce first, red → green). Use for any coding, bug-fixing, auditing or PR work in this repo, and when coordinating subagents across several PRs.
+description: How to run engineering work end to end in the Molat repo: track tasks in GitHub Issues, hand them to subagents, open small tested PRs with plain-language descriptions, follow CI and review findings until the PR is clean, and debug with evidence (reproduce first, red → green). Use for any coding, bug-fixing, auditing or PR work in this repo, and when coordinating subagents across several PRs.
 ---
 
 # Engineering Workflow
@@ -9,18 +9,18 @@ The goal is not to open a PR. The goal is to do the thing correctly. More code i
 
 ## 1. Task queue: track, pick, delegate
 
-- Track all work on the **file-based board**. It lives outside git (the coordinator gives you its path) and is never committed. Anything you need to do or keep track of goes there as an issue file. The user may waive this for a task; follow that.
+- Track all work in **GitHub Issues** on this repo. Anything you need to do or keep track of goes there as an issue. The user may waive this for a task; follow that.
 - One issue = one unit of work: one PR, finding or problem, with its description and solution attached.
-- Split big tasks into sub-issues that name their parent in `parent:`.
-- Before filing, check whether the issue already exists. If it does, reference it instead of filing a duplicate.
-- Move the issue as it progresses by changing `status:`: backlog → in-progress → in-review → done.
+- Split big tasks into sub-issues; each one names its parent issue (`Parent: #N`) in its body.
+- Before filing, search existing issues (`gh issue list --search`). If one exists, reference it instead of filing a duplicate.
+- Move the issue as it progresses with its status label: `status: backlog` → `status: in-progress` → `status: in-review`, and close it when the PR merges (put `Closes #N` in the PR body so GitHub closes it). Also label priority (`P0`–`P3`) and area (`area: <name>`: a package or a topic such as `repo` or `docs`; see `gh label list`). A stacked PR doesn't close its issue when it merges into its parent branch, because GitHub only closes issues on merges into `main`: leave the issue `status: in-review` until the stack reaches `main`.
 - Hand tasks to subagents to get more done at once.
 
 ### Subagent brief
 
 Every brief includes:
 
-- the issue file and the goal;
+- the GitHub issue number and the goal;
 - what is already ruled out;
 - the worktree path and branch to use;
 - the definition of done (§5) and the disclosure rules (§6);
@@ -74,12 +74,12 @@ A rename is done only when it covers every call site, doc, test name and the PR 
 
 The description explains the change to a reviewer who has not read the code. Start with "Stacked on #<n>." when the PR is stacked. Then these sections, skipping any that do not apply:
 
-- **Issue / Description**: what is wrong or missing, and the board issue id.
+- **Issue / Description**: what is wrong or missing, and `Closes #N` for its issue.
 - **Solution**: what changed and why this approach.
 - **Schema**: every database or storage schema change: attributes, indexes, migrations, whether a migration can run twice safely.
 - **Interfaces**: every new class, interface or public function: where it lives (short file tree), its signature, a short usage example, and how a future implementation plugs in when that's the point of it.
 - **Environment variables**: a table of every new env var: variable, purpose, default, where it is set, and what happens when it is missing.
-- **Known open points**: limits or follow-ups, stated plainly, each with its board issue.
+- **Known open points**: limits or follow-ups, stated plainly, each with its GitHub issue.
 - **Tests**: what covers the change, including the regression test and the red run that proved it.
 - **Benchmarks**: only when performance is affected.
 
@@ -93,8 +93,8 @@ A PR is not done until all of these are true on the current head:
 
 - CI is green, or every failure is proven to be infra and has been re-run.
 - A review has been run with the **`agent-reviewer` skill** on the current head and graded **S-tier** (only info-level findings left open). Every finding is fixed or answered with evidence, and the verdict is posted on the PR as a comment. Anything below S means another fix-and-review round. UI changes also get a review against `emil-design-eng` (Before / After / Why table).
-- Every "out of scope" item has a board issue file, named in the PR.
-- The issue file's `status` is `in-review` and it links the PR.
+- Every "out of scope" item has a GitHub issue, linked in the PR.
+- The issue has the `status: in-review` label and the PR body says `Closes #N`.
 
 An agent does not hand back before this unless it is blocked (see §9). "CI still running, check on your side" is not a hand-back.
 
@@ -110,7 +110,7 @@ For every finding, from a human, a bot or a review skill:
 2. **If it's valid**, fix it, push the fix and say what changed.
 3. **If it's not valid**, explain why with evidence.
 
-Before posting a rebuttal, check every factual claim in it against code, config or docs. If a finding is real but out of scope, file the board issue in the same step and name it. If an earlier reply turns out to be wrong, post a correction.
+Before posting a rebuttal, check every factual claim in it against code, config or docs. If a finding is real but out of scope, file the GitHub issue in the same step and link it. If an earlier reply turns out to be wrong, post a correction.
 
 ## 6. Disclosure: security work in public
 
