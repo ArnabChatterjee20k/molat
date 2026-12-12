@@ -231,13 +231,14 @@ export const maxImageBytes = 128 * 1024 * 1024;
 /**
  * Work one export spends on images, in the units of `imageWork`. CI runners differ in speed by more than 2x: the
  * slowest format has read from 6.4 to 15.6 ns a unit there (#213, #218), the worst being 9.4 seconds at this budget.
- * So perf.test.ts times the slowest format against a reference workload in the same rounds (0.27 to 0.28 references
- * a unit locally and on CI) and scales it to the reference's speed on the slowest runner on record (56 ns a byte, the
- * speed at which that ratio reads 15.6 ns a unit): about 9.4 seconds, a 6% margin under the 10 seconds it fails at,
- * whatever runner it lands on. It is above every single PNG `maxPixels` allows (at most about 570 million units, for
- * 16-bit RGBA Adam7), and fits two 4000 × 3000 RGBA photos (264 million units each) or eight opaque RGB ones (about
- * 70 million). PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are copied as they are,
- * so they cost nothing here.
+ * So perf.test.ts times the slowest format against a reference workload in the same rounds and scales it to the
+ * reference's speed on the slowest runner on record (56 ns a byte, the speed at which a ratio of 0.28 reads 15.6 ns a
+ * unit). On CI that ratio read 0.28, 0.27 and 0.22 (#218: 7.3 to 9.4 seconds at this budget, while the runners' own
+ * speed varied 1.4x), so the worst reading leaves a 6% margin under the 10 seconds the check fails at.
+ * Any one PNG `maxPixels` allows fits in it (4096 × 4096 16-bit RGBA Adam7 is about 570 million units), except a strip
+ * one pixel wide (604 million at most). It fits two 4000 × 3000 RGBA photos (264 million units each) or eight opaque
+ * RGB ones (about 70 million). PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are
+ * copied as they are, so they cost nothing here.
  */
 export const maxImageWork = 600_000_000;
 /** Images embedded in one export, PNG and JPEG together; the rest are placeholders reported with `over_budget`. */
