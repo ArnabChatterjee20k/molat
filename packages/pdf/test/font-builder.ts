@@ -15,6 +15,8 @@ export interface TestFontSpec {
   /** OS/2 embedding bits; 0 is installable. */
   readonly fsType?: number;
   readonly unitsPerEm?: number;
+  /** Replaces the format 12 subtable's groups: [first code point, last code point, first glyph]. */
+  readonly cmapGroups?: readonly (readonly [number, number, number])[];
 }
 
 /** Printable ASCII, one glyph each, 500 units wide (space 250). */
@@ -95,7 +97,7 @@ export function buildTestFont(spec: TestFontSpec): Uint8Array {
 
   const tables: Record<string, Uint8Array> = {
     "OS/2": bytesOf(os2),
-    cmap: cmapTable(mapping),
+    cmap: cmapTable(mapping, spec.cmapGroups),
     glyf,
     head: bytesOf(head),
     hhea: bytesOf(hhea),
@@ -147,8 +149,9 @@ function compositeGlyph(parts: readonly number[]): Uint8Array {
 }
 
 /** A cmap with a format 4 subtable for the BMP and a format 12 subtable for everything. */
-function cmapTable(mapping: Map<number, number>): Uint8Array {
+function cmapTable(mapping: Map<number, number>, groups?: TestFontSpec["cmapGroups"]): Uint8Array {
   const entries = [...mapping].sort(([a], [b]) => a - b);
+  const groupList = groups ?? entries.map(([cp, glyph]) => [cp, cp, glyph] as const);
   const bmp = entries.filter(([cp]) => cp <= 0xfffe);
   const segments = [...bmp.map(([cp, glyph]) => ({ start: cp, end: cp, delta: (glyph - cp) & 0xffff })), { start: 0xffff, end: 0xffff, delta: 1 }];
   const segCount = segments.length;
@@ -162,13 +165,13 @@ function cmapTable(mapping: Map<number, number>): Uint8Array {
     format4.setUint16(16 + segCount * 4 + i * 2, segment.delta);
     format4.setUint16(16 + segCount * 6 + i * 2, 0);
   });
-  const format12 = new DataView(new ArrayBuffer(16 + entries.length * 12));
+  const format12 = new DataView(new ArrayBuffer(16 + groupList.length * 12));
   format12.setUint16(0, 12);
   format12.setUint32(4, format12.byteLength);
-  format12.setUint32(12, entries.length);
-  entries.forEach(([cp, glyph], i) => {
-    format12.setUint32(16 + i * 12, cp);
-    format12.setUint32(20 + i * 12, cp);
+  format12.setUint32(12, groupList.length);
+  groupList.forEach(([first, last, glyph], i) => {
+    format12.setUint32(16 + i * 12, first);
+    format12.setUint32(20 + i * 12, last);
     format12.setUint32(24 + i * 12, glyph);
   });
   const header = new DataView(new ArrayBuffer(4 + 2 * 8));

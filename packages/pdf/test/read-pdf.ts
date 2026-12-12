@@ -122,3 +122,21 @@ export function rawObjects(bytes: Uint8Array): { id: number; dict: string; strea
   }
   return objects;
 }
+
+/** The content stream of each page, decompressed, as text. */
+export function pageContents(bytes: Uint8Array): string[] {
+  const objects = rawObjects(bytes);
+  return objects
+    .filter((object) => object.dict.startsWith("<</Type /Page "))
+    .map((page) => {
+      const id = Number(/\/Contents (\d+) 0 R/.exec(page.dict)![1]);
+      return latin1(objects.find((object) => object.id === id)!.stream!);
+    });
+}
+
+/** The dictionaries of the image objects (soft masks included). */
+export function imageObjects(bytes: Uint8Array): string[] {
+  return rawObjects(bytes)
+    .filter((object) => object.dict.includes("/Subtype /Image"))
+    .map((object) => object.dict);
+}

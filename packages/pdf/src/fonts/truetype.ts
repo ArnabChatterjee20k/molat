@@ -152,6 +152,12 @@ function readCmap(view: DataView, cmap: TableEntry, label: string): (codePoint: 
   }
   if (!best) throw new PdfFontError(`${label}: no Unicode character map (cmap format 4 or 12)`);
   const map = new Map<number, number>();
+  // Overlapping ranges could make a damaged font map billions of entries; no real font maps more than every code point.
+  let budget = 0x110000;
+  const spend = (count: number) => {
+    budget -= Math.max(0, count);
+    if (budget < 0) throw new PdfFontError(`${label}: the character map is larger than Unicode`);
+  };
   const at = best.offset;
   if (view.getUint16(at) === 12) {
     const groups = view.getUint32(at + 12);
@@ -160,6 +166,7 @@ function readCmap(view: DataView, cmap: TableEntry, label: string): (codePoint: 
       const first = view.getUint32(group);
       const last = Math.min(view.getUint32(group + 4), 0x10ffff);
       const firstGlyph = view.getUint32(group + 8);
+      spend(last - first + 1);
       for (let cp = first; cp <= last; cp++) map.set(cp, firstGlyph + cp - first);
     }
   } else {
@@ -173,6 +180,7 @@ function readCmap(view: DataView, cmap: TableEntry, label: string): (codePoint: 
       const startCode = view.getUint16(starts + s * 2);
       const delta = view.getInt16(deltas + s * 2);
       const rangeOffset = view.getUint16(rangeOffsets + s * 2);
+      spend(end - startCode + 1);
       for (let cp = startCode; cp <= end && cp !== 0xffff; cp++) {
         let glyph: number;
         if (rangeOffset === 0) glyph = (cp + delta) & 0xffff;

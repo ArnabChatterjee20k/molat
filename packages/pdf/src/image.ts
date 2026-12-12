@@ -1,8 +1,6 @@
 // Images: data URLs, and PNG and JPEG files turned into what a PDF image object holds.
-
+// fromDataUrl is copied from @molat/convert's image.ts (open PR #3); the two merge into one module once both land.
 import { inflate } from "./flate.ts";
-
-// Copied in part from @molat/convert's image.ts (open PR #3); to be merged into one module once both land.
 
 /** An image's file contents and MIME type, e.g. `image/png`. */
 export interface ImageBytes {

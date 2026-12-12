@@ -75,7 +75,7 @@ describe("the sample document", () => {
     expect(pdf.figureAlts).toEqual(["A pixel"]);
 
     // Without font files, text uses the standard fonts, which are not embedded.
-    const fonts = rawObjects(bytes).filter((object) => object.dict.includes("/Type /Font"));
+    const fonts = rawObjects(bytes).filter((object) => /\/Type \/Font[ >]/.test(object.dict));
     expect(fonts.map((font) => /\/BaseFont \/(\S+)/.exec(font.dict)![1]).sort()).toEqual([
       "Courier",
       "Helvetica",
