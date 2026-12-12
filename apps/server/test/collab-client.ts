@@ -18,8 +18,8 @@ export class TestClient {
   readonly synced: Promise<void>;
   readonly closed: Promise<{ code: number; reason: string }>;
 
-  constructor(url: string) {
-    this.ws = new WebSocket(url);
+  constructor(url: string, protocols?: string[]) {
+    this.ws = new WebSocket(url, protocols);
     this.ws.binaryType = "nodebuffer";
     let markSynced: () => void;
     this.synced = new Promise((resolve) => (markSynced = resolve));
