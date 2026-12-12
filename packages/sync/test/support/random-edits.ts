@@ -1,6 +1,8 @@
 // Random operations that are valid for one replica's current Doc, for property tests.
 import type { Block, BlockId, Doc, Inline, Mark, Operation } from "@molat/engine";
 import type { Replica } from "./replicas.ts";
+import { applyOperations } from "./reference-applier.ts";
+import { testSchema } from "./schema.ts";
 
 // ---- Random valid operations against one replica's current Doc ------------------------------
 
@@ -75,15 +77,27 @@ const undoHistory = new WeakMap<Replica, Undo[]>();
 
 export function editRandomly(replica: Replica, seed: number, ids: IdSource): void {
   const pick = random(seed);
-  const opCount = 1 + pick(2);
+  const opCount = 1 + pick(3);
   const undos = undoHistory.get(replica) ?? [];
   undoHistory.set(replica, undos);
+  // Sometimes one local transaction holds several ops (as an undo batch or a command does),
+  // so blocks created and edited in the same transaction are covered.
+  const isBatch = pick(3) === 0;
+  let doc = replica.doc;
+  const batch: Operation[] = [];
   for (let i = 0; i < opCount; i++) {
-    const op = randomOperation(replica.doc, pick, ids, undos);
-    const undo = undoFor(replica.doc, op);
-    replica.edit([op]);
+    const op = randomOperation(doc, pick, ids, undos);
+    const undo = undoFor(doc, op);
+    if (isBatch) {
+      batch.push(op);
+      doc = applyOperations(doc, [op], testSchema);
+    } else {
+      replica.edit([op]);
+      doc = replica.doc;
+    }
     if (undo) undos.push(undo);
   }
+  if (batch.length > 0) replica.edit(batch);
 }
 
 function undoFor(doc: Doc, op: Operation): Undo | undefined {

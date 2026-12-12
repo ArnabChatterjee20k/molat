@@ -22,31 +22,42 @@ function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void
   switch (op.type) {
     case "insert_inline": {
       const block = find(root, op.blockId).block;
+      within(op, op.offset, textOf(block).length);
       block.content!.splice(op.offset, 0, ...toUnits(op.inlines));
       return;
     }
     case "remove_inline":
-      find(root, op.blockId).block.content!.splice(op.offset, op.length);
+      const content = textOf(find(root, op.blockId).block);
+      within(op, op.offset + op.length, content.length);
+      content.splice(op.offset, op.length);
       return;
     case "add_mark": {
       const overlaps = schema.marks[op.mark.type]?.allowsOverlap === true;
       const conflicts = (type: string): boolean =>
         type !== op.mark.type &&
         ((schema.marks[op.mark.type]?.excludes ?? []).includes(type) || (schema.marks[type]?.excludes ?? []).includes(op.mark.type));
-      for (const unit of find(root, op.blockId).block.content!.slice(op.from, op.to)) {
+      const content = textOf(find(root, op.blockId).block);
+      within(op, op.to, content.length);
+      for (const unit of content.slice(op.from, op.to)) {
         unit.marks = unit.marks.filter((mark) => !conflicts(mark.type) && (mark.type !== op.mark.type || (overlaps && !sameAttrs(mark.attrs, op.mark.attrs))));
         unit.marks.push(cleanMark(op.mark));
       }
       return;
     }
-    case "remove_mark":
-      for (const unit of find(root, op.blockId).block.content!.slice(op.from, op.to)) {
+    case "remove_mark": {
+      const content = textOf(find(root, op.blockId).block);
+      within(op, op.to, content.length);
+      for (const unit of content.slice(op.from, op.to)) {
         unit.marks = unit.marks.filter((mark) => mark.type !== op.markType || (op.attrs !== undefined && !sameAttrs(mark.attrs, op.attrs)));
       }
       return;
-    case "insert_block":
-      childrenOf(root, op.parentId).splice(op.index, 0, toMutable(op.block));
+    }
+    case "insert_block": {
+      const list = childrenOf(root, op.parentId);
+      within(op, op.index, list.length);
+      list.splice(op.index, 0, toMutable(op.block));
       return;
+    }
     case "remove_block": {
       const { list, index } = find(root, op.blockId);
       list.splice(index, 1);
@@ -55,7 +66,9 @@ function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void
     case "move_block": {
       const { list, index, block } = find(root, op.blockId);
       list.splice(index, 1);
-      childrenOf(root, op.parentId).splice(op.index, 0, block);
+      const target = childrenOf(root, op.parentId);
+      within(op, op.index, target.length);
+      target.splice(op.index, 0, block);
       return;
     }
     case "set_block": {
@@ -66,6 +79,7 @@ function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void
     }
     case "split_block": {
       const { list, index, block } = find(root, op.blockId);
+      within(op, op.offset, textOf(block).length);
       const tail = block.content!.splice(op.offset);
       const attrs = op.newBlockAttrs !== undefined ? op.newBlockAttrs : block.attrs;
       list.splice(index + 1, 0, { id: op.newBlockId, type: op.newBlockType ?? block.type, ...(attrs ? { attrs } : {}), content: tail });
@@ -78,6 +92,18 @@ function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void
       return;
     }
   }
+}
+
+/** Throws when an offset or index is past the end: a real engine rejects such an op. */
+function within(op: Operation, position: number, length: number): void {
+  if (!Number.isInteger(position) || position < 0 || position > length) {
+    throw new Error(`reference applier: ${op.type} reaches ${position}, past the end (${length}): ${JSON.stringify(op)}`);
+  }
+}
+
+function textOf(block: MutableBlock): Unit[] {
+  if (block.content === undefined) throw new Error(`reference applier: block ${block.id} has no text`);
+  return block.content;
 }
 
 function find(root: MutableBlock[], id: BlockId): { list: MutableBlock[]; index: number; block: MutableBlock } {
