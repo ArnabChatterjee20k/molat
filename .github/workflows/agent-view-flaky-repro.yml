@@ -20,3 +20,9 @@ jobs:
       - name: Editing specs and the probe, all projects in parallel, 30 repeats
         working-directory: apps/playground
         run: npx playwright test e2e/editing.spec.ts e2e/agent-view-probe.spec.ts --repeat-each=60 --retries=0 --reporter=line
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-results
+          path: apps/playground/test-results
+          retention-days: 7

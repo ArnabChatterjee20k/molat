@@ -40,7 +40,33 @@ test("Enter at the end makes an empty block that accepts typing", async ({ page 
   expect(await domBlocks(page)).toEqual(["one", "two", "three"]);
 });
 
-test("Backspace at a block start and Delete at a block end join blocks", async ({ page }) => {
+test("Backspace at a block start and Delete at a block end join blocks", async ({ page }, testInfo) => {
+  // TEMPORARY instrumentation for #102; removed before merge.
+  await page.evaluate(() => {
+    const w = window as unknown as { probeLog: string[]; molat: any };
+    w.probeLog = [];
+    const dom = () => {
+      const s = document.getSelection();
+      const n = s?.focusNode;
+      const name = n ? (n.nodeType === 3 ? `#text"${n.textContent}"` : (n as Element).tagName) : "null";
+      const blocks = [...document.querySelectorAll("[data-block-id]")].map((b) => `${b.getAttribute("data-block-id")}:${(b as any).checkVisibility?.({ contentVisibilityAuto: true })}`).join(",");
+      return `${name}@${s?.focusOffset} view=${JSON.stringify(w.molat.view.selectionFromDOM())} visible=[${blocks}]`;
+    };
+    for (const t of ["keydown", "beforeinput", "keyup"])
+      document.addEventListener(t, (e: any) => w.probeLog.push(`${performance.now().toFixed(1)} ${t} ${e.key ?? e.inputType ?? ""} dom=${dom()} model=${JSON.stringify(w.molat.controller.selection)}`), true);
+    document.addEventListener("selectionchange", () => w.probeLog.push(`${performance.now().toFixed(1)} selectionchange dom=${dom()}`), true);
+  });
+  try {
+    await joinBlocks(page);
+  } catch (error) {
+    const log = await page.evaluate(() => (window as any).probeLog.join("\n"));
+    console.log(`FAIL editing:43\n${log}`);
+    await testInfo.attach("probe-log", { body: log, contentType: "text/plain" });
+    throw error;
+  }
+});
+
+async function joinBlocks(page: import("@playwright/test").Page) {
   await select(page, ["p2", 0]);
   await page.keyboard.press("Backspace");
   expect(await docText(page)).toBe("onetwo");
@@ -50,7 +76,7 @@ test("Backspace at a block start and Delete at a block end join blocks", async (
   await page.keyboard.press("ArrowLeft");
   await page.keyboard.press("Delete");
   expect(await docText(page)).toBe("onetwo");
-});
+}
 
 test("Backspace deletes a selection across blocks", async ({ page }) => {
   await select(page, ["p1", 1], ["p2", 2]);
