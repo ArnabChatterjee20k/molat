@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 import { createEditor, defineBlock, fail, findPlace, ok } from "@molat/engine";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
-import { editorTextAdapter } from "../src/index.ts";
+import { editorTextAdapter, MolatSlashMenu } from "../src/index.ts";
 import { blockText } from "../src/doc-reading.ts";
 import { cleanup, mount, settle } from "./dom.ts";
 import { caret, createFakeController, paragraph } from "./fake-controller.ts";
@@ -250,6 +250,88 @@ describe("<molat-slash-menu> with custom blocks", () => {
     const { type, visibleItems } = await mountWithBlocks();
     await type("/vote");
     expect(visibleItems()).toEqual(["block:poll"]);
+  });
+
+  /** Mounts the menu with `blocks` set in the same task as the first connect, by `connect`, then drives it by keyboard. */
+  async function mountSameTurn(connect: (editor: ReturnType<typeof createEditor>, surface: HTMLElement) => HTMLElement) {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const editor = createEditor({ blocks: [poll, quiet], doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] } });
+    const root = document.createElement("div");
+    const surface = document.createElement("div");
+    surface.id = "surface";
+    surface.tabIndex = 0;
+    root.append(surface);
+    document.body.append(root);
+    const element = connect(editor, surface);
+    await settle();
+    surface.focus();
+    const type = async (text: string) => {
+      for (const char of text) {
+        editor.run("insertText", { text: char });
+        await settle();
+      }
+    };
+    const press = async (key: string) => {
+      surface.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      await settle();
+    };
+    const values = () => [...element.querySelectorAll("ui-trigger-menu-item"), ...document.querySelectorAll(".molat-slash-menu-content ui-trigger-menu-item")].map((item) => item.getAttribute("value"));
+    const duplicateWarnings = () => warn.mock.calls.filter((call) => String(call[0]).includes("Two items")).length;
+    return { editor, type, press, values, duplicateWarnings, restore: () => warn.mockRestore() };
+  }
+
+  async function expectKeyboardWorks(session: Awaited<ReturnType<typeof mountSameTurn>>) {
+    const { editor, type, press, duplicateWarnings, restore } = session;
+    try {
+      await type("/head");
+      await press("ArrowDown");
+      await press("Enter");
+      expect(editor.doc.blocks[0]).toMatchObject({ type: "heading", attrs: { level: 2 } });
+      await type("/vote");
+      await press("Enter");
+      expect(editor.doc.blocks.map((block) => block.type)).toEqual(["heading", "poll"]);
+      expect(duplicateWarnings()).toBe(0);
+    } finally {
+      restore();
+    }
+  }
+
+  test("blocks set in the same turn the menu connects keep ArrowDown and Enter working", async () => {
+    const session = await mountSameTurn((editor, surface) => {
+      const element = document.createElement("molat-slash-menu");
+      element.setAttribute("surface", "surface");
+      surface.parentElement!.append(element);
+      element.controller = editor;
+      element.blocks = [poll, quiet];
+      return element;
+    });
+    expect(new Set(session.values()).size).toBe(12);
+    await expectKeyboardWorks(session);
+  });
+
+  test("blocks set before the element is defined keep ArrowDown and Enter working", async () => {
+    const session = await mountSameTurn((editor, surface) => {
+      const tag = "early-slash-menu";
+      const element = document.createElement(tag) as MolatSlashMenu;
+      Object.assign(element, { surface, controller: editor, blocks: [poll, quiet] });
+      surface.parentElement!.append(element);
+      customElements.define(tag, class extends MolatSlashMenu {});
+      return element;
+    });
+    await expectKeyboardWorks(session);
+  });
+
+  test("setting blocks again replaces only the custom entries", async () => {
+    const { menu, type, items } = await mountWithBlocks();
+    const element = document.querySelector("molat-slash-menu")!;
+    const builtIn = items()[0];
+    element.blocks = [quiet];
+    element.blocks = [poll, poll];
+    await settle();
+    expect(items()[0]).toBe(builtIn);
+    expect(items().map((item) => item.getAttribute("value")).slice(-2)).toEqual(["image", "block:poll"]);
+    await type("/");
+    expect(menu.open).toBe(true);
   });
 
   test("choosing it removes /query and runs its command; one undo removes the block", async () => {
