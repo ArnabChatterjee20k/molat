@@ -1,6 +1,9 @@
 // Property: concurrent typing, splits and merges keep every character exactly once and in the
 // order its author saw it. Splits and merges only move block boundaries, so the text of the
 // whole document, read in order, behaves like one shared string.
+// Updates from one replica arrive in the order it sent them, as over a connection. (Yjs deletions
+// carry no dependencies, so a reordering network can show a later split before the merge it was
+// made after; replicas still converge, see convergence.test.ts, but not always to the intent.)
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import type { Block, Doc, Operation } from "@molat/engine";
@@ -71,10 +74,10 @@ describe("text intent under concurrent splits and merges", () => {
         const editing = new Editing();
 
         for (const s of steps) {
-          if (s.kind === "deliver") net.deliver(s.pick);
+          if (s.kind === "deliver") net.deliver(s.pick, true);
           else editing.edit(replicas[s.replica % count]!, s.choice, s.at, s.offset);
         }
-        net.settle(finalPicks);
+        net.settle(finalPicks, true);
 
         const expected = storedDoc(replicas[0]!);
         for (const replica of replicas) {

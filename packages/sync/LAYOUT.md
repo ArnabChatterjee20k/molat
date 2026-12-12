@@ -157,7 +157,12 @@ gets `set_block` plus a full text replace for that block.
   lost with it. Within one shared text nothing is copied.
 - A merge that deletes the boundary of a removed block lying between the two segments reveals
   text a third replica typed into that removed block at the same time, in the merged block.
-- Removed blocks leave their boundary embed behind (one item per removed text block).
+- Removed blocks leave their boundary embed behind (one item per removed text block), and every
+  merge within a shared text leaves the original's end marker inside the result (one item per merge).
+- Intent assumes each replica's updates arrive in the order it sent them, as over one connection.
+  Yjs deletions carry no dependencies, so a network that reorders one sender's updates can show a
+  split made after a merge before that merge; a merge done in that state copies text and can put
+  the split-off text out of reading order. Replicas still converge.
 - A split-off block shares the original's key, so a concurrent insert between them makes the next
   local insert re-key that run; if a peer splits one of them at the same time, its new block can
   sort by key rather than by text.

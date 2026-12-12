@@ -425,3 +425,39 @@ describe("text lengths after a block is created and edited in one local transact
     }
   });
 });
+
+describe("a split delivered before the merge it was made after", () => {
+  // Yjs deletions carry no dependencies, so a reordering network can deliver B's split before
+  // B's earlier merge. See LAYOUT.md, Known limits: text order is not guaranteed then, but every
+  // character survives once and replicas converge. Over one ordered connection the order holds.
+  const setup = (inOrder: boolean): string => {
+    const net = new Network();
+    const r0 = net.add("r0", 1);
+    const r1 = net.add("r1", 2);
+    r0.edit([p("p0", "abcdefgh"), p("p1", "ijklmnop"), p("p2", "qrstuvwx")].map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })));
+    net.settle();
+    r1.edit([{ type: "merge_block", blockId: "p1", intoBlockId: "p0" }]);
+    r0.edit([{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "X" }] }]);
+    r1.edit([{ type: "split_block", blockId: "p0", offset: 9, newBlockId: "n0" }]);
+    r0.edit([{ type: "insert_inline", blockId: "p0", offset: 0, inlines: [{ text: "DC" }] }]);
+    // r1's split reaches r0 first, or (in order) r1's merge does.
+    net.deliver(net.inFlight.findIndex((m) => m.to === r0 && (inOrder ? m === net.inFlight.find((n) => n.to === r0) : m === net.inFlight.filter((n) => n.to === r0).at(-1))));
+    if (editorDoc(r0).blocks.some((block) => block.id === "p1")) r0.edit([{ type: "merge_block", blockId: "p2", intoBlockId: "p1" }]);
+    else r0.edit([{ type: "merge_block", blockId: "p2", intoBlockId: "p0" }]);
+    net.settle();
+    const doc = storedDoc(r0);
+    for (const replica of [r0, r1]) {
+      expect(storedDoc(replica)).toEqual(doc);
+      expect(editorDoc(replica)).toEqual(doc);
+    }
+    return doc.blocks.map(text).join("");
+  };
+
+  it("in order: the text keeps its reading order", () => {
+    expect(setup(true)).toBe("DCabcdefghijklmnopXqrstuvwx");
+  });
+
+  it("out of order: replicas converge and every character survives once", () => {
+    expect([...setup(false)].sort().join("")).toBe([..."DCabcdefghijklmnopXqrstuvwx"].sort().join(""));
+  });
+});
