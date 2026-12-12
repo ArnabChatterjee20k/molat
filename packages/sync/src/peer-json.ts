@@ -122,7 +122,10 @@ export function readPeerAttrs(value: unknown): Attrs | undefined {
 
 /** Options for `isSafePeerUpdate`. */
 export interface PeerUpdateCheck {
-  /** The document the update will be applied to; needed to place items whose parent Yjs leaves out. */
+  /**
+   * The document the update will be applied to; needed to place items whose parent Yjs leaves
+   * out. Without it, a Y type is accepted only when it names a root as its parent.
+   */
   readonly doc?: Y.Doc;
   /** Largest update accepted, in bytes. Defaults to `jsonLimits.maxUpdateBytes`. */
   readonly maxBytes?: number;
@@ -138,6 +141,8 @@ export interface PeerUpdateCheck {
  *   levels make a Y.Doc holding them throw whenever it encodes an update or a snapshot;
  * - a Y type inside another Y type, or one it can't place: Yjs deletes nested types recursively,
  *   and the binding only ever puts types directly under a root (`blocks`, `texts`);
+ * - a client listed twice, or with clocks that don't run on: Yjs keeps only one of the blocks,
+ *   so the structs checked here might not be the ones it integrates;
  * - subdocuments, which the binding never writes.
  */
 export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}): boolean {
@@ -148,7 +153,9 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   } catch {
     return false;
   }
-  const isUnderRoot = rootPlacement(structs, check.doc);
+  const byClient = structsByClient(structs);
+  if (byClient === undefined) return false;
+  const isUnderRoot = rootPlacement(byClient, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
   // an atom embed `{ type, attrs }` adds two levels and three values.
   const maxDepth = jsonLimits.depth + 2;
@@ -177,24 +184,46 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
 type Struct = ReturnType<typeof Y.decodeUpdate>["structs"][number];
 
 /**
- * Tells whether a decoded item's parent is a root type. Yjs writes the parent only for an item
- * with no neighbour; otherwise the item shares its neighbour's parent, so this follows neighbours
- * through the update and then `doc`. An item it can't place counts as not under a root. Each
- * struct is visited once over all calls, so the total work is linear.
+ * The update's structs by client, each list sorted by clock. Undefined when a client is listed
+ * twice or its clocks don't run on from struct to struct: Yjs keeps only the last block it reads
+ * for a client, so a check over all of them could pass on structs Yjs never integrates.
  */
-function rootPlacement(structs: readonly Struct[], doc: Y.Doc | undefined): (item: Y.Item) => boolean {
+function structsByClient(structs: readonly Struct[]): Map<number, Struct[]> | undefined {
   const byClient = new Map<number, Struct[]>();
   for (const struct of structs) {
     const list = byClient.get(struct.id.client);
-    if (list) list.push(struct);
-    else byClient.set(struct.id.client, [struct]);
+    if (list === undefined) {
+      byClient.set(struct.id.client, [struct]);
+      continue;
+    }
+    const last = list[list.length - 1]!;
+    if (struct.id.clock !== last.id.clock + last.length) return undefined;
+    list.push(struct);
   }
+  return byClient;
+}
+
+/**
+ * Tells whether a decoded item's parent is a root type. Yjs writes the parent only for an item
+ * with no neighbour; otherwise the item shares its neighbour's parent, so this follows neighbours
+ * the way Yjs resolves them: from `doc` when it already has that clock (Yjs skips the update's
+ * copy), else from the update, but only while `doc` holds no pending structs. An item it can't
+ * place counts as not under a root. Each struct is
+ * visited once over all calls, so the total work is linear.
+ */
+function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc | undefined): (item: Y.Item) => boolean {
   const find = (id: Y.ID): Struct | undefined => {
+    // Without the document, a struct in the update may be one the receiver already has in
+    // another form, so a neighbour can't be placed at all.
+    if (doc === undefined) return undefined;
+    if (Y.getState(doc.store, id.client) > id.clock) {
+      return structAt(doc.store.clients.get(id.client) as Struct[], id.clock);
+    }
+    // Structs the document holds back until a gap fills are merged with the update's own ones
+    // for the same clocks, and which copy Yjs keeps is not ours to predict: place nothing then.
+    if (doc.store.pendingStructs !== null) return undefined;
     const inUpdate = byClient.get(id.client);
-    const found = inUpdate === undefined ? undefined : structAt(inUpdate, id.clock);
-    if (found !== undefined) return found;
-    const stored = doc?.store.clients.get(id.client) as Struct[] | undefined;
-    return stored === undefined ? undefined : structAt(stored, id.clock);
+    return inUpdate === undefined ? undefined : structAt(inUpdate, id.clock);
   };
   const known = new Map<Struct, boolean>();
   return (item) => {

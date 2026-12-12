@@ -181,8 +181,12 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   for:
   - an update over `maxBytes` (default `jsonLimits.maxUpdateBytes`, 512 KiB);
   - JSON past the attrs limits;
-  - a Y type that isn't directly under a root, or that it can't place (pass the document the update
-    will be applied to: Yjs leaves out the parent of an item that has a neighbour);
+  - a Y type that isn't directly under a root, or that it can't place. Yjs leaves out the parent of
+    an item that has a neighbour, so pass the document the update will be applied to: the check
+    resolves a neighbour from the document when it already has that clock (Yjs skips the update's
+    copy), and from the update only while the document holds no pending structs. Without the
+    document, a Y type must name a root as its parent;
+  - a client listed twice in one update, or whose clocks don't run on (Yjs keeps only one block);
   - a subdocument.
 
   A server should call it before applying or forwarding each update.
