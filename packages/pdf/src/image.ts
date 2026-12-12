@@ -108,8 +108,9 @@ export const imageWorkPerImage = 262_144;
  * byte through the slowest stage, calibrated so every format costs at most about the same time per unit:
  * - the inflated rows, counted twice for Adam7, whose pixels are scattered back one by one;
  * - each byte written counts 4, since deflating it is the slowest step. Alpha that is only ever clear or opaque
- *   (a color key, or a palette whose entries are) is written one bit a pixel; other alpha a byte a pixel. Alpha
- *   also costs one unit a pixel to check which;
+ *   (a color key, or a palette whose entries are) is written one bit a pixel; other alpha a byte a pixel;
+ * - 2 units a pixel for alpha (spread out, checked and packed pixel by pixel), and 2 for sub-byte Adam7 images,
+ *   whose pixels are put back in place one at a time;
  * - plus `imageWorkPerImage` for the fixed cost of any image.
  * Opaque, non-interlaced PNGs are only inflated, to check their data is whole, and their compressed data is copied:
  * they cost their rows plus one unit per compressed byte.
@@ -127,7 +128,9 @@ export function imageWork(png: { width: number; height: number; depth: number; c
   const isAlphaBinary = hasTransparency && (colorType !== 3 || transparency.every((value) => value === 0 || value === 255));
   const alphaBytes = !hasAlpha ? 0 : isAlphaBinary ? height * Math.ceil(width / 8) : pixels;
   const written = (isPacked ? height * Math.ceil((width * depth) / 8) : pixels * (colorType === 0 || colorType === 4 ? 1 : 3)) + alphaBytes;
-  return rows * (interlace === 1 ? 2 : 1) + written * 4 + (hasAlpha ? pixels : 0) + imageWorkPerImage;
+  // Sub-byte Adam7 pixels are scattered one at a time; alpha is spread out, checked and packed a pixel at a time.
+  const perPixel = (interlace === 1 && depth < 8 ? 2 : 0) + (hasAlpha ? 2 : 0);
+  return rows * (interlace === 1 ? 2 : 1) + written * 4 + pixels * perPixel + imageWorkPerImage;
 }
 
 /** Whether each row's filter byte (each pass's rows for Adam7) is one of the five PNG filters. */
@@ -335,18 +338,8 @@ async function decodePng(bytes: Uint8Array, isDecodedAlways: boolean): Promise<P
   const components = isColor ? 3 : 1;
   const samples = new Uint8Array(width * height * components);
   let alpha: Uint8Array | null = colorType === 4 || colorType === 6 || transparency ? new Uint8Array(width * height).fill(255) : null;
-  const sample = (row: Uint8Array, index: number): number => {
-    // Sub-byte samples are packed high bits first; 16-bit samples keep their high byte.
-    if (depth === 8) return row[index]!;
-    if (depth === 16) return row[index * 2]!;
-    const perByte = 8 / depth;
-    const byte = row[Math.floor(index / perByte)]!;
-    const shift = 8 - depth * ((index % perByte) + 1);
-    return (byte >> shift) & ((1 << depth) - 1);
-  };
   const scale = depth < 8 && colorType !== 3 ? 255 / ((1 << depth) - 1) : 1;
   const keyOf = (i: number) => (transparency && transparency.length >= i * 2 + 2 ? (transparency[i * 2]! << 8) | transparency[i * 2 + 1]! : -1);
-  const fullKey = (row: Uint8Array, index: number) => (depth === 16 ? (row[index * 2]! << 8) | row[index * 2 + 1]! : sample(row, index));
   // 8- and 16-bit samples without a color key: tight loops, keeping the high byte of 16-bit samples.
   if ((depth === 8 || depth === 16) && colorType !== 3 && !transparency) {
     const step = depth / 8;
@@ -386,27 +379,46 @@ async function decodePng(bytes: Uint8Array, isDecodedAlways: boolean): Promise<P
     const keys = [keyOf(0), keyOf(1), keyOf(2)];
     for (let y = 0; y < height; y++) {
       const row = pixels[y]!;
-      unpackRow(row, unpacked, width * channels, depth);
+      if (colorType !== 2) unpackRow(row, unpacked, width * channels, depth);
       const base = y * width;
       if (colorType === 0) {
+        // The key is compared with the full sample: the unpacked value below 16 bits, both bytes at 16.
         for (let x = 0; x < width; x++) {
           samples[base + x] = levels[unpacked[x]!]!;
-          if (alpha && fullKey(row, x) === keys[0]) alpha[base + x] = 0;
+          if (alpha && (depth === 16 ? (row[x * 2]! << 8) | row[x * 2 + 1]! : unpacked[x]) === keys[0]) alpha[base + x] = 0;
         }
       } else if (colorType === 4) {
         for (let x = 0; x < width; x++) {
           samples[base + x] = unpacked[x * 2]!;
           alpha![base + x] = unpacked[x * 2 + 1]!;
         }
-      } else {
+      } else if (colorType === 6) {
         for (let x = 0; x < width; x++) {
-          const from = x * channels;
+          const from = x * 4;
           const to = (base + x) * 3;
           samples[to] = unpacked[from]!;
           samples[to + 1] = unpacked[from + 1]!;
           samples[to + 2] = unpacked[from + 2]!;
-          if (colorType === 6) alpha![base + x] = unpacked[from + 3]!;
-          else if (alpha && fullKey(row, from) === keys[0] && fullKey(row, from + 1) === keys[1] && fullKey(row, from + 2) === keys[2]) alpha[base + x] = 0;
+          alpha![base + x] = unpacked[from + 3]!;
+        }
+      } else if (depth === 8) {
+        // RGB with a color key: a key above 255 matches no 8-bit sample.
+        const [red, green, blue] = keys as [number, number, number];
+        for (let x = 0, from = 0; x < width; x++, from += 3) {
+          const to = (base + x) * 3;
+          const r = (samples[to] = row[from]!);
+          const g = (samples[to + 1] = row[from + 1]!);
+          const b = (samples[to + 2] = row[from + 2]!);
+          if (r === red && g === green && b === blue) alpha![base + x] = 0;
+        }
+      } else {
+        const [red, green, blue] = keys as [number, number, number];
+        for (let x = 0, from = 0; x < width; x++, from += 6) {
+          const to = (base + x) * 3;
+          samples[to] = row[from]!;
+          samples[to + 1] = row[from + 2]!;
+          samples[to + 2] = row[from + 4]!;
+          if (((row[from]! << 8) | row[from + 1]!) === red && ((row[from + 2]! << 8) | row[from + 3]!) === green && ((row[from + 4]! << 8) | row[from + 5]!) === blue) alpha![base + x] = 0;
         }
       }
     }
