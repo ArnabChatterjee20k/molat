@@ -1127,6 +1127,27 @@ describe("OfflineProvider", () => {
     expect(serverText(server, setup.documentId)).toBe("a very large paste");
   });
 
+  it("stays too-large when the network drops and returns, until asked to reconnect", async () => {
+    const setup = newSetup();
+    const server = await serve({
+      onWrite: (update) => (Y.decodeUpdate(update).structs.length > 0 ? { code: 4413, reason: "document too large" } : null),
+    });
+    const network = new EventTarget();
+    let isOnline = true;
+    const provider = open({ ...setup, url: server.url, platform: { network, isOnline: () => isOnline } });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "a very large paste");
+    await waitFor(() => provider.error?.code === "document-too-large", "too large");
+    const connections = server.acceptedConnections;
+    isOnline = false;
+    network.dispatchEvent(new Event("offline"));
+    isOnline = true;
+    network.dispatchEvent(new Event("online"));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(server.acceptedConnections).toBe(connections);
+    expect(provider.error?.code).toBe("document-too-large");
+  });
+
   it("stops on 1009 (a message over the server's limit) instead of resending it forever", async () => {
     const setup = newSetup();
     const server = await serve({

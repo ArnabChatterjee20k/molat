@@ -210,7 +210,8 @@ export class ServerConnection {
 
   /** Closes the socket until `resume` (the host reports it is offline). */
   pause(): void {
-    if (this.isFinal()) return;
+    // Too large stays too large offline and back: only `retry()` leaves it, or the same edits go out again.
+    if (this.isFinal() || this.state === "too-large") return;
     this.closeSocket();
     this.setState("paused");
   }
