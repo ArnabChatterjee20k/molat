@@ -18,4 +18,3 @@ export {
   type KeyBinding,
   type Keymap,
 } from "./keymap.ts";
-export { isSafeHref } from "./safe-url.ts";

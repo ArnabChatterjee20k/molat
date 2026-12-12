@@ -142,6 +142,19 @@ describe("rendering", () => {
     expect(hrefs).toEqual([null, null, null, null, null, null, "https://example.com/a", "mailto:a@b.c", "tel:+1", "/relative", "#top"]);
   });
 
+  it("loads only safe image sources", () => {
+    const srcs = ["https://example.com/a.png", "/img.png", "data:image/png;base64,AAAA", "javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz4=", "vbscript:x"];
+    const { el } = mount({ blocks: srcs.map((src, i) => ({ id: `i${i}`, type: "image", attrs: { src } })) });
+    expect([...el.querySelectorAll("img")].map((img) => img.getAttribute("src"))).toEqual([
+      "https://example.com/a.png",
+      "/img.png",
+      "data:image/png;base64,AAAA",
+      null,
+      null,
+      null,
+    ]);
+  });
+
   it("uses custom renderers", () => {
     const el = document.createElement("div");
     document.body.append(el);

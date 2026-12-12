@@ -1,6 +1,5 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
-import { isTextRun } from "@molat/engine";
-import { isSafeHref } from "./safe-url.ts";
+import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
 
 /** The DOM of one rendered block. `contentDOM` holds the inlines (text block) or the children (container). */
 export interface BlockView {
@@ -104,7 +103,8 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
   image: (b, d) => {
     const figure = nonEditable(element(d, "figure"));
     const img = element(d, "img");
-    img.src = typeof b.attrs?.src === "string" ? b.attrs.src : "";
+    // Same rule as every other reader and renderer: no script or SVG data URLs.
+    if (typeof b.attrs?.src === "string" && isSafeImageUrl(b.attrs.src)) img.setAttribute("src", b.attrs.src);
     img.alt = typeof b.attrs?.alt === "string" ? b.attrs.alt : "";
     if (typeof b.attrs?.width === "number") img.width = b.attrs.width;
     if (typeof b.attrs?.height === "number") img.height = b.attrs.height;
@@ -122,7 +122,7 @@ export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {
   link: (m, d) => {
     const a = element(d, "a");
     // A link from a collaborator, an agent or a paste must not run script when activated.
-    if (typeof m.attrs?.href === "string" && isSafeHref(m.attrs.href)) a.setAttribute("href", m.attrs.href);
+    if (typeof m.attrs?.href === "string" && isSafeLinkUrl(m.attrs.href)) a.setAttribute("href", m.attrs.href);
     return a;
   },
   highlight: (m, d) => {
