@@ -47,7 +47,7 @@ export const defaultUnfurlLimits: UnfurlLimits = {
   maxQueued: 1024,
   /** Above the actor's burst, so a document full of new links is queued, not refused. */
   maxInProgressPerActor: 64,
-  maxInProgressPerAddress: 256,
+  maxInProgressPerAddress: 64,
   queueTimeoutMs: 10_000,
 };
 
@@ -166,7 +166,7 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
       // never the address budget it shares with others behind the same NAT.
       if (!actors.take(actor)) return limited("rate-limited-actor", "actor", limits.actorRate);
       if (!addresses.take(address)) return limited("rate-limited-address", "address", limits.addressRate);
-      if (!slots.hasRoom()) return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
+      if (!slots.hasRoom(actor)) return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
 
       const controller = new AbortController();
       const waitLimit = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.queueTimeoutMs)]);
@@ -200,7 +200,10 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
       return found(result, await entry.promise);
     } catch (error) {
       if (signal?.aborted) return answer("cancelled", 499, { error: "cancelled" });
-      if (error instanceof DOMException && error.name === "TimeoutError") return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
+      // Past the queue deadline, or displaced from a full queue by a caller with a shorter line.
+      if ((error instanceof DOMException && error.name === "TimeoutError") || error instanceof QueueDisplaced) {
+        return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
+      }
       const code = error instanceof UnfurlError ? error.code : "network";
       return answer("failed", errorStatus[code] ?? 502, { error: code });
     } finally {
@@ -286,10 +289,26 @@ export class KeyedBuckets {
   }
 }
 
+/** Why a queued task never ran: a caller from a shorter line needed its place. */
+export class QueueDisplaced extends Error {
+  constructor() {
+    super("A caller with a shorter line took this place in the queue");
+    this.name = "QueueDisplaced";
+  }
+}
+
+/** A task waiting in a line: how to start it, and how to refuse it. */
+interface Waiter {
+  readonly start: () => void;
+  readonly displace: () => void;
+}
+
 /**
  * At most `max` tasks at once and `maxPerKey` per key. Tasks that can't start wait in their key's
  * line, and a freed slot goes to the key with the fewest tasks running, so one key with many
- * tasks can't hold up the others. At most `maxWaiting` tasks wait in all.
+ * tasks can't hold up the others. At most `maxWaiting` tasks wait in all; when they are that many,
+ * a key with a shorter line still gets in, and the newest task of the longest line is refused
+ * with `QueueDisplaced`, so a few keys can't fill the queue for everyone.
  */
 export class FairSlots {
   readonly #max: number;
@@ -298,7 +317,7 @@ export class FairSlots {
   #running = 0;
   readonly #runningByKey = new Counts();
   /** Lines by key, in the order they are served next. */
-  readonly #lines = new Map<string, Array<() => void>>();
+  readonly #lines = new Map<string, Waiter[]>();
   #waiting = 0;
 
   constructor(max: number, maxPerKey: number, maxWaiting: number) {
@@ -307,11 +326,15 @@ export class FairSlots {
     this.#maxWaiting = maxWaiting;
   }
 
-  hasRoom(): boolean {
-    return this.#running < this.#max || this.#waiting < this.#maxWaiting;
+  /** Whether a task for `key` would start or wait now, rather than be refused. */
+  hasRoom(key: string): boolean {
+    return this.#canStart(key) || this.#waiting < this.#maxWaiting || this.#longerLine(key) !== undefined;
   }
 
-  /** Runs `task` once `key` has a slot. If `signal` aborts first, the task never runs and this rejects with its reason. */
+  /**
+   * Runs `task` once `key` has a slot. If `signal` aborts first, the task never runs and this rejects
+   * with its reason. Check `hasRoom(key)` first: without room, this rejects with `QueueDisplaced`.
+   */
   run<T>(key: string, task: () => Promise<T>, signal: AbortSignal): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const start = () => {
@@ -327,18 +350,24 @@ export class FairSlots {
       };
       if (this.#canStart(key)) return start();
       if (signal.aborted) return reject(signal.reason);
-      const waiter = () => {
-        signal.removeEventListener("abort", leave);
-        start();
+      if (this.#waiting >= this.#maxWaiting) {
+        const longer = this.#longerLine(key);
+        if (longer === undefined) return reject(new QueueDisplaced());
+        this.#lines.get(longer)!.at(-1)!.displace();
+      }
+      const waiter: Waiter = {
+        start: () => {
+          signal.removeEventListener("abort", leave);
+          start();
+        },
+        displace: () => {
+          signal.removeEventListener("abort", leave);
+          this.#removeWaiter(key, waiter);
+          reject(new QueueDisplaced());
+        },
       };
       const leave = () => {
-        const line = this.#lines.get(key);
-        const index = line?.indexOf(waiter) ?? -1;
-        if (index < 0) return;
-        line!.splice(index, 1);
-        if (line!.length === 0) this.#lines.delete(key);
-        this.#waiting -= 1;
-        reject(signal.reason);
+        if (this.#removeWaiter(key, waiter)) reject(signal.reason);
       };
       signal.addEventListener("abort", leave, { once: true });
       const line = this.#lines.get(key);
@@ -346,6 +375,30 @@ export class FairSlots {
       else line.push(waiter);
       this.#waiting += 1;
     });
+  }
+
+  /** Takes `waiter` out of its line; false if it had already left. */
+  #removeWaiter(key: string, waiter: Waiter): boolean {
+    const line = this.#lines.get(key);
+    const index = line?.indexOf(waiter) ?? -1;
+    if (index < 0) return false;
+    line!.splice(index, 1);
+    if (line!.length === 0) this.#lines.delete(key);
+    this.#waiting -= 1;
+    return true;
+  }
+
+  /** The key of the longest line, if it is longer than `key`'s own. */
+  #longerLine(key: string): string | undefined {
+    let longest: string | undefined;
+    let length = this.#lines.get(key)?.length ?? 0;
+    for (const [other, line] of this.#lines) {
+      if (line.length > length) {
+        longest = other;
+        length = line.length;
+      }
+    }
+    return longest;
   }
 
   #canStart(key: string): boolean {
@@ -369,7 +422,7 @@ export class FairSlots {
       this.#lines.delete(chosen);
       if (line.length > 0) this.#lines.set(chosen, line);
       this.#waiting -= 1;
-      next();
+      next.start();
     }
   }
 }

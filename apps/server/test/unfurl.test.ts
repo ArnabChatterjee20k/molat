@@ -262,6 +262,61 @@ describe("GET /unfurl under load", () => {
     void crowd;
   });
 
+  // The two probes from the review of a710ae7.
+  it("serves a fresh actor while 25 actors on 5 addresses each send 60 slow URLs", async () => {
+    const { fetchEmbed, held } = heldFetches((url) => url.includes("/slow/"));
+    const { ask } = setup({ fetchEmbed, limits: defaultUnfurlLimits });
+    const crowd = Array.from({ length: 25 }, (_, actor) =>
+      Array.from({ length: 60 }, (_, n) => ask(`https://slow.example/slow/${actor}/${n}`, { authorization: as(`actor-${actor}`), address: `203.0.113.${actor % 5}` })),
+    ).flat();
+    await vi.waitFor(() => expect(held).toHaveLength(defaultUnfurlLimits.maxConcurrent));
+    const fresh = ask("https://slow.example/slow/fresh", { authorization: as("fresh"), address: "198.51.100.9" });
+    // Let it reach the queue while every slot is still taken and the queue is as full as the crowd can make it.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The fresh actor waits its turn among the actors with nothing running: within the first round of 25.
+    const isFreshRunning = () => held.some((fetch) => fetch.url.endsWith("/fresh"));
+    for (let released = 0; released < 25 && !isFreshRunning(); released++) {
+      held[released]!.release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    expect(isFreshRunning()).toBe(true);
+    held.find((fetch) => fetch.url.endsWith("/fresh"))!.release();
+    expect((await fresh).status).toBe(200);
+    for (const fetch of held) fetch.release();
+    void crowd;
+  });
+
+  it("makes room in a full queue by refusing the newest request of the longest line", async () => {
+    const { fetchEmbed, held, started } = heldFetches(() => true);
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 1, maxQueued: 3 } });
+    const alice = [0, 1, 2, 3].map((n) => ask(`https://example.com/a/${n}`, { authorization: as("alice") }));
+    await vi.waitFor(() => expect(started).toHaveLength(1));
+    const bob = ask("https://example.com/b/0", { authorization: as("bob"), address: "198.51.100.2" });
+    // alice's newest waiting request makes way for bob, whose line was empty.
+    expect((await alice[3]!).status).toBe(503);
+    // Lines of two (alice) and one (bob): alice's own line is the longest, so her next request is refused.
+    expect((await ask("https://example.com/a/4", { authorization: as("alice") })).status).toBe(503);
+    let released = 0;
+    while (started.length < 4) {
+      held[released++]?.release();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+    for (const fetch of held) fetch.release();
+    expect((await bob).status).toBe(200);
+    expect((await Promise.all(alice.slice(0, 3))).map((answer) => answer.status)).toEqual([200, 200, 200]);
+    expect(started).toContain("https://example.com/b/0");
+    expect(started).not.toContain("https://example.com/a/3");
+  });
+
+  it("queues nothing with maxQueued 0, even while slots are free for other actors", async () => {
+    const { fetchEmbed, started } = heldFetches(() => true);
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 16, maxRunningPerActor: 4, maxQueued: 0 } });
+    const answers = Array.from({ length: 20 }, (_, n) => ask(`https://example.com/a/${n}`, { authorization: as("alice") }));
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    const statuses = await Promise.all(answers.slice(4).map((answer) => within(answer, 50)));
+    expect(statuses.map((answer) => (answer === "pending" ? "pending" : answer.status))).toEqual(new Array(16).fill(503));
+  });
+
   it("runs at most maxRunningPerActor fetches for one actor, and gives a freed slot to the actor running fewest", async () => {
     const { fetchEmbed, held, started } = heldFetches(() => true);
     const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 3, maxRunningPerActor: 2 } });
