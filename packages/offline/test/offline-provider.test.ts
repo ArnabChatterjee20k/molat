@@ -721,6 +721,31 @@ describe("OfflineProvider", () => {
     expect(text(leader.doc)).toContain("stored only");
   });
 
+  it("keeps its edit count a safe integer however many edits it folds in", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const leader = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await leader.whenLoaded;
+    await waitFor(() => leader.isLeader, "leads");
+    type(leader, "a");
+    await waitFor(() => leader.pendingChanges === 1, "one pending change");
+    // Another writer stored the most uncounted edits the store allows.
+    const other = new Y.Doc();
+    other.getText("other").insert(0, "stored only");
+    const { LocalStore } = await import("../src/local-store.ts");
+    const store = await LocalStore.open(setup.documentId, { indexedDB, databaseName: setup.databaseName, encryptionKey: null });
+    await store.append(Y.encodeStateAsUpdate(other));
+    await store.addUncountedEdits(Number.MAX_SAFE_INTEGER);
+    store.close();
+    type(leader, "b");
+    await waitFor(async () => (await storedUncounted(setup)) === 0, "the fold");
+    await waitFor(() => leader.doc.getText("other").toString() === "stored only", "the stored edit applied");
+    await waitFor(() => leader.pendingChanges >= Number.MAX_SAFE_INTEGER - 1, "the folded edits counted");
+    type(leader, "c");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(Number.isSafeInteger(leader.pendingChanges)).toBe(true);
+  });
+
   it("keeps folded edits pending while it reads their stored bytes", async () => {
     const setup = newSetup();
     const server = await serve();

@@ -203,6 +203,35 @@ describe("LocalStore", () => {
     second.close();
   });
 
+  it("keeps the pending count linear when two leaders keep saving over each other", async () => {
+    const databaseName = newDatabaseName();
+    const first = await LocalStore.open("doc", { indexedDB, databaseName });
+    const second = await LocalStore.open("doc", { indexedDB, databaseName });
+    const reader = await LocalStore.open("doc", { indexedDB, databaseName });
+    await first.load();
+    await second.load();
+    // Each leader adds the folded count to its own, as the provider does, and makes one edit per round.
+    const leaders = [
+      { store: first, editCount: 0 },
+      { store: second, editCount: 0 },
+    ];
+    let realEdits = 0;
+    for (let round = 0; round < 40; round++) {
+      const leader = leaders[round % 2]!;
+      leader.editCount += 1;
+      realEdits += 1;
+      leader.editCount += await leader.store.saveProgress({ editCount: leader.editCount, confirmedCount: 0, lastSyncedAt: null });
+      const { progress } = await reader.readProgress();
+      const pending = progress.editCount - progress.confirmedCount;
+      // Counting some edits twice is the safe side; compounding is not.
+      expect(pending).toBeGreaterThanOrEqual(realEdits);
+      expect(pending).toBeLessThanOrEqual(realEdits * 2);
+    }
+    first.close();
+    second.close();
+    reader.close();
+  });
+
   describe("encryption", () => {
     it("round-trips through AES-GCM and never stores the plaintext", async () => {
       const databaseName = newDatabaseName();
