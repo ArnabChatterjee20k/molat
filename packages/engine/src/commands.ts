@@ -946,6 +946,7 @@ export function replayAroundLater(
   const edits = LaterTextEdits.of(own, later);
   if (!edits) return null;
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const mirrors: number[] = [];
   const mirrored = new Set<number>();
   for (const link of later) if (link.mirror !== undefined) mirrored.add(link.mirror);
