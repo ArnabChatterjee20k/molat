@@ -124,7 +124,9 @@ export class MolatEmbed extends ElementBase {
   }
 
   set attrs(value: Attrs | null) {
-    const next = value === null ? null : readEmbedData(value);
+    // Only the attrs an embed block declares: a stored block may keep others (from a newer client) as data.
+    const read = value === null ? null : readEmbedData(value);
+    const next = read === null ? null : readEmbedData(toBlockAttrs(read));
     // The same embed again (an unrelated re-render) keeps a playing frame playing.
     if (JSON.stringify(next === null ? null : toBlockAttrs(next)) === JSON.stringify(this.attrs)) return;
     this.embed = next;
