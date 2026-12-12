@@ -208,6 +208,111 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   });
 });
 
+/** `unit` repeated to exactly 256 KiB, the default maxLength. */
+const kb256 = (unit: string): string => unit.repeat(Math.ceil(262_144 / unit.length)).slice(0, 262_144);
+
+describe("inline HTML, pasted CSS and Word lists read in linear time and within maxDepth", () => {
+  // Markdown shapes are timed at 32 KB: micromark alone takes about 400 ms on 256 KB of inline tags.
+  // markdown-growth.test.ts reads them at 256 KB and checks the time grows linearly.
+  test("32 KB of unclosed inline tags in one Markdown paragraph is too_deep, read within budget", () => {
+    const { result, ms } = timed(() => fromMarkdown("<b>a".repeat(8_192), schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_deep" } });
+  });
+
+  test("32 KB of unclosed inline tags then unmatched closing tags reads within budget", () => {
+    const { result, ms } = timed(() => fromMarkdown("<b>".repeat(4_096) + "</i>".repeat(4_096), schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_deep" } });
+  });
+
+  test("text after the most open inline tags allowed, with unmatched closing tags between, reads within budget", () => {
+    const markdown = "<b>".repeat(199) + "a</i>".repeat(6_400);
+    const { result, ms } = timed(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a".repeat(6_400), "bold")]);
+  });
+
+  test("200 open inline tags read; 201 are too_deep", () => {
+    expect(fromMarkdown(`${"<b>".repeat(200)}a`, schema).ok).toBe(true);
+    expect(fromMarkdown(`${"<b>".repeat(201)}a`, schema)).toMatchObject({ ok: false, error: { code: "too_deep" } });
+  });
+
+  test.each(["rgb", "rgba", "hsl", "hsla"])("a pasted %s() color with a 256 KB number reads within budget", (fn) => {
+    const prefix = `<span style="background-color: ${fn}(`;
+    const suffix = 'x, 0%, 0%)">a</span>';
+    const html = prefix + "1".repeat(262_144 - prefix.length - suffix.length) + suffix;
+    const { result, ms } = timed(() => fromHTML(html, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a")]);
+  });
+
+  test("256 KB of unclosed HTML elements is too_deep, found during the parse", () => {
+    const { result, ms } = timed(() => fromHTML("<b>".repeat(87_381), schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_deep" } });
+  });
+
+  // One shape per regex in src/html/read.ts and src/color.ts that runs on pasted text.
+  test.each([
+    ["data-block-id", kb256(" data-block-id ")],
+    ["Word list markers", kb256("<!--[if !supportLists]--><!--[endif]-->")],
+    ["Word list styles", kb256(`<p style="mso-list: l${"1".repeat(1000)} ">x</p>`)],
+    ["one Word list style with a long level", `<p style="mso-list:l0 level${"1".repeat(262_000)}x">a</p>`],
+    ["a long Word list marker", `<p style="mso-list:l0 level1"><!--[if !supportLists]-->${"(".repeat(262_000)}<!--[endif]-->a</p>`],
+    ["whitespace runs", `<p>${kb256(" \u00a0\n")}</p>`],
+    ["font weights", `<span style="font-weight:${"9".repeat(262_000)}x">a</span>`],
+    ["font styles", `<span style="font-style:${"italic".repeat(43_000)}">a</span>`],
+    ["text decorations", `<span style="text-decoration:${"nonex".repeat(52_000)}">a</span>`],
+    ["font families", `<span style="font-family:${"couriers".repeat(32_000)}">a</span>`],
+    ["code languages", `<pre class="${"lang-".repeat(52_000)}"><code>x</code></pre>`],
+    ["image sizes", `<img src="http://x/a.png" width="${"1".repeat(262_000)}x">`],
+    ["checkbox classes", `<ul><li class="${" checkbox".repeat(29_000)}">x</li></ul>`],
+    ["style declarations", `<span style="${kb256("a:b;!important;")}">x</span>`],
+    ["the background shorthand", `<span style="background:${kb256("a(")}">x</span>`],
+    ["background tokens", `<span style="background:${kb256("rgb(a ")}">x</span>`],
+    ["hex colors", `<span style="background-color:#${"f".repeat(262_000)}">x</span>`],
+    ["hue units", `<span style="background-color:hsl(${"deg".repeat(87_000)}, 1%, 1%)">x</span>`],
+    ["color argument separators", `<span style="background-color:rgb(${kb256(" ,/")})">x</span>`],
+  ])("%s", (_, html) => {
+    const { result, ms } = timed(() => fromHTML(html, schema, { maxLength: 300_000 }));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok || result.error.code).not.toBe("unreadable");
+  });
+
+  test("300 Word list levels read as a document validateDoc accepts, which round-trips through Markdown", () => {
+    const html = Array.from({ length: 300 }, (_, i) => `<p style="mso-list:l0 level${i + 1}">x</p>`).join("");
+    const result = fromHTML(html, schema);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(validateDoc(result.value, schema).ok).toBe(true);
+    expect(fromMarkdown(toMarkdown(result.value, { ids: true }), schema)).toEqual(result);
+  });
+
+  test("6000 Word list levels read within budget, as a document validateDoc accepts", () => {
+    const html = Array.from({ length: 6000 }, (_, i) => `<p style="mso-list:l0 level${i + 1}">x</p>`).join("");
+    const { result, ms } = timed(() => fromHTML(html, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok && validateDoc(result.value, schema).ok).toBe(true);
+  });
+
+  test.each([1000, 5000])("a fallback block attr nested %i deep is dropped, so validateDoc accepts the result", (depth) => {
+    const markdown = `<!-- block:callout b:c1 {"tone":${"[".repeat(depth)}1${"]".repeat(depth)}} -->\nx\n<!-- /block:callout -->\n`;
+    const result = fromMarkdown(markdown, schema);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.blocks[0]).toMatchObject({ id: "c1", type: "callout" });
+    expect(result.value.blocks[0]!.attrs).toBeUndefined();
+    expect(validateDoc(result.value, schema).ok).toBe(true);
+  });
+
+  test("an HTML data-attrs value nested 1000 deep is dropped", () => {
+    const result = fromHTML(`<div data-type="callout" data-attrs='{"tone":${"[".repeat(1000)}1${"]".repeat(1000)}}'><p>x</p></div>`, schema);
+    expect(result.ok && result.value.blocks[0]!.attrs).toBeUndefined();
+    expect(result.ok && validateDoc(result.value, schema).ok).toBe(true);
+  });
+});
+
 describe("reader errors say how to recover", () => {
   test("a createId that keeps repeating itself is the caller's error, not the input's", () => {
     const result = fromMarkdown("a\n\nb\n", schema, { createId: () => "same" });

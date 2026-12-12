@@ -49,7 +49,7 @@ export function normalizeInlines(inlines: readonly Inline[]): Inline[] {
   return result;
 }
 
-function uniqueMarks(marks: readonly Mark[] | undefined): Mark[] {
+export function uniqueMarks(marks: readonly Mark[] | undefined): Mark[] {
   const seen = new Set<string>();
   return (marks ?? []).filter((mark) => {
     const key = markKey(mark);

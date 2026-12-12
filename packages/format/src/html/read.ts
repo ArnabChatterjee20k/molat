@@ -1,5 +1,5 @@
-import { parseDocument } from "htmlparser2";
-import { isTag, type ChildNode, type Element } from "domhandler";
+import { Parser } from "htmlparser2";
+import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
@@ -18,11 +18,32 @@ export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions 
 }
 
 export function readHtmlDrafts(html: string, schema?: SchemaSpec): Draft[] {
-  const dom = parseDocument(html);
+  const dom = parseShallow(html);
   const holdsBlocks = elementsHoldingBlocks(dom.children);
   // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
   const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
   return new HtmlReader(keepsWhitespace, holdsBlocks, schema).blocks(dom.children, []);
+}
+
+/**
+ * The HTML parsed into a tree, stopping with `too_deep` as soon as more than `maxDepth` elements
+ * are open: the parser's cost per element grows with the number open.
+ */
+function parseShallow(html: string): Document {
+  const handler = new DomHandler();
+  let open = 0;
+  const openTag = handler.onopentag.bind(handler);
+  const closeTag = handler.onclosetag.bind(handler);
+  handler.onopentag = (name, attribs) => {
+    if (++open > maxDepth) throw tooDeep("The HTML");
+    openTag(name, attribs);
+  };
+  handler.onclosetag = () => {
+    open--;
+    closeTag();
+  };
+  new Parser(handler).end(html);
+  return handler.root;
 }
 
 /**
@@ -155,7 +176,8 @@ class HtmlReader {
     const wordList = /mso-list:\s*(l\d+)\s+level(\d+)/i.exec(element.attribs.style ?? "");
     if (wordList && drafts[0]) {
       const isOrdered = /^\(?[0-9a-zA-Z]{1,5}[.)]$/.test(marker.replace(/\s/g, ""));
-      this.wordLists.set(drafts[0], { listId: wordList[1]!, level: Number(wordList[2]), isOrdered });
+      // Word nests lists 9 levels at most; a deeper level reads as the 9th.
+      this.wordLists.set(drafts[0], { listId: wordList[1]!, level: Math.min(Number(wordList[2]), 9), isOrdered });
     }
     return drafts;
   }

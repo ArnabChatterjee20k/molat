@@ -66,6 +66,16 @@ describe("the Markdown reader grows linearly", () => {
     expect(growth("a b ".repeat(8) + prose, "a <!-- ".repeat(8) + prose)).toBeLessThan(4);
   });
 
+  test.each([
+    ["unclosed inline tags", (size: number) => sized("<b>a", size), "too_deep"],
+    ["unclosed then unmatched closing inline tags", (size: number) => sized("<b>", size / 2) + sized("</i>", size / 2), "too_deep"],
+    ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size - 597), "ok"],
+  ])("%s grow linearly from 32 KB to 256 KB", (_, shape, outcome) => {
+    expect(growth(shape(32 * 1024), shape(256 * 1024))).toBeLessThan(16);
+    const result = fromMarkdown(shape(256 * 1024), schema);
+    expect(result.ok ? "ok" : result.error.code).toBe(outcome);
+  });
+
   test("a flat dense paragraph of 256 KB reads (it is not too_deep)", () => {
     const result = fromMarkdown(sized("*_", 256 * 1024), schema);
     expect(result.ok || result.error).toBe(true);

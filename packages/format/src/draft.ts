@@ -83,11 +83,46 @@ export function readDoc(input: string, options: ReadOptions, read: () => Block[]
   }
 }
 
+/** Whether `value` is plain JSON nested at most maxDepth levels, checked without recursion. */
+export function isJson(value: unknown): boolean {
+  const stack: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
+  const seen = new Set<object>();
+  while (stack.length) {
+    const { value: item, depth } = stack.pop()!;
+    if (item === null || typeof item === "string" || typeof item === "boolean") continue;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) return false;
+      continue;
+    }
+    if (depth >= maxDepth || !(Array.isArray(item) || isPlainObject(item)) || seen.has(item)) return false;
+    seen.add(item);
+    for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push({ value: child, depth: depth + 1 });
+  }
+  return true;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Fails with `too_deep` when drafts nest more than `maxDepth` levels, checked without recursion. */
+function checkDraftDepth(drafts: readonly Draft[]): void {
+  const stack = drafts.map((draft) => ({ draft, depth: 1 }));
+  while (stack.length) {
+    const { draft, depth } = stack.pop()!;
+    if (depth > maxDepth) throw tooDeep("The document");
+    for (const child of draft.children ?? []) stack.push({ draft: child, depth: depth + 1 });
+  }
+}
+
 /** Gives every draft an id, makes the drafts fit the schema, and returns the blocks. */
 export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}): Block[] {
   const used = new Set<string>();
+  // Readers check the input's nesting; these check what they built from it.
+  checkDraftDepth(drafts);
   assignReadIds(drafts, used);
   const fitted = fitBlocks(drafts, schema.topLevel, schema);
+  checkDraftDepth(fitted);
   const createId = options.createId ?? randomBlockId;
   const freshId = (): BlockId => {
     for (let attempt = 0; attempt < 1000; attempt++) {
@@ -207,7 +242,7 @@ function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attr
   const result: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(attrs)) {
     const spec: AttrSpec | undefined = own(specs, key);
-    if (!spec || value === undefined || (spec.validate && !spec.validate(value))) continue;
+    if (!spec || value === undefined || !isJson(value) || (spec.validate && !spec.validate(value))) continue;
     if ("default" in spec && stableJson(spec.default) === stableJson(value)) continue;
     result[key] = value;
   }

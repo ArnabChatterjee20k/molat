@@ -12,7 +12,7 @@ import { readIdComment } from "../ids.ts";
 import { checkLineNesting, escapeDenseDelimiters } from "./dense.ts";
 import { withLinearEdits } from "./linear-edits.ts";
 import { mergeData } from "./merge-data.ts";
-import { mark, normalizeInlines, withMarks } from "../inline.ts";
+import { mark, normalizeInlines, uniqueMarks, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
 import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
@@ -248,7 +248,9 @@ class MarkdownReader {
     /** While inside `<span data-atom>`: how many spans deep, so its label text is skipped. */
     let atomDepth = 0;
 
-    const tagMarks = (): Mark[] => tagStack.flatMap((entry) => (entry.mark ? [entry.mark] : []));
+    /** The marks of the open tags, without duplicates; rebuilt only when a tag opens or closes. */
+    let openTagMarks: Mark[] | undefined;
+    const tagMarks = (): Mark[] => (openTagMarks ??= uniqueMarks(tagStack.flatMap((entry) => (entry.mark ? [entry.mark] : []))));
     const pushText = (text: string, marks: readonly Mark[]): void => {
       if (atomDepth === 0 && text) content.push(withMarks({ text }, [...marks, ...tagMarks()]));
     };
@@ -277,6 +279,7 @@ class MarkdownReader {
         for (let i = tagStack.length - 1; i >= 0; i--) {
           if (tagStack[i]!.name === tag.name) {
             tagStack.splice(i, 1);
+            openTagMarks = undefined;
             break;
           }
         }
@@ -301,7 +304,10 @@ class MarkdownReader {
         content.push(withMarks(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, [...marks, ...tagMarks()]));
         if (!/\/>$/.test(value.trim())) atomDepth = 1;
       } else if (!/^(p|br|img|hr|input|wbr)$/.test(name)) {
+        // Bounds the close-tag scan and the marks each text gets, as HTML elements are bounded.
+        if (tagStack.length >= maxDepth) throw tooDeep("Inline HTML in the Markdown");
         tagStack.push({ name, mark: markOfElement(name, attribs) });
+        openTagMarks = undefined;
       }
     };
 

@@ -37,7 +37,8 @@ const hex2 = (n: number): string => Math.round(Math.min(255, Math.max(0, n))).to
 
 /** A number, or a percentage of `whole`; undefined when it isn't one. */
 function amount(text: string, whole: number): number | undefined {
-  const match = /^(-?\d*\.?\d+)(%?)$/.exec(text);
+  // Each string matches one way only, so a long run of digits can't backtrack.
+  const match = /^(-?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec(text);
   if (!match) return undefined;
   return match[2] ? (Number(match[1]) / 100) * whole : Number(match[1]);
 }

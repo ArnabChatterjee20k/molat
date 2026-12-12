@@ -1,7 +1,7 @@
 import type { AttrSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { stableJson } from "./inline.ts";
 import { urlAttrs } from "./url.ts";
-import { maxDepth } from "./draft.ts";
+import { isJson, maxDepth } from "./draft.ts";
 import { own } from "./own.ts";
 
 /** One way a document breaks its schema. `path` points at the value, e.g. `blocks[2].children[0].attrs.level`. */
@@ -152,20 +152,3 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether `value` is plain JSON nested at most maxDepth levels, checked without recursion. */
-function isJson(value: unknown): boolean {
-  const stack: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
-  const seen = new Set<object>();
-  while (stack.length) {
-    const { value: item, depth } = stack.pop()!;
-    if (item === null || typeof item === "string" || typeof item === "boolean") continue;
-    if (typeof item === "number") {
-      if (!Number.isFinite(item)) return false;
-      continue;
-    }
-    if (depth >= maxDepth || !(Array.isArray(item) || isObject(item)) || seen.has(item)) return false;
-    seen.add(item);
-    for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push({ value: child, depth: depth + 1 });
-  }
-  return true;
-}
