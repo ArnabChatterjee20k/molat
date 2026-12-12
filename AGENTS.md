@@ -36,7 +36,7 @@ npx vitest run packages/engine   # one package
 
 - Run one test command at a time, and only the narrowest one: `npx vitest run packages/<name>/test/<file>`. Leave the full suite to CI.
 - Vitest runs at most 2 workers locally and fails a test after 15 s (`vitest.config.ts`). Don't raise these. A synchronous infinite loop ignores that timeout, so wrap long commands in a shell timeout too.
-- Property tests read `numRuns` from `MOLAT_PROPERTY_RUNS` (default 100). CI sets it to 1000. Never hard-code a large count.
+- Property tests take `numRuns` from `propertyRuns()` in `test-support/property-runs.ts` (reads `MOLAT_PROPERTY_RUNS`, default 100; CI sets 1000). Never hard-code a count.
 - Never leave a dev server, watcher or browser running. Stop every process you start before you hand back.
 - Browser tests (once Playwright is added): Chromium only locally, one worker. Firefox and WebKit run in CI.
 - A test that hangs is a bug: fix it, don't relaunch it.
