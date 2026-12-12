@@ -23,6 +23,8 @@ export interface Series {
   slot: number;
   /** One value per category; null where no row had one. */
   values: (number | null)[];
+  /** For series split from a column: 1 where the series has a row at that category, even one without a value. */
+  hasRowAt?: Uint8Array;
 }
 
 /** Values grouped by x: what bars, lines, areas, slices and heatmap cells draw. */
@@ -156,7 +158,11 @@ function rowTest(column: Column, filter: FilterSpec): (row: number) => boolean {
   const toNumber = (operand: string | number): number => {
     if (typeof operand === "number") return operand;
     // Read the operand the way the column's own cells were read.
-    const parsed = column.type === "date" ? parseDateCell(operand, column.dayOrder ?? "mdy") : parseNumberCell(operand, column.decimal ?? ".")?.value;
+    // A dotted operand the column's separator can't read falls back to a decimal point.
+    const parsed =
+      column.type === "date"
+        ? parseDateCell(operand, column.dayOrder ?? "mdy")
+        : (parseNumberCell(operand, column.decimal ?? ".") ?? parseNumberCell(operand, "."))?.value;
     if (parsed === undefined) throw new ChartError("invalid_spec", `The filter on "${column.name.slice(0, 80)}" compares it with "${operand.slice(0, 80)}", which is not a ${column.type === "date" ? "date" : "number"}.`);
     return parsed;
   };
@@ -353,19 +359,25 @@ export function groupRows(table: Table, spec: ChartSpec, options: GroupOptions):
   const isFolding = options.foldCategories === true && folded.length > 0;
   const finalCategories = kept.map((c) => categories[c]!);
   if (isFolding) finalCategories.push({ value: OTHER });
-  let keptValues: (number | null)[][];
-  if (all && !isFolding) {
-    keptValues = all.map((values) => kept.map((c) => values[c]!));
-  } else {
-    // "Other" aggregates the rows of every folded category, so a mean stays a mean.
-    const target = new Int32Array(categories.length).fill(-1);
-    kept.forEach((c, i) => {
-      target[c] = i;
-    });
-    if (isFolding) for (const c of folded) target[c] = kept.length;
-    keptValues = aggregateInto(target, kept.length + (isFolding ? 1 : 0));
+  // "Other" aggregates the rows of every folded category, so a mean stays a mean.
+  const target = new Int32Array(categories.length).fill(-1);
+  kept.forEach((c, i) => {
+    target[c] = i;
+  });
+  if (isFolding) for (const c of folded) target[c] = kept.length;
+  const slots = kept.length + (isFolding ? 1 : 0);
+  const keptValues = all && !isFolding ? all.map((values) => kept.map((c) => values[c]!)) : aggregateInto(target, slots);
+  let hasRowAt: Uint8Array[] | null = null;
+  if (splitBy) {
+    hasRowAt = sources.map(() => new Uint8Array(slots));
+    for (let i = 0; i < rows.length; i++) {
+      const slot = target[rowCategory[i]!]!;
+      if (slot >= 0) hasRowAt[rowSeries[i]!]![slot] = 1;
+    }
   }
-  const finalSeries: Series[] = sources.map((source, s) => ({ name: source.name, slot: source.slot, values: keptValues[s]! }));
+  const finalSeries: Series[] = sources.map((source, s) =>
+    hasRowAt ? { name: source.name, slot: source.slot, values: keptValues[s]!, hasRowAt: hasRowAt[s]! } : { name: source.name, slot: source.slot, values: keptValues[s]! },
+  );
 
   const first = yColumns[0];
   return {

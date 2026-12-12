@@ -358,7 +358,7 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
   const wanted = spec.bins ?? Math.max(5, Math.min(50, Math.ceil(Math.log2(Math.max(1, values.length))) + 1));
   const step = values.length === 0 ? 1 : max === min ? 1 : niceStep(max - min, wanted);
   // Bin edges are rounded, and a value on an edge goes to the bin it starts, despite float error.
-  const start = values.length === 0 ? 0 : Number((Math.floor(min / step + 1e-9) * step).toPrecision(12));
+  const start = values.length === 0 ? 0 : Math.floor(min / step + 1e-9) * step;
   const binOf = (value: number) => Math.floor((value - start) / step + 1e-9);
   const binCount = values.length === 0 ? 0 : Math.min(200, Math.max(1, binOf(max) + 1));
   const counts = new Array<number>(binCount).fill(0);

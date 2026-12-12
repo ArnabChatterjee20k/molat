@@ -54,6 +54,7 @@ export function compactNumber(value: number, decimals = 1): string {
     if (larger && Math.round((abs / limit) * scale) / scale >= 1000) return `${plainNumber(value / larger.limit, decimals)}${larger.suffix}`;
     return `${plainNumber(value / limit, decimals)}${suffix}`;
   }
+  if (Math.round(abs * scale) / scale >= 1000) return `${plainNumber(value / 1000, decimals)}K`;
   return plainNumber(value, abs >= 1 ? decimals : undefined);
 }
 

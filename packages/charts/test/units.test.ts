@@ -71,6 +71,8 @@ describe("ticks near the limits of numbers", () => {
     expect(compactNumber(999_999_999)).toBe("1B");
     expect(compactNumber(999_940)).toBe("999.9K");
     expect(compactNumber(-999_950)).toBe("-1M");
+    expect(compactNumber(999.96)).toBe("1K");
+    expect(compactNumber(999.94)).toBe("999.9");
   });
 });
 

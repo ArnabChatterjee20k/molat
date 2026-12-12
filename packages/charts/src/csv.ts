@@ -216,7 +216,7 @@ export interface CsvWriteOptions {
  */
 export function writeCsv(table: Table, options: CsvWriteOptions = {}): string {
   const hasDecimalCommas = table.columns.some((column) => column.type !== "category" && column.decimal === ",");
-  options = { delimiter: hasDecimalCommas ? ";" : ",", ...options };
+  options = { ...options, delimiter: options.delimiter ?? (hasDecimalCommas ? ";" : ",") };
   const rows: string[][] = [table.columns.map((column) => column.name)];
   for (let r = 0; r < table.rowCount; r++) rows.push(table.columns.map((column) => column.cells[r] ?? ""));
   return writeCsvRows(rows, options);

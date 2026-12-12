@@ -145,6 +145,12 @@ describe("data edge cases", () => {
     for (const d of paths) expect(d).toMatch(/^M[^M]*L[^M]*L/);
   });
 
+  it("keeps a gap where a split series' own value is missing", () => {
+    const table = readCsv("t,s,v\n1,A,1\n2,A,2\n3,A,\n4,A,4\n5,A,5\n1,B,2\n2,B,2\n3,B,2\n4,B,2\n5,B,2\n");
+    const [a] = linePaths(renderChart(table, { version: v, type: "line", x: "t", y: ["v"], series: "s" }).svg);
+    expect(a!.split("M")).toHaveLength(3);
+  });
+
   it("draws numeric x left to right whatever the sort", () => {
     const table = readCsv("t,v\n1,5\n2,1\n3,9\n4,3\n");
     for (const sort of [{ by: "y" as const }, { by: "x" as const, order: "desc" as const }]) {
@@ -160,6 +166,14 @@ describe("data edge cases", () => {
     const counts = [...out.table.matchAll(/<td class="number">(\d+)<\/td>/g)].map((match) => Number(match[1]));
     expect(counts.reduce((sum, count) => sum + count, 0)).toBe(4);
     expect(cellAfter(out.table, "2.5 to 2.6")).toBe("1");
+  });
+
+  it("starts the first histogram bin at the data for values with many digits", () => {
+    const values = Array.from({ length: 30 }, (_, i) => 1_234_567_890_123_456 + i * 4);
+    const out = renderChart(readCsv(`v\n${values.join("\n")}\n`), { version: v, type: "histogram", x: "v" });
+    const counts = [...out.table.matchAll(/<td class="number">(\d+)<\/td>/g)].map((match) => Number(match[1]));
+    expect(counts[0]).toBeGreaterThan(0);
+    expect(counts.length).toBeLessThan(60);
   });
 
   it("refuses a combo chart with more y columns than it draws", () => {
@@ -209,5 +223,9 @@ describe("data edge cases", () => {
     const amounts = readCsv("N;V\n1.234;1\n2.000;2\n500;3\n");
     const large = renderChart(amounts, { version: v, type: "table", y: ["N", "V"], filter: [{ column: "N", op: "gt", value: "1.000" }] });
     expect(large.table.split("<tr>").length - 2).toBe(2);
+    // A dotted operand the column's separator cannot read is read with a decimal point.
+    const counts = readCsv("N;V\n1;1\n3;2\n5;3\n");
+    const above = renderChart(counts, { version: v, type: "table", y: ["N", "V"], filter: [{ column: "N", op: "gt", value: "2.5" }] });
+    expect(above.table.split("<tr>").length - 2).toBe(2);
   });
 });

@@ -64,6 +64,8 @@ describe("CSV reader", () => {
     expect(readCsv("2019\n2020\n2021\n").rowCount).toBe(3);
     expect(readCsv("Paris,1500,2300\nLyon,1200,1800\n").rowCount).toBe(2);
     expect(readCsv("Country,2019,2021,2023\nFR,1,2,3\n").columns.map((column) => column.name)).toEqual(["Country", "2019", "2021", "2023"]);
+    expect(readCsv("Country,2023,2022\nFR,1,2\n").columns.map((column) => column.name)).toEqual(["Country", "2023", "2022"]);
+    expect(readCsv(",2022,2023\nFR,1,2\nDE,3,4\n").columns.map((column) => column.name)).toEqual(["Column 1", "2022", "2023"]);
   });
 
   it("can be told whether there is a header", () => {
@@ -138,6 +140,7 @@ describe("CSV writer", () => {
     const table = readCsv("Preis;Menge\n0,125;3\n0,250;4\n");
     expect(table.columns[0]!.values).toEqual([0.125, 0.25]);
     expect(readCsv(writeCsv(table), { header: true })).toEqual(table);
+    expect(readCsv(writeCsv(table, { delimiter: undefined }), { header: true })).toEqual(table);
   });
 
   it("round-trips a table through writeCsv and readCsv", () => {

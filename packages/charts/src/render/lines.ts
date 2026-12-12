@@ -184,9 +184,10 @@ function drawLines(box: Box, data: GroupedData, context: ChartContext, isArea: b
     const color = context.colorOf(series, count);
     const top = tops[s]!;
     const raw = top.map((value, c) => (value == null || (isLog && value <= 0) ? null : { x: xOf(c), y: yScale.map(value) }));
-    // Series split from one column are measured at their own x values: join their points across the others'.
-    const isJoined = spec.series !== undefined && data.xKind.type !== "category";
-    const points = thinned(isJoined ? raw.filter((point) => point !== null) : raw, budget);
+    // Series split from one column are measured at their own x values: join their points across
+    // x values only other series have, and keep a gap where the series' own value is missing.
+    const hasRowAt = data.xKind.type !== "category" ? series.hasRowAt : undefined;
+    const points = thinned(hasRowAt ? raw.filter((point, c) => point !== null || hasRowAt[c] === 1) : raw, budget);
     if (isArea) {
       const lower = stack === "none" ? null : bottoms[s]!.map((value, c) => ({ x: xOf(c), y: yScale.map(value) }));
       marks.push(areaPath(points, lower ? thinned(lower, budget) : null, base, color));

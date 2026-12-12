@@ -114,7 +114,8 @@ export function inferColumn(name: string, cells: readonly string[], decimal: Dec
     const separators: DecimalSeparator[] = decimal === "auto" ? (preferred === "." ? [".", ","] : [",", "."]) : [decimal];
     for (const separator of separators) {
       const numeric = numericColumn(name, cells, missing, separator);
-      if (numeric) return separator === "," ? { ...numeric, decimal: "," } : numeric;
+      // Marked only when a separator was read, so whole numbers stay unmarked.
+      if (numeric) return separator === "," && cells.some((cell, i) => !missing[i] && /[.,]/.test(cell)) ? { ...numeric, decimal: "," } : numeric;
     }
   }
   return { name, type: "category", cells, values: cells.map((cell, i) => (missing[i] ? null : cell.trim())) };
@@ -178,11 +179,10 @@ function looksLikeHeader(columnCells: readonly string[][], bodyColumns: readonly
   if (typed.length === 0) return new Set(named).size === named.length;
   const mismatched = typed.some(({ column, first }) => inferColumn("", [first], "auto").type !== column.type && !sameNumericFamily(column, first));
   if (mismatched) return true;
-  // Years over the value columns ("Country,2022,2023") name them: they rise, and a label column is named too.
-  const years = typed.map(({ first }) => (/^\s*(?:19|20)\d{2}\s*$/.test(first) ? Number(first) : NaN));
-  const isRising = years.every((year, i) => year > (i === 0 ? 0 : years[i - 1]!));
-  const hasNamedLabels = bodyColumns.some((column, c) => column.type === "category" && !isMissingCell(firsts[c]!));
-  return isRising && hasNamedLabels;
+  // Distinct years over the value columns, beside a label column ("Country,2022,2023"), name them.
+  const areYears = typed.every(({ first }) => /^\s*(?:19|20)\d{2}\s*$/.test(first));
+  const hasLabels = bodyColumns.some((column) => column.type === "category");
+  return areYears && hasLabels && new Set(typed.map(({ first }) => first.trim())).size === typed.length;
 }
 
 /** Whether a lone first cell reads as the column's kind, allowing "0" atop a currency column. */
