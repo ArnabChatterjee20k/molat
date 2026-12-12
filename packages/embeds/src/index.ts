@@ -15,5 +15,6 @@ export {
   type ProviderWidget,
 } from "./provider.ts";
 export * from "./providers/index.ts";
+export { embedAttrsFor, embedBlock } from "./embed-block.ts";
 export { MolatEmbed, defineMolatEmbed, widgetDocument } from "./element.ts";
 export { cleanText, cleanUrl } from "./text.ts";

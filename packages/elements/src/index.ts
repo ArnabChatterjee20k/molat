@@ -1,8 +1,10 @@
 // Importing this module registers every element.
 export { MolatBubbleMenu } from "./bubble-menu.ts";
+export { DEFAULT_DOC_CHANGE_DELAY, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
+export { MolatPresentation, type SlideChangeDetail, type SlideNavigation } from "./presentation.ts";
 export { MolatSlashMenu } from "./slash-menu.ts";
 export { MolatToolbar } from "./toolbar.ts";
 export { slashChoices, listChoices, textBlockChoices, type BlockChoice } from "./block-choices.ts";
