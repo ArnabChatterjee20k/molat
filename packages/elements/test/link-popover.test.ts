@@ -3,7 +3,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
 import { normalizeHref, type MolatLinkPopover } from "../src/index.ts";
 import { button, cleanup, mount, settle } from "./dom.ts";
-import { createFakeController, paragraph, range } from "./fake-controller.ts";
+import { markAt } from "../src/doc-reading.ts";
+import { caret, createFakeController, paragraph, range } from "./fake-controller.ts";
 
 afterEach(cleanup);
 
@@ -114,6 +115,72 @@ describe("<molat-link-popover>", () => {
     await settle();
     expect(input.value).toBe("");
     expect(content.hasAttribute("data-has-link")).toBe(false);
+  });
+
+  describe("with the caret inside a link", () => {
+    function caretInLink() {
+      const link = { type: "link", attrs: { href: "https://molat.dev" } };
+      const controller = createFakeController({
+        doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "Read " }, { text: "the docs", marks: [link] }, { text: " today" }] }] },
+        selection: caret("p1", 7),
+      });
+      const linkOn = (offset: number) => markAt(controller.doc, { blockId: "p1", offset }, "link")?.attrs?.["href"];
+      return { controller, linkOn };
+    }
+
+    test("Apply changes the whole link", async () => {
+      const { controller, linkOn } = caretInLink();
+      const { element, input, submit } = await mountPopover(controller);
+      element.edit();
+      await settle();
+      expect(input.value).toBe("https://molat.dev");
+      input.value = "molat.dev/guide";
+      submit();
+      await settle();
+      expect([linkOn(5), linkOn(12)]).toEqual(["https://molat.dev/guide", "https://molat.dev/guide"]);
+      expect(linkOn(14)).toBeUndefined();
+      expect(element.isEditing).toBe(false);
+    });
+
+    test("a caret right after a link still edits it, and text further on doesn't", async () => {
+      const { controller } = caretInLink();
+      const { element, input } = await mountPopover(controller);
+      controller.select(caret("p1", 13));
+      element.edit();
+      await settle();
+      expect(input.value).toBe("https://molat.dev");
+
+      controller.select(caret("p1", 15));
+      element.edit();
+      await settle();
+      expect(input.value).toBe("");
+    });
+
+    test("Remove takes off the whole link", async () => {
+      const { controller, linkOn } = caretInLink();
+      const { element, content } = await mountPopover(controller);
+      element.edit();
+      await settle();
+      button(content, "Remove link").click();
+      await settle();
+      expect([linkOn(5), linkOn(12)]).toEqual([undefined, undefined]);
+      expect(element.isEditing).toBe(false);
+    });
+
+    test("a refused change keeps the popover open with the address and says so", async () => {
+      const { controller } = caretInLink();
+      controller.refused.add("setMark");
+      const { element, input, content, submit } = await mountPopover(controller);
+      element.edit();
+      await settle();
+      input.value = "molat.dev/guide";
+      submit();
+      await settle();
+      expect(element.isEditing).toBe(true);
+      expect(input.value).toBe("molat.dev/guide");
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(content.querySelector<HTMLElement>(".molat-link-error")!.hidden).toBe(false);
+    });
   });
 
   test("never offers to open a script link already in the document", async () => {

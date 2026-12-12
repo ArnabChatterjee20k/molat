@@ -137,13 +137,10 @@ export function createFakeController(options: FakeControllerOptions = {}): FakeC
       );
     },
     removeMark: ({ type }) => {
+      // Strict, like setMark: the caller selects what to change.
       const r = textRange();
-      if (!r) return fail("empty_selection");
-      const block = findBlock(r.blockId);
-      // A caret inside a link removes the whole link around it.
-      const span = r.from === r.to ? markSpan(block, String(type), r.from) : { from: r.from, to: r.to };
-      if (!span) return fail("mark_not_found");
-      return commit([{ type: "remove_mark", blockId: r.blockId, ...span, markType: String(type) }], selection);
+      if (!r || r.from === r.to) return fail("empty_selection");
+      return commit([{ type: "remove_mark", blockId: r.blockId, from: r.from, to: r.to, markType: String(type) }], selection);
     },
     setBlockType: ({ type, attrs }) => {
       const block = currentBlock();
@@ -280,21 +277,6 @@ const fail = (code: string): Result<never> => ({ ok: false, error: { code, messa
 
 function sameSelection(a: Selection, b: Selection): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
-}
-
-function markSpan(block: Block | undefined, type: string, at: number): { from: number; to: number } | null {
-  let offset = 0;
-  let span: { from: number; to: number } | null = null;
-  for (const inline of block?.content ?? []) {
-    const length = isTextRun(inline) ? inline.text.length : 1;
-    const hasMark = inline.marks?.some((mark) => mark.type === type) ?? false;
-    if (hasMark && span && span.to === offset) span.to = offset + length;
-    else if (hasMark) span = { from: offset, to: offset + length };
-    else if (span && span.to <= at) span = null;
-    else if (span) break;
-    offset += length;
-  }
-  return span && span.from <= at && at <= span.to ? span : null;
 }
 
 function applyOperation(doc: Doc, op: Operation): Doc {

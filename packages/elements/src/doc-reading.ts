@@ -36,6 +36,42 @@ export function markAt(doc: Doc, point: Point, type: string): Mark | undefined {
   return before;
 }
 
+/** A mark and the stretch of its block that carries it without a break. */
+export interface MarkedSpan {
+  readonly mark: Mark;
+  readonly blockId: BlockId;
+  readonly from: number;
+  readonly to: number;
+}
+
+/**
+ * The mark of `type` a caret at `point` is in, or right at the end of, with all of
+ * the text it covers. Neighbouring text counts when the mark's attrs are the same.
+ */
+export function markAround(doc: Doc, point: Point, type: string): MarkedSpan | undefined {
+  const units: { from: number; to: number; mark: Mark | undefined }[] = [];
+  let offset = 0;
+  for (const inline of findBlock(doc, point.blockId)?.content ?? []) {
+    const length = isTextRun(inline) ? inline.text.length : 1;
+    units.push({ from: offset, to: offset + length, mark: inline.marks?.find((candidate) => candidate.type === type) });
+    offset += length;
+  }
+  const after = units.findIndex((unit) => unit.from <= point.offset && point.offset < unit.to);
+  const before = units.findIndex((unit) => unit.to === point.offset);
+  const hit = units[after]?.mark ? after : units[before]?.mark ? before : -1;
+  const mark = units[hit]?.mark;
+  if (!mark) return undefined;
+  const sameMark = (index: number) => {
+    const other = units[index]?.mark;
+    return other !== undefined && other.type === mark.type && JSON.stringify(other.attrs ?? {}) === JSON.stringify(mark.attrs ?? {});
+  };
+  let first = hit;
+  let last = hit;
+  while (sameMark(first - 1)) first--;
+  while (sameMark(last + 1)) last++;
+  return { mark, blockId: point.blockId, from: units[first]!.from, to: units[last]!.to };
+}
+
 /** Whether the selection covers at least one character. */
 export function isRangeSelection(selection: Selection): boolean {
   if (selection.kind !== "text") return false;
