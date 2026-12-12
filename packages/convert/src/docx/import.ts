@@ -18,12 +18,13 @@ export interface DocxImportOptions {
 
 /** A .docx file that cannot be read. `code` is stable; `fix` says what to do about it. */
 export class DocxImportError extends Error {
-  constructor(
-    readonly code: "not_a_docx" | "invalid_xml" | "too_large",
-    message: string,
-    readonly fix: string,
-  ) {
+  readonly code: "not_a_docx" | "invalid_xml" | "too_large";
+  readonly fix: string;
+
+  constructor(code: "not_a_docx" | "invalid_xml" | "too_large", message: string, fix: string) {
     super(message);
+    this.code = code;
+    this.fix = fix;
     this.name = "DocxImportError";
   }
 }

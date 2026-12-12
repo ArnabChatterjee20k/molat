@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Molat presentation</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: #1a1a1a; }
+    </style>
+  </head>
+  <body>
+    <p><strong>Molat presentation</strong>: headings become slides. Arrows, Space, PageUp/PageDown, Home/End, a number then Enter, O for the overview, Escape to leave.</p>
+    <button type="button" id="present">Present</button>
+    <a href="/presenter.html" target="molat-presenter">Open the presenter view</a> (current and next slide, notes, timer) in another window.
+    <molat-presentation deep-link presenter-channel="playground"></molat-presentation>
+    <script type="module" src="/src/present.ts"></script>
+  </body>
+</html>

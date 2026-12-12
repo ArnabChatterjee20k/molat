@@ -1,4 +1,4 @@
-import type { Attrs, EditorController } from "@molat/engine";
+import type { Attrs, BlockDefinition, EditorController } from "@molat/engine";
 
 /** A kind of block someone can turn the current block into, or insert, with the command that does it. */
 export interface BlockChoice {
@@ -79,6 +79,15 @@ export const slashChoices: readonly BlockChoice[] = [
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
   inserted("image", "Image", "▣", ["picture", "photo", "img"]),
 ];
+
+/** Slash menu choices for custom blocks that declare a menu entry, in the order given. */
+export function customBlockChoices(blocks: readonly BlockDefinition[]): BlockChoice[] {
+  return blocks.flatMap((block) =>
+    block.menu
+      ? [{ value: `block:${block.type}`, label: block.menu.label, keywords: block.menu.keywords ?? [], glyph: block.menu.icon ?? "", command: block.menu.command, args: block.menu.args ?? {} }]
+      : [],
+  );
+}
 
 export function isCurrent(controller: EditorController, choice: BlockChoice): boolean {
   return choice.current ? controller.isActive(choice.current.name, choice.current.attrs) : false;

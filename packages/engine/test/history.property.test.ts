@@ -32,62 +32,65 @@ function must(result: { ok: true; value: { state: EditorState } } | { ok: false;
   return result.value.state;
 }
 
+/** Random user and agent edits from a seed, then undo of every user step: only the user's edits go. */
+function checkUndoPerActor(seed: number, steps: number): void {
+  const r = randomFrom(seed);
+  // Digits are the starting text, lowercase is typed by the user, uppercase is inserted by the agent.
+  let state = createState({ doc: parse("<p>0123</p><p>456</p><p>789</p>").doc });
+  const initial = allText(state);
+  const agentLetters: string[] = [];
+  let agentSplit = false;
+  let time = 0;
+  for (let i = 0; i < steps; i++) {
+    time += r.pick([50, 100, 400, 2000]);
+    const blocks = [...textBlocks(state.doc)];
+    const block = r.pick(blocks);
+    const offset = r.int(textOf(block).length);
+    if (r.chance(0.5)) {
+      const caret = { blockId: block.id, offset };
+      state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
+      const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward"] as const);
+      const result = runCommand(state, command, command === "insertText" ? { text: r.pick(["a", "b", "cd"]) } : undefined, user, { time });
+      if (result.ok) state = result.value.state;
+      else expect(result.error.code).toBe("command_not_applicable");
+    } else {
+      const letter = String.fromCharCode(65 + (i % 26));
+      agentLetters.push(letter);
+      const splits = !r.chance(0.8);
+      agentSplit ||= splits;
+      const ops = !splits
+        ? [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }]
+        : [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }, { type: "split_block" as const, blockId: block.id, offset, newBlockId: `s${i}` }];
+      state = must(applyTransaction(state, { ops, actor: agent }, { time }));
+    }
+  }
+  for (let guard = 0; ; guard++) {
+    expect(guard).toBeLessThan(500);
+    const undone = undo(state, user, { time: (time += 1000) });
+    if (!undone.ok) {
+      expect(undone.error.code).toBe("nothing_to_undo");
+      break;
+    }
+    state = undone.value.state;
+  }
+  const text = allText(state);
+  const sorted = (s: string) => [...s].sort().join("");
+  // None of the user's text is left, and all of the agent's is.
+  expect(text.replace(/[a-z]/g, "")).toBe(text);
+  expect(sorted(text.replace(/[^A-Z]/g, ""))).toBe(sorted(agentLetters.join("")));
+  // The starting text is back. Its order is exact unless the agent split blocks: then a merge
+  // the user undoes may have had its text spread over several blocks by the agent.
+  if (agentSplit) expect(sorted(text.replace(/[A-Z]/g, ""))).toBe(sorted(initial));
+  else expect(text.replace(/[A-Z]/g, "")).toBe(initial);
+}
+
 describe("undo per actor (property)", () => {
   it("undoing all of the user's steps removes exactly the user's edits and keeps everything the agent wrote", () => {
-    fc.assert(
-      fc.property(fc.integer(), fc.integer({ min: 1, max: 40 }), (seed, steps) => {
-        const r = randomFrom(seed);
-        // Digits are the starting text, lowercase is typed by the user, uppercase is inserted by the agent.
-        let state = createState({ doc: parse("<p>0123</p><p>456</p><p>789</p>").doc });
-        const initial = allText(state);
-        const agentLetters: string[] = [];
-        let agentSplit = false;
-        let time = 0;
-        for (let i = 0; i < steps; i++) {
-          time += r.pick([50, 100, 400, 2000]);
-          const blocks = [...textBlocks(state.doc)];
-          const block = r.pick(blocks);
-          const offset = r.int(textOf(block).length);
-          if (r.chance(0.5)) {
-            const caret = { blockId: block.id, offset };
-            state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
-            const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward"] as const);
-            const result = runCommand(state, command, command === "insertText" ? { text: r.pick(["a", "b", "cd"]) } : undefined, user, { time });
-            if (result.ok) state = result.value.state;
-            else expect(result.error.code).toBe("command_not_applicable");
-          } else {
-            const letter = String.fromCharCode(65 + (i % 26));
-            agentLetters.push(letter);
-            const splits = !r.chance(0.8);
-            agentSplit ||= splits;
-            const ops = !splits
-              ? [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }]
-              : [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }, { type: "split_block" as const, blockId: block.id, offset, newBlockId: `s${i}` }];
-            state = must(applyTransaction(state, { ops, actor: agent }, { time }));
-          }
-        }
-        for (let guard = 0; ; guard++) {
-          expect(guard).toBeLessThan(500);
-          const undone = undo(state, user, { time: (time += 1000) });
-          if (!undone.ok) {
-            expect(undone.error.code).toBe("nothing_to_undo");
-            break;
-          }
-          state = undone.value.state;
-        }
-        const text = allText(state);
-        const sorted = (s: string) => [...s].sort().join("");
-        // None of the user's text is left, and all of the agent's is.
-        expect(text.replace(/[a-z]/g, "")).toBe(text);
-        expect(sorted(text.replace(/[^A-Z]/g, ""))).toBe(sorted(agentLetters.join("")));
-        // The starting text is back. Its order is exact unless the agent split blocks: then a merge
-        // the user undoes may have had its text spread over several blocks by the agent.
-        if (agentSplit) expect(sorted(text.replace(/[A-Z]/g, ""))).toBe(sorted(initial));
-        else expect(text.replace(/[A-Z]/g, "")).toBe(initial);
-      }),
-      { numRuns: propertyRuns() },
-    );
+    fc.assert(fc.property(fc.integer(), fc.integer({ min: 1, max: 40 }), checkUndoPerActor), { numRuns: propertyRuns() });
   }, 60_000);
+
+  // Counterexamples found by the property, kept as fixed cases.
+  it.each([[948864401, 25]])("seed %i, %i steps (#155)", (seed, steps) => checkUndoPerActor(seed, steps));
 });
 
 describe("history performance", () => {

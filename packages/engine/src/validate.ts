@@ -6,27 +6,81 @@ import type { DocView } from "./doc-index.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
 import type { MolatError, Result } from "./operation.ts";
-import { isTooDeep, MAX_ATTR_NESTING, MAX_NESTING, ownValue } from "./json.ts";
+import { findAttrsProblem, isPlainObject, isTooDeep, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, ownValue } from "./json.ts";
+import type { AttrsProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
 import type { AttrSpec } from "./schema.ts";
+
+/** A value as JSON for an error message; never throws (BigInt, cycles). */
+function shown(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return "(not JSON)";
+  }
+}
 
 function violation(message: string, fix: string, details: Record<string, unknown>): MolatError {
   return { code: "schema_violation", message, fix, details };
 }
 
+/**
+ * `extra` (fields from a newer client) is kept as it is, but must be a JSON object when present,
+ * with the same limits as attrs (findAttrsProblem).
+ */
+function checkExtra(where: string, extra: unknown, details: Record<string, unknown>): MolatError | null {
+  if (extra === undefined) return null;
+  if (!isPlainObject(extra)) return violation(`${where} has extra that is not an object.`, "Pass extra as a JSON object, or leave it out.", details);
+  return checkAttrs(`${where} (extra)`, undefined, extra as Attrs, details);
+}
+
+/**
+ * Inside a block of unknown type only the shape is checked: inlines are { text } runs or { type }
+ * atoms, marks are { type }, and attrs and extra are objects within the attr limits.
+ */
+function checkOpaqueContent(block: Block, content: readonly unknown[]): MolatError | null {
+  for (const [index, inline] of content.entries()) {
+    const details = { blockId: block.id, index };
+    if (!isPlainObject(inline)) return violation(`Block "${block.id}" content has an item that is not an object.`, "Use { text, marks? } runs and { type, attrs? } atoms.", details);
+    const item = inline as { text?: unknown; type?: unknown; attrs?: Attrs; marks?: unknown; extra?: unknown };
+    if (typeof item.text !== "string" && typeof item.type !== "string") return violation(`Block "${block.id}" content has an item with neither text nor type.`, "Use { text, marks? } runs and { type, attrs? } atoms.", details);
+    const error = checkExtra("An inline", item.extra, details) ?? (typeof item.text === "string" ? null : checkAttrs(`Atom "${String(item.type)}"`, undefined, item.attrs, details));
+    if (error) return error;
+    if (item.marks === undefined) continue;
+    if (!Array.isArray(item.marks)) return violation(`Block "${block.id}" content has marks that are not a list.`, "Pass marks as an array.", details);
+    for (const value of item.marks as unknown[]) {
+      if (!isPlainObject(value) || typeof value.type !== "string") return violation(`Block "${block.id}" content has a mark without a type.`, "Use { type, attrs? } marks.", details);
+      const mark = value as unknown as Mark;
+      const markError = checkExtra(`Mark "${mark.type}"`, mark.extra, details) ?? checkAttrs(`Mark "${mark.type}"`, undefined, mark.attrs, details);
+      if (markError) return markError;
+    }
+  }
+  return null;
+}
+
+function attrsError(where: string, problem: AttrsProblem, details: Record<string, unknown>): MolatError {
+  const name = problem.attr;
+  const at = { ...details, attr: name };
+  if (problem.reason === "too_deep") return { code: "too_deep", message: `${where} has attr "${name}" nested deeper than ${MAX_ATTR_NESTING} levels.`, fix: "Use a flatter attr value.", details: at };
+  if (problem.reason === "too_large") return { code: "too_large", message: `${where} has attrs holding more than ${MAX_ATTR_VALUES} values in all (found in "${name}").`, fix: "Use smaller attr values.", details: at };
+  return violation(`${where} has attr "${name}" that is not plain JSON (a non-finite number, undefined, or a class instance).`, "Use only strings, finite numbers, booleans, null, plain objects and arrays.", at);
+}
+
+// Names the schema doesn't know (block, mark and atom types, attrs) are not errors: such content
+// is kept as it is (see findUnknownContent). Only values of known names are checked.
 function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | undefined, attrs: Attrs | undefined, details: Record<string, unknown>): MolatError | null {
+  if (attrs !== undefined) {
+    if (!isPlainObject(attrs)) return violation(`${where} has attrs that are not a plain object.`, "Pass attrs as a JSON object.", details);
+    // Checked here, on load and on every transaction alike, so a document operations build always
+    // loads, and with the limits @molat/sync applies to peers, so every replica keeps the same attrs.
+    const problem = findAttrsProblem(attrs);
+    if (problem) return attrsError(where, problem, details);
+  }
   for (const [name, value] of Object.entries(attrs ?? {})) {
-    // Checked here, on load and on every transaction alike, so a document operations build always loads.
-    if (isTooDeep(value, MAX_ATTR_NESTING)) {
-      return { code: "too_deep", message: `${where} has attr "${name}" nested deeper than ${MAX_ATTR_NESTING} levels.`, fix: "Use a flatter attr value.", details: { ...details, attr: name } };
-    }
     const spec = ownValue(specs, name);
-    if (!spec) {
-      const known = Object.keys(specs ?? {});
-      return violation(`${where} has unknown attr "${name}".`, known.length ? `Use only: ${known.join(", ")}.` : "Remove the attrs.", { ...details, attr: name });
-    }
+    if (!spec) continue;
     if (spec.validate && !spec.validate(value as JsonValue)) {
-      return violation(`${where} has an invalid value for "${name}": ${JSON.stringify(value)}.`, `Pass a valid "${name}" (default: ${JSON.stringify(spec.default ?? null)}).`, { ...details, attr: name, value });
+      return violation(`${where} has an invalid value for "${name}": ${shown(value)}.`, `Pass a valid "${name}" (default: ${shown(spec.default ?? null)}).`, { ...details, attr: name, value });
     }
   }
   for (const [name, spec] of Object.entries(specs ?? {})) {
@@ -41,8 +95,14 @@ function checkMarks(schema: Schema, blockType: string, allowed: ReadonlySet<stri
   if (!marks) return null;
   for (let i = 0; i < marks.length; i++) {
     const mark = marks[i]!;
+    const extraError = checkExtra(`Mark "${mark.type}"`, mark.extra, { ...details, mark: mark.type });
+    if (extraError) return extraError;
     const spec = schema.marks.get(mark.type);
-    if (!spec) return violation(`Unknown mark "${mark.type}".`, `Use a mark from the schema: ${[...schema.marks.keys()].join(", ")}.`, { ...details, mark: mark.type });
+    if (!spec) {
+      const error = checkAttrs(`Mark "${mark.type}"`, undefined, mark.attrs, { ...details, mark: mark.type });
+      if (error) return error;
+      continue;
+    }
     if (allowed && !allowed.has(mark.type)) {
       return violation(`Mark "${mark.type}" is not allowed in a ${blockType}.`, allowed.size ? `Allowed marks: ${[...allowed].join(", ")}.` : `A ${blockType} takes no marks.`, { ...details, mark: mark.type });
     }
@@ -76,14 +136,20 @@ function checkContent(schema: Schema, block: Block, content: readonly Inline[]):
   let offset = 0;
   for (const inline of content) {
     const details = { blockId: block.id, offset };
+    const extraError = checkExtra("An inline", inline.extra, details);
+    if (extraError) return extraError;
     if (isTextRun(inline)) {
       if (inline.text.length === 0) return violation(`Block "${block.id}" has an empty text run.`, "Drop empty runs (content is normalized by operations).", details);
     } else {
       const atom = schema.atoms.get(inline.type);
-      if (!atom) return violation(`Unknown inline atom "${inline.type}".`, `Use an atom from the schema: ${[...schema.atoms.keys()].join(", ")}.`, { ...details, atom: inline.type });
-      if (allowedAtoms && !allowedAtoms.has(inline.type)) return violation(`Atom "${inline.type}" is not allowed in a ${block.type}.`, allowedAtoms.size ? `Allowed atoms: ${[...allowedAtoms].join(", ")}.` : `A ${block.type} takes no atoms.`, { ...details, atom: inline.type });
-      const error = checkAttrs(`Atom "${inline.type}"`, atom.attrs, inline.attrs, { ...details, atom: inline.type });
-      if (error) return error;
+      if (atom) {
+        if (allowedAtoms && !allowedAtoms.has(inline.type)) return violation(`Atom "${inline.type}" is not allowed in a ${block.type}.`, allowedAtoms.size ? `Allowed atoms: ${[...allowedAtoms].join(", ")}.` : `A ${block.type} takes no atoms.`, { ...details, atom: inline.type });
+        const error = checkAttrs(`Atom "${inline.type}"`, atom.attrs, inline.attrs, { ...details, atom: inline.type });
+        if (error) return error;
+      } else {
+        const error = checkAttrs(`Atom "${inline.type}"`, undefined, inline.attrs, { ...details, atom: inline.type });
+        if (error) return error;
+      }
     }
     const error = checkMarks(schema, block.type, allowedMarks, inline.marks, details);
     if (error) return error;
@@ -95,9 +161,18 @@ function checkContent(schema: Schema, block: Block, content: readonly Inline[]):
 /** Checks one block's own type, shape, attrs and content (not its children). */
 export function checkBlock(schema: Schema, block: Block): MolatError | null {
   const details = { blockId: block.id };
-  if (!isValidBlockId(block.id)) return violation(`Block id ${JSON.stringify(block.id)} is not valid.`, 'Use a non-empty string that does not start with "$".', details);
+  if (!isValidBlockId(block.id)) return violation(`Block id ${shown(block.id)} is not valid.`, 'Use a non-empty string that does not start with "$".', details);
+  if (typeof block.type !== "string") return violation(`Block "${block.id}" has no type.`, "Set a block type.", details);
+  const extraError = checkExtra(`Block "${block.id}"`, block.extra, details);
+  if (extraError) return extraError;
   const spec = schema.blocks.get(block.type);
-  if (!spec) return violation(`Unknown block type "${block.type}".`, `Use a block type from the schema: ${[...schema.blocks.keys()].join(", ")}.`, { ...details, type: block.type });
+  if (!spec) {
+    // A type this schema doesn't know: kept as it is, with only its shape checked.
+    if (block.content !== undefined && block.children !== undefined) return violation(`Block "${block.id}" has both content and children.`, "Text blocks have content; container blocks have children.", details);
+    if (block.content !== undefined && !Array.isArray(block.content)) return violation(`Block "${block.id}" content is not a list.`, "Pass content as an array of inlines.", details);
+    if (block.children !== undefined && !Array.isArray(block.children)) return violation(`Block "${block.id}" children is not a list.`, "Pass children as an array of blocks.", details);
+    return checkAttrs(`Block "${block.id}" (${block.type})`, undefined, block.attrs, details) ?? (block.content ? checkOpaqueContent(block, block.content) : null);
+  }
   const error = checkAttrs(`Block "${block.id}" (${block.type})`, spec.attrs, block.attrs, details);
   if (error) return error;
   if (spec.kind === "text") {
@@ -114,6 +189,8 @@ export function checkBlock(schema: Schema, block: Block): MolatError | null {
 
 /** Checks that a parent (null = top level) allows each child type and is not empty. */
 export function checkChildren(schema: Schema, parent: Block | null, children: readonly Block[]): MolatError | null {
+  // A parent of a type this schema doesn't know holds whatever it holds.
+  if (parent && !schema.blocks.has(parent.type)) return null;
   const allowed = parent ? allowedSet(schema.blocks.get(parent.type)?.children) : schema.topLevel;
   const where = parent ? `a ${parent.type}` : "the top level";
   const details = { parentId: parent ? parent.id : null };
@@ -125,7 +202,7 @@ export function checkChildren(schema: Schema, parent: Block | null, children: re
   if (!allowed) return null;
   for (const child of children) {
     if (typeof child !== "object" || child === null) return violation("A block must be an object.", "Pass { id, type, content | children }.", details);
-    if (!allowed.has(child.type)) {
+    if (!allowed.has(child.type) && schema.blocks.has(child.type)) {
       return violation(`A ${child.type} is not allowed in ${where}.`, `Allowed: ${[...allowed].join(", ")}.`, { ...details, blockId: child.id, type: child.type });
     }
   }

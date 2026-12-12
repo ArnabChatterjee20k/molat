@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync } from "fflate";
+import { defineBlock } from "@molat/engine";
+import type { Block } from "@molat/engine";
 import { exportDocx } from "../src/index.ts";
-import { doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
+import { bold, doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
 
 describe("DOCX export", () => {
@@ -122,5 +124,36 @@ describe("DOCX export", () => {
   it("drops characters XML 1.0 cannot carry", async () => {
     const xml = unzipText(await exportDocx(doc(p(text("a\u0000b\u000Bc￾d\uD800e")))))["word/document.xml"]!;
     expect(xml).toContain(">abcde</w:t>");
+  });
+});
+
+describe("DOCX export of custom blocks", () => {
+  const card = defineBlock({
+    type: "card",
+    spec: { kind: "atom", attrs: { href: { validate: (value) => typeof value === "string" } } },
+    toInlines: (block) => [{ text: "Card ", marks: [bold] }, { text: String(block.attrs?.href), marks: [link(String(block.attrs?.href))] }],
+  });
+  const cardBlock: Block = { id: "c", type: "card", attrs: { href: "https://example.com/a?b=1&c=<2>" } };
+
+  it("writes a custom block as a paragraph of its text form", async () => {
+    const parts = unzipText(await exportDocx(doc(p(text("before")), cardBlock), { blocks: [card] }));
+    const xml = parts["word/document.xml"]!;
+    expect(xml).toContain("<w:t xml:space=\"preserve\">Card </w:t>");
+    expect(xml).toMatch(/<w:hyperlink r:id="rId\d+">.*https:\/\/example\.com\/a\?b=1&amp;c=&lt;2&gt;.*<\/w:hyperlink>/);
+    expect(parts["word/_rels/document.xml.rels"]).toContain('Target="https://example.com/a?b=1&amp;c=&lt;2&gt;" TargetMode="External"');
+  });
+
+  it("leaves a custom block out when it has no text form, or its toInlines throws, and still links only safe URLs", async () => {
+    const broken = defineBlock({ type: "card", spec: { kind: "atom", attrs: { href: { validate: () => true } } }, toInlines: () => { throw new Error("bug"); } });
+    const unsafe: Block = { id: "u", type: "card", attrs: { href: "javascript:alert(1)" } };
+    expect(unzipText(await exportDocx(doc(cardBlock), { blocks: [broken] }))["word/document.xml"]).not.toContain("Card");
+    for (const output of [[null], [{ text: "Card", marks: "bold" }], [{ text: "Card", marks: [null] }]]) {
+      const malformed = defineBlock({ type: "card", spec: { kind: "atom", attrs: { href: { validate: () => true } } }, toInlines: () => output as never });
+      expect(unzipText(await exportDocx(doc(cardBlock), { blocks: [malformed] }))["word/document.xml"]).not.toContain("Card");
+    }
+    expect(unzipText(await exportDocx(doc(cardBlock)))["word/document.xml"]).not.toContain("Card");
+    const parts = unzipText(await exportDocx(doc(unsafe), { blocks: [card] }));
+    expect(parts["word/document.xml"]).not.toContain("<w:hyperlink");
+    expect(parts["word/_rels/document.xml.rels"]).not.toContain("javascript:");
   });
 });

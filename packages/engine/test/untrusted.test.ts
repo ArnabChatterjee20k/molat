@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { applyOperation, applyTransaction, createState, defaultSchema, normalizeDoc, validateDoc } from "../src/index.ts";
+import { applyOperation, applyTransaction, createState, defaultSchema, findUnknownContent, normalizeDoc, validateDoc } from "../src/index.ts";
 import type { Block, Doc, EditorState, Operation } from "../src/index.ts";
 
 // Docs and ops can come from agents, storage or JSON over the wire. Hostile shapes must fail with
@@ -61,8 +61,10 @@ describe("untrusted documents", () => {
   it("treats attr names like constructor as unknown, not as built-ins", () => {
     for (const name of ["constructor", "__proto__", "toString", "hasOwnProperty"]) {
       const attrs = JSON.parse(`{"level": 1, "${name}": 1}`);
-      const code = codeOf(() => createState({ doc: { blocks: [{ id: "h", type: "heading", attrs, content: [] }] } }));
-      expect(code, name).toBe("schema_violation");
+      // Kept as data the schema doesn't know (never resolved to a built-in spec), and reported.
+      const state = createState({ doc: { blocks: [{ id: "h", type: "heading", attrs, content: [] }] } });
+      expect(Object.getOwnPropertyDescriptor(state.doc.blocks[0]!.attrs, name)?.value, name).toBe(1);
+      expect(findUnknownContent(state.doc, defaultSchema), name).toEqual([{ kind: "attr", name, blockId: "h", owner: "heading" }]);
     }
   });
 });

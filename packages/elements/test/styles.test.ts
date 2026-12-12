@@ -54,6 +54,13 @@ describe("styles.css", () => {
     expect(instant.body).toMatch(/transition:\s*none/);
   });
 
+  test("the presenter window never animates, and shares the slide theme variables", () => {
+    for (const { selector, body } of rules().filter(({ selector }) => selector.includes("molat-presenter"))) {
+      expect(body, selector).not.toMatch(/\b(transition|animation)\s*:/);
+    }
+    expect(rules().some(({ selector, body }) => /\.molat-presentation,\s*\.molat-presenter$/.test(selector) && body.includes("--molat-slide-background"))).toBe(true);
+  });
+
   test("tooltips opened right after another skip their animation", () => {
     expect(rules().some(({ selector, body }) => selector.includes("[data-instant]") && selector.includes("tooltip") && /transition:\s*none/.test(body))).toBe(true);
   });
@@ -67,6 +74,20 @@ describe("styles.css", () => {
     }
     // data-modality is ui-sdk's hint for focus styles, not a record of how a popup opened.
     expect(css).not.toMatch(/data-modality/);
+  });
+
+  test("slides change instantly; only a click crossfades them, and not with reduced motion", () => {
+    const slide = rules().filter(({ selector }) => selector.includes(".molat-slide") && !selector.includes("[data-entering]"));
+    expect(slide.every(({ body }) => !/animation|transition/.test(body))).toBe(true);
+    const entering = rules().filter(({ selector }) => selector === ".molat-slide[data-entering]");
+    expect(entering.map(({ body }) => body.trim())).toEqual(["animation: molat-slide-in 180ms var(--molat-ease-out);", "animation: none;"]);
+    const keyframes = css.match(/@keyframes molat-slide-in \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(keyframes.replace(/\s+/g, " ").trim()).toBe("from { opacity: 0; }");
+  });
+
+  test("the slide's fit-to-frame scaling only changes transform", () => {
+    const body = rules().find(({ selector }) => selector === ".molat-slide-body")!;
+    expect(body.body).toMatch(/transform:\s*scale\(var\(--molat-fit, 1\)\)/);
   });
 
   test("buttons answer a press with scale(0.97)", () => {

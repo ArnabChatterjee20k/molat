@@ -16,10 +16,9 @@ export type ChartErrorCode =
 /** The only error the charts package throws for bad input. */
 export class ChartError extends Error {
   override readonly name = "ChartError";
-  constructor(
-    readonly code: ChartErrorCode,
-    message: string,
-  ) {
+  readonly code: ChartErrorCode;
+  constructor(code: ChartErrorCode, message: string) {
     super(message);
+    this.code = code;
   }
 }
