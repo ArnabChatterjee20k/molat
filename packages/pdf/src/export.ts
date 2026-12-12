@@ -230,9 +230,9 @@ const imageLoadConcurrency = 4;
 export const maxImageBytes = 128 * 1024 * 1024;
 /**
  * Work one export spends on images, in the units of `imageWork`. Calibrated on the CI machine with the costliest
- * content (noise) in each format: the slowest format (palette with tRNS) takes 8.0 ns a unit, so the whole budget
- * takes about 8 seconds there, and a mix with many tiny images 5.8 ns. perf.test.ts fails on CI if any format
- * would take 10 seconds. PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are copied
+ * content (noise) in each format: the slowest format takes about 8 ns a unit (8.0 and 8.1 on two runs), so the
+ * whole budget takes about 8 seconds there, and a mix with many tiny images 6 to 7 ns. perf.test.ts fails on CI if
+ * any format would take 10 seconds. PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are copied
  * as they are, so they cost nothing here.
  */
 export const maxImageWork = 1_000_000_000;
