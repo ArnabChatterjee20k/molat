@@ -1,0 +1,14 @@
+{
+  "name": "@molat/backend",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "What the editor needs from a backend: small, optional contracts for documents, realtime updates, presence, identity, comments, assets and link previews.",
+  "exports": { ".": "./src/index.ts" },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/ai": "*",
+    "@molat/embeds": "*",
+    "@molat/engine": "*"
+  }
+}
