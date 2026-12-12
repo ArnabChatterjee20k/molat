@@ -429,6 +429,23 @@ describe("<molat-slash-menu> with an entry that asks for a value", () => {
     expect(input.hasAttribute("aria-invalid")).toBe(false);
   });
 
+  test("a refused value is announced: the message is an alert, so a screen reader speaks it while focus stays in the field", async () => {
+    const { input, error, submit, choose } = await mountAsking();
+    await choose();
+    await submit("nope");
+    expect(error.getAttribute("role")).toBe("alert");
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe("That doesn't work here. Check what you entered and try again.");
+    expect(document.activeElement).toBe(input);
+  });
+
+  test("opening the field moves focus into its input", async () => {
+    const { input, choose } = await mountAsking();
+    expect(document.activeElement).not.toBe(input);
+    await choose();
+    expect(document.activeElement).toBe(input);
+  });
+
   test("a value the command can't use and a place it can't insert get different messages", async () => {
     const { editor, error, submit, choose } = await mountAsking();
     await choose();

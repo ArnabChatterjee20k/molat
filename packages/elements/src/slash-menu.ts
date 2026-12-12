@@ -113,7 +113,7 @@ export class MolatSlashMenu extends EditorElement {
             <input name="value" type="text" class="molat-prompt-input" autocomplete="off" autocapitalize="off" spellcheck="false" />
             <button type="submit" class="molat-button" aria-label="Insert">${icons.check}</button>
           </form>
-          <p class="molat-prompt-error" id="${this.#errorId}" hidden></p>
+          <p class="molat-prompt-error" id="${this.#errorId}" role="alert" hidden></p>
         </ui-popover-content>
       </ui-popover>
     `);
