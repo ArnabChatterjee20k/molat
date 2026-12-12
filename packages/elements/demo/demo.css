@@ -1,0 +1,90 @@
+@import "../styles.css";
+
+body {
+  margin: 0;
+  background: color-mix(in srgb, var(--molat-surface) 94%, var(--molat-text));
+  color: var(--molat-text);
+  font: 400 15px/1.6 var(--molat-font);
+}
+
+.page {
+  max-width: 760px;
+  margin: 48px auto;
+  padding: 0 16px;
+}
+
+.note {
+  color: var(--molat-text-muted);
+  font-size: 13px;
+}
+
+.editor {
+  border: 1px solid var(--molat-border);
+  border-radius: 12px;
+  background: var(--molat-surface);
+  box-shadow: var(--molat-shadow);
+  overflow: hidden;
+}
+
+.surface {
+  min-height: 320px;
+  padding: 24px 32px;
+  outline: none;
+  white-space: pre-wrap;
+}
+
+.surface > * {
+  margin: 0 0 8px;
+}
+
+.surface blockquote {
+  padding-inline-start: 12px;
+  border-inline-start: 3px solid var(--molat-border);
+  color: var(--molat-text-muted);
+}
+
+.surface pre,
+.surface code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.surface pre {
+  padding: 12px;
+  border-radius: 6px;
+  background: var(--molat-hover);
+}
+
+.surface code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--molat-hover);
+}
+
+.surface a {
+  color: var(--molat-accent);
+}
+
+.surface [data-type="bullet_list"]::before {
+  content: "•  ";
+}
+
+.surface [data-type="ordered_list"]::before {
+  content: "1.  ";
+}
+
+.surface [data-type="task_list"]::before {
+  content: "☐  ";
+}
+
+.surface hr {
+  border: 0;
+  border-top: 1px solid var(--molat-border);
+  margin: 16px 0;
+}
+
+.surface [data-type="image"] {
+  height: 96px;
+  border: 1px dashed var(--molat-border);
+  border-radius: 6px;
+}
