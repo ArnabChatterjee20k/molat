@@ -4,6 +4,7 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   BackendError,
   backendErrorKinds,
+  defaultMaxUpdateBytes,
   defaultTimeoutMs,
   isBackendError,
   maxPresenceStateBytes,
@@ -14,6 +15,7 @@ import {
   type BackendErrorKind,
   type ChannelLimits,
   type ChannelStatus,
+  type DocumentStore,
   type PresenceChannel,
   type PresencePeer,
   type UpdateChannel,
@@ -74,6 +76,7 @@ describe("the docs match the code", () => {
       "presenceTiming.staleAfterMs": presenceTiming.staleAfterMs,
       maxPresenceStateBytes,
       replacedUpdateRetentionMs,
+      defaultMaxUpdateBytes,
     });
   });
 });
@@ -94,6 +97,12 @@ describe("the contracts' shapes", () => {
     expectTypeOf<UpdateChannel["limits"]>().toEqualTypeOf<ChannelLimits | undefined>();
     expectTypeOf<ChannelStatus["limits"]>().toEqualTypeOf<ChannelLimits | undefined>();
     expectTypeOf<ChannelLimits["maxUpdateBytes"]>().toEqualTypeOf<number | undefined>();
+  });
+
+  it("lets a store create a document under an id it chooses, for a conflict's draft", () => {
+    expectTypeOf<DocumentStore["create"]>().toEqualTypeOf<
+      ((doc: import("@molat/engine").Doc) => Promise<{ readonly documentId: string; readonly version: string }>) | undefined
+    >();
   });
 
   it("lets a presence publish fail, so the editor can send less", () => {

@@ -26,6 +26,7 @@ export {
   type PresenceState,
 } from "./presence-channel.ts";
 export {
+  defaultMaxUpdateBytes,
   defaultTimeoutMs,
   replacedUpdateRetentionMs,
   type ChannelLimits,

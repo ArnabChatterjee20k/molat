@@ -49,6 +49,7 @@ The TypeScript doc comments in `packages/backend/src` say the same as these page
 | `presenceTiming.republishMs` | 15000 | A present peer publishes at least this often. |
 | `presenceTiming.staleAfterMs` | 30000 | A peer not heard from for this long is dropped. |
 | `maxPresenceStateBytes` | 4096 | Largest presence state, as UTF-8 JSON. |
+| `defaultMaxUpdateBytes` | 1048576 | The update limit the editor assumes before it has learned the backend's (1 MiB, molat-server's message cap). |
 | `replacedUpdateRetentionMs` | 604800000 | How long a backend should keep updates that a compaction replaced (7 days), so a bad compaction can be undone. |
 
 ## What these contracts don't decide
