@@ -213,7 +213,7 @@ export class OfflineProvider {
   get pendingChanges(): number {
     if (this.leadership.isLeader) {
       const counted = Math.max(0, this.progress.editCount - this.progress.confirmedCount);
-      return counted + this.editsWhileTakingOver + this.unfoldedUncounted;
+      return Math.min(Number.MAX_SAFE_INTEGER, counted + this.editsWhileTakingOver + this.unfoldedUncounted);
     }
     const unseenOwnEdits = Math.max(0, this.ownEditCount - this.ownEditsAppliedByLeader);
     return (this.sharedState?.pendingChanges ?? 0) + unseenOwnEdits;
@@ -364,7 +364,7 @@ export class OfflineProvider {
     if (this.leadership.isLeader && !this.isLeading) {
       this.editsWhileTakingOver += 1;
     } else if (this.isLeading) {
-      this.progress.editCount += 1;
+      this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + 1);
       this.connection?.sendUpdate(update);
       this.scheduleProgressSave();
       this.scheduleStateBroadcast();
@@ -472,7 +472,7 @@ export class OfflineProvider {
       }
     }
     if (this.isDestroyed || !this.leadership.isLeader) return;
-    this.progress.editCount += this.editsWhileTakingOver;
+    this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + this.editsWhileTakingOver);
     this.editsWhileTakingOver = 0;
     this.isLeading = true;
     const { url, token } = this.options;
@@ -763,7 +763,8 @@ export class OfflineProvider {
           return;
         }
         // Now part of the stored count; count them here instead, and have the server confirm them.
-        this.progress.editCount += folded;
+        // Capped as the store caps it: a count past a safe integer would be refused by every follower.
+        this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + folded);
         this.unfoldedUncounted = Math.max(0, this.unfoldedUncounted - folded);
         if (!this.isLeading) return;
         this.connection?.scheduleConfirmation();

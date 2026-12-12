@@ -238,14 +238,17 @@ export class LocalStore {
 
   /**
    * Another leader saved its counts since this store last read or wrote them (two tabs leading at once,
-   * which the heartbeat fallback allows for a moment): its unconfirmed edits, which this save would
-   * otherwise overwrite. Counting them twice is the safe side.
+   * which the heartbeat fallback allows for a moment): how far its unconfirmed edits grew past the ones
+   * this store last saw, which this save would otherwise overwrite. Only the growth: the rest is already
+   * in this leader's count, and folding it again on every save would compound. Counting some twice is the safe side.
    */
   private othersUnconfirmed(record: DocumentRecord): number {
     const known = this.knownProgress;
+    if (!known) return 0;
     const stored = progressOf(record);
-    if (!known || (stored.editCount === known.editCount && stored.confirmedCount === known.confirmedCount)) return 0;
-    return Math.max(0, stored.editCount - stored.confirmedCount);
+    const storedUnconfirmed = Math.max(0, stored.editCount - stored.confirmedCount);
+    const knownUnconfirmed = Math.max(0, known.editCount - known.confirmedCount);
+    return Math.max(0, storedUnconfirmed - knownUnconfirmed);
   }
 
   close(): void {
