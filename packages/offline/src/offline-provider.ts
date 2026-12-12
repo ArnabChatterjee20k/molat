@@ -32,7 +32,10 @@ import { Leadership, maxReportedTabs, TabChannel, type SharedSyncState, type Tab
 export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "error";
 
 /**
- * - `read-only`: the server refused edits from this client; it stops reconnecting.
+ * - `read-only`: the server lowered this user's role and refused an edit. The provider stays connected read-only:
+ *   it keeps receiving updates, sends no edits, and keeps local edits as pending (they are not on the server).
+ * - `unauthorized`: the server revoked access (4401), and a fresh token was refused too. It no longer connects;
+ *   ask the user to sign in again, then open a new provider. Local edits stay in the local copy.
  * - `local-copy-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
  * - `local-copy-cleared`: `clearLocalCopy` deleted the local copy (sign-out) while this provider had it open; nothing more is written.
  * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
@@ -40,6 +43,7 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
  */
 export type SyncErrorCode =
   | "read-only"
+  | "unauthorized"
   | "local-copy-unreadable"
   | "local-copy-cleared"
   | "storage-full"
@@ -77,6 +81,7 @@ const defaultTiming: ConnectionTiming & { leaderLeaseMs: number } = {
   heartbeatIntervalMs: 15_000,
   replyTimeoutMs: 10_000,
   confirmDelayMs: 100,
+  authorizationRetryWindowMs: 60_000,
   leaderLeaseMs: 3_000,
 };
 
@@ -216,7 +221,11 @@ export class OfflineProvider {
 
   get error(): SyncError | null {
     if (this.localError) return this.localError;
-    if (this.connectionState === "refused") return { code: "read-only", message: "the server does not accept edits from this client" };
+    const state = this.connectionState;
+    if (state === "unauthorized") return { code: "unauthorized", message: "the server no longer accepts this user; sign in again" };
+    if (state === "refused" || this.isServerReadOnly) {
+      return { code: "read-only", message: "the server does not accept edits from this client" };
+    }
     return null;
   }
 
@@ -274,6 +283,13 @@ export class OfflineProvider {
     this.channel?.close();
     if (this.ownsAwareness) this.awareness.destroy();
     this.listeners.clear();
+  }
+
+  /** The connection is read-only (the server lowered this user's role), as the leader knows it. */
+  private get isServerReadOnly(): boolean {
+    if (this.isLeading) return this.connection?.isReadOnly ?? false;
+    if (this.leadership.isLeader) return false;
+    return this.sharedState?.isReadOnly ?? false;
   }
 
   private get connectionState(): ConnectionState | null {
@@ -432,7 +448,18 @@ export class OfflineProvider {
       try {
         await this.loadFromStore();
       } catch {
-        // Already loaded once; keep what we have.
+        // Already loaded once; keep the document as it is, but take the counts as stored now: the stale
+        // ones would be saved over what other leaders stored since.
+        try {
+          const stored = await this.store?.readProgress();
+          if (stored) {
+            this.progress = stored.progress;
+            this.unfoldedUncounted = stored.uncountedEdits;
+          }
+        } catch {
+          // Storage is failing altogether: count nothing as unfolded; the save will fold what is stored.
+          this.unfoldedUncounted = 0;
+        }
       }
     }
     if (this.isDestroyed || !this.leadership.isLeader) return;
@@ -488,12 +515,14 @@ export class OfflineProvider {
     let followerTarget: number | null = null;
     const isConfirmed = (): boolean => {
       if (this.isLeading) {
+        // Read-only, nothing is sent, so nothing can be confirmed: don't wait.
+        if (this.connection?.isReadOnly) return true;
         return !isConnected(this.connection?.currentState) || this.progress.confirmedCount >= leaderTarget;
       }
       // Taking over, or no leader heard: nobody can confirm; closing records this tab's edits as uncounted.
       if (this.leadership.isLeader) return true;
       const leader = this.sharedState;
-      if (ownTarget === 0 || !leader || !isConnected(leader.connection)) return true;
+      if (ownTarget === 0 || !leader || leader.isReadOnly || !isConnected(leader.connection)) return true;
       if (this.ownEditsAppliedByLeader < ownTarget) return false;
       followerTarget ??= leader.editCount;
       return leader.confirmedCount >= followerTarget;
@@ -563,6 +592,7 @@ export class OfflineProvider {
         connection: this.connection?.currentState ?? "closed",
         pendingChanges: this.pendingChanges,
         lastSyncedAt: this.lastSyncedAt,
+        isReadOnly: this.connection?.isReadOnly ?? false,
         editCount: this.progress.editCount,
         confirmedCount: this.progress.confirmedCount,
         appliedEdits: this.appliedEditsReport(),
@@ -707,10 +737,11 @@ export class OfflineProvider {
     this.progressTimer = undefined;
     const store = this.store;
     if (!store) return;
-    const progress = { ...this.progress };
     this.writes = this.writes
       .then(async () => {
-        const folded = await store.saveProgress(progress);
+        // Taken when the save runs, not when it was queued: an earlier queued save may have folded
+        // uncounted edits into the count since, and an older snapshot would store a count too low.
+        const folded = await store.saveProgress({ ...this.progress });
         if (folded === 0) return;
         // Now part of the stored count; count them here instead, and have the server confirm them.
         this.progress.editCount += folded;

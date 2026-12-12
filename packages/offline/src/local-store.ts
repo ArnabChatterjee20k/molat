@@ -123,6 +123,22 @@ export class LocalStore {
     }
   }
 
+  /** Only the stored counts, without reading any update (for when reading the updates failed). */
+  async readProgress(): Promise<{ progress: SyncProgress; uncountedEdits: number }> {
+    let record: DocumentRecord | undefined;
+    try {
+      await transact(this.db, [documentsStore], "readonly", (tx) => {
+        const get = tx.objectStore(documentsStore).get(this.documentId);
+        get.onsuccess = () => {
+          record = get.result as DocumentRecord | undefined;
+        };
+      });
+    } catch (error) {
+      throw asStoreError(error);
+    }
+    return { progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+  }
+
   /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
   async load(): Promise<LoadedDocument> {
     const { records, record } = await this.readAll();
