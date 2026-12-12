@@ -4,7 +4,7 @@ import { fromBase64 } from "./base64.ts";
 import { followEventStream } from "./event-stream.ts";
 import { jsonOf, request, type Connection } from "./http.ts";
 
-/** A page of `GET /updates` is at most 4 MiB of updates; as base64 in JSON, a little over 4/3 of that. */
+/** A page of `GET /updates` is at most 4 MiB of updates, and no row is bigger; as base64 in JSON, a little over 4/3. */
 const maxPageResponseBytes = 6 * 1024 * 1024;
 
 /** A channel to one document on a server made with `createSyncServer`. */

@@ -38,7 +38,10 @@ export interface SyncServerOptions {
   accessFor(user: User, documentId: string): Access;
   /** Largest update accepted, in bytes. Default 512 KiB. The adapter learns it from the stream's hello. */
   readonly maxUpdateBytes?: number;
-  /** Largest merged update a compaction may store. Default 16 MiB. */
+  /**
+   * Largest merged update a compaction may store. Default and maximum 4 MiB, one page of `GET /updates`, so every
+   * row fits in a page the adapter reads. A document past that stays uncompacted.
+   */
   readonly maxCompactedBytes?: number;
   readonly clock?: ServerClock;
 }
@@ -48,8 +51,8 @@ export const defaultMaxUpdateBytes = 512 * 1024;
 export const staleAfterMs = 30_000;
 /** Largest presence state, as UTF-8 JSON (`maxPresenceStateBytes` in @molat/backend). */
 export const maxPresenceStateBytes = 4096;
-/** How much of the log one `GET /updates` returns; the adapter asks again while `hasMore`. */
-const pageBytes = 4 * 1024 * 1024;
+/** How much of the log one `GET /updates` returns; the adapter asks again while `hasMore`. No row is bigger. */
+export const pageBytes = 4 * 1024 * 1024;
 const pageRows = 512;
 
 const systemClock: ServerClock = {
@@ -115,7 +118,8 @@ interface Room {
 
 export function createSyncServer(options: SyncServerOptions): Server {
   const maxUpdateBytes = options.maxUpdateBytes ?? defaultMaxUpdateBytes;
-  const maxCompactedBytes = options.maxCompactedBytes ?? 16 * 1024 * 1024;
+  const maxCompactedBytes = options.maxCompactedBytes ?? pageBytes;
+  if (maxUpdateBytes > pageBytes || maxCompactedBytes > pageBytes) throw new RangeError(`maxUpdateBytes and maxCompactedBytes are at most ${pageBytes}`);
   const clock = options.clock ?? systemClock;
   const database = openDatabase(options.databasePath);
   const rooms = new Map<string, Room>();
@@ -188,9 +192,9 @@ export function createSyncServer(options: SyncServerOptions): Server {
   });
 
   function openStream(request: IncomingMessage, response: ServerResponse, documentId: string, user: User, access: Access): void {
-    const room = roomOf(documentId);
     const kind = new URL(request.url ?? "/", "http://localhost").searchParams.get("for");
     if (kind !== "updates" && kind !== "presence") throw new Refusal(400, "ask for=updates or for=presence");
+    const room = roomOf(documentId);
     response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
     const peerId = randomUUID();
     writeEvent(response, "hello", JSON.stringify({ peerId, isReadOnly: access !== "edit", maxUpdateBytes }));
@@ -244,17 +248,20 @@ export function createSyncServer(options: SyncServerOptions): Server {
       try {
         const current = position.get(documentId) as { incarnation: string; seq: number };
         const after = since === null ? 0 : seqOf(documentId, since);
-        const rows = updatesAfter.all(documentId, after, pageRows + 1) as { seq: number; bytes: Uint8Array }[];
         const page: string[] = [];
         let last = after;
         let size = 0;
-        for (const row of rows.slice(0, pageRows)) {
-          if (page.length > 0 && size + row.bytes.length > pageBytes) break;
+        let hasMore = false;
+        // Read row by row, so a page never holds more than its cap in memory.
+        for (const row of updatesAfter.iterate(documentId, after, pageRows + 1) as Iterable<{ seq: number; bytes: Uint8Array }>) {
+          if (page.length === pageRows || (page.length > 0 && size + row.bytes.length > pageBytes)) {
+            hasMore = true;
+            break;
+          }
           page.push(toBase64(row.bytes));
           size += row.bytes.length;
           last = row.seq;
         }
-        const hasMore = page.length < rows.length;
         return send(response, 200, { updates: page, cursor: `${current.incarnation}:${last}`, hasMore });
       } finally {
         database.exec("COMMIT");
@@ -341,9 +348,14 @@ async function bodyOf(request: IncomingMessage, maxBytes: number): Promise<Uint8
   return new Uint8Array(Buffer.concat(chunks));
 }
 
+/** How much a stream may have waiting unsent before it is cut; its client reconnects and catches up with loadSince. */
+const maxUnsentBytes = 8 * 1024 * 1024;
+
 function writeEvent(response: ServerResponse, event: string, data: string): void {
+  if (response.destroyed) return;
   // `data` is base64 or JSON.stringify output, so it holds no newline.
   response.write(`event: ${event}\ndata: ${data}\n\n`);
+  if (response.writableLength > maxUnsentBytes) response.destroy();
 }
 
 function send(response: ServerResponse, status: number, body?: unknown): void {

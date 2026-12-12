@@ -32,8 +32,10 @@ This is the table-plus-pub/sub shape from [`docs/backend/update-channel.md`](../
 - **Storage:** `documents(id, incarnation, seq)`, `updates(document_id, seq, bytes)`, and `replaced_updates` for the 7-day recovery window.
 - **Cursor:** `<incarnation>:<seq>`. It is parsed with a strict pattern, and the server checks that the incarnation is the current one and that `seq` isn't past the document's position. Otherwise the answer is `400`, which the adapter reports as `invalid`.
 - **Send:** in one write transaction, `UPDATE documents SET seq = seq + 1 ... RETURNING seq` takes the next number while holding the document's lock, then the row is inserted. Writers to one document therefore commit in `seq` order, and no cursor skips a row. The server answers after the commit (SQLite WAL, `synchronous = FULL`), then relays the bytes, with no cursor, to the open streams.
-- **Compaction:** in one transaction, the rows `upTo` covers move to `replaced_updates`, and the merged update takes their place at `seq = upTo`.
+- **Compaction:** in one transaction, the rows `upTo` covers move to `replaced_updates`, and the merged update takes their place at `seq = upTo`. A merged update is at most 4 MiB, one page of `GET /updates`, so every stored row can be loaded; a document past that stays uncompacted.
 - **Restore:** `backupDocument(...).restore()` puts the rows back and sets a new incarnation in the same transaction. Every old cursor is then refused, and editors run restore recovery.
+
+A stream that stops reading is cut once 8 MiB waits unsent, and the adapter treats a stream silent for 45 s (the server pings every 15 s) as dropped; either way it reconnects and catches up with `loadSince`.
 
 One server process relays to its own streams. With several processes behind a load balancer, publish each committed update to a shared pub/sub (Postgres `LISTEN/NOTIFY`, Redis), and let every process relay what it hears. Presence needs the same.
 

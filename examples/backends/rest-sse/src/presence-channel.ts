@@ -115,8 +115,12 @@ export function createSsePresenceChannel(connection: Connection, documentId: str
         peers.clear();
         report();
         settleConnected();
-        // The server forgot this peer with the old stream: publish again.
-        if (desired !== null) void publishLatest().catch(() => {});
+        // The server forgot this peer with the old stream: publish again, as a new version, so a send still in flight
+        // under the old peer id can't count for it.
+        if (desired !== null) {
+          version += 1;
+          void publishLatest().catch(() => {});
+        }
       },
       onEvent(name, data) {
         const value = parseJson(data);

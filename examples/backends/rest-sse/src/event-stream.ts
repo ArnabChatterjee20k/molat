@@ -62,9 +62,18 @@ function helloFrom(data: string): Hello | undefined {
 }
 
 /** Reads `event:` / `data:` blocks until the stream ends. Linear in its input; a line over `maxEventBytes` is refused. */
+/** The server sends at least a ping every 15 s; a stream silent for this long is dead, even if no error says so. */
+export const silenceLimitMs = 45_000;
+
 async function readEvents(response: Response, onEvent: (name: string, data: string) => void, maxEventBytes: number): Promise<void> {
   const reader = response.body?.getReader();
   if (!reader) return;
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const watch = () => {
+    clearTimeout(watchdog);
+    watchdog = setTimeout(() => void reader.cancel(new BackendError("offline", "the event stream went silent")).catch(() => {}), silenceLimitMs);
+  };
+  watch();
   const decoder = new TextDecoder();
   // The unfinished line, in the pieces it arrived in: only each new chunk is searched, so reading stays linear.
   let partial: string[] = [];
@@ -93,6 +102,7 @@ async function readEvents(response: Response, onEvent: (name: string, data: stri
     for (;;) {
       const { done, value } = await reader.read();
       if (done) return;
+      watch();
       const text = decoder.decode(value, { stream: true });
       let start = 0;
       for (let end = text.indexOf("\n"); end !== -1; end = text.indexOf("\n", start)) {
@@ -113,15 +123,19 @@ async function readEvents(response: Response, onEvent: (name: string, data: stri
     await reader.cancel().catch(() => {});
     if (isBackendError(cause)) throw cause;
     throw new BackendError("offline", "the event stream dropped", { cause });
+  } finally {
+    clearTimeout(watchdog);
   }
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => {
+    const wake = () => {
       clearTimeout(timer);
+      signal.removeEventListener("abort", wake);
       resolve();
-    });
+    };
+    const timer = setTimeout(wake, ms);
+    signal.addEventListener("abort", wake, { once: true });
   });
 }

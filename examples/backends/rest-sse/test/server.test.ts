@@ -8,7 +8,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { timeBudgetMs } from "../../../../test-support/time-budget.ts";
 import { followEventStream, type Hello } from "../src/event-stream.ts";
 import { deleteReplacedUpdates } from "../src/operator.ts";
-import { createSyncServer } from "../src/server.ts";
+import { createSseUpdateChannel } from "../src/index.ts";
+import { createSyncServer, pageBytes } from "../src/server.ts";
 import { accessFor, tokenFor, userFor } from "./accounts.ts";
 
 const directory = mkdtempSync(join(tmpdir(), "molat-rest-sse-"));
@@ -86,6 +87,26 @@ describe("REST+SSE example server", () => {
     expect(deleteReplacedUpdates(databasePath, Date.now(), 7 * 24 * 60 * 60 * 1000)).toBe(0);
     expect(deleteReplacedUpdates(databasePath, Date.now() + 8 * 24 * 60 * 60 * 1000, 7 * 24 * 60 * 60 * 1000)).toBe(3);
   });
+  it("refuses a compaction bigger than one page, so every stored row stays loadable", async () => {
+    await call("POST", "/documents/huge/updates", new Uint8Array([1]));
+    const { cursor } = (await (await call("GET", "/documents/huge/updates")).json()) as { cursor: string };
+    const compact = (bytes: number) => call("POST", `/documents/huge/compact?upTo=${encodeURIComponent(cursor)}`, new Uint8Array(bytes));
+    expect((await compact(pageBytes + 1)).status).toBe(413);
+    expect((await compact(pageBytes)).status).toBe(204);
+    const channel = createSseUpdateChannel({ baseUrl, token: async () => tokenFor("editor-1") }, "huge");
+    const { updates } = await channel.loadSince(null);
+    expect(updates.map((update) => update.byteLength)).toEqual([pageBytes]);
+    channel.close();
+  });
+
+  it("refuses limits a page couldn't carry", () => {
+    expect(() => createSyncServer({ databasePath, userFor, accessFor, maxUpdateBytes: pageBytes + 1 })).toThrow(RangeError);
+  });
+
+  it("refuses an unknown stream kind without keeping anything for it", async () => {
+    expect((await call("GET", "/documents/no-room/events?for=x")).status).toBe(400);
+  });
+
 });
 
 describe("the event stream reader", () => {
