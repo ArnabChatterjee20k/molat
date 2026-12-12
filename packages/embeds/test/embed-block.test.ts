@@ -44,6 +44,16 @@ describe("the embed block's attrs", () => {
     expect(editor.doc.blocks.map((b) => b.type)).toEqual(["embed", "embed", "paragraph"]);
   });
 
+  it("keeps an attr it doesn't declare as data, and never renders it", () => {
+    const attrs = { ...videoAttrs(), html: "<b>stored</b>" };
+    const editor = editorWith({ blocks: [embed("e", attrs)] });
+    expect(editor.doc.blocks[0]!.attrs).toEqual(attrs);
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.attrs = attrs;
+    expect(element.embed).not.toBeNull();
+    expect(element.embed!.html).toBeUndefined();
+  });
+
   it("refuses hostile attrs from a stored document or a peer", () => {
     const base = videoAttrs();
     const hostile: Attrs[] = [
@@ -62,7 +72,6 @@ describe("the embed block's attrs", () => {
       { ...base, start: -1 },
       { ...base, width: 0 },
       { ...base, aspect: 1e9 },
-      { ...base, html: "<script>alert(1)</script>" },
       { provider: "youtube", id: "x" },
     ];
     for (const attrs of hostile) {

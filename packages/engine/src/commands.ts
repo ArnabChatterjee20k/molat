@@ -6,7 +6,7 @@ import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
-import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
+import { contentLength, contentText, inlineAt, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
@@ -260,6 +260,26 @@ function rangeHasMark(d: Draft, segments: readonly Segment[], type: string, attr
   return covered > 0;
 }
 
+/** Known attrs only: the part of a mark's attrs this schema can read. */
+function knownAttrs(d: Draft, mark: Mark): Attrs {
+  const specs = d.state.schema.marks.get(mark.type)?.attrs;
+  return Object.fromEntries(Object.entries(mark.attrs ?? {}).filter(([name]) => ownValue(specs, name) !== undefined));
+}
+
+/**
+ * `mark`, or, when the range already has the same mark with attrs this schema doesn't know
+ * (and the same known attrs), `mark` with those attrs, so applying it doesn't drop them.
+ */
+function keepingUnknownAttrs(d: Draft, segment: Segment, mark: Mark): Mark {
+  if (!attrsEqual(knownAttrs(d, mark), mark.attrs ?? {})) return mark;
+  for (const inline of sliceContent(block(d, segment.blockId).content ?? [], segment.from, segment.to)) {
+    for (const existing of inline.marks ?? []) {
+      if (existing.type === mark.type && !attrsEqual(existing.attrs, mark.attrs) && attrsEqual(knownAttrs(d, existing), mark.attrs ?? {})) return { ...mark, attrs: existing.attrs! };
+    }
+  }
+  return mark;
+}
+
 function setMark(d: Draft, mark: Mark): void {
   const point = caretOf(d);
   if (point) {
@@ -273,7 +293,7 @@ function setMark(d: Draft, mark: Mark): void {
     if (segment.to <= segment.from) continue;
     const allowed = marksAllowed(d, block(d, segment.blockId).type);
     if (allowed && !allowed.has(mark.type)) continue;
-    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark });
+    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark: keepingUnknownAttrs(d, segment, mark) });
     changed = true;
   }
   if (!changed) notApplicable(`Mark "${mark.type}" cannot be applied to the selection.`);
@@ -333,14 +353,15 @@ function conformContent(d: Draft, blockId: BlockId, targetType: string): void {
     const allowed = new Set(spec.marks);
     const present = new Set<string>();
     for (const inline of target.content) for (const mark of inline.marks ?? []) present.add(mark.type);
-    for (const type of present) if (!allowed.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
+    // Marks the schema doesn't know are kept: they are content this editor can't judge.
+    for (const type of present) if (!allowed.has(type) && d.state.schema.marks.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
   }
   if (spec.atoms) {
     const allowed = new Set(spec.atoms);
     const atoms: { offset: number; type: string }[] = [];
     let offset = 0;
     for (const inline of block(d, blockId).content!) {
-      if (!isTextRun(inline) && !allowed.has(inline.type)) atoms.push({ offset, type: inline.type });
+      if (!isTextRun(inline) && !allowed.has(inline.type) && d.state.schema.atoms.has(inline.type)) atoms.push({ offset, type: inline.type });
       offset += isTextRun(inline) ? inline.text.length : 1;
     }
     for (let i = atoms.length - 1; i >= 0; i--) {
@@ -438,7 +459,7 @@ function liftItem(d: Draft, itemId: BlockId): void {
   if (index < items.length - 1) {
     const tailId = newBlockId(d);
     const listPlace = placeOf(view(d), listId)!;
-    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     items.slice(index + 1).forEach((item, i) => step(d, { type: "move_block", blockId: item.id, parentId: tailId, index: i }));
   }
   const children = block(d, itemId).children!.map((child) => child.id);
@@ -459,7 +480,7 @@ function outdentItem(d: Draft, itemId: BlockId): void {
   if (following.length > 0) {
     const nestedId = newBlockId(d);
     const item = block(d, itemId);
-    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     following.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
   }
   const outerList = parentOf(d, parentItemId)!;
@@ -849,6 +870,7 @@ function replayUnmapped(
   conflict: (cause: MolatError) => Result<never>,
 ): Result<AppliedTransaction> {
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const mirrors: number[] = [];
   for (let i = own.length - 1; i >= 0; i--) {
     const inverse = invertOperation(own[i]!.applied.op);
@@ -973,6 +995,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   for (const point of selected) point.through(logRange(history, step.start, step.end));
   followTogether(pending, selected, logRange(history, step.end));
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const undone: ChainLink[] = [];
   const mirrors: number[] = [];
   for (const [i, rebase] of pending.entries()) {
