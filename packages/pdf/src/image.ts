@@ -176,7 +176,7 @@ export function readImageHeader(bytes: Uint8Array): ImageHeader | null {
         width: png.width,
         height: png.height,
         inflatedBytes: pngRowBytes(png.width, png.height, png.channels * png.depth, png.interlace),
-        work: imageWork({ ...png, dataBytes: png.data.reduce((sum, part) => sum + part.length, 0) }),
+        work: imageWork(png),
       };
     }
     if (isJpeg(bytes)) {
@@ -268,10 +268,27 @@ interface PngChunks {
   readonly channels: number;
   readonly palette: Uint8Array | null;
   readonly transparency: Uint8Array | null;
-  readonly data: Uint8Array[];
+  /** Where each non-empty IDAT chunk's data starts and ends in the file, as flat pairs. */
+  readonly dataRanges: readonly number[];
+  readonly dataBytes: number;
 }
 
-/** Walks a PNG's chunks once, without copying them. IHDR must come first and only once; IDAT data is collected. */
+/**
+ * The most chunks a PNG may have: 2^16. Encoders write IDAT data in chunks of 8 KB or more, so a 128 MB file needs
+ * about 16,000; a file with more is refused before it is read further.
+ */
+export const maxPngChunks = 65_536;
+
+const chunkIHDR = 0x49484452;
+const chunkPLTE = 0x504c5445;
+const chunkTRNS = 0x74524e53;
+const chunkIDAT = 0x49444154;
+const chunkIEND = 0x49454e44;
+
+/**
+ * Walks a PNG's chunks once, without copying them. IHDR must come first and only once, and there may be at most
+ * `maxPngChunks` chunks. IDAT data is recorded as ranges, not views.
+ */
 function readPng(bytes: Uint8Array): PngChunks | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 8;
@@ -282,39 +299,56 @@ function readPng(bytes: Uint8Array): PngChunks | null {
   let interlace = 0;
   let palette: Uint8Array | null = null;
   let transparency: Uint8Array | null = null;
-  const data: Uint8Array[] = [];
-  while (offset + 8 <= bytes.length) {
+  const dataRanges: number[] = [];
+  let dataBytes = 0;
+  for (let chunks = 0; offset + 8 <= bytes.length; chunks++) {
+    if (chunks === maxPngChunks) return null;
     const length = view.getUint32(offset);
-    const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
-    const body = bytes.subarray(offset + 8, offset + 8 + length);
+    const type = view.getUint32(offset + 4);
+    const bodyStart = offset + 8;
+    const bodyEnd = Math.min(bodyStart + length, bytes.length);
     // IHDR comes first and only once, so the decoded size is the size that was read up front and budgeted for.
-    if ((offset === 8) !== (type === "IHDR")) return null;
-    if (type === "IHDR") {
-      if (length < 13) return null;
-      width = view.getUint32(offset + 8);
-      height = view.getUint32(offset + 12);
-      depth = body[8]!;
-      colorType = body[9]!;
-      interlace = body[12]!;
-    } else if (type === "PLTE") palette = body;
-    else if (type === "tRNS") transparency = body;
-    else if (type === "IDAT") data.push(body);
-    else if (type === "IEND") break;
+    if ((offset === 8) !== (type === chunkIHDR)) return null;
+    if (type === chunkIHDR) {
+      if (length < 13 || bodyEnd - bodyStart < 13) return null;
+      width = view.getUint32(bodyStart);
+      height = view.getUint32(bodyStart + 4);
+      depth = bytes[bodyStart + 8]!;
+      colorType = bytes[bodyStart + 9]!;
+      interlace = bytes[bodyStart + 12]!;
+    } else if (type === chunkPLTE) palette = bytes.subarray(bodyStart, bodyEnd);
+    else if (type === chunkTRNS) transparency = bytes.subarray(bodyStart, bodyEnd);
+    else if (type === chunkIDAT && bodyEnd > bodyStart) {
+      dataRanges.push(bodyStart, bodyEnd);
+      dataBytes += bodyEnd - bodyStart;
+    } else if (type === chunkIEND) break;
     offset += 12 + length;
   }
   const channels = pngChannels.get(colorType);
   if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth) || (colorType === 3 && (!palette || depth === 16))) return null;
-  return { width, height, depth, colorType, interlace, channels, palette, transparency, data };
+  return { width, height, depth, colorType, interlace, channels, palette, transparency, dataRanges, dataBytes };
+}
+
+/** A PNG's IDAT data joined into one zlib stream. */
+function joinedData(bytes: Uint8Array, png: PngChunks): Uint8Array {
+  const out = new Uint8Array(png.dataBytes);
+  let at = 0;
+  for (let i = 0; i < png.dataRanges.length; i += 2) {
+    const part = bytes.subarray(png.dataRanges[i], png.dataRanges[i + 1]);
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
 }
 
 async function decodePng(bytes: Uint8Array, isDecodedAlways: boolean): Promise<PdfImage | null> {
   const png = readPng(bytes);
   if (!png) return null;
-  const { width, height, depth, colorType, interlace, channels, transparency, data } = png;
+  const { width, height, depth, colorType, interlace, channels, transparency } = png;
   if (width * height > maxPixels) return null;
   const expected = pngRowBytes(width, height, channels * depth, interlace);
   if (expected > maxPngExpansion * bytes.length) return null;
-  const compressed = concat(data);
+  const compressed = joinedData(bytes, png);
   const raw = await inflate(compressed, expected);
   // The data must hold every row, and every row a known filter, whether it's decoded here or by the PDF reader.
   if (!raw || raw.length !== expected || !hasValidFilters(raw, width, height, channels * depth, interlace)) return null;
@@ -578,14 +612,4 @@ function copyBits(from: Uint8Array, fromBit: number, to: Uint8Array, toBit: numb
     const mask = 1 << (7 - ((toBit + i) & 7));
     to[index] = bit ? to[index]! | mask : to[index]! & ~mask;
   }
-}
-
-function concat(parts: readonly Uint8Array[]): Uint8Array {
-  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.length;
-  }
-  return out;
 }

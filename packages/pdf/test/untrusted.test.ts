@@ -6,7 +6,7 @@ import type { Block, Inline } from "@molat/engine";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { exportPdf, maxImages, type SkippedImage } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
-import { decodeImage, fromDataUrl, imageWork, imageWorkPerImage, readImageHeader } from "../src/image.ts";
+import { decodeImage, fromDataUrl, imageWork, imageWorkPerImage, maxPngChunks, readImageHeader } from "../src/image.ts";
 import { softMask } from "../src/pdf/document.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
 import { jpegBytes } from "./images.ts";
@@ -61,6 +61,17 @@ function pngFile(width: number, height: number, colorType: number, depth: number
     out.set(part, at);
     at += part.length;
   }
+  return out;
+}
+
+/** A 1 × 1 gray PNG with `count` empty chunks of `type` between its IHDR and its one real IDAT: 12 bytes each. */
+function paddedPng(type: string, count: number): Uint8Array {
+  const plain = pngFile(1, 1, 0, 8, new Uint8Array(deflateSync(Uint8Array.from([0, 128]))));
+  const afterHeader = 8 + 12 + 13;
+  const out = new Uint8Array(plain.length + count * 12);
+  out.set(plain.subarray(0, afterHeader));
+  for (let i = 0; i < count; i++) for (let j = 0; j < 4; j++) out[afterHeader + i * 12 + 4 + j] = type.charCodeAt(j);
+  out.set(plain.subarray(afterHeader), afterHeader + count * 12);
   return out;
 }
 
@@ -311,6 +322,26 @@ describe("worst-case input", () => {
       name: "PdfExportError",
       code: "too_large",
     });
+  });
+
+  it("reads a PNG padded with empty chunks in bounded time, and refuses one with more than maxPngChunks (65,536) chunks", async () => {
+    for (const type of ["IDAT", "tEXt"]) {
+      const underCap = paddedPng(type, 25_000);
+      const { ms, result } = await timed(async () => [readImageHeader(underCap), await decodeImage(underCap, true)] as const);
+      expect(result).toMatchObject([{ kind: "png", width: 1, height: 1 }, { kind: "pixels", width: 1, height: 1 }]);
+      expect(ms).toBeLessThan(timeBudgetMs());
+
+      const overCap = paddedPng(type, maxPngChunks);
+      const skipped: SkippedImage[] = [];
+      const exported = await timed(() =>
+        exportPdf(doc(image("https://img.example/padded.png", null)), { loadImage: () => ({ bytes: overCap, mime: "image/png" }), onImageSkipped: (skip) => skipped.push(skip) }),
+      );
+      expect(exported.result).toBeInstanceOf(Uint8Array);
+      expect(exported.ms).toBeLessThan(timeBudgetMs());
+      expect(readImageHeader(overCap)).toBeNull();
+      expect(await decodeImage(overCap)).toBeNull();
+      expect(skipped.map((skip) => skip.reason)).toEqual(["unsupported", "unsupported"]);
+    }
   });
 
   it("reads a JPEG made of 300 KB of empty segments", async () => {
