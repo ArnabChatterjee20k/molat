@@ -160,7 +160,7 @@ An `<img>` can't send a token, so the route limits *what* it fetches rather than
   - A provider-host image may redirect only to another provider image host; a redirect anywhere else gets 404. Images from an `/unfurl` answer follow redirects, since a signed-in caller chose them.
   - The list of `/unfurl` images lives in each server process's memory. A restart empties it, and with several instances each has its own, so `/image` answers 404 for an image another instance unfurled. Run one instance, route a document's readers to the same instance, or have the client unfurl again when an image fails. An app that stores `EmbedData` and never unfurls again loses its card images once they expire.
 - **The same address checks as `/unfurl`.** Every fetch goes through `fetchPublic`: no private, loopback or metadata addresses, on any redirect.
-- **Only raster images, checked by their bytes.** The first bytes must be PNG, JPEG, GIF, WebP or AVIF, whatever the upstream `Content-Type` says, so HTML and SVG are refused (415).
+- **Only raster images, checked by their declared type and their bytes.** The upstream `Content-Type` must be PNG, JPEG, GIF, WebP or AVIF, and so must the first bytes; the answer's type comes from the bytes. HTML and SVG are refused (415), and so is an image served with a generic type such as `application/octet-stream` or with no `Content-Type`.
   - The size declared in the header must be readable, at most 16,384 pixels a side and `MOLAT_IMAGE_MAX_PIXELS` in all (413).
   - The body may be at most `MOLAT_IMAGE_MAX_BYTES` (413).
   - A GIF's size counts its first frame where that frame reaches past the logical screen, as browsers draw it. An AVIF's widest and tallest images are both held to the caps.
