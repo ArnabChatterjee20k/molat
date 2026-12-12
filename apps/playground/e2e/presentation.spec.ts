@@ -1,0 +1,135 @@
+import { expect, test, type Page } from "@playwright/test";
+
+async function openDeck(page: Page, path = "/present.html"): Promise<void> {
+  await page.goto(path);
+  await page.waitForFunction(() => !!window.molatPresent);
+}
+
+async function present(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Present" }).click();
+  await expect(slide(page)).toBeVisible();
+}
+
+const slide = (page: Page) => page.locator(".molat-slide");
+const label = (page: Page) => slide(page).getAttribute("aria-label");
+/** Animations running on the slide right now: none after a key, a fade after a click. */
+const animations = (page: Page) => slide(page).evaluate((el) => el.getAnimations().map((a) => (a as CSSAnimation).animationName ?? "transition"));
+
+test.beforeEach(async ({ page }) => {
+  await openDeck(page);
+});
+
+test("Present opens the deck full screen on the first slide, at 16:9", async ({ page }) => {
+  await present(page);
+  await expect(slide(page)).toHaveAttribute("aria-roledescription", "slide");
+  expect(await label(page)).toBe("Slide 1 of 4: Molat");
+  await expect(page.locator(".molat-slide-body h1")).toHaveText("Molat");
+  await expect(page.getByRole("status")).toHaveText("Slide 1 of 4: Molat");
+  const box = (await page.locator(".molat-stage").boundingBox())!;
+  const viewport = page.viewportSize()!;
+  expect(box.width / box.height).toBeCloseTo(16 / 9, 1);
+  expect(box.width).toBeLessThanOrEqual(viewport.width + 1);
+  expect(box.height).toBeLessThanOrEqual(viewport.height + 1);
+});
+
+test("keys move between slides instantly, with no animation", async ({ page }) => {
+  await present(page);
+  await page.keyboard.press("ArrowRight");
+  expect(await label(page)).toBe("Slide 2 of 4: Plan");
+  expect(await animations(page)).toEqual([]);
+  await page.keyboard.press("Space");
+  expect(await label(page)).toBe("Slide 3 of 4");
+  await expect(page.locator(".molat-slide-body")).toHaveText("Questions?");
+  await page.keyboard.press("PageUp");
+  expect(await label(page)).toBe("Slide 2 of 4: Plan");
+  await page.keyboard.press("End");
+  expect(await label(page)).toBe("Slide 4 of 4: A long slide");
+  await page.keyboard.press("Home");
+  expect(await label(page)).toBe("Slide 1 of 4: Molat");
+  await page.keyboard.press("3");
+  await page.keyboard.press("Enter");
+  expect(await label(page)).toBe("Slide 3 of 4");
+  expect(await animations(page)).toEqual([]);
+});
+
+test("a click goes forward with a crossfade, and none with reduced motion", async ({ page }) => {
+  await present(page);
+  const box = (await page.locator(".molat-stage").boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height / 2);
+  expect(await label(page)).toBe("Slide 2 of 4: Plan");
+  expect(await animations(page)).toEqual(["molat-slide-in"]);
+  await page.mouse.click(box.x + box.width * 0.1, box.y + box.height / 2);
+  expect(await label(page)).toBe("Slide 1 of 4: Molat");
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height / 2);
+  expect(await label(page)).toBe("Slide 2 of 4: Plan");
+  expect(await animations(page)).toEqual([]);
+});
+
+test("the overview shows every slide and opens the one chosen", async ({ page }) => {
+  await present(page);
+  await page.keyboard.press("o");
+  const items = page.locator("ui-listbox-item");
+  await expect(items).toHaveCount(4);
+  await expect(items.nth(0)).toHaveAttribute("aria-current", "true");
+  await expect(slide(page)).toBeHidden();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Enter");
+  await expect(slide(page)).toBeVisible();
+  expect(await label(page)).toBe("Slide 3 of 4");
+});
+
+test("Escape closes the overview first, then the presentation, and focus goes back to Present", async ({ page }) => {
+  await present(page);
+  await page.keyboard.press("o");
+  await expect(page.locator(".molat-overview")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".molat-overview")).toBeHidden();
+  await expect(slide(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(slide(page)).toBeHidden();
+  await expect(page.getByRole("button", { name: "Present" })).toBeFocused();
+});
+
+test("the URL names the slide by id, and a deep link opens it", async ({ page }) => {
+  await present(page);
+  await page.keyboard.press("ArrowRight");
+  await expect(page).toHaveURL(/#slide=plan$/);
+  await openDeck(page, "/present.html#slide=long");
+  await expect(slide(page)).toBeVisible();
+  expect(await label(page)).toBe("Slide 4 of 4: A long slide");
+});
+
+test("a collaborator's edit shows up live, and the deck stays on the same slide", async ({ page }) => {
+  await present(page);
+  await page.keyboard.press("ArrowRight");
+  await page.evaluate(() => {
+    const { editor } = window.molatPresent;
+    editor.apply({
+      ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "agenda", type: "heading", attrs: { level: 1 }, content: [{ text: "Agenda" }] } }],
+      actor: { kind: "agent", id: "e2e" },
+    });
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "plan", offset: 4, inlines: [{ text: " B" }] }], actor: { kind: "agent", id: "e2e" } });
+  });
+  expect(await label(page)).toBe("Slide 3 of 5: Plan B");
+  await expect(page.locator(".molat-slide-body h1")).toHaveText("Plan B");
+});
+
+test("text that doesn't fit is scaled down to fit the slide", async ({ page }) => {
+  await present(page);
+  await page.keyboard.press("End");
+  const fit = await page.locator(".molat-slide-body").evaluate((el) => Number(getComputedStyle(el).getPropertyValue("--molat-fit") || 1));
+  expect(fit).toBeLessThan(1);
+  const slideBox = (await slide(page).boundingBox())!;
+  const lastLine = (await page.locator(".molat-slide-body p").last().boundingBox())!;
+  expect(lastLine.y + lastLine.height).toBeLessThanOrEqual(slideBox.y + slideBox.height + 1);
+});
+
+test("the dark theme sets the slide colours through CSS variables", async ({ page }) => {
+  await openDeck(page, "/present.html?theme=dark");
+  await present(page);
+  const background = await slide(page).evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(background).toBe("rgb(20, 20, 23)");
+});

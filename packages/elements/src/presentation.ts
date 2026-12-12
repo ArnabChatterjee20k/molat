@@ -1,0 +1,414 @@
+import type { Doc, EditorChange, EditorController } from "@molat/engine";
+import { slideTitleText, toSlides, type Slide } from "@molat/present";
+import { renderReadOnly, type ReadOnlyBlocks } from "@molat/view";
+import "@ui-sdk/web/dialog";
+import "@ui-sdk/web/listbox";
+import { define, EditorElement, setMarkup } from "./editor-element.ts";
+import { escapeHtml } from "./formatting.ts";
+
+type DialogElement = HTMLElement & { open: boolean; api: { open(): Promise<unknown>; close(): void } };
+type ListboxElement = HTMLElement & { value: string | null };
+
+/** How a slide change was asked for: keys change slides instantly, a click crossfades. */
+export type SlideNavigation = "key" | "pointer" | "api";
+
+export interface SlideChangeDetail {
+  readonly index: number;
+  readonly slide: Slide;
+}
+
+const SWIPE_DISTANCE = 40;
+const HASH_PREFIX = "#slide=";
+
+/**
+ * `<molat-presentation>`: shows the document as slides, full screen. Set its `controller` and call
+ * `open()`. Headings at `heading-level` (default 1) and horizontal rules start slides; edits from
+ * anyone show up live. Keys: arrows, Space, PageUp/PageDown, Home/End, a number then Enter, O for
+ * the overview, Escape to leave. With `deep-link`, the URL names the slide (`#slide=<slide id>`).
+ * Fires `slidechange` with `{ index, slide }`.
+ */
+export class MolatPresentation extends EditorElement {
+  static observedAttributes = ["heading-level", "theme"];
+
+  #slides: Slide[] = [];
+  #index = 0;
+  #doc: Doc | null = null;
+  #digits = "";
+  #pointer: { x: number; y: number; type: string } | null = null;
+  #enteredFullscreen = false;
+  #resize: ResizeObserver | null = null;
+  // Held from the start: without top-layer support ui-sdk moves open content to <body>.
+  #parts!: {
+    dialog: DialogElement;
+    content: HTMLElement;
+    stage: HTMLElement;
+    slide: HTMLElement;
+    body: HTMLElement;
+    counter: HTMLElement;
+    status: HTMLElement;
+    overview: HTMLElement;
+    list: ListboxElement;
+    blocks: ReadOnlyBlocks;
+  };
+
+  /** The deck as it is now. */
+  get slides(): readonly Slide[] {
+    return this.#slides;
+  }
+
+  /** The slide on screen, from 0. */
+  get index(): number {
+    return this.#index;
+  }
+
+  get isOpen(): boolean {
+    return this.#parts?.dialog.open ?? false;
+  }
+
+  get isOverviewOpen(): boolean {
+    return this.#parts ? !this.#parts.overview.hidden : false;
+  }
+
+  /** Opens the presentation, at a slide index or slide id if given. */
+  open(at?: number | string): void {
+    if (!this.#parts) return;
+    this.#readDoc();
+    if (at !== undefined) this.#index = this.#resolve(at) ?? this.#index;
+    this.#index = clamp(this.#index, this.#slides.length);
+    void this.#parts.dialog.api.open();
+    this.#render("api", true);
+    this.#parts.stage.focus({ preventScroll: true });
+    const content = this.#parts.content;
+    if (this.hasAttribute("fullscreen") && content.ownerDocument.fullscreenEnabled && !content.ownerDocument.fullscreenElement) {
+      content.requestFullscreen?.().then(
+        () => (this.#enteredFullscreen = true),
+        () => {},
+      );
+    }
+  }
+
+  close(): void {
+    this.#parts?.dialog.api.close();
+  }
+
+  next(via: SlideNavigation = "api"): void {
+    this.goTo(this.#index + 1, via);
+  }
+
+  previous(via: SlideNavigation = "api"): void {
+    this.goTo(this.#index - 1, via);
+  }
+
+  /** Shows the slide at `index` (from 0), or the slide with that id. */
+  goTo(target: number | string, via: SlideNavigation = "api"): void {
+    const index = this.#resolve(target);
+    if (index === null) return;
+    const next = clamp(index, this.#slides.length);
+    if (next === this.#index) return;
+    this.#index = next;
+    this.#render(via, true);
+  }
+
+  showOverview(): void {
+    if (!this.#parts || this.#slides.length === 0) return;
+    const { overview, list, stage } = this.#parts;
+    list.innerHTML = this.#slides
+      .map((slide) => {
+        const title = escapeHtml(slideTitleText(slide) || `Slide ${slide.index + 1}`);
+        const current = slide.index === this.#index ? ' aria-current="true" data-current=""' : "";
+        return `<ui-listbox-item value="${slide.index}" label="${title}"${current}><span class="molat-overview-number" aria-hidden="true">${slide.index + 1}</span><span class="molat-overview-title">${title}</span></ui-listbox-item>`;
+      })
+      .join("");
+    // Nothing selected, so choosing any slide, the current one included, is a change.
+    list.value = null;
+    stage.hidden = true;
+    overview.hidden = false;
+    queueMicrotask(() => list.querySelector<HTMLElement>(`ui-listbox-item[value="${this.#index}"]`)?.focus({ preventScroll: false }));
+  }
+
+  hideOverview(): void {
+    if (!this.#parts) return;
+    this.#parts.overview.hidden = true;
+    this.#parts.stage.hidden = false;
+    this.#parts.stage.focus({ preventScroll: true });
+    this.#fit();
+  }
+
+  attributeChangedCallback(name: string): void {
+    if (!this.#parts) return;
+    if (name === "theme") this.#parts.content.dataset.theme = this.getAttribute("theme") ?? "light";
+    if (name === "heading-level") {
+      this.#doc = null;
+      this.#readDoc();
+      this.#render("api", false);
+    }
+  }
+
+  protected build(): void {
+    setMarkup(this, `
+      <ui-dialog class="molat-presentation-dialog">
+        <ui-dialog-content class="molat-presentation" hidden aria-label="Presentation" data-theme="${escapeHtml(this.getAttribute("theme") ?? "light")}">
+          <div class="molat-stage" tabindex="-1">
+            <section class="molat-slide" role="group" aria-roledescription="slide">
+              <div class="molat-slide-body"></div>
+            </section>
+          </div>
+          <div class="molat-overview" hidden>
+            <ui-listbox class="molat-overview-list" orientation="horizontal" activation="manual" loop="false" aria-label="All slides"></ui-listbox>
+          </div>
+          <p class="molat-slide-counter" aria-hidden="true"></p>
+          <div class="molat-visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+        </ui-dialog-content>
+      </ui-dialog>
+    `);
+    const body = this.querySelector<HTMLElement>(".molat-slide-body")!;
+    this.#parts = {
+      dialog: this.querySelector<DialogElement>("ui-dialog")!,
+      content: this.querySelector<HTMLElement>("ui-dialog-content")!,
+      stage: this.querySelector<HTMLElement>(".molat-stage")!,
+      slide: this.querySelector<HTMLElement>(".molat-slide")!,
+      body,
+      counter: this.querySelector<HTMLElement>(".molat-slide-counter")!,
+      status: this.querySelector<HTMLElement>("[role=status]")!,
+      overview: this.querySelector<HTMLElement>(".molat-overview")!,
+      list: this.querySelector<ListboxElement>("ui-listbox")!,
+      blocks: renderReadOnly(body),
+    };
+    const { dialog, content, stage, list } = this.#parts;
+
+    dialog.addEventListener("openchange", (event) => {
+      const detail = (event as CustomEvent).detail as { value: boolean; reason: string };
+      if (detail.value) return;
+      // Escape steps back out of the overview, or drops a half-typed slide number, before it leaves.
+      if (detail.reason === "escape-key" && (this.isOverviewOpen || this.#digits)) {
+        event.preventDefault();
+        this.#digits = "";
+        if (this.isOverviewOpen) this.hideOverview();
+        return;
+      }
+      this.#onClose();
+    });
+    content.addEventListener("keydown", (event) => this.#onKeyDown(event));
+    stage.addEventListener("pointerdown", (event) => this.#onPointerDown(event));
+    stage.addEventListener("pointerup", (event) => this.#onPointerUp(event));
+    list.addEventListener("valuechange", (event) => {
+      const value = (event as CustomEvent).detail.value as string | null;
+      if (value === null) return;
+      this.hideOverview();
+      this.goTo(Number(value), "key");
+    });
+    if (typeof ResizeObserver !== "undefined") this.#resize = new ResizeObserver(() => this.#fit());
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.ownerDocument.addEventListener("fullscreenchange", this.#onFullscreenChange);
+    this.ownerDocument.defaultView?.addEventListener("hashchange", this.#onHashChange);
+    if (this.#parts) this.#resize?.observe(this.#parts.slide);
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.ownerDocument.removeEventListener("fullscreenchange", this.#onFullscreenChange);
+    this.ownerDocument.defaultView?.removeEventListener("hashchange", this.#onHashChange);
+    this.#resize?.disconnect();
+  }
+
+  readonly #onHashChange = () => this.#followHash();
+
+  readonly #onFullscreenChange = () => {
+    if (this.ownerDocument.fullscreenElement || !this.#enteredFullscreen) return;
+    this.#enteredFullscreen = false;
+    this.close();
+  };
+
+  protected update(_controller: EditorController, change?: EditorChange): void {
+    if (change && !change.docChanged) return;
+    const previous = this.#slides[this.#index];
+    this.#readDoc();
+    // Stay on the same slide while others edit around it; if it went away, stay at its place.
+    const kept = previous ? this.#slides.findIndex((slide) => slide.id === previous.id) : -1;
+    const index = clamp(kept >= 0 ? kept : this.#index, this.#slides.length);
+    const moved = index !== this.#index || !previous;
+    this.#index = index;
+    if (!change) this.#followHash();
+    if (this.isOverviewOpen) this.showOverview();
+    this.#render("api", moved && change !== undefined);
+  }
+
+  protected override release(): void {
+    this.#doc = null;
+  }
+
+  #readDoc(): void {
+    const doc = this.controller?.doc;
+    if (!doc || doc === this.#doc) return;
+    this.#doc = doc;
+    const level = Number(this.getAttribute("heading-level") ?? 1);
+    this.#slides = toSlides(doc, { headingLevel: Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1 });
+  }
+
+  /** A slide index for an index or a slide id, or null if there is no such slide. */
+  #resolve(target: number | string): number | null {
+    if (typeof target === "number") return Number.isFinite(target) ? Math.trunc(target) : null;
+    const index = this.#slides.findIndex((slide) => slide.id === target);
+    return index >= 0 ? index : null;
+  }
+
+  #render(via: SlideNavigation, announce: boolean): void {
+    if (!this.#parts) return;
+    const { slide: section, blocks, counter, status } = this.#parts;
+    const slide = this.#slides[this.#index];
+    const total = this.#slides.length;
+    if (!slide) {
+      blocks.update([]);
+      section.setAttribute("aria-label", "No slides");
+      counter.textContent = "";
+      if (announce) status.textContent = "Nothing to present";
+      return;
+    }
+    blocks.update(slide.title ? [slide.title, ...slide.body] : slide.body);
+    const title = slideTitleText(slide);
+    const label = `Slide ${this.#index + 1} of ${total}${title ? `: ${title}` : ""}`;
+    section.setAttribute("aria-label", label);
+    section.dataset.slideId = slide.id;
+    section.classList.toggle("molat-slide-media", !slide.title && slide.body.length === 1 && slide.body[0]!.type === "image");
+    counter.textContent = `${this.#index + 1} / ${total}`;
+    if (announce) {
+      status.textContent = label;
+      // Keys change slides instantly; only a click or a tap crossfades.
+      if (via === "pointer") {
+        section.removeAttribute("data-entering");
+        void section.offsetWidth;
+        section.setAttribute("data-entering", "");
+      } else {
+        section.removeAttribute("data-entering");
+      }
+      this.#writeHash(slide);
+      this.dispatchEvent(new CustomEvent<SlideChangeDetail>("slidechange", { detail: { index: this.#index, slide } }));
+    }
+    this.#fit();
+  }
+
+  /** Scales the slide's content down until it fits the 16:9 frame. Only `transform` changes. */
+  #fit(): void {
+    if (!this.#parts) return;
+    const { slide, body } = this.#parts;
+    body.style.removeProperty("--molat-fit");
+    if (!slide.clientHeight || !slide.clientWidth) return;
+    const style = getComputedStyle(slide);
+    const height = slide.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    const width = slide.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    if (height <= 0 || width <= 0) return;
+    const scale = Math.min(1, height / Math.max(body.scrollHeight, 1), width / Math.max(body.scrollWidth, 1));
+    if (scale < 1) body.style.setProperty("--molat-fit", String(scale));
+  }
+
+  #onKeyDown(event: KeyboardEvent): void {
+    if (event.defaultPrevented || event.isComposing) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (this.isOverviewOpen) {
+      if (event.key === "o" || event.key === "O") {
+        event.preventDefault();
+        this.hideOverview();
+      }
+      return; // The listbox moves through the slides and picks one.
+    }
+    const key = event.key;
+    let handled = true;
+    if (/^[0-9]$/.test(key)) {
+      this.#digits = (this.#digits + key).slice(-6);
+    } else if (key === "Enter" && this.#digits) {
+      const number = Number(this.#digits);
+      this.#digits = "";
+      this.goTo(number - 1, "key");
+    } else if (key === "ArrowRight" || key === "ArrowDown" || key === "PageDown" || key === "Enter" || (key === " " && !event.shiftKey) || key === "n") {
+      this.#digits = "";
+      this.next("key");
+    } else if (key === "ArrowLeft" || key === "ArrowUp" || key === "PageUp" || key === "Backspace" || (key === " " && event.shiftKey) || key === "p") {
+      this.#digits = "";
+      this.previous("key");
+    } else if (key === "Home") {
+      this.#digits = "";
+      this.goTo(0, "key");
+    } else if (key === "End") {
+      this.#digits = "";
+      this.goTo(this.#slides.length - 1, "key");
+    } else if (key === "o" || key === "O") {
+      this.#digits = "";
+      this.showOverview();
+    } else {
+      handled = false;
+    }
+    if (handled) event.preventDefault();
+  }
+
+  #onPointerDown(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    this.#pointer = { x: event.clientX, y: event.clientY, type: event.pointerType };
+  }
+
+  #onPointerUp(event: PointerEvent): void {
+    const start = this.#pointer;
+    this.#pointer = null;
+    if (!start || !this.#parts) return;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    if (Math.abs(dx) >= SWIPE_DISTANCE && Math.abs(dx) > Math.abs(dy)) {
+      // A swipe: content follows the finger, so a swipe left shows the next slide.
+      if (dx < 0) this.next("pointer");
+      else this.previous("pointer");
+      return;
+    }
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) return; // A drag, such as selecting text.
+    if ((event.target as Element | null)?.closest?.("a[href]")) return; // Let links work.
+    const rect = this.#parts.stage.getBoundingClientRect();
+    if (rect.width > 0 && event.clientX < rect.left + rect.width / 3) this.previous("pointer");
+    else this.next("pointer");
+  }
+
+  #onClose(): void {
+    this.#digits = "";
+    if (this.#parts && !this.#parts.overview.hidden) {
+      this.#parts.overview.hidden = true;
+      this.#parts.stage.hidden = false;
+    }
+    const doc = this.ownerDocument;
+    if (this.#enteredFullscreen && doc.fullscreenElement) void doc.exitFullscreen?.().catch(() => {});
+    this.#enteredFullscreen = false;
+    if (this.hasAttribute("deep-link") && doc.defaultView?.location.hash.startsWith(HASH_PREFIX)) {
+      const { pathname, search } = doc.defaultView.location;
+      doc.defaultView.history.replaceState(doc.defaultView.history.state, "", pathname + search);
+    }
+    this.dispatchEvent(new CustomEvent("presentationclose"));
+  }
+
+  #writeHash(slide: Slide): void {
+    const win = this.ownerDocument.defaultView;
+    if (!this.hasAttribute("deep-link") || !win || !this.isOpen) return;
+    const hash = HASH_PREFIX + encodeURIComponent(slide.id);
+    if (win.location.hash !== hash) win.history.replaceState(win.history.state, "", hash);
+  }
+
+  /** With `deep-link`, opens at the slide the URL names. */
+  #followHash(): void {
+    const win = this.ownerDocument.defaultView;
+    if (!this.hasAttribute("deep-link") || !win?.location.hash.startsWith(HASH_PREFIX)) return;
+    let id: string;
+    try {
+      id = decodeURIComponent(win.location.hash.slice(HASH_PREFIX.length));
+    } catch {
+      return;
+    }
+    const index = this.#resolve(id);
+    if (index === null) return;
+    if (this.isOpen) this.goTo(index, "api");
+    else this.open(index);
+  }
+}
+
+function clamp(index: number, length: number): number {
+  return Math.max(0, Math.min(index, length - 1));
+}
+
+define("molat-presentation", MolatPresentation);
