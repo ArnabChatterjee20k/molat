@@ -3,6 +3,7 @@ import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { isSafePeerUpdate } from "@molat/sync";
 import { canEdit, type Authorization } from "./auth.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { logEvent } from "./log.ts";
@@ -77,8 +78,11 @@ export class Room {
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
     const doc = new Y.Doc();
-    if (stored.snapshot) Y.applyUpdate(doc, stored.snapshot);
-    for (const update of stored.updates) Y.applyUpdate(doc, update);
+    // Anything Yjs could not encode again is skipped, so one bad row can't make the room unusable.
+    for (const update of [...(stored.snapshot ? [stored.snapshot] : []), ...stored.updates]) {
+      if (isSafePeerUpdate(update)) Y.applyUpdate(doc, update);
+      else countRejection(metrics, "unsafe-stored-update");
+    }
     return new Room(documentId, doc, store, options, metrics, stored);
   }
 
@@ -225,6 +229,11 @@ export class Room {
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
+    // Checked before anything applies it: Yjs could not encode the room's document again.
+    if (!isSafePeerUpdate(update)) {
+      this.refuse(peer, "unsafe-update", closeCode.malformedMessage);
+      return;
+    }
     if (!canEdit(peer.authorization.access)) {
       // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
       // refuse only an update that would change the document.
@@ -362,7 +371,8 @@ export class Room {
         this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
-        Y.applyUpdate(this.doc, snapshot.state, fromStore);
+        if (isSafePeerUpdate(snapshot.state)) Y.applyUpdate(this.doc, snapshot.state, fromStore);
+        else countRejection(this.metrics, "unsafe-stored-update");
       });
       this.metrics.snapshotsWritten += 1;
       this.compactFailures = 0;
