@@ -145,6 +145,40 @@ describe("Room", () => {
     expect(room.doc.getText("body").toString()).toBe("a");
   });
 
+  it("closes, within the time budget, a peer whose update nests a value 100,000 deep", async () => {
+    // A Yjs update by hand: one ContentAny item in "body" holding {"a":{"a":…true}}, which Yjs decodes recursively.
+    const depth = 100_000;
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, 1); // clients
+    encoding.writeVarUint(update, 1); // structs
+    encoding.writeVarUint(update, 4242); // client id
+    encoding.writeVarUint(update, 0); // clock
+    encoding.writeUint8(update, 8); // ContentAny, no origins
+    encoding.writeVarUint(update, 1); // parent is a root type
+    encoding.writeVarString(update, "body");
+    encoding.writeVarUint(update, 1); // one value
+    for (let i = 0; i < depth; i++) encoding.writeUint8Array(update, new Uint8Array([118, 1, 1, 97])); // object { "a": … }
+    encoding.writeUint8(update, 120); // true
+    encoding.writeVarUint(update, 0); // empty delete set
+    const deepUpdate = encoding.toUint8Array(update);
+    const send = async (access: "edit" | "read") => {
+      const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+      const peer = fakePeer(access);
+      room.join(peer);
+      const started = performance.now();
+      room.receive(peer, updateMessage(deepUpdate));
+      return { room, peer, elapsed: performance.now() - started };
+    };
+    for (const access of ["edit", "read"] as const) {
+      await send(access); // warm-up
+      const { room, peer, elapsed } = await send(access);
+      expect(elapsed).toBeLessThan(timeBudgetMs());
+      expect(peer.closedWith?.code).toBe(closeCode.malformedMessage);
+      expect(room.doc.getText("body").toString()).toBe("");
+      expect(Y.encodeStateVector(room.doc)).toEqual(Y.encodeStateVector(new Y.Doc()));
+    }
+  });
+
   it("closes a peer that sends a malformed message", async () => {
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const peer = fakePeer("edit");
