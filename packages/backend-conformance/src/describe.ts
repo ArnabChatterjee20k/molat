@@ -11,6 +11,11 @@ export interface KitOptions {
   timeoutMs?: number;
   /** Seed for the random edits and delays. Default 1; a failure message names the seed to repeat it. */
   seed?: number;
+  /**
+   * Rules the backend is known to break today, by rule id, each with the reason or the issue that tracks it. They run
+   * as expected failures: once the backend keeps one, its test fails until the entry is removed.
+   */
+  knownGaps?: Readonly<Record<string, string>>;
 }
 
 let documentCount = 0;
@@ -26,10 +31,14 @@ export function ruleContext(ruleId: string, options: KitOptions = {}): RuleConte
 }
 
 function describeRules<Subject>(name: string, rules: readonly Rule<Subject>[], subject: Subject, options: KitOptions): void {
+  const unknown = Object.keys(options.knownGaps ?? {}).filter((id) => !rules.some((rule) => rule.id === id));
+  if (unknown.length > 0) throw new Error(`knownGaps names rules that don't exist here: ${unknown.join(", ")}`);
   describe(name, () => {
     for (const rule of rules) {
       const isApplicable = rule.appliesTo?.(subject) ?? true;
-      it.skipIf(!isApplicable)(`${rule.id}: ${rule.title}`, async () => {
+      const gap = options.knownGaps && Object.hasOwn(options.knownGaps, rule.id) ? options.knownGaps[rule.id] : undefined;
+      const test = gap === undefined ? it.skipIf(!isApplicable) : it.skipIf(!isApplicable).fails;
+      test(`${rule.id}: ${rule.title}${gap === undefined ? "" : ` (known gap: ${gap})`}`, async () => {
         try {
           await rule.check(subject, ruleContext(rule.id, options));
         } catch (error) {

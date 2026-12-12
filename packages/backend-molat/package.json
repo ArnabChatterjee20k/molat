@@ -1,0 +1,21 @@
+{
+  "name": "@molat/backend-molat",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The @molat/backend UpdateChannel and PresenceChannel over molat-server's WebSocket.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/backend": "*",
+    "@molat/engine": "*",
+    "lib0": "^0.2.121",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@molat/backend-conformance": "*",
+    "@molat/server": "*"
+  }
+}
