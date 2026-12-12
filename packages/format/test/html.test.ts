@@ -78,7 +78,25 @@ describe("fromHTML cleans up pasted HTML", () => {
   test("background on a block (cell shading) is not a highlight; on inline text it is", () => {
     const d = readHTML(`<table><tr><td style="background:#D9D9D9"><p class=MsoNormal>shaded <span style="background:yellow">marked</span></p></td></tr></table>`, schema, { createId: countingIds() });
     const content = d.blocks[0]!.children![0]!.children![0]!.children![0]!.content;
-    expect(content).toEqual([t("shaded "), t("marked", { type: "highlight", attrs: { color: "yellow" } })]);
+    expect(content).toEqual([t("shaded "), t("marked", { type: "highlight", attrs: { color: "#ffff00" } })]);
+  });
+
+  test.each([
+    ["background-color: rgb(255, 255, 255)", undefined],
+    ["background-color: rgba(10, 20, 30, 0)", undefined],
+    ["background: url(https://images.example/x.png)", undefined],
+    ["background: transparent", undefined],
+    ["background: WHITE", undefined],
+    ["background-color: expression(alert(1))", undefined],
+    ["background: url(x.png) no-repeat #FFF200 left top", "#fff200"],
+    ["background-color: rgb(255, 242, 0)", "#fff200"],
+    ["background-color: rgba(255 242 0 / 50%)", "#fff20080"],
+    ["background-color: hsl(60, 100%, 50%)", "#ffff00"],
+    ["background-color: #ff0", "#ffff00"],
+    ["mso-highlight: darkYellow", "#808000"],
+  ])("inline %s → highlight %s", (css, color) => {
+    const content = readHTML(`<p><span style="${css}">x</span></p>`, schema).blocks[0]!.content;
+    expect(content).toEqual([color ? t("x", { type: "highlight", attrs: { color } }) : t("x")]);
   });
 
   test("ignores ids that are not portable, such as ones starting with $", () => {

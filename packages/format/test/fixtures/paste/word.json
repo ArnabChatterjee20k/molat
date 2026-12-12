@@ -58,7 +58,7 @@
             {
               "type": "highlight",
               "attrs": {
-                "color": "yellow"
+                "color": "#ffff00"
               }
             }
           ]

@@ -4,6 +4,7 @@ import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/en
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { markOfElement, readDataAttrs } from "../tags.ts";
+import { highlightColor } from "../color.ts";
 import { isSafeImageUrl, isSafeLinkUrl } from "../url.ts";
 
 /**
@@ -250,8 +251,9 @@ class HtmlReader {
     else if (align === "sub") add(mark("subscript"));
     else if (align === "baseline") remove("superscript", "subscript");
     // On a block (a shaded cell or paragraph) a background is layout, not a highlight.
-    const highlight = isBlockElement(element) ? undefined : (style["mso-highlight"] ?? style["background-color"] ?? style.background);
-    if (highlight && !/^(transparent|none|initial|inherit|white|#fff|#ffffff|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(highlight)) {
+    const background = isBlockElement(element) ? undefined : (style["mso-highlight"] ?? style["background-color"] ?? style.background);
+    const highlight = background === undefined ? undefined : highlightColor(background);
+    if (highlight) {
       remove("highlight");
       marks.push(mark("highlight", { color: highlight }));
     }
