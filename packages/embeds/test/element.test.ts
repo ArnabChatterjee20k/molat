@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "settings": { "disableIframePageLoading": true, "disableJavaScriptFileLoading": true, "disableCSSFileLoading": true, "handleDisabledFileLoadingAsSuccess": true } }
+import { createHash } from "node:crypto";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { WIDGET_SIZE_SCRIPT, WIDGET_SIZE_SCRIPT_HASH } from "../src/element.ts";
 import { MolatEmbed, defineMolatEmbed, matchEmbed, widgetDocument, x, type EmbedData } from "../src/index.ts";
 
 beforeAll(() => defineMolatEmbed());
@@ -96,7 +98,7 @@ describe("<molat-embed>", () => {
     const sandbox = iframe.getAttribute("sandbox")!.split(" ");
     expect(sandbox).toContain("allow-scripts");
     expect(sandbox).not.toContain("allow-same-origin");
-    expect(iframe.getAttribute("srcdoc")).toContain("script-src https://platform.x.com https://platform.twitter.com");
+    expect(iframe.getAttribute("srcdoc")).toContain(`script-src '${WIDGET_SIZE_SCRIPT_HASH}' https://platform.x.com https://platform.twitter.com`);
     expect(iframe.getAttribute("srcdoc")).toContain("<blockquote>Hi</blockquote>");
     expect(iframe.getAttribute("srcdoc")).not.toContain("elsewhere.test");
   });
@@ -234,6 +236,73 @@ describe("widgetDocument", () => {
     expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf("<p>hi</p>"));
     expect(html).toContain("default-src 'none'");
     expect(html).toContain("form-action 'none'");
+  });
+
+  it("allows its size script by hash, placed in the head where unclosed markup can't swallow it", () => {
+    expect(WIDGET_SIZE_SCRIPT_HASH).toBe(`sha256-${createHash("sha256").update(WIDGET_SIZE_SCRIPT).digest("base64")}`);
+    const html = widgetDocument("<textarea><p>hi", x)!;
+    expect(html.indexOf(`<script>${WIDGET_SIZE_SCRIPT}</script>`)).toBeGreaterThan(html.indexOf("Content-Security-Policy"));
+    expect(html.indexOf(`<script>${WIDGET_SIZE_SCRIPT}</script>`)).toBeLessThan(html.indexOf("<body>"));
+    // A widget with no scripts of its own still runs only the size script, never 'none' beside a hash.
+    const scriptless = widgetDocument("<p>hi</p>", { ...x, widget: { scriptSrc: [], frameSrc: [] } })!;
+    expect(scriptless).toContain(`script-src '${WIDGET_SIZE_SCRIPT_HASH}';`);
+  });
+});
+
+describe("<molat-embed> widget height", () => {
+  const post = (n: number, extra: Partial<EmbedData> = {}) =>
+    ({ ...matchEmbed(`https://x.com/someone/status/${1000 + n}`)!, html: "<blockquote>Hi</blockquote>", ...extra }) as EmbedData;
+  const frameOf = (element: MolatEmbed) => shadow(element).querySelector("iframe")!;
+  const boxOf = (element: MolatEmbed) => shadow(element).querySelector<HTMLElement>(".frame")!;
+  const send = (source: MessageEventSource | null, data: unknown) => window.dispatchEvent(new MessageEvent("message", { data, source }));
+
+  it("takes the height its own frame reports, with no transition, and says so", () => {
+    const element = mount(post(1), { widgets: "" });
+    expect(boxOf(element).style.height).toBe("560px");
+    const heights: number[] = [];
+    element.addEventListener("molat-embed-resize", (event) => heights.push((event as CustomEvent<{ height: number }>).detail.height));
+    send(frameOf(element).contentWindow, { type: "molat-embed-size", height: 731.2 });
+    expect(boxOf(element).style.height).toBe("732px");
+    expect(getComputedStyle(boxOf(element)).transitionProperty).not.toContain("height");
+    send(frameOf(element).contentWindow, { type: "molat-embed-size", height: 732 });
+    expect(heights).toEqual([732]);
+  });
+
+  it("ignores messages from the page, from other frames, and malformed ones", () => {
+    const element = mount(post(2), { widgets: "" });
+    const other = mount(post(3), { widgets: "" });
+    send(window, { type: "molat-embed-size", height: 300 });
+    send(null, { type: "molat-embed-size", height: 300 });
+    send(frameOf(other).contentWindow, { type: "molat-embed-size", height: 300 });
+    for (const data of [null, "300", { type: "other", height: 300 }, { type: "molat-embed-size", height: "300" }, { type: "molat-embed-size", height: Number.NaN }, { type: "molat-embed-size", height: Infinity }]) {
+      send(frameOf(element).contentWindow, data);
+    }
+    expect(boxOf(element).style.height).toBe("560px");
+    expect(boxOf(other).style.height).toBe("300px");
+  });
+
+  it("keeps a reported height within bounds", () => {
+    const element = mount(post(4), { widgets: "" });
+    send(frameOf(element).contentWindow, { type: "molat-embed-size", height: 1e9 });
+    expect(boxOf(element).style.height).toBe("4000px");
+    send(frameOf(element).contentWindow, { type: "molat-embed-size", height: -5 });
+    expect(boxOf(element).style.height).toBe("80px");
+  });
+
+  it("starts at the stored height, else at the last height seen for the URL, so loading shifts nothing", () => {
+    const first = mount(post(5), { widgets: "" });
+    send(frameOf(first).contentWindow, { type: "molat-embed-size", height: 410 });
+    expect(boxOf(mount(post(5), { widgets: "" })).style.height).toBe("410px");
+    expect(boxOf(mount(post(5, { height: 390 }), { widgets: "" })).style.height).toBe("390px");
+    expect(boxOf(mount(post(6), { widgets: "" })).style.height).toBe("560px");
+  });
+
+  it("stops listening once removed from the page", () => {
+    const element = mount(post(7), { widgets: "" });
+    const frame = frameOf(element).contentWindow;
+    element.remove();
+    send(frame, { type: "molat-embed-size", height: 300 });
+    expect(boxOf(element).style.height).toBe("560px");
   });
 });
 
