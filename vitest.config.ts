@@ -5,7 +5,7 @@ import { defineConfig } from "vitest/config";
 // so long local commands should also run under a shell timeout.
 export default defineConfig({
   test: {
-    include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts"],
+    include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts", "examples/backends/*/test/**/*.test.ts"],
     pool: "forks",
     maxWorkers: process.env.CI ? undefined : 2,
     minWorkers: 1,
