@@ -1,5 +1,6 @@
 import { S3Client } from "@aws-sdk/client-s3";
 import postgres from "postgres";
+import { memoryCache } from "@molat/embeds/server";
 import { createTokenAuthorizer } from "./auth.ts";
 import { readConfig } from "./config.ts";
 import { logEvent } from "./log.ts";
@@ -41,6 +42,10 @@ const server = createCollabServer({
   encodeIntervalMs: config.encodeIntervalMs,
   roomIdleMs: config.roomIdleMs,
   ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
+  trustedProxies: config.trustedProxies,
+  ...(config.unfurl.isEnabled
+    ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
+    : {}),
   acceptQueryToken: config.acceptQueryToken,
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,
   reauthorizeMaxStaleMs: config.reauthorizeMaxStaleMs,

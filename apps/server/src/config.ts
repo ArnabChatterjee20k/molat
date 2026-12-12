@@ -1,4 +1,5 @@
 import { defaultLimits, type Rate } from "./limits.ts";
+import { defaultUnfurlLimits, type UnfurlLimits } from "./unfurl.ts";
 
 /** Server settings, read from MOLAT_* environment variables. The PR lists each one. */
 export interface Config {
@@ -26,6 +27,10 @@ export interface Config {
   roomIdleMs: number;
   /** When set, /metrics asks for it as a bearer token. */
   metricsToken: string | undefined;
+  /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
+  unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
+  /** How many proxies in front of the server append to X-Forwarded-For; 0 uses the socket's peer. */
+  trustedProxies: number;
   /** Accept the deprecated `?token=` query parameter. */
   acceptQueryToken: boolean;
   /** How often open connections are authorized again; 0 turns it off. */
@@ -68,6 +73,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const secretAccessKey = optional("MOLAT_S3_SECRET_ACCESS_KEY");
   if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
     problems.push("MOLAT_S3_ACCESS_KEY_ID and MOLAT_S3_SECRET_ACCESS_KEY must be set together");
+  }
+  const unfurlSwitch = optional("MOLAT_UNFURL");
+  if (unfurlSwitch !== undefined && unfurlSwitch !== "on" && unfurlSwitch !== "off") {
+    problems.push(`MOLAT_UNFURL must be "on" or "off", got "${unfurlSwitch}"`);
   }
   const acceptQueryToken = optional("MOLAT_ACCEPT_QUERY_TOKEN");
   if (acceptQueryToken !== undefined && acceptQueryToken !== "true" && acceptQueryToken !== "false") {
@@ -130,6 +139,29 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     encodeIntervalMs: integer("MOLAT_ENCODE_INTERVAL_MS", 250, 0, 60_000),
     roomIdleMs: integer("MOLAT_ROOM_IDLE_MS", 5000, 0, 60 * 60 * 1000),
     metricsToken,
+    unfurl: {
+      isEnabled: unfurlSwitch !== "off",
+      limits: {
+        actorRate: {
+          perSecond: integer("MOLAT_UNFURL_ACTOR_PER_SECOND", defaultUnfurlLimits.actorRate.perSecond, 1, 10_000),
+          burst: integer("MOLAT_UNFURL_ACTOR_BURST", defaultUnfurlLimits.actorRate.burst, 1, 100_000),
+        },
+        addressRate: {
+          perSecond: integer("MOLAT_UNFURL_ADDRESS_PER_SECOND", defaultUnfurlLimits.addressRate.perSecond, 1, 10_000),
+          burst: integer("MOLAT_UNFURL_ADDRESS_BURST", defaultUnfurlLimits.addressRate.burst, 1, 100_000),
+        },
+        maxConcurrent: integer("MOLAT_UNFURL_MAX_CONCURRENT", defaultUnfurlLimits.maxConcurrent, 1, 1024),
+        maxRunningPerActor: integer("MOLAT_UNFURL_MAX_RUNNING_PER_ACTOR", defaultUnfurlLimits.maxRunningPerActor, 1, 1024),
+        maxQueued: integer("MOLAT_UNFURL_MAX_QUEUED", defaultUnfurlLimits.maxQueued, 0, 100_000),
+        maxInProgressPerActor: integer("MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ACTOR", defaultUnfurlLimits.maxInProgressPerActor, 1, 100_000),
+        maxInProgressPerAddress: integer("MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ADDRESS", defaultUnfurlLimits.maxInProgressPerAddress, 1, 100_000),
+        queueTimeoutMs: integer("MOLAT_UNFURL_QUEUE_SECONDS", defaultUnfurlLimits.queueTimeoutMs / 1000, 1, 120) * 1000,
+      },
+      cacheEntries: integer("MOLAT_UNFURL_CACHE_ENTRIES", 10_000, 1, 100_000),
+      cacheBytes: integer("MOLAT_UNFURL_CACHE_BYTES", 32 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
+      cacheSeconds: integer("MOLAT_UNFURL_CACHE_SECONDS", 86_400, 0, 30 * 86_400),
+    },
+    trustedProxies: integer("MOLAT_TRUSTED_PROXIES", 0, 0, 16),
     acceptQueryToken: acceptQueryToken !== "false",
     reauthorizeIntervalMs,
     reauthorizeMaxStaleMs,

@@ -177,6 +177,36 @@ describe("<molat-embed>", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/unfurl?url=https%3A%2F%2Fexample.com%2Farticle", expect.objectContaining({ credentials: "same-origin" }));
   });
 
+  it("sends the headers unfurlHeaders gives, such as a bearer token, with each unfurl request", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ provider: "link", id: "", url: "https://example.com/article", title: "Fetched title" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.unfurlHeaders = async () => ({ authorization: "Bearer token-1", accept: "text/html" });
+    element.setAttribute("unfurl", "/unfurl?doc=doc-1");
+    element.setAttribute("src", "https://example.com/article");
+    document.body.append(element);
+    await vi.waitFor(() => expect(shadow(element).querySelector(".card .title")?.textContent).toBe("Fetched title"));
+    expect(fetchMock).toHaveBeenCalledWith("/unfurl?doc=doc-1&url=https%3A%2F%2Fexample.com%2Farticle", {
+      credentials: "same-origin",
+      headers: { authorization: "Bearer token-1", accept: "application/json" },
+    });
+  });
+
+  it("keeps the link card when unfurlHeaders throws", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.unfurlHeaders = () => {
+      throw new Error("signed out");
+    };
+    element.setAttribute("unfurl", "/unfurl?doc=doc-1");
+    element.setAttribute("src", "https://example.com/article");
+    document.body.append(element);
+    await Promise.resolve();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://example.com/article");
+  });
+
   it("never sends the link fragment to the unfurl endpoint, and keeps it in the card link", async () => {
     const url = "https://excalidraw.com/#json=abcDEF12345,secretKEY";
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ provider: "excalidraw", id: "json:abcDEF12345", url: "https://excalidraw.com/", title: "Excalidraw" })));

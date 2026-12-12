@@ -8,6 +8,7 @@ import { createTokenAuthorizer, signToken, type Access, type Authorization, type
 import { closeCode, messageType } from "../src/room.ts";
 import { defaultLimits } from "../src/limits.ts";
 import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
+import { defaultUnfurlLimits } from "../src/unfurl.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
@@ -693,5 +694,66 @@ describe("createCollabServer", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("GET /unfurl", () => {
+  const fetchEmbed = async (url: string) => ({ provider: "link", id: "", url, title: "A page" });
+  const limits = { ...defaultUnfurlLimits, actorRate: { perSecond: 1, burst: 1 }, addressRate: { perSecond: 1, burst: 100 }, maxConcurrent: 2, maxQueued: 2 };
+  const unfurlUrl = (base: string, page: string) => `http://${base}/unfurl?doc=doc-1&url=${encodeURIComponent(page)}`;
+
+  it("is not served unless configured", async () => {
+    const { base } = await start();
+    expect((await fetch(unfurlUrl(base, "https://example.com/"), { headers: { authorization: `Bearer ${token("doc-1")}` } })).status).toBe(404);
+  });
+
+  it("answers authorized callers, refuses others, limits with 429 and Retry-After, and counts it all in /metrics", async () => {
+    const { base } = await start(undefined, undefined, { unfurl: { limits, fetchEmbed } });
+    const headers = { authorization: `Bearer ${token("doc-1", "read")}` };
+    expect((await fetch(unfurlUrl(base, "https://example.com/"))).status).toBe(401);
+    const ok = await fetch(unfurlUrl(base, "https://example.com/"), { headers });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ provider: "link", id: "", url: "https://example.com/", title: "A page" });
+    const limited = await fetch(unfurlUrl(base, "https://example.com/2"), { headers });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("1");
+    expect(await limited.json()).toEqual({ error: "rate-limited", limit: "actor" });
+    expect((await fetch(unfurlUrl(base, "https://example.com/"), { method: "POST", headers })).status).toBe(405);
+    const metrics = await (await fetch(`http://${base}/metrics`)).text();
+    expect(metrics).toContain('molat_unfurl_requests_total{result="fetched"} 1');
+    expect(metrics).toContain('molat_unfurl_requests_total{result="rate-limited-actor"} 1');
+    expect(metrics).toContain('molat_unfurl_requests_total{result="unauthorized"} 1');
+  });
+
+  it("aborts the unfurl when the client disconnects before the answer", async () => {
+    let seen: AbortSignal | undefined;
+    const held = async (url: string, options: { signal?: AbortSignal }) => {
+      seen = options.signal;
+      await new Promise((resolve) => options.signal?.addEventListener("abort", resolve));
+      return { provider: "link", id: "", url };
+    };
+    const { base } = await start(undefined, undefined, { unfurl: { limits, fetchEmbed: held } });
+    const client = new AbortController();
+    const request = fetch(unfurlUrl(base, "https://example.com/slow"), { headers: { authorization: `Bearer ${token("doc-1")}` }, signal: client.signal }).catch(() => "aborted");
+    await waitFor(() => seen !== undefined);
+    client.abort();
+    expect(await request).toBe("aborted");
+    await waitFor(() => seen?.aborted === true);
+  });
+
+  it("budgets by the address trusted proxies report, and by the socket peer otherwise", async () => {
+    const tight = { ...limits, actorRate: { perSecond: 1, burst: 100 }, addressRate: { perSecond: 1, burst: 1 } };
+    const ask = (base: string, n: number, forwardedFor: string) =>
+      fetch(unfurlUrl(base, `https://example.com/${n}`), { headers: { authorization: `Bearer ${token("doc-1")}`, "x-forwarded-for": forwardedFor } }).then((response) => response.status);
+
+    const proxied = await start(undefined, undefined, { unfurl: { limits: tight, fetchEmbed }, trustedProxies: 1 });
+    expect(await ask(proxied.base, 1, "203.0.113.1")).toBe(200);
+    expect(await ask(proxied.base, 2, "203.0.113.2")).toBe(200);
+    expect(await ask(proxied.base, 3, "203.0.113.1")).toBe(429);
+
+    // Without trusted proxies, a client can't pick its own budget by writing the header.
+    const direct = await start(undefined, undefined, { unfurl: { limits: tight, fetchEmbed } });
+    expect(await ask(direct.base, 1, "203.0.113.1")).toBe(200);
+    expect(await ask(direct.base, 2, "203.0.113.2")).toBe(429);
   });
 });

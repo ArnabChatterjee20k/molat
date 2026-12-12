@@ -9,6 +9,7 @@ import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { closeCode, Room, type Peer, type RoomOptions } from "./room.ts";
+import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
 /** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
 export const documentIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -42,6 +43,10 @@ export interface CollabServerOptions extends RoomOptions {
   maxConnectionsPerActor?: number;
   /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
   metricsToken?: string;
+  /** Serves GET /unfurl with these settings when set. Callers authenticate like WebSocket clients. */
+  unfurl?: Omit<UnfurlRouteOptions, "authorize" | "isDocumentId">;
+  /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
+  trustedProxies?: number;
   /** Accept the deprecated `?token=` query parameter. Default true, until clients send the token as a subprotocol. */
   acceptQueryToken?: boolean;
   /** How often each open connection is authorized again, in ms; 0 turns it off. Default 60 s. */
@@ -113,7 +118,8 @@ const maxMessagesWhileLoading = 100;
 const maxBufferedBytes = 64 * 1024 * 1024;
 
 /**
- * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics.
+ * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics,
+ * and GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set.
  * Clients authenticate with `Authorization: Bearer <token>` or `?token=<token>`.
  */
 export function createCollabServer(options: CollabServerOptions): CollabServer {
@@ -158,6 +164,9 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const answeredPing = new WeakMap<WebSocket, boolean>();
   let isShuttingDown = false;
 
+  const unfurl = options.unfurl === undefined ? null : createUnfurlRoute({ ...options.unfurl, authorize, isDocumentId: (id) => documentIdPattern.test(id) });
+  const trustedProxies = options.trustedProxies ?? 0;
+
   const wss = new WebSocketServer({
     noServer: true,
     maxPayload: maxMessageBytes,
@@ -171,6 +180,24 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         logEvent("error", "admin.reauthorize_failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
+    } else if (path === "/unfurl" && unfurl !== null) {
+      const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
+      // Aborts when the client goes away before the answer is written, so its unfurl can be dropped.
+      const gone = new AbortController();
+      response.on("close", () => {
+        if (!response.writableFinished) gone.abort();
+      });
+      unfurl
+        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone.signal)
+        .then(
+          (answer) => {
+            if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
+          },
+          (error: unknown) => {
+            logEvent("error", "unfurl.failed", { error });
+            if (!response.headersSent) response.writeHead(500).end();
+          },
+        );
     } else if (request.method !== "GET") {
       response.writeHead(405).end();
     } else if (path === "/healthz") {
@@ -184,7 +211,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     } else if (path === "/metrics") {
       response
         .writeHead(200, { "content-type": "text/plain; version=0.0.4" })
-        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }));
+        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }) + (unfurl === null ? "" : renderUnfurlMetrics(unfurl.results)));
     } else {
       response.writeHead(404).end();
     }
