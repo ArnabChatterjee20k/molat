@@ -17,11 +17,11 @@ describe("the backend adapter skill", () => {
   });
 
   it("names only rules, roles and error kinds that exist", () => {
-    // Every hyphenated name in code, in quotes, or after "rule ", and every single-word rule id in code.
+    // Every hyphenated name in code, in quotes, or after "rule ". (A single-word name can't be told from an ordinary
+    // word, so the skill names rules only by hyphenated ids.)
     const hyphenated = [...skill.matchAll(/(?:`|"|rule )([a-z]+(?:-[a-z]+)+)(?=[`",)])/g)].map((match) => match[1]!);
-    const singleWord = [...skill.matchAll(/`([a-z]+)`/g)].map((match) => match[1]!).filter((name) => ruleIds.some((id) => !id.includes("-") && id === name));
     expect(hyphenated.length).toBeGreaterThan(3);
-    for (const name of [...hyphenated, ...singleWord]) expect(knownNames, name).toContain(name);
+    for (const name of hyphenated) expect(knownNames, name).toContain(name);
   });
 
   it("names only functions the kit exports", () => {
