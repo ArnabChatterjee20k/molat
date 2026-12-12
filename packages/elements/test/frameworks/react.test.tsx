@@ -7,7 +7,7 @@ import { renderToString } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Doc, EditorChange } from "@molat/engine";
 import type { MolatEditor } from "../../src/index.ts";
-import { countedController, docText, eventually, typeInto, watchEditorListeners } from "../../../../test-support/typing.ts";
+import { countedController, docText, typeInto, watchEditorListeners } from "../../../../test-support/typing.ts";
 import { Editor } from "./fixtures/Editor.tsx";
 import { ServerRenderedEditor } from "./fixtures/ServerRenderedEditor.tsx";
 
@@ -105,13 +105,23 @@ describe("<molat-editor> in React 19", () => {
     await render(<Host />);
     const editor = editors()[0]!;
     expect(editor.docChangeDelay).toBe(20); // the delay reached the element
-    typeInto(editor, "a");
-    await act(async () => setLabel("second"));
-    typeInto(editor, "b");
-    expect(seen).toEqual(["first", "second"]);
-    await eventually(() => expect(docs).toHaveLength(1));
-    expect(docs[0]![0]).toBe("second");
-    expect(docText(docs[0]![1])).toBe("ab");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      typeInto(editor, "a");
+      const stallUntil = Date.now() + 25; // a loaded machine: wall time passes the delay between keystrokes
+      while (Date.now() < stallUntil);
+      await act(async () => setLabel("second"));
+      typeInto(editor, "b");
+      expect(seen).toEqual(["first", "second"]);
+      vi.advanceTimersByTime(19);
+      expect(docs).toHaveLength(0);
+      vi.advanceTimersByTime(1);
+      expect(docs).toHaveLength(1);
+      expect(docs[0]![0]).toBe("second");
+      expect(docText(docs[0]![1])).toBe("ab");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("hydrating with props: React 19 sets neither the property nor the listener, so SSR apps use a ref callback", async () => {
