@@ -71,6 +71,14 @@ describeUpdateChannel("my backend", subject, { knownGaps: { "survives-restart": 
 
 That rule then runs as an expected failure. Once your backend keeps the rule, the test fails until you remove the entry. A gap entry that names no rule is an error.
 
+A rule checks several things, so name how it fails too, with a phrase or pattern from its failure message. A different break in the same rule then still fails the test instead of hiding behind the gap:
+
+```ts
+describeUpdateChannel("my backend", subject, {
+  knownGaps: { "cursors-checked": { reason: "issue #123", failsWith: /beyond the backend's current position/ } },
+});
+```
+
 ## Replaying a failure
 
 The edits and delays are random, but seeded. A failure message ends with the rule and the seed, for example `(rule cursor-never-skips, seed 1)`. Pass the same seed to run the same sequence again: `{ seed: 1 }`. Pass other seeds to look for rarer failures.

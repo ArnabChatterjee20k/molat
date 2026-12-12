@@ -63,6 +63,8 @@ const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
   ["create-not-stored", "documents", "creates-drafts", "a created document can't be loaded"],
   ["no-access-as-unauthorized", "documents", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
   ["signed-out-as-forbidden", "documents", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
+  ["access-checked-on-create-only", "documents", "no-access", "load by a signed-in client without access should reject with \"forbidden\" or \"not-found\", but resolved"],
+  ["access-checked-on-create-only", "documents", "signed-out", "load with no or invalid credentials should reject with \"unauthorized\", but resolved"],
   ["reader-save-stored", "documents", "read-only", "a reader's save was refused with forbidden, but the document changed anyway"],
   ["save-creates-missing", "documents", "save-needs-document", "a save on a version of a missing document"],
 ];

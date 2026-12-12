@@ -12,11 +12,15 @@ export interface KitOptions {
   /** Seed for the random edits and delays. Default 1; a failure message names the seed to repeat it. */
   seed?: number;
   /**
-   * Rules the backend is known to break today, by rule id, each with the reason or the issue that tracks it. They run
-   * as expected failures: once the backend keeps one, its test fails until the entry is removed.
+   * Rules the backend is known to break today, by rule id, each with the reason or the issue that tracks it. A gap can
+   * also name how the rule fails (`failsWith`, a phrase or pattern from the failure message), so a different break in
+   * the same rule isn't hidden behind it. Once the backend keeps the rule, its test fails until the entry is removed.
    */
-  knownGaps?: Readonly<Record<string, string>>;
+  knownGaps?: Readonly<Record<string, KnownGap>>;
 }
+
+/** Why a backend breaks a rule today, and optionally how the rule's failure message reads. */
+export type KnownGap = string | { readonly reason: string; readonly failsWith?: string | RegExp };
 
 let documentCount = 0;
 
@@ -31,21 +35,57 @@ export function ruleContext(ruleId: string, options: KitOptions = {}, subject: {
   };
 }
 
+function reasonOf(gap: KnownGap): string {
+  return typeof gap === "string" ? gap : gap.reason;
+}
+
+/**
+ * Runs one rule. With a known gap, the rule must fail, and with `failsWith`, fail that way: a pass or a different failure
+ * throws. A rule whose optional part is missing throws RuleSkipped either way.
+ * @internal
+ */
+export async function checkRule<Subject extends { readonly settleMs?: number }>(
+  rule: Rule<Subject>,
+  subject: Subject,
+  options: KitOptions,
+  gap: KnownGap | undefined,
+): Promise<void> {
+  const seed = options.seed ?? 1;
+  let failure: unknown;
+  try {
+    await rule.check(subject, ruleContext(rule.id, options, subject));
+  } catch (error) {
+    if (error instanceof RuleSkipped) throw error;
+    if (error instanceof Error) error.message += ` (rule ${rule.id}, seed ${seed})`;
+    if (gap === undefined) throw error;
+    failure = error;
+  }
+  if (gap === undefined) return;
+  if (failure === undefined) {
+    throw new Error(`rule ${rule.id} now passes, so its known gap ("${reasonOf(gap)}") can be removed from knownGaps`);
+  }
+  const expected = typeof gap === "string" ? undefined : gap.failsWith;
+  const message = failure instanceof Error ? failure.message : String(failure);
+  const isExpected = expected === undefined || (typeof expected === "string" ? message.includes(expected) : expected.test(message));
+  if (!isExpected) {
+    throw new Error(`rule ${rule.id} has a known gap ("${reasonOf(gap)}") but failed another way: ${message}`, { cause: failure });
+  }
+}
+
 function describeRules<Subject extends { readonly settleMs?: number }>(name: string, rules: readonly Rule<Subject>[], subject: Subject, options: KitOptions): void {
-  const unknown = Object.keys(options.knownGaps ?? {}).filter((id) => !rules.some((rule) => rule.id === id));
+  const knownGaps = options.knownGaps ?? {};
+  const unknown = Object.keys(knownGaps).filter((id) => !rules.some((rule) => rule.id === id));
   if (unknown.length > 0) throw new Error(`knownGaps names rules that don't exist here: ${unknown.join(", ")}`);
   describe(name, () => {
     for (const rule of rules) {
       const isApplicable = rule.appliesTo?.(subject) ?? true;
-      const gap = options.knownGaps && Object.hasOwn(options.knownGaps, rule.id) ? options.knownGaps[rule.id] : undefined;
-      const test = gap === undefined ? it.skipIf(!isApplicable) : it.skipIf(!isApplicable).fails;
-      test(`${rule.id}: ${rule.title}${gap === undefined ? "" : ` (known gap: ${gap})`}`, async (vitest) => {
+      const gap = Object.hasOwn(knownGaps, rule.id) ? knownGaps[rule.id] : undefined;
+      it.skipIf(!isApplicable)(`${rule.id}: ${rule.title}${gap === undefined ? "" : ` (known gap: ${reasonOf(gap)})`}`, async (vitest) => {
         try {
-          await rule.check(subject, ruleContext(rule.id, options, subject));
+          await checkRule(rule, subject, options, gap);
         } catch (error) {
           // A rule whose optional part is missing is reported as skipped, never as passed.
           if (error instanceof RuleSkipped) return vitest.skip(error.message);
-          if (error instanceof Error) error.message += ` (rule ${rule.id}, seed ${options.seed ?? 1})`;
           throw error;
         }
       });
