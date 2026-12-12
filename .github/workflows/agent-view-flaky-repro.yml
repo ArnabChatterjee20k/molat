@@ -1,4 +1,4 @@
-# TEMPORARY (board 90): repeat the flaky Firefox editing test under the real e2e job's load; removed before merge.
+# TEMPORARY (#102): deterministic content-visibility probe; removed before merge.
 name: flaky-repro
 on:
   push:
@@ -6,7 +6,7 @@ on:
 jobs:
   repro:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     env:
       CI: "true"
     steps:
@@ -17,12 +17,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx playwright install --with-deps chromium firefox webkit
-      - name: Editing specs and the probe, all projects in parallel, 30 repeats
+      - name: Probe, all projects, 5 repeats
         working-directory: apps/playground
-        run: npx playwright test e2e/editing.spec.ts e2e/agent-view-probe.spec.ts --repeat-each=60 --retries=0 --reporter=line
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: playwright-results
-          path: apps/playground/test-results
-          retention-days: 7
+        run: npx playwright test e2e/agent-view-probe.spec.ts --repeat-each=5 --retries=0 --reporter=line

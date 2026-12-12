@@ -1,35 +1,27 @@
 // TEMPORARY probe for issue #102; removed before the PR is merged.
-import { docText, expect, openPlain, select, test } from "./fixtures.ts";
+import { expect, openPlain, select, test } from "./fixtures.ts";
 
-for (const variant of ["content-visibility-auto", "content-visibility-visible"]) {
-  test(`probe (${variant}): Backspace, Enter, ArrowLeft, Delete`, async ({ page, inputMode: mode }) => {
+for (const variant of ["auto", "visible"]) {
+  test(`probe: caret moves left out of a block rendered in the same task (content-visibility ${variant})`, async ({ page, inputMode: mode }) => {
     await openPlain(page, mode);
-    await page.evaluate((v) => {
-      const w = window as unknown as { probeLog: string[]; molat: any };
-      if (v === "content-visibility-visible") {
+    await select(page, ["p1", 3]);
+    const result = await page.evaluate((v) => {
+      const w = window as unknown as { molat: any };
+      if (v === "visible") {
         const style = document.createElement("style");
         style.textContent = ".molat-top { content-visibility: visible !important; }";
         document.head.append(style);
       }
-      w.probeLog = [];
-      const dom = () => {
-        const s = document.getSelection();
-        const n = s?.focusNode;
-        const name = n ? (n.nodeType === 3 ? `#text"${n.textContent}"` : (n as Element).tagName) : "null";
-        const blocks = [...document.querySelectorAll("[data-block-id]")].map((b) => `${b.getAttribute("data-block-id")}:${(b as any).checkVisibility?.({ contentVisibilityAuto: true })}`).join(",");
-        return `${name}@${s?.focusOffset} view=${JSON.stringify(w.molat.view.selectionFromDOM())} visible=[${blocks}]`;
-      };
-      for (const t of ["keydown", "beforeinput", "keyup"])
-        document.addEventListener(t, (e: any) => w.probeLog.push(`${performance.now().toFixed(1)} ${t} ${e.key ?? e.inputType ?? ""} dom=${dom()} model=${JSON.stringify(w.molat.controller.selection)}`), true);
-      document.addEventListener("selectionchange", () => w.probeLog.push(`${performance.now().toFixed(1)} selectionchange dom=${dom()}`), true);
+      // Enter renders a new block and puts the DOM caret at its start; then move left before any rendering update.
+      w.molat.controller.run("splitBlock");
+      const before = w.molat.view.selectionFromDOM();
+      const fresh = document.querySelectorAll("[data-block-id]")[1] as Element & { checkVisibility?: (o: object) => boolean };
+      const visible = fresh.checkVisibility?.({ contentVisibilityAuto: true });
+      document.getSelection()!.modify("move", "backward", "character");
+      const after = w.molat.view.selectionFromDOM();
+      return { before, visible, after };
     }, variant);
-    await select(page, ["p2", 0]);
-    await page.keyboard.press("Backspace");
-    await page.keyboard.press("Enter");
-    await page.keyboard.press("ArrowLeft");
-    await page.keyboard.press("Delete");
-    const text = await docText(page);
-    if (text !== "onetwo") console.log(`FAIL ${variant} ${text.replace("\n", "|")}\n` + (await page.evaluate(() => (window as any).probeLog.join("\n"))));
-    expect(text).toBe("onetwo");
+    console.log(`PROBE ${variant} ${JSON.stringify(result)}`);
+    expect(result.after?.head).toEqual({ blockId: "p1", offset: 3 });
   });
 }
