@@ -37,12 +37,20 @@ export class TokenBucket {
 
 /** Limits that leave normal editing alone: each is many times what a person or a well-behaved agent uses. */
 export const defaultLimits = {
-  /** 64 MiB encoded: hundreds of books of text. */
-  maxDocumentBytes: 64 * 1024 * 1024,
+  /**
+   * 8 MiB encoded: thousands of pages typed in order. Memory is what binds: a heavily edited document can use about
+   * 45 times its encoded size in heap, so size this to about memory / (45 × documents open at once).
+   */
+  maxDocumentBytes: 8 * 1024 * 1024,
   /** Typing sends one or two messages per keystroke; 200 a second sustained, 2,000 at once. */
   messageRate: { perSecond: 200, burst: 2000 },
   /** 2 MiB a second sustained, 32 MiB at once (32 of the largest allowed messages). */
   byteRate: { perSecond: 2 * 1024 * 1024, burst: 32 * 1024 * 1024 },
   /** Tabs, devices and agent runs of one actor, across all documents. */
   maxConnectionsPerActor: 500,
+  /**
+   * Sync step 1 requests that need a reply computed from the document (O(document) work): 4 at once, then one every
+   * 10 s. A client asks for one when it connects; replies to new or up-to-date clients come from a cache and don't count.
+   */
+  syncRequestRate: { perSecond: 0.1, burst: 4 },
 } as const;
