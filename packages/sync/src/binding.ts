@@ -253,8 +253,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       case "add_mark": {
         // One formatting key per mark type replaces a same-type mark; overlapping types get a key per attrs.
         const text = textOf(op.blockId);
+        // It also removes conflicting marks, and with them any marks those were hiding (see remove_mark).
         const conflicting = encoding.conflicts.get(op.mark.type);
-        if (conflicting !== undefined) clearMarks(text, op.from, op.to, encoding, (key) => conflicting.has(markTypeOfKey(key)));
+        if (conflicting !== undefined) {
+          clearMarks(text, op.from, op.to, encoding, (key, _value, shown) => !shown.has(key) || conflicting.has(markTypeOfKey(key)));
+        }
         return text.format(op.from, op.to - op.from, marksToAttributes([op.mark], encoding));
       }
       case "remove_mark": {
@@ -535,7 +538,7 @@ function operationsFromTextDelta(blockId: BlockId, delta: TextDelta, after: Y.Te
           ops.push(
             key === markType
               ? { type: "remove_mark", blockId, from, to, markType }
-              : { type: "remove_mark", blockId, from, to, markType, ...attrsField(attrsOfOverlapKey(key)) },
+              : { type: "remove_mark", blockId, from, to, markType, attrs: attrsOfOverlapKey(key) ?? {} },
           );
         } else {
           ops.push({ type: "add_mark", blockId, from, to, mark: markFromAttribute(key, value) });

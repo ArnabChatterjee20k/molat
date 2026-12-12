@@ -245,3 +245,31 @@ describe.each(["forward", "backward"] as const)("marks that exclude each other, 
     }
   });
 });
+
+describe("review follow-ups", () => {
+  it("adding a mark that clears a conflicting one does not reveal marks it was hiding", () => {
+    const { replicas, net } = concurrently(
+      [p("x", "title")],
+      [[{ type: "add_mark", blockId: "x", from: 0, to: 5, mark: { type: "bold" } }], [{ type: "add_mark", blockId: "x", from: 0, to: 5, mark: { type: "code" } }]],
+    );
+    replicas[0]!.edit([{ type: "add_mark", blockId: "x", from: 0, to: 5, mark: { type: "italic" } }]);
+    net.settle();
+    for (const replica of replicas) {
+      expect(storedDoc(replica)).toEqual(editorDoc(replicas[0]!));
+      expect(editorDoc(replica).blocks[0]!.content).toEqual([{ text: "title", marks: [{ type: "italic" }] }]);
+    }
+  });
+
+  it("removing an overlapping mark with empty attrs removes only that mark on the other replica", () => {
+    const { replicas, net } = concurrently(
+      [{ id: "x", type: "paragraph", content: [{ text: "abc", marks: [{ type: "comment" }, { type: "comment", attrs: { id: "c1" } }] }] }],
+      [[], []],
+    );
+    replicas[0]!.edit([{ type: "remove_mark", blockId: "x", from: 0, to: 3, markType: "comment", attrs: {} }]);
+    net.settle();
+    for (const replica of replicas) {
+      expect(storedDoc(replica)).toEqual(editorDoc(replicas[0]!));
+      expect(editorDoc(replica).blocks[0]!.content).toEqual([{ text: "abc", marks: [{ type: "comment", attrs: { id: "c1" } }] }]);
+    }
+  });
+});
