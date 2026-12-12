@@ -18,7 +18,41 @@ describe("readConfig", () => {
       maxMessageBytes: 1024 * 1024,
       flushIntervalMs: 200,
       compactAfterUpdates: 500,
+      unfurl: {
+        isEnabled: true,
+        limits: { actorRate: { perSecond: 2, burst: 60 }, addressRate: { perSecond: 10, burst: 300 }, maxConcurrent: 16, maxQueued: 256 },
+        cacheEntries: 10_000,
+        cacheSeconds: 86_400,
+      },
+      trustedProxies: 0,
     });
+  });
+
+  it("reads the unfurl limits and trusted proxies, and refuses values that make no sense", () => {
+    const config = readConfig({
+      ...minimal,
+      MOLAT_UNFURL: "off",
+      MOLAT_UNFURL_ACTOR_PER_SECOND: "5",
+      MOLAT_UNFURL_ACTOR_BURST: "20",
+      MOLAT_UNFURL_ADDRESS_PER_SECOND: "50",
+      MOLAT_UNFURL_ADDRESS_BURST: "1000",
+      MOLAT_UNFURL_MAX_CONCURRENT: "4",
+      MOLAT_UNFURL_MAX_QUEUED: "0",
+      MOLAT_UNFURL_CACHE_ENTRIES: "500",
+      MOLAT_UNFURL_CACHE_SECONDS: "0",
+      MOLAT_TRUSTED_PROXIES: "2",
+    });
+    expect(config.unfurl).toEqual({
+      isEnabled: false,
+      limits: { actorRate: { perSecond: 5, burst: 20 }, addressRate: { perSecond: 50, burst: 1000 }, maxConcurrent: 4, maxQueued: 0 },
+      cacheEntries: 500,
+      cacheSeconds: 0,
+    });
+    expect(config.trustedProxies).toBe(2);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL: "yes" })).toThrowError(/MOLAT_UNFURL must be "on" or "off"/);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL_ACTOR_PER_SECOND: "0" })).toThrowError(/MOLAT_UNFURL_ACTOR_PER_SECOND/);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL_MAX_CONCURRENT: "0" })).toThrowError(/MOLAT_UNFURL_MAX_CONCURRENT/);
+    expect(() => readConfig({ ...minimal, MOLAT_TRUSTED_PROXIES: "-1" })).toThrowError(/MOLAT_TRUSTED_PROXIES/);
   });
 
   it("uses path-style S3 addressing when a custom endpoint is set, unless told otherwise", () => {

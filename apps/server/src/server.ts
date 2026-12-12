@@ -7,6 +7,7 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { closeCode, Room, type Peer, type RoomOptions } from "./room.ts";
+import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
 /** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
 export const documentIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -18,6 +19,10 @@ export interface CollabServerOptions extends RoomOptions {
   maxMessageBytes: number;
   /** How often idle connections are pinged; a connection that misses one pong is dropped. */
   heartbeatIntervalMs?: number;
+  /** Serves GET /unfurl with these settings when set. Callers authenticate like WebSocket clients. */
+  unfurl?: Omit<UnfurlRouteOptions, "authorize" | "isDocumentId">;
+  /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
+  trustedProxies?: number;
 }
 
 export interface CollabServer {
@@ -45,7 +50,8 @@ const maxMessagesWhileLoading = 100;
 const maxBufferedBytes = 64 * 1024 * 1024;
 
 /**
- * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics.
+ * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics,
+ * and GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set.
  * Clients authenticate with `Authorization: Bearer <token>` or `?token=<token>`.
  */
 export function createCollabServer(options: CollabServerOptions): CollabServer {
@@ -59,10 +65,24 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const answeredPing = new WeakMap<WebSocket, boolean>();
   let isShuttingDown = false;
 
+  const unfurl = options.unfurl === undefined ? null : createUnfurlRoute({ ...options.unfurl, authorize, isDocumentId: (id) => documentIdPattern.test(id) });
+  const trustedProxies = options.trustedProxies ?? 0;
+
   const wss = new WebSocketServer({ noServer: true, maxPayload: maxMessageBytes, perMessageDeflate: false });
   const http = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
-    if (request.method !== "GET") {
+    if (path === "/unfurl" && unfurl !== null) {
+      const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
+      unfurl
+        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address })
+        .then(
+          (answer) => response.writeHead(answer.status, answer.headers).end(answer.body),
+          (error: unknown) => {
+            logEvent("error", "unfurl.failed", { error });
+            if (!response.headersSent) response.writeHead(500).end();
+          },
+        );
+    } else if (request.method !== "GET") {
       response.writeHead(405).end();
     } else if (path === "/healthz") {
       response.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
@@ -73,7 +93,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     } else if (path === "/metrics") {
       response
         .writeHead(200, { "content-type": "text/plain; version=0.0.4" })
-        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }));
+        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }) + (unfurl === null ? "" : renderUnfurlMetrics(unfurl.results)));
     } else {
       response.writeHead(404).end();
     }

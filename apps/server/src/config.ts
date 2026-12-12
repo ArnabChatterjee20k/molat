@@ -1,3 +1,5 @@
+import { defaultUnfurlLimits, type UnfurlLimits } from "./unfurl.ts";
+
 /** Server settings, read from MOLAT_* environment variables. The PR lists each one. */
 export interface Config {
   host: string;
@@ -15,6 +17,10 @@ export interface Config {
   maxMessageBytes: number;
   flushIntervalMs: number;
   compactAfterUpdates: number;
+  /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
+  unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheSeconds: number };
+  /** How many proxies in front of the server append to X-Forwarded-For; 0 uses the socket's peer. */
+  trustedProxies: number;
 }
 
 const minimumSecretLength = 32;
@@ -49,6 +55,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
     problems.push("MOLAT_S3_ACCESS_KEY_ID and MOLAT_S3_SECRET_ACCESS_KEY must be set together");
   }
+  const unfurlSwitch = optional("MOLAT_UNFURL");
+  if (unfurlSwitch !== undefined && unfurlSwitch !== "on" && unfurlSwitch !== "off") {
+    problems.push(`MOLAT_UNFURL must be "on" or "off", got "${unfurlSwitch}"`);
+  }
   const authSecret = required("MOLAT_AUTH_SECRET");
   if (authSecret && authSecret.length < minimumSecretLength) {
     problems.push(`MOLAT_AUTH_SECRET must be at least ${minimumSecretLength} characters`);
@@ -70,6 +80,24 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     maxMessageBytes: integer("MOLAT_MAX_MESSAGE_BYTES", 1024 * 1024, 1024, 64 * 1024 * 1024),
     flushIntervalMs: integer("MOLAT_FLUSH_INTERVAL_MS", 200, 0, 60_000),
     compactAfterUpdates: integer("MOLAT_COMPACT_AFTER_UPDATES", 500, 1),
+    unfurl: {
+      isEnabled: unfurlSwitch !== "off",
+      limits: {
+        actorRate: {
+          perSecond: integer("MOLAT_UNFURL_ACTOR_PER_SECOND", defaultUnfurlLimits.actorRate.perSecond, 1, 10_000),
+          burst: integer("MOLAT_UNFURL_ACTOR_BURST", defaultUnfurlLimits.actorRate.burst, 1, 100_000),
+        },
+        addressRate: {
+          perSecond: integer("MOLAT_UNFURL_ADDRESS_PER_SECOND", defaultUnfurlLimits.addressRate.perSecond, 1, 10_000),
+          burst: integer("MOLAT_UNFURL_ADDRESS_BURST", defaultUnfurlLimits.addressRate.burst, 1, 100_000),
+        },
+        maxConcurrent: integer("MOLAT_UNFURL_MAX_CONCURRENT", defaultUnfurlLimits.maxConcurrent, 1, 1024),
+        maxQueued: integer("MOLAT_UNFURL_MAX_QUEUED", defaultUnfurlLimits.maxQueued, 0, 100_000),
+      },
+      cacheEntries: integer("MOLAT_UNFURL_CACHE_ENTRIES", 10_000, 1, 1_000_000),
+      cacheSeconds: integer("MOLAT_UNFURL_CACHE_SECONDS", 86_400, 0, 30 * 86_400),
+    },
+    trustedProxies: integer("MOLAT_TRUSTED_PROXIES", 0, 0, 16),
   };
   if (problems.length > 0) throw new Error(`Invalid configuration:\n- ${problems.join("\n- ")}`);
   return config;
