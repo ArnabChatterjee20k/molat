@@ -1,7 +1,7 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isSafeLinkUrl, isTextRun, textFormOf } from "@molat/engine";
+import { isSafeImageUrl, isSafeLinkUrl, isTextRun, textFormOf } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import {
@@ -25,8 +25,10 @@ import { blockquoteTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPi
 export interface DocxExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only.
-   * When it returns null, the image is written as a linked picture that points at `src`, unless `src` is a `data:` URL
-   * (Word cannot follow those): then the image is left out. Images whose format Word cannot hold are left out too.
+   * When it returns null, the image is written as a linked picture that points at `src` if `src` is an http(s) URL;
+   * any other source it cannot embed is left out. `data:` sources skip `isSafeImageUrl` and are only ever embedded;
+   * any other source that fails `isSafeImageUrl` (as written or with character references decoded) or names a
+   * network path is never loaded or linked. Images whose format Word cannot hold are left out too.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
   /** Custom blocks (from `defineBlock`): each is written as a paragraph of its `toInlines`, e.g. an embed as a link. */
@@ -135,7 +137,8 @@ async function loadImages(
   const sources = new Set<string>();
   const collect = (list: readonly Block[]) => {
     for (const block of list) {
-      if (block.type === "image" && typeof block.attrs?.src === "string" && block.attrs.src) sources.add(block.attrs.src);
+      const src = block.attrs?.src;
+      if (block.type === "image" && typeof src === "string" && src && isExportableImageSrc(src)) sources.add(src);
       if (block.children) collect(block.children);
     }
   };
@@ -145,7 +148,8 @@ async function loadImages(
   [...sources].forEach((src, index) => {
     const image = loaded[index];
     const extension = image ? extensionOf(image.mime) : undefined;
-    if (!(image && extension) && /^data:/i.test(src)) return;
+    // Word follows a linked picture when the file opens, so only absolute web addresses are linked.
+    if (!(image && extension) && !/^https?:\/\//i.test(src)) return;
     const relId = nextRelId(ctx);
     if (image && extension) {
       const target = `media/image${ctx.media.size + 1}.${extension}`;
@@ -161,6 +165,43 @@ async function loadImages(
     }
   });
 }
+
+/**
+ * Whether an image block's `src` may be loaded or linked. `data:` sources are only ever embedded, so
+ * they go to the loader as before; every other source must pass `isSafeImageUrl` both as written and
+ * with character references decoded, and must not be a network path (`//host` or `\\host`).
+ */
+function isExportableImageSrc(src: string): boolean {
+  if (/^data:/i.test(src)) return true;
+  return [src, decodeCharacterReferences(src)].every((form) => isSafeImageUrl(form) && !isNetworkPath(form));
+}
+
+/** Whether the URL names another host without a scheme: `//host/share` or `\\host\share`. */
+function isNetworkPath(url: string): boolean {
+  return /^[\\/]{2}/.test(url.replace(/[\u0000- \u007f]/g, ""));
+}
+
+/**
+ * Numeric and the few named character references that can spell a scheme or path separator. Like a
+ * browser, it takes any number of digits (so leading zeros cannot hide a reference) and turns zero,
+ * surrogate and out-of-range code points into U+FFFD.
+ */
+function decodeCharacterReferences(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(/&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(colon|sol|bsol|tab|newline|amp));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
+    if (name) return namedReferences.get(name.toLowerCase()) ?? whole;
+    const code = codePointOf(hex ?? decimal!, hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
+  });
+}
+
+/** The value of a run of digits, or Infinity when it has more significant digits than any code point needs. */
+function codePointOf(digits: string, radix: 16 | 10): number {
+  const significant = digits.replace(/^0+/, "");
+  return significant.length > 7 ? Infinity : significant === "" ? 0 : parseInt(significant, radix);
+}
+
+const namedReferences = new Map([["colon", ":"], ["sol", "/"], ["bsol", "\\"], ["tab", "\t"], ["newline", "\n"], ["amp", "&"]]);
 
 /** How many images `loadImage` fetches at once. */
 const imageLoadConcurrency = 4;

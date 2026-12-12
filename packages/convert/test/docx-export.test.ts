@@ -5,6 +5,7 @@ import type { Block } from "@molat/engine";
 import { exportDocx } from "../src/index.ts";
 import { bold, doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 describe("DOCX export", () => {
   it("writes the package parts Word needs, [Content_Types].xml first", async () => {
@@ -97,6 +98,55 @@ describe("DOCX export", () => {
     expect(xml.match(/<w:hyperlink/g)).toHaveLength(1);
     expect(xml).toContain('<w:t xml:space="preserve">bad</w:t>');
     expect(parts["word/_rels/document.xml.rels"]).not.toMatch(/javascript|file:/);
+  });
+
+  it("never writes image sources the engine refuses as external relationships, nor hands them to loadImage", async () => {
+    const refused = [
+      "file:///etc/passwd.png",
+      "file://host/share/x.png",
+      "javascript:alert(1)",
+      "\\\\host\\share\\x.png",
+      "//host/share/x.png",
+      "&#102;ile://host/share/x.png",
+      "&#x66;ile:///x.png",
+      "javascript&#58;alert(1)",
+      "&#92;&#92;host&#92;share&#92;x.png",
+      "&#47;/host/share/x.png",
+      "&#00000102;ile://host/x.png",
+      "&#x0000066;ile://host/x.png",
+      "javascript&#0000000058;alert(1)",
+      "&#X00000000000000000000000000005c;&#x5C;host&#92;share&#92;x.png",
+    ];
+    const loaded: string[] = [];
+    const file = await exportDocx(doc(...refused.map((src) => image(src, null, 10, 10)), image(pngDataUrl, null, 10, 10), image("https://example.com/x.png", null, 10, 10)), {
+      loadImage: (src) => {
+        loaded.push(src);
+        return src.startsWith("data:") ? { bytes: pngBytes, mime: "image/png" } : null;
+      },
+    });
+    const parts = unzipText(file);
+    const rels = parts["word/_rels/document.xml.rels"]!;
+    const external = [...rels.matchAll(/<Relationship [^>]*TargetMode="External"[^>]*>/g)].map((match) => match[0]);
+    expect(external).toEqual([expect.stringContaining('Target="https://example.com/x.png"')]);
+    expect(rels).toContain('Target="media/image1.png"');
+    expect(loaded).toEqual([pngDataUrl, "https://example.com/x.png"]);
+    expect(parts["word/document.xml"]!.match(/<w:drawing>/g)).toHaveLength(2);
+  });
+
+  it("checks a few hundred KB of hostile character references within the time budget", async () => {
+    const hostile = [
+      "&#".repeat(60_000),
+      "&#x".repeat(40_000),
+      "&#" + "0".repeat(200_000) + "102;",
+      "&#x" + "0".repeat(200_000),
+      ("&#9999999999999999;" + "&colon").repeat(10_000),
+    ];
+    const run = () => exportDocx(doc(...hostile.map((junk) => image(junk + "file://host/x.png", null, 10, 10))), { loadImage: () => null });
+    await run();
+    const started = performance.now();
+    const file = await run();
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    expect(unzipText(file)["word/_rels/document.xml.rels"]).not.toContain('TargetMode="External"');
   });
 
   it("scales images wider than the text column down to fit, keeping the aspect ratio", async () => {
