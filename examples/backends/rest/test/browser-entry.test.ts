@@ -7,7 +7,9 @@ function nodeImportsFrom(entry: URL, seen = new Set<string>()): string[] {
   seen.add(entry.href);
   const source = readFileSync(entry, "utf8");
   const found: string[] = [];
-  for (const [, specifier] of source.matchAll(/^(?:import|export)\s[^;]*?from\s+"([^"]+)"/gm)) {
+  // `import … from "x"`, `export … from "x"`, `import "x"` and `import("x")`.
+  const specifiers = [...source.matchAll(/(?:\bfrom\s+|\bimport\s*\(?\s*)"([^"]+)"/g)].map((match) => match[1]);
+  for (const specifier of specifiers) {
     if (specifier!.startsWith("node:")) found.push(`${entry.pathname.split("/").pop()}: ${specifier}`);
     else if (specifier!.startsWith(".")) found.push(...nodeImportsFrom(new URL(specifier!, entry), seen));
   }
