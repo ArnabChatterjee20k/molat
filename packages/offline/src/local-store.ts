@@ -31,7 +31,8 @@ interface UpdateRecord extends StoredBytes {
 }
 
 /** `cleared`: the local copy was deleted (sign-out) while this store had it open; nothing more is written. */
-export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable" | "cleared";
+/** `pending-changes`: `clearLocalCopy` refused because edits are not confirmed by the server yet (pass `force`). */
+export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable" | "cleared" | "pending-changes";
 
 export class LocalStoreError extends Error {
   readonly code: LocalStoreErrorCode;
@@ -167,6 +168,14 @@ export class LocalStore {
     });
   }
 
+  /** Adds edits to the stored count in one transaction, for a tab that never led. */
+  async addEdits(count: number): Promise<void> {
+    await this.write([], (tx, record) => {
+      const progress = progressOf(record);
+      tx.objectStore(documentsStore).put({ ...record, ...progress, editCount: progress.editCount + count } satisfies DocumentRecord);
+    });
+  }
+
   async saveProgress(progress: SyncProgress): Promise<void> {
     await this.write([], (tx, record) => {
       tx.objectStore(documentsStore).put({ ...record, ...progress } satisfies DocumentRecord);
@@ -224,54 +233,99 @@ export class LocalStore {
   }
 }
 
+export interface ClearLocalCopyOptions {
+  indexedDB?: IDBFactory;
+  databaseName?: string;
+  /** Clear even if edits are not confirmed by the server yet; they are lost. */
+  force?: boolean;
+  /** How long to wait for open tabs to report their pending changes. Default 150 ms. */
+  pendingQueryMs?: number;
+}
+
 /**
  * Deletes the local copy of one document, or of every document (for sign-out).
- * Providers that still have it open, in any tab, stop writing to it and report `local-copy-cleared`.
+ * Refuses with `LocalStoreError` ("pending-changes") while an open tab, or the stored progress,
+ * reports edits the server hasn't confirmed, unless `force` is set. A local-only document (no server)
+ * always has pending changes, so clearing one needs `force`.
+ * Providers that still have the copy open, in any tab, stop writing to it and report `local-copy-cleared`.
  */
-export async function clearLocalCopy(
-  scope: { documentId: string } | "all",
-  options: { indexedDB?: IDBFactory; databaseName?: string } = {},
-): Promise<void> {
+export async function clearLocalCopy(scope: { documentId: string } | "all", options: ClearLocalCopyOptions = {}): Promise<void> {
   const factory = options.indexedDB ?? (typeof indexedDB === "object" ? indexedDB : null);
   if (!factory) throw new LocalStoreError("unavailable", "IndexedDB is not available");
   const documentId = scope === "all" ? null : scope.documentId;
-  const db = await openDatabase(factory, options.databaseName ?? defaultDatabaseName);
+  const databaseName = options.databaseName ?? defaultDatabaseName;
+  const isForced = options.force === true;
+  if (!isForced && (await openTabsHavePending(databaseName, documentId, options.pendingQueryMs ?? 150))) {
+    throw new LocalStoreError("pending-changes", "an open tab has edits the server hasn't confirmed");
+  }
+  const db = await openDatabase(factory, databaseName);
+  let hasPending = false;
   try {
+    // Checked and deleted in one transaction, so no progress is saved in between.
     await transact(db, [documentsStore, updatesStore], "readwrite", (tx) => {
       const documents = tx.objectStore(documentsStore);
       const updates = tx.objectStore(updatesStore);
-      if (documentId === null) {
-        documents.clear();
-        updates.clear();
-        return;
-      }
-      documents.delete(documentId);
-      const keys = updates.index(byDocument).getAllKeys(documentId);
-      keys.onsuccess = () => {
-        for (const key of keys.result) updates.delete(key);
+      const records = documentId === null ? documents.getAll() : documents.getAll(documentId);
+      records.onsuccess = () => {
+        hasPending = !isForced && (records.result as DocumentRecord[]).some((record) => {
+          const { editCount, confirmedCount } = progressOf(record);
+          return editCount > confirmedCount;
+        });
+        if (hasPending) return;
+        if (documentId === null) {
+          documents.clear();
+          updates.clear();
+          return;
+        }
+        documents.delete(documentId);
+        const keys = updates.index(byDocument).getAllKeys(documentId);
+        keys.onsuccess = () => {
+          for (const key of keys.result) updates.delete(key);
+        };
       };
     });
   } finally {
     db.close();
   }
-  announceClear(options.databaseName ?? defaultDatabaseName, documentId);
+  if (hasPending) throw new LocalStoreError("pending-changes", "the local copy has edits the server hasn't confirmed");
+  announce(databaseName, { type: "cleared", documentId });
 }
 
-/** The channel every provider of a database listens on for clears. */
+/** The channel every provider of a database listens on for clears and pending-change queries. */
 export function clearChannelName(databaseName: string): string {
   return `molat-offline/${databaseName}`;
 }
 
-/** What `clearLocalCopy` tells open providers. `documentId` null means every document. */
-export interface ClearMessage {
-  type: "cleared";
-  documentId: string | null;
+/** Messages on the database-wide channel. `documentId` null means every document. */
+export type ClearMessage =
+  | { type: "cleared"; documentId: string | null }
+  | { type: "pending-query"; id: string; documentId: string | null }
+  | { type: "pending-reply"; id: string; pendingChanges: number };
+
+/** Asks every open provider in scope for its pending changes; true if any answers with more than zero. */
+async function openTabsHavePending(databaseName: string, documentId: string | null, waitMs: number): Promise<boolean> {
+  if (typeof BroadcastChannel !== "function") return false;
+  const channel = new BroadcastChannel(clearChannelName(databaseName));
+  const id = crypto.randomUUID();
+  let hasPending = false;
+  channel.onmessage = (event: MessageEvent) => {
+    const reply = event.data as Partial<Extract<ClearMessage, { type: "pending-reply" }>> | null;
+    if (reply?.type !== "pending-reply" || reply.id !== id) return;
+    if (typeof reply.pendingChanges === "number" && reply.pendingChanges > 0) hasPending = true;
+  };
+  try {
+    channel.postMessage({ type: "pending-query", id, documentId } satisfies ClearMessage);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+    return hasPending;
+  } finally {
+    channel.close();
+  }
 }
 
-function announceClear(databaseName: string, documentId: string | null): void {
+function announce(databaseName: string, message: ClearMessage): void {
   if (typeof BroadcastChannel !== "function") return;
   const channel = new BroadcastChannel(clearChannelName(databaseName));
-  channel.postMessage({ type: "cleared", documentId } satisfies ClearMessage);
+  channel.postMessage(message);
   channel.close();
 }
 

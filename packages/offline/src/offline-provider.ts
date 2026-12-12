@@ -18,7 +18,7 @@ import {
   type SyncProgress,
 } from "./local-store.ts";
 import { detectPlatform, type Platform } from "./platform.ts";
-import { Leadership, TabChannel, type SharedSyncState, type TabMessage } from "./tabs.ts";
+import { Leadership, maxReportedTabs, TabChannel, type SharedSyncState, type TabMessage } from "./tabs.ts";
 
 /**
  * - `offline`: not connected; edits are kept locally and sent on reconnect.
@@ -128,6 +128,15 @@ export class OfflineProvider {
   private isLeading = false;
   /** Edits counted while taking over, added once the previous leader's counts are loaded. */
   private editsWhileTakingOver = 0;
+  /** This tab's own edits so far; each broadcast edit carries its number. */
+  private ownEditCount = 0;
+  /** The number of the last edit this tab applied from each other tab (reported by the leader). */
+  private readonly appliedEditsByTab = new Map<string, number>();
+  /** How many of this tab's edits the leader has applied, as last reported. */
+  private ownEditsAppliedByLeader = 0;
+  private isStateBroadcastQueued = false;
+  private wholeStateTimer: ReturnType<typeof setTimeout> | undefined;
+  private wholeStateFailures = 0;
   private isDestroyed = false;
 
   constructor(options: OfflineProviderOptions) {
@@ -181,12 +190,16 @@ export class OfflineProvider {
     return !this.isLeading && isWaiting ? "connecting" : "offline";
   }
 
-  /** Edits the server has not confirmed yet, counted by the tab that owns the connection. */
+  /**
+   * Edits the server has not confirmed yet. The tab that owns the connection counts them; another tab adds
+   * its own edits the leader hasn't reported applying, so it never shows fewer than are really pending.
+   */
   get pendingChanges(): number {
     if (this.leadership.isLeader) {
       return Math.max(0, this.progress.editCount - this.progress.confirmedCount) + this.editsWhileTakingOver;
     }
-    return this.sharedState?.pendingChanges ?? 0;
+    const unseenOwnEdits = Math.max(0, this.ownEditCount - this.ownEditsAppliedByLeader);
+    return (this.sharedState?.pendingChanges ?? 0) + unseenOwnEdits;
   }
 
   /** Epoch ms when the server last confirmed every edit, or null if it never has. */
@@ -222,7 +235,15 @@ export class OfflineProvider {
     this.connection = null;
     clearTimeout(this.idleTimer);
     clearTimeout(this.progressTimer);
+    clearTimeout(this.wholeStateTimer);
     await this.writes.catch(() => {});
+    // One last try to store what the local copy lacks.
+    if (this.isLocalCopyBehind && this.store) await this.writeWholeState(this.store);
+    // Edits no leader ever heard about (this tab closed before any tab led): add them to the stored count.
+    const unseenOwnEdits = this.ownEditCount - this.ownEditsAppliedByLeader;
+    if (!this.isLeading && this.sharedState === null && unseenOwnEdits > 0) {
+      await this.store?.addEdits(unseenOwnEdits).catch(() => {});
+    }
     // Save before letting another tab lead, so it starts from these counts.
     if (this.isLeading) await this.saveProgress();
     this.isLeading = false;
@@ -289,15 +310,19 @@ export class OfflineProvider {
       return;
     }
     // Tell the other tabs before this tab's own write, which can still fail or be cut short.
-    if (origin !== tabEditOrigin) this.channel?.post({ type: "update", update, isEdit: true });
+    if (origin !== tabEditOrigin) {
+      this.ownEditCount += 1;
+      this.channel?.post({ type: "update", update, isEdit: true, from: this.tabId, editNumber: this.ownEditCount });
+    }
     if (this.leadership.isLeader && !this.isLeading) {
       this.editsWhileTakingOver += 1;
     } else if (this.isLeading) {
       this.progress.editCount += 1;
       this.connection?.sendUpdate(update);
       this.scheduleProgressSave();
-      this.emitChange();
+      this.scheduleStateBroadcast();
     }
+    this.emitChange();
   }
 
   private onAwarenessUpdate({ added, updated, removed }: AwarenessChange, origin: unknown): void {
@@ -314,6 +339,7 @@ export class OfflineProvider {
     switch (message.type) {
       case "update":
         applyRemoteUpdate(this.doc, message.update, message.isEdit ? tabEditOrigin : tabRelayOrigin);
+        if (message.from !== undefined && message.editNumber !== undefined) this.noteAppliedEdit(message.from, message.editNumber);
         break;
       case "sync-request":
         this.channel?.post({
@@ -340,6 +366,7 @@ export class OfflineProvider {
       case "sync-state":
         if (this.leadership.isLeader) break;
         this.sharedState = message.state;
+        this.ownEditsAppliedByLeader = message.state.appliedEdits.find(([tabId]) => tabId === this.tabId)?.[1] ?? 0;
         this.emitChange();
         break;
       case "sync-state-request":
@@ -358,8 +385,13 @@ export class OfflineProvider {
       this.emitChange();
       return;
     }
+    // Edits no leader has counted yet: this tab's own that no leader reported applying, and other tabs'
+    // this tab applied beyond what the previous leader last reported. Counting one twice is the safe side.
+    const reported = new Map(this.sharedState?.appliedEdits ?? []);
+    let uncounted = Math.max(0, this.ownEditCount - this.ownEditsAppliedByLeader);
+    for (const [tabId, editNumber] of this.appliedEditsByTab) uncounted += Math.max(0, editNumber - (reported.get(tabId) ?? 0));
     this.sharedState = null;
-    this.editsWhileTakingOver = 0;
+    this.editsWhileTakingOver = uncounted;
     // A tab may have written updates this one never heard about (it closed mid-broadcast); pick them up.
     if (this.isLoadedFromStore) {
       await this.writes.catch(() => {});
@@ -400,15 +432,38 @@ export class OfflineProvider {
   }
 
   private onConnectionState(): void {
-    this.broadcastState();
+    this.scheduleStateBroadcast();
     this.emitChange();
+  }
+
+  /** Every tab notes the last edit it applied from each tab, so whichever leads can report it. */
+  private noteAppliedEdit(tabId: string, editNumber: number): void {
+    if (editNumber <= (this.appliedEditsByTab.get(tabId) ?? 0)) return;
+    this.appliedEditsByTab.delete(tabId);
+    this.appliedEditsByTab.set(tabId, editNumber);
+    // Keep the most recently heard tabs; a dropped tab over-reports its pending edits, never under-reports.
+    // One slot is left for the leader's own entry in the report.
+    if (this.appliedEditsByTab.size > maxReportedTabs - 1) {
+      this.appliedEditsByTab.delete(this.appliedEditsByTab.keys().next().value!);
+    }
+    this.scheduleStateBroadcast();
+  }
+
+  /** Broadcasts the leader's state once per tick, however many changes happen in it. */
+  private scheduleStateBroadcast(): void {
+    if (!this.isLeading || !this.channel || this.isStateBroadcastQueued) return;
+    this.isStateBroadcastQueued = true;
+    queueMicrotask(() => {
+      this.isStateBroadcastQueued = false;
+      if (!this.isDestroyed) this.broadcastState();
+    });
   }
 
   private onConfirmed(editCount: number): void {
     this.progress.confirmedCount = Math.max(this.progress.confirmedCount, editCount);
     if (this.progress.confirmedCount >= this.progress.editCount) this.progress.lastSyncedAt = Date.now();
     this.scheduleProgressSave();
-    this.broadcastState();
+    this.scheduleStateBroadcast();
     this.emitChange();
   }
 
@@ -420,6 +475,7 @@ export class OfflineProvider {
         connection: this.connection?.currentState ?? "closed",
         pendingChanges: this.pendingChanges,
         lastSyncedAt: this.lastSyncedAt,
+        appliedEdits: [...this.appliedEditsByTab, [this.tabId, this.ownEditCount]],
       },
     });
   }
@@ -431,16 +487,11 @@ export class OfflineProvider {
   private async write(update: Uint8Array): Promise<void> {
     const store = this.store;
     if (!store) return;
+    // Behind: one whole-state write, on a backoff, covers this update and every other one.
+    if (this.isLocalCopyBehind) return this.scheduleWholeStateWrite();
     try {
-      if (this.isLocalCopyBehind) {
-        await store.compact(Y.encodeStateAsUpdate(this.doc));
-        this.recordCount = 1;
-        this.isLocalCopyBehind = false;
-        this.clearStorageError();
-      } else {
-        await store.append(update);
-        this.recordCount += 1;
-      }
+      await store.append(update);
+      this.recordCount += 1;
     } catch (error) {
       await this.recoverFromWriteFailure(store, error);
       return;
@@ -455,22 +506,47 @@ export class OfflineProvider {
     // The store was closed under this write (cleared or destroyed): nothing to recover.
     if (this.store !== store) return;
     const isFull = error instanceof LocalStoreError && error.code === "storage-full";
-    if (isFull) {
-      try {
-        await store.compact(Y.encodeStateAsUpdate(this.doc));
-        this.recordCount = 1;
-        this.clearStorageError();
-        return;
-      } catch {
-        // Still full.
-      }
-    }
+    // Compacting everything (this update included) into one record often makes room.
+    if (isFull && (await this.writeWholeState(store))) return;
+    if (this.store !== store) return;
     this.isLocalCopyBehind = true;
     this.setLocalError(
       isFull
         ? { code: "storage-full", message: "the browser's storage is full; edits are kept in memory until there is room" }
         : { code: "storage-unavailable", message: "the local copy could not be written" },
     );
+    this.scheduleWholeStateWrite();
+  }
+
+  /** Stores the whole document as one record. True when it worked. */
+  private async writeWholeState(store: LocalStore): Promise<boolean> {
+    try {
+      await store.compact(Y.encodeStateAsUpdate(this.doc));
+    } catch (error) {
+      if (error instanceof LocalStoreError && error.code === "cleared") this.onLocalCopyCleared();
+      return false;
+    }
+    this.recordCount = 1;
+    this.isLocalCopyBehind = false;
+    this.wholeStateFailures = 0;
+    this.clearStorageError();
+    return true;
+  }
+
+  /** While behind, retries the whole-state write with backoff; at most one is ever pending. */
+  private scheduleWholeStateWrite(): void {
+    if (this.wholeStateTimer || this.isDestroyed) return;
+    const delay = Math.min(30_000, 250 * 2 ** this.wholeStateFailures);
+    this.wholeStateTimer = setTimeout(() => {
+      this.wholeStateTimer = undefined;
+      this.writes = this.writes.then(async () => {
+        const store = this.store;
+        if (!store || !this.isLocalCopyBehind || this.isDestroyed) return;
+        if (await this.writeWholeState(store)) return;
+        this.wholeStateFailures += 1;
+        this.scheduleWholeStateWrite();
+      });
+    }, delay);
   }
 
   private async compact(): Promise<void> {
@@ -499,9 +575,13 @@ export class OfflineProvider {
     if (!BroadcastChannel) return;
     const channel = new BroadcastChannel(clearChannelName(this.options.databaseName ?? defaultDatabaseName));
     channel.onmessage = (event: MessageEvent) => {
-      const message = event.data as ClearMessage;
-      if (message?.type !== "cleared") return;
-      if (message.documentId === null || message.documentId === this.documentId) this.onLocalCopyCleared();
+      const message = event.data as Record<string, unknown> | null;
+      if (typeof message !== "object" || message === null) return;
+      const isInScope = message.documentId === null || message.documentId === this.documentId;
+      if (message.type === "cleared" && isInScope) this.onLocalCopyCleared();
+      if (message.type === "pending-query" && isInScope && typeof message.id === "string") {
+        channel.postMessage({ type: "pending-reply", id: message.id, pendingChanges: this.pendingChanges } satisfies ClearMessage);
+      }
     };
     this.cleanups.push(() => channel.close());
   }

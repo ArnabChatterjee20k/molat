@@ -395,7 +395,8 @@ describe("OfflineProvider", () => {
     type(provider, "before sign-out");
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    await clearLocalCopy({ documentId: setup.documentId }, { databaseName: setup.databaseName });
+    // A local-only document's edits are never confirmed by a server, so clearing it needs force.
+    await clearLocalCopy({ documentId: setup.documentId }, { databaseName: setup.databaseName, force: true });
     await waitFor(() => provider.error?.code === "local-copy-cleared", "the provider to hear about the clear");
     type(provider, "after sign-out");
     await closeProvider(provider);
@@ -418,6 +419,64 @@ describe("OfflineProvider", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("shows a follower every pending edit while offline, its own included", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const url = `ws://127.0.0.1:${port}`;
+    // The host reports no network, so the connection is paused and its state stays still.
+    const platform = { isOnline: () => false };
+    const leader = open({ ...setup, url, platform });
+    await leader.whenLoaded;
+    await waitFor(() => leader.isLeader && leader.status === "offline", "leader set up");
+    const follower = open({ ...setup, url, platform });
+    await follower.whenLoaded;
+    for (let i = 0; i < 5; i++) type(follower, "f");
+    type(leader, "L");
+    await waitFor(() => leader.pendingChanges === 6, "the leader to count 6");
+    await waitFor(() => follower.pendingChanges === 6, "the follower to show 6", 1_000);
+    expect(follower.status).toBe("offline");
+  });
+
+  it("never shows a follower synced before the server has its edit", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    const follower = open({ ...setup, url: server.url });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    const seen: string[] = [];
+    follower.onChange(() => seen.push(`${follower.status}/${follower.pendingChanges}`));
+    type(follower, "typed in the follower");
+    expect(follower.pendingChanges).toBe(1);
+    expect(follower.status).toBe("syncing");
+    await waitFor(() => serverText(server, setup.documentId) === "typed in the follower", "the server to have it");
+    await waitFor(() => follower.status === "synced" && follower.pendingChanges === 0, "the follower synced");
+    // Between the edit and the server's confirmation, the follower never claimed to be synced.
+    const firstSynced = seen.indexOf("synced/0");
+    expect(seen.slice(0, firstSynced).every((entry) => !entry.startsWith("synced"))).toBe(true);
+  });
+
+  it("refuses to clear a local copy with unconfirmed edits unless forced", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const provider = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await provider.whenLoaded;
+    await waitFor(() => provider.isLeader, "leader");
+    type(provider, "not on the server yet");
+    await waitFor(() => provider.pendingChanges === 1, "one pending change");
+
+    await expect(clearLocalCopy("all", { databaseName: setup.databaseName })).rejects.toMatchObject({ code: "pending-changes" });
+    expect(provider.error).toBeNull();
+    // Closed tabs count too: the stored progress still says one edit is unconfirmed.
+    await closeProvider(provider);
+    await expect(clearLocalCopy({ documentId: setup.documentId }, { databaseName: setup.databaseName })).rejects.toMatchObject({
+      code: "pending-changes",
+    });
+    await clearLocalCopy({ documentId: setup.documentId }, { databaseName: setup.databaseName, force: true });
+    const reopened = await reopenLocally(setup);
+    expect(text(reopened.doc)).toBe("");
   });
 
   it("reports read-only refusal as an error and stops reconnecting", async () => {
@@ -531,6 +590,35 @@ describe("OfflineProvider", () => {
     });
   });
 
+  it("runs at most one whole-document write while storage stays full, however fast you type", async () => {
+    const setup = newSetup();
+    const provider = open(setup);
+    await provider.whenLoaded;
+    type(provider, "a");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const { LocalStore } = await import("../src/local-store.ts");
+    let compactions = 0;
+    const prototype = LocalStore.prototype;
+    const original = prototype.compact;
+    prototype.compact = function (this: typeof prototype, extra?: Uint8Array) {
+      compactions += 1;
+      return original.call(this, extra);
+    };
+    restorers.push(() => {
+      prototype.compact = original;
+    });
+    const full = () => {
+      throw new DOMException("quota", "QuotaExceededError");
+    };
+    patchObjectStore("add", full);
+    patchObjectStore("put", full);
+    for (let i = 0; i < 50; i++) type(provider, "x");
+    await waitFor(() => provider.error?.code === "storage-full", "storage-full");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // One immediate recovery attempt, then retries on a backoff, not two per keystroke.
+    expect(compactions).toBeLessThanOrEqual(3);
+  });
+
   describe("encryption", () => {
     it("round-trips an encrypted local copy and refuses a wrong key without touching it", async () => {
       const setup = newSetup();
@@ -560,7 +648,9 @@ describe("OfflineProvider", () => {
     await provider.whenLoaded;
     type(provider, "to be cleared");
     await closeProvider(provider);
-    await clearLocalCopy("all", { databaseName: setup.databaseName });
+    // Typed before the tab even became leader: still counted, so a plain clear refuses.
+    await expect(clearLocalCopy("all", { databaseName: setup.databaseName })).rejects.toMatchObject({ code: "pending-changes" });
+    await clearLocalCopy("all", { databaseName: setup.databaseName, force: true });
     const reopened = await reopenLocally(setup);
     expect(text(reopened.doc)).toBe("");
   });

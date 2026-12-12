@@ -248,7 +248,9 @@ describe("LocalStore", () => {
       await store.saveProgress({ editCount: 1, confirmedCount: 0, lastSyncedAt: null });
       store.close();
     }
-    await clearLocalCopy({ documentId: "a" }, { indexedDB, databaseName });
+    // Each saved progress says one edit is unconfirmed, so clearing needs force.
+    await expect(clearLocalCopy({ documentId: "a" }, { indexedDB, databaseName })).rejects.toMatchObject({ code: "pending-changes" });
+    await clearLocalCopy({ documentId: "a" }, { indexedDB, databaseName, force: true });
     const after = async (id: string) => {
       const store = await LocalStore.open(id, { indexedDB, databaseName });
       const loaded = await store.load();
@@ -258,7 +260,7 @@ describe("LocalStore", () => {
     expect((await after("a")).updates).toHaveLength(0);
     expect((await after("a")).progress.editCount).toBe(0);
     expect(textOf((await after("b")).updates)).toBe("b");
-    await clearLocalCopy("all", { indexedDB, databaseName });
+    await clearLocalCopy("all", { indexedDB, databaseName, force: true });
     expect((await after("b")).updates).toHaveLength(0);
     expect((await after("c")).updates).toHaveLength(0);
   });

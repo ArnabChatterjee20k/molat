@@ -5,12 +5,20 @@ export interface SharedSyncState {
   connection: ConnectionState;
   pendingChanges: number;
   lastSyncedAt: number | null;
+  /** For each tab, the number of its last edit the leader has applied: `[tabId, editNumber]`. */
+  appliedEdits: [string, number][];
 }
+
+/** Tabs the leader reports applied edits for; older entries are dropped (their tabs then over-report, never under-report). */
+export const maxReportedTabs = 256;
 
 /** Messages between tabs that have the same document open. */
 export type TabMessage =
-  /** A document update. `isEdit` is false for updates the leader relays from the server. */
-  | { type: "update"; update: Uint8Array; isEdit: boolean }
+  /**
+   * A document update. `isEdit` is false for updates the leader relays from the server.
+   * A tab's own edits carry its id and a number that grows by one per edit, so it knows which ones the leader has.
+   */
+  | { type: "update"; update: Uint8Array; isEdit: boolean; from?: string; editNumber?: number }
   /** A tab that just opened asks the others for whatever its state vector lacks. */
   | { type: "sync-request"; tabId: string; stateVector: Uint8Array }
   /** The answer: what the requester lacks, and the replier's state vector so the requester can send back what it lacks. */
@@ -31,6 +39,10 @@ function isBytes(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && value.byteLength <= maxMessageBytes;
 }
 
+function isTabId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 64;
+}
+
 function isCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -41,7 +53,12 @@ export function isTabMessage(value: unknown): value is TabMessage {
   const message = value as Record<string, unknown>;
   switch (message.type) {
     case "update":
-      return isBytes(message.update) && typeof message.isEdit === "boolean";
+      return (
+        isBytes(message.update) &&
+        typeof message.isEdit === "boolean" &&
+        (message.from === undefined || isTabId(message.from)) &&
+        (message.editNumber === undefined || isCount(message.editNumber))
+      );
     case "sync-request":
       return typeof message.tabId === "string" && isBytes(message.stateVector);
     case "sync-reply":
@@ -55,7 +72,12 @@ export function isTabMessage(value: unknown): value is TabMessage {
         typeof state.connection === "string" &&
         connectionStates.has(state.connection) &&
         isCount(state.pendingChanges) &&
-        (state.lastSyncedAt === null || isCount(state.lastSyncedAt))
+        (state.lastSyncedAt === null || isCount(state.lastSyncedAt)) &&
+        Array.isArray(state.appliedEdits) &&
+        state.appliedEdits.length <= maxReportedTabs &&
+        state.appliedEdits.every(
+          (entry: unknown) => Array.isArray(entry) && entry.length === 2 && isTabId(entry[0]) && isCount(entry[1]),
+        )
       );
     }
     case "sync-state-request":
