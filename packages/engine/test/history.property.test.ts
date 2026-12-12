@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { applyTransaction, createState, runCommand, textBlocks, undo } from "../src/index.ts";
 import type { Actor, Block, EditorState } from "../src/index.ts";
+import { replay } from "../src/commands.ts";
 import { parse } from "./doc-text.ts";
 
 const user: Actor = { kind: "user", id: "ann" };
@@ -126,5 +127,52 @@ describe("history performance", () => {
     // Undo still works, and undoes all the typing in its groups.
     while (undo(state, user).ok) state = must(undo(state, user));
     expect(textOf(state.doc.blocks[0]!)).toBe("Paragraph 0.");
+  });
+
+  it("the direct path for steps nothing touched since gives what mapping through everything gives", () => {
+    fc.assert(
+      fc.property(fc.integer(), fc.integer({ min: 1, max: 30 }), (seed, steps) => {
+        const r = randomFrom(seed);
+        let state = createState({ doc: parse("<p>0123</p><p>456</p><p>789</p>").doc });
+        let time = 0;
+        const both = (mode: "undo" | "redo") => {
+          const auto = replay(state, user, mode, { time });
+          const mapped = replay(state, user, mode, { time }, "mapped");
+          expect(auto.ok).toBe(mapped.ok);
+          if (!auto.ok || !mapped.ok) return null;
+          expect(auto.value.state.doc).toEqual(mapped.value.state.doc);
+          expect(auto.value.state.selection).toEqual(mapped.value.state.selection);
+          return auto.value.state;
+        };
+        for (let i = 0; i < steps; i++) {
+          time += r.pick([50, 100, 400, 2000]);
+          const blocks = [...textBlocks(state.doc)];
+          const block = r.pick(blocks);
+          const offset = r.int(textOf(block).length);
+          const roll = r.int(9);
+          if (roll <= 3) {
+            const caret = { blockId: block.id, offset };
+            state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
+            const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward", "splitBlock"] as const);
+            const result = runCommand(state, command, command === "insertText" ? { text: r.pick(["a", "b", "cd"]) } : undefined, user, { time });
+            if (result.ok) state = result.value.state;
+          } else if (roll <= 6) {
+            const letter = String.fromCharCode(65 + (i % 26));
+            const ops = r.chance(0.8)
+              ? [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }]
+              : [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }, { type: "split_block" as const, blockId: block.id, offset, newBlockId: `s${i}` }];
+            state = must(applyTransaction(state, { ops, actor: agent }, { time }));
+          } else {
+            state = both(roll === 7 ? "undo" : "redo") ?? state;
+          }
+        }
+        for (let guard = 0; guard < 100; guard++) {
+          const next = both("undo");
+          if (!next) break;
+          state = next;
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });

@@ -855,13 +855,21 @@ function replayUnmapped(
       mirrors.push(own[i]!.id);
     }
   }
-  // The step and its inverses cancel out, so the selection before the step only needs to follow the later edits.
-  const [anchor, head] = step.selection.kind === "text" ? [step.selection.anchor, step.selection.head].map((point) => new PointRebase(point).through(later).result()) : [];
+  // The step and its inverses cancel out, so the selection before the step only needs to follow
+  // the later edits. No recovery can be used on the way (nothing later mirrors them), and the work
+  // is bounded: past it the caret goes where finishing the draft puts it.
+  const before = step.selection;
+  const mapped = before.kind === "text" ? withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(later).result())) : null;
+  const [anchor, head] = mapped ?? [];
   const selection: Selection | null = step.selection.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : step.selection;
   return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
 }
 
-function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions): Result<AppliedTransaction> {
+/**
+ * Undo or redo. `path` "mapped" always maps the step's inverses through everything logged since,
+ * skipping the direct path for untouched steps; tests use it to check both give the same result.
+ */
+export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, path: "auto" | "mapped" = "auto"): Result<AppliedTransaction> {
   const history = state.history;
   const stacks = historyOf(history, actor);
   const step = (mode === "undo" ? stacks.undo : stacks.redo).at(-1);
@@ -871,7 +879,7 @@ function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options
 
   const own = logRange(history, step.start, step.end);
   const later = logRange(history, step.end);
-  if (!isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+  if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
 
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();

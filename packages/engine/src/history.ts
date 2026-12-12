@@ -82,8 +82,9 @@ function append(history: History, applied: readonly AppliedOperation[], mirrors:
 }
 
 /**
- * Most log entries a step may reach back over. Steps that started further back are dropped from
- * every actor, so an idle actor's old steps can't keep the log growing in a long-lived room.
+ * Most log entries that may follow a step. Steps that ended further back are dropped from every
+ * actor, so an idle actor's old steps can't keep the log growing in a long-lived room. A step
+ * however large stays until LOG_LIMIT entries have been logged after it.
  */
 export const LOG_LIMIT = 100_000;
 
@@ -91,9 +92,9 @@ export const LOG_LIMIT = 100_000;
 function trim(log: OperationLog, actors: ReadonlyMap<string, ActorHistory>, length: number): { log: OperationLog; actors: ReadonlyMap<string, ActorHistory> } {
   // Both stacks only ever gain steps that start at the end of the log, so their first step is their oldest.
   const horizon = length - LOG_LIMIT;
-  if ([...actors.values()].some((stacks) => (stacks.undo[0]?.start ?? length) < horizon || (stacks.redo[0]?.start ?? length) < horizon)) {
+  if ([...actors.values()].some((stacks) => (stacks.undo[0]?.end ?? length) < horizon || (stacks.redo[0]?.end ?? length) < horizon)) {
     const kept = new Map<string, ActorHistory>();
-    for (const [key, stacks] of actors) kept.set(key, { undo: stacks.undo.filter((step) => step.start >= horizon), redo: stacks.redo.filter((step) => step.start >= horizon) });
+    for (const [key, stacks] of actors) kept.set(key, { undo: stacks.undo.filter((step) => step.end >= horizon), redo: stacks.redo.filter((step) => step.end >= horizon) });
     actors = kept;
   }
   let oldest = length;

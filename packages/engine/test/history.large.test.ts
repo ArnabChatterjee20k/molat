@@ -106,3 +106,38 @@ describe("the shared log", () => {
     expect(result.ok ? "undone" : result.error.code).toBe("nothing_to_undo");
   });
 });
+
+describe("bounded work on the direct path", () => {
+  it("undoes in time when others backspaced the caret's block many times since", () => {
+    // Ann's step adds a block elsewhere while her caret sits at the end of p0; a collaborator
+    // then deletes p0's text one character at a time.
+    const text = "x".repeat(2000);
+    let state = createState({
+      doc: { blocks: [{ id: "p0", type: "paragraph", content: [{ text }] }] },
+      selection: { kind: "text", anchor: { blockId: "p0", offset: text.length }, head: { blockId: "p0", offset: text.length } },
+    });
+    state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "new", type: "paragraph", content: [] } }], actor: ann }, { time: 0 })).state;
+    for (let i = text.length; i > 0; i--) state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "p0", offset: i - 1, length: 1 }], actor: agent, addToHistory: false })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(undo(before, ann, { time: 10_000 })).state);
+    expect(texts(value)).toEqual([""]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("a transaction larger than the log limit", () => {
+  it("keeps its own undo step", () => {
+    let state = pasted(1);
+    const ops: Operation[] = [];
+    for (let i = 0; i < LOG_LIMIT / 2 + 10; i++) ops.push({ type: "insert_inline", blockId: "far", offset: 0, inlines: [{ text: "x" }] }, { type: "remove_inline", blockId: "far", offset: 0, length: 1 });
+    ops.push({ type: "insert_inline", blockId: "far", offset: 0, inlines: [{ text: "Z" }] });
+    state = must(applyTransaction(state, { ops, actor: agent }, { time: 100_000 })).state;
+    expect(texts(state)).toEqual(["startline 0", "Zfar"]);
+    // Ann's paste is more than LOG_LIMIT entries back now and is dropped; she types on.
+    expect(undo(state, ann).ok ? "undone" : "dropped").toBe("dropped");
+    state = must(runCommand(state, "insertText", { text: "!" }, ann, { time: 150_000 })).state;
+    state = must(undo(state, ann, { time: 200_000 })).state;
+    state = must(undo(state, agent, { time: 300_000 })).state;
+    expect(texts(state)).toEqual(["startline 0", "far"]);
+  });
+});
