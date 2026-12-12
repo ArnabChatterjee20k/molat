@@ -115,6 +115,33 @@ describe("undo and redo of large steps", () => {
   });
 });
 
+describe("steps edited inline since", () => {
+  it("undo removes the step's own text when a later undo puts text back where it waits", () => {
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "0123" }] }] } });
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "p", offset: 1, inlines: [{ text: "Q" }] }, { type: "remove_inline", blockId: "p", offset: 3, length: 2 }], actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "p", offset: 0, length: 2 }], actor: ann }, { time: 5000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "p", offset: 0, length: 1 }], actor: agent }, { time: 6000 })).state;
+    state = must(undo(state, ann, { time: 7000 })).state;
+    expect(texts(state)).toEqual(["0Q"]);
+    state = must(undo(state, ann, { time: 8000 })).state;
+    // Q was the step's own text; the agent's removal of 1 stays.
+    expect([...texts(state)[0]!].sort().join("")).toBe("023");
+  });
+
+  it("undoes a step over many blocks after many edits in one of them", () => {
+    const ids = Array.from({ length: 150 }, (_, i) => `p${i}`);
+    let state = createState({ doc: { blocks: ids.map((id) => ({ id, type: "paragraph", content: [{ text: "line" }] })) } });
+    state = must(applyTransaction(state, { ops: ids.map((id): Operation => ({ type: "insert_inline", blockId: id, offset: 0, inlines: [{ text: "X" }] })), actor: ann }, { time: 0 })).state;
+    const edits = Array.from({ length: 12_000 }, (): Operation => ({ type: "insert_inline", blockId: "p0", offset: 5, inlines: [{ text: "b" }] }));
+    state = must(applyTransaction(state, { ops: edits, actor: agent }, { time: 5000 })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(undo(before, ann, { time: 9000 })).state);
+    expect(texts(value)[0]).toBe(`line${"b".repeat(12_000)}`);
+    expect(texts(value).slice(1).every((text) => text === "line")).toBe(true);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+});
+
 describe("the shared log", () => {
   it("stays bounded while an idle actor's old step would pin it", () => {
     // Ann makes one step, then goes idle while an agent logs far more than LOG_LIMIT operations.

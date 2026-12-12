@@ -136,9 +136,11 @@ describe("linear undo and redo (property)", () => {
               anchor = { blockId: other.id, offset: r.int(textOf(other).length) };
             }
             state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor, head: caret } }));
-            const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward", "splitBlock"] as const);
+            // Marks, block types and lists add steps whose inverses change marks and attrs, and add, remove or move blocks.
+            const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward", "splitBlock", "toggleMark", "setBlockType", "toggleList"] as const);
             const text = r.pick([[1], [2], [1, 1], [1, 1, 1], [2, 0, 1]]).map((n) => Array.from({ length: n }, char).join("")).join("\n");
-            const result = runCommand(state, command, command === "insertText" ? { text } : undefined, user, { time });
+            const args = command === "insertText" ? { text } : command === "toggleMark" ? { type: "bold" } : command === "setBlockType" ? { type: r.pick(["heading", "paragraph"]) } : command === "toggleList" ? { type: "bullet_list" } : undefined;
+            const result = runCommand(state, command, args, user, { time });
             if (result.ok) commit(result.value.state);
           } else if (roll <= 6) {
             // The agent edits text: an insert, or a removal that collapses positions.

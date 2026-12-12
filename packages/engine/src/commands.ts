@@ -932,7 +932,7 @@ export function replayAroundLater(
     for (let i = own.length - 1; i >= 0; i--) {
       const inverse = invertOperation(own[i]!.applied.op);
       if (!inverse.ok) return conflict(inverse.error);
-      for (const op of new Rebase(inverse.value).through(edits.links()).result()) {
+      for (const op of new Rebase(inverse.value).through(edits.links(inverse.value)).result()) {
         const applied = addOperation(draft, op);
         if (!applied.ok) return conflict(applied.error);
         mirrors.push(own[i]!.id);
@@ -941,8 +941,8 @@ export function replayAroundLater(
     }
     return "applied";
   });
-  if (done === null) return tooComplex(conflict);
-  if (done === "unsupported") return null;
+  // Out of work, or not exact: mapping decides (and is bounded itself).
+  if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
   if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
   // The selection before the step follows the later changes, with the edits in the step's blocks

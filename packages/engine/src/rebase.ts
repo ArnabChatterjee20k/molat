@@ -633,9 +633,11 @@ export class LaterTextEdits {
     return new LaterTextEdits(edits);
   }
 
-  /** The edits as a chain, at their current positions. */
-  links(): ChainLink[] {
-    return this.edits.map(linkOf);
+  /** The edits as a chain, at their current positions; with `ops`, only those in blocks the ops touch. */
+  links(ops?: readonly Operation[]): ChainLink[] {
+    if (!ops) return this.edits.map(linkOf);
+    const blocks = blocksTouchedBy(ops);
+    return this.edits.filter((edit) => isIn(edit, blocks)).map(linkOf);
   }
 
   /**
@@ -657,8 +659,14 @@ export class LaterTextEdits {
       const removedIds = op.type === "remove_block" && op.removed?.block ? subtreeIds(op.removed.block, new Set()) : undefined;
       const follower = new Tracked(op);
       const join = op.type === "merge_block" ? textPos(op.intoBlockId, op.joinOffset ?? 0, 1) : null;
+      // Inline edits in other blocks neither move the op nor are moved by it.
+      const blocks = blocksTouchedBy([op]);
       const kept: LaterEdit[] = [];
       for (const edit of this.edits) {
+        if (!isIn(edit, blocks)) {
+          kept.push(edit);
+          continue;
+        }
         const editLink = linkOf(edit);
         const ops = follower.result().map((current) => (current.type === "merge_block" && join ? { ...current, joinOffset: join.offset } : current));
         // Where the op inserts at the same point as the edit, the op goes after the edit's text
@@ -678,6 +686,9 @@ export class LaterTextEdits {
         // have to change what the edit inserts: left to mapping.
         if (edit.inlines && reachesInto(follower, edit.at.blockId, edit.at.offset, edit.at.offset + contentLength(edit.inlines))) return false;
         const goesFirst = isTie && point!.blockId === edit.at.blockId && point!.offset > edit.at.offset;
+        // A tied undo of a removal that the op does not wait for may still be what brings the next
+        // ops' text back: moving it past the op would lose that, so mapping decides.
+        if (isTie && !goesFirst && edit.mirror !== undefined) return false;
         if (goesFirst) edit.at = { ...edit.at, bias: -1 };
         for (const current of ops) {
           if (!moveEdit(edit, { id: -1, applied: removedIds ? { op: current, removedIds } : { op: current } })) return false;
@@ -733,4 +744,21 @@ function movedPlainly(before: ReturnType<typeof positionsOf>, after: ReturnType<
     if (was.offset > at) return now.offset === was.offset + length;
     return now.offset === at || now.offset === at + length;
   });
+}
+
+/** Blocks an op can move a text position in, or out of. */
+function blocksTouchedBy(ops: readonly Operation[]): Set<BlockId> {
+  const ids = new Set<BlockId>();
+  for (const op of ops) {
+    if (op.type === "insert_block") subtreeIds(op.block, ids);
+    else if (op.type === "remove_block" && op.removed?.block) subtreeIds(op.removed.block, ids);
+    if ("blockId" in op) ids.add(op.blockId);
+    if (op.type === "split_block") ids.add(op.newBlockId);
+    if (op.type === "merge_block") ids.add(op.intoBlockId);
+  }
+  return ids;
+}
+
+function isIn(edit: LaterEdit, blocks: ReadonlySet<BlockId>): boolean {
+  return blocks.has(edit.at.blockId) || (edit.end !== undefined && blocks.has(edit.end.blockId));
 }
