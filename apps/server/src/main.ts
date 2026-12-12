@@ -1,0 +1,56 @@
+import { S3Client } from "@aws-sdk/client-s3";
+import postgres from "postgres";
+import { createTokenAuthorizer } from "./auth.ts";
+import { readConfig } from "./config.ts";
+import { logEvent } from "./log.ts";
+import { createPersistentStore, migrate } from "./persistent-store.ts";
+import { createCollabServer } from "./server.ts";
+
+let config;
+try {
+  config = readConfig(process.env);
+} catch (error) {
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+}
+const sql = postgres(config.databaseUrl, { max: 10, onnotice: () => {} });
+const applied = await migrate(sql);
+logEvent("info", "migrations.applied", { applied });
+
+const s3 = new S3Client({
+  region: config.s3.region,
+  forcePathStyle: config.s3.forcePathStyle,
+  ...(config.s3.endpoint ? { endpoint: config.s3.endpoint } : {}),
+  ...(config.s3.accessKeyId && config.s3.secretAccessKey
+    ? { credentials: { accessKeyId: config.s3.accessKeyId, secretAccessKey: config.s3.secretAccessKey } }
+    : {}),
+});
+
+const server = createCollabServer({
+  store: createPersistentStore(sql, s3, config.s3.bucket),
+  authorize: createTokenAuthorizer(config.authSecret),
+  maxMessageBytes: config.maxMessageBytes,
+  flushIntervalMs: config.flushIntervalMs,
+  compactAfterUpdates: config.compactAfterUpdates,
+});
+const address = await server.listen(config.port, config.host);
+logEvent("info", "server.listening", { host: address.address, port: address.port });
+
+let isStopping = false;
+async function stop(signal: string): Promise<void> {
+  if (isStopping) return;
+  isStopping = true;
+  logEvent("info", "server.stopping", { signal });
+  try {
+    await server.close();
+    await sql.end({ timeout: 5 });
+    s3.destroy();
+    logEvent("info", "server.stopped");
+    process.exit(0);
+  } catch (error) {
+    logEvent("error", "server.stop_failed", { error });
+    process.exit(1);
+  }
+}
+process.on("SIGTERM", () => void stop("SIGTERM"));
+process.on("SIGINT", () => void stop("SIGINT"));
