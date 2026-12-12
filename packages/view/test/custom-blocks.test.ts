@@ -96,6 +96,26 @@ describe("custom block elements", () => {
     expect(element.attrs).toEqual({ count: 3, label: "hits" });
   });
 
+  it("takes an attrs-change event that doesn't bubble", () => {
+    const { el, editor } = mount({ blocks: [paragraph("p"), { id: "c", type: "counter", attrs: { count: 2 } }] });
+    counterEl(el).dispatchEvent(new CustomEvent(ATTRS_CHANGE_EVENT, { detail: { attrs: { count: 5 } } }));
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ count: 5 });
+  });
+
+  it("reads each value of an attrs change once", () => {
+    const { el, editor } = mount({ blocks: [paragraph("p"), { id: "c", type: "counter", attrs: { count: 2 } }] });
+    let reads = 0;
+    const attrs = {
+      get count() {
+        reads++;
+        return reads === 1 ? 7 : undefined;
+      },
+    };
+    counterEl(el).dispatchEvent(new CustomEvent(ATTRS_CHANGE_EVENT, { bubbles: true, detail: { attrs } }));
+    expect(reads).toBe(1);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ count: 7 });
+  });
+
   it("hands the element a frozen copy, so mutating it can't change the document or its undo history", () => {
     const { el, editor } = mount({ blocks: [paragraph("p"), { id: "c", type: "counter", attrs: { count: 2 } }] });
     const element = counterEl(el);
