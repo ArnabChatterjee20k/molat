@@ -1,4 +1,4 @@
-import { cleanText, cleanUrl, decodeEntities, htmlTokens, textOfHtml } from "../text.ts";
+import { capLength, cleanText, cleanUrl, decodeEntities, htmlTokens, textOfHtml } from "../text.ts";
 
 /** What a page says about itself in its head: OpenGraph, Twitter Card and oEmbed discovery. */
 export interface PageMeta {
@@ -53,7 +53,7 @@ function attributesOf(tag: string): Map<string, string> {
 
 /** Reads the head of an HTML page (its first 256 KB at most). Values are cleaned; URLs resolve against `base`. */
 export function readPageMeta(html: string, base: URL): PageMeta {
-  const head = html.slice(0, HEAD_LIMIT);
+  const head = capLength(html, HEAD_LIMIT);
   const meta = new Map<string, string>();
   let oembed: string | undefined;
   let titleTag: string | undefined;
@@ -94,7 +94,7 @@ export function readPageMeta(html: string, base: URL): PageMeta {
 
 /** Post text (the first paragraph) and date (the last link, when it holds a year) from oEmbed blockquote markup. */
 export function readPostMarkup(html: string): { description?: string; published?: string } {
-  const markup = html.slice(0, 20_000);
+  const markup = capLength(html, 20_000);
   let paragraph: string | undefined;
   let paragraphStart = -1;
   let linkStart = -1;

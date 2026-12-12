@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { defaultProviders, embedFrame, matchEmbed, parseEmbedUrl, readEmbedData, toBlockAttrs, type EmbedAttrs, type EmbedProvider } from "../src/index.ts";
+import { capLength, cleanText } from "../src/text.ts";
 
 type Row = readonly [input: string, expected: Partial<EmbedAttrs> | null];
 
@@ -261,5 +262,38 @@ describe("README", () => {
         expect(readme, `${provider.name}: ${origin}`).toContain(origin);
       }
     }
+  });
+});
+
+// A UTF-16 cap can cut an emoji in half; encodeURIComponent throws on the lone half.
+describe("strings that are not well-formed UTF-16", () => {
+  const key = { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" };
+  const isWellFormed = (text: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(text);
+
+  it("are never made by a length cap in a matcher", () => {
+    for (const url of [`https://www.google.com/maps/place/${"a".repeat(199)}😀`, `https://www.google.com/maps?q=${"a".repeat(199)}😀`]) {
+      const embed = matchEmbed(url)!;
+      expect(isWellFormed(embed.id)).toBe(true);
+      expect(embed.id.length).toBeLessThanOrEqual(200);
+      expect(() => embedFrame(embed, key)).not.toThrow();
+      expect(embedFrame(embed, key)?.src).toContain(`q=${"a".repeat(199)}`);
+    }
+  });
+
+  it("are refused in a stored block's id and text", () => {
+    const data = readEmbedData({ provider: "google-maps", kind: "place", id: `${"a".repeat(199)}\uD83D`, url: "https://www.google.com/maps/place/x", title: "half \uDE00 emoji", description: "ok 😀" });
+    expect(data).toEqual({ provider: "google-maps", kind: "place", id: "", url: "https://www.google.com/maps/place/x", description: "ok 😀" });
+    expect(readEmbedData({ provider: "x", id: "1", url: "https://x.com/a/status/1", html: "<p>\uD800</p>" })?.html).toBeUndefined();
+  });
+
+  it("are never made by capLength, and cleanText replaces lone halves", () => {
+    expect(capLength("a😀", 2)).toBe("a");
+    expect(capLength("a😀", 3)).toBe("a😀");
+    expect(capLength("abc", 2)).toBe("ab");
+    expect(cleanText("x\uD83D y\uDE00")).toBe("x\uFFFD y\uFFFD");
+  });
+
+  it("never make embedFrame throw", () => {
+    expect(() => embedFrame({ provider: "google-maps", kind: "place", id: "a\uD83D", url: "https://www.google.com/maps/place/x" }, key)).not.toThrow();
   });
 });

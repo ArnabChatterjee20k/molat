@@ -163,7 +163,42 @@ export class MolatEmbed extends ElementBase {
     return { ...this.context, ...(host ? { host } : {}) };
   }
 
+  /**
+   * Draws the embed. A provider or a stored block that makes drawing throw gets the link card
+   * instead, so no error escapes the setter or the lifecycle callbacks.
+   */
   #render(): void {
+    try {
+      this.#draw();
+    } catch {
+      this.#drawFallback();
+    }
+  }
+
+  #drawFallback(): void {
+    const root = this.#root;
+    const embed = this.#embed;
+    const style = document.createElement("style");
+    style.textContent = STYLE;
+    root.replaceChildren(style);
+    if (embed === null) return;
+    try {
+      root.append(this.#card(embed, new URL(embed.url).hostname));
+    } catch {
+      // Only a custom imageSource can still throw here; a bare link needs nothing from it.
+      root.replaceChildren(style);
+      const link = document.createElement("a");
+      link.className = "card";
+      link.setAttribute("part", "card");
+      if (isSafeLinkUrl(embed.url)) link.href = embed.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer nofollow";
+      link.textContent = embed.url;
+      root.append(link);
+    }
+  }
+
+  #draw(): void {
     const root = this.#root;
     const embed = this.#embed;
     const provider = embed === null ? undefined : findProvider(embed.provider, this.providers);

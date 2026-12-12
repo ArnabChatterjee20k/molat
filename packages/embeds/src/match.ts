@@ -1,7 +1,7 @@
 import type { EmbedAttrs } from "./embed.ts";
 import { isHostOf, type EmbedFrame, type EmbedProvider, type FrameContext } from "./provider.ts";
 import { defaultProviders } from "./providers/index.ts";
-import { cleanUrl } from "./text.ts";
+import { cleanUrl, isWellFormed } from "./text.ts";
 
 /**
  * A pasted string as an http(s) URL, or null. Adds "https://" when the scheme is missing.
@@ -72,5 +72,7 @@ export function findProvider(name: string, providers: readonly EmbedProvider[] =
 
 /** The iframe for an embed, or null when it shows as a card (no frame, or the context lacks what the provider needs). */
 export function embedFrame(embed: EmbedAttrs, context: FrameContext = {}, providers: readonly EmbedProvider[] = defaultProviders): EmbedFrame | null {
+  // A lone surrogate makes encodeURIComponent throw inside frame builders.
+  if (!isWellFormed(embed.id)) return null;
   return findProvider(embed.provider, providers)?.frame?.(embed, context) ?? null;
 }

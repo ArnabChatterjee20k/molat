@@ -2,10 +2,24 @@
 
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F​-‏‪-‮⁦-⁩﻿]/g;
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
+/** True when `text` has no lone surrogate, so `encodeURIComponent` and UTF-8 encoders accept it. */
+export function isWellFormed(text: string): boolean {
+  return !LONE_SURROGATE.test(text);
+}
+
+/** At most `max` UTF-16 units of `text`, never ending on half of a surrogate pair. */
+export function capLength(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const code = text.charCodeAt(max - 1);
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? max - 1 : max);
+}
+
 /** Plain text, safe to show: control and bidi-override characters removed, whitespace collapsed, at most `max` characters. */
 export function cleanText(value: unknown, max = 300): string | undefined {
   if (typeof value !== "string") return undefined;
-  const text = value.replace(CONTROL, "").replace(/\s+/g, " ").trim();
+  const text = value.replace(new RegExp(LONE_SURROGATE, "g"), "\uFFFD").replace(CONTROL, "").replace(/\s+/g, " ").trim();
   if (text === "") return undefined;
   const chars = Array.from(text);
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join("").trimEnd()}…`;
@@ -127,7 +141,7 @@ export function* htmlTokens(html: string): Generator<HtmlToken> {
 export function textOfHtml(html: string, max = 600): string | undefined {
   const parts: string[] = [];
   // The result is at most `max` characters; 100 KB of markup is far more than that needs.
-  for (const token of htmlTokens(html.slice(0, 100_000))) {
+  for (const token of htmlTokens(capLength(html, 100_000))) {
     if (token.kind === "tag") parts.push(" ");
     else if (token.rawTextOf !== "script" && token.rawTextOf !== "style") parts.push(token.text);
   }

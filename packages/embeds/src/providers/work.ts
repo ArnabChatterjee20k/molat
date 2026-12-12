@@ -1,5 +1,6 @@
 // Design, code, documents, maps, whiteboards, scheduling and forms.
 import { APP_SANDBOX, PLAYER_SANDBOX, REFERRER_POLICY, isHostname, pathSegments, type EmbedProvider } from "../provider.ts";
+import { capLength } from "../text.ts";
 
 const CODE_SANDBOX = `${APP_SANDBOX} allow-modals`;
 
@@ -135,14 +136,15 @@ export const googleMaps: EmbedProvider = {
     const at = rest.find((segment) => segment.startsWith("@"));
     const view = at === undefined ? null : /^@(-?[\d.]+),(-?[\d.]+),([\d.]+)z/.exec(at);
     if (rest[0] === "place" && rest[1] !== undefined) {
-      const place = rest[1].replace(/\+/g, " ").trim().slice(0, 200);
+      const place = capLength(rest[1].replace(/\+/g, " ").trim(), 200);
       return place === "" ? null : { id: place, kind: "place", aspect: 4 / 3 };
     }
     if (view !== null) {
       const id = `${view[1]},${view[2]},${view[3]}`;
       return MAPS_VIEW.test(id) ? { id, kind: "view", aspect: 4 / 3 } : null;
     }
-    const query = url.searchParams.get("q")?.trim().slice(0, 200);
+    const q = url.searchParams.get("q")?.trim();
+    const query = q === undefined ? undefined : capLength(q, 200);
     return query ? { id: query, kind: "place", aspect: 4 / 3 } : null;
   },
   frame(embed, context) {

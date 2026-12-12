@@ -206,3 +206,29 @@ describe("widgetDocument", () => {
     expect(html).toContain("form-action 'none'");
   });
 });
+
+describe("<molat-embed> with a block it can't render", () => {
+  it("shows the link card for a stored id that is half an emoji", () => {
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.context = { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" };
+    document.body.append(element);
+    expect(() => {
+      element.embed = { provider: "google-maps", kind: "place", id: `${"a".repeat(199)}\uD83D`, url: "https://www.google.com/maps/place/x" };
+    }).not.toThrow();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://www.google.com/maps/place/x");
+  });
+
+  it("shows the link card when a provider throws, from the setter and both callbacks", () => {
+    const throwing = { name: "broken", label: "Broken", hosts: ["broken.test"], match: () => ({ id: "1" }), frame: () => { throw new TypeError("bad"); }, csp: { frame: [], img: [] }, docs: [] };
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.providers = [throwing];
+    expect(() => {
+      element.embed = { provider: "broken", id: "1", url: "https://broken.test/1" };
+    }).not.toThrow();
+    expect(() => document.body.append(element)).not.toThrow();
+    expect(() => element.setAttribute("host", "example.com")).not.toThrow();
+    expect(() => element.activate()).not.toThrow();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://broken.test/1");
+    expect(shadow(element).querySelector("iframe")).toBeNull();
+  });
+});

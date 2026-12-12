@@ -1,5 +1,5 @@
 import type { Attrs } from "@molat/engine";
-import { cleanNumber, cleanText, cleanUrl } from "./text.ts";
+import { cleanNumber, cleanText, cleanUrl, isWellFormed } from "./text.ts";
 
 /**
  * What an embed block stores: enough to render it again without asking the provider.
@@ -54,10 +54,13 @@ export function readEmbedData(value: unknown): EmbedData | null {
   const url = cleanUrl(source.url);
   if (provider === null || url === undefined) return null;
   // Ids are never put into markup; each provider re-checks its own format before building a frame.
-  const id = typeof source.id === "string" && source.id.length <= 512 && !/[\u0000-\u001F\u007F]/.test(source.id) ? source.id : "";
+  const id = typeof source.id === "string" && source.id.length <= 512 && isWellFormed(source.id) && !/[\u0000-\u001F\u007F]/.test(source.id) ? source.id : "";
   const data: Record<string, string | number> = { provider, id, url };
   for (const field of TEXT_FIELDS) {
-    const text = cleanText(source[field], field === "description" ? 600 : 300);
+    const value = source[field];
+    // Stored text with a lone surrogate was not written by us; refuse it rather than repair it.
+    if (typeof value === "string" && !isWellFormed(value)) continue;
+    const text = cleanText(value, field === "description" ? 600 : 300);
     if (text !== undefined) data[field] = text;
   }
   for (const field of URL_FIELDS) {
@@ -68,7 +71,7 @@ export function readEmbedData(value: unknown): EmbedData | null {
     const number = cleanNumber(source[field]);
     if (number !== undefined) data[field] = number;
   }
-  if (typeof source.html === "string" && source.html.length <= 20_000) data.html = source.html;
+  if (typeof source.html === "string" && source.html.length <= 20_000 && isWellFormed(source.html)) data.html = source.html;
   return data as unknown as EmbedData;
 }
 
