@@ -66,6 +66,9 @@ describe("CSV reader", () => {
     expect(readCsv("Country,2019,2021,2023\nFR,1,2,3\n").columns.map((column) => column.name)).toEqual(["Country", "2019", "2021", "2023"]);
     expect(readCsv("Country,2023,2022\nFR,1,2\n").columns.map((column) => column.name)).toEqual(["Country", "2023", "2022"]);
     expect(readCsv(",2022,2023\nFR,1,2\nDE,3,4\n").columns.map((column) => column.name)).toEqual(["Column 1", "2022", "2023"]);
+    // A year above a column of years is data.
+    expect(readCsv("Toyota,1937\nHonda,1948\nNissan,1933\n").rowCount).toBe(3);
+    expect(readCsv("Paris,2010,1950\nLyon,2005,1960\n").rowCount).toBe(2);
   });
 
   it("can be told whether there is a header", () => {
@@ -141,6 +144,9 @@ describe("CSV writer", () => {
     expect(table.columns[0]!.values).toEqual([0.125, 0.25]);
     expect(readCsv(writeCsv(table), { header: true })).toEqual(table);
     expect(readCsv(writeCsv(table, { delimiter: undefined }), { header: true })).toEqual(table);
+    const dates = readCsv("d;n\n01/02/2023;1\n03/04/2023;2\n");
+    expect(dates.columns[0]!.values).toEqual([Date.UTC(2023, 1, 1), Date.UTC(2023, 3, 3)]);
+    expect(readCsv(writeCsv(dates), { header: true })).toEqual(dates);
   });
 
   it("round-trips a table through writeCsv and readCsv", () => {

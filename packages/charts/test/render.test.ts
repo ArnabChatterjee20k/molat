@@ -174,6 +174,8 @@ describe("data edge cases", () => {
     const counts = [...out.table.matchAll(/<td class="number">(\d+)<\/td>/g)].map((match) => Number(match[1]));
     expect(counts[0]).toBeGreaterThan(0);
     expect(counts.length).toBeLessThan(60);
+    const ranges = [...out.table.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((match) => match[1]);
+    expect(new Set(ranges).size).toBe(ranges.length);
   });
 
   it("refuses a combo chart with more y columns than it draws", () => {
@@ -224,8 +226,9 @@ describe("data edge cases", () => {
     const large = renderChart(amounts, { version: v, type: "table", y: ["N", "V"], filter: [{ column: "N", op: "gt", value: "1.000" }] });
     expect(large.table.split("<tr>").length - 2).toBe(2);
     // A dotted operand the column's separator cannot read is read with a decimal point.
-    const counts = readCsv("N;V\n1;1\n3;2\n5;3\n");
-    const above = renderChart(counts, { version: v, type: "table", y: ["N", "V"], filter: [{ column: "N", op: "gt", value: "2.5" }] });
-    expect(above.table.split("<tr>").length - 2).toBe(2);
+    const rowsAbove = (csv: string, value: string) =>
+      renderChart(readCsv(csv), { version: v, type: "table", y: ["N", "V"], filter: [{ column: "N", op: "gt", value }] }).table.split("<tr>").length - 2;
+    expect(rowsAbove("N;V\n1,5;1\n3;2\n5;3\n", "2.5")).toBe(2);
+    expect(rowsAbove("N;V\n1;1\n3;2\n5;3\n", "2,5")).toBe(2);
   });
 });

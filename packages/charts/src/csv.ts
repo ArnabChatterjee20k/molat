@@ -215,8 +215,7 @@ export interface CsvWriteOptions {
  * commas is written with semicolons, so readCsv reads its numbers the same way again.
  */
 export function writeCsv(table: Table, options: CsvWriteOptions = {}): string {
-  const hasDecimalCommas = table.columns.some((column) => column.type !== "category" && column.decimal === ",");
-  options = { ...options, delimiter: options.delimiter ?? (hasDecimalCommas ? ";" : ",") };
+  options = { ...options, delimiter: options.delimiter ?? (table.decimal === "," ? ";" : ",") };
   const rows: string[][] = [table.columns.map((column) => column.name)];
   for (let r = 0; r < table.rowCount; r++) rows.push(table.columns.map((column) => column.cells[r] ?? ""));
   return writeCsvRows(rows, options);

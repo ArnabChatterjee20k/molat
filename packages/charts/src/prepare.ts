@@ -2,7 +2,7 @@
 // aggregated, sorted and capped. Series keep their colour slot from the unfiltered table, so a
 // filter never repaints the series that remain.
 
-import { parseDateCell, parseNumberCell } from "./cell-values.ts";
+import { type DecimalSeparator, parseDateCell, parseNumberCell } from "./cell-values.ts";
 import { ChartError } from "./error.ts";
 import type { ValueKind } from "./format.ts";
 import type { Aggregate, ChartSpec, DateFormat, FilterSpec } from "./spec.ts";
@@ -126,13 +126,14 @@ function dateFormatOf(values: readonly (number | null)[]): DateFormat {
 
 /** The indexes of the rows that pass every filter. */
 export function selectRows(table: Table, columns: ReadonlyMap<string, Column>, filters: readonly FilterSpec[] = []): number[] {
-  const tests = filters.map((filter) => rowTest(requireColumn(columns, filter.column, "filter"), filter));
+  const decimal = table.decimal ?? ".";
+  const tests = filters.map((filter) => rowTest(requireColumn(columns, filter.column, "filter"), filter, decimal));
   const rows: number[] = [];
   for (let r = 0; r < table.rowCount; r++) if (tests.every((test) => test(r))) rows.push(r);
   return rows;
 }
 
-function rowTest(column: Column, filter: FilterSpec): (row: number) => boolean {
+function rowTest(column: Column, filter: FilterSpec, decimal: DecimalSeparator): (row: number) => boolean {
   if (filter.op === "present") return (row) => column.values[row] != null;
   if (column.type === "category") {
     const values = column.values;
@@ -158,11 +159,12 @@ function rowTest(column: Column, filter: FilterSpec): (row: number) => boolean {
   const toNumber = (operand: string | number): number => {
     if (typeof operand === "number") return operand;
     // Read the operand the way the column's own cells were read.
-    // A dotted operand the column's separator can't read falls back to a decimal point.
+    // Read as the table's cells were; an operand only the other separator reads, such as "2.5" in a
+    // table of decimal commas, is read that way.
     const parsed =
       column.type === "date"
         ? parseDateCell(operand, column.dayOrder ?? "mdy")
-        : (parseNumberCell(operand, column.decimal ?? ".") ?? parseNumberCell(operand, "."))?.value;
+        : (parseNumberCell(operand, decimal) ?? parseNumberCell(operand, decimal === "," ? "." : ","))?.value;
     if (parsed === undefined) throw new ChartError("invalid_spec", `The filter on "${column.name.slice(0, 80)}" compares it with "${operand.slice(0, 80)}", which is not a ${column.type === "date" ? "date" : "number"}.`);
     return parsed;
   };

@@ -357,14 +357,19 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
   }
   const wanted = spec.bins ?? Math.max(5, Math.min(50, Math.ceil(Math.log2(Math.max(1, values.length))) + 1));
   const step = values.length === 0 ? 1 : max === min ? 1 : niceStep(max - min, wanted);
-  // Bin edges are rounded, and a value on an edge goes to the bin it starts, despite float error.
+  // A value on an edge goes to the bin it starts, despite float error.
   const start = values.length === 0 ? 0 : Math.floor(min / step + 1e-9) * step;
   const binOf = (value: number) => Math.floor((value - start) / step + 1e-9);
   const binCount = values.length === 0 ? 0 : Math.min(200, Math.max(1, binOf(max) + 1));
   const counts = new Array<number>(binCount).fill(0);
   for (const value of values) counts[Math.max(0, Math.min(binCount - 1, binOf(value)))]!++;
   const kind = kindOf(column);
-  const edge = (i: number) => Number((start + i * step).toPrecision(12));
+  // Edge labels drop float noise but keep enough digits to tell bins of large values apart.
+  const edge = (i: number) => {
+    const value = start + i * step;
+    const digits = Math.min(17, Math.max(12, Math.ceil(Math.log10(Math.abs(value) / step || 1)) + 3));
+    return Number(value.toPrecision(digits));
+  };
   const range = (i: number) => `${context.formatX(edge(i), kind)} to ${context.formatX(edge(i + 1), kind)}`;
   const peak = counts.indexOf(Math.max(...counts));
 
