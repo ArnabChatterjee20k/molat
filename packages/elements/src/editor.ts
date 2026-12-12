@@ -78,8 +78,6 @@ export class MolatEditor extends ElementBase {
   #wanted: LoadRequest | null = null;
   /** What the own editor shows. */
   #loaded: LoadRequest | null = null;
-  /** The doc or value being loaded right now, while its molat-error is dispatched. */
-  #failingInput: Doc | string | undefined;
   /** The own editor's document when it was made: while it's unchanged, a new schema reloads it. */
   #ownInitialDoc: Doc | null = null;
   /** Whether the element has joined a page: until then, `doc` and `value` wait for `schema`. */
@@ -111,9 +109,10 @@ export class MolatEditor extends ElementBase {
   /**
    * The document shown. Setting one gives the element's own editor that document, with a new
    * history; it shows once no explicit `controller` is set. Ignored, so feeding reports back or
-   * re-rendering doesn't reset the caret: the last doc that loaded, the own editor's current document, the
-   * last one reported in `molat-doc-change`, and copies of those two. null and undefined are ignored.
-   * A document that isn't valid fires `molat-error`.
+   * re-rendering doesn't reset the caret: the last doc or value set (even one that failed: only a new
+   * schema retries it), the own editor's current document, the last one reported in `molat-doc-change`,
+   * copies of those two, and, after a failed load, the doc that's shown. null and undefined are
+   * ignored. A document that isn't valid fires `molat-error`.
    */
   get doc(): Doc | null {
     return this.controller?.doc ?? null;
@@ -130,23 +129,17 @@ export class MolatEditor extends ElementBase {
       return;
     }
     if (doc === this.#lastInput) return;
-    const own = this.#ownController?.doc;
+    this.#lastInput = doc;
     let isEcho: boolean;
     try {
-      // Vue's ref() and Svelte's $state hand back a proxied copy: the same content is nothing to load.
-      isEcho =
-        doc === own ||
-        doc === this.#lastReportedDoc ||
-        (own !== undefined && (hasSameContent(doc, own) || (this.#lastReportedDoc !== null && hasSameContent(doc, this.#lastReportedDoc))));
+      isEcho = this.#isEcho(doc) || (this.#hasFailed() && doc === this.#loaded!.doc && this.#loaded!.value === null);
     } catch {
       this.#fail("invalid_value", "A doc is a Molat document: { blocks: [...] }.");
       return;
     }
-    if (isEcho) {
-      // The host wants what's shown: a document that failed before is no longer asked for.
-      this.#wanted = this.#loaded;
-      this.#lastInput = doc;
-    } else this.#ask({ doc, value: null, askedOver: own ?? null });
+    // The host wants what's shown: a document that failed before is no longer asked for.
+    if (isEcho) this.#wanted = this.#loaded;
+    else this.#ask({ doc, value: null, askedOver: this.#ownController?.doc ?? null });
   }
 
   /**
@@ -165,17 +158,18 @@ export class MolatEditor extends ElementBase {
       return;
     }
     if (value === this.#lastInput) return;
+    this.#lastInput = value;
     if (value.length > MAX_VALUE_LENGTH) {
       this.#fail("too_large", `A value is at most ${MAX_VALUE_LENGTH} characters.`);
       return;
     }
-    // Its own document, or the last one it reported, coming back: nothing to load.
-    const isEcho =
+    // Its own document, or the last one it reported, coming back as the same JSON: nothing to parse.
+    const isSameJson =
       (this.#ownController !== null && value === JSON.stringify(this.#ownController.doc)) ||
-      (this.#lastReportedDoc !== null && value === JSON.stringify(this.#lastReportedDoc));
-    if (isEcho) {
+      (this.#lastReportedDoc !== null && value === JSON.stringify(this.#lastReportedDoc)) ||
+      (this.#hasFailed() && value === this.#loaded!.value);
+    if (isSameJson) {
       this.#wanted = this.#loaded;
-      this.#lastInput = value;
       return;
     }
     let doc: unknown;
@@ -186,6 +180,11 @@ export class MolatEditor extends ElementBase {
     }
     if (doc !== undefined && (typeof doc !== "object" || doc === null || Array.isArray(doc))) {
       this.#fail("invalid_value", "A value is a Molat JSON document: { \"blocks\": [...] }.");
+      return;
+    }
+    // The same content with other key order or spacing (saved as jsonb, pretty-printed).
+    if (doc !== undefined && this.#isEcho(doc)) {
+      this.#wanted = this.#loaded;
       return;
     }
     this.#ask({ doc: doc as Doc | undefined, value, askedOver: this.#ownController?.doc ?? null });
@@ -293,19 +292,22 @@ export class MolatEditor extends ElementBase {
     if (pendingDoc && !dropPending) this.#reportDoc(pendingDoc);
   }
 
-  /** Loads what the host asked for. Setting the same thing again after a failure retries it. */
+  /** Loads what the host asked for. Setting the same input again does nothing; a new schema retries a failure. */
   #ask(request: LoadRequest): void {
-    const input = request.value ?? request.doc;
-    // A molat-error listener setting the document that is failing right now: no loop.
-    if (input !== undefined && input === this.#failingInput) return;
     this.#wanted = request;
-    this.#lastInput = null;
-    this.#failingInput = input;
-    try {
-      this.#tryLoad(request);
-    } finally {
-      this.#failingInput = undefined;
-    }
+    this.#tryLoad(request);
+  }
+
+  /** Whether what the host asked for last failed to load. */
+  #hasFailed(): boolean {
+    return this.#loaded !== null && this.#wanted !== this.#loaded;
+  }
+
+  /** Whether `doc` is the own editor's document or its last report, or a copy of either (Vue's ref() and Svelte's $state hand back proxied copies). Throws if reading `doc` throws. */
+  #isEcho(doc: unknown): boolean {
+    const own = this.#ownController?.doc;
+    const reported = this.#lastReportedDoc;
+    return doc === own || doc === reported || (own !== undefined && hasSameContent(doc, own)) || (reported !== null && hasSameContent(doc, reported));
   }
 
   /** Gives the own editor the request's document. Returns false (after `molat-error`, if `reportsErrors`) when the engine refuses it. */

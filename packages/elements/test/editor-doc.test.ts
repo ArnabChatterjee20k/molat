@@ -487,6 +487,47 @@ describe("<molat-editor> with no controller", () => {
     expect(shown(element)).toBe("kept");
   });
 
+  it("doesn't retry a failed doc or value set again: only a new schema retries it", () => {
+    const element = editor((element) => (element.doc = paragraphs("kept")));
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    const failing = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    element.doc = failing;
+    element.doc = failing; // a host re-rendering
+    element.value = JSON.stringify(failing);
+    element.value = JSON.stringify(failing); // Vue sets value on every render
+    expect(errors).toEqual(["schema_violation", "schema_violation"]);
+    element.schema = calloutSchema();
+    expect(shown(element)).toBe("C");
+  });
+
+  it("keeps unreported edits when the host restores the shown doc after a failed one", () => {
+    const a = paragraphs("a");
+    const element = editor((element) => (element.doc = a));
+    typeInto(element, "bc"); // not reported yet
+    element.doc = { blocks: [{ id: "x", type: "no-such-block" }] } as unknown as Doc; // fails
+    element.doc = a; // the host's error handler restores its previous state
+    expect(shown(element)).toBe("bca");
+  });
+
+  it("ignores its report coming back as JSON with other key order or spacing", () => {
+    vi.useFakeTimers();
+    const element = editor((element) => {
+      element.value = JSON.stringify(paragraphs(""));
+      element.docChangeDelay = 0;
+    });
+    let reported: Doc | undefined;
+    element.addEventListener("molat-doc-change", (event) => (reported = event.detail.doc));
+    typeInto(element, "ab");
+    vi.advanceTimersByTime(0);
+    const controller = element.controller;
+    const reordered = (value: unknown): unknown =>
+      Array.isArray(value) ? value.map(reordered) : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).reverse().map(([k, v]) => [k, reordered(v)])) : value;
+    element.value = JSON.stringify(reordered(reported), null, 2); // saved as jsonb, read back
+    expect(element.controller).toBe(controller);
+    expect(shown(element)).toBe("ab");
+  });
+
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
     const element = editor((element) => (element.doc = paragraphs("hi")));
     element.controller!.focus();

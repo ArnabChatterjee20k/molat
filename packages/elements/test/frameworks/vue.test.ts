@@ -114,6 +114,17 @@ describe("<molat-editor> in Vue 3", () => {
     expect(docText(reports[0]![1])).toBe("a");
   });
 
+  it("reports a bad value once, however often the parent re-renders and sets it again", async () => {
+    const count = ref(0);
+    const errors: string[] = [];
+    mount(createApp(() => h("div", { "data-count": count.value }, [h("molat-editor", { value: '{"blocks":[{"id":"x","type":"nope"}]}', "onMolat-error": (event: CustomEvent<{ code: string }>) => errors.push(event.detail.code) })])));
+    count.value++;
+    await nextTick();
+    count.value++;
+    await nextTick();
+    expect(errors).toEqual(["schema_violation"]);
+  });
+
   it("hydrates server HTML without a mismatch, shows the document, and reports changes", async () => {
     const reports: Doc[] = [];
     const app = () => createSSRApp(() => h(Editor, { doc: paragraph("hi"), "onUpdate:doc": (doc: Doc) => reports.push(doc) }));
