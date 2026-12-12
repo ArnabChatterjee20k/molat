@@ -4,7 +4,7 @@ import { isBackendError, type BackendErrorKind, type PresencePeer } from "@molat
 import { AppwriteException, Client, ID, Presences, TablesDB } from "appwrite";
 import { createManualClock } from "@molat/backend-conformance";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { backendErrorFrom, createAppwriteAssetStore, createAppwriteDocumentStore, createAppwritePresenceChannel, createAppwriteUpdateChannel } from "../src/index.ts";
+import { backendErrorFrom, createAppwriteAssetStore, createAppwriteDocumentStore, createAppwritePresenceChannel, createAppwriteUpdateChannel, maxPeersPerActor } from "../src/index.ts";
 import type { MockAppwrite } from "./mock-appwrite.ts";
 import { projectFor, startProject } from "./project.ts";
 
@@ -98,6 +98,47 @@ describe("Appwrite adapters", () => {
     bob.close();
   });
 
+  it("ignores a presence log from a signed-in user who isn't a member, written readable by every user", async () => {
+    const bob = createAppwritePresenceChannel(projectFor(appwrite, "editor", "bob4"), "members-only", { pollMs: 200 });
+    let seen: readonly PresencePeer[] = [];
+    bob.subscribe((peers) => (seen = peers));
+    const expiresAt = new Date(Date.now() + 30_000).toISOString();
+    await new Presences(projectFor(appwrite, "outsider", "stranger").client).upsert({
+      presenceId: "stranger",
+      status: "online",
+      permissions: ['read("users")'],
+      expiresAt,
+      metadata: { documentId: "members-only", state: { anything: 1 } },
+    });
+    const member = createAppwritePresenceChannel(projectFor(appwrite, "reader", "carol"), "members-only");
+    await member.publish({ here: true });
+    // Once the member shows up, a list or Realtime has also had its chance to bring the stranger.
+    await expect.poll(() => seen.map((peer) => peer.actor.id), { timeout: 3000 }).toContain("carol");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(seen.map((peer) => peer.actor.id)).toEqual(["carol"]);
+    member.close();
+    bob.close();
+  });
+
+  it("shows at most maxPeersPerActor peers for one user, so one user's flood doesn't bury the others", async () => {
+    const bob = createAppwritePresenceChannel(projectFor(appwrite, "editor", "bob5"), "flooded", { pollMs: 200 });
+    let seen: readonly PresencePeer[] = [];
+    bob.subscribe((peers) => (seen = peers));
+    const flooder = new Presences(projectFor(appwrite, "reader", "flooder").client);
+    const permissions = ['read("label:molat-member")'];
+    const expiresAt = new Date(Date.now() + 30_000).toISOString();
+    for (let i = 0; i < 3 * maxPeersPerActor; i++) {
+      await flooder.upsert({ presenceId: `flood${i}`, status: "online", permissions, expiresAt, metadata: { documentId: "flooded", state: { i } } });
+    }
+    const member = createAppwritePresenceChannel(projectFor(appwrite, "reader", "dave"), "flooded");
+    await member.publish({ here: true });
+    await expect.poll(() => seen.map((peer) => peer.actor.id), { timeout: 3000 }).toContain("dave");
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(seen.filter((peer) => peer.actor.id === "flooder")).toHaveLength(maxPeersPerActor);
+    member.close();
+    bob.close();
+  });
+
   it("uploads a file and returns an http(s) URL; a file over the bucket's limit is too-large", async () => {
     const assets = createAppwriteAssetStore({ ...projectFor(appwrite, "editor"), maxFileBytes: 8 * 1024 * 1024 });
     const { url } = await assets.upload(new Blob(["hello"], { type: "text/plain" }), { documentId: "d", name: "hello.txt" });
@@ -158,6 +199,32 @@ describe("Appwrite adapters", () => {
     clock.advance(2000);
     expect(seen).toHaveLength(1);
     clock.advance(30_000);
+    expect(seen).toHaveLength(0);
+    bob.close();
+  });
+
+  it("doesn't bring back a peer dropped as stale when the next list still returns its log", async () => {
+    const clock = createManualClock(Date.now());
+    const bob = createAppwritePresenceChannel(projectFor(appwrite, "editor", "bob6"), "crashed", { timer: clock, pollMs: 3000 });
+    let seen: readonly PresencePeer[] = [];
+    bob.subscribe((peers) => (seen = peers));
+    // A crashed tab whose clock runs ahead: Appwrite keeps its log for minutes, and it never publishes again.
+    await new Presences(projectFor(appwrite, "editor", "ahead").client).upsert({
+      presenceId: "ahead",
+      status: "online",
+      permissions: ['read("label:molat-member")'],
+      expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      metadata: { documentId: "crashed", state: {} },
+    });
+    clock.advance(3000); // a list finds it
+    await expect.poll(() => seen.length).toBe(1);
+    clock.advance(30_000); // stale: dropped
+    expect(seen).toHaveLength(0);
+    // Later lists keep returning it, past the minute after which a departure is forgotten.
+    for (let i = 0; i < 25; i++) {
+      clock.advance(3000);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
     expect(seen).toHaveLength(0);
     bob.close();
   });

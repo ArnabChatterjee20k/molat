@@ -23,6 +23,9 @@ const systemTimer: RepeatingTimer = {
 
 const encoder = new TextEncoder();
 
+/** Most peers shown for one user (one per tab), so one user's flood of presence logs can't bury the others. */
+export const maxPeersPerActor = 8;
+
 interface Waiter {
   readonly version: number;
   resolve(): void;
@@ -43,7 +46,8 @@ export function createAppwritePresenceChannel(project: AppwriteProject, document
   const peerId = randomId();
   const listeners = new Set<(peers: readonly PresencePeer[]) => void>();
   const peers = new Map<string, PresencePeer & { expiresAt: number }>();
-  // When each peer that left was last updated, so a list that started before it left doesn't bring it back.
+  // When each peer that left (or went stale) was last updated, so a list that still returns its log doesn't bring it
+  // back. `at` is when it left or a list last returned it, so it is forgotten a minute after its log is gone.
   const departed = new Map<string, { updatedAt: number; at: number }>();
   let isClosed = false;
 
@@ -61,7 +65,7 @@ export function createAppwritePresenceChannel(project: AppwriteProject, document
   /** A change Realtime announced: always the newest. */
   function see(log: Models.Presence, isGone: boolean): void {
     if (log.$id === peerId) return;
-    const peer = isGone ? undefined : peerFrom(log, documentId, timer.now());
+    const peer = isGone ? undefined : peerFrom(log, documentId, settings.memberLabel, timer.now());
     if (!peer) {
       if (peers.delete(log.$id)) report();
       const updatedAt = Date.parse(log.$updatedAt);
@@ -71,18 +75,39 @@ export function createAppwritePresenceChannel(project: AppwriteProject, document
       }
       return;
     }
-    peers.set(log.$id, peer);
-    report();
+    if (admit(log.$id, peer)) report();
+  }
+
+  /** Adds or replaces a peer, keeping at most `maxPeersPerActor` per user: the most recently updated. */
+  function admit(id: string, peer: PresencePeer & { expiresAt: number }): boolean {
+    let count = 0;
+    let oldest: [string, PresencePeer] | undefined;
+    for (const [otherId, other] of peers) {
+      if (otherId === id || other.actor.id !== peer.actor.id) continue;
+      count++;
+      if (!oldest || other.updatedAt < oldest[1].updatedAt) oldest = [otherId, other];
+    }
+    if (count >= maxPeersPerActor && oldest) {
+      if (oldest[1].updatedAt >= peer.updatedAt) return false;
+      peers.delete(oldest[0]);
+    }
+    peers.set(id, peer);
+    return true;
   }
 
   /** What a list found: older than what Realtime already brought, or than a departure, it changes nothing. */
   function seeListed(logs: readonly Models.Presence[]): void {
     let changed = false;
     for (const log of logs) {
-      const peer = log.$id === peerId ? undefined : peerFrom(log, documentId, timer.now());
-      if (!peer || peer.updatedAt <= (departed.get(log.$id)?.updatedAt ?? -Infinity) || peer.updatedAt <= (peers.get(log.$id)?.updatedAt ?? -Infinity)) continue;
-      peers.set(log.$id, peer);
-      changed = true;
+      const peer = log.$id === peerId ? undefined : peerFrom(log, documentId, settings.memberLabel, timer.now());
+      if (!peer) continue;
+      const left = departed.get(log.$id);
+      if (left && peer.updatedAt <= left.updatedAt) {
+        left.at = timer.now();
+        continue;
+      }
+      if (peer.updatedAt <= (peers.get(log.$id)?.updatedAt ?? -Infinity)) continue;
+      changed = admit(log.$id, peer) || changed;
     }
     if (changed) report();
   }
@@ -166,7 +191,12 @@ export function createAppwritePresenceChannel(project: AppwriteProject, document
     timer.every(1000, () => {
       const now = timer.now();
       let changed = false;
-      for (const [id, peer] of peers) if (peer.expiresAt <= now) changed = peers.delete(id) || changed;
+      for (const [id, peer] of peers) {
+        if (peer.expiresAt > now) continue;
+        peers.delete(id);
+        departed.set(id, { updatedAt: peer.updatedAt, at: now });
+        changed = true;
+      }
       for (const [id, left] of departed) if (now - left.at > 60_000) departed.delete(id);
       if (changed) report();
     }),
@@ -207,7 +237,10 @@ export function createAppwritePresenceChannel(project: AppwriteProject, document
 }
 
 /** A peer from a presence log of this document, checked field by field: the metadata is another client's, and untrusted. */
-function peerFrom(log: Models.Presence, documentId: string, receivedAt: number): (PresencePeer & { expiresAt: number }) | undefined {
+function peerFrom(log: Models.Presence, documentId: string, memberLabel: string, receivedAt: number): (PresencePeer & { expiresAt: number }) | undefined {
+  // Any signed-in user of the project can write a log that members can read (`read("users")`). Appwrite lets a writer
+  // grant only roles they hold, so a log readable by the member label was written by a member.
+  if (!Array.isArray(log.$permissions) || !log.$permissions.includes(Permission.read(Role.label(memberLabel)))) return undefined;
   const { documentId: logDocument, state } = (log.metadata ?? {}) as { documentId?: unknown; state?: unknown };
   if (logDocument !== documentId || typeof log.userId !== "string" || log.userId === "") return undefined;
   if (typeof state !== "object" || state === null || Array.isArray(state)) return undefined;

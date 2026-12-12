@@ -27,7 +27,7 @@ Create these in the Appwrite console or with the Appwrite CLI. The names are the
 - `molat-member` for everyone who may read;
 - `molat-member` and `molat-editor` for everyone who may edit.
 
-This gives one workspace with readers and editors. For access per document, use a team per document in the permissions below, and keep the same adapters.
+This gives one workspace with readers and editors. Access per document (for example a team per document) needs changes to the adapters: row security on, with per-row permissions in `createRow`, and the team's role in place of `label:molat-member` for presence logs and uploaded files. The adapters as written rely on table-level access and the member label.
 
 **Database `molat`**, with three tables. Every table has row security off, read for `label:molat-member` and create for `label:molat-editor`, and nothing else: no update, no delete.
 
@@ -39,7 +39,7 @@ This gives one workspace with readers and editors. For access per document, use 
 
 **Storage bucket `assets`**: file security on, create for `label:molat-member`, a maximum file size, and the extensions you accept.
 
-**Presences** need no setup. Each log is readable by `label:molat-member`.
+**Presences** need no setup. Each log is readable by `label:molat-member`. The presence channel ignores any log that isn't: Appwrite lets a user grant only roles they hold, so such a log may come from a signed-in user who isn't a member. It also shows at most 8 peers per user (`maxPeersPerActor`), the most recently updated, so one user's flood of logs can't bury the others.
 
 ## How it keeps the rules
 
