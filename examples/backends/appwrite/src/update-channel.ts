@@ -150,10 +150,10 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
     if (status.state !== "online") setStatus({ state: "online", isReadOnly, limits: { maxUpdateBytes } });
   }
 
-  function noteFailure(cause: unknown): void {
+  function noteFailure(cause: unknown, isSend: boolean): void {
     const error = backendErrorFrom(cause);
     // Refusals of one call, not of the channel: a reader's send, an oversize update, a stale cursor.
-    if (isClosed || error.kind === "too-large" || error.kind === "conflict" || error.kind === "invalid" || (error.kind === "forbidden" && isReadOnly)) return;
+    if (isClosed || error.kind === "too-large" || error.kind === "conflict" || error.kind === "invalid" || (isSend && error.kind === "forbidden" && isReadOnly)) return;
     setStatus({ state: "offline", isReadOnly, limits: { maxUpdateBytes }, error });
     if ((error.kind === "offline" || error.kind === "unavailable" || error.kind === "rate-limited") && retryTimer === undefined) {
       const delay = Math.max(error.retryAfterMs ?? 0, Math.min(30_000, 1000 * 2 ** Math.min(retries++, 5)));
@@ -165,14 +165,14 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
   }
 
   /** Records how a call went in `status`, and passes its result or error on. */
-  function tracked<T>(work: Promise<T>): Promise<T> {
+  function tracked<T>(work: Promise<T>, isSend = false): Promise<T> {
     return work.then(
       (result) => {
         noteSuccess();
         return result;
       },
       (error: unknown) => {
-        noteFailure(error);
+        noteFailure(error, isSend);
         throw error;
       },
     );
@@ -230,7 +230,7 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
             }
           }
           throw new BackendError("unavailable", "too many clients are sending to this document at once", { retryAfterMs: 500 });
-        })),
+        }), true),
       );
     },
 

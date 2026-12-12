@@ -115,6 +115,18 @@ describe("Appwrite adapters", () => {
     channel.close();
   });
 
+  it("reports why a channel is refused in status: forbidden for an outsider, unauthorized when signed out", async () => {
+    const outsider = createAppwriteUpdateChannel(projectFor(appwrite, "outsider"), "refused");
+    const signedOut = createAppwriteUpdateChannel(projectFor(appwrite, "signed-out"), "refused");
+    await expect.poll(() => [outsider.status.state, outsider.status.error?.kind]).toEqual(["offline", "forbidden"]);
+    await expect.poll(() => [signedOut.status.state, signedOut.status.error?.kind]).toEqual(["offline", "unauthorized"]);
+    const reader = createAppwriteUpdateChannel(projectFor(appwrite, "reader"), "refused");
+    await expect.poll(() => reader.status.state).toBe("online");
+    await reader.send(new Uint8Array([1])).catch(() => {});
+    expect([reader.status.state, reader.status.isReadOnly]).toEqual(["online", true]);
+    for (const channel of [outsider, signedOut, reader]) channel.close();
+  });
+
   it("finds a present peer past Appwrite's first page of presence logs", async () => {
     const others = new Presences(projectFor(appwrite, "editor", "crowd").client);
     const permissions = ['read("label:molat-member")'];
