@@ -8,7 +8,7 @@ import { TokenBucket, type Rate } from "./limits.ts";
  *
  * An open unfurl endpoint is a free fetch proxy, so every request needs a bearer token that
  * authorizes `doc`, at any access level (readers' clients unfurl stored links too). Work that
- * reaches the network costs one token from the caller's address budget and one from the actor's.
+ * reaches the network costs one token from the actor's budget and one from the caller's address budget.
  * A cached URL, or one already being fetched for someone else, costs nothing.
  */
 
@@ -132,9 +132,10 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
       const running = inFlight.get(key);
       if (running !== undefined) return settle("shared", running);
 
-      // A refused request from an address still spends that address's token; the actor's is taken only after.
-      if (!addresses.take(addressKey(request.address))) return limited("rate-limited-address", "address", limits.addressRate);
+      // The actor pays first: an actor over budget who keeps retrying spends only its own tokens,
+      // never the address budget it shares with others behind the same NAT.
       if (!actors.take(authorization.actor)) return limited("rate-limited-actor", "actor", limits.actorRate);
+      if (!addresses.take(addressKey(request.address))) return limited("rate-limited-address", "address", limits.addressRate);
       if (!slots.hasRoom()) return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
 
       const fetching = slots.run(() => fetchEmbed(key, unfurlOptions));

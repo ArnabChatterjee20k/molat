@@ -132,6 +132,14 @@ describe("GET /unfurl", () => {
     expect((await from("2001:db8:1:3::1", "carol", 4)).status).toBe(200);
   });
 
+  it("charges a refused actor's retries to that actor only, not to others at the same address", async () => {
+    const { ask } = setup({ limits: { ...roomy, actorRate: { perSecond: 1, burst: 1 }, addressRate: { perSecond: 1, burst: 3 } } });
+    const as = (sub: string, n: number) => ask(`https://example.com/${sub}/${n}`, { authorization: `Bearer ${token(sub)}` });
+    expect((await as("alice", 1)).status).toBe(200);
+    for (let n = 2; n < 10; n++) expect(JSON.parse((await as("alice", n)).body)).toEqual({ error: "rate-limited", limit: "actor" });
+    expect((await as("bob", 1)).status).toBe(200);
+  });
+
   it("runs at most maxConcurrent fetches, queues maxQueued more, and answers 503 past that", async () => {
     const finishers: Array<() => void> = [];
     let running = 0;

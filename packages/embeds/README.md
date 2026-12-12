@@ -97,7 +97,7 @@ Errors are `UnfurlError` with a `code`: `invalid-url`, `blocked-address`, `block
 molat-server serves `GET /unfurl?doc=<documentId>&url=<page>` with these checks:
 
 - **Signed-in callers only.** The caller needs `Authorization: Bearer <token>`, the same token that opens `/collab/<documentId>`. Any access level will do, because readers' clients unfurl stored links too.
-- **Rate limits.** Each fetch costs one token from the caller's address budget and one from the actor's. An address is an IPv4 address or an IPv6 /64.
+- **Rate limits.** Each fetch costs one token from the actor's budget, then one from the caller's address budget. The actor's is checked first, so an actor who is over budget and keeps retrying spends only its own tokens. An address is an IPv4 address or an IPv6 /64.
 - **Free repeats.** A URL that is cached, or already being fetched for someone else, costs nothing.
 - **Concurrency.** At most 16 fetches run at once, and 256 more wait in line.
 - **Refusals:**
