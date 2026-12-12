@@ -3,7 +3,7 @@ import { readEmbedData, type EmbedAttrs, type EmbedData } from "./embed.ts";
 import { embedFrame, findProvider, linkEmbed, matchEmbed } from "./match.ts";
 import type { EmbedFrame, EmbedProvider, FrameContext } from "./provider.ts";
 import { defaultProviders } from "./providers/index.ts";
-import { cleanText } from "./text.ts";
+import { cleanText, htmlTokens } from "./text.ts";
 
 const STYLE = `
 :host { display: block; --ease-out: cubic-bezier(0.23, 1, 0.32, 1); color-scheme: light dark; }
@@ -45,7 +45,8 @@ function readableDate(value: string | undefined): string | undefined {
 /** Builds the srcdoc for the opt-in official widget: provider markup under a CSP that only allows the provider's scripts and frames. */
 export function widgetDocument(html: string, provider: EmbedProvider): string | null {
   const widget = provider.widget;
-  if (widget === undefined) return null;
+  // Same limit readEmbedData keeps for provider markup.
+  if (widget === undefined || html.length > 20_000) return null;
   const sources = (list: readonly string[]) => (list.length === 0 ? "'none'" : list.join(" "));
   const csp = [
     "default-src 'none'",
@@ -59,7 +60,13 @@ export function widgetDocument(html: string, provider: EmbedProvider): string | 
     "base-uri 'none'",
     "form-action 'none'",
   ].join("; ");
-  const body = html.replace(/<(meta|base)\b[^>]*>/gi, "");
+  // Rebuilt from tokens (linear time): drops meta and base tags, keeps everything else as written.
+  const kept: string[] = [];
+  for (const token of htmlTokens(html)) {
+    if (token.kind === "tag" && !token.isEnd && (token.name === "meta" || token.name === "base")) continue;
+    kept.push(html.slice(token.start, token.end));
+  }
+  const body = kept.join("");
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>body{margin:0}</style></head><body>${body}</body></html>`;
 }
 
@@ -74,9 +81,10 @@ const ElementBase = (typeof HTMLElement === "undefined" ? class {} : HTMLElement
  * - `unfurl="/api/unfurl"` fetches card data for `src` from your server.
  * - `widgets` turns on official widgets for posts, in a sandboxed frame.
  * - `host` is the embedding hostname for providers that need it (Twitch, Calendly); defaults to the page's.
+ * - `thumbnails="none"` loads no images at all, so no third party sees the reader before a click.
  */
 export class MolatEmbed extends ElementBase {
-  static readonly observedAttributes = ["src", "unfurl", "widgets", "host"];
+  static readonly observedAttributes = ["src", "unfurl", "widgets", "host", "thumbnails"];
 
   /** The providers this element knows. */
   providers: readonly EmbedProvider[] = defaultProviders;
@@ -157,16 +165,22 @@ export class MolatEmbed extends ElementBase {
 
   #render(): void {
     const root = this.#root;
+    const embed = this.#embed;
+    const provider = embed === null ? undefined : findProvider(embed.provider, this.providers);
+    const label = embed === null ? "" : (provider?.label ?? cleanText(embed.siteName, 60) ?? new URL(embed.url).hostname);
+    const title = embed?.title ?? label;
+    const frame = embed === null ? null : embedFrame(embed, this.#frameContext(), this.providers);
+    // A playing frame is never rebuilt for the same source: reloading would restart it and drop focus.
+    const playing = this.#isActive ? root.querySelector("iframe:not([srcdoc])") : null;
+    if (playing !== null && frame !== null && playing.getAttribute("src") === frame.src) {
+      playing.setAttribute("title", `${label}: ${title}`);
+      return;
+    }
     root.replaceChildren();
     const style = document.createElement("style");
     style.textContent = STYLE;
     root.append(style);
-    const embed = this.#embed;
     if (embed === null) return;
-    const provider = findProvider(embed.provider, this.providers);
-    const label = provider?.label ?? cleanText(embed.siteName, 60) ?? new URL(embed.url).hostname;
-    const title = embed.title ?? label;
-    const frame = embedFrame(embed, this.#frameContext(), this.providers);
     if (frame !== null) {
       root.append(this.#isActive ? this.#frame(frame, label, title) : this.#facade(frame, label, embed));
       return;
@@ -178,6 +192,7 @@ export class MolatEmbed extends ElementBase {
 
   /** The image URL to load after `imageSource`, or null when the shared image policy refuses it. */
   #imageUrl(url: string): string | null {
+    if (this.getAttribute("thumbnails") === "none") return null;
     const source = this.imageSource(url);
     return isSafeImageUrl(source) ? source : null;
   }

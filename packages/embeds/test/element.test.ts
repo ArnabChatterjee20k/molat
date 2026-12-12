@@ -131,6 +131,37 @@ describe("<molat-embed>", () => {
     expect(shadow(proxied).querySelector("img")!.getAttribute("src")).toBe("/img?u=https%3A%2F%2Fi.ytimg.com%2Fvi%2FdQw4w9WgXcQ%2Fhqdefault.jpg");
   });
 
+  it("keeps a playing frame when unfurl data arrives after the click", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    const element = mount(null, { unfurl: "/api/unfurl", src: "https://youtu.be/dQw4w9WgXcQ" });
+    element.activate();
+    const playing = shadow(element).querySelector("iframe")!;
+    expect(shadow(element).activeElement).toBe(playing);
+    answer(new Response(JSON.stringify({ ...matchEmbed("https://youtu.be/dQw4w9WgXcQ"), title: "Late title" })));
+    await vi.waitFor(() => expect(element.embed?.title).toBe("Late title"));
+    expect(shadow(element).querySelector("iframe")).toBe(playing);
+    expect(playing.getAttribute("title")).toBe("YouTube: Late title");
+    expect(shadow(element).activeElement).toBe(playing);
+  });
+
+  it("keeps a playing frame when an attribute changes but its source doesn't", () => {
+    const element = mount(youtube());
+    element.activate();
+    const playing = shadow(element).querySelector("iframe")!;
+    element.setAttribute("widgets", "");
+    element.setAttribute("host", "docs.example.com");
+    expect(shadow(element).querySelector("iframe")).toBe(playing);
+  });
+
+  it("loads no images at all with thumbnails=\"none\"", () => {
+    const facade = mount(youtube(), { thumbnails: "none" });
+    expect(shadow(facade).querySelector("img")).toBeNull();
+    const card = mount({ ...matchEmbed("https://x.com/Interior/status/463440424141459456")!, avatar: "https://pbs.twimg.com/a.jpg", image: "https://pbs.twimg.com/m.jpg" }, { thumbnails: "none" });
+    expect(shadow(card).querySelector("img")).toBeNull();
+    expect(shadow(card).querySelector("a.card")).not.toBeNull();
+  });
+
   it("matches the src attribute and falls back to a link card", () => {
     const element = mount(null, { src: "https://vimeo.com/76979871" });
     expect(element.embed).toMatchObject({ provider: "vimeo", id: "76979871" });
