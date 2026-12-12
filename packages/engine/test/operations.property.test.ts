@@ -16,10 +16,8 @@ import {
   validateDoc,
 } from "../src/index.ts";
 import type { Actor, Block, BlockId, Doc, Inline, Mark, Operation, Selection } from "../src/index.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { parse } from "./doc-text.ts";
-
-/** Property runs: small by default; CI can raise it with ENGINE_PROPERTY_RUNS. */
-const runs = (fallback: number) => Number(process.env.ENGINE_PROPERTY_RUNS) || fallback;
 
 /** A small seeded PRNG, so a failing fast-check seed reproduces exactly. */
 function randomFrom(seed: number) {
@@ -183,7 +181,7 @@ describe("operations (property)", () => {
           doc = next;
         }
       }),
-      { numRuns: runs(200) },
+      { numRuns: propertyRuns() },
     );
   }, 60_000);
 
@@ -210,7 +208,7 @@ describe("operations (property)", () => {
         expect(doc).toEqual(original);
         expectIndexMatches(doc);
       }),
-      { numRuns: runs(200) },
+      { numRuns: propertyRuns() },
     );
   }, 60_000);
 });
@@ -276,7 +274,7 @@ describe("commands (property)", () => {
         }
         expect(state.doc).toEqual(start.doc);
       }),
-      { numRuns: runs(200) },
+      { numRuns: propertyRuns() },
     );
   }, 120_000);
 });
