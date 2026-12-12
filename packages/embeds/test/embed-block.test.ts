@@ -174,6 +174,25 @@ describe("pasting a URL in the editor", () => {
     expect(el.querySelector("a")?.getAttribute("href")).toBe(VIDEO);
   });
 
+  it("selects the embed on a click in its gutter, and leaves a click on its facade to the element", () => {
+    const { el, editor } = mount({ blocks: [paragraph("p", "x"), embed("e")] });
+    const element = el.querySelector("molat-embed") as MolatEmbed;
+    const style = element.shadowRoot!.querySelector("style")!.textContent!;
+    expect(style).toContain(":host([data-block-id]) { padding: 6px; margin: -6px;");
+    expect(style).not.toMatch(/transition: all/);
+
+    const onFacade = new MouseEvent("mousedown", { button: 0, bubbles: true, composed: true, cancelable: true });
+    element.shadowRoot!.querySelector("button")!.dispatchEvent(onFacade);
+    expect(onFacade.defaultPrevented).toBe(false);
+    expect(editor.selection.kind).toBe("text");
+
+    const onGutter = new MouseEvent("mousedown", { button: 0, bubbles: true, composed: true, cancelable: true });
+    element.dispatchEvent(onGutter);
+    expect(onGutter.defaultPrevented).toBe(true);
+    expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["e"] });
+    expect(element.classList.contains("molat-selected")).toBe(true);
+  });
+
   it("mid-sentence, pastes the text as it was copied", () => {
     const { el, editor } = mount({ blocks: [paragraph("p", "see ")] });
     editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: { blockId: "p", offset: 4 }, head: { blockId: "p", offset: 4 } }, addToHistory: false });

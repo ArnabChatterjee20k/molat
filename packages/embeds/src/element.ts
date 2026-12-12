@@ -9,6 +9,9 @@ import { cleanText, htmlTokens } from "./text.ts";
 const STYLE = `
 :host { display: block; --ease-out: cubic-bezier(0.23, 1, 0.32, 1); color-scheme: light dark; }
 :host([hidden]) { display: none; }
+/* In the editor: a gutter around the embed that isn't a control, so a click there selects the block. Layout doesn't move. */
+:host([data-block-id]) { padding: 6px; margin: -6px; border-radius: calc(var(--molat-embed-radius, 12px) + 6px); cursor: default; }
+:host(.molat-selected) { outline: 2px solid var(--molat-embed-focus, Highlight); outline-offset: -2px; }
 .frame { position: relative; width: 100%; overflow: hidden; border-radius: var(--molat-embed-radius, 12px); background: var(--molat-embed-backdrop, #111); }
 .facade { position: absolute; inset: 0; display: block; width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent; color: #fff; font: inherit; text-align: start; cursor: pointer; }
 .facade:focus-visible { outline: 2px solid var(--molat-embed-focus, Highlight); outline-offset: -4px; }

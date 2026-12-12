@@ -86,6 +86,36 @@ describe("defineBlock", () => {
     expect(codeOf(() => createEditor({ blocks: [counter, counter] }))).toBe("invalid_block_definition");
   });
 
+  it("checks a menu entry and fills in its icon", () => {
+    const entry = defineBlock({ ...counterInput, menu: { label: "Counter", command: "insertCounter", args: { count: 1 } } }).menu!;
+    expect(entry).toEqual({ label: "Counter", keywords: [], icon: "C", command: "insertCounter", args: { count: 1 } });
+    expect(Object.isFrozen(entry)).toBe(true);
+    expect(defineBlock({ ...counterInput, menu: { label: "Rule", command: "selectAll" } }).menu!.command).toBe("selectAll");
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const bad: unknown[] = [
+      null,
+      { command: "insertCounter" },
+      { label: "  ", command: "insertCounter" },
+      { label: "x".repeat(81), command: "insertCounter" },
+      { label: "C", command: "nope" },
+      { label: "C", command: "constructor" },
+      { label: "C", command: "insertCounter", keywords: "count" },
+      { label: "C", command: "insertCounter", keywords: Array.from({ length: 21 }, (_, i) => `k${i}`) },
+      { label: "C", command: "insertCounter", keywords: [""] },
+      { label: "C", command: "insertCounter", icon: "toolong" },
+      { label: "C", command: "insertCounter", args: [1] },
+      { label: "C", command: "insertCounter", args: cyclic },
+      { label: "C", command: "insertCounter", args: { count: Number.NaN } },
+      { label: "C", command: "insertCounter", args: { when: new Date(0) } },
+      { label: "C", command: "insertCounter", args: { lookup: new Map() } },
+      { label: "C", command: "insertCounter", keywords: ["count,tally"] },
+    ];
+    bad.forEach((menu, index) => {
+      expect(codeOf(() => defineBlock({ ...counterInput, menu: menu as never })), `bad menu #${index}`).toBe("invalid_block_definition");
+    });
+  });
+
   it("allows the block wherever a paragraph goes, but not as a list's direct child", () => {
     const spec = schemaWithBlocks(defaultSchemaSpec, [counter]);
     expect(spec.topLevel).toContain("counter");

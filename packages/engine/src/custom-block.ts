@@ -2,6 +2,7 @@
 // The definition is plain data plus functions, with no DOM: the view mounts `element`, writers
 // call the serializers, and the editor exposes `commands` to people and agents alike.
 
+import { commandNames } from "./commands.ts";
 import { defaultSchemaSpec } from "./default-schema.ts";
 import { MAX_ATTR_NESTING } from "./json.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Selection } from "./model.ts";
@@ -31,6 +32,20 @@ export interface BlockEdit {
  */
 export type BlockCommand = (context: BlockCommandContext, args: Readonly<Record<string, unknown>>) => Result<BlockEdit>;
 
+/** How a block is offered in the slash menu: picking it runs `command` with `args`. */
+export interface BlockMenuEntry {
+  /** Shown in the menu, e.g. "Poll". At most 80 characters. */
+  readonly label: string;
+  /** Other words that find it when typed after "/", e.g. ["survey", "vote"]. At most 20, each at most 40 characters. */
+  readonly keywords?: readonly string[];
+  /** Short text shown as its icon, e.g. "?" or "▶". At most 4 characters. Defaults to the label's first letter. */
+  readonly icon?: string;
+  /** A command of this block, or a built-in one, that inserts it. */
+  readonly command: string;
+  /** JSON arguments for the command. */
+  readonly args?: Readonly<Record<string, JsonValue>>;
+}
+
 /** What an app passes to `defineBlock`. */
 export interface BlockDefinitionInput {
   /** The block type stored in documents, e.g. "embed". Lower case, digits and "_"; must not be a built-in type. */
@@ -49,6 +64,8 @@ export interface BlockDefinitionInput {
   readonly toInlines?: (block: Block) => readonly Inline[];
   /** Commands that create or change this block, run with `editor.run(name, args)`. */
   readonly commands?: Readonly<Record<string, BlockCommand>>;
+  /** Offers the block in the slash menu. */
+  readonly menu?: BlockMenuEntry;
 }
 
 /** A checked block definition. Make one with `defineBlock`. */
@@ -170,10 +187,44 @@ export function defineBlock(input: BlockDefinitionInput): BlockDefinition {
     if (typeof command !== "function") invalid(`Command "${name}" of block "${type}" is not a function.`, "Pass a function (context, args) => Result<BlockEdit>.");
     commands.set(name, command);
   }
+  const menu = input.menu === undefined ? undefined : checkMenu(type, input.menu, commands);
   return Object.freeze({
     ...input,
+    ...(menu ? { menu } : {}),
     spec: Object.freeze({ ...spec, attrs: Object.freeze(attrs) }),
     commands,
+  });
+}
+
+const isShortText = (value: unknown, max: number): value is string => typeof value === "string" && value.trim() !== "" && value.length <= max;
+
+/** Checks a menu entry and returns a frozen copy. */
+function checkMenu(type: string, menu: BlockMenuEntry, commands: ReadonlyMap<string, BlockCommand>): BlockMenuEntry {
+  if (typeof menu !== "object" || menu === null) invalid(`The menu entry of block "${type}" is not an object.`, "Pass menu: { label, command }.");
+  if (!isShortText(menu.label, 80)) invalid(`The menu label of block "${type}" is not 1 to 80 characters of text.`, 'Pass a short label, e.g. "Poll".');
+  const keywords = menu.keywords ?? [];
+  // No commas: the slash menu passes keywords as one comma-separated attribute.
+  if (!Array.isArray(keywords) || keywords.length > 20 || !keywords.every((keyword) => isShortText(keyword, 40) && !keyword.includes(","))) {
+    invalid(`The menu keywords of block "${type}" are not a list of up to 20 short words without commas.`, 'Pass e.g. keywords: ["survey", "vote"].');
+  }
+  if (menu.icon !== undefined && !isShortText(menu.icon, 4)) invalid(`The menu icon of block "${type}" is not 1 to 4 characters.`, 'Pass a short glyph, e.g. "?".');
+  if (typeof menu.command !== "string" || (!commands.has(menu.command) && !(commandNames as readonly string[]).includes(menu.command))) {
+    invalid(`The menu command ${JSON.stringify(menu.command)} of block "${type}" is not one of its commands or a built-in one.`, "Name a command from the block's commands.");
+  }
+  const args = menu.args ?? {};
+  if (typeof args !== "object" || args === null || Array.isArray(args) || !isJsonValue(args)) invalid(`The menu args of block "${type}" are not a JSON object.`, "Pass args as a plain JSON object.");
+  let copied: Record<string, JsonValue>;
+  try {
+    copied = JSON.parse(JSON.stringify(args)) as Record<string, JsonValue>;
+  } catch {
+    return invalid(`The menu args of block "${type}" are not JSON.`, "Pass args as a plain JSON object.");
+  }
+  return Object.freeze({
+    label: menu.label,
+    keywords: Object.freeze([...keywords]),
+    icon: menu.icon ?? Array.from(menu.label.trim())[0]!,
+    command: menu.command,
+    args: Object.freeze(copied),
   });
 }
 
