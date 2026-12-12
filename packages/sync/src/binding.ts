@@ -29,7 +29,7 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { readPeerAttrs } from "./peer-json.ts";
+import { readPeerAttrs, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
@@ -685,7 +685,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (ops.length === 0) return;
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
-      for (const op of ops) applyOne(op);
+      // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
+      for (const op of ops) applyOne(wellFormedOperation(op));
     }, origin ?? null);
   };
 

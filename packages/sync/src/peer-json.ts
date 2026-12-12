@@ -6,7 +6,7 @@
 // local values go through the same reader before they are stored.
 
 import * as Y from "yjs";
-import type { Attrs } from "@molat/engine";
+import type { Attrs, Block, Inline, Mark, Operation } from "@molat/engine";
 
 /**
  * Caps: nesting depth of any attrs value, values counted over one attrs object, and the size of
@@ -58,6 +58,73 @@ const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\
 /** `text` with each lone surrogate replaced by U+FFFD, as Yjs's TextEncoder writes it. */
 export function wellFormed(text: string): string {
   return text.replace(loneSurrogate, "\uFFFD");
+}
+
+/**
+ * `op` with every block id, type, mark type and text well-formed (see `wellFormed`), as Yjs
+ * stores them. Lengths don't change, so offsets still hold. Attrs are left to `readPeerAttrs`.
+ */
+export function wellFormedOperation(op: Operation): Operation {
+  switch (op.type) {
+    case "insert_inline":
+      return { ...op, blockId: wellFormed(op.blockId), inlines: op.inlines.map(wellFormedInline) };
+    case "add_mark":
+      return { ...op, blockId: wellFormed(op.blockId), mark: wellFormedMark(op.mark) };
+    case "remove_mark":
+      return { ...op, blockId: wellFormed(op.blockId), markType: wellFormed(op.markType) };
+    case "insert_block":
+      return { ...op, parentId: op.parentId === null ? null : wellFormed(op.parentId), block: wellFormedBlock(op.block) };
+    case "move_block":
+      return { ...op, blockId: wellFormed(op.blockId), parentId: op.parentId === null ? null : wellFormed(op.parentId) };
+    case "set_block":
+      return { ...op, blockId: wellFormed(op.blockId), ...(op.blockType === undefined ? {} : { blockType: wellFormed(op.blockType) }) };
+    case "split_block":
+      return {
+        ...op,
+        blockId: wellFormed(op.blockId),
+        newBlockId: wellFormed(op.newBlockId),
+        ...(op.newBlockType === undefined ? {} : { newBlockType: wellFormed(op.newBlockType) }),
+      };
+    case "merge_block":
+      return { ...op, blockId: wellFormed(op.blockId), intoBlockId: wellFormed(op.intoBlockId) };
+    case "remove_inline":
+    case "remove_block":
+      return { ...op, blockId: wellFormed(op.blockId) };
+  }
+}
+
+function wellFormedMark(mark: Mark): Mark {
+  return { ...mark, type: wellFormed(mark.type) };
+}
+
+function wellFormedInline(inline: Inline): Inline {
+  const marks = inline.marks === undefined ? {} : { marks: inline.marks.map(wellFormedMark) };
+  return "text" in inline ? { ...inline, text: wellFormed(inline.text), ...marks } : { ...inline, type: wellFormed(inline.type), ...marks };
+}
+
+/** Written with an explicit stack, so any nesting depth works. */
+function wellFormedBlock(root: Block): Block {
+  // Children are rebuilt bottom-up: each block is visited once to queue its children, once to build it.
+  const built = new Map<Block, Block>();
+  const stack: Array<{ block: Block; isQueued: boolean }> = [{ block: root, isQueued: false }];
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    const { block } = top;
+    if (!top.isQueued && block.children !== undefined) {
+      top.isQueued = true;
+      for (const child of block.children) stack.push({ block: child, isQueued: false });
+      continue;
+    }
+    stack.pop();
+    built.set(block, {
+      ...block,
+      id: wellFormed(block.id),
+      type: wellFormed(block.type),
+      ...(block.content === undefined ? {} : { content: block.content.map(wellFormedInline) }),
+      ...(block.children === undefined ? {} : { children: block.children.map((child) => built.get(child)!) }),
+    });
+  }
+  return built.get(root)!;
 }
 
 function defineKey(object: Record<string, unknown>, key: string, value: unknown): void {
