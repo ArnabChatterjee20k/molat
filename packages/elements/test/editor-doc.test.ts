@@ -24,11 +24,10 @@ function editor(setup: (element: MolatEditor) => void = () => {}): MolatEditor {
 
 const shown = (element: MolatEditor) => element.view?.dom.textContent ?? null;
 
-const calloutSchema = () =>
+const listItemSchema = () =>
   createSchema({
     ...defaultSchemaSpec,
-    blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
-    topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+    topLevel: [...defaultSchemaSpec.topLevel, "list_item"],
   });
 
 /** A read-through proxy over every object in `value`, like a framework's reactive state. */
@@ -227,7 +226,7 @@ describe("<molat-editor> with no controller", () => {
     element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
     element.value = "{not json";
     element.value = "x".repeat(MAX_VALUE_LENGTH + 1);
-    element.doc = { blocks: [{ id: "p1", type: "no-such-block" }] } as unknown as Doc;
+    element.doc = { blocks: [{ id: "p1", type: "paragraph" }] } as unknown as Doc;
     element.setAttribute("value", "[]");
     expect(errors).toEqual(["invalid_value", "too_large", "schema_violation", "invalid_value"]);
     expect(shown(element)).toBe("kept");
@@ -250,13 +249,12 @@ describe("<molat-editor> with no controller", () => {
   it("loads a value attribute again with a schema set after it, while the document is unedited", () => {
     const schema = createSchema({
       ...defaultSchemaSpec,
-      blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
-      topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+      topLevel: [...defaultSchemaSpec.topLevel, "list_item"],
     });
-    const callout: Doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "note" }] }] };
-    document.body.innerHTML = `<molat-editor value='${JSON.stringify(callout)}'></molat-editor><molat-editor value='${JSON.stringify(paragraphs("plain"))}'></molat-editor>`;
+    const listItem: Doc = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "note" }] }] }] };
+    document.body.innerHTML = `<molat-editor value='${JSON.stringify(listItem)}'></molat-editor><molat-editor value='${JSON.stringify(paragraphs("plain"))}'></molat-editor>`;
     const [failed, loaded] = document.querySelectorAll("molat-editor");
-    expect(failed!.controller).toBeNull(); // the default schema has no callout
+    expect(failed!.controller).toBeNull(); // the default schema has no top-level list_item
     failed!.schema = schema;
     expect(shown(failed!)).toBe("note");
     loaded!.schema = schema;
@@ -346,14 +344,13 @@ describe("<molat-editor> with no controller", () => {
   it("loads doc or value set before it joins the page with the schema, in whatever order they were set", () => {
     const schema = createSchema({
       ...defaultSchemaSpec,
-      blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
-      topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+      topLevel: [...defaultSchemaSpec.topLevel, "list_item"],
     });
-    const callout: Doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "note" }] }] };
+    const listItem: Doc = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "note" }] }] }] };
     const errors: string[] = [];
     const element = editor((element) => {
       element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
-      element.doc = callout; // React 19 sets props in JSX order
+      element.doc = listItem; // React 19 sets props in JSX order
       element.schema = schema;
     });
     expect(errors).toEqual([]);
@@ -380,12 +377,11 @@ describe("<molat-editor> with no controller", () => {
 
   it("doesn't bring back a document that failed to load once the user has edited, when the schema changes", () => {
     const element = editor((element) => (element.doc = paragraphs("A")));
-    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "B" }] }] } as Doc; // fails: no callout
+    element.doc = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "B" }] }] }] } as Doc; // fails: no top-level list_item
     typeInto(element, "!");
     element.schema = createSchema({
       ...defaultSchemaSpec,
-      blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
-      topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+      topLevel: [...defaultSchemaSpec.topLevel, "list_item"],
     });
     expect(shown(element)).toBe("!A");
   });
@@ -393,9 +389,9 @@ describe("<molat-editor> with no controller", () => {
   it("loads a new doc set just before the schema it needs, even after the user edited", () => {
     const element = editor((element) => (element.doc = paragraphs("old")));
     typeInto(element, "!");
-    const next = { blocks: [{ id: "c1", type: "callout", content: [{ text: "next" }] }] } as Doc;
+    const next = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "next" }] }] }] } as Doc;
     element.doc = next; // doc={next} schema={nextSchema}, in template order
-    element.schema = calloutSchema();
+    element.schema = listItemSchema();
     expect(shown(element)).toBe("next");
   });
 
@@ -414,25 +410,25 @@ describe("<molat-editor> with no controller", () => {
 
   it("moves an unedited document to a new schema even when the failed one still doesn't fit it", () => {
     const element = editor((element) => (element.doc = paragraphs("D1")));
-    element.doc = { blocks: [{ id: "x", type: "no-such-block" }] } as unknown as Doc;
-    const schema = calloutSchema();
+    element.doc = { blocks: [{ id: "x", type: "paragraph" }] } as unknown as Doc;
+    const schema = listItemSchema();
     element.schema = schema;
     expect(shown(element)).toBe("D1");
     expect((element.controller as Editor).schema).toBe(schema);
   });
 
   it("keeps edits when the doc or value a schema change loaded is set again", () => {
-    const next = { blocks: [{ id: "c1", type: "callout", content: [{ text: "next" }] }] } as Doc;
+    const next = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "next" }] }] }] } as Doc;
     const byDoc = editor((element) => (element.doc = paragraphs("old")));
     byDoc.doc = next; // fails until the schema arrives
-    byDoc.schema = calloutSchema();
+    byDoc.schema = listItemSchema();
     typeInto(byDoc, "!");
     byDoc.doc = next; // a host re-setting the same object
     expect(shown(byDoc)).toBe("!next");
 
     const byValue = editor((element) => (element.value = JSON.stringify(paragraphs("old"))));
     byValue.setAttribute("value", JSON.stringify(next));
-    byValue.schema = calloutSchema();
+    byValue.schema = listItemSchema();
     typeInto(byValue, "!");
     byValue.setAttribute("value", JSON.stringify(next));
     expect(shown(byValue)).toBe("!next");
@@ -449,8 +445,8 @@ describe("<molat-editor> with no controller", () => {
   });
 
   it("reports a schema that rejects the shown, unedited document once", () => {
-    const element = editor((element) => (element.schema = calloutSchema()));
-    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "note" }] }] } as Doc;
+    const element = editor((element) => (element.schema = listItemSchema()));
+    element.doc = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "note" }] }] }] } as Doc;
     const errors: string[] = [];
     element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
     element.schema = createSchema(defaultSchemaSpec);
@@ -476,64 +472,63 @@ describe("<molat-editor> with no controller", () => {
   });
 
   it("loads the doc the host asked for last once a schema fits it, after a schema that fit neither", () => {
-    const withBlocks = (...types: string[]) =>
+    const withTopLevel = (...types: string[]) =>
       createSchema({
         ...defaultSchemaSpec,
-        blocks: { ...defaultSchemaSpec.blocks, ...Object.fromEntries(types.map((type) => [type, defaultSchemaSpec.blocks.paragraph!])) },
         topLevel: [...defaultSchemaSpec.topLevel, ...types],
       });
-    const element = editor((element) => (element.schema = withBlocks("callout")));
-    element.doc = { blocks: [{ id: "a", type: "callout", content: [{ text: "A" }] }] } as Doc;
-    element.doc = { blocks: [{ id: "b", type: "aside", content: [{ text: "B" }] }] } as Doc; // fails
+    const element = editor((element) => (element.schema = withTopLevel("list_item")));
+    element.doc = { blocks: [{ id: "a", type: "list_item", children: [{ id: "ap", type: "paragraph", content: [{ text: "A" }] }] }] } as Doc;
+    element.doc = { blocks: [{ id: "b", type: "task_item", children: [{ id: "bp", type: "paragraph", content: [{ text: "B" }] }] }] } as Doc; // fails
     const errors: string[] = [];
     element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
-    element.schema = withBlocks(); // fits neither: one error, for B
+    element.schema = withTopLevel(); // fits neither: one error, for B
     expect(errors).toEqual(["schema_violation"]);
-    element.schema = withBlocks("callout", "aside");
+    element.schema = withTopLevel("list_item", "task_item");
     expect(shown(element)).toBe("B");
   });
 
   it("keeps a doc a molat-error listener loads during a schema change", () => {
     const element = editor((element) => (element.doc = paragraphs("D1")));
-    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc; // fails
+    element.doc = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "C" }] }] }] } as Doc; // fails
     element.addEventListener("molat-error", () => (element.doc = paragraphs("fallback")));
-    element.schema = createSchema({ ...defaultSchemaSpec }); // still no callout
+    element.schema = createSchema({ ...defaultSchemaSpec }); // still no top-level list_item
     expect(shown(element)).toBe("fallback");
   });
 
   it("forgets a failed doc once the host sets the shown one back, so a later schema doesn't bring it back", () => {
-    const callout = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    const listItem = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "C" }] }] }] } as Doc;
     const original = paragraphs("A");
     const byDoc = editor((element) => (element.doc = original));
-    byDoc.doc = callout; // fails
+    byDoc.doc = listItem; // fails
     byDoc.doc = JSON.parse(JSON.stringify(original)) as Doc; // the host reverts its state
-    byDoc.schema = calloutSchema();
+    byDoc.schema = listItemSchema();
     expect(shown(byDoc)).toBe("A");
 
     const json = JSON.stringify(original);
     const byValue = editor((element) => (element.value = json));
-    byValue.value = JSON.stringify(callout); // fails
+    byValue.value = JSON.stringify(listItem); // fails
     byValue.value = JSON.stringify(byValue.doc); // the shown document, as JSON
-    byValue.schema = calloutSchema();
+    byValue.schema = listItemSchema();
     expect(shown(byValue)).toBe("A");
   });
 
   it("keeps a doc a molat-error listener loads by changing the schema", () => {
     const element = editor((element) => (element.doc = paragraphs("D1")));
-    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc; // fails
+    element.doc = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "C" }] }] }] } as Doc; // fails
     let isWidened = false;
     element.addEventListener("molat-error", () => {
       if (isWidened) return;
       isWidened = true;
-      element.schema = calloutSchema();
+      element.schema = listItemSchema();
     });
-    element.schema = createSchema({ ...defaultSchemaSpec }); // still no callout: the listener widens it
+    element.schema = createSchema({ ...defaultSchemaSpec }); // still no top-level list_item: the listener widens it
     expect(shown(element)).toBe("C");
   });
 
   it("doesn't loop when a molat-error listener sets the failing doc again", () => {
     const element = editor((element) => (element.doc = paragraphs("kept")));
-    const failing = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    const failing = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "C" }] }] }] } as Doc;
     let errors = 0;
     element.addEventListener("molat-error", () => {
       errors++;
@@ -548,13 +543,13 @@ describe("<molat-editor> with no controller", () => {
     const element = editor((element) => (element.doc = paragraphs("kept")));
     const errors: string[] = [];
     element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
-    const failing = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    const failing = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "C" }] }] }] } as Doc;
     element.doc = failing;
     element.doc = failing; // a host re-rendering
     element.value = JSON.stringify(failing);
     element.value = JSON.stringify(failing); // Vue sets value on every render
     expect(errors).toEqual(["schema_violation", "schema_violation"]);
-    element.schema = calloutSchema();
+    element.schema = listItemSchema();
     expect(shown(element)).toBe("C");
   });
 
@@ -562,9 +557,9 @@ describe("<molat-editor> with no controller", () => {
     const element = editor((element) => (element.doc = paragraphs("D1")));
     const errors: string[] = [];
     element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
-    const failing = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    const failing = { blocks: [{ id: "c1", type: "list_item", children: [{ id: "c1p", type: "paragraph", content: [{ text: "C" }] }] }] } as Doc;
     element.doc = failing;
-    element.schema = createSchema({ ...defaultSchemaSpec }); // still no callout: the shown doc reloads quietly
+    element.schema = createSchema({ ...defaultSchemaSpec }); // still no top-level list_item: the shown doc reloads quietly
     element.doc = failing; // a ref callback re-running
     element.doc = failing;
     expect(errors).toEqual(["schema_violation", "schema_violation"]);
@@ -575,7 +570,7 @@ describe("<molat-editor> with no controller", () => {
     const a = paragraphs("a");
     const element = editor((element) => (element.doc = a));
     typeInto(element, "bc"); // not reported yet
-    element.doc = { blocks: [{ id: "x", type: "no-such-block" }] } as unknown as Doc; // fails
+    element.doc = { blocks: [{ id: "x", type: "paragraph" }] } as unknown as Doc; // fails
     element.doc = a; // the host's error handler restores its previous state
     expect(shown(element)).toBe("bca");
   });

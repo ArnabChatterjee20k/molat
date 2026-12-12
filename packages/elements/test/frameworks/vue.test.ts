@@ -117,7 +117,7 @@ describe("<molat-editor> in Vue 3", () => {
   it("reports a bad value once, however often the parent re-renders and sets it again", async () => {
     const count = ref(0);
     const errors: string[] = [];
-    mount(createApp(() => h("div", { "data-count": count.value }, [h("molat-editor", { value: '{"blocks":[{"id":"x","type":"nope"}]}', "onMolat-error": (event: CustomEvent<{ code: string }>) => errors.push(event.detail.code) })])));
+    mount(createApp(() => h("div", { "data-count": count.value }, [h("molat-editor", { value: '{"blocks":[{"id":"x","type":"paragraph"}]}', "onMolat-error": (event: CustomEvent<{ code: string }>) => errors.push(event.detail.code) })])));
     count.value++;
     await nextTick();
     count.value++;
