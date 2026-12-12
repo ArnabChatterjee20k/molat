@@ -25,7 +25,7 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | `doc` | none | The document shown. A new document replaces the editor's content and history. |
 | `value` | `value` | The document as Molat JSON, up to 4M characters (`MAX_VALUE_LENGTH`). Pass a larger document as `doc`. |
 | `controller` | none | Your own `EditorController`. Setting a new one mounts a new view. |
-| `schema` | none | The schema for the element's own editor. Read when it loads a `doc` or `value`; a document that failed to load, or is still unedited, loads again when the schema changes. |
+| `schema` | none | The schema for the element's own editor. Read when it loads a `doc` or `value`. A new schema reloads the document while it's unedited, or one that failed to load if nothing was typed since, so `doc` and `schema` can be set in either order. |
 | `viewOptions` | none | `@molat/view` options (renderers, keymap, input rules). Read when the view mounts. |
 | `docChangeDelay` | `doc-change-delay` | Milliseconds the document must stay unchanged before `molat-doc-change`. Default 300. The property wins over the attribute. |
 | `backend` | none | Coming with #104. Set it the same way as `controller`. |
@@ -33,12 +33,12 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 | Event | `detail` | When |
 |---|---|---|
 | `molat-change` | `EditorChange` | After every transaction: typing, commands, remote and agent edits. |
-| `molat-doc-change` | `{ doc }` | Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts with a change still pending. |
+| `molat-doc-change` | `{ doc }` | Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts with a change still pending, unless you load a new document (that drops the pending change). |
 | `molat-error` | `{ code, message }` | A `doc` or `value` the element can't load (`invalid_value`, `too_large`, or the engine's codes such as `schema_violation` and `too_deep`). It keeps showing what it showed. |
 
 The element renders its document by itself, so **typing never re-renders your component**. Listening to `molat-change` doesn't either, unless your handler sets state.
 
-**A controlled document is debounced.** Keep the document from `molat-doc-change` in state and pass it back as `doc`: the element recognises its own report (the same object, or a copy with the same content, which is what Vue's `ref()` and Svelte's `$state` give back) and leaves the editor and the caret alone. Setting the same `doc` object again (a parent re-rendering) is ignored too. Any other document replaces the content and the undo history. So to throw away edits, pass a document that differs from the last one reported, such as the one you started with: one with the same content as that report reads as the report coming back.
+**A controlled document is debounced.** Keep the document from `molat-doc-change` in state and pass it back as `doc`: the element recognises its own report (the same object, or a copy with the same content, which is what Vue's `ref()` and Svelte's `$state` give back) and leaves the editor and the caret alone. Setting the same `doc` object again (a parent re-rendering) is ignored too. Any other document replaces the content and the undo history. So to throw away edits, pass a document that differs from the last one reported, such as the one you started with: one with the same content as that report reads as the report coming back. Before the first report, the document you started with is still the last one set, so pass a copy of it.
 
 Properties set before the element is defined are kept: Svelte, Vue `.prop` and plain scripts can set `doc` on the tag first. React 19 can't: on an undefined tag it writes `doc="[object Object]"` as an attribute instead. So in React, import `@molat/elements` (statically, as the examples do) before the tag renders. If you load it lazily with `defineElements()` from `@molat/elements/define`, render the tag only once that promise resolves.
 
@@ -98,7 +98,7 @@ export function ServerRenderedEditor({ doc, onDocChange }: { doc: Doc; onDocChan
 }
 ```
 
-A server component can render `<molat-editor>` directly. Only the component that sets `doc` needs `"use client"`. To show the document before any script runs, render `value={JSON.stringify(doc)}` instead: it's an attribute, so it's in the HTML.
+A server component can render `<molat-editor>` directly. Only the component that sets `doc` needs `"use client"`. Or render `value={JSON.stringify(doc)}` instead: it's an attribute, so the document is in the HTML and loads when the element upgrades, with no ref callback.
 
 **React 18** sets every prop as an attribute and doesn't listen for custom events, and it ignores a cleanup returned from a ref callback. Use a ref and an effect instead. This is untested here, since the repo tests React 19:
 

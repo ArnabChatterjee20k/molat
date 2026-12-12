@@ -39,7 +39,7 @@ function hasSameContent(a: unknown, b: unknown): boolean {
 export interface MolatEditorEventMap {
   /** After every applied transaction: typing, commands, remote and agent edits. */
   "molat-change": CustomEvent<EditorChange>;
-  /** Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts (leaving the page, a new controller) with a change pending. */
+  /** Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts (leaving the page, a new controller) with a change pending; loading a new document drops it. */
   "molat-doc-change": CustomEvent<{ readonly doc: Doc }>;
   /** A `doc` or `value` it couldn't load; it keeps showing what it showed. Codes: invalid_value, too_large, and the engine's (schema_violation, too_deep, …). */
   "molat-error": CustomEvent<{ readonly code: string; readonly message: string }>;
@@ -67,8 +67,13 @@ export class MolatEditor extends ElementBase {
   /** The last `doc` object set: a host re-rendering with the same object doesn't reset the edits. */
   #lastDocSet: Doc | null = null;
   #lastValue: string | null = null;
-  /** What the own editor was last asked to show, so a new schema can load it again. */
-  #source: { readonly doc: Doc | undefined } | null = null;
+  /**
+   * What the own editor was last asked to show, so a new schema can load it again: whether it loaded,
+   * and if not, the document shown when it failed (a retry is safe while that's still shown).
+   */
+  #source: { readonly doc: Doc | undefined; isLoaded: boolean; readonly failedOver: Doc | null } | null = null;
+  /** The last document the own editor loaded, to move it to a new schema when a failed one still fails. */
+  #loadedSource: { readonly doc: Doc | undefined } | null = null;
   /** The own editor's document when it was made: while it's unchanged, a new schema reloads the source. */
   #ownInitialDoc: Doc | null = null;
   /** Whether the element has joined a page: until then, `doc` and `value` wait for `schema`. */
@@ -120,6 +125,8 @@ export class MolatEditor extends ElementBase {
     const isSameObject = doc === this.#lastDocSet;
     this.#lastDocSet = doc;
     if (isSameObject || doc === this.#ownController?.doc || doc === this.#lastReportedDoc) return;
+    // Recorded again below once it loads: a document that failed can be set again to retry.
+    this.#lastDocSet = null;
     // Vue's ref() and Svelte's $state hand back a proxied copy: the same content is nothing to load.
     const own = this.#ownController?.doc;
     try {
@@ -128,7 +135,10 @@ export class MolatEditor extends ElementBase {
       this.#fail("invalid_value", "A doc is a Molat document: { blocks: [...] }.");
       return;
     }
-    if (this.#loadOwnDoc(doc)) this.#lastValue = null;
+    if (this.#loadOwnDoc(doc)) {
+      this.#lastDocSet = doc;
+      this.#lastValue = null;
+    }
   }
 
   /**
@@ -177,7 +187,8 @@ export class MolatEditor extends ElementBase {
 
   /**
    * The schema for the element's own editor. Read when that editor is made (a new `doc` or `value`);
-   * the last document asked for is loaded again with the new schema while the editor is unedited.
+   * the last document asked for is loaded again with the new schema while the editor is unedited, or
+   * when it failed to load and nothing was typed since.
    */
   get schema(): Schema | undefined {
     return this.#schema;
@@ -187,8 +198,15 @@ export class MolatEditor extends ElementBase {
     if (schema === this.#schema) return;
     this.#schema = schema;
     const source = this.#source;
-    // Unedited: no user work to lose. Once edited, a failed document stays failed.
-    if (source && (this.#ownController === null || this.#ownController.doc === this.#ownInitialDoc)) this.#loadOwnDoc(source.doc);
+    if (!source) return;
+    const shown = this.#ownController?.doc ?? null;
+    const isUnedited = shown === null || shown === this.#ownInitialDoc;
+    // A failed document, with no edits since it failed (a host sets doc, then the schema it needs).
+    const isRetryable = !source.isLoaded && shown === source.failedOver;
+    if (!isUnedited && !isRetryable) return; // the user's edits win; the schema waits for the next document
+    if (this.#loadOwnDoc(source.doc) || !isUnedited || this.#loadedSource === null) return;
+    // Still failing: move what is shown to the new schema, and keep the failed document for the next one.
+    if (this.#loadOwnDoc(this.#loadedSource.doc)) this.#source = { ...source, failedOver: this.#ownController!.doc };
   }
 
   /** Read when the view mounts (a new controller, or joining the page); later changes wait for the next mount. */
@@ -267,8 +285,11 @@ export class MolatEditor extends ElementBase {
 
   /** Gives the own editor `doc` (or an empty one). Returns false (after `molat-error`) when the engine refuses it. */
   #loadOwnDoc(doc: Doc | undefined): boolean {
-    this.#source = { doc };
+    const source = { doc, isLoaded: false, failedOver: this.#ownController?.doc ?? null };
+    this.#source = source;
     if (!this.#makeOwnEditor(doc)) return false;
+    source.isLoaded = true;
+    this.#loadedSource = { doc };
     this.#ownInitialDoc = this.#ownController!.doc;
     this.#lastReportedDoc = null;
     // The host replaced the content, so a change it hasn't been told about no longer matters.
@@ -281,7 +302,7 @@ export class MolatEditor extends ElementBase {
     try {
       editor = createEditor({ ...(doc !== undefined ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
     } catch (error) {
-      const { code, message } = error as { code?: unknown; message?: unknown };
+      const { code, message } = (typeof error === "object" && error !== null ? error : {}) as { code?: unknown; message?: unknown };
       this.#fail(typeof code === "string" ? code : "invalid_value", typeof message === "string" ? message : "The document can't be loaded.");
       return false;
     }

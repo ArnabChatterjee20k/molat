@@ -24,6 +24,13 @@ function editor(setup: (element: MolatEditor) => void = () => {}): MolatEditor {
 
 const shown = (element: MolatEditor) => element.view?.dom.textContent ?? null;
 
+const calloutSchema = () =>
+  createSchema({
+    ...defaultSchemaSpec,
+    blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
+    topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+  });
+
 /** A read-through proxy over every object in `value`, like a framework's reactive state. */
 function deepProxy<T>(value: T): T {
   if (typeof value !== "object" || value === null) return value;
@@ -324,6 +331,37 @@ describe("<molat-editor> with no controller", () => {
       topLevel: [...defaultSchemaSpec.topLevel, "callout"],
     });
     expect(shown(element)).toBe("!A");
+  });
+
+  it("loads a new doc set just before the schema it needs, even after the user edited", () => {
+    const element = editor((element) => (element.doc = paragraphs("old")));
+    typeInto(element, "!");
+    const next = { blocks: [{ id: "c1", type: "callout", content: [{ text: "next" }] }] } as Doc;
+    element.doc = next; // doc={next} schema={nextSchema}, in template order
+    element.schema = calloutSchema();
+    expect(shown(element)).toBe("next");
+  });
+
+  it("reports a doc that throws null when read with molat-error", () => {
+    const element = editor();
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    const hostile = {
+      get blocks() {
+        throw null;
+      },
+    } as unknown as Doc;
+    expect(() => (element.doc = hostile)).not.toThrow();
+    expect(errors).toEqual(["invalid_value"]);
+  });
+
+  it("moves an unedited document to a new schema even when the failed one still doesn't fit it", () => {
+    const element = editor((element) => (element.doc = paragraphs("D1")));
+    element.doc = { blocks: [{ id: "x", type: "no-such-block" }] } as unknown as Doc;
+    const schema = calloutSchema();
+    element.schema = schema;
+    expect(shown(element)).toBe("D1");
+    expect((element.controller as Editor).schema).toBe(schema);
   });
 
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
