@@ -1,7 +1,7 @@
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { Access } from "../src/auth.ts";
 import { createMetrics } from "../src/metrics.ts";
@@ -201,5 +201,55 @@ describe("Room", () => {
     expect(reloaded.doc.getText("body").toString()).toBe("kept");
     room.leave(editor);
     await room.close();
+  });
+
+  it("keeps retrying the final flush until it succeeds instead of dropping the edits", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createMemoryStore();
+      let failures = 8;
+      const flaky = {
+        ...store,
+        async appendUpdate(documentId: string, update: Uint8Array) {
+          if (failures-- > 0) throw new Error("database unavailable");
+          return store.appendUpdate(documentId, update);
+        },
+      };
+      const room = await Room.load("doc", flaky, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, createMetrics());
+      const editor = fakePeer("edit");
+      room.join(editor);
+      room.receive(editor, updateMessage(textEdit("typed before leaving")));
+      room.leave(editor);
+
+      const closed = room.close();
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      await closed;
+      const reloaded = await Room.load("doc", store, options, createMetrics());
+      expect(reloaded.doc.getText("body").toString()).toBe("typed before leaving");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives up on the final flush at the shutdown deadline and reports the failure", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createMemoryStore();
+      const metrics = createMetrics();
+      const broken = { ...store, appendUpdate: async () => Promise.reject(new Error("database unavailable")) };
+      const room = await Room.load("doc", broken, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, metrics);
+      const editor = fakePeer("edit");
+      room.join(editor);
+      room.receive(editor, updateMessage(textEdit("cannot be saved")));
+      room.leave(editor);
+
+      const closed = room.close(Date.now() + 5_000);
+      const outcome = expect(closed).rejects.toThrow("database unavailable");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await outcome;
+      expect(metrics.persistFailures).toBeGreaterThan(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

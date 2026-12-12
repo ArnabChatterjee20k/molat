@@ -1,7 +1,7 @@
 // Runs against real Postgres and MinIO. Start them with deploy/compose, then set MOLAT_TEST_DATABASE_URL
 // (and MOLAT_TEST_S3_* if not using the compose defaults). Skipped when MOLAT_TEST_DATABASE_URL is unset.
 import { randomUUID } from "node:crypto";
-import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import postgres, { type Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -126,7 +126,7 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     source.on("update", (update: Uint8Array) => captured.push(update));
     source.getText("body").insert(0, "in the snapshot");
     await store.appendUpdate(documentId, captured.shift()!);
-    await store.compact(documentId, Y.encodeStateAsUpdate(source));
+    await store.compact(documentId, Y.encodeStateAsUpdate(source), null);
     source.getText("body").insert(0, "after it, ");
     source.getMap("meta").set("title", "Loaded");
     for (const update of captured.splice(0)) await store.appendUpdate(documentId, update);
@@ -141,5 +141,52 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     expect(contentOf(reader.doc)).toEqual({ body: "after it, in the snapshot", meta: { title: "Loaded" } });
     expect(Y.encodeStateVector(reader.doc)).toEqual(Y.encodeStateVector(source));
     await reader.close();
+  });
+
+  it("keeps every writer's edits when two servers compact the same document", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const [first, second] = [await startServer(), await startServer()];
+    const alice = connect(first.base, documentId, "alice");
+    const bob = connect(second.base, documentId, "bob");
+    await Promise.all([alice.synced, bob.synced]);
+    alice.doc.getText("body").insert(0, "from alice ");
+    bob.doc.getMap("meta").set("from", "bob");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    // Each server snapshots only what it holds in memory when its last client leaves.
+    await alice.close();
+    await first.server.close();
+    await bob.close();
+    await second.server.close();
+
+    const third = await startServer();
+    const reader = connect(third.base, documentId, "reader", "read");
+    await reader.synced;
+    expect(contentOf(reader.doc)).toEqual({ body: "from alice ", meta: { from: "bob" } });
+    await reader.close();
+  });
+
+  it("compacts again after a crash left a snapshot object that nothing points to", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "first");
+    await store.appendUpdate(documentId, Y.encodeStateAsUpdate(source));
+    const version = await store.compact(documentId, Y.encodeStateAsUpdate(source), null);
+    // What a crash between the upload and the pointer commit leaves behind, under the versions a retry could pick.
+    for (const orphan of [version + 1, version + 2]) {
+      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, orphan), Body: new Uint8Array([0, 0]) }));
+    }
+
+    source.getText("body").insert(5, " and second");
+    await store.appendUpdate(documentId, Y.encodeStateAsUpdate(source));
+    await store.compact(documentId, Y.encodeStateAsUpdate(source), version);
+
+    const stored = await store.load(documentId);
+    const loaded = new Y.Doc();
+    Y.applyUpdate(loaded, stored.snapshot!);
+    for (const update of stored.updates) Y.applyUpdate(loaded, update);
+    expect(loaded.getText("body").toString()).toBe("first and second");
+    expect(stored.updates).toHaveLength(0);
   });
 });

@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { canEdit, type Authorization } from "./auth.ts";
-import type { DocumentStore } from "./document-store.ts";
+import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countRejection, type Metrics } from "./metrics.ts";
 
@@ -17,6 +17,9 @@ export const closeCode = {
   authorizationExpired: 4401,
   readOnly: 4403,
 } as const;
+
+/** Longest wait between retries of a closing room's flush. */
+const maxCloseRetryDelayMs = 5_000;
 
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
 export interface Peer {
@@ -48,14 +51,17 @@ export class Room {
   /** Store writes for this document, run one at a time. */
   private storeQueue: Promise<void> = Promise.resolve();
   private updatesSinceSnapshot: number;
+  private snapshotVersion: number | null;
   private isClosed = false;
+  private closing: Promise<void> | undefined;
+  private closeDeadline = Number.POSITIVE_INFINITY;
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
     const doc = new Y.Doc();
     if (stored.snapshot) Y.applyUpdate(doc, stored.snapshot);
     for (const update of stored.updates) Y.applyUpdate(doc, update);
-    return new Room(documentId, doc, store, options, metrics, stored.updates.length);
+    return new Room(documentId, doc, store, options, metrics, stored);
   }
 
   private constructor(
@@ -64,14 +70,15 @@ export class Room {
     store: DocumentStore,
     options: RoomOptions,
     metrics: Metrics,
-    updatesSinceSnapshot: number,
+    stored: StoredDocument,
   ) {
     this.documentId = documentId;
     this.doc = doc;
     this.store = store;
     this.options = options;
     this.metrics = metrics;
-    this.updatesSinceSnapshot = updatesSinceSnapshot;
+    this.updatesSinceSnapshot = stored.updates.length;
+    this.snapshotVersion = stored.snapshotVersion;
     this.awareness = new awarenessProtocol.Awareness(doc);
     this.awareness.setLocalState(null);
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
@@ -141,17 +148,44 @@ export class Room {
     if (this.updatesSinceSnapshot >= this.options.compactAfterUpdates) await this.compact();
   }
 
-  /** Flushes, writes a final snapshot if anything changed since the last one, and frees the document. */
-  async close(): Promise<void> {
-    if (this.isClosed) return;
-    this.isClosed = true;
+  /**
+   * Flushes, writes a final snapshot if anything changed since the last one, and frees the document.
+   * A failing flush is retried with backoff until it succeeds or `deadline` (epoch ms) passes, so edits are
+   * not dropped on a short database outage. Calling again returns the same promise and can only move the deadline closer.
+   */
+  close(deadline = Number.POSITIVE_INFINITY): Promise<void> {
+    this.closeDeadline = Math.min(this.closeDeadline, deadline);
+    if (!this.closing) {
+      this.isClosed = true;
+      this.closing = this.finishClose();
+    }
+    return this.closing;
+  }
+
+  private async finishClose(): Promise<void> {
     try {
-      await this.flush();
+      await this.flushUntilSaved();
       if (this.updatesSinceSnapshot > 0) await this.compact();
     } finally {
       clearTimeout(this.flushTimer);
       this.awareness.destroy();
       this.doc.destroy();
+    }
+  }
+
+  private async flushUntilSaved(): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await this.flush();
+      } catch (error) {
+        const remaining = this.closeDeadline - Date.now();
+        if (remaining <= 0) {
+          logEvent("error", "updates.lost", { documentId: this.documentId, pendingUpdates: this.pendingUpdates.length, error });
+          throw error;
+        }
+        const backoff = Math.min(250 * 2 ** (attempt - 1), maxCloseRetryDelayMs);
+        await new Promise((resolve) => setTimeout(resolve, Math.min(backoff, remaining)));
+      }
     }
   }
 
@@ -240,7 +274,7 @@ export class Room {
   private async compact(): Promise<void> {
     try {
       await this.enqueue(async () => {
-        await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc));
+        this.snapshotVersion = await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc), this.snapshotVersion);
         this.updatesSinceSnapshot = 0;
       });
       this.metrics.snapshotsWritten += 1;

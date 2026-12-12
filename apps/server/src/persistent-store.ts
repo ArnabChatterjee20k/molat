@@ -8,6 +8,7 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import type { Sql } from "postgres";
+import * as Y from "yjs";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 
@@ -20,15 +21,17 @@ export function snapshotKey(documentId: string, version: number): string {
 export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): DocumentStore {
   return {
     async load(documentId) {
-      const [row] = await sql<{ snapshot_version: number | null; snapshot_through_update: string }[]>`
-        select snapshot_version, snapshot_through_update from documents where id = ${documentId}`;
-      if (!row) return { snapshot: null, updates: [] };
-      const snapshot = row.snapshot_version === null ? null : await readSnapshot(documentId, row.snapshot_version);
-      const updates = await sql<{ payload: Uint8Array }[]>`
-        select payload from document_updates
-        where document_id = ${documentId} and id > ${row.snapshot_through_update}
-        order by id`;
-      return { snapshot, updates: updates.map((update) => update.payload) } satisfies StoredDocument;
+      for (let attempt = 1; ; attempt++) {
+        const { version, rows } = await readPointerAndRows(documentId);
+        const updates = rows.map((row) => row.payload);
+        if (version === null) return { snapshot: null, snapshotVersion: null, updates } satisfies StoredDocument;
+        try {
+          return { snapshot: await readSnapshot(documentId, version), snapshotVersion: version, updates } satisfies StoredDocument;
+        } catch (error) {
+          // Another writer replaced this snapshot after we read the pointer: read the pointer again.
+          if (attempt >= 3 || (error as { name?: string }).name !== "NoSuchKey") throw error;
+        }
+      }
     },
 
     async appendUpdate(documentId, update) {
@@ -41,30 +44,32 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
         insert into document_updates (document_id, payload) select id, ${asBuffer(update)} from document`;
     },
 
-    async compact(documentId, state) {
-      const [row] = await sql<{ snapshot_version: number | null; last_update: string }[]>`
-        select d.snapshot_version,
-               coalesce((select max(u.id) from document_updates u where u.document_id = d.id), d.snapshot_through_update)::text as last_update
-        from documents d where d.id = ${documentId}`;
-      if (!row) throw new Error(`cannot compact unknown document ${documentId}`);
-      const previous = row.snapshot_version;
-      const version = (previous ?? 0) + 1;
-      // IfNoneMatch: never overwrite a snapshot another writer already stored under this version.
-      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, version), Body: state, IfNoneMatch: "*" }));
-      await sql.begin(async (tx) => {
-        const updated = await tx`
-          update documents
-          set snapshot_version = ${version}, snapshot_through_update = ${row.last_update}, updated_at = now()
-          where id = ${documentId} and snapshot_version is not distinct from ${previous}`;
-        if (updated.count !== 1) throw new Error(`snapshot of ${documentId} changed during compaction`);
-        await tx`delete from document_updates where document_id = ${documentId} and id <= ${row.last_update}`;
-      });
-      if (previous !== null) {
-        // The new snapshot replaces the old one; failing to delete it only leaves an unused object.
-        await s3
-          .send(new DeleteObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, previous) }))
-          .catch((error: unknown) => logEvent("warn", "snapshot.delete_failed", { documentId, version: previous, error }));
+    async compact(documentId, state, basedOnVersion) {
+      const { exists, version: previous, rows } = await readPointerAndRows(documentId);
+      if (!exists) throw new Error(`cannot compact unknown document ${documentId}`);
+      // Fold in what the caller may not hold: rows another writer appended, and a snapshot another writer made.
+      const parts = [state, ...rows.map((row) => row.payload)];
+      if (previous !== null && previous !== basedOnVersion) parts.push(await readSnapshot(documentId, previous));
+      const snapshot = parts.length === 1 ? state : Y.mergeUpdates(parts);
+      const [next] = await sql<{ version: string }[]>`select nextval('document_snapshot_versions')::text as version`;
+      const version = Number(next!.version);
+      const key = snapshotKey(documentId, version);
+      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: key, Body: snapshot }));
+      try {
+        await sql.begin(async (tx) => {
+          const updated = await tx`
+            update documents set snapshot_version = ${version}, updated_at = now()
+            where id = ${documentId} and snapshot_version is not distinct from ${previous}`;
+          if (updated.count !== 1) throw new Error(`snapshot of ${documentId} changed during compaction`);
+          // Exactly the rows merged above; rows committed since then stay for the next snapshot.
+          await tx`delete from document_updates where id = any(${rows.map((row) => row.id)}::bigint[])`;
+        });
+      } catch (error) {
+        await deleteSnapshot(documentId, key);
+        throw error;
       }
+      if (previous !== null) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
+      return version;
     },
 
     async isReady() {
@@ -78,6 +83,26 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
       }
     },
   };
+
+  /** The snapshot pointer and every row not yet in a snapshot, as one consistent read. */
+  async function readPointerAndRows(documentId: string) {
+    return sql.begin("isolation level repeatable read read only", async (tx) => {
+      const [document] = await tx<{ snapshot_version: string | null }[]>`
+        select snapshot_version::text from documents where id = ${documentId}`;
+      if (!document) return { exists: false, version: null, rows: [] as { id: string; payload: Uint8Array }[] };
+      const rows = await tx<{ id: string; payload: Uint8Array }[]>`
+        select id::text, payload from document_updates where document_id = ${documentId} order by id`;
+      const version = document.snapshot_version === null ? null : Number(document.snapshot_version);
+      return { exists: true, version, rows: [...rows] };
+    });
+  }
+
+  /** Best effort: an object no pointer names is unused, so failing to delete it only wastes space. */
+  async function deleteSnapshot(documentId: string, key: string): Promise<void> {
+    await s3
+      .send(new DeleteObjectCommand({ Bucket: bucket, Key: key }))
+      .catch((error: unknown) => logEvent("warn", "snapshot.delete_failed", { documentId, key, error }));
+  }
 
   async function readSnapshot(documentId: string, version: number): Promise<Uint8Array> {
     const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, version) }));

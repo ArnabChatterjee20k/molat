@@ -38,6 +38,8 @@ interface RoomEntry {
 const serverRestartCode = 1012;
 /** How long shutdown waits for clients to finish the close handshake before dropping them. */
 const shutdownGraceMs = 2000;
+/** How long shutdown keeps retrying to save open documents; below compose's 30 s stop_grace_period. */
+const shutdownSaveMs = 20_000;
 const maxMessagesWhileLoading = 100;
 /** A client this far behind on reading is dropped instead of buffering without bound. */
 const maxBufferedBytes = 64 * 1024 * 1024;
@@ -51,7 +53,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const roomOptions: RoomOptions = { flushIntervalMs: options.flushIntervalMs, compactAfterUpdates: options.compactAfterUpdates };
   const metrics = createMetrics();
   const rooms = new Map<string, RoomEntry>();
-  const closingRooms = new Map<string, Promise<void>>();
+  /** Rooms whose last client left, still saving; a new load of the same document waits for them. */
+  const closingRooms = new Map<string, { entry: RoomEntry; done: Promise<void> }>();
   const connections = new Set<WebSocket>();
   const answeredPing = new WeakMap<WebSocket, boolean>();
   let isShuttingDown = false;
@@ -102,7 +105,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   }
 
   async function readiness(): Promise<boolean> {
-    return !isShuttingDown && (await store.isReady());
+    return !isShuttingDown && (await store.isReady().catch(() => false));
   }
 
   async function handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
@@ -141,13 +144,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         ws.close(code, reason);
       },
     };
-    const expiryTimer =
-      authorization.expiresAt === undefined
-        ? undefined
-        : setTimeout(
-            () => ws.close(closeCode.authorizationExpired, "authorization expired"),
-            Math.min(Math.max(authorization.expiresAt - Date.now(), 0), 2 ** 31 - 1),
-          );
+    const stopExpiryTimer = onExpiry(authorization, () => ws.close(closeCode.authorizationExpired, "authorization expired"));
     const entry = enterRoom(documentId);
     let room: Room | undefined;
     let isOpen = true;
@@ -172,7 +169,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     });
     ws.on("close", () => {
       isOpen = false;
-      clearTimeout(expiryTimer);
+      stopExpiryTimer();
       connections.delete(ws);
       room?.leave(peer);
       releaseRoom(entry);
@@ -197,7 +194,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       existing.holders += 1;
       return existing;
     }
-    const previousClose = closingRooms.get(documentId) ?? Promise.resolve();
+    const previousClose = closingRooms.get(documentId)?.done ?? Promise.resolve();
     const entry: RoomEntry = {
       documentId,
       holders: 1,
@@ -217,15 +214,15 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     closeRoom(entry);
   }
 
-  function closeRoom(entry: RoomEntry): Promise<void> {
-    const closing = entry.room
-      .then((room) => room.close())
+  function closeRoom(entry: RoomEntry, deadline?: number): Promise<void> {
+    const done = entry.room
+      .then((room) => room.close(deadline))
       .catch((error: unknown) => logEvent("error", "document.close_failed", { documentId: entry.documentId, error }))
       .finally(() => {
-        if (closingRooms.get(entry.documentId) === closing) closingRooms.delete(entry.documentId);
+        if (closingRooms.get(entry.documentId)?.done === done) closingRooms.delete(entry.documentId);
       });
-    closingRooms.set(entry.documentId, closing);
-    return closing;
+    closingRooms.set(entry.documentId, { entry, done });
+    return done;
   }
 
   return {
@@ -245,9 +242,11 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       isShuttingDown = true;
       clearInterval(heartbeat);
       for (const ws of connections) ws.close(serverRestartCode, "server restarting");
-      const entries = [...rooms.values()];
+      // Rooms already closing keep retrying their flush; shutdown gives them all the same deadline.
+      const deadline = Date.now() + shutdownSaveMs;
+      const closing = [...rooms.values(), ...[...closingRooms.values()].map(({ entry }) => entry)];
       rooms.clear();
-      await Promise.all([...entries.map(closeRoom), ...closingRooms.values(), connectionsClosed(shutdownGraceMs)]);
+      await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs)]);
       for (const ws of connections) ws.terminate();
       wss.close();
       http.closeAllConnections();
@@ -259,6 +258,20 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
 function bearerToken(header: string | undefined): string | null {
   const match = header ? /^Bearer\s+(\S+)$/i.exec(header) : null;
   return match?.[1] ?? null;
+}
+
+/** Calls `expire` once `authorization` expires, even past setTimeout's ~24.8-day limit. Returns a cancel function. */
+export function onExpiry(authorization: Authorization, expire: () => void, maxDelayMs = 2 ** 31 - 1): () => void {
+  const { expiresAt } = authorization;
+  if (expiresAt === undefined) return () => {};
+  let timer: NodeJS.Timeout;
+  const arm = () => {
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) return expire();
+    timer = setTimeout(arm, Math.min(remaining, maxDelayMs));
+  };
+  arm();
+  return () => clearTimeout(timer);
 }
 
 function isExpired(authorization: Authorization): boolean {

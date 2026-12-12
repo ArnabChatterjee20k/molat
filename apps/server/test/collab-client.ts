@@ -90,16 +90,18 @@ export function createMemoryStore(): DocumentStore & { documents: Map<string, St
     snapshotsWritten: 0,
     async load(documentId: string): Promise<StoredDocument> {
       const stored = documents.get(documentId);
-      return { snapshot: stored?.snapshot ?? null, updates: [...(stored?.updates ?? [])] };
+      return { snapshot: stored?.snapshot ?? null, snapshotVersion: stored?.snapshotVersion ?? null, updates: [...(stored?.updates ?? [])] };
     },
     async appendUpdate(documentId: string, update: Uint8Array) {
-      const stored = documents.get(documentId) ?? { snapshot: null, updates: [] };
+      const stored = documents.get(documentId) ?? { snapshot: null, snapshotVersion: null, updates: [] };
       stored.updates.push(update);
       documents.set(documentId, stored);
     },
     async compact(documentId: string, state: Uint8Array) {
-      documents.set(documentId, { snapshot: state, updates: [] });
+      const snapshotVersion = (documents.get(documentId)?.snapshotVersion ?? 0) + 1;
+      documents.set(documentId, { snapshot: state, snapshotVersion, updates: [] });
       store.snapshotsWritten += 1;
+      return snapshotVersion;
     },
     async isReady() {
       return true;

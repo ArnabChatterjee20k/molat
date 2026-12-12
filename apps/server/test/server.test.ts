@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { closeCode } from "../src/room.ts";
-import { createCollabServer, type CollabServer } from "../src/server.ts";
+import { createCollabServer, onExpiry, type CollabServer } from "../src/server.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
@@ -146,5 +146,21 @@ describe("createCollabServer", () => {
     expect(second.doc.getText("body").toString()).toBe("first");
     await second.close();
     await waitFor(() => (store.documents.get("doc-1")?.updates.length ?? 1) === 0);
+  });
+
+  it("waits out an expiry longer than one timer can wait, without closing early", () => {
+    vi.useFakeTimers();
+    try {
+      let expired = 0;
+      onExpiry({ actor: "alice", access: "edit", expiresAt: Date.now() + 2_500 }, () => (expired += 1), 1_000);
+      vi.advanceTimersByTime(2_499);
+      expect(expired).toBe(0);
+      vi.advanceTimersByTime(1);
+      expect(expired).toBe(1);
+      vi.advanceTimersByTime(10_000);
+      expect(expired).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
