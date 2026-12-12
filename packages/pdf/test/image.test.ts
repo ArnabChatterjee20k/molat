@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { getDocument, OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { exportPdf } from "../src/index.ts";
 import { type PdfImage, decodeImage, fromDataUrl } from "../src/image.ts";
 import { encodePng, jpegBytes } from "./images.ts";
+import { doc, image } from "./kit.ts";
 
 const pixels = async (bytes: Uint8Array) => {
   // Decoded even when the export would copy the PNG's data as it is, so the decoder itself is tested.
@@ -98,5 +101,50 @@ describe("fromDataUrl", () => {
     expect(fromDataUrl("data:image/png;base64,AAEC")).toEqual({ mime: "image/png", bytes: Uint8Array.from([0, 1, 2]) });
     expect(fromDataUrl("data:text/plain,a%20b")).toEqual({ mime: "text/plain", bytes: new TextEncoder().encode("a b") });
     expect(fromDataUrl("https://example.com/a.png")).toBeNull();
+  });
+});
+
+/** The pixels pdf.js decodes for the one image an exported PDF draws, as it hands them to its canvas. */
+async function drawnByReader(png: Uint8Array): Promise<{ kind: number; data: number[] }> {
+  const src = `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
+  const pdf = await getDocument({ data: (await exportPdf(doc(image(src, null)))).slice(), verbosity: 0 }).promise;
+  const page = await pdf.getPage(1);
+  const ops = await page.getOperatorList();
+  const id = ops.argsArray[ops.fnArray.indexOf(OPS.paintImageXObject)][0] as string;
+  const drawn = await new Promise<{ kind: number; data: Uint8Array }>((resolve) => page.objs.get(id, resolve));
+  return { kind: drawn.kind, data: [...drawn.data] };
+}
+
+describe("images as a PDF reader draws them", () => {
+  // pdf.js image kinds: 1 is 1-bit gray, 2 is RGB, 3 is RGBA.
+  const red = [255, 0, 0];
+  const green = [0, 255, 0];
+  const blue = [0, 0, 255];
+  const gray = [9, 9, 9];
+
+  it("draws an opaque RGB PNG whose compressed data is copied with a PNG predictor", async () => {
+    const png = encodePng({ width: 3, height: 2, colorType: 2, depth: 8, samples: (x, y) => [x * 100, y * 200, 7] });
+    expect(await drawnByReader(png)).toEqual({ kind: 2, data: [0, 0, 7, 100, 0, 7, 200, 0, 7, 0, 200, 7, 100, 200, 7, 200, 200, 7] });
+  });
+
+  it("draws a copied 2-bit palette PNG through its indexed color space", async () => {
+    const png = encodePng({ width: 5, height: 2, colorType: 3, depth: 2, palette: [...red, ...green, ...blue, ...gray], samples: (x, y) => [(x + y) % 4] });
+    expect(await drawnByReader(png)).toEqual({ kind: 2, data: [red, green, blue, gray, red, green, blue, gray, red, green].flat() });
+  });
+
+  it("draws copied 1-bit and 16-bit gray PNGs", async () => {
+    const oneBit = encodePng({ width: 9, height: 2, colorType: 0, depth: 1, samples: (x, y) => [(x + y) % 2] });
+    // 1-bit gray stays packed: rows of 9 pixels are 2 bytes, 0101 0101 0 and 1010 1010 1.
+    expect(await drawnByReader(oneBit)).toEqual({ kind: 1, data: [0b01010101, 0, 0b10101010, 0b10000000] });
+    const sixteenBit = encodePng({ width: 2, height: 1, colorType: 0, depth: 16, samples: (x) => [x ? 0xffff : 0x8000] });
+    expect(await drawnByReader(sixteenBit)).toEqual({ kind: 2, data: [128, 128, 128, 255, 255, 255] });
+  });
+
+  it("draws a packed palette with partial transparency, and an interlaced 1-bit palette with a one-bit soft mask", async () => {
+    const packed = encodePng({ width: 3, height: 1, colorType: 3, depth: 4, palette: [1, 2, 3, 4, 5, 6, 7, 8, 9], transparency: [255, 128, 255], samples: (x) => [x] });
+    expect(await drawnByReader(packed)).toEqual({ kind: 3, data: [1, 2, 3, 255, 4, 5, 6, 128, 7, 8, 9, 255] });
+    const interlaced = encodePng({ width: 9, height: 9, colorType: 3, depth: 1, palette: [...red, ...blue], transparency: [0, 255], isInterlaced: true, samples: (x, y) => [(x * y) % 2] });
+    const expected = Array.from({ length: 81 }, (_, i) => ((i % 9) * Math.floor(i / 9)) % 2 ? [...blue, 255] : [...red, 0]).flat();
+    expect(await drawnByReader(interlaced)).toEqual({ kind: 3, data: expected });
   });
 });
