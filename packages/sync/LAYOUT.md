@@ -40,6 +40,13 @@ and each inline atom is one embed, length 1.
 - **Inline atoms are embeds**: `{ type, attrs? }`, with their marks as formatting attributes.
 - Inserted text always carries an explicit attribute set, so it never picks up marks from its
   neighbours; marks are exactly what the operation said.
+- **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
+  types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
+  text at once, and both are stored. The text then shows only one, the same on every replica: the
+  mark whose spec excludes the other, or on a tie the smaller type name. Remote changes that
+  touch such marks are sent as `remove_mark` + `add_mark` for the range, from what the text shows,
+  and a local `remove_mark` also clears hidden marks on its range so they never reappear.
+  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
 
 ## Order keys
 
@@ -89,7 +96,7 @@ Removing a block deletes its entry and the entries of everything shown below it.
   the text after the later offset.
 - `merge_block` copies the merged block's text; text typed into it concurrently is lost with it.
 - Concurrent inserts at one spot from two replicas interleave by block id, not by author.
-- Constraints that depend on two operations together (a mark that another type's `excludes`,
-  a child type a container does not allow after its type changed) are not repaired here. That is
-  schema normalization, which belongs to the engine. The same goes for a block shown at the top
+- Constraints that depend on block types and two operations together (marks or atoms a block
+  type does not allow after a concurrent type change, a child type a container does not allow)
+  are not repaired here. That is schema normalization, which belongs to the engine. The same goes for a block shown at the top
   level after a cycle when its type is not in `topLevel`.

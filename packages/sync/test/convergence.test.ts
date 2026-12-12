@@ -6,7 +6,8 @@ import { Network, editorDoc, storedDoc } from "./support/replicas.ts";
 import { IdSource, editRandomly } from "./support/random-edits.ts";
 import { schemaProblems } from "./support/schema.ts";
 
-const propertyRuns = Number(process.env.SYNC_PROPERTY_RUNS ?? 400);
+// 200 runs locally (shared machine); CI runs more. SYNC_PROPERTY_RUNS overrides both.
+const propertyRuns = Number(process.env.SYNC_PROPERTY_RUNS ?? (process.env.CI ? 1000 : 200));
 
 type Step = { kind: "edit"; replica: number; seed: number } | { kind: "deliver"; pick: number };
 

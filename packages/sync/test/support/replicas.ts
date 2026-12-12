@@ -35,7 +35,7 @@ export class Network {
     const replica: Replica = {
       name,
       ydoc,
-      doc: readDoc(ydoc),
+      doc: readDoc(ydoc, testSchema),
       received,
       binding: undefined as unknown as YDocBinding,
       edit(ops) {
@@ -74,7 +74,7 @@ export class Network {
 
 /** The document as each replica's Y.Doc holds it, in canonical form. */
 export function storedDoc(replica: Replica): Doc {
-  return canonicalDoc(readDoc(replica.ydoc));
+  return canonicalDoc(readDoc(replica.ydoc, testSchema));
 }
 
 export function editorDoc(replica: Replica): Doc {

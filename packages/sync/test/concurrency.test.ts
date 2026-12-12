@@ -220,3 +220,28 @@ describe("updates delivered out of order", () => {
     expect(schemaProblems(doc)).toEqual([]);
   });
 });
+
+describe.each(["forward", "backward"] as const)("marks that exclude each other, delivered %s", (order) => {
+  it("bold and code added concurrently: every replica shows code only (regression)", () => {
+    const { doc } = concurrently(
+      [p("x", "title")],
+      [[{ type: "add_mark", blockId: "x", from: 1, to: 4, mark: { type: "bold" } }], [{ type: "add_mark", blockId: "x", from: 0, to: 4, mark: { type: "code" } }]],
+      order,
+    );
+    expect(doc.blocks[0]!.content).toEqual([{ text: "titl", marks: [{ type: "code" }] }, { text: "e" }]);
+  });
+
+  it("removing the mark that hid another does not bring the hidden one back", () => {
+    const { replicas, net } = concurrently(
+      [p("x", "title")],
+      [[{ type: "add_mark", blockId: "x", from: 0, to: 5, mark: { type: "bold" } }], [{ type: "add_mark", blockId: "x", from: 0, to: 5, mark: { type: "code" } }]],
+      order,
+    );
+    replicas[0]!.edit([{ type: "remove_mark", blockId: "x", from: 0, to: 5, markType: "code" }]);
+    net.settle();
+    for (const replica of replicas) {
+      expect(storedDoc(replica)).toEqual(editorDoc(replicas[0]!));
+      expect(editorDoc(replica).blocks[0]!.content).toEqual([{ text: "title" }]);
+    }
+  });
+});

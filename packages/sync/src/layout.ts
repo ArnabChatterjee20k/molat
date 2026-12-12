@@ -97,13 +97,18 @@ export interface MarkEncoding {
   readonly overlapping: ReadonlySet<string>;
   /** For each mark type, the types it cannot share text with (its `excludes`, and types that exclude it). */
   readonly conflicts: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Each mark type's own `excludes`. */
+  readonly excludes: ReadonlyMap<string, ReadonlySet<string>>;
 }
+
+const noMarkRules: MarkEncoding = { overlapping: new Set(), conflicts: new Map(), excludes: new Map() };
 
 const overlapSeparator = "\u001f";
 
 export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
   const overlapping = new Set<string>();
   const conflicts = new Map<string, Set<string>>();
+  const excludes = new Map<string, Set<string>>();
   const conflict = (a: string, b: string): void => {
     let set = conflicts.get(a);
     if (set === undefined) conflicts.set(a, (set = new Set()));
@@ -111,13 +116,14 @@ export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
   };
   for (const [type, spec] of Object.entries(schema?.marks ?? {})) {
     if (spec.allowsOverlap) overlapping.add(type);
+    excludes.set(type, new Set(spec.excludes ?? []));
     for (const excluded of spec.excludes ?? []) {
       if (excluded === type) continue;
       conflict(type, excluded);
       conflict(excluded, type);
     }
   }
-  return { overlapping, conflicts };
+  return { overlapping, conflicts, excludes };
 }
 
 export function markKey(mark: Mark, marks: MarkEncoding): string {
@@ -148,13 +154,28 @@ export function marksToAttributes(marks: readonly Mark[] | undefined, encoding: 
   return attributes;
 }
 
-export function attributesToMarks(attributes: Record<string, unknown> | undefined): Mark[] {
+/**
+ * The marks text shows for a set of formatting attributes. Concurrent edits can store two marks
+ * that exclude each other (bold added while code was added); only one is shown, the same one on
+ * every replica: the mark whose spec excludes the other, or on a tie the smaller type name.
+ */
+export function attributesToMarks(attributes: Record<string, unknown> | undefined, encoding: MarkEncoding = noMarkRules): Mark[] {
   const marks: Mark[] = [];
   for (const [key, value] of Object.entries(attributes ?? {})) {
     if (value === null || value === undefined) continue;
     marks.push(markFromAttribute(key, value));
   }
-  return marks.sort(compareMarks);
+  if (encoding.conflicts.size === 0) return marks.sort(compareMarks);
+  const shown = marks.filter((mark) => !marks.some((other) => beats(other.type, mark.type, encoding)));
+  return shown.sort(compareMarks);
+}
+
+/** Whether a mark of type `a` hides a mark of type `b` on the same text. */
+function beats(a: string, b: string, encoding: MarkEncoding): boolean {
+  if (a === b || !encoding.conflicts.get(a)?.has(b)) return false;
+  const aExcludesB = encoding.excludes.get(a)?.has(b) === true;
+  const bExcludesA = encoding.excludes.get(b)?.has(a) === true;
+  return aExcludesB === bExcludesA ? a < b : aExcludesB;
 }
 
 export function compareMarks(a: Mark, b: Mark): number {
@@ -198,10 +219,10 @@ export function inlinesToDelta(inlines: readonly Inline[], encoding: MarkEncodin
   return delta;
 }
 
-export function deltaToInlines(delta: readonly DeltaInsert[]): Inline[] {
+export function deltaToInlines(delta: readonly DeltaInsert[], encoding: MarkEncoding = noMarkRules): Inline[] {
   const inlines: Inline[] = [];
   for (const { insert, attributes } of delta) {
-    const marks = attributesToMarks(attributes);
+    const marks = attributesToMarks(attributes, encoding);
     if (typeof insert === "string") {
       if (insert.length === 0) continue;
       inlines.push(marks.length > 0 ? { text: insert, marks } : { text: insert });
@@ -212,8 +233,8 @@ export function deltaToInlines(delta: readonly DeltaInsert[]): Inline[] {
   return inlines;
 }
 
-export function readInlines(text: Y.Text): Inline[] {
-  return deltaToInlines(text.toDelta() as DeltaInsert[]);
+export function readInlines(text: Y.Text, encoding: MarkEncoding = noMarkRules): Inline[] {
+  return deltaToInlines(text.toDelta() as DeltaInsert[], encoding);
 }
 
 /** Inline units in a Y.Text delta entry: string length, or 1 for an embed. */
@@ -222,12 +243,12 @@ export function deltaLength(insert: string | object): number {
 }
 
 /** A block as stored, without children. */
-export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>): Block {
+export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, encoding: MarkEncoding = noMarkRules): Block {
   const block: { id: BlockId; type: string; attrs?: Attrs; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
   const attrs = readAttrs(entry);
   if (attrs !== undefined) block.attrs = attrs;
   const kind = readKind(entry);
-  if (kind === "text") block.content = readInlines(contentOf(entry) ?? new Y.Text());
+  if (kind === "text") block.content = readInlines(contentOf(entry) ?? new Y.Text(), encoding);
   if (kind === "container") block.children = [];
   return block;
 }

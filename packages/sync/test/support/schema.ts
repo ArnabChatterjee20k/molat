@@ -36,6 +36,11 @@ export function schemaProblems(doc: Doc, schema: SchemaSpec = testSchema): strin
   };
   const checkMarks = (where: string, marks: readonly Mark[] | undefined): void => {
     for (const mark of marks ?? []) {
+      for (const other of marks ?? []) {
+        if (other.type !== mark.type && (schema.marks[mark.type]?.excludes ?? []).includes(other.type)) {
+          problems.push(`${where}: ${mark.type} and ${other.type} on the same text`);
+        }
+      }
       const spec = schema.marks[mark.type];
       if (!spec) problems.push(`${where}: unknown mark ${mark.type}`);
       else checkAttrs(`${where} mark ${mark.type}`, mark.attrs, spec.attrs);

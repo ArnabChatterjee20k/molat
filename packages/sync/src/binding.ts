@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import type { Actor, Attrs, Block, BlockId, Inline, Operation, SchemaSpec, Transaction } from "@molat/engine";
 import {
+  attributesToMarks,
   blocksOf,
   canonicalJson,
   contentOf,
@@ -11,6 +12,7 @@ import {
   inlinesToDelta,
   markEncodingFor,
   markFromAttribute,
+  markKey,
   marksToAttributes,
   markTypeOfKey,
   readAttrs,
@@ -252,12 +254,15 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         // One formatting key per mark type replaces a same-type mark; overlapping types get a key per attrs.
         const text = textOf(op.blockId);
         const conflicting = encoding.conflicts.get(op.mark.type);
-        if (conflicting !== undefined) clearMarks(text, op.from, op.to, (key) => conflicting.has(markTypeOfKey(key)));
+        if (conflicting !== undefined) clearMarks(text, op.from, op.to, encoding, (key) => conflicting.has(markTypeOfKey(key)));
         return text.format(op.from, op.to - op.from, marksToAttributes([op.mark], encoding));
       }
       case "remove_mark": {
         const wanted = op.attrs === undefined ? undefined : canonicalJson(op.attrs);
-        return clearMarks(textOf(op.blockId), op.from, op.to, (key, value) => {
+        const text = textOf(op.blockId);
+        // Also drop marks hidden by a conflicting mark, so removing that mark cannot reveal them.
+        return clearMarks(text, op.from, op.to, encoding, (key, value, shown) => {
+          if (!shown.has(key)) return true;
           if (markTypeOfKey(key) !== op.markType) return false;
           return wanted === undefined || canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
         });
@@ -289,7 +294,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
       case "split_block": {
         const text = textOf(op.blockId);
-        const tail = sliceInlines(readInlines(text), op.offset);
+        const tail = sliceInlines(readInlines(text, encoding), op.offset);
         const parent = shownParent.get(op.blockId) ?? null;
         const index = indexOfShown(op.blockId) + 1;
         const newBlock: Block = {
@@ -303,7 +308,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return;
       }
       case "merge_block": {
-        const moved = readInlines(textOf(op.blockId));
+        const moved = readInlines(textOf(op.blockId), encoding);
         const into = textOf(op.intoBlockId);
         insertInlines(into, into.length, moved);
         return removeBlock(op.blockId);
@@ -406,7 +411,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const snapshot = (id: BlockId): Block => {
       const { type, attrs } = typeAndAttrsOf(id);
       // Stored attrs may be briefly missing (see readStored), so use the last known ones.
-      const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!);
+      const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, encoding);
       const block: Block = { ...shallow, type, ...attrsField(attrs) };
       if (block.children === undefined) return block;
       const children = (newChildren.get(id) ?? []).map((child) => {
@@ -475,7 +480,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     for (const [id, event] of textEvents) {
       if (!shownParent.has(id) || inserted.has(id)) continue;
-      ops.push(...operationsFromTextDelta(id, event.delta as TextDelta));
+      ops.push(...operationsFromTextDelta(id, event.delta as TextDelta, event.target as Y.Text, encoding));
     }
     return ops;
   };
@@ -495,17 +500,33 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
 type TextDelta = readonly { insert?: string | object; retain?: number; delete?: number; attributes?: Record<string, unknown> }[];
 
-function operationsFromTextDelta(blockId: BlockId, delta: TextDelta): Operation[] {
+/**
+ * Text ops for one Y.Text change. Positions in a delta are positions in the text after the
+ * change for everything already passed, so `after` (the text now) gives the marks of a range.
+ */
+function operationsFromTextDelta(blockId: BlockId, delta: TextDelta, after: Y.Text, encoding: MarkEncoding): Operation[] {
   const ops: Operation[] = [];
+  let afterDelta: DeltaInsert[] | undefined;
   let at = 0;
   for (const change of delta) {
     if (change.insert !== undefined) {
-      const inlines = deltaToInlines([{ insert: change.insert, attributes: change.attributes } as DeltaInsert]);
+      const inlines = deltaToInlines([{ insert: change.insert, attributes: change.attributes } as DeltaInsert], encoding);
       if (inlines.length > 0) ops.push({ type: "insert_inline", blockId, offset: at, inlines });
       at += deltaLength(change.insert);
     } else if (change.delete !== undefined) {
       ops.push({ type: "remove_inline", blockId, offset: at, length: change.delete });
     } else if (change.retain !== undefined) {
+      const changedTypes = new Set(Object.keys(change.attributes ?? {}).map(markTypeOfKey));
+      const affected = new Set(changedTypes);
+      for (const type of changedTypes) for (const other of encoding.conflicts.get(type) ?? []) affected.add(other);
+      if ([...changedTypes].some((type) => encoding.conflicts.has(type))) {
+        // Marks that exclude each other are involved: what shows can differ from what changed,
+        // so restate the affected mark types on this range from the text as it is now.
+        afterDelta ??= after.toDelta() as DeltaInsert[];
+        ops.push(...restateMarks(blockId, at, at + change.retain, [...affected].sort(), afterDelta, encoding));
+        at += change.retain;
+        continue;
+      }
       for (const [key, value] of Object.entries(change.attributes ?? {})) {
         const from = at;
         const to = at + change.retain;
@@ -526,6 +547,25 @@ function operationsFromTextDelta(blockId: BlockId, delta: TextDelta): Operation[
   return ops;
 }
 
+/** Removes the given mark types from [from, to), then adds back the ones `text` shows there. */
+function restateMarks(blockId: BlockId, from: number, to: number, types: readonly string[], text: readonly DeltaInsert[], encoding: MarkEncoding): Operation[] {
+  const ops: Operation[] = types.map((markType) => ({ type: "remove_mark" as const, blockId, from, to, markType }));
+  let at = 0;
+  for (const { insert, attributes } of text) {
+    const length = deltaLength(insert);
+    const start = Math.max(at, from);
+    const end = Math.min(at + length, to);
+    if (start < end) {
+      for (const mark of attributesToMarks(attributes, encoding)) {
+        if (types.includes(mark.type)) ops.push({ type: "add_mark", blockId, from: start, to: end, mark });
+      }
+    }
+    at += length;
+    if (at >= to) break;
+  }
+  return ops;
+}
+
 function attrsOfOverlapKey(key: string): Attrs | undefined {
   try {
     const parsed: unknown = JSON.parse(key.slice(markTypeOfKey(key).length + 1));
@@ -535,11 +575,21 @@ function attrsOfOverlapKey(key: string): Attrs | undefined {
   }
 }
 
-/** Removes, on [from, to), every mark whose formatting key and value `matches` accepts. */
-function clearMarks(text: Y.Text, from: number, to: number, matches: (key: string, value: unknown) => boolean): void {
+/**
+ * Removes, on [from, to), every mark whose formatting key and value `matches` accepts.
+ * `shown` holds the keys of marks the text shows there (see `attributesToMarks`).
+ */
+function clearMarks(
+  text: Y.Text,
+  from: number,
+  to: number,
+  encoding: MarkEncoding,
+  matches: (key: string, value: unknown, shown: ReadonlySet<string>) => boolean,
+): void {
   for (const segment of formattingIn(text, from, to)) {
+    const shown = new Set(attributesToMarks(segment.attributes, encoding).map((mark) => markKey(mark, encoding)));
     const cleared: Record<string, null> = {};
-    for (const [key, value] of Object.entries(segment.attributes)) if (value !== null && matches(key, value)) cleared[key] = null;
+    for (const [key, value] of Object.entries(segment.attributes)) if (value !== null && matches(key, value, shown)) cleared[key] = null;
     if (Object.keys(cleared).length > 0) text.format(segment.from, segment.length, cleared);
   }
 }
