@@ -5,7 +5,7 @@ import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions 
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { markOfElement, readDataAttrs } from "../tags.ts";
 import { highlightColor } from "../color.ts";
-import { isSafeImageUrl, isSafeLinkUrl } from "../url.ts";
+import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from

@@ -261,7 +261,7 @@ function writeImage(attrs: Attrs): string {
   const isPlain = isText(src) && width === undefined && height === undefined && !hasAttrs(rest);
   if (isPlain && (alt === undefined || isText(alt)) && (title === undefined || isText(title))) {
     const altText = isText(alt) ? escapeText(alt, false, false) : "";
-    const titlePart = isText(title) ? ` "${title.replace(/["\\]/g, "\\$&")}"` : "";
+    const titlePart = isText(title) ? ` "${escapeReferences(title.replace(/["\\]/g, "\\$&"))}"` : "";
     return `![${altText}](${writeDestination(src as string)}${titlePart})`;
   }
   // The <img> form; values an attribute would not give back exactly go in data-attrs.
@@ -280,8 +280,13 @@ function writeImage(attrs: Attrs): string {
 }
 
 function writeDestination(url: string): string {
-  if (/^[^\s()<>\\]*$/.test(url) && url !== "") return url;
-  return `<${url.replace(/[<>\\]/g, "\\$&")}>`;
+  if (/^[^\s()<>\\]*$/.test(url) && url !== "") return escapeReferences(url);
+  return `<${escapeReferences(url.replace(/[<>\\]/g, "\\$&"))}>`;
+}
+
+/** Escapes each `&` that would start a character reference, so a URL or title is read back as written. */
+function escapeReferences(text: string): string {
+  return text.replace(/&(?=#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{1,31};)/g, "\\&");
 }
 
 /** How a mark is written: Markdown delimiters, or an HTML tag. Code is handled separately. */
@@ -296,7 +301,7 @@ function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean): { open
     const { href, title, ...rest } = m.attrs;
     const isOneLine = (value: unknown): boolean => typeof value === "string" && !/[\n\r]/.test(value);
     if (isOneLine(href) && !hasAttrs(rest) && (title === undefined || (isOneLine(title) && title !== ""))) {
-      const titlePart = typeof title === "string" ? ` "${title.replace(/["\\]/g, "\\$&")}"` : "";
+      const titlePart = typeof title === "string" ? ` "${escapeReferences(title.replace(/["\\]/g, "\\$&"))}"` : "";
       return { open: "[", close: `](${writeDestination(href as string)}${titlePart})`, isDelimiter: false };
     }
   }

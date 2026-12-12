@@ -4,7 +4,7 @@ import { parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
 import type { Attrs, JsonValue, Mark } from "@molat/engine";
 import { hasAttrs, mark } from "./inline.ts";
-import { isSafeLinkUrl } from "./url.ts";
+import { isSafeLinkUrl } from "@molat/engine";
 
 export function escapeHtmlText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

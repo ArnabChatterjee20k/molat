@@ -12,7 +12,7 @@ import { readIdComment } from "../ids.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
-import { isSafeImageUrl, isSafeLinkUrl } from "../url.ts";
+import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`. Fails with
