@@ -283,6 +283,55 @@ describe("OfflineProvider", () => {
     expect(issued).toBeGreaterThanOrEqual(2);
   });
 
+  it("reconnects at once with a fresh token after the server closes with 4401", async () => {
+    const setup = newSetup();
+    const server = await serve({ closeFirstConnectionWith: 4401 });
+    let issued = 0;
+    // A long first retry delay: only the immediate 4401 retry can reconnect within the test's wait.
+    const provider = open({
+      ...setup,
+      url: server.url,
+      token: () => `token-${++issued}`,
+      timing: { ...fastTiming, initialRetryDelayMs: 60_000, maxRetryDelayMs: 60_000 },
+    });
+    await waitFor(() => provider.status === "synced", "synced on the second connection", 2_000);
+    expect(server.tokens).toEqual(["token-1", "token-2"]);
+    expect(server.acceptedConnections).toBe(2);
+  });
+
+  it("counts an edit made while a tab takes over the connection, on top of the previous leader's count", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const url = `ws://127.0.0.1:${port}`;
+    const tabA = open({ ...setup, url });
+    await tabA.whenLoaded;
+    await waitFor(() => tabA.isLeader, "tab A leads");
+    const tabB = open({ ...setup, url });
+    await tabB.whenLoaded;
+    type(tabA, "1");
+    type(tabA, "2");
+    await waitFor(() => tabB.pendingChanges === 2, "tab B mirrors two pending changes");
+
+    const handover = closeProvider(tabA);
+    while (!tabB.isLeader) await new Promise((resolve) => setImmediate(resolve));
+    type(tabB, "3"); // during the takeover
+    await handover;
+    await waitFor(() => tabB.status === "offline", "tab B set up as leader");
+    expect(tabB.pendingChanges).toBe(3);
+  });
+
+  it("elects a leader over the channel when Web Locks refuse the request", async () => {
+    const setup = newSetup();
+    const locks = {
+      request: () => Promise.reject(new DOMException("opaque origin", "SecurityError")),
+      query: async () => ({ held: [], pending: [] }),
+    } as unknown as LockManager;
+    const tabA = open({ ...setup, platform: { locks } });
+    const tabB = open({ ...setup, platform: { locks } });
+    await Promise.all([tabA.whenLoaded, tabB.whenLoaded]);
+    await waitFor(() => Number(tabA.isLeader) + Number(tabB.isLeader) === 1, "one leader");
+  });
+
   it("reports read-only refusal as an error and stops reconnecting", async () => {
     const setup = newSetup();
     const server = await serve({ access: () => "read" });

@@ -102,6 +102,10 @@ export class OfflineProvider {
   /** Awareness client ids of this browser's other tabs. */
   private readonly tabClients = new Set<number>();
   private isLoadedFromStore = false;
+  /** Leader and set up: its counts are the document's counts. False while taking over. */
+  private isLeading = false;
+  /** Edits counted while taking over, added once the previous leader's counts are loaded. */
+  private editsWhileTakingOver = 0;
   private isDestroyed = false;
 
   constructor(options: OfflineProviderOptions) {
@@ -149,12 +153,16 @@ export class OfflineProvider {
     if (connection === "connecting") return "connecting";
     if (connection === "syncing") return "syncing";
     if (connection === "open") return this.pendingChanges > 0 ? "syncing" : "synced";
-    return this.sharedState === null && !this.leadership.isLeader && this.channel ? "connecting" : "offline";
+    // Taking over the connection, or waiting to hear from the tab that has it.
+    const isWaiting = this.leadership.isLeader || (this.sharedState === null && this.channel !== null);
+    return !this.isLeading && isWaiting ? "connecting" : "offline";
   }
 
   /** Edits the server has not confirmed yet, counted by the tab that owns the connection. */
   get pendingChanges(): number {
-    if (this.leadership.isLeader) return Math.max(0, this.progress.editCount - this.progress.confirmedCount);
+    if (this.leadership.isLeader) {
+      return Math.max(0, this.progress.editCount - this.progress.confirmedCount) + this.editsWhileTakingOver;
+    }
     return this.sharedState?.pendingChanges ?? 0;
   }
 
@@ -193,7 +201,8 @@ export class OfflineProvider {
     clearTimeout(this.progressTimer);
     await this.writes.catch(() => {});
     // Save before letting another tab lead, so it starts from these counts.
-    if (this.leadership.isLeader) await this.saveProgress();
+    if (this.isLeading) await this.saveProgress();
+    this.isLeading = false;
     this.leadership.stop();
     this.store?.close();
     this.store = null;
@@ -203,7 +212,8 @@ export class OfflineProvider {
   }
 
   private get connectionState(): ConnectionState | null {
-    if (this.leadership.isLeader) return this.connection?.currentState ?? null;
+    if (this.isLeading) return this.connection?.currentState ?? null;
+    if (this.leadership.isLeader) return null;
     return this.sharedState?.connection ?? null;
   }
 
@@ -255,7 +265,9 @@ export class OfflineProvider {
       this.channel?.post({ type: "update", update, isEdit: true });
       this.persist(update);
     }
-    if (this.leadership.isLeader) {
+    if (this.leadership.isLeader && !this.isLeading) {
+      this.editsWhileTakingOver += 1;
+    } else if (this.isLeading) {
       this.progress.editCount += 1;
       this.connection?.sendUpdate(update);
       this.scheduleProgressSave();
@@ -304,7 +316,7 @@ export class OfflineProvider {
         this.emitChange();
         break;
       case "sync-state-request":
-        if (this.leadership.isLeader) this.broadcastState();
+        if (this.isLeading) this.broadcastState();
         break;
     }
   }
@@ -314,10 +326,13 @@ export class OfflineProvider {
     if (!isLeader) {
       this.connection?.stop();
       this.connection = null;
+      if (this.isLeading) void this.saveProgress();
+      this.isLeading = false;
       this.emitChange();
       return;
     }
     this.sharedState = null;
+    this.editsWhileTakingOver = 0;
     // A tab may have written updates this one never heard about (it closed mid-broadcast); pick them up.
     if (this.isLoadedFromStore) {
       await this.writes.catch(() => {});
@@ -328,6 +343,9 @@ export class OfflineProvider {
       }
     }
     if (this.isDestroyed || !this.leadership.isLeader) return;
+    this.progress.editCount += this.editsWhileTakingOver;
+    this.editsWhileTakingOver = 0;
+    this.isLeading = true;
     const { url, token } = this.options;
     const { WebSocket } = this.platform;
     if (url && WebSocket) {
@@ -349,6 +367,7 @@ export class OfflineProvider {
       if (this.platform.isOnline()) this.connection.start();
       else this.connection.pause();
     }
+    this.scheduleProgressSave();
     this.broadcastState();
     this.emitChange();
   }
@@ -367,7 +386,7 @@ export class OfflineProvider {
   }
 
   private broadcastState(): void {
-    if (!this.leadership.isLeader || !this.channel) return;
+    if (!this.isLeading || !this.channel) return;
     this.channel.post({
       type: "sync-state",
       state: {

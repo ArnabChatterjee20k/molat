@@ -35,6 +35,8 @@ export interface TestServerOptions {
   docs?: Map<string, Y.Doc>;
   /** Access for a token; null refuses the upgrade with 401. Default: every token may edit. */
   access?: (token: string | null) => "edit" | "read" | null;
+  /** Close the first accepted connection with this code right after the handshake starts (e.g. 4401). */
+  closeFirstConnectionWith?: number;
 }
 
 export async function startTestServer(options: TestServerOptions = {}): Promise<TestServer> {
@@ -171,6 +173,9 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       encoding.writeVarUint(step1, 0);
       syncProtocol.writeSyncStep1(step1, doc);
       ws.send(encoding.toUint8Array(step1));
+      if (options.closeFirstConnectionWith !== undefined && acceptedConnections === 1) {
+        ws.close(options.closeFirstConnectionWith, "authorization expired");
+      }
     });
   });
 

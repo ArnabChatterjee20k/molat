@@ -92,7 +92,7 @@ export class Leadership {
     const { locks, channel } = this.options;
     // Without a channel a follower's edits couldn't reach the leader, so every tab leads.
     if (!channel) this.become(true);
-    else if (locks) this.startWithLocks(locks);
+    else if (locks) this.startWithLocks(locks, channel);
     else this.startWithLease(channel);
   }
 
@@ -108,7 +108,7 @@ export class Leadership {
     this.isLeaderNow = false;
   }
 
-  private startWithLocks(locks: LockManager): void {
+  private startWithLocks(locks: LockManager, channel: TabChannel): void {
     locks
       .request(this.options.name, { signal: this.abort.signal }, () => {
         if (this.isStopped) return;
@@ -116,7 +116,8 @@ export class Leadership {
         return new Promise<void>((resolve) => (this.release = resolve));
       })
       .catch(() => {
-        // Aborted because this tab stopped waiting.
+        // Aborted because this tab stopped waiting, or locks are refused here (an opaque origin): elect over the channel.
+        if (!this.isStopped && !this.isLeaderNow) this.startWithLease(channel);
       });
   }
 
