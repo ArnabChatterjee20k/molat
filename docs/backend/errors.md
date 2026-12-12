@@ -17,13 +17,13 @@ if (response.status === 429) throw new BackendError("rate-limited", "slow down",
 
 | Kind | Recovery | When to use it | What the editor does |
 |---|---|---|---|
-| `offline` | `reconnect` | The backend can't be reached (network down, DNS, connection dropped, timeout). | Keeps edits locally and reconnects with jittered, growing backoff. |
+| `offline` | `reconnect` | The backend can't be reached (network down, DNS, connection dropped, timeout). Never for a message that was too big: that is `too-large`. | Keeps edits locally and reconnects with jittered, growing backoff. |
 | `unavailable` | `reconnect` | The backend is up but can't serve now (restarting, overloaded, its storage is down). HTTP 502, 503, 504. | Same as `offline`; waits at least `retryAfterMs` when given. |
 | `rate-limited` | `back-off` | Too much, too fast. HTTP 429. | Waits at least `retryAfterMs`, then retries with growing backoff. |
 | `unauthorized` | `refresh-token` | Credentials missing, expired or revoked. HTTP 401. | Calls `identity.token()` and retries once. A second `unauthorized` stops and asks the host to sign in again. |
 | `forbidden` | `read-only` | Valid credentials that may not do this, such as editing with read access. HTTP 403. | Stops sending changes and shows the document as read-only. |
 | `conflict` | `merge` | A save was based on a version that is no longer current. HTTP 409 or 412. | Loads the current version and merges with the host's hook. Without a hook it keeps the local version as a draft and lets the user choose; it never overwrites silently. |
-| `too-large` | `stop` | A change, a document or a file is over a size limit. HTTP 413. Retrying won't help. | Never re-sends it. For an update: stops sending in every tab, keeps the local copy, and offers to reload or export (dropping unsent edits only with the user's consent). For presence: sends less. The editor checks each edit against the limit as it is made, so this is rare. |
+| `too-large` | `stop` | A change, a document or a file is over a size limit, including a transport's "message too big" (WebSocket close 1009, HTTP 413). Retrying won't help. | Never re-sends it. For an update: stops sending in every tab, keeps the local copy, and offers to reload or export (dropping unsent edits only with the user's consent). For presence: sends less. The editor checks each edit against the limit as it is made, so this is rare. |
 | `not-found` | `stop` | The document, thread or asset doesn't exist (for example, deleted while open). HTTP 404. | Stops and tells the user. `DocumentStore.load` returns null instead of throwing this. |
 | `invalid` | `report` | The backend refused what the adapter sent as malformed, including a cursor it didn't issue for the document's current incarnation. HTTP 400 or 422. | For a cursor: loads again from `null`, then sends its own state's diff against what it loaded, so anything the backend lost is restored ([restore recovery](update-channel.md)). Otherwise logs it, retries once, then stops. |
 

@@ -46,6 +46,10 @@ export interface UpdatesSince {
  *   compaction that includes it) unless `c` already covers it, and it survives a restart of the backend.
  *   Resolving before the update is durable (for example, once it is only in memory) breaks this rule.
  * - **A rejected `send`** may or may not have been stored. The editor sends it again later, except after `too-large`.
+ * - **State the real limit.** `maxUpdateBytes` = (the transport's or the storage's cap − framing), divided by 4/3 when
+ *   updates travel or are stored as base64.
+ * - **Message too big is `too-large`.** An adapter reports a transport's "message too big" (WebSocket close 1009,
+ *   HTTP 413) as `too-large`, never `offline`: `offline` would make the editor reconnect and send it again, forever.
  * - **Every `send` is at most `maxUpdateBytes`.** The backend refuses a bigger one with `too-large`. Editors and
  *   wrappers (offline catch-up) send stored updates one by one or in batches under the limit, never one merged diff
  *   over it.
@@ -61,7 +65,8 @@ export interface UpdatesSince {
  *   returns covers only updates it returned or that `c` already covered. Beware sequence numbers that commit out of
  *   order: a cursor "up to 11" handed out before 10 commits would skip 10 for good.
  * - **Cursors are checked.** A cursor names the document's incarnation (it changes when the document is restored,
- *   deleted and created again, or a compaction is undone). `loadSince` rejects a cursor it didn't issue for this
+ *   deleted and created again, or a compaction is undone; the new one is in place before the backend serves traffic
+ *   again, or in the same transaction as the undo). `loadSince` rejects a cursor it didn't issue for this
  *   incarnation with `invalid`.
  * - **Restore recovery.** On `invalid`, the editor loads from `null`, then sends the diff of its own state against
  *   what it just loaded (in Yjs, `encodeStateAsUpdate(doc, stateVectorOfLoaded)`), so whatever the backend lost is
@@ -104,8 +109,11 @@ export interface UpdateChannel {
 /** How long the editor waits for any backend call before treating it as `offline`. */
 export const defaultTimeoutMs = 10_000;
 
-/** The update limit the editor assumes before it has learned the backend's: 1 MiB, molat-server's message cap. */
-export const defaultMaxUpdateBytes = 1024 * 1024;
+/**
+ * The update limit the editor assumes before it has learned the backend's: 512 KiB. It stays under molat-server's
+ * 1 MiB message cap (which includes framing) and under a 1 MiB storage cap once base64 adds a third.
+ */
+export const defaultMaxUpdateBytes = 512 * 1024;
 
 /** How long a backend should keep updates a compaction replaced, so a bad compaction can be undone: 7 days. */
 export const replacedUpdateRetentionMs = 7 * 24 * 60 * 60 * 1000;

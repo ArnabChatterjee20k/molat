@@ -30,10 +30,11 @@ The editor gets one channel per open document from `Backend.updates(documentId)`
 5. **A rejected `send`** may or may not have been stored. The editor sends the update again later, which is safe (rule 1). The one exception is `too-large` (rule 6).
 6. **Too large.** Yjs needs every update from a client, in order, before it can apply that client's later ones. So one refused update would leave every later edit from that client stuck on every other client.
    - **Every `send` is at most `maxUpdateBytes`.** The backend refuses a bigger one with `too-large`. Editors and wrappers (such as @molat/offline catching up after being offline) send stored updates one by one, or in batches under the limit, never one merged diff over it.
-   - **State your limit.** Set `limits.maxUpdateBytes`, on the channel or in `status.limits` once connected.
+   - **State your limit.** Set `limits.maxUpdateBytes`, on the channel or in `status.limits` once connected. State the real one: your transport's or your storage's cap, minus framing (the message envelope, JSON field names), divided by 4/3 if updates travel or are stored as base64. For example, a 1 MiB document cap with base64 in JSON gives about 760 KiB.
+   - **"Message too big" is `too-large`.** Report a transport's refusal of a big message (WebSocket close 1009, HTTP 413) as `too-large`, never as `offline`. `offline` would make the editor reconnect and send the same update again, forever.
    - **The editor checks each edit as it is made**, against the last known limit, and refuses an edit over it (such as a huge paste) **before** it enters the document, with a message to the user.
      - Wrappers keep the last known limit with the local copy, so edits made offline are checked too.
-     - Before any limit has been learned, the editor uses `defaultMaxUpdateBytes` (1 MiB).
+     - Before any limit has been learned, the editor uses `defaultMaxUpdateBytes` (512 KiB).
      - It checks again at send.
    - **If `send` still rejects with `too-large`**, the editor never re-sends that update. It stops sending, keeps its local copy, and offers to reload the document from the backend or to export it. Unsent local edits are dropped only if the user agrees.
    - **Several tabs:** the tab that got `too-large` tells the others, so none of them sends that update.
@@ -91,7 +92,7 @@ The editor gets one channel per open document from `Backend.updates(documentId)`
 Both are done by whoever runs the backend, and both follow the same steps:
 
 1. Put the stored updates back: restore the database from the backup, or move a compaction's rows back from `replaced_updates` (deleting the merged row).
-2. **Start a new incarnation** for every document you touched: a new `incarnation` in its row.
+2. **Start a new incarnation** for every document you touched: a new `incarnation` in its row. Do it before the backend serves traffic again after a restore, and in the same transaction that undoes a compaction, so no client is ever served the old rows under the old incarnation.
 3. Every connected editor's next `loadSince` then gets `invalid`. Each editor loads from `null` and sends its own state's diff (restore recovery, rule 8), which restores edits made after the backup.
 
 Without step 2, a client whose cursor is past the restored rows would never fetch them, and edits lost by the restore would stay lost.
@@ -104,5 +105,6 @@ The `@molat/backend-molat` adapter (coming later in #104) maps this contract ont
 - `loadSince` is a sync-step-1 / step-2 exchange;
 - `send` is acknowledged by the server's answer to the next sync step 1;
 - compaction happens on the server, so the adapter leaves `compact` out.
+- it states `maxUpdateBytes` as the server's message cap (`MOLAT_MAX_MESSAGE_BYTES`, 1 MiB by default) minus the sync message framing, and reports close code 1009 as `too-large`.
 
 **Known gap:** today molat-server answers once an update is applied in memory, and writes it to Postgres shortly after (within `MOLAT_FLUSH_INTERVAL_MS`, 200 ms by default). Until issue #106 is fixed, a server crash in that window can lose an update the client was told was saved. The contract keeps the strict meaning of "saved"; the server is being changed to meet it.
