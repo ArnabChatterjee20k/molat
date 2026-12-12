@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import { formatElapsed, type MolatPresentation, type MolatPresenter } from "../src/index.ts";
 import { encodePresenterMessage, presenterChannelName, readPresenterMessage } from "../src/presenter-channel.ts";
-import { installStubChannel, postFromElsewhere } from "./broadcast-channel.ts";
+import { installStubChannel, postFromElsewhere, StubChannel } from "./broadcast-channel.ts";
 import { cleanup, settle } from "./dom.ts";
 
 const h = (id: string, text: string): Block => ({ id, type: "heading", attrs: { level: 1 }, content: [{ text }] });
@@ -252,6 +252,98 @@ describe("<molat-presenter>", () => {
     expect(element.index).toBe(2);
     expect(press(document.body, "ArrowRight").defaultPrevented).toBe(true);
     expect(element.index).toBe(2);
+  });
+
+  test("clicker keys still move the deck after a button was clicked; Enter and Space stay with the button", async () => {
+    const { element } = await mountElement<MolatPresenter>('<molat-presenter channel="talk"></molat-presenter>');
+    const press = (target: EventTarget, key: string) => {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
+    const button = presenterPart(element, '[data-timer="toggle"]');
+    button.focus();
+    expect(press(button, "ArrowRight").defaultPrevented).toBe(true);
+    expect(element.index).toBe(1);
+    expect(press(button, "PageDown").defaultPrevented).toBe(true);
+    expect(element.index).toBe(2);
+    expect(press(button, "Enter").defaultPrevented).toBe(false);
+    expect(press(button, " ").defaultPrevented).toBe(false);
+    expect(element.index).toBe(2);
+  });
+
+  test("removing or renaming the deck's channel tells the presenter", async () => {
+    const { element: presentation } = await mountElement<MolatPresentation>('<molat-presentation presenter-channel="talk"></molat-presentation>');
+    const { element: presenter } = await mountElement<MolatPresenter>('<molat-presenter channel="talk"></molat-presenter>');
+    presentation.open();
+    await settle();
+    expect(presenter.audience).toBe("showing");
+    presentation.removeAttribute("presenter-channel");
+    await settle();
+    expect(presenter.audience).toBe("closed");
+
+    presentation.setAttribute("presenter-channel", "talk");
+    await settle();
+    expect(presenter.audience).toBe("showing");
+    presentation.setAttribute("presenter-channel", "other");
+    await settle();
+    expect(presenter.audience).toBe("closed");
+  });
+
+  test("the audience window going away tells the presenter", async () => {
+    const { element: presentation } = await mountElement<MolatPresentation>('<molat-presentation presenter-channel="talk"></molat-presentation>');
+    const { element: presenter } = await mountElement<MolatPresenter>('<molat-presenter channel="talk"></molat-presenter>');
+    presentation.open();
+    await settle();
+    expect(presenter.audience).toBe("showing");
+    window.dispatchEvent(new Event("pagehide"));
+    await settle();
+    expect(presenter.audience).toBe("closed");
+  });
+
+  test("a go the deck can't follow is answered with where the deck is", async () => {
+    const { element: presentation } = await mountElement<MolatPresentation>('<molat-presentation presenter-channel="talk"></molat-presentation>');
+    const heard: unknown[] = [];
+    const listener = new StubChannel(CHANNEL);
+    listener.onmessage = (event) => heard.push(readPresenterMessage(event.data));
+    presentation.open(1);
+    await settle();
+    heard.length = 0;
+    listener.postMessage(encodePresenterMessage({ type: "go", id: "gone" }));
+    await settle();
+    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: true }]);
+    heard.length = 0;
+    // Already there: still an answer, so the presenter's pending move settles.
+    listener.postMessage(encodePresenterMessage({ type: "go", id: "plan" }));
+    await settle();
+    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: true }]);
+    heard.length = 0;
+    presentation.close();
+    await settle();
+    heard.length = 0;
+    listener.postMessage(encodePresenterMessage({ type: "go", id: "end" }));
+    await settle();
+    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: false }]);
+    listener.close();
+  });
+
+  test("notes-type names the speaker-notes block, which the deck never shows", async () => {
+    const speakerSchema = createSchema(withSpeakerNotes(undefined, "speaker"));
+    const doc: Doc = { blocks: [h("intro", "Intro"), p("i1", "Hello"), { id: "s1", type: "speaker", children: [p("s1-p", "Secret")] }] };
+    const editor = createEditor({ schema: speakerSchema, doc });
+    const root = document.createElement("div");
+    root.innerHTML = '<molat-presentation notes-type="speaker"></molat-presentation><molat-presenter notes-type="speaker"></molat-presenter>';
+    document.body.append(root);
+    const presentation = root.children[0] as MolatPresentation & { controller: Editor };
+    const presenter = root.children[1] as MolatPresenter & { controller: Editor };
+    presentation.controller = editor;
+    presenter.controller = editor;
+    await settle();
+    presentation.open();
+    await settle();
+    expect(presentation.slides[0]!.body.map((block) => block.id)).toEqual(["i1"]);
+    expect(presentation.querySelector(".molat-slide-body")!.textContent).not.toContain("Secret");
+    expect(presenterPart(presenter, ".molat-presenter-notes-body").textContent).toBe("Secret");
   });
 
   test("a removed presenter stops listening and stops its clock", async () => {
