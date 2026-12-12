@@ -22,6 +22,8 @@ export interface TestServer {
   readonly acceptedConnections: number;
   /** Tokens seen, in order. */
   readonly tokens: string[];
+  /** Every document update clients sent (sync step 2 and updates), in order. */
+  readonly receivedUpdates: Uint8Array[];
   /** When true, the server reads messages but never answers (a stalled connection). */
   isUnresponsive: boolean;
   /** Closes every client with `code` (1012 = restarting) and stops listening. */
@@ -41,6 +43,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   const awarenessByDoc = new Map<string, awarenessProtocol.Awareness>();
   const peers = new Map<string, Set<WebSocket>>();
   const tokens: string[] = [];
+  const receivedUpdates: Uint8Array[] = [];
   let acceptedConnections = 0;
   const sockets = new Set<WebSocket>();
   let isClosing = false;
@@ -59,6 +62,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       return acceptedConnections;
     },
     tokens,
+    receivedUpdates,
     isUnresponsive: false,
     async close(code = 1012) {
       isClosing = true;
@@ -149,6 +153,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
             return;
           }
           const update = decoding.readVarUint8Array(decoder);
+          receivedUpdates.push(update);
           if (level === "read") {
             const { structs, ds } = Y.decodeUpdate(update);
             if (structs.length > 0 || ds.clients.size > 0) ws.close(4403, "read-only");

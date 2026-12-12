@@ -214,6 +214,9 @@ describe("OfflineProvider", () => {
     const second = await serve({ port: first.port, docs: persisted });
     await waitFor(() => provider.status === "synced", "synced again");
     expect(serverText(second, setup.documentId)).toBe("before during");
+    // Only the edit made while the server was down was sent again, not "before".
+    const resent = second.receivedUpdates.map((update) => Y.decodeUpdate(update).structs.length);
+    expect(resent.reduce((sum, count) => sum + count, 0)).toBe(1);
   });
 
   it("re-sends confirmed edits a restarted server lost", async () => {

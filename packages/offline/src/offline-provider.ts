@@ -187,14 +187,14 @@ export class OfflineProvider {
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.awareness.clientID], "local");
     this.isDestroyed = true;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
-    const wasLeader = this.leadership.isLeader;
-    this.leadership.stop();
     this.connection?.stop();
     this.connection = null;
     clearTimeout(this.idleTimer);
     clearTimeout(this.progressTimer);
     await this.writes.catch(() => {});
-    if (wasLeader) await this.saveProgress();
+    // Save before letting another tab lead, so it starts from these counts.
+    if (this.leadership.isLeader) await this.saveProgress();
+    this.leadership.stop();
     this.store?.close();
     this.store = null;
     this.channel?.close();
@@ -359,7 +359,6 @@ export class OfflineProvider {
   }
 
   private onConfirmed(editCount: number): void {
-    if (editCount <= this.progress.confirmedCount && this.progress.lastSyncedAt !== null) return;
     this.progress.confirmedCount = Math.max(this.progress.confirmedCount, editCount);
     if (this.progress.confirmedCount >= this.progress.editCount) this.progress.lastSyncedAt = Date.now();
     this.scheduleProgressSave();
