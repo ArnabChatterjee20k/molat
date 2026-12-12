@@ -29,6 +29,12 @@ describe("knownGaps", () => {
     expect((outcome as Error).message).toMatch(/has a known gap \("#123"\) but failed another way: loadSince with a cursor from another document/);
   });
 
+  it("matches failsWith against the rule's own message, the same way each time, whatever the pattern's flags", async () => {
+    const subject = memorySubjects("beyond-accepted").updates;
+    const gap = { reason: "#123", failsWith: /current position should reject with "invalid", but resolved$/g };
+    for (let run = 0; run < 3; run++) expect(await outcomeOf(checkRule(cursorsChecked, subject, options, gap))).toBe("passed");
+  });
+
   it("accepts any failure for a gap given only as a reason", async () => {
     const subject = memorySubjects("cursor-without-incarnation").updates;
     expect(await outcomeOf(checkRule(cursorsChecked, subject, options, "#123"))).toBe("passed");

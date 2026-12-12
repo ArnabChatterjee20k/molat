@@ -47,7 +47,7 @@ describe("rules allow what the contract allows", () => {
     expect(await outcomeOf(cursorForward.check(subject, ruleContext(cursorForward.id, { timeoutMs: 500 })))).toBe("passed");
   });
 
-  it("no-access passes a store that answers null for a missing document, to anyone", async () => {
+  it("no-access passes a store that answers null for a missing document, to anyone (the rule never loads a missing id)", async () => {
     const reference = memorySubjects().documents;
     const subject: DocumentStoreSubject = {
       ...reference,

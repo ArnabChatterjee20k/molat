@@ -13,7 +13,7 @@ export interface KitOptions {
   seed?: number;
   /**
    * Rules the backend is known to break today, by rule id, each with the reason or the issue that tracks it. A gap can
-   * also name how the rule fails (`failsWith`, a phrase or pattern from the failure message), so a different break in
+   * also name how the rule fails (`failsWith`, a phrase or pattern matched against the rule's failure message, without the rule and seed the kit appends), so a different break in
    * the same rule isn't hidden behind it. Once the backend keeps the rule, its test fails until the entry is removed.
    */
   knownGaps?: Readonly<Record<string, KnownGap>>;
@@ -52,10 +52,13 @@ export async function checkRule<Subject extends { readonly settleMs?: number }>(
 ): Promise<void> {
   const seed = options.seed ?? 1;
   let failure: unknown;
+  /** The rule's own message, before the rule and seed are added: what `failsWith` is matched against. */
+  let ruleMessage = "";
   try {
     await rule.check(subject, ruleContext(rule.id, options, subject));
   } catch (error) {
     if (error instanceof RuleSkipped) throw error;
+    ruleMessage = error instanceof Error ? error.message : String(error);
     if (error instanceof Error) error.message += ` (rule ${rule.id}, seed ${seed})`;
     if (gap === undefined) throw error;
     failure = error;
@@ -66,7 +69,8 @@ export async function checkRule<Subject extends { readonly settleMs?: number }>(
   }
   const expected = typeof gap === "string" ? undefined : gap.failsWith;
   const message = failure instanceof Error ? failure.message : String(failure);
-  const isExpected = expected === undefined || (typeof expected === "string" ? message.includes(expected) : expected.test(message));
+  // `search` ignores lastIndex, so a pattern with the g or y flag matches the same way on every rule that shares it.
+  const isExpected = expected === undefined || (typeof expected === "string" ? ruleMessage.includes(expected) : ruleMessage.search(expected) !== -1);
   if (!isExpected) {
     throw new Error(`rule ${rule.id} has a known gap ("${reasonOf(gap)}") but failed another way: ${message}`, { cause: failure });
   }
