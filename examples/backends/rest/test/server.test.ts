@@ -1,0 +1,68 @@
+// The server against hostile requests: they are refused with their status, within the time budget.
+import { mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { timeBudgetMs } from "../../../../test-support/time-budget.ts";
+import { isNestingWithin } from "../src/json.ts";
+import { createRestServer } from "../src/server.ts";
+import { accessFor, tokens, userFor } from "./accounts.ts";
+
+const directory = mkdtempSync(join(tmpdir(), "molat-rest-"));
+const server = createRestServer({ databasePath: join(directory, "documents.sqlite"), userFor, accessFor, maxDocumentBytes: 512 * 1024 });
+let baseUrl = "";
+
+beforeAll(async () => {
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(async () => {
+  await new Promise((resolve) => server.close(resolve));
+  rmSync(directory, { recursive: true, force: true });
+});
+
+function put(path: string, body: string, headers: Record<string, string> = { "If-None-Match": "*" }): Promise<Response> {
+  return fetch(`${baseUrl}${path}`, { method: "PUT", body, headers: { Authorization: `Bearer ${tokens.editor}`, ...headers } });
+}
+
+describe("REST example server", () => {
+  it("refuses deep nesting, unmatched openers and non-documents with 400, within the time budget", async () => {
+    const hostile = [`{"blocks":[${"[".repeat(200_000)}]}`, `{"blocks":[${"{".repeat(200_000)}`, `{"blocks":["${'\\"'.repeat(100_000)}`, "[]", "null"];
+    await put("/documents/warm-up", hostile[0]!);
+    for (const [index, body] of hostile.entries()) {
+      const started = performance.now();
+      const response = await put(`/documents/hostile-${index}`, body);
+      expect(response.status).toBe(400);
+      expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    }
+  });
+
+  it("refuses a body over the cap with 413 and stores nothing", async () => {
+    const response = await put("/documents/big", JSON.stringify({ blocks: ["x".repeat(600 * 1024)] }));
+    expect(response.status).toBe(413);
+    const after = await fetch(`${baseUrl}/documents/big`, { headers: { Authorization: `Bearer ${tokens.editor}` } });
+    expect(after.status).toBe(404);
+  });
+
+  it("refuses ids outside [A-Za-z0-9_-]{1,64}, and treats built-in names as plain ids", async () => {
+    expect((await put("/documents/a.b", '{"blocks":[]}')).status).toBe(400);
+    expect((await put(`/documents/${"a".repeat(65)}`, '{"blocks":[]}')).status).toBe(400);
+    expect((await put("/documents/__proto__", '{"blocks":[]}')).status).toBe(200);
+    const loaded = await fetch(`${baseUrl}/documents/constructor`, { headers: { Authorization: `Bearer ${tokens.editor}` } });
+    expect(loaded.status).toBe(404);
+  });
+
+  it("asks for a precondition on a save", async () => {
+    expect((await put("/documents/no-precondition", '{"blocks":[]}', {})).status).toBe(428);
+  });
+
+  it("scans a few hundred KB of worst-case JSON within the time budget", () => {
+    const text = `"${"\\".repeat(400_000)}${"[".repeat(400_000)}`;
+    isNestingWithin(text, 128);
+    const started = performance.now();
+    expect(isNestingWithin("[".repeat(400_000), 128)).toBe(false);
+    expect(isNestingWithin(text, 128)).toBe(true);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+  });
+});

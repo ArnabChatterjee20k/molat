@@ -1,0 +1,18 @@
+{
+  "name": "@molat/example-backend-rest",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Example: the @molat/backend DocumentStore over plain REST, with a small Node server on SQLite.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/backend": "*",
+    "@molat/engine": "*"
+  },
+  "devDependencies": {
+    "@molat/backend-conformance": "*"
+  }
+}
