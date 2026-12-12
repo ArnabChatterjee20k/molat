@@ -112,6 +112,25 @@ describe("<molat-embed>", () => {
     expect(shadow(element).querySelector("iframe")!.getAttribute("src")).toBe("https://player.twitch.tv/?channel=monstercat&parent=docs.example.com");
   });
 
+  it("frames a Maps place when given a key (ids with spaces survive cleaning)", () => {
+    const element = mount(matchEmbed("https://www.google.com/maps/place/Eiffel+Tower"));
+    element.context = { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" };
+    element.activate();
+    expect(shadow(element).querySelector("iframe")?.getAttribute("src")).toBe("https://www.google.com/maps/embed/v1/place?key=AIzaSyA-abcdefghijklmnopqrstuvwxyz&q=Eiffel%20Tower");
+  });
+
+  it("loads images only when the shared image policy allows the final URL", () => {
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.imageSource = () => "data:image/svg+xml;base64,PHN2Zz4=";
+    element.embed = youtube();
+    document.body.append(element);
+    expect(shadow(element).querySelector("img")).toBeNull();
+    const proxied = document.createElement("molat-embed") as MolatEmbed;
+    proxied.imageSource = (url) => `/img?u=${encodeURIComponent(url)}`;
+    proxied.embed = youtube();
+    expect(shadow(proxied).querySelector("img")!.getAttribute("src")).toBe("/img?u=https%3A%2F%2Fi.ytimg.com%2Fvi%2FdQw4w9WgXcQ%2Fhqdefault.jpg");
+  });
+
   it("matches the src attribute and falls back to a link card", () => {
     const element = mount(null, { src: "https://vimeo.com/76979871" });
     expect(element.embed).toMatchObject({ provider: "vimeo", id: "76979871" });

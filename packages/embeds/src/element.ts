@@ -1,3 +1,4 @@
+import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
 import { readEmbedData, type EmbedAttrs, type EmbedData } from "./embed.ts";
 import { embedFrame, findProvider, linkEmbed, matchEmbed } from "./match.ts";
 import type { EmbedFrame, EmbedProvider, FrameContext } from "./provider.ts";
@@ -175,6 +176,12 @@ export class MolatEmbed extends ElementBase {
     root.append(srcdoc === null ? this.#card(embed, label) : this.#widget(srcdoc, embed, label, title));
   }
 
+  /** The image URL to load after `imageSource`, or null when the shared image policy refuses it. */
+  #imageUrl(url: string): string | null {
+    const source = this.imageSource(url);
+    return isSafeImageUrl(source) ? source : null;
+  }
+
   #box(frame: Pick<EmbedFrame, "aspect" | "height">): HTMLDivElement {
     const box = document.createElement("div");
     box.className = "frame";
@@ -192,14 +199,15 @@ export class MolatEmbed extends ElementBase {
     button.setAttribute("part", "facade");
     button.setAttribute("aria-label", `Load ${label}: ${embed.title ?? embed.url}`);
     const thumbnail = embed.thumbnail ?? embed.image;
-    if (thumbnail !== undefined) {
+    const thumbnailUrl = thumbnail === undefined ? null : this.#imageUrl(thumbnail);
+    if (thumbnailUrl !== null) {
       const image = document.createElement("img");
       image.className = "thumbnail";
       image.alt = "";
       image.loading = "lazy";
       image.decoding = "async";
       image.referrerPolicy = "no-referrer";
-      image.src = this.imageSource(thumbnail);
+      image.src = thumbnailUrl;
       button.append(image);
     }
     const play = document.createElement("span");
@@ -254,7 +262,7 @@ export class MolatEmbed extends ElementBase {
     const link = document.createElement("a");
     link.className = "card";
     link.setAttribute("part", "card");
-    link.href = embed.url;
+    if (isSafeLinkUrl(embed.url)) link.href = embed.url;
     link.target = "_blank";
     link.rel = "noopener noreferrer nofollow";
     const add = (parent: HTMLElement, tag: string, className: string, text: string | undefined) => {
@@ -264,15 +272,16 @@ export class MolatEmbed extends ElementBase {
       element.textContent = text;
       parent.append(element);
     };
-    const image = (className: string, src: string | undefined) => {
-      if (src === undefined) return null;
+    const image = (className: string, url: string | undefined) => {
+      const src = url === undefined ? null : this.#imageUrl(url);
+      if (src === null) return null;
       const element = document.createElement("img");
       element.className = className;
       element.alt = "";
       element.loading = "lazy";
       element.decoding = "async";
       element.referrerPolicy = "no-referrer";
-      element.src = this.imageSource(src);
+      element.src = src;
       return element;
     };
     const byline = document.createElement("span");

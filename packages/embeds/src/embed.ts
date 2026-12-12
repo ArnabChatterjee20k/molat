@@ -53,7 +53,8 @@ export function readEmbedData(value: unknown): EmbedData | null {
   const provider = typeof source.provider === "string" && /^[a-z0-9-]{1,40}$/.test(source.provider) ? source.provider : null;
   const url = cleanUrl(source.url);
   if (provider === null || url === undefined) return null;
-  const id = typeof source.id === "string" && source.id.length <= 512 && !/[\s<>"'`\\]/.test(source.id) ? source.id : "";
+  // Ids are never put into markup; each provider re-checks its own format before building a frame.
+  const id = typeof source.id === "string" && source.id.length <= 512 && !/[\u0000-\u001F\u007F]/.test(source.id) ? source.id : "";
   const data: Record<string, string | number> = { provider, id, url };
   for (const field of TEXT_FIELDS) {
     const text = cleanText(source[field], field === "description" ? 600 : 300);

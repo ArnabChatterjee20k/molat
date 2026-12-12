@@ -36,6 +36,8 @@ const rows: readonly Row[] = [
   ["https://clips.twitch.tv/AwkwardHelplessSalamanderSwiftRage", { provider: "twitch", id: "AwkwardHelplessSalamanderSwiftRage", kind: "clip" }],
   ["https://www.twitch.tv/monstercat/clip/Some-Clip_Slug", { provider: "twitch", id: "Some-Clip_Slug", kind: "clip" }],
   ["https://www.twitch.tv/directory", null],
+  ["https://dev.twitch.tv/docs", null],
+  ["https://help.twitch.tv/s/article", null],
   // TikTok
   ["https://www.tiktok.com/@scout2015/video/6718335390845095173", { provider: "tiktok", id: "6718335390845095173", aspect: 9 / 16 }],
   ["https://www.tiktok.com/player/v1/6718335390845095173", { provider: "tiktok", id: "6718335390845095173" }],
@@ -167,6 +169,10 @@ describe("embedFrame", () => {
     }
   });
 
+  it("starts Twitch videos with its 1h2m3s time format", () => {
+    expect(frameOf("https://www.twitch.tv/videos/123456789?t=1h2m3s", { host: "docs.example.com" })?.src).toBe("https://player.twitch.tv/?video=v123456789&parent=docs.example.com&time=1h2m3s");
+  });
+
   it("needs a key for Maps place links but not for Share > Embed links", () => {
     expect(frameOf("https://www.google.com/maps/place/Eiffel+Tower")).toBeNull();
     expect(frameOf("https://www.google.com/maps/place/Eiffel+Tower", { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" })?.src).toBe(
@@ -225,6 +231,13 @@ describe("readEmbedData", () => {
       extra: "dropped",
     });
     expect(data).toEqual({ provider: "youtube", id: "dQw4w9WgXcQ", url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ", title: "Atitle with space", aspect: 1.5 });
+  });
+
+  it("keeps ids with spaces and apostrophes; providers check their own formats", () => {
+    const place = readEmbedData({ provider: "google-maps", id: "Macy's Herald Square", kind: "place", url: "https://www.google.com/maps/place/Macy's" });
+    expect(place?.id).toBe("Macy's Herald Square");
+    expect(embedFrame(place!, { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" })?.src).toContain("q=Macy's%20Herald%20Square");
+    expect(readEmbedData({ provider: "link", id: "a\u0000b", url: "https://example.com/" })?.id).toBe("");
   });
 
   it("returns null without a provider or an http(s) url", () => {

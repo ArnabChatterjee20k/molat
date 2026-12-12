@@ -114,6 +114,12 @@ const TWITCH_CHANNEL = /^[A-Za-z0-9_]{3,25}$/;
 const TWITCH_CLIP = /^[A-Za-z0-9_-]{3,100}$/;
 const TWITCH_RESERVED = new Set(["directory", "downloads", "jobs", "p", "search", "settings", "subscriptions", "turbo", "videos", "wallet", "inventory", "drops", "friends", "messages", "moderator", "prime", "store"]);
 
+/** Seconds as Twitch's "1h2m3s" time format. */
+function twitchTime(seconds: number): string {
+  const whole = Math.floor(seconds);
+  return `${Math.floor(whole / 3600)}h${Math.floor((whole % 3600) / 60)}m${whole % 60}s`;
+}
+
 export const twitch: EmbedProvider = {
   name: "twitch",
   label: "Twitch",
@@ -131,6 +137,8 @@ export const twitch: EmbedProvider = {
       if (video && /^\d{1,15}$/.test(video)) return { id: video, kind: "video", aspect: VIDEO, url: `https://www.twitch.tv/videos/${video}` };
       return null;
     }
+    // Channel, video and clip pages live on the main site only (dev.twitch.tv/docs is not a channel).
+    if (!["twitch.tv", "www.twitch.tv", "m.twitch.tv"].includes(url.hostname)) return null;
     const [first, second, third] = segments;
     if (first === "videos" && second !== undefined && /^\d{1,15}$/.test(second)) {
       const start = parseStartTime(url.searchParams.get("t"));
@@ -148,7 +156,7 @@ export const twitch: EmbedProvider = {
     const parent = `parent=${host}`;
     let src: string;
     if (embed.kind === "clip" && TWITCH_CLIP.test(embed.id)) src = `https://clips.twitch.tv/embed?clip=${embed.id}&${parent}&autoplay=true`;
-    else if (embed.kind === "video" && /^\d{1,15}$/.test(embed.id)) src = `https://player.twitch.tv/?video=v${embed.id}&${parent}${embed.start ? `&time=${Math.floor(embed.start)}s` : ""}`;
+    else if (embed.kind === "video" && /^\d{1,15}$/.test(embed.id)) src = `https://player.twitch.tv/?video=v${embed.id}&${parent}${embed.start ? `&time=${twitchTime(embed.start)}` : ""}`;
     else if (embed.kind === "channel" && TWITCH_CHANNEL.test(embed.id)) src = `https://player.twitch.tv/?channel=${embed.id}&${parent}`;
     else return null;
     return { src, allow: "autoplay; fullscreen", sandbox: PLAYER_SANDBOX, referrerPolicy: REFERRER_POLICY, aspect: VIDEO };
