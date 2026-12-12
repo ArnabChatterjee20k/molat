@@ -1,6 +1,6 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
-import type { Block, Doc, Inline, Mark } from "@molat/engine";
+import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
 import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
@@ -29,6 +29,8 @@ export interface DocxExportOptions {
    * (Word cannot follow those): then the image is left out. Images whose format Word cannot hold are left out too.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
+  /** Custom blocks (from `defineBlock`): each is written as a paragraph of its `toInlines`, e.g. an embed as a link. */
+  readonly blocks?: readonly BlockDefinition[];
 }
 
 type ImagePart =
@@ -43,6 +45,7 @@ interface ExportContext {
   readonly media: Map<string, Uint8Array>;
   readonly mediaExtensions: Map<string, string>;
   readonly lists: ListInstance[];
+  readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
   drawingCount: number;
 }
 
@@ -68,6 +71,7 @@ export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Pro
     media: new Map(),
     mediaExtensions: new Map(),
     lists: [],
+    customBlocks: new Map((options.blocks ?? []).map((block) => [block.type, block])),
     drawingCount: 0,
   };
   await loadImages(doc.blocks, ctx, options.loadImage ?? fromDataUrl);
@@ -202,11 +206,26 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
     case "ordered_list":
     case "task_list":
       return listXml(block, 0, place, ctx);
-    default:
+    default: {
+      const custom = customBlockInlines(block, ctx);
+      if (custom) return paragraphXml(custom, { place }, ctx);
       // Unknown types: keep their text, or their children's.
       if (block.content) return paragraphXml(block.content, { place }, ctx);
       if (block.children) return blocksXml(block.children, place, ctx);
       return "";
+    }
+  }
+}
+
+/** A custom block's text form, or null when it has none. A throwing `toInlines` counts as none. */
+function customBlockInlines(block: Block, ctx: ExportContext): readonly Inline[] | null {
+  const toInlines = ctx.customBlocks.get(block.type)?.toInlines;
+  if (!toInlines) return null;
+  try {
+    const inlines = toInlines(block);
+    return Array.isArray(inlines) && inlines.length > 0 ? inlines : null;
+  } catch {
+    return null;
   }
 }
 

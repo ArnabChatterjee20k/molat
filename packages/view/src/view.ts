@@ -1,4 +1,5 @@
-import type { Actor, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT } from "@molat/engine";
+import type { Actor, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
@@ -22,6 +23,7 @@ import {
   type CompositionPreview,
   type MarkRenderer,
 } from "./render.ts";
+import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import { installStyles } from "./style.ts";
 import { diffText, type TextChange } from "./text-change.ts";
@@ -31,7 +33,12 @@ export type InputMode = "editcontext" | "contenteditable";
 export interface ViewOptions {
   /** Tells text, container and atom blocks apart. Without it the view guesses from each block's shape. */
   readonly schema?: SchemaSpec;
-  /** Renderers by type; they replace the defaults for the same type. */
+  /**
+   * Custom blocks (from `defineBlock`): those with an `element` render as that custom element, which
+   * may change its attrs with ATTRS_CHANGE_EVENT; a pasted line one of them recognizes becomes that block.
+   */
+  readonly customBlocks?: readonly BlockDefinition[];
+  /** Renderers by type; they replace the defaults (and custom blocks' elements) for the same type. */
   readonly blocks?: Readonly<Record<string, BlockRenderer>>;
   readonly marks?: Readonly<Record<string, MarkRenderer>>;
   readonly atoms?: Readonly<Record<string, AtomRenderer>>;
@@ -146,6 +153,9 @@ class View implements EditorView, InputHost {
   readonly #keymap: Map<string, KeyBinding>;
   readonly #inputRules: readonly InputRule[];
   readonly #schema: SchemaSpec | undefined;
+  readonly #customBlocks: readonly BlockDefinition[];
+  /** Custom block types rendered as their own elements. */
+  readonly #customTypes: ReadonlySet<string>;
   readonly #isApple: boolean;
   readonly #cleanup: (() => void)[] = [];
   readonly #editContext: EditContextInput | undefined;
@@ -174,11 +184,13 @@ class View implements EditorView, InputHost {
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
     this.#inputRules = options.inputRules ?? markdownInputRules;
     this.#schema = options.schema;
+    this.#customBlocks = options.customBlocks ?? [];
+    this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
-        blocks: { ...defaultBlockRenderers, ...options.blocks },
+        blocks: { ...defaultBlockRenderers, ...customBlockRenderers(this.#customBlocks), ...options.blocks },
         marks: { ...defaultMarkRenderers, ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
       },
@@ -201,6 +213,12 @@ class View implements EditorView, InputHost {
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
     this.#listen(element, "focus", () => this.#onFocus());
+    const customTypes = this.#customTypes;
+    if (customTypes.size > 0) {
+      this.#listen(element, ATTRS_CHANGE_EVENT, (e) => {
+        if (e.target instanceof Element && element.contains(e.target)) applyAttrsChange(this.controller, this.#actor, e.target, customTypes, e);
+      });
+    }
     this.#listen(element.ownerDocument, "selectionchange", () => this.#onSelectionChange());
     if (this.inputMode === "editcontext") {
       this.#editContext = attachEditContext(this);
@@ -302,6 +320,8 @@ class View implements EditorView, InputHost {
     if (event.button !== 0 || !(event.target instanceof Node)) return;
     const block = this.mapping.blockAt(event.target);
     if (block?.kind !== "atom") return;
+    // Inside a custom block's element (its buttons, inputs): the element handles its own clicks.
+    if (this.#customTypes.has(block.block.type) && event.composedPath()[0] !== block.dom) return;
     event.preventDefault();
     if (!this.hasFocus()) this.root.focus({ preventScroll: true });
     this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
@@ -387,6 +407,13 @@ class View implements EditorView, InputHost {
     }
   }
 
+  /** Whether the caret is in code, where pasted text stays literal. */
+  #isCaretInCode(): boolean {
+    const sel = this.controller.selection;
+    const entry = sel.kind === "text" ? this.tree.get(sel.head.blockId) : undefined;
+    return !!entry && this.#isCode(entry.block.type);
+  }
+
   /** Text typed here is literal (code): Markdown shortcuts must not fire. */
   #isCode(blockType: string): boolean {
     if (blockType === "code_block" || this.#schema?.blocks[blockType]?.marks?.length === 0) return true;
@@ -404,6 +431,7 @@ class View implements EditorView, InputHost {
 
   /** Pastes clipboard data; without a "paste" command, inserts the plain text line by line. */
   #paste(html: string, text: string): void {
+    if (this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
     const args = { html, text };
     if (this.controller.can("paste", args)) {
       this.run("paste", args);
