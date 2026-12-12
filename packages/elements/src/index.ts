@@ -1,0 +1,8 @@
+// Importing this module registers every element.
+export { MolatBubbleMenu } from "./bubble-menu.ts";
+export { EditorElement } from "./editor-element.ts";
+export { editorTextAdapter } from "./editor-text-adapter.ts";
+export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
+export { MolatSlashMenu } from "./slash-menu.ts";
+export { MolatToolbar } from "./toolbar.ts";
+export { slashChoices, listChoices, textBlockChoices, type BlockChoice } from "./block-choices.ts";

@@ -1,0 +1,161 @@
+// Controls the toolbar and the bubble menu share: mark toggles, the link button,
+// and one tooltip per bar that names each control and shows its shortcut.
+import type { EditorController } from "@molat/engine";
+import { formatShortcut } from "@ui-sdk/web";
+import { findLinkPopover } from "./editor-element.ts";
+import { icons } from "./icons.ts";
+import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
+
+export interface Hint {
+  readonly label: string;
+  readonly shortcut?: string;
+}
+
+/** Marks with a toggle, in toolbar order. */
+export const markControls = [
+  { type: "bold", label: "Bold", shortcut: "mod+b", icon: icons.bold },
+  { type: "italic", label: "Italic", shortcut: "mod+i", icon: icons.italic },
+  { type: "underline", label: "Underline", shortcut: "mod+u", icon: icons.underline },
+  { type: "strike", label: "Strikethrough", shortcut: "mod+shift+x", icon: icons.strike },
+  { type: "code", label: "Code", shortcut: "mod+e", icon: icons.code },
+] as const;
+
+export const linkHint: Hint = { label: "Link", shortcut: "mod+k" };
+
+export function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+
+/** Wraps a control so the bar's shared tooltip names it. */
+export function withTooltip(tooltipId: string, hintKey: string, control: string): string {
+  return `<ui-tooltip-trigger for="${tooltipId}" payload="${hintKey}">${control}</ui-tooltip-trigger>`;
+}
+
+export function tooltipHtml(tooltipId: string): string {
+  return `<ui-tooltip id="${tooltipId}" class="molat-tooltip"><ui-tooltip-content side-offset="6" data-tooltip-for="${tooltipId}"></ui-tooltip-content></ui-tooltip>`;
+}
+
+export function markTogglesHtml(tooltipId: string): string {
+  return markControls
+    .map((mark) =>
+      withTooltip(
+        tooltipId,
+        mark.type,
+        `<ui-toggle data-mark="${mark.type}"><button type="button" class="molat-button" aria-label="${mark.label}">${mark.icon}</button></ui-toggle>`,
+      ),
+    )
+    .join("");
+}
+
+export function linkButtonHtml(tooltipId: string): string {
+  return withTooltip(
+    tooltipId,
+    "link",
+    `<ui-toolbar-button data-action="link"><button type="button" class="molat-button" aria-label="${linkHint.label}">${icons.link}</button></ui-toolbar-button>`,
+  );
+}
+
+/** Shows the hovered control's name and shortcut in the bar's tooltip. */
+export function connectTooltip(root: Element, tooltipId: string, hints: Readonly<Record<string, Hint>>): void {
+  const tooltip = root.querySelector(`#${tooltipId}`);
+  // The tooltip moves its content while it's open, so look it up each time.
+  const content = () => (root.getRootNode() as ParentNode).querySelector(`[data-tooltip-for="${tooltipId}"]`);
+  // A tooltip reached with Tab appears and leaves without animation. Hover and press
+  // are the pointer's, even when the last key pressed was typing in the editor.
+  const pointerReasons = new Set(["trigger-hover", "trigger-press", "outside-press"]);
+  tooltip?.addEventListener("openchange", (event) => {
+    const popup = content();
+    const { reason } = (event as CustomEvent).detail;
+    if (popup) markInstant(popup, !pointerReasons.has(reason) && lastInputWasKeyboard());
+  });
+  tooltip?.addEventListener("payloadchange", (event) => {
+    const hint = hints[String((event as CustomEvent).detail.value)];
+    const popup = content();
+    if (!popup || !hint) return;
+    popup.innerHTML = escapeHtml(hint.label) + (hint.shortcut ? ` <kbd>${escapeHtml(formatShortcut(hint.shortcut))}</kbd>` : "");
+  });
+}
+
+export const markHints: Record<string, Hint> = Object.fromEntries(
+  markControls.map((mark) => [mark.type, { label: mark.label, shortcut: mark.shortcut }]),
+);
+
+/**
+ * Runs a control's command when it's pressed. Toggles stay controlled: their press
+ * is canceled, and `syncMarkToggles` presses them once the editor reports the change.
+ */
+export function connectControls(
+  root: Element,
+  controller: () => EditorController | null,
+  /** The element whose `link-popover` attribute names the popover the Link button opens. */
+  host: Element = root,
+): () => void {
+  const events = new AbortController();
+  const { signal } = events;
+
+  // Pressing a control with a pointer keeps focus, and so the selection, in the editor.
+  root.addEventListener(
+    "mousedown",
+    (event) => {
+      const target = event.target as Element;
+      if (target.closest("ui-toggle, ui-toolbar-button") && !target.closest("ui-select")) event.preventDefault();
+    },
+    { signal },
+  );
+
+  root.addEventListener(
+    "pressedchange",
+    (event) => {
+      const toggle = event.target as HTMLElement;
+      const editor = controller();
+      if (!editor || !toggle.matches("ui-toggle[data-mark], ui-toggle[data-list]")) return;
+      event.preventDefault();
+      const { source } = (event as CustomEvent).detail;
+      // ui-sdk drops writes to `pressed` made while its change event is dispatching,
+      // so the command (and the editor's update of the toggle) runs once it's done.
+      queueMicrotask(() => {
+        if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
+        else editor.run("toggleList", { type: toggle.dataset.list });
+        if (source !== "keyboard") editor.focus();
+      });
+    },
+    { capture: true, signal },
+  );
+
+  root.addEventListener(
+    "click",
+    (event) => {
+      const button = (event.target as Element).closest("ui-toolbar-button[data-action]") as HTMLElement | null;
+      const editor = controller();
+      if (!button || !editor || button.hasAttribute("disabled")) return;
+      const action = button.dataset.action;
+      if (action === "link") {
+        findLinkPopover(host)?.edit();
+        return;
+      }
+      if (action) editor.run(action);
+      // A click with detail 0 came from Enter or Space: keep focus in the toolbar.
+      if ((event as MouseEvent).detail !== 0) editor.focus();
+    },
+    { signal },
+  );
+
+  return () => events.abort();
+}
+
+export function syncMarkToggles(root: Element, controller: EditorController): void {
+  for (const toggle of root.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-mark]")) {
+    const type = toggle.dataset.mark!;
+    setIfChanged(toggle, "pressed", controller.isActive(type));
+    setIfChanged(toggle, "disabled", !controller.can("toggleMark", { type }));
+  }
+  const link = root.querySelector<HTMLElement>('ui-toolbar-button[data-action="link"]');
+  if (link) {
+    link.toggleAttribute("data-active", controller.isActive("link"));
+    link.toggleAttribute("disabled", !controller.can("setMark", { type: "link" }) && !controller.isActive("link"));
+  }
+}
+
+export function setIfChanged<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {
+  if (target[key] !== value) target[key] = value;
+}

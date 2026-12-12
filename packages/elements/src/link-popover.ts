@@ -1,0 +1,245 @@
+import { isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
+import "@ui-sdk/web/popover";
+import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
+import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
+import { localUser } from "./editor-text-adapter.ts";
+import { icons } from "./icons.ts";
+import { markInstant } from "./input-modality.ts";
+import { selectionAnchor } from "./selection-anchor.ts";
+
+type PopoverElement = HTMLElement & {
+  open: boolean;
+  api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
+};
+
+const messages = {
+  invalid: "Enter a web address, like example.com",
+  refused: "Couldn't change the link here. Select the text and try again.",
+};
+
+/**
+ * What a typed link becomes: "example.com" gets https://, an email address gets mailto:.
+ * Returns "" for empty text and null for text that isn't a link we allow, like a script URL.
+ * The engine's `isSafeLinkUrl` decides what's allowed, the same rule every package uses.
+ */
+export function normalizeHref(text: string): string | null {
+  const href = text.trim();
+  if (!href) return "";
+  // Spaces or control characters inside: not an address (browsers drop them from schemes).
+  if (/[\s\u0000-\u001f\u007f]/.test(href)) return null;
+  return isSafeLinkUrl(href) && (hasScheme(href) || isRelative(href)) ? href : withScheme(href);
+}
+
+function hasScheme(href: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/i.test(href);
+}
+
+function isRelative(href: string): boolean {
+  return /^(\/|#|\.\.?\/)/.test(href);
+}
+
+/** A bare address with the scheme it was meant to have, or null when it already names one we refuse. */
+function withScheme(href: string): string | null {
+  // "localhost:3000/docs" reads as a scheme to a URL parser; it's a host and port.
+  if (hasScheme(href) && !/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(href)) return null;
+  const candidate = /^[^@/:]+@[^@/]+\.[^@/]+$/.test(href) ? `mailto:${href}` : `https://${href}`;
+  return isSafeLinkUrl(candidate) ? candidate : null;
+}
+
+/**
+ * `<molat-link-popover>`: adds, edits, opens or removes the link on the selection.
+ * The toolbar and the bubble menu call `edit()`; it opens beside the selection.
+ */
+export class MolatLinkPopover extends EditorElement {
+  #hadLink = false;
+  /** The href of the link the caret was in when the popover opened; a change applies to that whole link. */
+  #caretLinkHref: string | null = null;
+  readonly #errorId = uniqueId("molat-link-error");
+
+  readonly #anchor = selectionAnchor(() => this.controller);
+  // Held from the start: without top-layer support ui-sdk moves open content to <body>.
+  #parts!: {
+    popover: PopoverElement;
+    content: HTMLElement;
+    input: HTMLInputElement;
+    open: HTMLAnchorElement;
+    error: HTMLElement;
+  };
+
+  /** Whether the popover is open. */
+  get isEditing(): boolean {
+    return this.#parts?.popover.open ?? false;
+  }
+
+  /** Opens the popover for the selection's link, or for a new one. */
+  edit(): void {
+    const controller = this.controller;
+    if (!controller || !this.#parts) return;
+    const { popover, content, input, open } = this.#parts;
+    const { href, target } = currentLink(controller);
+    this.#hadLink = href !== null;
+    this.#caretLinkHref = target !== null ? href : null;
+    input.value = href ?? "";
+    this.#showError(null);
+    content.toggleAttribute("data-has-link", this.#hadLink);
+    // A link someone pasted or an agent wrote may not be safe to open.
+    const safeHref = href === null ? null : normalizeHref(href);
+    if (safeHref) open.href = safeHref;
+    else open.removeAttribute("href");
+    open.hidden = !safeHref;
+    markInstant(content);
+    void popover.api.open({ anchor: this.#anchor });
+  }
+
+  protected build(): void {
+    setMarkup(this, `
+      <ui-popover class="molat-link-popover">
+        <ui-popover-content class="molat-popup molat-link-popover-content" aria-label="Link"
+          side="bottom" side-offset="8" collision-padding="8" final-focus="none">
+          <form class="molat-link-form" novalidate>
+            <input name="href" type="text" inputmode="url" class="molat-link-input" aria-label="Link address"
+              placeholder="Paste or type a link" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <button type="submit" class="molat-button" aria-label="Apply link">${icons.check}</button>
+            <a class="molat-button" data-action="open" target="_blank" rel="noopener noreferrer" aria-label="Open link">${icons.openLink}</a>
+            <button type="button" class="molat-button" data-action="remove" aria-label="Remove link">${icons.removeLink}</button>
+          </form>
+          <p class="molat-link-error" id="${this.#errorId}" hidden></p>
+        </ui-popover-content>
+      </ui-popover>
+    `);
+    this.#parts = {
+      popover: this.querySelector("ui-popover")!,
+      content: this.querySelector("ui-popover-content")!,
+      input: this.querySelector("input")!,
+      open: this.querySelector('a[data-action="open"]')!,
+      error: this.querySelector(".molat-link-error")!,
+    };
+    this.querySelector("form")!.addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.#apply();
+    });
+    this.#parts.input.addEventListener("input", () => this.#showError(null));
+    this.querySelector('button[data-action="remove"]')!.addEventListener("click", () => this.#remove());
+    this.#parts.popover.addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (value || reason === "imperative") return;
+      markInstant(this.#parts.content);
+      if (reason === "escape-key") this.controller?.focus();
+    });
+  }
+
+  protected update(_controller: EditorController): void {}
+
+  #apply(): void {
+    const controller = this.controller;
+    if (!controller) return;
+    const href = normalizeHref(this.#parts.input.value);
+    if (href === null) {
+      this.#showError(messages.invalid);
+      return;
+    }
+    if (href === "" && !this.#hadLink) {
+      this.#finish(controller);
+      return;
+    }
+    this.#change(controller, href === "" ? null : href);
+  }
+
+  #remove(): void {
+    const controller = this.controller;
+    if (controller) this.#change(controller, null);
+  }
+
+  /**
+   * Sets the link's address (keeping its other attrs, like a title), or removes it when
+   * `href` is null. Closes only once the editor has made the change.
+   */
+  #change(controller: EditorController, href: string | null): void {
+    const selection = controller.selection;
+    const select = (to: Selection) =>
+      controller.apply({ ops: [], actor: localUser, selectionBefore: controller.selection, selectionAfter: to, addToHistory: false }).ok;
+    // With a caret inside a link, the command runs on the whole link, then the caret goes back
+    // where it was: a selected link would be replaced by the next keystroke. The link is read
+    // again now, since others may have edited the block while the popover was open.
+    // Only the same link counts: someone may have put another one right at the caret.
+    const linkHref = isRangeSelection(selection) ? null : this.#caretLinkHref;
+    const link = currentLink(controller, linkHref === null ? undefined : (mark) => hrefOf(mark.attrs) === linkHref);
+    const target = linkHref !== null ? link.target : null;
+    if (linkHref !== null && !target) {
+      this.#showError(messages.refused);
+      return;
+    }
+    if (target && !select(target)) {
+      this.#showError(messages.refused);
+      return;
+    }
+    const isDone = (
+      href === null
+        ? controller.run("removeMark", { type: "link" })
+        : controller.run("setMark", { type: "link", attrs: { ...link.attrs, href } })
+    ).ok;
+    if (target && !select(selection) && target.kind === "text") select({ kind: "text", anchor: target.head, head: target.head });
+    if (!isDone) {
+      this.#showError(messages.refused);
+      return;
+    }
+    this.#finish(controller);
+  }
+
+  #finish(controller: EditorController): void {
+    markInstant(this.#parts.content);
+    this.#parts.popover.api.close();
+    controller.focus();
+  }
+
+  #showError(message: string | null): void {
+    const { input, error } = this.#parts;
+    error.hidden = message === null;
+    error.textContent = message ?? "";
+    if (message !== null) {
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", this.#errorId);
+    } else {
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    }
+  }
+}
+
+/**
+ * The link the popover edits: the one the caret is in (or at the end of), covering the
+ * whole link, or the one on the first character of a selected range.
+ */
+function currentLink(
+  controller: EditorController,
+  accepts?: (mark: Mark) => boolean,
+): { href: string | null; attrs: Attrs | undefined; target: Selection | null } {
+  const selection = controller.selection;
+  const start = selectionStart(selection);
+  if (!start) return { href: null, attrs: undefined, target: null };
+  if (!isRangeSelection(selection)) {
+    const span = markAround(controller.doc, start, "link", accepts);
+    if (!span) return { href: null, attrs: undefined, target: null };
+    const target: Selection = {
+      kind: "text",
+      anchor: { blockId: span.blockId, offset: span.from },
+      head: { blockId: span.blockId, offset: span.to },
+    };
+    return { href: hrefOf(span.mark.attrs), attrs: span.mark.attrs, target };
+  }
+  const attrs = markAt(controller.doc, start, "link")?.attrs;
+  return { href: hrefOf(attrs), attrs, target: null };
+}
+
+function hrefOf(attrs: Readonly<Record<string, unknown>> | undefined): string | null {
+  const href = attrs?.["href"];
+  return typeof href === "string" ? href : null;
+}
+
+define("molat-link-popover", MolatLinkPopover);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-link-popover": MolatLinkPopover;
+  }
+}
