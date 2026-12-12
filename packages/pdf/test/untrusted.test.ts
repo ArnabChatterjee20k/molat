@@ -6,7 +6,8 @@ import type { Block, Inline } from "@molat/engine";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { exportPdf, maxImages, type SkippedImage } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
-import { decodeImage, fromDataUrl, imageWorkPerImage, readImageHeader } from "../src/image.ts";
+import { decodeImage, fromDataUrl, imageWork, imageWorkPerImage, readImageHeader } from "../src/image.ts";
+import { softMask } from "../src/pdf/document.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
 import { jpegBytes } from "./images.ts";
 import { doc, image, li, p, quote, text, ul } from "./kit.ts";
@@ -215,16 +216,29 @@ describe("worst-case input", () => {
 
   it("charges each PNG its inflated rows (twice for Adam7), the bytes it writes (four times) or copies, and a fixed cost", () => {
     // The re-review's costliest formats, scaled down: 16-bit RGBA with and without Adam7, 1-bit palette, a 1 × 1.
+    // Alpha costs a unit a pixel to check whether it's only clear or opaque, plus four for each byte it's written as.
     const written = 512 * 512 * (3 + 1);
-    expect(readImageHeader(screenshotPng(512, 512, 6, 16))?.work).toBe(rowBytes(512, 512, 64, 0) + written * 4 + imageWorkPerImage);
-    expect(readImageHeader(screenshotPng(512, 512, 6, 16, 1))?.work).toBe(rowBytes(512, 512, 64, 1) * 2 + written * 4 + imageWorkPerImage);
+    const alphaCheck = 512 * 512;
+    expect(readImageHeader(screenshotPng(512, 512, 6, 16))?.work).toBe(rowBytes(512, 512, 64, 0) + written * 4 + alphaCheck + imageWorkPerImage);
+    expect(readImageHeader(screenshotPng(512, 512, 6, 16, 1))?.work).toBe(rowBytes(512, 512, 64, 1) * 2 + written * 4 + alphaCheck + imageWorkPerImage);
     // An interlaced palette image is decoded and written packed, as 1-bit indices: 64 bytes a row.
     expect(readImageHeader(screenshotPng(512, 512, 3, 1, 1))?.work).toBe(rowBytes(512, 512, 1, 1) * 2 + 512 * 64 * 4 + imageWorkPerImage);
     // An opaque, non-interlaced one is only inflated to check it, and its compressed data copied.
     const copied = screenshotPng(512, 512, 2, 8);
     const idat = copied.length - 33 - 12 - 12; // signature and IHDR, the IDAT chunk's framing, IEND
     expect(readImageHeader(copied)?.work).toBe(rowBytes(512, 512, 24, 0) + idat + imageWorkPerImage);
-    expect(readImageHeader(screenshotPng(1, 1, 6, 8))?.work).toBe(5 + 4 * 4 + imageWorkPerImage);
+    expect(readImageHeader(screenshotPng(1, 1, 6, 8))?.work).toBe(5 + 4 * 4 + 1 + imageWorkPerImage);
+    // A color key, or a palette whose entries are only clear or opaque, gives alpha written one bit a pixel.
+    const header = { width: 512, height: 512, depth: 8, interlace: 0, dataBytes: 0 };
+    expect(imageWork({ ...header, colorType: 2, transparency: new Uint8Array(6) })).toBe(rowBytes(512, 512, 24, 0) + (512 * 512 * 3 + 512 * 64) * 4 + alphaCheck + imageWorkPerImage);
+    expect(imageWork({ ...header, colorType: 3, transparency: Uint8Array.of(0, 255) })).toBe(512 * 513 + (512 * 512 + 512 * 64) * 4 + alphaCheck + imageWorkPerImage);
+    expect(imageWork({ ...header, colorType: 3, transparency: Uint8Array.of(0, 128) })).toBe(512 * 513 + 512 * 512 * 2 * 4 + alphaCheck + imageWorkPerImage);
+  });
+
+  it("writes alpha that is only clear or opaque as a one-bit soft mask", () => {
+    expect(softMask(Uint8Array.of(255, 0, 0, 255, 255, 255, 255, 255, 0, 255), 5, 2)).toEqual({ bits: 1, bytes: Uint8Array.of(0b10011000, 0b11101000) });
+    const partial = Uint8Array.of(255, 128);
+    expect(softMask(partial, 2, 1)).toEqual({ bits: 8, bytes: partial });
   });
 
   it("decodes the costliest formats, scaled down, within the time budget", async () => {
@@ -238,11 +252,11 @@ describe("worst-case input", () => {
   });
 
   it("draws placeholders for PNGs past the work budget, and for images past the image count, without failing", async () => {
-    // Four PNGs claiming 4096 × 4096 RGBA (335.8 million units each); the 1,000-million-unit budget takes two.
+    // Four PNGs claiming 4096 × 4096 RGBA (352.6 million units each); the 1,000-million-unit budget takes two.
     // Their data is bytes that fail to inflate at once, so the two taken are found unreadable while writing.
     const junk = new Uint8Array(70_000).map((_, i) => (Math.imul(i, 2654435761) >>> 24) | 1);
     const png = pngFile(4096, 4096, 6, 8, junk);
-    expect(readImageHeader(png)?.work).toBe(4096 * (1 + 4096 * 4) + 4096 * 4096 * 4 * 4 + imageWorkPerImage);
+    expect(readImageHeader(png)?.work).toBe(4096 * (1 + 4096 * 4) + 4096 * 4096 * 4 * 4 + 4096 * 4096 + imageWorkPerImage);
     const sources = Array.from({ length: 4 }, (_, i) => `https://img.example/${i}.png`);
     const skipped: SkippedImage[] = [];
     const { ms, result } = await timed(() =>

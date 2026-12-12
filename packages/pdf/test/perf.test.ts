@@ -65,7 +65,7 @@ function noisyPng(width: number, height: number, colorType: 0 | 2 | 3 | 6, depth
 }
 
 describe("performance", () => {
-  it("spends no more time per work unit than maxImageWork is calibrated for (about 10 ns a unit on CI)", async () => {
+  it("spends no more than 10 seconds on CI on maxImageWork units of the slowest format, or of a mix", async () => {
     // The costliest content (noise) in each costly format, plus many tiny images for the fixed cost per image.
     const pngs = [
       noisyPng(384, 384, 6, 8, 0),
@@ -91,6 +91,7 @@ describe("performance", () => {
     // Each format alone too, so the weights in imageWork can be checked against the machine.
     const names = ["rgba8", "rgba16 adam7", "rgb8 trns", "pal8 trns", "rgb8 copied", "gray1 adam7", "pal1 trns adam7"];
     const perFormat: string[] = [];
+    let slowest = nsPerUnit;
     for (const [index, name] of (process.env.CI ? names : []).entries()) {
       const one = { loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) };
       let fastest = Infinity;
@@ -99,12 +100,14 @@ describe("performance", () => {
         await exportPdf(doc(image("https://img.example/one.png", null)), one);
         fastest = Math.min(fastest, performance.now() - start);
       }
-      perFormat.push(`${name} ${((fastest * 1e6) / readImageHeader(pngs[index]!)!.work).toFixed(1)}`);
+      const ns = (fastest * 1e6) / readImageHeader(pngs[index]!)!.work;
+      slowest = Math.max(slowest, ns);
+      perFormat.push(`${name} ${ns.toFixed(1)}`);
     }
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
     console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${best.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
-    // Checked on CI, where maxImageWork is calibrated; a shared local machine only reports the number.
-    if (process.env.CI) expect(nsPerUnit).toBeLessThan(10);
+    // Checked on CI, where maxImageWork is calibrated; a shared local machine only reports the numbers.
+    if (process.env.CI) expect((maxImageWork * slowest) / 1e9).toBeLessThan(10);
   });
 
   it("exports a 200-block document with embedded fonts quickly", async () => {

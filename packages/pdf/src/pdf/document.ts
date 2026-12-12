@@ -224,6 +224,21 @@ function paintOps(paint: Paint, top: number, pageHeight: number): string {
 /** A one-pixel image in the placeholder fill color, drawn where an image's data couldn't be read. */
 const unreadableImage: PdfImage = { kind: "pixels", width: 1, height: 1, components: 1, bitsPerComponent: 8, samples: Uint8Array.of(0xf3), palette: null, alpha: null };
 
+/**
+ * An image's alpha as soft-mask samples: packed one bit a pixel when every pixel is either opaque or clear (always so
+ * for PNG color keys, and for most palettes), since deflating a run of 0 and 255 bytes is slow and the result larger.
+ */
+export function softMask(alpha: Uint8Array, width: number, height: number): { bits: 1 | 8; bytes: Uint8Array } {
+  for (let i = 0; i < alpha.length; i++) if (alpha[i] !== 0 && alpha[i] !== 255) return { bits: 8, bytes: alpha };
+  const stride = Math.ceil(width / 8);
+  const bytes = new Uint8Array(stride * height);
+  for (let y = 0, i = 0; y < height; y++) {
+    const row = y * stride;
+    for (let x = 0; x < width; x++, i++) if (alpha[i]) bytes[row + (x >> 3)]! |= 0x80 >> (x & 7);
+  }
+  return { bits: 1, bytes };
+}
+
 /** An indexed color space over RGB, with the palette written inline. */
 function indexedSpace(palette: Uint8Array): string {
   return `[/Indexed /DeviceRGB ${palette.length / 3 - 1} <${[...palette].map((byte) => byte.toString(16).padStart(2, "0")).join("")}>]`;
@@ -251,11 +266,12 @@ async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnr
       file.setStream(id, `${size} /ColorSpace ${space}${decode} /Filter /DCTDecode`, image.bytes);
     } else {
       // Samples and alpha are deflated at the same time, on separate threads where the platform has them.
-      const [samples, alpha] = await Promise.all([deflate(image.samples), image.alpha ? deflate(image.alpha) : null]);
+      const soft = image.alpha ? softMask(image.alpha, image.width, image.height) : null;
+      const [samples, alpha] = await Promise.all([deflate(image.samples), soft ? deflate(soft.bytes) : null]);
       let mask = "";
-      if (alpha) {
+      if (soft && alpha) {
         const maskId = file.allocate();
-        file.setStream(maskId, ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode`, alpha);
+        file.setStream(maskId, ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${soft.bits} /ColorSpace /DeviceGray /Filter /FlateDecode`, alpha);
         mask = ` /SMask ${ref(maskId)}`;
       }
       const space = image.palette ? indexedSpace(image.palette) : image.components === 1 ? "/DeviceGray" : "/DeviceRGB";

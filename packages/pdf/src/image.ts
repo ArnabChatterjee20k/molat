@@ -107,23 +107,27 @@ export const imageWorkPerImage = 262_144;
  * Estimated work, in units, to decode a PNG and write it to the PDF, from its header alone. A unit is roughly one
  * byte through the slowest stage, calibrated so every format costs at most about the same time per unit:
  * - the inflated rows, counted twice for Adam7, whose pixels are scattered back one by one;
- * - each byte written (samples and alpha) counts 4, since deflating it is the slowest step and slowest of all on
- *   low-entropy data such as expanded 1-bit images;
+ * - each byte written counts 4, since deflating it is the slowest step. Alpha that is only ever clear or opaque
+ *   (a color key, or a palette whose entries are) is written one bit a pixel; other alpha a byte a pixel. Alpha
+ *   also costs one unit a pixel to check which;
  * - plus `imageWorkPerImage` for the fixed cost of any image.
  * Opaque, non-interlaced PNGs are only inflated, to check their data is whole, and their compressed data is copied:
  * they cost their rows plus one unit per compressed byte.
  */
-export function imageWork(png: { width: number; height: number; depth: number; colorType: number; interlace: number; hasTransparency: boolean; dataBytes: number }): number {
-  const { width, height, depth, colorType, interlace, hasTransparency, dataBytes } = png;
+export function imageWork(png: { width: number; height: number; depth: number; colorType: number; interlace: number; transparency: Uint8Array | null; dataBytes: number }): number {
+  const { width, height, depth, colorType, interlace, transparency, dataBytes } = png;
+  const hasTransparency = transparency !== null;
   const channels = pngChannels.get(colorType) ?? 4;
   const rows = pngRowBytes(width, height, channels * depth, interlace);
   // Opaque, non-interlaced PNGs are inflated only to check them, then their compressed data is copied.
-  if (isCopiedAsIs(png)) return rows + dataBytes + imageWorkPerImage;
+  if (isCopiedAsIs({ colorType, interlace, hasTransparency })) return rows + dataBytes + imageWorkPerImage;
   const pixels = width * height;
   const isPacked = colorType === 3 || (colorType === 0 && depth < 8 && !hasTransparency);
   const hasAlpha = colorType === 4 || colorType === 6 || hasTransparency;
-  const written = (isPacked ? height * Math.ceil((width * depth) / 8) : pixels * (colorType === 0 || colorType === 4 ? 1 : 3)) + (hasAlpha ? pixels : 0);
-  return rows * (interlace === 1 ? 2 : 1) + written * 4 + imageWorkPerImage;
+  const isAlphaBinary = hasTransparency && (colorType !== 3 || transparency.every((value) => value === 0 || value === 255));
+  const alphaBytes = !hasAlpha ? 0 : isAlphaBinary ? height * Math.ceil(width / 8) : pixels;
+  const written = (isPacked ? height * Math.ceil((width * depth) / 8) : pixels * (colorType === 0 || colorType === 4 ? 1 : 3)) + alphaBytes;
+  return rows * (interlace === 1 ? 2 : 1) + written * 4 + (hasAlpha ? pixels : 0) + imageWorkPerImage;
 }
 
 /** Whether each row's filter byte (each pass's rows for Adam7) is one of the five PNG filters. */
@@ -164,13 +168,12 @@ export function readImageHeader(bytes: Uint8Array): ImageHeader | null {
     if (isPng(bytes)) {
       const png = readPng(bytes);
       if (!png) return null;
-      const hasTransparency = png.transparency !== null;
       return {
         kind: "png",
         width: png.width,
         height: png.height,
         inflatedBytes: pngRowBytes(png.width, png.height, png.channels * png.depth, png.interlace),
-        work: imageWork({ ...png, hasTransparency, dataBytes: png.data.reduce((sum, part) => sum + part.length, 0) }),
+        work: imageWork({ ...png, dataBytes: png.data.reduce((sum, part) => sum + part.length, 0) }),
       };
     }
     if (isJpeg(bytes)) {
