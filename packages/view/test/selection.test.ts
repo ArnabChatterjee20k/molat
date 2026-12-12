@@ -1,0 +1,154 @@
+// @vitest-environment happy-dom
+import type { Doc, Point, Selection } from "@molat/engine";
+import { afterEach, describe, expect, it } from "vitest";
+import { mountView, type EditorView } from "../src/index.ts";
+import { FakeController, paragraphs } from "./fake-controller.ts";
+
+let view: EditorView | undefined;
+afterEach(() => {
+  view?.destroy();
+  view = undefined;
+  document.body.replaceChildren();
+});
+
+function mount(doc: Doc) {
+  const el = document.createElement("div");
+  document.body.append(el);
+  const controller = new FakeController(doc);
+  view = mountView(el, controller, { input: "contenteditable" });
+  return { el, controller, view };
+}
+
+const doc: Doc = {
+  blocks: [
+    {
+      id: "p",
+      type: "paragraph",
+      content: [
+        { text: "ab" },
+        { text: "cd", marks: [{ type: "bold" }] },
+        { type: "mention", attrs: { label: "x" } },
+        { type: "mention", attrs: { label: "y" } },
+        { text: "ef", marks: [{ type: "italic" }, { type: "bold" }] },
+        { type: "hard_break" },
+      ],
+    },
+    { id: "empty", type: "paragraph", content: [] },
+    { id: "atomstart", type: "paragraph", content: [{ type: "mention", attrs: { label: "z" } }] },
+    { id: "hr", type: "horizontal_rule" },
+    {
+      id: "q",
+      type: "blockquote",
+      children: [{ id: "qp", type: "paragraph", content: [{ text: "quoted" }] }],
+    },
+    { id: "code", type: "code_block", content: [{ text: "x = 1" }] },
+  ],
+};
+
+describe("selection mapping", () => {
+  it("round-trips every offset of a block with marks and atoms", () => {
+    const { view } = mount(doc);
+    for (let offset = 0; offset <= 9; offset++) {
+      const point: Point = { blockId: "p", offset };
+      const dom = view.domFromPoint(point)!;
+      expect(dom, `offset ${offset}`).not.toBeNull();
+      expect(view.pointFromDOM(dom.node, dom.offset), `offset ${offset}`).toEqual(point);
+    }
+  });
+
+  it("round-trips empty blocks, a block starting with an atom, nested and code blocks", () => {
+    const { view } = mount(doc);
+    for (const point of [
+      { blockId: "empty", offset: 0 },
+      { blockId: "atomstart", offset: 0 },
+      { blockId: "atomstart", offset: 1 },
+      { blockId: "qp", offset: 3 },
+      { blockId: "code", offset: 5 },
+    ]) {
+      const dom = view.domFromPoint(point)!;
+      expect(view.pointFromDOM(dom.node, dom.offset)).toEqual(point);
+    }
+  });
+
+  it("prefers the end of a text node at a mark boundary", () => {
+    const { view, el } = mount(doc);
+    const dom = view.domFromPoint({ blockId: "p", offset: 2 })!;
+    expect(dom.node.textContent).toBe("ab");
+    expect(dom.offset).toBe(2);
+    // The same point reached from the start of the bold text maps back too.
+    const bold = el.querySelector("strong")!.firstChild!;
+    expect(view.pointFromDOM(bold, 0)).toEqual({ blockId: "p", offset: 2 });
+  });
+
+  it("maps positions inside an atom to its edges", () => {
+    const { view, el } = mount(doc);
+    const mention = el.querySelector('[data-atom="mention"]')!;
+    expect(view.pointFromDOM(mention.firstChild!, 0)).toEqual({ blockId: "p", offset: 4 });
+    expect(view.pointFromDOM(mention.firstChild!, 1)).toEqual({ blockId: "p", offset: 5 });
+  });
+
+  it("maps element positions between inline nodes", () => {
+    const { view, el } = mount(doc);
+    const p = el.querySelector('[data-block-id="p"]')!;
+    expect(view.pointFromDOM(p, 0)).toEqual({ blockId: "p", offset: 0 });
+    expect(view.pointFromDOM(p, 1)).toEqual({ blockId: "p", offset: 2 });
+    expect(view.pointFromDOM(p, p.childNodes.length)).toEqual({ blockId: "p", offset: 9 });
+  });
+
+  it("snaps positions between blocks and in atom blocks to the nearest text block", () => {
+    const { view, el } = mount(doc);
+    expect(view.pointFromDOM(el, 0)).toEqual({ blockId: "p", offset: 0 });
+    expect(view.pointFromDOM(el, 3)).toEqual({ blockId: "qp", offset: 0 });
+    expect(view.pointFromDOM(el, el.childNodes.length)).toEqual({ blockId: "code", offset: 5 });
+    const quote = el.querySelector('[data-block-id="q"]')!;
+    expect(view.pointFromDOM(quote, 0)).toEqual({ blockId: "qp", offset: 0 });
+    expect(view.pointFromDOM(quote, 1)).toEqual({ blockId: "qp", offset: 6 });
+    const pre = el.querySelector('[data-block-id="code"]')!;
+    expect(view.pointFromDOM(pre, 0)).toEqual({ blockId: "code", offset: 0 });
+  });
+
+  it("returns null outside the view", () => {
+    const { view } = mount(doc);
+    expect(view.pointFromDOM(document.body, 0)).toBeNull();
+  });
+
+  it("round-trips text selections across blocks, both directions", () => {
+    const { view, controller, el } = mount(doc);
+    el.focus();
+    for (const selection of [
+      { kind: "text", anchor: { blockId: "p", offset: 1 }, head: { blockId: "qp", offset: 2 } },
+      { kind: "text", anchor: { blockId: "qp", offset: 2 }, head: { blockId: "p", offset: 1 } },
+      { kind: "text", anchor: { blockId: "empty", offset: 0 }, head: { blockId: "empty", offset: 0 } },
+    ] satisfies Selection[]) {
+      controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: selection });
+      expect(view.selectionFromDOM()).toEqual(selection);
+    }
+  });
+
+  it("round-trips block selections", () => {
+    const { view, controller, el } = mount(doc);
+    el.focus();
+    const selection: Selection = { kind: "blocks", blockIds: ["hr", "q"] };
+    controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: selection });
+    expect(view.selectionFromDOM()).toEqual(selection);
+    expect(el.querySelector('[data-block-id="hr"]')?.classList.contains("molat-selected")).toBe(true);
+    controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: { kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 0 } } });
+    expect(el.querySelector(".molat-selected")).toBeNull();
+  });
+
+  it("selects an atom block on mousedown", () => {
+    const { controller, el } = mount(doc);
+    el.focus();
+    el.querySelector('[data-block-id="hr"]')!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+    expect(controller.selection).toEqual({ kind: "blocks", blockIds: ["hr"] });
+  });
+
+  it("reads a DOM selection the user made into the model", () => {
+    const { controller, el } = mount(paragraphs("hello", "world"));
+    el.focus();
+    const text = el.children[1]!.firstChild!;
+    document.getSelection()!.setBaseAndExtent(text, 1, text, 3);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(controller.selection).toEqual({ kind: "text", anchor: { blockId: "p2", offset: 1 }, head: { blockId: "p2", offset: 3 } });
+  });
+});

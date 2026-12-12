@@ -1,0 +1,311 @@
+import type { BlockId, Point, Selection } from "@molat/engine";
+import { ATOM_ATTR, ATOM_CHAR, BLOCK_ATTR, FILLER_ATTR, type BlockTree, type RenderedBlock } from "./render.ts";
+
+/** A DOM boundary point, as in Range and Selection. */
+export interface DOMPosition {
+  readonly node: Node;
+  readonly offset: number;
+}
+
+const TEXT_NODE = 3;
+const ELEMENT_NODE = 1;
+
+function isElement(node: Node): node is HTMLElement {
+  return node.nodeType === ELEMENT_NODE;
+}
+
+function isAtom(node: Node): node is HTMLElement {
+  return isElement(node) && node.hasAttribute(ATOM_ATTR);
+}
+
+/**
+ * Visits the inline units of a text block's DOM in order: text nodes (their length) and atoms (1).
+ * Stops when `visit` returns true. Line fillers count as nothing.
+ */
+function forEachLeaf(root: Node, visit: (leaf: Node, size: number) => boolean | void): boolean {
+  for (let child = root.firstChild; child; child = child.nextSibling) {
+    if (child.nodeType === TEXT_NODE) {
+      if (visit(child, (child as Text).length)) return true;
+    } else if (isElement(child)) {
+      if (child.hasAttribute(FILLER_ATTR)) continue;
+      if (isAtom(child)) {
+        if (visit(child, 1)) return true;
+      } else if (forEachLeaf(child, visit)) return true;
+    }
+  }
+  return false;
+}
+
+/** Units in `contentDOM` that come before `stop` (a node inside it). */
+function unitsBefore(contentDOM: Node, stop: Node): number {
+  let units = 0;
+  forEachLeaf(contentDOM, (leaf, size) => {
+    if (leaf === stop || stop.contains(leaf) || stop.compareDocumentPosition(leaf) & Node.DOCUMENT_POSITION_FOLLOWING) return true;
+    units += size;
+  });
+  return units;
+}
+
+function totalUnits(contentDOM: Node): number {
+  let units = 0;
+  forEachLeaf(contentDOM, (_leaf, size) => {
+    units += size;
+  });
+  return units;
+}
+
+/** The node right after the end of `node`'s subtree, within `root`; null at the end. */
+function nodeAfter(node: Node, root: Node): Node | null {
+  let n: Node | null = node;
+  while (n && n !== root) {
+    if (n.nextSibling) return n.nextSibling;
+    n = n.parentNode;
+  }
+  return null;
+}
+
+/** The text of a text block as currently in the DOM, atoms as ATOM_CHAR. Used to read what an IME or the browser typed. */
+export function textFromDOM(contentDOM: Node): string {
+  let text = "";
+  forEachLeaf(contentDOM, (leaf) => {
+    text += leaf.nodeType === TEXT_NODE ? (leaf as Text).data : ATOM_CHAR;
+  });
+  return text;
+}
+
+/** Offset in units of a DOM boundary point inside a text block's contentDOM. */
+export function offsetInBlock(contentDOM: HTMLElement, node: Node, offset: number): number {
+  for (let n: Node | null = node; n && n !== contentDOM; n = n.parentNode) {
+    if (isAtom(n)) return unitsBefore(contentDOM, n) + (offset === 0 && (n === node || n.firstChild === node || !n.firstChild) ? 0 : 1);
+  }
+  if (node.nodeType === TEXT_NODE) return unitsBefore(contentDOM, node) + Math.min(offset, (node as Text).length);
+  const stop = node.childNodes[offset] ?? nodeAfter(node, contentDOM);
+  return stop && contentDOM.contains(stop) ? unitsBefore(contentDOM, stop) : totalUnits(contentDOM);
+}
+
+/** The DOM boundary point for an offset in a text block. Prefers the end of a text node over the start of the next one. */
+export function positionInBlock(contentDOM: HTMLElement, offset: number): DOMPosition {
+  let remaining = Math.max(0, offset);
+  let found: DOMPosition | undefined;
+  let lastLeaf: Node | undefined;
+  forEachLeaf(contentDOM, (leaf, size) => {
+    lastLeaf = leaf;
+    if (leaf.nodeType === TEXT_NODE) {
+      if (remaining <= size) {
+        found = { node: leaf, offset: remaining };
+        return true;
+      }
+    } else if (remaining === 0) {
+      found = { node: leaf.parentNode!, offset: indexOf(leaf) };
+      return true;
+    }
+    remaining -= size;
+  });
+  if (found) return found;
+  if (lastLeaf) {
+    if (lastLeaf.nodeType === TEXT_NODE) return { node: lastLeaf, offset: (lastLeaf as Text).length };
+    return { node: lastLeaf.parentNode!, offset: indexOf(lastLeaf) + 1 };
+  }
+  return { node: contentDOM, offset: 0 };
+}
+
+function indexOf(node: Node): number {
+  let i = 0;
+  for (let n = node.previousSibling; n; n = n.previousSibling) i++;
+  return i;
+}
+
+/** Maps between DOM positions and Molat points for one rendered document. */
+export class SelectionMapping {
+  readonly #root: HTMLElement;
+  readonly #tree: BlockTree;
+
+  constructor(root: HTMLElement, tree: BlockTree) {
+    this.#root = root;
+    this.#tree = tree;
+  }
+
+  /** The rendered block whose element is `el`, if any. */
+  #renderedAt(el: Element): RenderedBlock | undefined {
+    const id = el.getAttribute(BLOCK_ATTR);
+    const entry = id ? this.#tree.get(id) : undefined;
+    return entry && entry.dom === el ? entry : undefined;
+  }
+
+  /** The innermost rendered block containing `node`. */
+  blockAt(node: Node): RenderedBlock | undefined {
+    for (let n: Node | null = node; n && n !== this.#root; n = n.parentNode) {
+      if (isElement(n) && n.hasAttribute(BLOCK_ATTR)) {
+        const entry = this.#renderedAt(n);
+        if (entry) return entry;
+      }
+    }
+    return undefined;
+  }
+
+  #textBlockAt(node: Node): RenderedBlock | undefined {
+    const entry = isElement(node) ? this.#renderedAt(node) : undefined;
+    return entry?.kind === "text" ? entry : undefined;
+  }
+
+  /** The next node in document order within the root (descending into children). */
+  #next(node: Node): Node | null {
+    return node.firstChild ?? nodeAfter(node, this.#root);
+  }
+
+  /** The previous node in document order within the root (a previous sibling's deepest last descendant, or the parent). */
+  #previous(node: Node): Node | null {
+    if (node.previousSibling) {
+      let n: Node = node.previousSibling;
+      while (n.lastChild) n = n.lastChild;
+      return n;
+    }
+    return node.parentNode === this.#root ? null : node.parentNode;
+  }
+
+  /** First text block at or after the boundary point (node, offset), in document order. */
+  #textBlockAfter(node: Node, offset: number): RenderedBlock | undefined {
+    for (let n = node.childNodes[offset] ?? nodeAfter(node, this.#root); n; n = this.#next(n)) {
+      const entry = this.#textBlockAt(n);
+      if (entry) return entry;
+    }
+    return undefined;
+  }
+
+  /** Last text block before the boundary point (node, offset), in document order. */
+  #textBlockBefore(node: Node, offset: number): RenderedBlock | undefined {
+    const after = node.childNodes[offset] ?? nodeAfter(node, this.#root);
+    let n: Node | null;
+    if (after) n = this.#previous(after);
+    else for (n = this.#root; n.lastChild; ) n = n.lastChild;
+    for (; n && n !== this.#root; n = this.#previous(n)) {
+      const entry = this.#textBlockAt(n);
+      if (entry) return entry;
+    }
+    return undefined;
+  }
+
+  /** The point for a DOM boundary point, or null when it is outside the view or no text block is near. */
+  pointFromDOM(node: Node, offset: number): Point | null {
+    if (!this.#root.contains(node)) return null;
+    const block = this.blockAt(node);
+    if (block?.kind === "text") {
+      const { contentDOM } = block;
+      if (contentDOM.contains(node)) return { blockId: block.block.id, offset: offsetInBlock(contentDOM, node, offset) };
+      // In the block's own decoration (e.g. <pre> around <code>): snap to the nearer edge.
+      const isBefore = contentDOM.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING;
+      return { blockId: block.block.id, offset: isBefore ? 0 : totalUnits(contentDOM) };
+    }
+    let target = node;
+    let targetOffset = offset;
+    if (block) {
+      // Inside an atom block or a container's decoration: resolve from the block's own boundary.
+      target = block.dom.parentNode!;
+      targetOffset = indexOf(block.dom) + (offset > 0 && block.kind === "atom" ? 1 : 0);
+      if (block.kind === "container" && block.contentDOM.contains(node)) {
+        target = node;
+        targetOffset = offset;
+      }
+    }
+    // Between blocks, snap forward; at the end of a container, snap back into its last text block.
+    const atEnd = !target.childNodes[targetOffset];
+    const after = () => {
+      const entry = this.#textBlockAfter(target, targetOffset);
+      return entry && { blockId: entry.block.id, offset: 0 };
+    };
+    const before = () => {
+      const entry = this.#textBlockBefore(target, targetOffset);
+      return entry && { blockId: entry.block.id, offset: totalUnits(entry.contentDOM) };
+    };
+    return (atEnd ? before() ?? after() : after() ?? before()) ?? null;
+  }
+
+  /** The DOM position of a point, or null when its block is not rendered as a text block. */
+  domFromPoint(point: Point): DOMPosition | null {
+    const block = this.#tree.get(point.blockId);
+    if (!block || block.kind !== "text") return null;
+    return positionInBlock(block.contentDOM, point.offset);
+  }
+
+  /** The text blocks from one to the other (either order), in document order. */
+  textBlocksBetween(aId: BlockId, bId: BlockId): RenderedBlock[] {
+    let first = this.#tree.get(aId);
+    let last = this.#tree.get(bId);
+    if (!first || !last) return [];
+    if (first === last) return first.kind === "text" ? [first] : [];
+    if (first.dom.compareDocumentPosition(last.dom) & Node.DOCUMENT_POSITION_PRECEDING) [first, last] = [last, first];
+    const blocks: RenderedBlock[] = first.kind === "text" ? [first] : [];
+    for (let n = nodeAfter(first.dom, this.#root); n; n = this.#next(n)) {
+      const entry = this.#textBlockAt(n);
+      if (!entry) continue;
+      blocks.push(entry);
+      if (entry === last) break;
+    }
+    return blocks;
+  }
+
+  /** Blocks wholly covered by a range whose ends sit between blocks of one parent. */
+  #blocksFromRange(range: Range): BlockId[] | null {
+    const { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo } = range;
+    if (sc !== ec || !isElement(sc) || eo <= so) return null;
+    if (this.blockAt(sc)?.kind === "text") return null;
+    const ids: BlockId[] = [];
+    for (let i = so; i < eo; i++) {
+      const child = sc.childNodes[i];
+      const entry = child && isElement(child) ? this.#renderedAt(child) : undefined;
+      if (!entry) return null;
+      ids.push(entry.block.id);
+    }
+    return ids;
+  }
+
+  /** The Molat selection the DOM selection stands for, or null when the DOM selection is outside the view. */
+  selectionFromDOM(): Selection | null {
+    const sel = this.#root.ownerDocument.getSelection();
+    if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null;
+    if (!this.#root.contains(sel.anchorNode) || !this.#root.contains(sel.focusNode)) return null;
+    const range = sel.getRangeAt(0);
+    const blockIds = this.#blocksFromRange(range);
+    if (blockIds) return { kind: "blocks", blockIds };
+    if (sel.isCollapsed) {
+      const atomBlock = this.blockAt(sel.anchorNode);
+      if (atomBlock?.kind === "atom") return { kind: "blocks", blockIds: [atomBlock.block.id] };
+    }
+    const anchor = this.pointFromDOM(sel.anchorNode, sel.anchorOffset);
+    const head = this.pointFromDOM(sel.focusNode, sel.focusOffset);
+    if (!anchor || !head) return null;
+    return { kind: "text", anchor, head };
+  }
+
+  /** Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. */
+  setDOMSelection(selection: Selection): void {
+    const current = this.selectionFromDOM();
+    if (current && sameSelection(current, selection)) return;
+    const sel = this.#root.ownerDocument.getSelection();
+    if (!sel) return;
+    if (selection.kind === "text") {
+      const anchor = this.domFromPoint(selection.anchor);
+      const head = this.domFromPoint(selection.head);
+      if (!anchor || !head) return;
+      sel.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset);
+      return;
+    }
+    const first = this.#tree.get(selection.blockIds[0]!);
+    const last = this.#tree.get(selection.blockIds[selection.blockIds.length - 1]!);
+    if (!first || !last || first.dom.parentNode !== last.dom.parentNode || !first.dom.parentNode) return;
+    const parent = first.dom.parentNode;
+    sel.setBaseAndExtent(parent, indexOf(first.dom), parent, indexOf(last.dom) + 1);
+  }
+}
+
+export function samePoint(a: Point, b: Point): boolean {
+  return a.blockId === b.blockId && a.offset === b.offset;
+}
+
+export function sameSelection(a: Selection, b: Selection): boolean {
+  if (a.kind === "text" && b.kind === "text") return samePoint(a.anchor, b.anchor) && samePoint(a.head, b.head);
+  if (a.kind === "blocks" && b.kind === "blocks") {
+    return a.blockIds.length === b.blockIds.length && a.blockIds.every((id, i) => id === b.blockIds[i]);
+  }
+  return false;
+}

@@ -1,0 +1,221 @@
+import type { BlockId, Point } from "@molat/engine";
+import { blockText } from "./render.ts";
+import { positionInBlock } from "./selection.ts";
+import { diffText } from "./text-change.ts";
+import type { InputHost } from "./view.ts";
+
+// The EditContext API (Chromium) isn't in TypeScript's DOM lib yet; these are the parts we use.
+interface EditContextApi extends EventTarget {
+  readonly text: string;
+  readonly selectionStart: number;
+  readonly selectionEnd: number;
+  updateText(rangeStart: number, rangeEnd: number, text: string): void;
+  updateSelection(start: number, end: number): void;
+  updateControlBounds(bounds: DOMRect): void;
+  updateSelectionBounds(bounds: DOMRect): void;
+  updateCharacterBounds(rangeStart: number, bounds: DOMRect[]): void;
+}
+interface TextUpdateEvent extends Event {
+  readonly updateRangeStart: number;
+  readonly updateRangeEnd: number;
+  readonly text: string;
+  readonly selectionStart: number;
+  readonly selectionEnd: number;
+}
+interface CharacterBoundsUpdateEvent extends Event {
+  readonly rangeStart: number;
+  readonly rangeEnd: number;
+}
+type EditContextConstructor = new () => EditContextApi;
+
+export function hasEditContext(win: Window | null | undefined): boolean {
+  return !!win && "EditContext" in win;
+}
+
+/**
+ * The text the EditContext sees: the text blocks from the selection's start to its end, joined by
+ * "\n". Usually one block, so syncing it costs nothing on big documents.
+ */
+interface TextWindow {
+  readonly blockIds: readonly BlockId[];
+  /** Where each block's text starts in `text`. */
+  readonly starts: readonly number[];
+  readonly text: string;
+}
+
+export interface EditContextInput {
+  /** Re-reads the model into the EditContext (text window, selection, bounds). */
+  sync(): void;
+  onKeyDown(event: KeyboardEvent): void;
+  detach(): void;
+}
+
+/** Input through EditContext: the browser never edits the DOM; we get text updates and render them. */
+export function attachEditContext(host: InputHost): EditContextInput {
+  const win = host.root.ownerDocument.defaultView as unknown as { EditContext: EditContextConstructor };
+  const editContext = new win.EditContext();
+  const root = host.root as HTMLElement & { editContext: EditContextApi | null };
+  root.editContext = editContext;
+  if (!root.hasAttribute("tabindex")) root.tabIndex = 0;
+
+  let textWindow: TextWindow = { blockIds: [], starts: [], text: "" };
+  /** The block being composed in and its text when composition started. */
+  let composition: { blockId: BlockId; before: string } | null = null;
+
+  const pointAt = (offset: number): Point | null => {
+    for (let i = textWindow.blockIds.length - 1; i >= 0; i--) {
+      if (offset >= textWindow.starts[i]!) return { blockId: textWindow.blockIds[i]!, offset: offset - textWindow.starts[i]! };
+    }
+    return null;
+  };
+
+  const offsetOf = (point: Point): number => {
+    const i = textWindow.blockIds.indexOf(point.blockId);
+    return i < 0 ? 0 : textWindow.starts[i]! + point.offset;
+  };
+
+  const updateBounds = () => {
+    editContext.updateControlBounds(root.getBoundingClientRect());
+    const rect = host.rectOfSelection();
+    if (rect) editContext.updateSelectionBounds(rect);
+  };
+
+  const sync = () => {
+    if (composition) return;
+    const sel = host.controller.selection;
+    const blockIds: BlockId[] = [];
+    if (sel.kind === "text") {
+      for (const entry of host.mapping.textBlocksBetween(sel.anchor.blockId, sel.head.blockId)) blockIds.push(entry.block.id);
+    }
+    const starts: number[] = [];
+    let text = "";
+    blockIds.forEach((id, i) => {
+      if (i > 0) text += "\n";
+      starts.push(text.length);
+      const entry = host.tree.get(id);
+      text += entry ? blockText(entry.block) : "";
+    });
+    textWindow = { blockIds, starts, text };
+    if (editContext.text !== text) editContext.updateText(0, editContext.text.length, text);
+    if (sel.kind === "text") {
+      const a = offsetOf(sel.anchor);
+      const h = offsetOf(sel.head);
+      editContext.updateSelection(Math.min(a, h), Math.max(a, h));
+    } else {
+      editContext.updateSelection(0, 0);
+    }
+    updateBounds();
+  };
+
+  const showComposition = (caret: number) => {
+    if (!composition) return;
+    const change = diffText(composition.before, editContext.text, caret);
+    const entry = host.tree.get(composition.blockId);
+    if (!entry) return;
+    const at = change ?? { from: caret, to: caret, text: "" };
+    host.render(undefined, {
+      blockId: composition.blockId,
+      composition: { from: at.from, to: at.to, text: at.text, marks: host.controller.activeMarks() },
+    });
+    const pos = positionInBlock(entry.contentDOM, caret);
+    host.root.ownerDocument.getSelection()?.collapse(pos.node, pos.offset);
+  };
+
+  const onTextUpdate = (e: Event) => {
+    const event = e as TextUpdateEvent;
+    if (composition) {
+      showComposition(event.selectionStart - (textWindow.starts[0] ?? 0));
+      return;
+    }
+    const from = pointAt(event.updateRangeStart);
+    const to = pointAt(event.updateRangeEnd);
+    const sel = host.controller.selection;
+    const isSelectionRange =
+      sel.kind === "text" &&
+      Math.min(offsetOf(sel.anchor), offsetOf(sel.head)) === event.updateRangeStart &&
+      Math.max(offsetOf(sel.anchor), offsetOf(sel.head)) === event.updateRangeEnd;
+    if (from && to && !isSelectionRange) host.setSelection({ kind: "text", anchor: from, head: to });
+    if (event.text) host.insertTyped(event.text);
+    else if (event.updateRangeStart !== event.updateRangeEnd) host.run("deleteSelection");
+    sync();
+  };
+
+  const onCompositionStart = () => {
+    host.readDOMSelection();
+    const sel = host.controller.selection;
+    if (sel.kind === "text" && (sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset)) {
+      host.run("deleteSelection");
+    }
+    sync();
+    const after = host.controller.selection;
+    if (after.kind !== "text") return;
+    const entry = host.tree.get(after.head.blockId);
+    composition = { blockId: after.head.blockId, before: entry ? blockText(entry.block) : "" };
+    host.isComposing = true;
+  };
+
+  const onCompositionEnd = () => {
+    const ending = composition;
+    composition = null;
+    host.isComposing = false;
+    if (!ending) return;
+    // The window is one block (the selection was collapsed at compositionstart), starting at 0.
+    const change = diffText(ending.before, editContext.text, editContext.selectionEnd);
+    if (change) host.replaceInBlock(ending.blockId, change);
+    host.flushDeferredRender(new Set([ending.blockId]));
+    host.syncDOMSelection();
+    sync();
+  };
+
+  const onCharacterBounds = (e: Event) => {
+    const event = e as CharacterBoundsUpdateEvent;
+    const rects: DOMRect[] = [];
+    const range = host.root.ownerDocument.createRange();
+    for (let i = event.rangeStart; i < event.rangeEnd; i++) {
+      const point = pointAt(i);
+      const entry = point && host.tree.get(point.blockId);
+      if (!point || !entry) {
+        rects.push(new DOMRect());
+        continue;
+      }
+      const start = positionInBlock(entry.contentDOM, point.offset);
+      const end = positionInBlock(entry.contentDOM, point.offset + 1);
+      range.setStart(start.node, start.offset);
+      range.setEnd(end.node, end.offset);
+      rects.push(range.getBoundingClientRect());
+    }
+    editContext.updateCharacterBounds(event.rangeStart, rects);
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || composition) return;
+    const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+    let command: string | null = null;
+    if (event.key === "Enter") command = event.shiftKey ? "insertHardBreak" : "splitBlock";
+    else if (event.key === "Backspace" && plain) command = "deleteBackward";
+    else if (event.key === "Delete" && plain) command = "deleteForward";
+    if (!command) return;
+    event.preventDefault();
+    host.readDOMSelection();
+    host.run(command);
+  };
+
+  const listeners: [EventTarget, string, (e: Event) => void][] = [
+    [editContext, "textupdate", onTextUpdate],
+    [editContext, "compositionstart", onCompositionStart],
+    [editContext, "compositionend", onCompositionEnd],
+    [editContext, "characterboundsupdate", onCharacterBounds],
+    [root, "focus", () => sync()],
+  ];
+  for (const [target, type, fn] of listeners) target.addEventListener(type, fn);
+  sync();
+
+  return {
+    sync,
+    onKeyDown,
+    detach: () => {
+      for (const [target, type, fn] of listeners) target.removeEventListener(type, fn);
+      root.editContext = null;
+    },
+  };
+}
