@@ -225,7 +225,8 @@ class HtmlReader {
     if (align === "super") add(mark("superscript"));
     else if (align === "sub") add(mark("subscript"));
     else if (align === "baseline") remove("superscript", "subscript");
-    const highlight = style["mso-highlight"] ?? style["background-color"] ?? style.background;
+    // On a block (a shaded cell or paragraph) a background is layout, not a highlight.
+    const highlight = isBlockElement(element) ? undefined : (style["mso-highlight"] ?? style["background-color"] ?? style.background);
     if (highlight && !/^(transparent|none|initial|inherit|white|#fff|#ffffff|rgba\(0,\s*0,\s*0,\s*0\))$/i.test(highlight)) {
       remove("highlight");
       marks.push(mark("highlight", { color: highlight }));

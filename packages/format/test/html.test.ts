@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromHTML, toHTML, validateDoc } from "../src/index.ts";
 import { br, doc, everything, h, li, link, mention, p, t, ul } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
@@ -29,15 +30,15 @@ describe("doc → HTML → doc", () => {
     expect(fromHTML(toHTML(d), schema)).toEqual(d);
   });
 
-  test("200 random documents", () => {
+  test("random documents", () => {
     const random = seeded(11);
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < propertyRuns(); i++) {
       const d = randomDoc(random);
       const html = toHTML(d);
       const back = fromHTML(html, schema);
       if (JSON.stringify(back) !== JSON.stringify(d)) expect({ html, back }).toEqual({ html, back: d });
     }
-  });
+  }, 120_000);
 });
 
 describe("fromHTML cleans up pasted HTML", () => {
@@ -65,6 +66,22 @@ describe("fromHTML cleans up pasted HTML", () => {
   test("drops scripts, styles, comments and javascript: links", () => {
     const d = fromHTML(`<style>p{}</style><!-- x --><p onclick="x()">a <a href="javascript:alert(1)">b</a> <a href=" java\tscript:x">c</a><script>alert(1)</script></p><img src="javascript:x">`, schema, { createId: countingIds() });
     expect(d).toEqual({ blocks: [{ id: "n1", type: "paragraph", content: [t("a b c")] }] });
+  });
+
+  test("drops unsafe URLs that come through data-attrs", () => {
+    const d = fromHTML(`<p><span data-mark="link" data-attrs='{"href":"javascript:alert(1)"}'>x</span><img src="a.png" data-attrs='{"src":"javascript:x"}'></p><div data-type="image" data-attrs='{"src":"javascript:y"}'></div>`, schema, { createId: countingIds() });
+    expect(d).toEqual({ blocks: [{ id: "n1", type: "paragraph", content: [t("x")] }] });
+  });
+
+  test("background on a block (cell shading) is not a highlight; on inline text it is", () => {
+    const d = fromHTML(`<table><tr><td style="background:#D9D9D9"><p class=MsoNormal>shaded <span style="background:yellow">marked</span></p></td></tr></table>`, schema, { createId: countingIds() });
+    const content = d.blocks[0]!.children![0]!.children![0]!.children![0]!.content;
+    expect(content).toEqual([t("shaded "), t("marked", { type: "highlight", attrs: { color: "yellow" } })]);
+  });
+
+  test("ignores ids that are not portable, such as ones starting with $", () => {
+    const d = fromHTML(`<p data-block-id="$x">a</p><p data-block-id="ok">b</p>`, schema, { createId: countingIds() });
+    expect(d.blocks.map((b) => b.id)).toEqual(["n1", "ok"]);
   });
 
   test("collapses whitespace like a browser, unless the HTML came from toHTML", () => {

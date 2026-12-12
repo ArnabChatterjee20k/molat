@@ -102,6 +102,12 @@ export function isSafeUrl(url: string, isImage = false): boolean {
   return true;
 }
 
+/** Whether attrs hold an `href` or `src` that `isSafeUrl` rejects, wherever the attrs came from. */
+export function hasUnsafeUrl(attrs: Readonly<Record<string, unknown>> | undefined): boolean {
+  if (!attrs) return false;
+  return (typeof attrs.href === "string" && !isSafeUrl(attrs.href)) || (typeof attrs.src === "string" && !isSafeUrl(attrs.src, true));
+}
+
 /** Reads one opening tag such as `<span data-mark="x">`; null for closing tags, comments and text. */
 export function readTag(html: string): { name: string; attribs: Record<string, string>; isClosing: false } | { name: string; isClosing: true } | null {
   const trimmed = html.trim();

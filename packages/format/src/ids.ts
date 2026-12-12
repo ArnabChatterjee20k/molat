@@ -15,9 +15,13 @@ export function readIdComment(html: string): string[] | null {
   return match ? match[1]!.split("/").map((id) => id.trim()) : null;
 }
 
-/** `<!-- b:a/b/c -->` for the portable ids in `path`; empty when none are portable. */
+/**
+ * `<!-- b:a/b/c -->`, or "" when the anchor's id is not portable. Only ids after the last
+ * non-portable one are written: leaving one out of the middle would shift the outer ids by one.
+ */
 export function writeIdComment(path: readonly BlockId[]): string {
-  const ids = path.filter(isPortableId);
+  const firstWritten = path.findLastIndex((id) => !isPortableId(id)) + 1;
+  const ids = path.slice(firstWritten);
   return ids.length ? `<!-- b:${ids.join("/")} -->` : "";
 }
 

@@ -1,8 +1,9 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
 import { isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockId, BlockSpec, Inline, JsonValue, Mark, SchemaSpec } from "@molat/engine";
-import { randomBlockId } from "./ids.ts";
+import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withMarks } from "./inline.ts";
+import { hasUnsafeUrl } from "./tags.ts";
 
 export interface Draft {
   type: string;
@@ -59,7 +60,8 @@ function assignReadIds(drafts: Draft[], used: Set<string>): void {
       let depth = ancestors.length;
       for (let i = draft.idPath.length - 1; i >= 0; i--) {
         const id = draft.idPath[i]!;
-        if (node.id === undefined && !used.has(id)) {
+        // Ids that Markdown cannot write (and "$…", which the contract reserves) get a fresh id.
+        if (node.id === undefined && isPortableId(id) && !used.has(id)) {
           node.id = id;
           used.add(id);
         }
@@ -96,9 +98,11 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[], schema:
 
 /** One draft made to fit the schema; zero or several drafts when its type had to be dropped or unwrapped. */
 function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
+  // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
+  if (hasUnsafeUrl(draft.attrs)) return [];
   const spec = schema.blocks[draft.type];
   if (!spec) {
-    if (draft.content) return fitBlock({ ...draft, type: schema.defaultBlock, attrs: {} }, schema);
+    if (draft.content && schema.blocks[schema.defaultBlock]) return fitBlock({ ...draft, type: schema.defaultBlock, attrs: {} }, schema);
     if (draft.children) return draft.children.flatMap((child) => fitBlock(child, schema));
     return [];
   }
@@ -152,7 +156,7 @@ function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaS
       continue;
     }
     const atomSpec = schema.atoms[inline.type];
-    if (!atomSpec || (spec.atoms && !spec.atoms.includes(inline.type))) continue;
+    if (!atomSpec || hasUnsafeUrl(inline.attrs) || (spec.atoms && !spec.atoms.includes(inline.type))) continue;
     const attrs = fitAttrs(inline.attrs as Draft["attrs"], atomSpec.attrs);
     fitted.push(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks));
   }
@@ -168,7 +172,7 @@ function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): 
   const byType = new Map<string, Mark[]>();
   for (const m of marks) {
     const markSpec = schema.marks[m.type];
-    if (!markSpec || (spec.marks && !spec.marks.includes(m.type))) continue;
+    if (!markSpec || hasUnsafeUrl(m.attrs) || (spec.marks && !spec.marks.includes(m.type))) continue;
     const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec.attrs);
     const fitted: Mark = attrs ? { type: m.type, attrs } : { type: m.type };
     const sameType = byType.get(m.type) ?? [];
