@@ -19,11 +19,11 @@ export type UnfurlErrorCode =
 
 /** Why an unfurl failed. The message is neutral and safe to log. */
 export class UnfurlError extends Error {
-  constructor(
-    readonly code: UnfurlErrorCode,
-    message: string = code,
-  ) {
+  readonly code: UnfurlErrorCode;
+
+  constructor(code: UnfurlErrorCode, message: string = code) {
     super(message);
+    this.code = code;
     this.name = "UnfurlError";
   }
 }
