@@ -8,6 +8,8 @@ export {
   type BlockView,
   type MarkRenderer,
 } from "./render.ts";
+export { UNKNOWN_BLOCK_ATTR } from "./render.ts";
+export type { CustomBlockElement } from "./custom-blocks.ts";
 export type { DOMPosition } from "./selection.ts";
 export {
   blockCommandRule,
