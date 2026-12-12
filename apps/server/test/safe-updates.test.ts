@@ -2,7 +2,7 @@
 // can't leave the room's document unencodable for everyone else (#127).
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { isSafePeerUpdate } from "@molat/sync";
 import type { Access } from "../src/auth.ts";
@@ -110,6 +110,103 @@ describe("updates Yjs could not encode again", () => {
     expect(metrics.messagesRejected.get("unsafe-stored-update")).toBe(2);
     expect(() => Y.encodeStateAsUpdate(room.doc)).not.toThrow();
     await room.close();
+  });
+});
+
+/** A whole document of text with one mark value nested 70 levels deep: Yjs encodes it fine, but it is past `jsonLimits`. */
+function documentWithOneOverLimitMark(): Y.Doc {
+  const doc = new Y.Doc();
+  const text = doc.getText("t");
+  text.insert(0, "a whole document of text");
+  let value: unknown = 1;
+  for (let i = 0; i < 70; i++) value = { a: value };
+  text.format(0, 1, { comment: value });
+  return doc;
+}
+
+/** The error events written to stderr while `run` runs. */
+async function errorEvents(run: () => Promise<void>): Promise<Array<Record<string, unknown>>> {
+  const lines: string[] = [];
+  const write = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+    lines.push(String(chunk));
+    return true;
+  });
+  try {
+    await run();
+  } finally {
+    write.mockRestore();
+  }
+  return lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+}
+
+describe("stored data that fails the check is never lost", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("a snapshot of real text plus one over-limit mark survives load and close; later rows are kept", async () => {
+    const old = documentWithOneOverLimitMark();
+    const snapshot = Y.encodeStateAsUpdate(old);
+    expect(isSafePeerUpdate(snapshot, { maxBytes: Number.POSITIVE_INFINITY })).toBe(false);
+    const later = new Y.Doc();
+    Y.applyUpdate(later, snapshot);
+    const before = Y.encodeStateVector(later);
+    later.getText("t").insert(0, "x");
+    const row = Y.encodeStateAsUpdate(later, before);
+    const store = createMemoryStore();
+    store.documents.set("doc", { snapshot, snapshotVersion: 1, updates: [row] });
+    const metrics = createMetrics();
+    const events = await errorEvents(async () => {
+      const room = await Room.load("doc", store, options, metrics);
+      expect(metrics.messagesRejected.get("unsafe-stored-update")).toBe(1);
+      await room.close();
+    });
+    // Nothing was compacted over what the room could not load: the stored snapshot and row are untouched.
+    expect(store.snapshotsWritten).toBe(0);
+    const stored = store.documents.get("doc")!;
+    expect(stored.snapshot).toBe(snapshot);
+    expect(stored.updates).toContain(row);
+    const reread = new Y.Doc();
+    Y.applyUpdate(reread, stored.snapshot!);
+    for (const update of stored.updates) Y.applyUpdate(reread, update);
+    expect(reread.getText("t").toString()).toBe("xa whole document of text");
+    // An operator can find the document to repair it.
+    expect(events).toContainEqual(expect.objectContaining({ level: "error", event: "stored-update.skipped", documentId: "doc" }));
+  });
+
+  it("a snapshot the store returns at compaction that fails the check is not applied, and the room stops compacting", async () => {
+    const memory = createMemoryStore();
+    const otherWriter = Y.encodeStateAsUpdate(documentWithOneOverLimitMark());
+    // Like the Postgres store, compaction folds in rows other writers saved; here one of them is over the limit.
+    const store = { ...memory, compact: (documentId: string, state: Uint8Array) => memory.compact(documentId, Y.mergeUpdates([state, otherWriter])) };
+    const metrics = createMetrics();
+    const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, metrics);
+    const alice = fakePeer();
+    room.join(alice);
+    const edit = (text: string) => {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(room.doc));
+      const before = Y.encodeStateVector(doc);
+      doc.getText("t").insert(0, text);
+      room.receive(alice, syncMessage(Y.encodeStateAsUpdate(doc, before)));
+    };
+    const events = await errorEvents(async () => {
+      edit("one ");
+      await room.flush();
+      expect(memory.snapshotsWritten).toBe(1);
+      expect(metrics.messagesRejected.get("unsafe-stored-update")).toBe(1);
+      expect(room.doc.getText("t").toString()).toBe("one ");
+      // The store's snapshot holds content the room doesn't, so the room must not write another over it.
+      edit("two ");
+      await room.flush();
+      await room.close();
+    });
+    expect(memory.snapshotsWritten).toBe(1);
+    const stored = memory.documents.get("doc")!;
+    const reread = new Y.Doc();
+    Y.applyUpdate(reread, stored.snapshot!);
+    for (const update of stored.updates) Y.applyUpdate(reread, update);
+    expect(reread.getText("t").toString()).toContain("two one ");
+    expect(reread.getText("t").toString()).toContain("a whole document of text");
+    expect(events).toContainEqual(expect.objectContaining({ level: "error", event: "stored-update.skipped", documentId: "doc" }));
   });
 });
 
