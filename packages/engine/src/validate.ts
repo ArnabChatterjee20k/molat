@@ -1,7 +1,7 @@
 import type { Touched } from "./apply-operation.ts";
 import { isValidBlockId } from "./apply-operation.ts";
 import type { Schema } from "./create-schema.ts";
-import { blockOf, siblingsOf } from "./doc-index.ts";
+import { blockOf, MAX_BLOCK_DEPTH, siblingsOf, treeHeight } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
@@ -151,6 +151,9 @@ function checkTree(schema: Schema, block: Block, seen: Set<BlockId> | null): Mol
 export function validateDoc(doc: Doc, schema: Schema): Result {
   if (!doc || !Array.isArray(doc.blocks)) return fail("schema_violation", "A document is { blocks: Block[] }.", "Pass an object with a blocks array.");
   if (isTooDeep(doc)) return fail("too_deep", `The document nests deeper than ${MAX_NESTING} levels.`, "Flatten the document: fewer nested lists or quotes, simpler attrs.");
+  for (const block of doc.blocks) {
+    if (block !== null && typeof block === "object" && treeHeight(block) > MAX_BLOCK_DEPTH) return fail("too_deep", `Blocks may nest at most ${MAX_BLOCK_DEPTH} levels deep.`, "Flatten the document: fewer nested lists or quotes.");
+  }
   const seen = new Set<BlockId>();
   const top = checkChildren(schema, null, doc.blocks);
   if (top) return { ok: false, error: top };

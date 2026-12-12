@@ -121,16 +121,44 @@ describe("links and images", () => {
     expect(state.doc.blocks[0]!.content![0]).toEqual({ text: "a", marks: [{ type: "link", attrs: { href: "https://example.com", title: "Example" } }] });
   });
 
-  it("refuses link targets and image sources that are unsafe to render", () => {
-    expect(codeOf(() => createState({ doc: withLink({ href: "javascript:alert(1)" }) }))).toBe("schema_violation");
-    expect(codeOf(() => createState({ doc: withLink({ href: "java\nscript:alert(1)" }) }))).toBe("schema_violation");
-    expect(codeOf(() => createState({ doc: withImage("data:image/svg+xml;base64,PHN2Zz4=") }))).toBe("schema_violation");
-    expect(() => createState({ doc: withImage("https://example.com/a.png") })).not.toThrow();
+  it("keeps any link target and image source as data, for renderers to check", () => {
+    // A document never fails to load, or loses a mark, over one URL (Word imports carry
+    // data:image/x-emf and file: sources); isSafeLinkUrl and isSafeImageUrl guard rendering.
+    for (const href of ["javascript:alert(1)", "ftp://example.com/a", "#section"]) {
+      expect(createState({ doc: withLink({ href }) }).doc.blocks[0]!.content![0]).toEqual({ text: "a", marks: [{ type: "link", attrs: { href } }] });
+    }
+    for (const src of ["data:image/x-emf;base64,AAAA", "file:///C:/pic.png", "https://example.com/a.png"]) {
+      expect(createState({ doc: withImage(src) }).doc.blocks[0]!.attrs).toEqual({ src });
+    }
+  });
+});
+
+describe("shared references and depth at load", () => {
+  it("measures a tree whose children share references in bounded time", () => {
+    let node: Record<string, unknown> = { id: "leaf", type: "paragraph", content: [] };
+    for (let i = 0; i < 40; i++) node = { id: `q${i}`, type: "blockquote", children: [node, node] };
+    const state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [] }] } });
+    const { value, ms } = timed(() => applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: 0, block: node as unknown as Block }], actor: user }));
+    expect(value.ok).toBe(false);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
-  it("refuses an agent op that sets an unsafe link", () => {
-    const state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } });
-    const result = applyTransaction(state, { ops: [{ type: "add_mark", blockId: "p", from: 0, to: 1, mark: { type: "link", attrs: { href: "javascript:alert(1)" } } }], actor: user });
-    expect(!result.ok && result.error.code).toBe("schema_violation");
+  it("finds the full depth of nesting reached through a shared reference", () => {
+    // The shared object is walked first through a shallow path (150 levels below it: fine), then
+    // reached again 150 levels deep, which puts its tail past the 256-level cap.
+    let tail: unknown = { leaf: 1 };
+    for (let i = 0; i < 150; i++) tail = { b: tail };
+    const shared = { y: tail };
+    let deep: unknown = shared;
+    for (let i = 0; i < 150; i++) deep = { a: deep };
+    const doc = { blocks: [{ id: "p", type: "paragraph", attrs: { d: deep, s: shared }, content: [] }] } as unknown as Doc;
+    const result = validateDoc(doc, defaultSchema);
+    expect(!result.ok && result.error.code).toBe("too_deep");
+  });
+
+  it("refuses to load blocks nested deeper than the operations allow", () => {
+    const result = validateDoc({ blocks: [nestedQuotes(110)] }, defaultSchema);
+    expect(!result.ok && result.error.code).toBe("too_deep");
+    expect(validateDoc({ blocks: [nestedQuotes(90)] }, defaultSchema).ok).toBe(true);
   });
 });

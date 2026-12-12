@@ -63,9 +63,15 @@ export function depthOf(view: DocView, id: BlockId | null): number {
 export function treeHeight(block: Block): number {
   let height = 0;
   const stack: [Block, number][] = [[block, 1]];
+  // Stops past MAX_BLOCK_DEPTH, and walks a block reached again (shared references, from
+  // in-process callers) only when reached deeper, so the work stays bounded.
+  const deepest = new Map<Block, number>();
   while (stack.length > 0) {
     const [current, level] = stack.pop()!;
+    if ((deepest.get(current) ?? 0) >= level) continue;
+    deepest.set(current, level);
     height = Math.max(height, level);
+    if (height > MAX_BLOCK_DEPTH) return height;
     if (Array.isArray(current.children)) for (const child of current.children) if (child !== null && typeof child === "object") stack.push([child, level + 1]);
   }
   return height;
