@@ -1,0 +1,128 @@
+import { describe, expect, it } from "vitest";
+import { createEditor, createSchema, createState, defaultSchemaSpec, findBlock } from "../src/index.ts";
+import type { Block, Doc, EditorChange } from "../src/index.ts";
+import { parse, render } from "./doc-text.ts";
+
+describe("createEditor", () => {
+  it("runs commands, reports changes and keeps version in step", () => {
+    const { doc, selection } = parse("<p>a|</p>");
+    let clock = 0;
+    const editor = createEditor({ doc, ...(selection ? { selection } : {}), now: () => clock });
+    const changes: EditorChange[] = [];
+    const stop = editor.subscribe((change) => changes.push(change));
+
+    expect(editor.run("insertText", { text: "b" })).toEqual({ ok: true, value: undefined });
+    expect(editor.command("toggleMark", { type: "bold" }).ok).toBe(true);
+    expect(editor.isActive("bold")).toBe(true);
+    expect(editor.activeMarks()).toEqual([{ type: "bold" }]);
+    expect(render(editor.doc, editor.selection)).toBe("<p>ab|</p>");
+    expect(editor.version).toBe(2);
+    expect(changes.map((change) => [change.docChanged, change.selectionChanged])).toEqual([
+      [true, true],
+      [false, false],
+    ]);
+    expect(changes[0]!.actor).toEqual({ kind: "user", id: "local" });
+
+    clock = 1000;
+    expect(editor.can("undo")).toBe(true);
+    editor.run("undo");
+    expect(render(editor.doc, editor.selection)).toBe("<p>a|</p>");
+    stop();
+    editor.run("redo");
+    expect(changes).toHaveLength(3);
+  });
+
+  it("apply returns the filled-in transaction", () => {
+    const { doc } = parse("<p>abc</p>");
+    const editor = createEditor({ doc });
+    const result = editor.apply({ ops: [{ type: "remove_inline", blockId: "b1", offset: 0, length: 2 }], actor: { kind: "agent", id: "a" } });
+    expect(result.ok && result.value.ops[0]).toEqual({ type: "remove_inline", blockId: "b1", offset: 0, length: 2, removed: [{ text: "ab" }] });
+  });
+
+  it("isActive finds block types through ancestors and attrs", () => {
+    const { doc, selection } = parse("<ul><li><h2>a|</h2></li></ul>");
+    const editor = createEditor({ doc, ...(selection ? { selection } : {}) });
+    expect(editor.isActive("bullet_list")).toBe(true);
+    expect(editor.isActive("heading", { level: 2 })).toBe(true);
+    expect(editor.isActive("heading", { level: 1 })).toBe(false);
+    expect(editor.isActive("ordered_list")).toBe(false);
+  });
+
+  it("has no screen: rectOf is null and focus does nothing", () => {
+    const editor = createEditor();
+    expect(editor.rectOf(editor.selection)).toBeNull();
+    expect(() => editor.focus()).not.toThrow();
+    expect(editor.doc.blocks).toHaveLength(1);
+  });
+
+  it("a throwing listener does not stop the others", async () => {
+    const editor = createEditor();
+    let called = false;
+    const unhandled: unknown[] = [];
+    const onError = (error: unknown) => unhandled.push(error);
+    process.on("unhandledRejection", onError);
+    editor.subscribe(() => {
+      throw new Error("listener failed");
+    });
+    editor.subscribe(() => {
+      called = true;
+    });
+    editor.run("insertText", { text: "x" });
+    expect(called).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    process.off("unhandledRejection", onError);
+    expect(unhandled).toHaveLength(1);
+  });
+});
+
+describe("schema and state errors", () => {
+  it("createSchema explains what is wrong", () => {
+    expect(() => createSchema({ ...defaultSchemaSpec, defaultBlock: "bullet_list" })).toThrow(/not a text block/);
+    expect(() => createSchema({ ...defaultSchemaSpec, topLevel: ["paragraph", "nope"] })).toThrow(/unknown block type "nope"/);
+    try {
+      createSchema({ ...defaultSchemaSpec, marks: { ...defaultSchemaSpec.marks, bold: { excludes: ["ghost"] } } });
+    } catch (error) {
+      expect((error as { code: string }).code).toBe("invalid_schema");
+      expect((error as { fix: string }).fix).toContain("ghost");
+    }
+  });
+
+  it("createState rejects invalid documents with a fix", () => {
+    const bad = (doc: Doc) => () => createState({ doc });
+    expect(bad({ blocks: [] })).toThrow(/no blocks/);
+    expect(bad({ blocks: [{ id: "a", type: "list_item", children: [{ id: "b", type: "paragraph", content: [] }] }] })).toThrow(/not allowed in the top level/);
+    expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "glow" }] }] }] })).toThrow(/Unknown mark/);
+    expect(bad({ blocks: [{ id: "a", type: "image" }] })).toThrow(/required attr "src"/);
+    expect(bad({ blocks: [{ id: "$a", type: "paragraph", content: [] }] })).toThrow(/not valid/);
+    expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [] }, { id: "a", type: "paragraph", content: [] }] })).toThrow(/appears twice/);
+    expect(bad({ blocks: [{ id: "a", type: "code_block", content: [{ text: "x", marks: [{ type: "bold" }] }] }] })).toThrow(/not allowed in a code_block/);
+    expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "code" }, { type: "bold" }] }] }] })).toThrow(/cannot be on the same text/);
+  });
+
+  it("normalizes runs on load", () => {
+    const state = createState({ doc: { blocks: [{ id: "a", type: "paragraph", attrs: {}, content: [{ text: "a" }, { text: "" }, { text: "b", marks: [] }] }] } });
+    expect(state.doc.blocks[0]).toEqual({ id: "a", type: "paragraph", content: [{ text: "ab" }] });
+  });
+});
+
+describe("performance", () => {
+  it("typing in a 20k-block document stays fast", () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 20_000; i++) blocks.push({ id: `p${i}`, type: "paragraph", content: [{ text: `Paragraph ${i} with some words in it.` }] });
+    const middle = { blockId: "p10000", offset: 5 };
+    const editor = createEditor({ doc: { blocks }, selection: { kind: "text", anchor: middle, head: middle } });
+    const times: number[] = [];
+    for (let i = 0; i < 300; i++) {
+      const start = performance.now();
+      editor.run("insertText", { text: "x" });
+      if (i % 30 === 29) editor.run("splitBlock");
+      editor.can("toggleMark", { type: "bold" });
+      times.push(performance.now() - start);
+    }
+    times.sort((a, b) => a - b);
+    const p95 = times[Math.floor(times.length * 0.95)]!;
+    expect(findBlock(editor.doc, "p10000")).toBeDefined();
+    // Generous bound for CI machines; locally this is well under 1 ms.
+    expect(p95).toBeLessThan(8);
+  });
+});
