@@ -29,17 +29,25 @@ The editor gets one channel per open document from `Backend.updates(documentId)`
    Resolving earlier, for example once the update is only in memory or only published to pub/sub, breaks this rule. The editor uses "saved" to tell users their work is safe, and @molat/offline uses it to decide what it may delete locally.
 5. **A rejected `send`** may or may not have been stored. The editor sends the update again later, which is safe (rule 1). The one exception is `too-large` (rule 6).
 6. **Too large.** Yjs needs every update from a client, in order, before it can apply that client's later ones. So one refused update would leave every later edit from that client stuck on every other client.
-   - **State your limit.** Set `limits.maxUpdateBytes`, on the channel or in `status.limits` once connected. The editor then refuses an edit over it, such as a huge paste, **before** it enters the document, with a message to the user.
-   - **If `send` still rejects with `too-large`**, the editor never re-sends that update. It stops sending, keeps its local copy, and offers to reload the document from the backend. Unsent local edits are dropped only if the user agrees.
+   - **Every `send` is at most `maxUpdateBytes`.** The backend refuses a bigger one with `too-large`. Editors and wrappers (such as @molat/offline catching up after being offline) send stored updates one by one, or in batches under the limit, never one merged diff over it.
+   - **State your limit.** Set `limits.maxUpdateBytes`, on the channel or in `status.limits` once connected.
+   - **The editor checks each edit as it is made**, against the last known limit, and refuses an edit over it (such as a huge paste) **before** it enters the document, with a message to the user.
+     - Wrappers keep the last known limit with the local copy, so edits made offline are checked too.
+     - Before any limit has been learned, the editor uses `defaultMaxUpdateBytes` (1 MiB).
+     - It checks again at send.
+   - **If `send` still rejects with `too-large`**, the editor never re-sends that update. It stops sending, keeps its local copy, and offers to reload the document from the backend or to export it. Unsent local edits are dropped only if the user agrees.
+   - **Several tabs:** the tab that got `too-large` tells the others, so none of them sends that update.
 7. **Cursors come only from `loadSince`.** Live updates from `subscribe` carry no cursor.
    - On every connect and reconnect, the editor **subscribes first, then calls `loadSince(lastCursor)`**, so no update falls into the gap between the two. Duplicates from the overlap are harmless.
    - It also calls `loadSince` periodically and when idle, to move its cursor forward.
    - A cursor is an opaque string made only by the backend. It stands for a set of stored updates, the ones it **covers**, and never moves backwards.
    - `loadSince(null)` returns everything. `loadSince(c)` returns every stored update `c` doesn't cover, and may also return some it does.
    - **A cursor never covers an update its holder doesn't have.** The cursor `loadSince` returns covers only updates it returned, or that `c` already covered. Watch out for sequence numbers that commit out of order: if update 11 commits before update 10, a cursor "up to 11" handed out in between would skip 10 for good. The storage shape below avoids this.
-8. **Cursors are checked.** A cursor names the document's **incarnation**: an id made when the document is created, and made again when it is restored from a backup or deleted and created again.
+8. **Cursors are checked.** A cursor names the document's **incarnation**: an id made when the document is created, and made again when it is restored from a backup, deleted and created again, or when a compaction is undone.
    - `loadSince` parses the cursor and rejects with `invalid` when this backend didn't issue it for the document's current incarnation: malformed, from another document, from an older incarnation, or beyond the current position.
-   - The editor then loads again from `null`.
+   - **Restore recovery.** On `invalid`, the editor loads again from `null`, then **sends the diff of its own state against what it just loaded** (in Yjs, `encodeStateAsUpdate(doc, stateVectorOfLoaded)`). Whatever the backend lost is then stored again, and later edits from this client don't depend on missing updates. Duplicates are harmless (rule 1).
+   - If that diff is over `maxUpdateBytes`, the editor doesn't try to split it. It keeps the local copy, tells the user, and offers export.
+   - Wrappers that keep a local copy (@molat/offline) keep the full state this needs.
 9. **Synced.** The editor shows "synced" when the channel is `online`, every local update's `send` has resolved, and `loadSince` has caught up since the last connect.
 10. **Compaction (optional, with safeguards).** Without it, the update log only grows. **A backend that can decode Yjs should compact on its own side instead** and leave `compact` out. molat-server does this.
 
@@ -77,6 +85,16 @@ The editor gets one channel per open document from `Backend.updates(documentId)`
   - insert `merged` at `seq = upTo`.
 
   A scheduled job deletes `replaced_updates` rows older than 7 days.
+
+## Restoring a backup, and undoing a compaction
+
+Both are done by whoever runs the backend, and both follow the same steps:
+
+1. Put the stored updates back: restore the database from the backup, or move a compaction's rows back from `replaced_updates` (deleting the merged row).
+2. **Start a new incarnation** for every document you touched: a new `incarnation` in its row.
+3. Every connected editor's next `loadSince` then gets `invalid`. Each editor loads from `null` and sends its own state's diff (restore recovery, rule 8), which restores edits made after the backup.
+
+Without step 2, a client whose cursor is past the restored rows would never fetch them, and edits lost by the restore would stay lost.
 
 ## Molat's own server
 

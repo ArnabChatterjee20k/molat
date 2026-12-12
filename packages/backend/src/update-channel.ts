@@ -46,17 +46,27 @@ export interface UpdatesSince {
  *   compaction that includes it) unless `c` already covers it, and it survives a restart of the backend.
  *   Resolving before the update is durable (for example, once it is only in memory) breaks this rule.
  * - **A rejected `send`** may or may not have been stored. The editor sends it again later, except after `too-large`.
- * - **Too large.** The editor refuses an edit over `limits.maxUpdateBytes` before it enters the document. If `send`
- *   still rejects with `too-large`, the editor never re-sends it: it stops sending, keeps its local copy and offers
- *   to reload (dropping unsent local edits only if the user agrees), because later edits depend on the refused one.
+ * - **Every `send` is at most `maxUpdateBytes`.** The backend refuses a bigger one with `too-large`. Editors and
+ *   wrappers (offline catch-up) send stored updates one by one or in batches under the limit, never one merged diff
+ *   over it.
+ * - **Too large.** The editor checks each edit as it is made against the last known `maxUpdateBytes` (wrappers keep
+ *   it with the local copy), or `defaultMaxUpdateBytes` when none has been learned, and refuses an edit over it
+ *   before it enters the document. It checks again at send. If `send` still rejects with `too-large`, the editor never
+ *   re-sends that update, because later edits depend on it: it stops sending, keeps its local copy, and offers to
+ *   reload or export (dropping unsent local edits only if the user agrees). With several tabs, the tab that got
+ *   `too-large` tells the others, so none of them sends that update.
  * - **Cursors come only from `loadSince`.** Live updates carry none. On every (re)connect the editor subscribes first,
  *   then calls `loadSince(lastCursor)`; it also calls it periodically and when idle, to move its cursor forward.
  * - **A cursor covers a set of stored updates** and never one its holder doesn't have: the cursor `loadSince`
  *   returns covers only updates it returned or that `c` already covered. Beware sequence numbers that commit out of
  *   order: a cursor "up to 11" handed out before 10 commits would skip 10 for good.
- * - **Cursors are checked.** A cursor names the document's incarnation (it changes when the document is restored or
- *   deleted and created again). `loadSince` rejects a cursor it didn't issue for this incarnation with `invalid`, and
- *   the editor then loads from `null`.
+ * - **Cursors are checked.** A cursor names the document's incarnation (it changes when the document is restored,
+ *   deleted and created again, or a compaction is undone). `loadSince` rejects a cursor it didn't issue for this
+ *   incarnation with `invalid`.
+ * - **Restore recovery.** On `invalid`, the editor loads from `null`, then sends the diff of its own state against
+ *   what it just loaded (in Yjs, `encodeStateAsUpdate(doc, stateVectorOfLoaded)`), so whatever the backend lost is
+ *   stored again. If that diff is over `maxUpdateBytes`, the editor doesn't split it: it keeps the local copy, tells
+ *   the user, and offers export.
  * - **Synced.** The editor shows "synced" when the channel is online, every local update's `send` has resolved,
  *   and `loadSince` has caught up since the last connect.
  * - **Compaction** (optional; a backend that can decode Yjs should compact on its own side instead). The editor
@@ -93,6 +103,9 @@ export interface UpdateChannel {
 
 /** How long the editor waits for any backend call before treating it as `offline`. */
 export const defaultTimeoutMs = 10_000;
+
+/** The update limit the editor assumes before it has learned the backend's: 1 MiB, molat-server's message cap. */
+export const defaultMaxUpdateBytes = 1024 * 1024;
 
 /** How long a backend should keep updates a compaction replaced, so a bad compaction can be undone: 7 days. */
 export const replacedUpdateRetentionMs = 7 * 24 * 60 * 60 * 1000;
