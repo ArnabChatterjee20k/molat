@@ -717,7 +717,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * as peers will read it. `wellFormedOperation` leaves only an inserted text's first low half
    * and last high half; one of those stays only when Yjs joins its item with the neighbour that
    * holds the other half, as when one batch inserts the two halves of a pair one after the other.
-   * Visits only the items this transaction wrote, plus one walk of a shared text that needs a fix.
+   * Visits only the items this transaction wrote, plus one walk and one edit of a shared text that
+   * needs a fix.
    */
   const settleSurrogates = (transaction: Y.Transaction): void => {
     const before = transaction.beforeState.get(ydoc.clientID) ?? 0;
@@ -761,10 +762,19 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         for (const offset of items.get(item) ?? []) fixes.push({ at: index + offset, attributes: Object.fromEntries(attributes) });
         if (item.countable) index += item.length;
       }
-      for (let i = fixes.length - 1; i >= 0; i--) {
-        const { at, attributes: formatting } = fixes[i]!;
-        edit(shared, [{ retain: at }, { delete: 1 }, { insert: "\uFFFD", attributes: formatting }]);
+      if (fixes.length === 0) continue;
+      // One edit for all of them: each replaces one code unit with one, so the offsets stay valid.
+      const delta: DeltaOp[] = [];
+      let done = 0;
+      for (const { at, attributes: formatting } of fixes) {
+        if (at > done) delta.push({ retain: at - done });
+        delta.push({ delete: 1 }, { insert: "\uFFFD", attributes: formatting });
+        done = at + 1;
       }
+      // `applyDelta` walks the text once; `edit` would find each position from the start, since
+      // Yjs does not use its position cache for an insert with attributes.
+      shared.text.applyDelta(delta);
+      shared.segments.apply(delta);
     }
   };
 
