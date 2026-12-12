@@ -33,6 +33,9 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
 
 /**
  * - `read-only`: the server refused edits from this client; it stops reconnecting.
+ * - `document-too-large`: the server refused an edit that would make the document too large (4413). It stops
+ *   reconnecting and keeps every edit in the local copy, counted as pending. Deleting content (here or in
+ *   another client) and then calling `reconnect()` may make room.
  * - `local-copy-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
  * - `local-copy-cleared`: `clearLocalCopy` deleted the local copy (sign-out) while this provider had it open; nothing more is written.
  * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
@@ -40,6 +43,7 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
  */
 export type SyncErrorCode =
   | "read-only"
+  | "document-too-large"
   | "local-copy-unreadable"
   | "local-copy-cleared"
   | "storage-full"
@@ -77,6 +81,7 @@ const defaultTiming: ConnectionTiming & { leaderLeaseMs: number } = {
   heartbeatIntervalMs: 15_000,
   replyTimeoutMs: 10_000,
   confirmDelayMs: 100,
+  rateLimitDelayMs: 5_000,
   leaderLeaseMs: 3_000,
 };
 
@@ -217,6 +222,9 @@ export class OfflineProvider {
   get error(): SyncError | null {
     if (this.localError) return this.localError;
     if (this.connectionState === "refused") return { code: "read-only", message: "the server does not accept edits from this client" };
+    if (this.connectionState === "too-large") {
+      return { code: "document-too-large", message: "the server refused an edit that would make the document too large" };
+    }
     return null;
   }
 
@@ -229,6 +237,16 @@ export class OfflineProvider {
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Connects again after the server refused an edit as too large (`document-too-large`), e.g. once content
+   * was deleted. Works from any tab: the tab that owns the connection retries it. No-op in other states.
+   */
+  reconnect(): void {
+    if (this.closing) return;
+    if (this.isLeading) this.connection?.retry();
+    else this.channel?.post({ type: "reconnect" });
   }
 
   /**
@@ -404,6 +422,9 @@ export class OfflineProvider {
         break;
       case "sync-state-request":
         if (this.isLeading) this.broadcastState();
+        break;
+      case "reconnect":
+        if (this.isLeading) this.connection?.retry();
         break;
     }
   }

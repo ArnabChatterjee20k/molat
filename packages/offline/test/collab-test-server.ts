@@ -44,6 +44,13 @@ export interface TestServerOptions {
    * buffered, and more than 100 of them close the connection with 1008.
    */
   joinDelayMs?: number;
+  /**
+   * Called for each connection once it has synced (the server answered the client's confirmation request
+   * after joining it); `close` closes that connection, e.g. with 4429.
+   */
+  afterSync?: (close: (code: number, reason: string) => void) => void;
+  /** Called for each update a client sends; returning a close closes it unapplied (e.g. 4413). */
+  onWrite?: (update: Uint8Array) => { code: number; reason: string } | null;
 }
 
 const maxMessagesWhileLoading = 100;
@@ -155,6 +162,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
         if (owned.size > 0) awarenessProtocol.removeAwarenessStates(awareness, [...owned], null);
       });
       let hasJoined = false;
+      let repliesAfterJoin = 0;
       const waiting: Buffer[] = [];
       ws.on("message", (data: Buffer) => {
         if (hasJoined) return receive(data);
@@ -176,10 +184,18 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
             encoding.writeVarUint(reply, 0);
             syncProtocol.writeSyncStep2(reply, doc, decoding.readVarUint8Array(decoder));
             ws.send(encoding.toUint8Array(reply));
+            repliesAfterJoin += 1;
+            // The first step 1 is the client's handshake; the next one asks to confirm what it sent after joining.
+            if (repliesAfterJoin === 2) options.afterSync?.((code, reason) => ws.close(code, reason));
             return;
           }
           const update = decoding.readVarUint8Array(decoder);
           receivedUpdates.push(update);
+          const refusal = options.onWrite?.(update);
+          if (refusal) {
+            ws.close(refusal.code, refusal.reason);
+            return;
+          }
           if (level === "read") {
             const { structs, ds } = Y.decodeUpdate(update);
             if (structs.length > 0 || ds.clients.size > 0) ws.close(4403, "read-only");

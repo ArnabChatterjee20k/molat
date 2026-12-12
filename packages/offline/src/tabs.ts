@@ -32,10 +32,12 @@ export type TabMessage =
   | { type: "sync-state-request" }
   | { type: "leader-heartbeat"; tabId: string }
   | { type: "leader-query" }
-  | { type: "leader-resign"; tabId: string };
+  | { type: "leader-resign"; tabId: string }
+  /** Any tab asks the tab that owns the connection to `retry()` it (see `OfflineProvider.reconnect`). */
+  | { type: "reconnect" };
 
 const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
-  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "closed",
+  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "too-large", "closed",
 ]);
 
 function isBytes(value: unknown): value is Uint8Array {
@@ -96,6 +98,7 @@ export function isTabMessage(value: unknown): value is TabMessage {
     }
     case "sync-state-request":
     case "leader-query":
+    case "reconnect":
       return true;
     case "leader-heartbeat":
     case "leader-resign":

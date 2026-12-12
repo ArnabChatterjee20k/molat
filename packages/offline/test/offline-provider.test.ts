@@ -728,6 +728,65 @@ describe("OfflineProvider", () => {
     expect(text(reopened.doc)).toBe("");
   });
 
+  it("backs off after 4429 from a floor that grows, even when each connection synced first", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length <= 3) close(4429, "too many messages");
+      },
+    });
+    const floor = 200;
+    const provider = open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: floor, maxRetryDelayMs: 5_000 } });
+    await waitFor(() => syncedAt.length === 4, "four connections", 8_000);
+    const gaps = syncedAt.slice(1).map((at, index) => at - syncedAt[index]!);
+    expect(gaps[0]).toBeGreaterThanOrEqual(floor);
+    // The third 4429 in a row waits at least twice the floor: syncing in between didn't reset it.
+    expect(gaps[2]).toBeGreaterThanOrEqual(2 * floor);
+    await waitFor(() => provider.status === "synced", "synced");
+  });
+
+  it("honours a retry-after hint in a 4429 close reason", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4429, "too many connections; retry-after=0.6");
+      },
+    });
+    open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: 50 } });
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(600);
+  });
+
+  it("stops on 4413, keeps the edits locally, and reconnects when asked from any tab", async () => {
+    const setup = newSetup();
+    let isTooLarge = true;
+    const server = await serve({
+      onWrite: (update) => (isTooLarge && Y.decodeUpdate(update).structs.length > 0 ? { code: 4413, reason: "document too large" } : null),
+    });
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    const follower = open({ ...setup, url: server.url });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    type(leader, "a very large paste");
+    await waitFor(() => leader.error?.code === "document-too-large", "too large");
+    await waitFor(() => follower.error?.code === "document-too-large", "the follower to know");
+    const connections = server.acceptedConnections;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(server.acceptedConnections).toBe(connections);
+    expect(leader.pendingChanges).toBe(1);
+    expect(serverText(server, setup.documentId)).toBe("");
+
+    // Room was made elsewhere: any tab may ask to try again.
+    isTooLarge = false;
+    follower.reconnect();
+    await waitFor(() => leader.status === "synced" && follower.status === "synced", "synced again");
+    expect(serverText(server, setup.documentId)).toBe("a very large paste");
+  });
+
   it("reports read-only refusal as an error and stops reconnecting", async () => {
     const setup = newSetup();
     const server = await serve({ access: () => "read" });

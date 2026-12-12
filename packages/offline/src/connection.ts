@@ -15,7 +15,20 @@ export const maxMessageBytes = 64 * 1024 * 1024;
 const maxPresenceDepth = 64;
 
 /** Close codes molat-server sends besides the standard ones. */
-export const closeCode = { malformedMessage: 4400, authorizationExpired: 4401, readOnly: 4403 } as const;
+export const closeCode = {
+  malformedMessage: 4400,
+  authorizationExpired: 4401,
+  readOnly: 4403,
+  /** An edit would grow the document past the server's size limit; resending it won't help. */
+  documentTooLarge: 4413,
+  /** Too many messages, bytes or connections; retry later. */
+  rateLimited: 4429,
+} as const;
+
+/** The longest `retry-after` hint honoured, so a wrong hint can't park the connection for hours. */
+const maxRetryHintMs = 10 * 60_000;
+/** A 4429 this long after the previous one starts the rate-limit backoff over. */
+const rateLimitMemoryMs = 5 * 60_000;
 
 /** Where a token comes from. A function is called before every connection attempt, so it can refresh. */
 export type TokenSource = string | (() => string | Promise<string>);
@@ -28,11 +41,22 @@ export type TokenSource = string | (() => string | Promise<string>);
  * - `waiting`: closed, a retry is scheduled.
  * - `paused`: closed because the host is offline; `resume` connects again.
  * - `refused`: the server refused this client for good (read-only); no retries.
+ * - `too-large`: the server refused an edit that would make the document too large (4413). Resending the same
+ *   edits can't help, so it stops; `retry()` connects again (e.g. after content was deleted elsewhere).
  * - `closed`: stopped on purpose; final.
  *
  * `start` and `resume` connect from idle, waiting or paused. `pause` works from any state but refused and closed.
  */
-export type ConnectionState = "idle" | "connecting" | "syncing" | "open" | "waiting" | "paused" | "refused" | "closed";
+export type ConnectionState =
+  | "idle"
+  | "connecting"
+  | "syncing"
+  | "open"
+  | "waiting"
+  | "paused"
+  | "refused"
+  | "too-large"
+  | "closed";
 
 export interface ConnectionTiming {
   /** First retry delay; doubles per failed attempt, with jitter. */
@@ -44,6 +68,11 @@ export interface ConnectionTiming {
   replyTimeoutMs: number;
   /** Edits are confirmed in batches: one round trip after this long. */
   confirmDelayMs: number;
+  /**
+   * After a 4429 (rate limited), the first retry waits at least this long; each further 4429 doubles it up to
+   * `maxRetryDelayMs`, even if connections synced in between. A `retry-after=<seconds>` hint in the close reason wins.
+   */
+  rateLimitDelayMs: number;
 }
 
 export interface ServerConnectionOptions extends ConnectionTiming {
@@ -72,6 +101,9 @@ export class ServerConnection {
   private socket: WebSocket | null = null;
   private state: ConnectionState = "idle";
   private failedAttempts = 0;
+  /** 4429s in a row (none more than `rateLimitMemoryMs` apart); a successful sync doesn't reset it. */
+  private rateLimitStrikes = 0;
+  private lastRateLimitedAt = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
   private replyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -104,9 +136,16 @@ export class ServerConnection {
 
   /** Closes the socket until `resume` (the host reports it is offline). */
   pause(): void {
-    if (this.state === "closed" || this.state === "refused") return;
+    if (this.state === "closed" || this.state === "refused" || this.state === "too-large") return;
     this.closeSocket();
     this.setState("paused");
+  }
+
+  /** Connects again after a stop for a reason that may have gone away (`too-large`). No-op otherwise. */
+  retry(): void {
+    if (this.state !== "too-large") return;
+    this.failedAttempts = 0;
+    void this.connect();
   }
 
   stop(): void {
@@ -179,7 +218,7 @@ export class ServerConnection {
       if (generation === this.generation && event.data instanceof ArrayBuffer) this.onMessage(new Uint8Array(event.data));
     };
     socket.onclose = (event: CloseEvent) => {
-      if (generation === this.generation) this.onClose(event.code);
+      if (generation === this.generation) this.onClose(event.code, event.reason);
     };
     socket.onerror = () => {
       // A close event always follows; handled there.
@@ -262,10 +301,19 @@ export class ServerConnection {
     this.options.onConfirmed(confirmed);
   }
 
-  private onClose(code: number): void {
+  private onClose(code: number, reason = ""): void {
     this.socket = null;
     this.clearSessionTimers();
-    if (this.state === "closed" || this.state === "refused" || this.state === "paused") return;
+    if (this.state === "closed" || this.state === "refused" || this.state === "too-large" || this.state === "paused") return;
+    if (code === closeCode.documentTooLarge) {
+      // The local edits are what makes it too large; resending them gets the same answer.
+      this.setState("too-large");
+      return;
+    }
+    if (code === closeCode.rateLimited) {
+      this.scheduleRateLimitedRetry(reason);
+      return;
+    }
     if (code === closeCode.readOnly) {
       this.setState("refused");
       return;
@@ -299,6 +347,25 @@ export class ServerConnection {
       socket?.close();
       this.onClose(1006);
     }, this.options.replyTimeoutMs);
+  }
+
+  /** Retries after a 4429: a hint in the reason if there is one, else a backoff with a floor that grows per 4429. */
+  private scheduleRateLimitedRetry(reason: string): void {
+    const now = Date.now();
+    if (now - this.lastRateLimitedAt > rateLimitMemoryMs) this.rateLimitStrikes = 0;
+    this.lastRateLimitedAt = now;
+    this.rateLimitStrikes += 1;
+    const hint = retryHintMs(reason);
+    let delay: number;
+    if (hint !== null) {
+      delay = Math.min(hint, maxRetryHintMs);
+    } else {
+      const floor = this.options.rateLimitDelayMs;
+      const ceiling = Math.min(Math.max(floor, this.options.maxRetryDelayMs), floor * 2 ** (this.rateLimitStrikes - 1));
+      delay = Math.max(floor, ceiling / 2 + Math.random() * (ceiling / 2));
+    }
+    this.setState("waiting");
+    this.retryTimer = setTimeout(() => void this.connect(), delay);
   }
 
   private scheduleRetry(): void {
@@ -431,4 +498,12 @@ export function documentUrl(base: string, documentId: string, token: string | un
   const url = new URL(`collab/${encodeURIComponent(documentId)}`, base.endsWith("/") ? base : `${base}/`);
   if (token !== undefined) url.searchParams.set("token", token);
   return url.toString();
+}
+
+/** A `retry-after=<seconds>` hint in a close reason, in ms; null if there is none or it isn't a sane number. */
+export function retryHintMs(reason: string): number | null {
+  const match = /(?:^|[;\s])retry-after=(\d{1,6}(?:\.\d{1,3})?)(?:$|[;\s])/.exec(reason.slice(0, 123));
+  if (!match) return null;
+  const seconds = Number(match[1]);
+  return Number.isFinite(seconds) ? seconds * 1000 : null;
 }
