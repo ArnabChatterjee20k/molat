@@ -101,7 +101,7 @@ export class Room {
   /** When each connection last had a measure taken before a refusal; one per second per connection. */
   private readonly refusalMeasuredAt = new WeakMap<Peer, number>();
   /** Sync replies that only change when the document does: to a new client, and to an up-to-date one. */
-  private replyCache: { full?: Uint8Array; inSync?: Uint8Array; recent?: Uint8Array } = {};
+  private replyCache: { full?: Uint8Array; inSync?: Uint8Array; recent?: Uint8Array; stateVector?: Map<number, number> } = {};
   /**
    * Updates applied since `recentFrom`, so clients just behind can be answered without an encode. Kept as two
    * generations: when the newer one fills, the older is dropped, so a client just covered stays covered.
@@ -109,6 +109,7 @@ export class Room {
   private olderUpdates: Uint8Array[] = [];
   private recentUpdates: Uint8Array[] = [];
   private recentBytes = 0;
+  private olderBytes = 0;
   /** The document's state vector when `olderUpdates` started, and when `recentUpdates` started. */
   private recentFrom: Map<number, number>;
   private newerFrom: Map<number, number>;
@@ -408,7 +409,14 @@ export class Room {
     if (isAtLeast(target, this.recentFrom)) {
       // A step 2 always carries the whole delete set; the recent updates add the structs this client lacks.
       const inSync = (this.replyCache.inSync ??= this.encodeReply(Y.encodeStateVector(this.doc)));
-      if (this.olderUpdates.length + this.recentUpdates.length === 0) return inSync;
+      const current = (this.replyCache.stateVector ??= Y.decodeStateVector(Y.encodeStateVector(this.doc)));
+      if (isAtLeast(target, current)) return inSync;
+      // Finding what this client lacks reads every recent update, however small the reply: the peer pays for that.
+      if (peer.takeReplyBytes && !peer.takeReplyBytes(this.olderBytes + this.recentBytes)) {
+        countLimitHit(this.metrics, "bytes");
+        this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many bytes");
+        return null;
+      }
       const recent = (this.replyCache.recent ??= Y.mergeUpdates([...this.olderUpdates, ...this.recentUpdates]));
       return Y.mergeUpdates([inSync, Y.diffUpdate(recent, stateVector)]);
     }
@@ -442,6 +450,7 @@ export class Room {
     if (this.recentUpdates.length > maxRecentUpdates || this.recentBytes > maxRecentBytes) {
       // Drop the older generation; clients behind what remains get a computed reply.
       this.olderUpdates = this.recentUpdates;
+      this.olderBytes = this.recentBytes;
       this.recentFrom = this.newerFrom;
       this.recentUpdates = [];
       this.recentBytes = 0;

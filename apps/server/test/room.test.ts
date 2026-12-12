@@ -342,6 +342,51 @@ describe("Room", () => {
     expect(replica.getText("body").length).toBe(301);
   });
 
+  it("answers an up-to-date client without reprocessing recent updates, and charges a client behind them for that work", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "start");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    // Recent updates made of many small structs (scattered one-character inserts), the costliest to diff.
+    let seed = 7;
+    const random = (below: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % below;
+    for (let i = 0; i < 4; i++) {
+      const before = Y.encodeStateVector(local);
+      local.transact(() => {
+        for (let j = 0; j < 8000; j++) local.getText("body").insert(random(local.getText("body").length + 1), "y");
+      });
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    }
+    // A client missing only the last, one-character update.
+    const behind = Y.encodeStateVector(local);
+    const lastBefore = Y.encodeStateVector(local);
+    local.getText("body").insert(0, "z");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, lastBefore)));
+    const charged: number[] = [];
+    const viewer = Object.assign(fakePeer("read", "bob"), { takeReplyBytes: (bytes: number) => (charged.push(bytes), true) });
+    room.join(viewer);
+    const stepOne = (stateVector: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, stateVector);
+      return encoding.toUint8Array(encoder);
+    };
+    const inSync = stepOne(Y.encodeStateVector(local));
+    room.receive(viewer, inSync);
+    const started = performance.now();
+    for (let i = 0; i < 500; i++) room.receive(viewer, inSync);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    expect(Math.max(...charged)).toBeLessThan(1000);
+
+    // Its reply is small, but finding what it lacks means reading every recent update: that is charged.
+    charged.length = 0;
+    room.receive(viewer, stepOne(behind));
+    expect(charged.reduce((sum, bytes) => sum + bytes, 0)).toBeGreaterThan(50_000);
+  });
+
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);
