@@ -90,6 +90,52 @@ Options: `cache` (any `{ get, set(key, value, ttlSeconds) }`; `memoryCache()` fo
 
 Errors are `UnfurlError` with a `code`: `invalid-url`, `blocked-address`, `blocked-port`, `too-many-redirects`, `timeout`, `too-large`, `unsupported-content`, `upstream-status`, `network`. The handler answers 400 for the first three, 504 for timeouts and 502 otherwise.
 
+`createUnfurlHandler` has no caller checks or rate limits; mount it only behind your own. An open unfurl endpoint is a fetch proxy for anyone who finds it.
+
+### With molat-server
+
+molat-server serves `GET /unfurl?doc=<documentId>&url=<page>` with these checks:
+
+- **Signed-in callers only.** The caller needs `Authorization: Bearer <token>`, the same token that opens `/collab/<documentId>`. Any access level will do, because readers' clients unfurl stored links too.
+- **Rate limits.** Each fetch costs one token from the caller's address budget and one from the actor's. An address is an IPv4 address or an IPv6 /64.
+- **Free repeats.** A URL that is cached, or already being fetched for someone else, costs nothing.
+- **Concurrency.** At most 16 fetches run at once, and 256 more wait in line.
+- **Refusals:**
+
+  | Status | When | Body |
+  | --- | --- | --- |
+  | 401 | No token, or a token that doesn't authorize `doc` | — |
+  | 429 | A budget is used up | `{ "error": "rate-limited", "limit": "actor" \| "address" }`, with `Retry-After` |
+  | 503 | The line is full | Sent with `Retry-After` |
+
+- **Metrics.** `/metrics` counts every request by how it ended, in `molat_unfurl_requests_total{result}`.
+
+On the page, the element sends the token:
+
+```html
+<molat-embed unfurl="/unfurl?doc=doc-1" src="https://example.com/post"></molat-embed>
+<script type="module">
+  document.querySelector("molat-embed").unfurlHeaders = () => ({ authorization: `Bearer ${currentToken()}` });
+</script>
+```
+
+Settings, as environment variables:
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `MOLAT_UNFURL` | `off` removes the route | `on` |
+| `MOLAT_UNFURL_ACTOR_PER_SECOND` | Tokens each actor gains per second | 2 |
+| `MOLAT_UNFURL_ACTOR_BURST` | Most tokens an actor can hold | 60 |
+| `MOLAT_UNFURL_ADDRESS_PER_SECOND` | Tokens each address gains per second | 10 |
+| `MOLAT_UNFURL_ADDRESS_BURST` | Most tokens an address can hold | 300 |
+| `MOLAT_UNFURL_MAX_CONCURRENT` | Fetches at once | 16 |
+| `MOLAT_UNFURL_MAX_QUEUED` | Fetches waiting | 256 |
+| `MOLAT_UNFURL_CACHE_ENTRIES` | Cached results | 10000 |
+| `MOLAT_UNFURL_CACHE_SECONDS` | How long a result is kept | 86400 |
+| `MOLAT_TRUSTED_PROXIES` | How many proxies in front of the server set `X-Forwarded-For` | 0 |
+
+`MOLAT_TRUSTED_PROXIES` is 0 by default, so the address is the socket's peer and a client can't choose its own budget by writing the header. Behind one reverse proxy, set it to 1.
+
 ## Content-Security-Policy
 
 What your page's CSP needs for each provider. Only list the providers you enable.
