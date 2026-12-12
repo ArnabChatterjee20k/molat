@@ -258,6 +258,26 @@ describe("undo per actor", () => {
     expect(undone).toEqual(["<p></p><p>IhjkVlM</p>", "<p></p><p>IhijkVlM</p>", "<p></p><p>IVM</p>"]);
   });
 
+  it("undoing typing works after a backspace inside it and an agent insert after that (#193: 7|89, hijkl, h deleted, agent D@3)", () => {
+    let state = stateOf("<p>7|89</p>");
+    state = type(state, "hijkl", 0);
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset: 2 }, head: { blockId: "b1", offset: 2 } } })).state;
+    state = must(runCommand(state, "deleteBackward", undefined, ann, { time: 2000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 3, inlines: [{ text: "D" }] }], actor: agent }, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p>7ijDkl89</p>");
+    const undone: string[] = [];
+    for (let time = 5000; ; time += 1000) {
+      const result = undo(state, ann, { time });
+      if (!result.ok) {
+        expect(result.error.code).toBe("nothing_to_undo");
+        break;
+      }
+      state = result.value.state;
+      undone.push(render(state.doc));
+    }
+    expect(undone).toEqual(["<p>7hijDkl89</p>", "<p>7D89</p>"]);
+  });
+
   it("redo maps past the agent's edit made after the undo", () => {
     let state = stateOf("<p>abc|</p>");
     state = type(state, "x", 0);
