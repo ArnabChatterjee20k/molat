@@ -187,8 +187,20 @@ So `ftp:`, `file:` and `blob:` links come out as plain text.
 
 ## 8. Limits
 
-Readers return `Result<Doc>` and never throw. Input that nests more than 200 levels (Markdown
-blocks, fallback blocks or HTML elements) fails with `too_deep`; `validateDoc` reports a
-`too_deep` problem at the block where it stops checking. Reading takes time linear in the input,
-except inside the Markdown parser: micromark resolves emphasis in time quadratic in the number of
-`*`/`_` delimiters in one paragraph (board issue 20).
+Readers take time linear in their input, return `Result<Doc>`, and never throw. The errors are:
+
+| code | when |
+|---|---|
+| `too_large` | the input is longer than the `maxLength` read option (default 2 MiB of UTF-16 code units) |
+| `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line opens more than 100 containers (`- - - …`, `> > > …`) |
+| `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
+| `unreadable` | a bug in the reader; `details.cause` holds the original message |
+
+`validateDoc` reports a `too_deep` problem at the block where it stops checking.
+
+**Dense emphasis.** A paragraph, heading or table row whose text holds more than 1000 `*`, `_`
+and `~` characters reads them all as literal text: the reader backslash-escapes them before
+parsing, because pairing that many delimiters takes quadratic time. Code spans, HTML, autolinks and
+link destinations in it are unchanged. `toMarkdown` never writes such a block: past the same count
+it writes emphasis as `<strong>`, `<em>` and `<s>` and escapes every `_`, so its output reads back
+exactly.
