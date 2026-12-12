@@ -6,7 +6,8 @@ import type { DocView } from "./doc-index.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
 import type { MolatError, Result } from "./operation.ts";
-import { isTooDeep, MAX_ATTR_NESTING, MAX_NESTING, ownValue } from "./json.ts";
+import { findAttrsProblem, isPlainObject, isTooDeep, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, ownValue } from "./json.ts";
+import type { AttrsProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
 import type { AttrSpec } from "./schema.ts";
 
@@ -14,12 +15,23 @@ function violation(message: string, fix: string, details: Record<string, unknown
   return { code: "schema_violation", message, fix, details };
 }
 
+function attrsError(where: string, problem: AttrsProblem, details: Record<string, unknown>): MolatError {
+  const name = problem.attr;
+  const at = { ...details, attr: name };
+  if (problem.reason === "too_deep") return { code: "too_deep", message: `${where} has attr "${name}" nested deeper than ${MAX_ATTR_NESTING} levels.`, fix: "Use a flatter attr value.", details: at };
+  if (problem.reason === "too_large") return { code: "too_large", message: `${where} has attrs holding more than ${MAX_ATTR_VALUES} values in all (found in "${name}").`, fix: "Use smaller attr values.", details: at };
+  return violation(`${where} has attr "${name}" that is not plain JSON (a non-finite number, undefined, or a class instance).`, "Use only strings, finite numbers, booleans, null, plain objects and arrays.", at);
+}
+
 function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | undefined, attrs: Attrs | undefined, details: Record<string, unknown>): MolatError | null {
+  if (attrs !== undefined) {
+    if (!isPlainObject(attrs)) return violation(`${where} has attrs that are not a plain object.`, "Pass attrs as a JSON object.", details);
+    // Checked here, on load and on every transaction alike, so a document operations build always
+    // loads, and with the limits @molat/sync applies to peers, so every replica keeps the same attrs.
+    const problem = findAttrsProblem(attrs);
+    if (problem) return attrsError(where, problem, details);
+  }
   for (const [name, value] of Object.entries(attrs ?? {})) {
-    // Checked here, on load and on every transaction alike, so a document operations build always loads.
-    if (isTooDeep(value, MAX_ATTR_NESTING)) {
-      return { code: "too_deep", message: `${where} has attr "${name}" nested deeper than ${MAX_ATTR_NESTING} levels.`, fix: "Use a flatter attr value.", details: { ...details, attr: name } };
-    }
     const spec = ownValue(specs, name);
     if (!spec) {
       const known = Object.keys(specs ?? {});
