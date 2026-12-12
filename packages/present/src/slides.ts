@@ -4,7 +4,10 @@ import { contentText, type Block, type BlockId, type Doc } from "@molat/engine";
 export interface Slide {
   /** Position in the deck, from 0. */
   readonly index: number;
-  /** The id of the slide's first block: stable while others edit, unlike the index. */
+  /**
+   * The slide's id: its title's, else its first block on screen. It stays the same while others edit
+   * around the slide (unlike the index), and when the rule before it is removed.
+   */
   readonly id: BlockId;
   /** The heading that starts the slide, if one does. */
   readonly title: Block | null;
@@ -13,8 +16,8 @@ export interface Slide {
   /** Speaker notes: shown only in the presenter view. */
   readonly notes: readonly Block[];
   /**
-   * Every top-level block that belongs to the slide, in document order: the title, the body,
-   * the notes and the rule that started it. Each block of the document is in exactly one slide.
+   * Every top-level block that belongs to the slide, in document order: the title, the body, the
+   * notes and the rules around it. Each block of the document is in exactly one slide.
    */
   readonly blockIds: readonly BlockId[];
 }
@@ -34,7 +37,10 @@ export interface SlideOptions {
 /**
  * Splits a document into slides. A heading at `headingLevel` or above, or a horizontal rule, starts
  * a slide; the heading becomes its title. Blocks before the first split form a slide without a title.
- * Only top-level blocks split. One pass over the top-level blocks, so it suits very large documents.
+ * Only top-level blocks split. The audience never gets a blank slide: rules with nothing after them
+ * join the slide before, and notes with nothing to show join the next slide (the previous one at the
+ * end). A document with nothing on screen at all gives one slide that holds every block.
+ * Linear in the number of top-level blocks, so it suits very large documents.
  */
 export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
   const headingLevel = options.headingLevel ?? 1;
@@ -44,24 +50,20 @@ export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
   const splitOnRule = options.splitOnRule ?? true;
   const notesType = options.notesType ?? "notes";
 
-  const slides: Slide[] = [];
+  // First pass: split as written. A part can hold only rules and notes, which shows nothing.
+  const parts: OpenSlide[] = [];
   let current = openSlide();
-  const close = () => {
-    if (current.blockIds.length === 0) return;
-    slides.push({ index: slides.length, id: current.blockIds[0]!, title: current.title, body: current.body, notes: current.notes, blockIds: current.blockIds });
-  };
-
   for (const block of doc.blocks) {
     if (isSplitHeading(block, headingLevel)) {
       // A rule followed straight by a heading starts one slide, not an empty one and then another.
       if (current.title || current.body.length > 0 || current.notes.length > 0) {
-        close();
+        parts.push(current);
         current = openSlide();
       }
       current.title = block;
     } else if (splitOnRule && block.type === "horizontal_rule") {
-      if (!isEmpty(current)) {
-        close();
+      if (current.title || current.body.length > 0 || current.notes.length > 0) {
+        parts.push(current);
         current = openSlide();
       }
     } else if (block.type === notesType) {
@@ -71,8 +73,48 @@ export function toSlides(doc: Doc, options: SlideOptions = {}): Slide[] {
     }
     current.blockIds.push(block.id);
   }
-  close();
-  return slides;
+  if (current.blockIds.length > 0) parts.push(current);
+
+  // Second pass: fold parts with nothing to show into their neighbours, keeping document order.
+  // Such a part is rules then notes. Its rules join the slide before (there is nothing in between),
+  // and its notes are held for the next slide.
+  const slides: OpenSlide[] = [];
+  let held = openSlide();
+  for (const part of parts) {
+    if (part.title || part.body.length > 0) {
+      if (held.blockIds.length > 0) {
+        part.blockIds = held.blockIds.concat(part.blockIds);
+        part.notes = held.notes.concat(part.notes);
+        held = openSlide();
+      }
+      slides.push(part);
+      continue;
+    }
+    const previous = slides.at(-1);
+    const ruleCount = part.blockIds.length - part.notes.length;
+    const rulesGoTo = previous && held.blockIds.length === 0 ? previous.blockIds : held.blockIds;
+    for (let i = 0; i < ruleCount; i++) rulesGoTo.push(part.blockIds[i]!);
+    for (let i = ruleCount; i < part.blockIds.length; i++) held.blockIds.push(part.blockIds[i]!);
+    for (const note of part.notes) held.notes.push(note);
+  }
+  if (held.blockIds.length > 0) {
+    const last = slides.at(-1);
+    if (last) {
+      for (const id of held.blockIds) last.blockIds.push(id);
+      for (const note of held.notes) last.notes.push(note);
+    } else {
+      slides.push(held); // Nothing on screen anywhere: one slide still holds every block.
+    }
+  }
+
+  return slides.map((s, index) => ({
+    index,
+    id: (s.title ?? s.body[0])?.id ?? s.blockIds[0]!,
+    title: s.title,
+    body: s.body,
+    notes: s.notes,
+    blockIds: s.blockIds,
+  }));
 }
 
 /** The slide's title as plain text ("" without a title). Inline atoms are left out. */
@@ -89,10 +131,6 @@ interface OpenSlide {
 
 function openSlide(): OpenSlide {
   return { title: null, body: [], notes: [], blockIds: [] };
-}
-
-function isEmpty(slide: OpenSlide): boolean {
-  return !slide.title && slide.body.length === 0 && slide.notes.length === 0;
 }
 
 function isSplitHeading(block: Block, headingLevel: number): boolean {

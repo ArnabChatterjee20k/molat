@@ -56,6 +56,34 @@ describe("toSlides", () => {
     expect(shape(toSlides(doc(hr("r0"), h("a", 1))))).toEqual([{ title: "a", body: [], notes: [], ids: ["r0", "a"] }]);
   });
 
+  it("folds a trailing rule into the last slide instead of ending on a blank slide", () => {
+    expect(shape(toSlides(doc(h("a", 1), p("x"), hr("r"))))).toEqual([{ title: "a", body: ["x"], notes: [], ids: ["a", "x", "r"] }]);
+    expect(shape(toSlides(doc(h("a", 1), hr("r1"), notes("n"), hr("r2"))))).toEqual([{ title: "a", body: [], notes: ["n"], ids: ["a", "r1", "n", "r2"] }]);
+  });
+
+  it("gives notes on a slide of their own to the next slide, or the previous one at the end", () => {
+    expect(shape(toSlides(doc(notes("n0"), h("a", 1), p("x"))))).toEqual([{ title: "a", body: ["x"], notes: ["n0"], ids: ["n0", "a", "x"] }]);
+    expect(shape(toSlides(doc(h("a", 1), p("x"), hr("r"), notes("n1"), h("b", 1), p("y"))))).toEqual([
+      { title: "a", body: ["x"], notes: [], ids: ["a", "x", "r"] },
+      { title: "b", body: ["y"], notes: ["n1"], ids: ["n1", "b", "y"] },
+    ]);
+    expect(shape(toSlides(doc(h("a", 1), p("x"), hr("r"), notes("n2"))))).toEqual([{ title: "a", body: ["x"], notes: ["n2"], ids: ["a", "x", "r", "n2"] }]);
+  });
+
+  it("makes one slide holding every block when nothing in the document is for the audience", () => {
+    expect(shape(toSlides(doc(hr("r1"), hr("r2"))))).toEqual([{ title: null, body: [], notes: [], ids: ["r1", "r2"] }]);
+    expect(shape(toSlides(doc(notes("n1"), hr("r"), notes("n2"))))).toEqual([{ title: null, body: [], notes: ["n1", "n2"], ids: ["n1", "r", "n2"] }]);
+  });
+
+  it("names a slide by its title, else its first block on screen, so removing a separator keeps the id", () => {
+    const before = toSlides(doc(p("x"), hr("r"), h("b", 1), p("y")));
+    expect(before.map((s) => s.id)).toEqual(["x", "b"]);
+    const after = toSlides(doc(p("x"), h("b", 1), p("y")));
+    expect(after.map((s) => s.id)).toEqual(["x", "b"]);
+    expect(toSlides(doc(p("x"), hr("r"), p("y"))).map((s) => s.id)).toEqual(["x", "y"]);
+    expect(toSlides(doc(hr("r"), p("y"))).map((s) => s.id)).toEqual(["y"]);
+  });
+
   it("leaves rules in the body when splitOnRule is off", () => {
     expect(shape(toSlides(doc(h("a", 1), p("x"), hr("r"), p("y")), { splitOnRule: false }))).toEqual([
       { title: "a", body: ["x", "r", "y"], notes: [], ids: ["a", "x", "r", "y"] },
@@ -118,47 +146,71 @@ const levelOf = (b: Block) => {
 };
 
 describe("toSlides properties", () => {
-  it("puts every block in exactly one slide, in document order, with no empty slide", () => {
+  const isSplitHeading = (b: Block, level: number) => b.type === "heading" && levelOf(b) <= level;
+  const isAudience = (b: Block, options: { splitOnRule: boolean }) => b.type !== "notes" && !(options.splitOnRule && b.type === "horizontal_rule");
+
+  it("puts every block in exactly one slide, in document order, and shows the audience no blank slide", () => {
     fc.assert(
       fc.property(docArb, optionsArb, (d, options) => {
         const slides = toSlides(d, options);
         expect(slides.flatMap((s) => s.blockIds)).toEqual(d.blocks.map((b) => b.id));
+        const hasAudienceBlocks = d.blocks.some((b) => isAudience(b, options));
+        if (!hasAudienceBlocks && d.blocks.length > 0) {
+          // Only rules and notes: one slide holds them all, the only slide allowed to show nothing.
+          expect(slides).toHaveLength(1);
+          expect(slides[0]!.title).toBeNull();
+          expect(slides[0]!.body).toEqual([]);
+          return;
+        }
         slides.forEach((s, i) => {
           expect(s.index).toBe(i);
-          expect(s.blockIds.length).toBeGreaterThan(0);
-          expect(s.id).toBe(s.blockIds[0]);
+          expect(s.title !== null || s.body.length > 0).toBe(true);
+          expect(s.id).toBe((s.title ?? s.body[0])!.id);
         });
       }),
       { numRuns: propertyRuns() },
     );
   });
 
-  it("splits exactly at headings at or above the level and at rules", () => {
+  it("splits between two blocks on screen exactly at a split heading or a rule between them", () => {
     fc.assert(
       fc.property(docArb, optionsArb, (d, options) => {
-        const isSplit = (b: Block) => (b.type === "heading" && levelOf(b) <= options.headingLevel) || (options.splitOnRule && b.type === "horizontal_rule");
-        const byId = new Map(d.blocks.map((b) => [b.id, b]));
         const slides = toSlides(d, options);
-        slides.forEach((s, i) => {
-          const blocks = s.blockIds.map((id) => byId.get(id)!);
-          // Shape: rules, then at most one heading (the title), then no more split blocks.
-          let at = 0;
-          while (at < blocks.length && options.splitOnRule && blocks[at]!.type === "horizontal_rule") at++;
-          if (at < blocks.length && isSplit(blocks[at]!)) {
-            expect(s.title).toBe(blocks[at]);
-            at++;
-          } else {
-            expect(s.title).toBeNull();
+        const slideOf = new Map<string, number>();
+        slides.forEach((s, i) => s.blockIds.forEach((id) => slideOf.set(id, i)));
+        let previous: number | undefined;
+        let ruleSince = false;
+        d.blocks.forEach((b, at) => {
+          if (options.splitOnRule && b.type === "horizontal_rule") ruleSince = true;
+          if (!isAudience(b, options)) return;
+          if (previous !== undefined) {
+            const splits = isSplitHeading(b, options.headingLevel) || ruleSince;
+            expect(slideOf.get(b.id) !== slideOf.get(d.blocks[previous]!.id), `at ${at}`).toBe(splits);
           }
-          expect(blocks.slice(at).some(isSplit)).toBe(false);
-          // Every slide after the first starts at a split; every slide but the last has something to show.
-          if (i > 0) expect(isSplit(blocks[0]!)).toBe(true);
-          if (i < slides.length - 1) expect(s.title !== null || s.body.length > 0 || s.notes.length > 0).toBe(true);
-          // Body and notes are the remaining blocks, by type, in order.
-          const rest = blocks.slice(at);
-          expect(s.notes).toEqual(rest.filter((b) => b.type === "notes"));
-          expect(s.body).toEqual(rest.filter((b) => b.type !== "notes"));
+          previous = at;
+          ruleSince = false;
         });
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("shapes each slide as notes and rules, at most one title, then a body without split blocks", () => {
+    fc.assert(
+      fc.property(docArb, optionsArb, (d, options) => {
+        const byId = new Map(d.blocks.map((b) => [b.id, b]));
+        for (const s of toSlides(d, options)) {
+          const blocks = s.blockIds.map((id) => byId.get(id)!);
+          const headings = blocks.filter((b) => isSplitHeading(b, options.headingLevel));
+          expect(headings.length).toBeLessThanOrEqual(1);
+          expect(s.title).toBe(headings[0] ?? null);
+          if (s.title) {
+            // Only notes and rules come before the title (notes from a slide of their own move here).
+            expect(blocks.slice(0, blocks.indexOf(s.title)).every((b) => !isAudience(b, options))).toBe(true);
+          }
+          expect(s.notes).toEqual(blocks.filter((b) => b.type === "notes"));
+          expect(s.body).toEqual(blocks.filter((b) => b !== s.title && isAudience(b, options)));
+        }
       }),
       { numRuns: propertyRuns() },
     );
@@ -172,12 +224,26 @@ describe("toSlides on large documents", () => {
       const kind = i % 4;
       blocks.push(kind === 0 ? h(`b${i}`, 1 + (i % 3)) : kind === 1 ? hr(`b${i}`) : kind === 2 ? notes(`b${i}`) : p(`b${i}`));
     }
-    const big = doc(...blocks);
+    const big: Doc = { blocks };
     toSlides(big, { headingLevel: 2 }); // warm-up
     const start = performance.now();
     const slides = toSlides(big, { headingLevel: 2 });
     const elapsed = performance.now() - start;
     expect(slides.reduce((n, s) => n + s.blockIds.length, 0)).toBe(100_000);
     expect(elapsed).toBeLessThan(timeBudgetMs());
+  });
+
+  it("folds 100k notes and rules with nothing on screen within the time budget", () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 100_000; i++) blocks.push(i % 2 ? notes(`b${i}`) : hr(`b${i}`));
+    const shapes: Doc[] = [{ blocks }, { blocks: [h("t", 1), ...blocks.slice(0, 50_000)] }, { blocks: [...blocks.slice(0, 50_000), h("t", 1)] }];
+    for (const big of shapes) {
+      toSlides(big); // warm-up
+      const start = performance.now();
+      const slides = toSlides(big);
+      const elapsed = performance.now() - start;
+      expect(slides.reduce((n, s) => n + s.blockIds.length, 0)).toBe(big.blocks.length);
+      expect(elapsed).toBeLessThan(timeBudgetMs());
+    }
   });
 });
