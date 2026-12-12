@@ -24,6 +24,8 @@ export interface TestServer {
   readonly tokens: string[];
   /** Every document update clients sent (sync step 2 and updates), in order. */
   readonly receivedUpdates: Uint8Array[];
+  /** Connections closed because they sent too many messages before the server joined them (1008). */
+  readonly tooManyMessagesCloses: number;
   /** When true, the server reads messages but never answers (a stalled connection). */
   isUnresponsive: boolean;
   /** Closes every client with `code` (1012 = restarting) and stops listening. */
@@ -37,7 +39,14 @@ export interface TestServerOptions {
   access?: (token: string | null) => "edit" | "read" | null;
   /** Close the first accepted connection with this code right after the handshake starts (e.g. 4401). */
   closeFirstConnectionWith?: number;
+  /**
+   * Join each connection this long after it opens, like molat-server while it loads a room: messages are
+   * buffered, and more than 100 of them close the connection with 1008.
+   */
+  joinDelayMs?: number;
 }
+
+const maxMessagesWhileLoading = 100;
 
 export async function startTestServer(options: TestServerOptions = {}): Promise<TestServer> {
   const docs = options.docs ?? new Map<string, Y.Doc>();
@@ -47,6 +56,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   const tokens: string[] = [];
   const receivedUpdates: Uint8Array[] = [];
   let acceptedConnections = 0;
+  let tooManyMessagesCloses = 0;
   const sockets = new Set<WebSocket>();
   let isClosing = false;
 
@@ -62,6 +72,9 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
     },
     get acceptedConnections() {
       return acceptedConnections;
+    },
+    get tooManyMessagesCloses() {
+      return tooManyMessagesCloses;
     },
     tokens,
     receivedUpdates,
@@ -141,7 +154,18 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
         room.delete(ws);
         if (owned.size > 0) awarenessProtocol.removeAwarenessStates(awareness, [...owned], null);
       });
+      let hasJoined = false;
+      const waiting: Buffer[] = [];
       ws.on("message", (data: Buffer) => {
+        if (hasJoined) return receive(data);
+        if (waiting.length >= maxMessagesWhileLoading) {
+          tooManyMessagesCloses += 1;
+          ws.close(1008, "too many messages before sync");
+          return;
+        }
+        waiting.push(data);
+      });
+      const receive = (data: Buffer) => {
         if (server.isUnresponsive) return;
         const decoder = decoding.createDecoder(new Uint8Array(data));
         const type = decoding.readVarUint(decoder);
@@ -168,14 +192,21 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
           awarenessProtocol.applyAwarenessUpdate(awareness, update, ws);
           for (const id of awareness.getStates().keys()) if (!before.has(id)) owned.add(id);
         }
-      });
-      const step1 = encoding.createEncoder();
-      encoding.writeVarUint(step1, 0);
-      syncProtocol.writeSyncStep1(step1, doc);
-      ws.send(encoding.toUint8Array(step1));
-      if (options.closeFirstConnectionWith !== undefined && acceptedConnections === 1) {
-        ws.close(options.closeFirstConnectionWith, "authorization expired");
-      }
+      };
+      const join = () => {
+        if (ws.readyState !== ws.OPEN) return;
+        hasJoined = true;
+        const step1 = encoding.createEncoder();
+        encoding.writeVarUint(step1, 0);
+        syncProtocol.writeSyncStep1(step1, doc);
+        ws.send(encoding.toUint8Array(step1));
+        for (const data of waiting.splice(0)) receive(data);
+        if (options.closeFirstConnectionWith !== undefined && acceptedConnections === 1) {
+          ws.close(options.closeFirstConnectionWith, "authorization expired");
+        }
+      };
+      if (options.joinDelayMs) setTimeout(join, options.joinDelayMs);
+      else join();
     });
   });
 

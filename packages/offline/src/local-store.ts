@@ -21,6 +21,8 @@ export interface SyncProgress {
 
 interface DocumentRecord extends SyncProgress {
   documentId: string;
+  /** Names this local copy. Clearing deletes the record, so a store still holding the old id writes nothing more. */
+  copyId: string;
   keyCheck: StoredBytes | null;
 }
 
@@ -28,7 +30,8 @@ interface UpdateRecord extends StoredBytes {
   documentId: string;
 }
 
-export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable";
+/** `cleared`: the local copy was deleted (sign-out) while this store had it open; nothing more is written. */
+export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable" | "cleared";
 
 export class LocalStoreError extends Error {
   readonly code: LocalStoreErrorCode;
@@ -56,11 +59,13 @@ export class LocalStore {
   readonly documentId: string;
   private readonly db: IDBDatabase;
   private readonly key: CryptoKey | null;
+  private readonly copyId: string;
 
-  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null) {
+  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string) {
     this.documentId = documentId;
     this.db = db;
     this.key = key;
+    this.copyId = copyId;
   }
 
   /** Opens the database and checks the key. Throws `LocalStoreError` ("unreadable") on a key mismatch. */
@@ -68,23 +73,36 @@ export class LocalStore {
     const db = await openDatabase(options.indexedDB, options.databaseName ?? defaultDatabaseName);
     const key = options.encryptionKey ?? null;
     try {
-      const [record, updateCount] = await transact(db, [documentsStore, updatesStore], "readonly", (tx) => {
-        const record = tx.objectStore(documentsStore).get(documentId);
-        const count = tx.objectStore(updatesStore).index(byDocument).count(documentId);
-        return () => [record.result as DocumentRecord | undefined, count.result] as const;
+      // Sealed up front: WebCrypto can't run inside the transaction below without ending it.
+      const newKeyCheck = key ? await sealKeyCheck(key, documentId) : null;
+      const newCopyId = crypto.randomUUID();
+      // One transaction, so two tabs opening at once agree on one record.
+      const { record, updateCount } = await transact(db, [documentsStore, updatesStore], "readwrite", (tx) => {
+        const documents = tx.objectStore(documentsStore);
+        let record: DocumentRecord | undefined;
+        let updateCount = 0;
+        const get = documents.get(documentId);
+        get.onsuccess = () => {
+          const count = tx.objectStore(updatesStore).index(byDocument).count(documentId);
+          count.onsuccess = () => {
+            updateCount = count.result;
+            const stored = get.result as DocumentRecord | undefined;
+            record = { ...emptyRecord(documentId, newCopyId), ...stored };
+            if (!record.copyId) record.copyId = newCopyId;
+            if (!record.keyCheck && newKeyCheck && updateCount === 0) record.keyCheck = newKeyCheck;
+            documents.put(record);
+          };
+        };
+        return () => ({ record: record!, updateCount });
       });
-      if (record?.keyCheck) {
+      if (record.keyCheck) {
         if (!key || !(await isKeyCheckValid(record.keyCheck, key, documentId))) {
           throw new LocalStoreError("unreadable", "the local copy was encrypted with a different key");
         }
-      } else if (key) {
-        if (updateCount > 0) throw new LocalStoreError("unreadable", "the local copy is not encrypted");
-        const keyCheck = await sealKeyCheck(key, documentId);
-        await transact(db, [documentsStore], "readwrite", (tx) => {
-          tx.objectStore(documentsStore).put({ ...emptyRecord(documentId), ...record, keyCheck });
-        });
+      } else if (key && updateCount > 0) {
+        throw new LocalStoreError("unreadable", "the local copy is not encrypted");
       }
-      return new LocalStore(documentId, db, key);
+      return new LocalStore(documentId, db, key, record.copyId);
     } catch (error) {
       db.close();
       throw asStoreError(error);
@@ -125,14 +143,12 @@ export class LocalStore {
     }
     if (extra) updates.push(extra);
     const snapshot = await seal(Y.mergeUpdates(updates), this.key, this.documentId);
-    const lastKey = keys.at(-1);
     await this.write([updatesStore], (tx) => {
       const store = tx.objectStore(updatesStore);
-      const record: UpdateRecord = { documentId: this.documentId, ...snapshot };
-      // The snapshot replaces the newest record it covers; updates appended meanwhile have larger keys and stay.
-      if (lastKey === undefined) store.add(record);
-      else store.put(record, lastKey);
-      for (const key of keys.slice(0, -1)) store.delete(key);
+      // A new record, never an overwrite: a concurrent compaction's snapshot survives next to this one,
+      // and only the records this one covers are deleted. Records appended meanwhile stay.
+      store.add({ documentId: this.documentId, ...snapshot } satisfies UpdateRecord);
+      for (const key of keys) store.delete(key);
     });
   }
 
@@ -145,13 +161,8 @@ export class LocalStore {
   }
 
   async saveProgress(progress: SyncProgress): Promise<void> {
-    await this.write([documentsStore], (tx) => {
-      const store = tx.objectStore(documentsStore);
-      const request = store.get(this.documentId);
-      request.onsuccess = () => {
-        const record = (request.result as DocumentRecord | undefined) ?? emptyRecord(this.documentId);
-        store.put({ ...record, ...progress } satisfies DocumentRecord);
-      };
+    await this.write([], (tx, record) => {
+      tx.objectStore(documentsStore).put({ ...record, ...progress } satisfies DocumentRecord);
     });
   }
 
@@ -177,17 +188,40 @@ export class LocalStore {
     }
   }
 
-  private async write(stores: string[], work: (tx: IDBTransaction) => void): Promise<void> {
+  /** Runs `work` in a write transaction, only if this local copy still exists. Throws "cleared" if it doesn't. */
+  private async write(stores: string[], work: (tx: IDBTransaction, record: DocumentRecord) => void): Promise<void> {
+    let isCleared = false;
+    let workError: unknown;
     try {
-      await transact(this.db, stores, "readwrite", work);
+      await transact(this.db, [documentsStore, ...stores], "readwrite", (tx) => {
+        const get = tx.objectStore(documentsStore).get(this.documentId);
+        get.onsuccess = () => {
+          const record = get.result as DocumentRecord | undefined;
+          if (record?.copyId !== this.copyId) {
+            isCleared = true;
+            return;
+          }
+          try {
+            work(tx, record);
+          } catch (error) {
+            // Thrown inside a request callback: abort, and report this error rather than the abort.
+            workError = error;
+            tx.abort();
+          }
+        };
+      });
     } catch (error) {
-      throw asStoreError(error);
+      throw asStoreError(workError ?? error);
     }
+    if (isCleared) throw new LocalStoreError("cleared", "the local copy was cleared");
   }
 }
 
-/** Deletes the local copy of one document, or of every document (for sign-out). Close their providers first. */
-export async function clearLocalData(
+/**
+ * Deletes the local copy of one document, or of every document (for sign-out).
+ * Providers that still have it open, in any tab, stop writing to it and report `local-copy-cleared`.
+ */
+export async function clearLocalCopy(
   scope: { documentId: string } | "all",
   options: { indexedDB?: IDBFactory; databaseName?: string } = {},
 ): Promise<void> {
@@ -213,6 +247,25 @@ export async function clearLocalData(
   } finally {
     db.close();
   }
+  announceClear(options.databaseName ?? defaultDatabaseName, documentId);
+}
+
+/** The channel every provider of a database listens on for clears. */
+export function clearChannelName(databaseName: string): string {
+  return `molat-offline/${databaseName}`;
+}
+
+/** What `clearLocalCopy` tells open providers. `documentId` null means every document. */
+export interface ClearMessage {
+  type: "cleared";
+  documentId: string | null;
+}
+
+function announceClear(databaseName: string, documentId: string | null): void {
+  if (typeof BroadcastChannel !== "function") return;
+  const channel = new BroadcastChannel(clearChannelName(databaseName));
+  channel.postMessage({ type: "cleared", documentId } satisfies ClearMessage);
+  channel.close();
 }
 
 function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase> {
@@ -289,8 +342,8 @@ function isQuotaError(error: unknown): boolean {
   return name === "NS_ERROR_DOM_QUOTA_REACHED";
 }
 
-function emptyRecord(documentId: string): DocumentRecord {
-  return { documentId, keyCheck: null, editCount: 0, confirmedCount: 0, lastSyncedAt: null };
+function emptyRecord(documentId: string, copyId = ""): DocumentRecord {
+  return { documentId, copyId, keyCheck: null, editCount: 0, confirmedCount: 0, lastSyncedAt: null };
 }
 
 function progressOf(record: DocumentRecord | undefined): SyncProgress {

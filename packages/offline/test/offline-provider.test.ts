@@ -1,8 +1,8 @@
 import "fake-indexeddb/auto";
 import { createServer } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { OfflineProvider, type OfflineProviderOptions } from "../src/index.ts";
+import { clearLocalCopy, OfflineProvider, type OfflineProviderOptions } from "../src/index.ts";
 import { startTestServer, type TestServer } from "./collab-test-server.ts";
 
 const fastTiming = {
@@ -343,6 +343,83 @@ describe("OfflineProvider", () => {
     await waitFor(() => Number(tabA.isLeader) + Number(tabB.isLeader) === 1, "one leader");
   });
 
+  it("connects when the network returns to a tab that became leader while offline", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const network = new EventTarget();
+    let isOnline = false;
+    const provider = open({ ...setup, url: server.url, platform: { network, isOnline: () => isOnline } });
+    await provider.whenLoaded;
+    await waitFor(() => provider.isLeader && provider.status === "offline", "leading, offline");
+    type(provider, "written on the plane");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(server.acceptedConnections).toBe(0);
+
+    isOnline = true;
+    network.dispatchEvent(new Event("online"));
+    await waitFor(() => provider.status === "synced", "synced after landing");
+    expect(serverText(server, setup.documentId)).toBe("written on the plane");
+  });
+
+  it("keeps an edit another tab only broadcast, even if that tab never stored it", async () => {
+    const setup = newSetup();
+    // Tab A can't write (its write never commits); tab B only hears the edit over the channel.
+    const tabA = open({ ...setup, platform: { indexedDB: null } });
+    const tabB = open(setup);
+    await Promise.all([tabA.whenLoaded, tabB.whenLoaded]);
+    type(tabA, "from A");
+    await waitFor(() => text(tabB.doc) === "from A", "tab B to receive the edit");
+    await closeProvider(tabA);
+    await closeProvider(tabB);
+    const reopened = await reopenLocally(setup);
+    expect(text(reopened.doc)).toBe("from A");
+  });
+
+  it("sends edits typed before the server joins as one update, not one message each", async () => {
+    const setup = newSetup();
+    const server = await serve({ joinDelayMs: 300 });
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => server.acceptedConnections === 1 && provider.status === "syncing", "the socket open, not yet joined");
+    for (let i = 0; i < 300; i++) type(provider, "x");
+    await waitFor(() => provider.status === "synced", "synced");
+    expect(server.tooManyMessagesCloses).toBe(0);
+    expect(server.acceptedConnections).toBe(1);
+    expect(serverText(server, setup.documentId)).toBe("x".repeat(300));
+  });
+
+  it("stops writing a local copy another tab cleared, so the next open with the key works", async () => {
+    const setup = newSetup();
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const provider = open({ ...setup, encryptionKey: key });
+    await provider.whenLoaded;
+    type(provider, "before sign-out");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    await clearLocalCopy({ documentId: setup.documentId }, { databaseName: setup.databaseName });
+    await waitFor(() => provider.error?.code === "local-copy-cleared", "the provider to hear about the clear");
+    type(provider, "after sign-out");
+    await closeProvider(provider);
+
+    const reopened = await reopenLocally(setup, { encryptionKey: key });
+    expect(reopened.error).toBeNull();
+    expect(text(reopened.doc)).toBe("");
+  });
+
+  it("leaves no timer behind after destroy", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    try {
+      const setup = newSetup();
+      const provider = open({ ...setup, platform: { BroadcastChannel: null, locks: null } });
+      await provider.whenLoaded;
+      type(provider, "a");
+      type(provider, "b");
+      await closeProvider(provider);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reports read-only refusal as an error and stops reconnecting", async () => {
     const setup = newSetup();
     const server = await serve({ access: () => "read" });
@@ -466,7 +543,7 @@ describe("OfflineProvider", () => {
       const wrongKey = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
       const intruder = await reopenLocally(setup, { encryptionKey: wrongKey });
       expect(intruder.status).toBe("error");
-      expect(intruder.error?.code).toBe("local-data-unreadable");
+      expect(intruder.error?.code).toBe("local-copy-unreadable");
       expect(text(intruder.doc)).toBe("");
       type(intruder, "must not be written");
       await closeProvider(intruder);
@@ -478,13 +555,12 @@ describe("OfflineProvider", () => {
   });
 
   it("clears the local copy on sign-out", async () => {
-    const { clearLocalData } = await import("../src/index.ts");
     const setup = newSetup();
     const provider = open(setup);
     await provider.whenLoaded;
     type(provider, "to be cleared");
     await closeProvider(provider);
-    await clearLocalData("all", { databaseName: setup.databaseName });
+    await clearLocalCopy("all", { databaseName: setup.databaseName });
     const reopened = await reopenLocally(setup);
     expect(text(reopened.doc)).toBe("");
   });

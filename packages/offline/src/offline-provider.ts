@@ -2,7 +2,14 @@ import * as decoding from "lib0/decoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as Y from "yjs";
 import { ServerConnection, type ConnectionState, type ConnectionTiming, type TokenSource } from "./connection.ts";
-import { defaultDatabaseName, LocalStore, LocalStoreError, type SyncProgress } from "./local-store.ts";
+import {
+  clearChannelName,
+  defaultDatabaseName,
+  LocalStore,
+  LocalStoreError,
+  type ClearMessage,
+  type SyncProgress,
+} from "./local-store.ts";
 import { detectPlatform, type Platform } from "./platform.ts";
 import { Leadership, TabChannel, type SharedSyncState, type TabMessage } from "./tabs.ts";
 
@@ -10,18 +17,26 @@ import { Leadership, TabChannel, type SharedSyncState, type TabMessage } from ".
  * - `offline`: not connected; edits are kept locally and sent on reconnect.
  * - `connecting`: opening the connection.
  * - `syncing`: connected, some edits are not confirmed by the server yet.
- * - `synced`: connected, the server has every edit.
+ * - `synced`: connected, and the server has applied every edit to its in-memory copy. It writes that copy
+ *   to durable storage shortly after (molat-server batches writes, about 200 ms), so wait a moment after
+ *   `synced` before deleting the local copy.
  * - `error`: see `error`; local edits are still kept in memory.
  */
 export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "error";
 
 /**
  * - `read-only`: the server refused edits from this client; it stops reconnecting.
- * - `local-data-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
+ * - `local-copy-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
+ * - `local-copy-cleared`: `clearLocalCopy` deleted the local copy (sign-out) while this provider had it open; nothing more is written.
  * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
  * - `storage-unavailable`: IndexedDB is missing or failing; edits are not kept across reloads.
  */
-export type SyncErrorCode = "read-only" | "local-data-unreadable" | "storage-full" | "storage-unavailable";
+export type SyncErrorCode =
+  | "read-only"
+  | "local-copy-unreadable"
+  | "local-copy-cleared"
+  | "storage-full"
+  | "storage-unavailable";
 
 export interface SyncError {
   code: SyncErrorCode;
@@ -135,6 +150,7 @@ export class OfflineProvider {
     this.awareness.on("update", onAwareness);
     this.cleanups.push(() => this.awareness.off("update", onAwareness));
     if (this.channel) this.cleanups.push(this.channel.listen((message) => this.onTabMessage(message)));
+    this.watchClears();
     this.watchNetwork();
 
     this.whenLoaded = this.load();
@@ -189,7 +205,7 @@ export class OfflineProvider {
     return () => this.listeners.delete(listener);
   }
 
-  /** Stops syncing and waits for pending local writes. The local copy stays; use `clearLocalData` to remove it. */
+  /** Stops syncing and waits for pending local writes. The local copy stays; use `clearLocalCopy` to remove it. */
   async destroy(): Promise<void> {
     if (this.isDestroyed) return;
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.awareness.clientID], "local");
@@ -239,7 +255,7 @@ export class OfflineProvider {
     } catch (error) {
       this.closeStore();
       if (error instanceof LocalStoreError && error.code === "unreadable") {
-        this.setLocalError({ code: "local-data-unreadable", message: error.message });
+        this.setLocalError({ code: "local-copy-unreadable", message: error.message });
       } else {
         this.setLocalError({ code: "storage-unavailable", message: "the local copy could not be opened" });
       }
@@ -256,18 +272,17 @@ export class OfflineProvider {
   }
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
-    if (this.isDestroyed || origin === storeOrigin || origin === tabRelayOrigin) return;
+    if (this.isDestroyed || origin === storeOrigin) return;
+    // Every tab stores every update it applies, so an edit survives as long as any tab that saw it does.
+    // Copies are harmless: Yjs ignores what it already has and compaction merges them away.
+    this.persist(update);
+    if (origin === tabRelayOrigin) return;
     if (origin === serverOrigin) {
-      this.persist(update);
       this.channel?.post({ type: "update", update, isEdit: false });
       return;
     }
-    const isOwnEdit = origin !== tabEditOrigin;
-    if (isOwnEdit) {
-      // Tell the other tabs first: that can't fail, and they keep the edit if this tab dies before writing it.
-      this.channel?.post({ type: "update", update, isEdit: true });
-      this.persist(update);
-    }
+    // Tell the other tabs before this tab's own write, which can still fail or be cut short.
+    if (origin !== tabEditOrigin) this.channel?.post({ type: "update", update, isEdit: true });
     if (this.leadership.isLeader && !this.isLeading) {
       this.editsWhileTakingOver += 1;
     } else if (this.isLeading) {
@@ -368,7 +383,7 @@ export class OfflineProvider {
         onRemoteAwareness: (update) => this.channel?.post({ type: "awareness", update, isFromTab: false }),
       });
       if (this.platform.isOnline()) this.connection.start();
-      else this.connection.pause();
+      else this.connection.pause(); // `online` resumes it
     }
     this.scheduleProgressSave();
     this.broadcastState();
@@ -393,7 +408,7 @@ export class OfflineProvider {
     this.channel.post({
       type: "sync-state",
       state: {
-        connection: this.connection?.currentState ?? "stopped",
+        connection: this.connection?.currentState ?? "closed",
         pendingChanges: this.pendingChanges,
         lastSyncedAt: this.lastSyncedAt,
       },
@@ -427,6 +442,9 @@ export class OfflineProvider {
 
   /** A write failed: compact everything (this update included) into one record, else keep it in memory and say so. */
   private async recoverFromWriteFailure(store: LocalStore, error: unknown): Promise<void> {
+    if (error instanceof LocalStoreError && error.code === "cleared") return this.onLocalCopyCleared();
+    // The store was closed under this write (cleared or destroyed): nothing to recover.
+    if (this.store !== store) return;
     const isFull = error instanceof LocalStoreError && error.code === "storage-full";
     if (isFull) {
       try {
@@ -452,13 +470,36 @@ export class OfflineProvider {
     try {
       await this.store.compact();
       this.recordCount = await this.store.recordCount();
-    } catch {
-      // The records are untouched; the next compaction tries again.
+    } catch (error) {
+      if (error instanceof LocalStoreError && error.code === "cleared") this.onLocalCopyCleared();
+      // Otherwise the records are untouched; the next compaction tries again.
     }
+  }
+
+  /** The local copy was deleted under this provider: stop writing, and say so. */
+  private onLocalCopyCleared(): void {
+    if (!this.store) return;
+    this.closeStore();
+    this.isLocalCopyBehind = false;
+    clearTimeout(this.idleTimer);
+    this.setLocalError({ code: "local-copy-cleared", message: "the local copy was cleared; edits are no longer kept on this device" });
+  }
+
+  private watchClears(): void {
+    const { BroadcastChannel } = this.platform;
+    if (!BroadcastChannel) return;
+    const channel = new BroadcastChannel(clearChannelName(this.options.databaseName ?? defaultDatabaseName));
+    channel.onmessage = (event: MessageEvent) => {
+      const message = event.data as ClearMessage;
+      if (message?.type !== "cleared") return;
+      if (message.documentId === null || message.documentId === this.documentId) this.onLocalCopyCleared();
+    };
+    this.cleanups.push(() => channel.close());
   }
 
   private scheduleIdleCompaction(): void {
     clearTimeout(this.idleTimer);
+    if (this.isDestroyed) return;
     if (this.recordCount <= 1) return;
     this.idleTimer = setTimeout(() => {
       this.writes = this.writes.then(() => this.compact());
@@ -490,7 +531,7 @@ export class OfflineProvider {
   private watchNetwork(): void {
     const { network, page } = this.platform;
     if (network) {
-      const online = () => this.connection?.retryNow();
+      const online = () => this.connection?.resume();
       const offline = () => this.connection?.pause();
       network.addEventListener("online", online);
       network.addEventListener("offline", offline);
@@ -501,7 +542,7 @@ export class OfflineProvider {
     }
     if (page) {
       const visibility = () => {
-        if (page.visibilityState !== "hidden") this.connection?.retryNow();
+        if (page.visibilityState !== "hidden" && this.platform.isOnline()) this.connection?.resume();
       };
       page.addEventListener("visibilitychange", visibility);
       this.cleanups.push(() => page.removeEventListener("visibilitychange", visibility));

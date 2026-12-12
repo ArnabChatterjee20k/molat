@@ -1,6 +1,8 @@
+import type { ConnectionState } from "./connection.ts";
+
 /** What the connection-owning tab tells the others about sync. */
 export interface SharedSyncState {
-  connection: "connecting" | "syncing" | "open" | "waiting" | "refused" | "stopped";
+  connection: ConnectionState;
   pendingChanges: number;
   lastSyncedAt: number | null;
 }

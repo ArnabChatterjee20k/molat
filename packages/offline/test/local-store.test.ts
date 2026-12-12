@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { clearLocalData, LocalStore, LocalStoreError } from "../src/local-store.ts";
+import { clearLocalCopy, LocalStore, LocalStoreError } from "../src/local-store.ts";
 
 let databaseCount = 0;
 const restorers: (() => void)[] = [];
@@ -144,6 +144,37 @@ describe("LocalStore", () => {
     store.close();
   });
 
+  it("keeps a snapshot written by one tab when another tab's older compaction commits after it", async () => {
+    const databaseName = newDatabaseName();
+    const tabA = await LocalStore.open("doc", { indexedDB, databaseName });
+    const tabB = await LocalStore.open("doc", { indexedDB, databaseName });
+    const [first, second] = textUpdates(["1", "2"]);
+    await tabA.append(first!);
+    await tabA.append(second!);
+    // Tab B stores its whole state (quota recovery) while tab A compacts what it read.
+    const extra = textUpdates(["only in tab B's memory"])[0]!;
+    const recovery = tabB.compact(extra);
+    const compaction = tabA.compact();
+    await Promise.all([recovery, compaction]);
+    const { updates } = await tabA.load();
+    expect(textOf(updates)).toContain("only in tab B's memory");
+    tabA.close();
+    tabB.close();
+  });
+
+  it("refuses to write a local copy that was cleared while open", async () => {
+    const databaseName = newDatabaseName();
+    const store = await LocalStore.open("doc", { indexedDB, databaseName });
+    await store.append(textUpdates(["before"])[0]!);
+    await clearLocalCopy({ documentId: "doc" }, { indexedDB, databaseName });
+    await expect(store.append(textUpdates(["after"])[0]!)).rejects.toMatchObject({ code: "cleared" });
+    await expect(store.saveProgress({ editCount: 1, confirmedCount: 0, lastSyncedAt: null })).rejects.toMatchObject({
+      code: "cleared",
+    });
+    expect((await store.load()).updates).toHaveLength(0);
+    store.close();
+  });
+
   it("saves sync progress", async () => {
     const databaseName = newDatabaseName();
     const store = await LocalStore.open("doc", { indexedDB, databaseName });
@@ -218,7 +249,7 @@ describe("LocalStore", () => {
       await store.saveProgress({ editCount: 1, confirmedCount: 0, lastSyncedAt: null });
       store.close();
     }
-    await clearLocalData({ documentId: "a" }, { indexedDB, databaseName });
+    await clearLocalCopy({ documentId: "a" }, { indexedDB, databaseName });
     const after = async (id: string) => {
       const store = await LocalStore.open(id, { indexedDB, databaseName });
       const loaded = await store.load();
@@ -228,7 +259,7 @@ describe("LocalStore", () => {
     expect((await after("a")).updates).toHaveLength(0);
     expect((await after("a")).progress.editCount).toBe(0);
     expect(textOf((await after("b")).updates)).toBe("b");
-    await clearLocalData("all", { indexedDB, databaseName });
+    await clearLocalCopy("all", { indexedDB, databaseName });
     expect((await after("b")).updates).toHaveLength(0);
     expect((await after("c")).updates).toHaveLength(0);
   });

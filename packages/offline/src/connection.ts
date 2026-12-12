@@ -15,14 +15,18 @@ export const closeCode = { malformedMessage: 4400, authorizationExpired: 4401, r
 export type TokenSource = string | (() => string | Promise<string>);
 
 /**
+ * - `idle`: created, not started.
  * - `connecting`: opening a socket (or fetching a token for it).
  * - `syncing`: open, the first exchange with the server isn't confirmed yet.
  * - `open`: the server has everything we had when we connected.
- * - `waiting`: closed, a retry is scheduled (or the host says it is offline).
+ * - `waiting`: closed, a retry is scheduled.
+ * - `paused`: closed because the host is offline; `resume` connects again.
  * - `refused`: the server refused this client for good (read-only); no retries.
- * - `stopped`: closed on purpose.
+ * - `closed`: stopped on purpose; final.
+ *
+ * `start` and `resume` connect from idle, waiting or paused. `pause` works from any state but refused and closed.
  */
-export type ConnectionState = "connecting" | "syncing" | "open" | "waiting" | "refused" | "stopped";
+export type ConnectionState = "idle" | "connecting" | "syncing" | "open" | "waiting" | "paused" | "refused" | "closed";
 
 export interface ConnectionTiming {
   /** First retry delay; doubles per failed attempt, with jitter. */
@@ -60,7 +64,7 @@ export interface ServerConnectionOptions extends ConnectionTiming {
 export class ServerConnection {
   private readonly options: ServerConnectionOptions;
   private socket: WebSocket | null = null;
-  private state: ConnectionState = "stopped";
+  private state: ConnectionState = "idle";
   private failedAttempts = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
@@ -82,31 +86,35 @@ export class ServerConnection {
   }
 
   start(): void {
-    if (this.state !== "stopped" && this.state !== "waiting") return;
-    void this.connect();
+    if (this.canConnect()) void this.connect();
   }
 
-  /** Connects now instead of waiting out the backoff, e.g. when the network comes back. */
-  retryNow(): void {
-    if (this.state !== "waiting") return;
+  /** Connects now, skipping any backoff, e.g. when the network comes back. No-op while connected or connecting. */
+  resume(): void {
+    if (!this.canConnect()) return;
     this.failedAttempts = 0;
     void this.connect();
   }
 
-  /** Closes the socket and waits for `retryNow` (used when the host reports it is offline). */
+  /** Closes the socket until `resume` (the host reports it is offline). */
   pause(): void {
-    if (this.state === "stopped" || this.state === "refused") return;
+    if (this.state === "closed" || this.state === "refused") return;
     this.closeSocket();
-    this.setState("waiting");
+    this.setState("paused");
   }
 
   stop(): void {
     this.closeSocket();
-    this.setState("stopped");
+    this.setState("closed");
+  }
+
+  private canConnect(): boolean {
+    return this.state === "idle" || this.state === "waiting" || this.state === "paused";
   }
 
   sendUpdate(update: Uint8Array): void {
-    if (!this.isOpen()) return;
+    // Before the server has joined us, edits wait: the step 2 we answer its step 1 with carries them, merged.
+    if (!this.isOpen() || !this.hasAnsweredServer) return;
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageType.sync);
     syncProtocol.writeUpdate(encoder, update);
@@ -115,7 +123,7 @@ export class ServerConnection {
   }
 
   sendAwareness(update: Uint8Array): void {
-    if (!this.isOpen()) return;
+    if (!this.isOpen() || !this.hasAnsweredServer) return;
     this.send(awarenessMessage(update));
   }
 
@@ -170,8 +178,6 @@ export class ServerConnection {
     this.hasAnsweredServer = false;
     this.awaitingReplies = [];
     this.requestReply(null);
-    const clients = this.options.localAwarenessClients().filter((id) => this.options.awareness.getStates().has(id));
-    if (clients.length > 0) this.send(awarenessMessage(awarenessProtocol.encodeAwarenessUpdate(this.options.awareness, clients)));
     this.heartbeatTimer = setInterval(() => {
       const isQuiet = Date.now() - this.lastHeardAt >= this.options.heartbeatIntervalMs;
       if (this.hasAnsweredServer && this.awaitingReplies.length === 0 && isQuiet) {
@@ -193,6 +199,7 @@ export class ServerConnection {
           // The server's state vector: send everything it lacks, then ask it to confirm.
           this.send(encoding.toUint8Array(reply));
           this.hasAnsweredServer = true;
+          this.announcePresence();
           this.requestReply(this.options.editCount());
         } else if (syncType === syncProtocol.messageYjsSyncStep2) {
           this.onReply();
@@ -206,6 +213,13 @@ export class ServerConnection {
       // A message we can't read: reconnect and let the handshake repair the state.
       this.socket?.close(closeCode.malformedMessage, "malformed message");
     }
+  }
+
+  /** Sends this browser's tabs' presence; the server drops a connection's presence when it closes. */
+  private announcePresence(): void {
+    const states = this.options.awareness.getStates();
+    const clients = this.options.localAwarenessClients().filter((id) => states.has(id));
+    if (clients.length > 0) this.send(awarenessMessage(awarenessProtocol.encodeAwarenessUpdate(this.options.awareness, clients)));
   }
 
   /** The server answered our oldest sync step 1, so it has applied everything we sent before it. */
@@ -225,7 +239,7 @@ export class ServerConnection {
   private onClose(code: number): void {
     this.socket = null;
     this.clearSessionTimers();
-    if (this.state === "stopped" || this.state === "refused") return;
+    if (this.state === "closed" || this.state === "refused" || this.state === "paused") return;
     if (code === closeCode.readOnly) {
       this.setState("refused");
       return;
