@@ -11,10 +11,14 @@ export const DEFAULT_DOC_CHANGE_DELAY = 300;
 /** Labels set on `<molat-editor>` that belong on the text box inside it. */
 const SURFACE_LABELS = ["aria-label", "aria-labelledby", "aria-describedby"];
 
+function validDelay(delay: number | null | undefined): number | undefined {
+  return typeof delay === "number" && Number.isFinite(delay) && delay >= 0 ? delay : undefined;
+}
+
 export interface MolatEditorEventMap {
   /** After every applied transaction: typing, commands, remote and agent edits. */
   "molat-change": CustomEvent<EditorChange>;
-  /** Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts with a change pending. */
+  /** Once the document has stopped changing for `docChangeDelay` ms, and when the view unmounts (leaving the page, a new controller) with a change pending. */
   "molat-doc-change": CustomEvent<{ readonly doc: Doc }>;
 }
 
@@ -31,7 +35,7 @@ export class MolatEditor extends ElementBase {
   #view: EditorView | null = null;
   #unsubscribe: (() => void) | null = null;
   #docChangeTimer: ReturnType<typeof setTimeout> | undefined;
-  #docChangeDelay = DEFAULT_DOC_CHANGE_DELAY;
+  #docChangeDelay: number | undefined;
 
   get controller(): EditorController | null {
     return this.#controller;
@@ -39,9 +43,11 @@ export class MolatEditor extends ElementBase {
 
   set controller(controller: EditorController | null) {
     if (controller === this.#controller) return;
-    this.#unmount();
+    const pendingDoc = this.#unmount();
     this.#controller = controller;
     if (this.isConnected) this.#mount();
+    // After the swap, so a listener that sets `controller` again finds a settled element.
+    if (pendingDoc) this.#reportDoc(pendingDoc);
   }
 
   /** Read when the view mounts (a new controller, or joining the page); later changes wait for the next mount. */
@@ -53,14 +59,18 @@ export class MolatEditor extends ElementBase {
     this.#viewOptions = options;
   }
 
-  /** Milliseconds the document must stay unchanged before `molat-doc-change`. Attribute: `doc-change-delay`. */
+  /**
+   * Milliseconds the document must stay unchanged before `molat-doc-change`. Attribute:
+   * `doc-change-delay`; a value set on the property wins over the attribute.
+   */
   get docChangeDelay(): number {
-    const fromAttribute = Number(this.getAttribute("doc-change-delay") ?? Number.NaN);
-    return Number.isFinite(fromAttribute) && fromAttribute >= 0 ? fromAttribute : this.#docChangeDelay;
+    if (this.#docChangeDelay !== undefined) return this.#docChangeDelay;
+    return validDelay(Number(this.getAttribute("doc-change-delay") ?? Number.NaN)) ?? DEFAULT_DOC_CHANGE_DELAY;
   }
 
-  set docChangeDelay(delay: number) {
-    this.#docChangeDelay = Number.isFinite(delay) && delay >= 0 ? delay : DEFAULT_DOC_CHANGE_DELAY;
+  /** Anything but a finite, non-negative number goes back to the attribute or the default. */
+  set docChangeDelay(delay: number | null | undefined) {
+    this.#docChangeDelay = validDelay(delay);
   }
 
   /** The mounted view, or null while there's no controller or the element is out of the page. */
@@ -73,7 +83,12 @@ export class MolatEditor extends ElementBase {
   }
 
   disconnectedCallback(): void {
-    this.#unmount();
+    // A move (a keyed reorder, a teleport) disconnects and reconnects in one task: keep the view.
+    queueMicrotask(() => {
+      if (this.isConnected) return;
+      const pendingDoc = this.#unmount();
+      if (pendingDoc) this.#reportDoc(pendingDoc);
+    });
   }
 
   attributeChangedCallback(name: string, _old: string | null, value: string | null): void {
@@ -97,28 +112,32 @@ export class MolatEditor extends ElementBase {
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
   }
 
-  #unmount(): void {
-    if (!this.#view) return;
+  /** Takes the view down. Returns the document if a `molat-doc-change` was still pending, for the caller to report. */
+  #unmount(): Doc | null {
+    if (!this.#view) return null;
     this.#unsubscribe?.();
     this.#unsubscribe = null;
     this.#view.destroy();
     this.#view.dom.remove();
     this.#view = null;
-    if (this.#docChangeTimer !== undefined) this.#reportDoc();
+    const isPending = this.#docChangeTimer !== undefined;
+    clearTimeout(this.#docChangeTimer);
+    this.#docChangeTimer = undefined;
+    return isPending ? (this.#controller?.doc ?? null) : null;
   }
 
   #onChange(change: EditorChange): void {
     this.dispatchEvent(new CustomEvent("molat-change", { detail: change }));
     if (!change.docChanged) return;
     clearTimeout(this.#docChangeTimer);
-    this.#docChangeTimer = setTimeout(() => this.#reportDoc(), this.docChangeDelay);
+    this.#docChangeTimer = setTimeout(() => {
+      this.#docChangeTimer = undefined;
+      if (this.#controller) this.#reportDoc(this.#controller.doc);
+    }, this.docChangeDelay);
   }
 
-  #reportDoc(): void {
-    clearTimeout(this.#docChangeTimer);
-    this.#docChangeTimer = undefined;
-    const doc = this.#controller?.doc;
-    if (doc) this.dispatchEvent(new CustomEvent("molat-doc-change", { detail: { doc } }));
+  #reportDoc(doc: Doc): void {
+    this.dispatchEvent(new CustomEvent("molat-doc-change", { detail: { doc } }));
   }
 }
 

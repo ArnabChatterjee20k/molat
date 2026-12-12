@@ -64,7 +64,19 @@ describe("<molat-editor>", () => {
     expect(docs).toHaveLength(1);
   });
 
-  it("reports a pending document when it leaves the page, and lets go of its controller", () => {
+  it("prefers a docChangeDelay set on the property over the attribute, and falls back when it's cleared", () => {
+    const { editor } = editorWith();
+    editor.setAttribute("doc-change-delay", "50");
+    expect(editor.docChangeDelay).toBe(50);
+    editor.docChangeDelay = 10;
+    expect(editor.docChangeDelay).toBe(10);
+    editor.docChangeDelay = undefined;
+    expect(editor.docChangeDelay).toBe(50);
+    editor.removeAttribute("doc-change-delay");
+    expect(editor.docChangeDelay).toBe(300);
+  });
+
+  it("reports a pending document when it leaves the page, and lets go of its controller", async () => {
     vi.useFakeTimers();
     const { editor, activeSubscriptions } = editorWith();
     const docs: Doc[] = [];
@@ -72,6 +84,7 @@ describe("<molat-editor>", () => {
     expect(activeSubscriptions()).toBe(2); // the view and the element
     typeInto(editor, "a");
     editor.remove();
+    await Promise.resolve();
     expect(docs.map(docText)).toEqual(["a"]);
     expect(activeSubscriptions()).toBe(0);
     expect(editor.childElementCount).toBe(0);
@@ -79,9 +92,11 @@ describe("<molat-editor>", () => {
     expect(docs).toHaveLength(1);
   });
 
-  it("mounts again when it rejoins the page, and swaps views when the controller changes", () => {
+  it("mounts again when it rejoins the page, and swaps views when the controller changes", async () => {
     const { editor, activeSubscriptions } = editorWith("one");
     editor.remove();
+    await Promise.resolve();
+    expect(activeSubscriptions()).toBe(0);
     document.body.append(editor);
     expect(editor.querySelectorAll(".molat-editor-surface")).toHaveLength(1);
     expect(activeSubscriptions()).toBe(2);
@@ -96,6 +111,36 @@ describe("<molat-editor>", () => {
     editor.controller = null;
     expect(next.activeSubscriptions()).toBe(0);
     expect(editor.view).toBeNull();
+  });
+
+  it("keeps its view when it moves within the page", async () => {
+    const { editor, subscriptionsMade } = editorWith("hi");
+    const view = editor.view;
+    const docs: Doc[] = [];
+    editor.addEventListener("molat-doc-change", (event) => docs.push(event.detail.doc));
+    typeInto(editor, "!");
+    // A move, as a keyed reorder does it in browsers: disconnected and connected in one task.
+    editor.remove();
+    document.body.prepend(editor);
+    await Promise.resolve();
+    expect(editor.view).toBe(view);
+    expect(subscriptionsMade()).toBe(2);
+    expect(docs).toHaveLength(0);
+  });
+
+  it("reports the old controller's pending document after a controller swap, so a listener can set the controller again", () => {
+    const { editor } = editorWith();
+    const next = countedController("next");
+    const last = countedController("last");
+    editor.addEventListener("molat-doc-change", () => {
+      editor.controller = last.controller;
+    });
+    typeInto(editor, "a");
+    editor.controller = next.controller;
+    expect(editor.controller).toBe(last.controller);
+    expect(editor.textContent).toBe("last");
+    expect(next.activeSubscriptions()).toBe(0);
+    expect(last.activeSubscriptions()).toBe(2);
   });
 
   it("puts its aria labels on the text box, and keeps them in step", () => {

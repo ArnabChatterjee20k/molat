@@ -14,4 +14,4 @@ echo "$html" | grep -q '<molat-editor id="notes" aria-label="Notes"></molat-edit
 echo "$html" | grep -q '<molat-toolbar link-popover="links"></molat-toolbar>'
 echo "$html" | grep -q '<molat-slash-menu surface="notes"></molat-slash-menu>'
 if grep -iE "error|warn" "$app/server.log"; then exit 1; fi
-echo "next-smoke: server-rendered <molat-editor> from a server component"
+echo "next-smoke: server-rendered the bare <molat-editor>, with @molat/elements imported in a client component"

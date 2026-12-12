@@ -1,4 +1,4 @@
-// What the framework adapter tests share: a controller that counts its subscribers, and typing
+// What the element and framework tests share: a controller that counts its subscribers, and typing
 // into a mounted editor the way a browser does (one beforeinput per character).
 import { FakeController, paragraphs } from "../packages/view/test/fake-controller.ts";
 
@@ -59,25 +59,33 @@ export async function eventually(check: () => void, timeoutMs = 10_000): Promise
   }
 }
 
-/** Counts `molat-*` listeners added to and not yet removed from each element. */
+/** Counts the `molat-*` listeners each element holds: added and not yet removed. */
 export function watchEditorListeners(): { on(element: EventTarget): number; restore(): void } {
-  const counts = new Map<EventTarget, number>();
+  const held = new Map<EventTarget, Set<string>>();
+  const ids = new WeakMap<object, number>();
+  let lastId = 0;
+  const keyOf = (type: string, listener: unknown) => {
+    if (typeof listener !== "object" && typeof listener !== "function") return `${type}:none`;
+    if (listener === null) return `${type}:none`;
+    if (!ids.has(listener)) ids.set(listener, ++lastId);
+    return `${type}:${ids.get(listener)}`;
+  };
   const prototype = HTMLElement.prototype;
   const add = prototype.addEventListener;
   const remove = prototype.removeEventListener;
-  const count = (element: EventTarget, type: string, by: number) => {
-    if (type.startsWith("molat-")) counts.set(element, (counts.get(element) ?? 0) + by);
-  };
   prototype.addEventListener = function (this: HTMLElement, type: string, ...rest: [EventListenerOrEventListenerObject, (boolean | AddEventListenerOptions)?]) {
-    count(this, type, 1);
+    if (type.startsWith("molat-")) {
+      if (!held.has(this)) held.set(this, new Set());
+      held.get(this)!.add(keyOf(type, rest[0]));
+    }
     add.call(this, type, ...rest);
   };
   prototype.removeEventListener = function (this: HTMLElement, type: string, ...rest: [EventListenerOrEventListenerObject, (boolean | EventListenerOptions)?]) {
-    count(this, type, -1);
+    if (type.startsWith("molat-")) held.get(this)?.delete(keyOf(type, rest[0]));
     remove.call(this, type, ...rest);
   };
   return {
-    on: (element) => counts.get(element) ?? 0,
+    on: (element) => held.get(element)?.size ?? 0,
     restore() {
       prototype.addEventListener = add;
       prototype.removeEventListener = remove;

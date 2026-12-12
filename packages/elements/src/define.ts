@@ -5,6 +5,9 @@ let elements: Promise<typeof Elements> | undefined;
 
 /** Registers every Molat element, once. Call it in the browser, e.g. from a framework's mount hook. */
 export function defineElements(): Promise<typeof Elements> {
-  elements ??= import("./index.ts");
+  elements ??= import("./index.ts").catch((error: unknown) => {
+    elements = undefined; // let the next call try again, e.g. after a failed chunk load
+    throw error;
+  });
   return elements;
 }
