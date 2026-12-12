@@ -7,6 +7,8 @@ export interface Metrics {
   snapshotsWritten: number;
   connectionsRefused: number;
   messagesRejected: Map<string, number>;
+  /** Times each limit closed a client: document-size, messages, bytes, connections-per-actor. */
+  limitsHit: Map<string, number>;
 }
 
 export function createMetrics(): Metrics {
@@ -18,11 +20,16 @@ export function createMetrics(): Metrics {
     snapshotsWritten: 0,
     connectionsRefused: 0,
     messagesRejected: new Map(),
+    limitsHit: new Map(),
   };
 }
 
 export function countRejection(metrics: Metrics, reason: string): void {
   metrics.messagesRejected.set(reason, (metrics.messagesRejected.get(reason) ?? 0) + 1);
+}
+
+export function countLimitHit(metrics: Metrics, limit: string): void {
+  metrics.limitsHit.set(limit, (metrics.limitsHit.get(limit) ?? 0) + 1);
 }
 
 /** Renders the Prometheus text exposition format. */
@@ -42,6 +49,10 @@ export function renderMetrics(metrics: Metrics, live: { rooms: number; connectio
   lines.push("# HELP molat_messages_rejected_total Client messages refused, by reason.", "# TYPE molat_messages_rejected_total counter");
   for (const [reason, count] of metrics.messagesRejected) {
     lines.push(`molat_messages_rejected_total{reason="${reason}"} ${count}`);
+  }
+  lines.push("# HELP molat_limits_hit_total Clients closed by a limit, by limit.", "# TYPE molat_limits_hit_total counter");
+  for (const [limit, count] of metrics.limitsHit) {
+    lines.push(`molat_limits_hit_total{limit="${limit}"} ${count}`);
   }
   return lines.join("\n") + "\n";
 }

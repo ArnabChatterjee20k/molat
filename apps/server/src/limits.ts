@@ -1,0 +1,48 @@
+/** The server's limits on documents, connections and actors, and the token bucket that enforces rates. */
+
+/** A sustained rate and how much of it may be used at once. */
+export interface Rate {
+  /** Tokens added per second. */
+  perSecond: number;
+  /** Most tokens the bucket holds, and so the largest burst. */
+  burst: number;
+}
+
+/** A token bucket: O(1) per check, no timers. Starts full. */
+export class TokenBucket {
+  private readonly rate: Rate;
+  private readonly now: () => number;
+  private tokens: number;
+  private refilledAt: number;
+
+  constructor(rate: Rate, now: () => number = () => performance.now()) {
+    this.rate = rate;
+    this.now = now;
+    this.tokens = rate.burst;
+    this.refilledAt = now();
+  }
+
+  /** Takes `cost` tokens if the bucket has them. Returns false, taking nothing, when it doesn't. */
+  take(cost: number): boolean {
+    const now = this.now();
+    if (now > this.refilledAt) {
+      this.tokens = Math.min(this.rate.burst, this.tokens + ((now - this.refilledAt) / 1000) * this.rate.perSecond);
+      this.refilledAt = now;
+    }
+    if (cost > this.tokens) return false;
+    this.tokens -= cost;
+    return true;
+  }
+}
+
+/** Limits that leave normal editing alone: each is many times what a person or a well-behaved agent uses. */
+export const defaultLimits = {
+  /** 64 MiB encoded: hundreds of books of text. */
+  maxDocumentBytes: 64 * 1024 * 1024,
+  /** Typing sends one or two messages per keystroke; 200 a second sustained, 2,000 at once. */
+  messageRate: { perSecond: 200, burst: 2000 },
+  /** 2 MiB a second sustained, 32 MiB at once (32 of the largest allowed messages). */
+  byteRate: { perSecond: 2 * 1024 * 1024, burst: 32 * 1024 * 1024 },
+  /** Tabs, devices and agent runs of one actor, across all documents. */
+  maxConnectionsPerActor: 500,
+} as const;

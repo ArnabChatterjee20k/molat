@@ -84,6 +84,69 @@ describe("Room", () => {
     expect(store.documents.get("doc")?.updates).toHaveLength(1);
   });
 
+  it("refuses an edit that would grow the document past its size limit, but still takes deletions", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), { ...options, maxDocumentBytes: 2048 }, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    const sendLocal = (change: () => void, peer = editor) => {
+      const before = Y.encodeStateVector(local);
+      change();
+      room.receive(peer, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    };
+    sendLocal(() => local.getText("body").insert(0, "x".repeat(1500)));
+    expect(editor.closedWith).toBeNull();
+
+    sendLocal(() => local.getText("body").insert(0, "y".repeat(1000)));
+    expect(editor.closedWith?.code).toBe(closeCode.documentTooLarge);
+    expect(room.doc.getText("body").length).toBe(1500);
+    expect(metrics.limitsHit.get("document-size")).toBe(1);
+
+    // Deletions add no content, so they're taken even at the limit; an in-sync step 2 is taken too.
+    const other = fakePeer("edit", "bob");
+    room.join(other);
+    const trimmed = new Y.Doc();
+    Y.applyUpdate(trimmed, Y.encodeStateAsUpdate(room.doc));
+    const before = Y.encodeStateVector(trimmed);
+    trimmed.getText("body").delete(0, 1000);
+    room.receive(other, updateMessage(Y.encodeStateAsUpdate(trimmed, before)));
+    room.receive(other, updateMessage(Y.encodeStateAsUpdate(trimmed, Y.encodeStateVector(room.doc))));
+    expect(other.closedWith).toBeNull();
+    expect(room.doc.getText("body").length).toBe(500);
+  });
+
+  it("measures a document near its size limit at most about once a second, however often editors push at it", async () => {
+    // 100,000 map entries: each is its own struct, so measuring the document costs real work.
+    const source = new Y.Doc();
+    source.transact(() => {
+      for (let i = 0; i < 100_000; i++) source.getMap("m").set(`k${i}`, i);
+    });
+    const state = Y.encodeStateAsUpdate(source);
+    const push = async () => {
+      const room = await Room.load("doc", { ...createMemoryStore(), load: async () => ({ snapshot: state, snapshotVersion: 1, updates: [] }) }, { ...options, maxDocumentBytes: state.byteLength + 200 }, createMetrics());
+      const local = new Y.Doc();
+      Y.applyUpdate(local, state);
+      const started = performance.now();
+      for (let cycle = 0; cycle < 50; cycle++) {
+        // A tiny edit leaves the tracked size inexact; then an oversized one would need a fresh measure.
+        const editor = fakePeer("edit", "mallory");
+        room.join(editor);
+        let before = Y.encodeStateVector(local);
+        local.getMap("m").set("tiny", cycle);
+        room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+        before = Y.encodeStateVector(local);
+        const big = new Y.Doc();
+        big.getText("t").insert(0, "x".repeat(1000));
+        room.receive(editor, updateMessage(Y.encodeStateAsUpdate(big)));
+        expect(editor.closedWith?.code).toBe(closeCode.documentTooLarge);
+      }
+      return performance.now() - started;
+    };
+    await push(); // warm-up
+    expect(await push()).toBeLessThan(timeBudgetMs());
+  });
+
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);

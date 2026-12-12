@@ -3,19 +3,20 @@ import { WebSocket } from "ws";
 import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { closeCode } from "../src/room.ts";
-import { createCollabServer, onExpiry, type CollabServer } from "../src/server.ts";
+import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
 const servers: CollabServer[] = [];
 
-async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024) {
+async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024, limits: Partial<CollabServerOptions> = {}) {
   const server = createCollabServer({
     store,
     authorize: createTokenAuthorizer(secret),
     maxMessageBytes,
     flushIntervalMs: 5,
     compactAfterUpdates: 1000,
+    ...limits,
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");
@@ -114,6 +115,66 @@ describe("createCollabServer", () => {
     await client.synced;
     client.doc.getText("body").insert(0, "x".repeat(10_000));
     expect((await client.closed).code).toBe(1009);
+  });
+
+  it("closes a connection that sends messages faster than its rate limit with 4429, and counts it", async () => {
+    const { base } = await start(createMemoryStore(), 64 * 1024, { messageRate: { perSecond: 1, burst: 10 } });
+    const client = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    await client.synced;
+    for (let i = 0; i < 30; i++) client.doc.getText("body").insert(0, "x");
+    expect(await client.closed).toEqual({ code: closeCode.rateLimited, reason: "too many messages" });
+    expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="messages"} 1');
+  });
+
+  it("closes a connection that sends more bytes than its rate limit with 4429", async () => {
+    const { base } = await start(createMemoryStore(), 64 * 1024, { byteRate: { perSecond: 1024, burst: 8 * 1024 } });
+    const client = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    await client.synced;
+    for (let i = 0; i < 4; i++) client.doc.getText("body").insert(0, "x".repeat(3000));
+    expect(await client.closed).toEqual({ code: closeCode.rateLimited, reason: "too many bytes" });
+    expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="bytes"} 1');
+  });
+
+  it("closes an actor's connections past the per-actor cap with 4429, and lets others connect", async () => {
+    const { base } = await start(createMemoryStore(), 64 * 1024, { maxConnectionsPerActor: 2 });
+    const first = new TestClient(`ws://${base}/collab/doc-1?token=${token("*")}`);
+    const second = new TestClient(`ws://${base}/collab/doc-2?token=${token("*")}`);
+    await Promise.all([first.synced, second.synced]);
+    const third = new TestClient(`ws://${base}/collab/doc-3?token=${token("*")}`);
+    expect(await third.closed).toEqual({ code: closeCode.rateLimited, reason: "too many connections" });
+    const bob = new TestClient(`ws://${base}/collab/doc-1?token=${token("*", "edit", "bob")}`);
+    await bob.synced;
+    await first.close();
+    const again = new TestClient(`ws://${base}/collab/doc-3?token=${token("*")}`);
+    await again.synced;
+    expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="connections-per-actor"} 1');
+    await Promise.all([second.close(), bob.close(), again.close()]);
+  });
+
+  it("closes an editor whose change would grow the document past its size limit with 4413", async () => {
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { maxDocumentBytes: 4096 });
+    const editor = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    const watcher = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "bob")}`);
+    await Promise.all([editor.synced, watcher.synced]);
+    editor.doc.getText("body").insert(0, "small");
+    await waitFor(() => watcher.doc.getText("body").toString() === "small");
+    editor.doc.getText("body").insert(0, "x".repeat(10_000));
+    expect(await editor.closed).toEqual({ code: closeCode.documentTooLarge, reason: "document too large" });
+    expect(watcher.doc.getText("body").toString()).toBe("small");
+    expect(server.metrics.limitsHit.get("document-size")).toBe(1);
+    await watcher.close();
+  });
+
+  it("asks for the metrics token on /metrics when one is set, and leaves health checks open", async () => {
+    const metricsToken = "metrics-token-metrics-token";
+    const { base } = await start(createMemoryStore(), 64 * 1024, { metricsToken });
+    expect((await fetch(`http://${base}/metrics`)).status).toBe(401);
+    expect((await fetch(`http://${base}/metrics`, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    const allowed = await fetch(`http://${base}/metrics`, { headers: { authorization: `Bearer ${metricsToken}` } });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.text()).toContain("molat_rooms 0");
+    expect((await fetch(`http://${base}/healthz`)).status).toBe(200);
+    expect((await fetch(`http://${base}/readyz`)).status).toBe(200);
   });
 
   it("closes a connection when its authorization expires", async () => {

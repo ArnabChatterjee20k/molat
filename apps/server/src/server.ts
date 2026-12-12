@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { createServer, STATUS_CODES, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
@@ -5,7 +6,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { Authorization, Authorize } from "./auth.ts";
 import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
-import { countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
+import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
+import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { closeCode, Room, type Peer, type RoomOptions } from "./room.ts";
 
 /** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
@@ -18,7 +20,16 @@ export interface CollabServerOptions extends RoomOptions {
   maxMessageBytes: number;
   /** How often idle connections are pinged; a connection that misses one pong is dropped. */
   heartbeatIntervalMs?: number;
+  /** Messages one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.messageRate`. */
+  messageRate?: Rate;
+  /** Message bytes one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.byteRate`. */
+  byteRate?: Rate;
+  /** Open connections one actor may hold on this server. Past it a new one is closed with 4429. */
+  maxConnectionsPerActor?: number;
+  /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
+  metricsToken?: string;
 }
+
 
 export interface CollabServer {
   readonly http: Server;
@@ -50,7 +61,17 @@ const maxBufferedBytes = 64 * 1024 * 1024;
  */
 export function createCollabServer(options: CollabServerOptions): CollabServer {
   const { store, authorize, maxMessageBytes } = options;
-  const roomOptions: RoomOptions = { flushIntervalMs: options.flushIntervalMs, compactAfterUpdates: options.compactAfterUpdates };
+  const roomOptions: RoomOptions = {
+    flushIntervalMs: options.flushIntervalMs,
+    compactAfterUpdates: options.compactAfterUpdates,
+    maxDocumentBytes: options.maxDocumentBytes ?? defaultLimits.maxDocumentBytes,
+  };
+  const messageRate = options.messageRate ?? defaultLimits.messageRate;
+  const byteRate = options.byteRate ?? defaultLimits.byteRate;
+  const maxConnectionsPerActor = options.maxConnectionsPerActor ?? defaultLimits.maxConnectionsPerActor;
+  const metricsToken = options.metricsToken ? Buffer.from(options.metricsToken) : undefined;
+  /** Open connections per actor, across documents. */
+  const actorConnections = new Map<string, number>();
   const metrics = createMetrics();
   const rooms = new Map<string, RoomEntry>();
   /** Rooms whose last client left, still saving; a new load of the same document waits for them. */
@@ -70,6 +91,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       void readiness().then((isReady) =>
         response.writeHead(isReady ? 200 : 503, { "content-type": "text/plain" }).end(isReady ? "ready\n" : "not ready\n"),
       );
+    } else if (path === "/metrics" && metricsToken && !isToken(bearerToken(request.headers.authorization), metricsToken)) {
+      response.writeHead(401, { "www-authenticate": "Bearer" }).end();
     } else if (path === "/metrics") {
       response
         .writeHead(200, { "content-type": "text/plain; version=0.0.4" })
@@ -129,6 +152,17 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   }
 
   async function serveConnection(ws: WebSocket, documentId: string, authorization: Authorization): Promise<void> {
+    // Counted here, in the same tick the socket opens, so two upgrades can't both slip under the cap.
+    const { actor } = authorization;
+    const held = actorConnections.get(actor) ?? 0;
+    if (held >= maxConnectionsPerActor) {
+      countLimitHit(metrics, "connections-per-actor");
+      metrics.connectionsRefused += 1;
+      return ws.close(closeCode.rateLimited, "too many connections");
+    }
+    actorConnections.set(actor, held + 1);
+    const messages = new TokenBucket(messageRate);
+    const bytes = new TokenBucket(byteRate);
     connections.add(ws);
     answeredPing.set(ws, true);
     ws.on("pong", () => answeredPing.set(ws, true));
@@ -151,6 +185,9 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     const waiting: Uint8Array[] = [];
 
     ws.on("message", (data, isBinary) => {
+      if (ws.readyState !== ws.OPEN) return;
+      if (!messages.take(1)) return limit("messages", "too many messages");
+      if (!bytes.take((data as Buffer).byteLength)) return limit("bytes", "too many bytes");
       if (!isBinary) {
         countRejection(metrics, "text-message");
         return ws.close(closeCode.malformedMessage, "binary messages only");
@@ -167,7 +204,14 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       }
       waiting.push(message);
     });
+    function limit(name: string, reason: string): void {
+      countLimitHit(metrics, name);
+      ws.close(closeCode.rateLimited, reason);
+    }
     ws.on("close", () => {
+      const remaining = (actorConnections.get(actor) ?? 1) - 1;
+      if (remaining > 0) actorConnections.set(actor, remaining);
+      else actorConnections.delete(actor);
       isOpen = false;
       stopExpiryTimer();
       connections.delete(ws);
@@ -253,6 +297,13 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       await new Promise<void>((resolve) => http.close(() => resolve()));
     },
   };
+}
+
+/** Compares in constant time, so response timing doesn't reveal how much of the token matched. */
+function isToken(given: string | null, expected: Buffer): boolean {
+  if (given === null) return false;
+  const bytes = Buffer.from(given);
+  return bytes.byteLength === expected.byteLength && timingSafeEqual(bytes, expected);
 }
 
 function bearerToken(header: string | undefined): string | null {

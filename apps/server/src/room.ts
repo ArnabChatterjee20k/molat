@@ -6,7 +6,7 @@ import * as Y from "yjs";
 import { canEdit, type Authorization } from "./auth.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { logEvent } from "./log.ts";
-import { countRejection, type Metrics } from "./metrics.ts";
+import { countLimitHit, countRejection, type Metrics } from "./metrics.ts";
 
 /** Message types on the wire: a varUint tag, then the y-protocols payload. */
 export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
@@ -16,6 +16,10 @@ export const closeCode = {
   malformedMessage: 4400,
   authorizationExpired: 4401,
   readOnly: 4403,
+  /** The change would grow the document past its size limit. Retrying it won't help. */
+  documentTooLarge: 4413,
+  /** Too many messages, bytes or connections: back off before reconnecting. */
+  rateLimited: 4429,
 } as const;
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
@@ -28,6 +32,8 @@ const maxRememberedPresenceIdsPerActor = 64;
 const maxPresenceStateDepth = 32;
 /** Longest wait between compaction attempts after failures. */
 const maxCompactRetryDelayMs = 60_000;
+/** Shortest time between two measures of a document near its size limit. */
+const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
 const maxCloseRetryDelayMs = 5_000;
 
@@ -43,6 +49,8 @@ export interface RoomOptions {
   flushIntervalMs: number;
   /** Write a snapshot once this many update rows have piled up since the last one. */
   compactAfterUpdates: number;
+  /** Largest encoded size a change may grow the document to. Changes that only delete are always taken. Unlimited when absent. */
+  maxDocumentBytes?: number;
 }
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
@@ -73,6 +81,11 @@ export class Room {
   private compactFailures = 0;
   /** Epoch ms before which a failed compaction isn't retried on flush. */
   private compactRetryAt = 0;
+  /** The document's encoded size: exact after a measure, then an upper bound grown by each applied update. */
+  private documentBytes: number;
+  private isDocumentBytesExact = true;
+  /** When the document was last measured (performance.now()), so editors can't force a measure per message. */
+  private documentBytesMeasuredAt = Number.NEGATIVE_INFINITY;
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
@@ -97,6 +110,7 @@ export class Room {
     this.metrics = metrics;
     this.updatesSinceSnapshot = stored.updates.length;
     this.snapshotVersion = stored.snapshotVersion;
+    this.documentBytes = options.maxDocumentBytes === undefined ? 0 : Y.encodeStateAsUpdate(doc).byteLength;
     this.awareness = new awarenessProtocol.Awareness(doc);
     this.awareness.setLocalState(null);
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
@@ -231,6 +245,11 @@ export class Room {
       if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
       return;
     }
+    if (this.wouldExceedSizeLimit(update)) {
+      countLimitHit(this.metrics, "document-size");
+      this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
+      return;
+    }
     Y.applyUpdate(this.doc, update, peer);
   }
 
@@ -309,7 +328,31 @@ export class Room {
   }
 
 
+  /**
+   * True when `update` adds content and could take the document past its size limit. O(1) while the document
+   * is well under the limit. Near it, the tracked size (an upper bound: deletions add to it too) is replaced by a
+   * measure, at most once a second, so editors pushing at the limit can't make every message cost a full encode.
+   */
+  private wouldExceedSizeLimit(update: Uint8Array): boolean {
+    const max = this.options.maxDocumentBytes;
+    if (max === undefined || this.documentBytes + update.byteLength <= max) return false;
+    const now = performance.now();
+    if (!this.isDocumentBytesExact && now - this.documentBytesMeasuredAt >= minMeasureIntervalMs) {
+      this.measureDocument(Y.encodeStateAsUpdate(this.doc), now);
+      if (this.documentBytes + update.byteLength <= max) return false;
+    }
+    return addsContent(this.doc, Y.decodeUpdate(update).structs);
+  }
+
+  private measureDocument(state: Uint8Array, now = performance.now()): void {
+    this.documentBytes = state.byteLength;
+    this.isDocumentBytesExact = true;
+    this.documentBytesMeasuredAt = now;
+  }
+
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
+    this.documentBytes += update.byteLength;
+    this.isDocumentBytesExact = false;
     const message = this.syncUpdateMessage(update);
     for (const peer of this.peers.keys()) if (peer !== origin) peer.send(message);
     // Edits taken in from a snapshot are already saved.
@@ -341,10 +384,10 @@ export class Room {
     return encoding.toUint8Array(encoder);
   }
 
-  private refuse(peer: Peer, reason: string, code: number): void {
+  private refuse(peer: Peer, reason: string, code: number, message = reason): void {
     countRejection(this.metrics, reason);
     this.leave(peer);
-    peer.close(code, reason);
+    peer.close(code, message);
   }
 
   private scheduleFlush(): void {
@@ -358,7 +401,10 @@ export class Room {
   private async compact(): Promise<void> {
     try {
       await this.enqueue(async () => {
-        const snapshot = await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc), this.snapshotVersion);
+        const state = Y.encodeStateAsUpdate(this.doc);
+        // Compaction encodes the whole document anyway, so the size limit gets an exact measure for free.
+        this.measureDocument(state);
+        const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion);
         this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
@@ -396,13 +442,19 @@ interface AwarenessChange {
  */
 function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
   const { structs, ds } = Y.decodeUpdate(update);
+  if (addsContent(doc, structs)) return true;
+  for (const [client, ranges] of ds.clients) {
+    if (!isAlreadyDeleted(doc, client, ranges)) return true;
+  }
+  return false;
+}
+
+/** True when any of `structs` is content `doc` doesn't hold yet. */
+function addsContent(doc: Y.Doc, structs: readonly (Y.Item | Y.GC | Y.Skip)[]): boolean {
   // Each struct on its own: a client's structs may start above clock 0, which a state vector of the update hides.
   for (const struct of structs) {
     if (struct instanceof Y.Skip) continue;
     if (struct.id.clock + struct.length > Y.getState(doc.store, struct.id.client)) return true;
-  }
-  for (const [client, ranges] of ds.clients) {
-    if (!isAlreadyDeleted(doc, client, ranges)) return true;
   }
   return false;
 }
