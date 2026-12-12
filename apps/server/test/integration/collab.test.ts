@@ -189,4 +189,35 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     expect(loaded.getText("body").toString()).toBe("first and second");
     expect(stored.updates).toHaveLength(0);
   });
+
+  it("keeps the new snapshot when the commit succeeded but its acknowledgement was lost", async () => {
+    const documentId = `it-${randomUUID()}`;
+    let loseNextCommitAck = false;
+    // Commits for real, then reports a failure, as when the connection drops right after COMMIT.
+    const flakySql = new Proxy(sql, {
+      get(target, property, receiver) {
+        if (property !== "begin") return Reflect.get(target, property, receiver);
+        return async (...args: unknown[]) => {
+          const result = await Reflect.apply(target.begin, target, args);
+          if (loseNextCommitAck && typeof args[0] === "function") {
+            loseNextCommitAck = false;
+            throw new Error("connection reset after commit");
+          }
+          return result;
+        };
+      },
+    });
+    const store = createPersistentStore(flakySql, s3, bucket);
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "must survive");
+    await store.appendUpdate(documentId, Y.encodeStateAsUpdate(source));
+    loseNextCommitAck = true;
+    await expect(store.compact(documentId, Y.encodeStateAsUpdate(source), null)).rejects.toThrow("connection reset");
+
+    const stored = await store.load(documentId);
+    const loaded = new Y.Doc();
+    if (stored.snapshot) Y.applyUpdate(loaded, stored.snapshot);
+    for (const update of stored.updates) Y.applyUpdate(loaded, update);
+    expect(loaded.getText("body").toString()).toBe("must survive");
+  });
 });

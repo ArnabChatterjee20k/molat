@@ -65,7 +65,9 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
           await tx`delete from document_updates where id = any(${rows.map((row) => row.id)}::bigint[])`;
         });
       } catch (error) {
-        await deleteSnapshot(documentId, key);
+        // The commit may have landed even though we saw an error (a connection lost after COMMIT), so delete
+        // the upload only when the pointer surely doesn't name it; if we can't tell, keep it.
+        if (!(await pointsTo(documentId, version).catch(() => true))) await deleteSnapshot(documentId, key);
         throw error;
       }
       if (previous !== null) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
@@ -95,6 +97,12 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
       const version = document.snapshot_version === null ? null : Number(document.snapshot_version);
       return { exists: true, version, rows: [...rows] };
     });
+  }
+
+  async function pointsTo(documentId: string, version: number): Promise<boolean> {
+    const [document] = await sql<{ snapshot_version: string | null }[]>`
+      select snapshot_version::text from documents where id = ${documentId}`;
+    return document?.snapshot_version === String(version);
   }
 
   /** Best effort: an object no pointer names is unused, so failing to delete it only wastes space. */
