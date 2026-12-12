@@ -127,6 +127,11 @@ describe("performance", () => {
     // test uses the same orders): a burst of load on a shared CI runner (another test file on the other worker) then
     // slows one sample of each format, not every sample of one, and no run always follows the same one.
     const fastest = runs.map(() => Infinity);
+    const reference = runs.length - 1;
+    // Per round, each run's ns a unit over that same round's reference ns a byte: both timed under the same load,
+    // moments apart, so a burst of load slows both and mostly cancels, where the fastest of each taken from different
+    // rounds would not.
+    const ratios: number[][] = runs.slice(0, reference).map(() => []);
     const order = runs.map((_, index) => index);
     let seed = 213;
     for (let round = 0; round <= (process.env.CI ? 5 : 1); round++) {
@@ -135,23 +140,37 @@ describe("performance", () => {
         const j = seed % (i + 1);
         [order[i], order[j]] = [order[j]!, order[i]!];
       }
+      const elapsed = runs.map(() => Infinity);
       for (const index of order) {
         const start = performance.now();
         await runs[index]!.run();
-        if (round > 0) fastest[index] = Math.min(fastest[index]!, performance.now() - start);
+        elapsed[index] = performance.now() - start;
       }
+      if (round === 0) continue;
+      runs.forEach((_, index) => (fastest[index] = Math.min(fastest[index]!, elapsed[index]!)));
+      const referencePerByte = elapsed[reference]! / runs[reference]!.units;
+      for (let index = 0; index < reference; index++) ratios[index]!.push(elapsed[index]! / runs[index]!.units / referencePerByte);
     }
+    const median = (values: number[]) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      const middle = sorted.length >> 1;
+      return sorted.length % 2 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+    };
     const nsPerRun = runs.map((run, index) => (fastest[index]! * 1e6) / run.units);
     const referenceNs = nsPerRun.pop()!;
     const [nsPerUnit = Infinity, ...formats] = nsPerRun;
-    const slowest = Math.max(nsPerUnit, ...formats);
     const perFormat = formats.map((ns, index) => `${names[index]} ${ns.toFixed(1)}`);
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
     console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${fastest[0]!.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
-    // The slowest format against the reference, then at the reference's speed on the slowest runner on record: the
-    // runner's own speed drops out, and the bound is still 10 seconds of real time on that runner.
-    const slowestOnSlowRunner = (slowest / referenceNs) * slowRunnerReferenceNs;
-    console.log(`reference: ${referenceNs.toFixed(2)} ns a byte; slowest format ${(slowest / referenceNs).toFixed(2)} references a unit, ${slowestOnSlowRunner.toFixed(1)} ns a unit on the slow runner, so maxImageWork would take ${((maxImageWork * slowestOnSlowRunner) / 1e9).toFixed(1)} s there`);
+    // The slowest format against the reference (the median over rounds of the ratio within each round), then at the
+    // reference's speed on the slowest runner on record: the runner's own speed drops out, and the bound is still
+    // 10 seconds of real time on that runner. A regression in flate.ts would slow the reference and the formats
+    // together and partly cancel here; flate.ts is a thin wrapper over the platform's zlib, so that risk is low.
+    const medianRatios = ratios.map(median);
+    const slowestRatio = Math.max(...medianRatios);
+    const perRound = ratios[medianRatios.indexOf(slowestRatio)]!.map((ratio) => ratio.toFixed(3)).join(" ");
+    const slowestOnSlowRunner = slowestRatio * slowRunnerReferenceNs;
+    console.log(`reference: ${referenceNs.toFixed(2)} ns a byte (fastest round); slowest format, median of per-round ratios: ${slowestRatio.toFixed(3)} references a unit (rounds: ${perRound}); ${slowestOnSlowRunner.toFixed(1)} ns a unit on the slow runner, so maxImageWork would take ${((maxImageWork * slowestOnSlowRunner) / 1e9).toFixed(1)} s there`);
     // Checked on CI, where maxImageWork is calibrated; a shared local machine only reports the numbers.
     if (process.env.CI) expect((maxImageWork * slowestOnSlowRunner) / 1e9).toBeLessThan(10);
   });
