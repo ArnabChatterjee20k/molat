@@ -200,15 +200,40 @@ const cursorsChecked: UpdateRule = {
     await writer.catchUp(context.timeoutMs);
     await expectBackendError(other.channel.loadSince(writer.cursor), "invalid", "loadSince with a cursor from another document", context.timeoutMs);
     await expectBackendError(other.channel.loadSince("not a cursor"), "invalid", "loadSince with a malformed cursor", context.timeoutMs);
-    if (subject.recreate) {
+    if (subject.backup) {
+      const backup = await succeeds(subject.backup(first), "backup", context.timeoutMs);
+      await send(writer, writer.edit(context.random), context);
+      await writer.catchUp(context.timeoutMs);
       const old = writer.cursor;
-      await succeeds(subject.recreate(first), "recreate", context.timeoutMs);
+      await succeeds(backup.restore(), "restore", context.timeoutMs);
       const reader = await freshLoad(subject, first, context);
-      await expectBackendError(reader.channel.loadSince(old), "invalid", "loadSince with a cursor from before the document was recreated", context.timeoutMs);
+      await expectBackendError(reader.channel.loadSince(old), "invalid", "loadSince with a cursor from before a restore", context.timeoutMs);
       reader.close();
     }
     writer.close();
     other.close();
+  },
+};
+
+const restoreRecovery: UpdateRule = {
+  id: "restore-recovery",
+  title: "after a restore, an editor's next loadSince is refused, and its re-sent state brings back what the restore lost",
+  appliesTo: (subject) => subject.backup !== undefined,
+  async check(subject, context) {
+    const documentId = context.documentId();
+    const writer = await replica(subject, documentId, context);
+    await send(writer, writer.edit(context.random), context);
+    const backup = await succeeds(subject.backup!(documentId), "backup", context.timeoutMs);
+    for (let i = 0; i < 2; i++) await send(writer, writer.edit(context.random), context); // lost by the restore
+    await writer.catchUp(context.timeoutMs);
+    await succeeds(backup.restore(), "restore", context.timeoutMs);
+    await writer.catchUp(context.timeoutMs);
+    expectThat(writer.recoveries === 1, "after a restore, loadSince with a cursor from before it wasn't refused as invalid, so the editor never re-sent what the restore lost");
+    await send(writer, writer.edit(context.random), context);
+    const fresh = await freshLoad(subject, documentId, context);
+    expectThat(holdsExactly(fresh.doc, writer.made), `after a restore and the editor's re-send, a fresh client has "${fresh.text}", not "${writer.text}"`);
+    writer.close();
+    fresh.close();
   },
 };
 
@@ -334,6 +359,10 @@ const statedLimit: UpdateRule = {
     const stated = writer.channel.status.limits?.maxUpdateBytes ?? writer.channel.limits?.maxUpdateBytes;
     expectThat(stated !== undefined, "the backend refuses large updates but states no limits.maxUpdateBytes, so the editor can't refuse an edit before it enters the document");
     expectThat(stated <= subject.maxUpdateBytes!, `the stated limit (${stated}) is above the one the backend enforces (${subject.maxUpdateBytes})`);
+    for (let i = 0; i < 3; i++) {
+      writer.text.insert(0, "z".repeat(Math.floor(stated / 2)));
+      await send(writer, writer.made.at(-1)!, context); // the limit is per send: a document may grow past it
+    }
     writer.text.insert(0, "x".repeat(Math.max(0, stated - 64)));
     const under = writer.made.at(-1)!;
     expectThat(under.byteLength <= stated, "the kit's under-limit update came out too big");
@@ -383,6 +412,7 @@ export const updateChannelRules: readonly UpdateRule[] = [
   cursorNeverSkips,
   noLiveCursor,
   cursorsChecked,
+  restoreRecovery,
   compactionKeepsLaterUpdates,
   compactionDuringLoad,
   compactionChecked,

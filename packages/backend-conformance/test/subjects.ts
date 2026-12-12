@@ -27,7 +27,7 @@ export function memorySubjects(flaw?: Flaw, options: MemoryBackendOptions = {}) 
     roles,
     maxUpdateBytes,
     restart: () => memory.restart(),
-    recreate: (documentId) => memory.recreate(documentId),
+    backup: (documentId) => memory.backup(documentId),
   };
   const presence: PresenceChannelSubject = {
     open: (documentId, actor) => memory.backend({ actor }).presence!(documentId),

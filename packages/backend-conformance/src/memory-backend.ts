@@ -51,8 +51,8 @@ export interface MemoryBackend {
   backend(identity: Identity): Backend;
   /** Restarts as a deploy would: stored documents and updates stay, connections drop and come back, presence resets. */
   restart(): Promise<void>;
-  /** Deletes a document's updates and starts it again as a new incarnation, as a restore from a backup would. */
-  recreate(documentId: string): Promise<void>;
+  /** Backs up one document's updates. `restore` puts them back as a new incarnation, as the restore procedure says. */
+  backup(documentId: string): Promise<{ restore(): Promise<void> }>;
   /** Ends a presence channel the way a crash would: no leave, no more re-publishing. */
   drop(channel: PresenceChannel): void;
 }
@@ -69,6 +69,8 @@ export type Flaw =
   | "cursor-without-incarnation"
   | "compact-unchecked"
   | "limit-unstated"
+  | "limit-counts-total"
+  | "restore-keeps-incarnation"
   | "compaction-drops-later"
   | "compaction-not-atomic"
   | "duplicate-refused"
@@ -88,6 +90,8 @@ export type Flaw =
   | "oversize-silently-dropped"
   | "name-from-state"
   | "missing-as-empty"
+  | "create-reuses-id"
+  | "create-not-stored"
   | "load-hides-read-only"
   | "create-overwrites"
   | "ignores-version"
@@ -116,6 +120,8 @@ interface UpdateLog {
   unwritten: StoredUpdate[];
   /** For the "duplicate-refused" flaw. */
   seen: Set<string>;
+  /** For the "limit-counts-total" flaw: bytes stored so far. */
+  totalBytes: number;
 }
 
 interface PresenceRoom {
@@ -148,6 +154,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   const unwrittenDocuments = new Map<string, StoredDocument>();
   let versionCount = 0;
   let incarnationCount = 0;
+  let draftCount = 0;
   let peerCount = 0;
   let stopSweep: (() => void) | undefined;
 
@@ -156,7 +163,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   function logOf(documentId: string): UpdateLog {
     let log = logs.get(documentId);
     if (!log) {
-      log = { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set() };
+      log = { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set(), totalBytes: 0 };
       logs.set(documentId, log);
     }
     return log;
@@ -268,6 +275,8 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       if (refused) throw refused;
       if (update.byteLength > maxUpdateBytes && !has("oversize-accepted")) throw new BackendError("too-large", "update over the size limit");
       const log = logOf(this.documentId);
+      if (has("limit-counts-total") && log.totalBytes + update.byteLength > maxUpdateBytes) throw new BackendError("too-large", "document over the size limit");
+      log.totalBytes += update.byteLength;
       const bytes = update.slice();
       if (has("duplicate-refused")) {
         const key = bytes.join(",");
@@ -482,6 +491,15 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         const isReadOnly = accessFor(actor, documentId) === "read" && !has("load-hides-read-only");
         return { doc: JSON.parse(stored.json) as Doc, version: stored.version, ...(isReadOnly ? { isReadOnly } : {}) };
       },
+      async create(doc) {
+        await tick();
+        const documentId = has("create-reuses-id") ? "draft" : `draft-${++draftCount}`;
+        const json = JSON.stringify(doc);
+        if (json.length > maxDocumentBytes) throw new BackendError("too-large", "document over the size limit");
+        const version = `v${++versionCount}`;
+        if (!has("create-not-stored")) documents.set(documentId, { json, version });
+        return { documentId, version };
+      },
       async save(documentId, doc, baseVersion) {
         await tick();
         const refused = refusal(actor, documentId, "edit");
@@ -516,9 +534,21 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       await tick();
       for (const channels of updateChannels.values()) for (const channel of channels) channel.reconnect();
     },
-    async recreate(documentId) {
+    async backup(documentId) {
       await tick();
-      logs.set(documentId, { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set() });
+      const log = logOf(documentId);
+      const entries = [...log.entries];
+      const { counter } = log;
+      return {
+        async restore() {
+          await tick();
+          if (has("restore-keeps-incarnation")) {
+            logOf(documentId).entries = [...entries];
+            return;
+          }
+          logs.set(documentId, { incarnation: newIncarnation(), entries: [...entries], counter, unwritten: [], seen: new Set(), totalBytes: 0 });
+        },
+      };
     },
     drop(channel) {
       if (channel instanceof MemoryPresenceChannel) channel.stop();

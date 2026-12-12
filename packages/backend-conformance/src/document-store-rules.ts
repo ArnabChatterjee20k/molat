@@ -75,6 +75,22 @@ const atomicSave: DocumentRule = {
   },
 };
 
+const createsDrafts: DocumentRule = {
+  id: "creates-drafts",
+  title: "create stores a new document under a fresh id, which load then returns",
+  async check(subject, context) {
+    const store = await subject.open("editor");
+    if (!store.create) return;
+    const first = await succeeds(store.create(paragraph("draft one")), "create", context.timeoutMs);
+    const second = await succeeds(store.create(paragraph("draft two")), "create", context.timeoutMs);
+    expectThat(typeof first.documentId === "string" && first.documentId !== "", "create returned no documentId");
+    expectThat(first.documentId !== second.documentId, "two creates returned the same documentId, so one draft replaced the other");
+    const loaded = await succeeds(store.load(first.documentId), "load of a created document", context.timeoutMs);
+    expectThat(loaded !== null && loaded.version === first.version, "a created document can't be loaded with the version create returned");
+    expectThat(textOf(loaded.doc) === textOf(paragraph("draft one")), "a created document loads with other content");
+  },
+};
+
 const survivesRestart: DocumentRule = {
   id: "survives-restart",
   title: "a saved document survives a restart of the backend",
@@ -115,4 +131,4 @@ const unauthorized: DocumentRule = {
 };
 
 /** Every DocumentStore rule, in the order the docs list them. */
-export const documentStoreRules: readonly DocumentRule[] = [missing, createOnce, versions, atomicSave, survivesRestart, readOnly, unauthorized];
+export const documentStoreRules: readonly DocumentRule[] = [missing, createOnce, versions, atomicSave, createsDrafts, survivesRestart, readOnly, unauthorized];

@@ -4,14 +4,13 @@
   "private": true,
   "type": "module",
   "description": "Checks that a backend adapter keeps the @molat/backend rules, in-process with Vitest, plus an in-memory reference backend that keeps them all.",
-  "exports": { ".": "./src/index.ts" },
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "sideEffects": false,
   "dependencies": {
     "@molat/backend": "*",
     "@molat/engine": "*",
     "yjs": "^13.6.0"
-  },
-  "peerDependencies": {
-    "vitest": ">=3"
   }
 }

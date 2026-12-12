@@ -18,8 +18,11 @@ export interface UpdateChannelSubject {
   readonly roles?: readonly Role[];
   /** The largest update the backend accepts, in bytes, if it has a limit. The channel must state it (or a lower one). */
   readonly maxUpdateBytes?: number;
-  /** Deletes the document and creates it again (or restores it from a backup): a new incarnation. */
-  recreate?(documentId: string): Promise<void>;
+  /**
+   * Takes a backup of one document, as an operator would. Calling `restore` puts the document back as it was then,
+   * following the restore procedure in docs/backend/update-channel.md (a new incarnation).
+   */
+  backup?(documentId: string): Promise<{ restore(): Promise<void> }>;
   /** Restarts the backend as a deploy or crash would. Stored data must survive; connections may drop. */
   restart?(): Promise<void>;
 }

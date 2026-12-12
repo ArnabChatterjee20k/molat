@@ -18,6 +18,7 @@ const caughtBy: readonly [Flaw, Contract, string][] = [
   ["cursor-skips", "updates", "cursor-never-skips"],
   ["cursor-in-subscribe", "updates", "no-live-cursor"],
   ["cursor-without-incarnation", "updates", "cursors-checked"],
+  ["restore-keeps-incarnation", "updates", "restore-recovery"],
   ["compaction-drops-later", "updates", "compaction-keeps-later-updates"],
   ["compaction-not-atomic", "updates", "compaction-during-load"],
   ["compact-unchecked", "updates", "compaction-checked"],
@@ -28,6 +29,7 @@ const caughtBy: readonly [Flaw, Contract, string][] = [
   ["unauthorized-as-forbidden", "updates", "unauthorized"],
   ["oversize-accepted", "updates", "stated-limit"],
   ["limit-unstated", "updates", "stated-limit"],
+  ["limit-counts-total", "updates", "stated-limit"],
   ["echoes-self", "presence", "sees-others"],
   ["publishes-out-of-order", "presence", "latest-wins"],
   ["actor-from-state", "presence", "identity"],
@@ -43,6 +45,8 @@ const caughtBy: readonly [Flaw, Contract, string][] = [
   ["save-not-atomic", "documents", "atomic-save"],
   ["document-lost-on-restart", "documents", "survives-restart"],
   ["load-hides-read-only", "documents", "read-only"],
+  ["create-reuses-id", "documents", "creates-drafts"],
+  ["create-not-stored", "documents", "creates-drafts"],
   ["unauthorized-as-forbidden", "documents", "unauthorized"],
 ];
 

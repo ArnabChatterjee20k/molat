@@ -1,5 +1,5 @@
 // What every rule uses: failures, waiting with a deadline, a seeded random source, and the kit's own clients.
-import { isBackendError, type BackendErrorKind, type UpdateChannel } from "@molat/backend";
+import { isBackendError, type BackendErrorKind, type UpdateChannel, type UpdatesSince } from "@molat/backend";
 import * as Y from "yjs";
 
 /** A rule the adapter broke. The message names the rule's expectation and what happened instead. */
@@ -123,12 +123,37 @@ export class Replica {
     });
   }
 
+  /** Moves the cursor forward. On an `invalid` cursor, recovers the way the editor must (restore recovery). */
   async catchUp(ms: number): Promise<void> {
-    const { updates, cursor } = await succeeds(this.channel.loadSince(this.cursor), "loadSince", ms);
-    expectThat(typeof cursor === "string", `loadSince must return a string cursor, got ${describe(cursor)}`);
+    let loaded: UpdatesSince;
+    try {
+      loaded = await settles(this.channel.loadSince(this.cursor), "loadSince", ms);
+    } catch (error) {
+      if (this.cursor === null || !isBackendError(error) || error.kind !== "invalid") {
+        if (error instanceof ConformanceFailure) throw error;
+        throw new ConformanceFailure(`loadSince should succeed here, but rejected with ${describe(error)}`);
+      }
+      return this.recover(ms);
+    }
+    expectThat(typeof loaded.cursor === "string", `loadSince must return a string cursor, got ${describe(loaded.cursor)}`);
+    this.apply(loaded.updates);
+    this.cursor = loaded.cursor;
+  }
+
+  /** Restore recovery: load everything, then send what this replica holds that the backend doesn't. */
+  async recover(ms: number): Promise<void> {
+    this.recoveries += 1;
+    const { updates, cursor } = await succeeds(this.channel.loadSince(null), "loadSince(null) after an invalid cursor", ms);
+    const stored = new Y.Doc();
+    for (const update of updates) Y.applyUpdate(stored, update);
     this.apply(updates);
     this.cursor = cursor;
+    const missing = Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(stored));
+    await succeeds(this.channel.send(missing), "sending the replica's own state after a restore", ms);
   }
+
+  /** How often this replica had to recover from an invalid cursor. */
+  recoveries = 0;
 
   apply(updates: readonly Uint8Array[]): void {
     for (const update of updates) Y.applyUpdate(this.doc, update, fromBackend);
