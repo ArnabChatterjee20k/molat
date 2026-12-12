@@ -2,6 +2,9 @@
 // that anyone in the room can write. Reading them must take bounded time and never throw: an
 // attribute that is too deep, too big or not plain JSON is dropped, and the block stays.
 import { beforeAll, describe, expect, it } from "vitest";
+import fc from "fast-check";
+import * as encoding from "lib0/encoding";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import type { Block, Doc, JsonValue, Operation } from "@molat/engine";
@@ -350,5 +353,124 @@ describe("order keys from a peer", () => {
     }
     expect(editorDoc(a)).toEqual(storedDoc(a));
     expect(storedDoc(b)).toEqual(storedDoc(a));
+  });
+});
+
+/** A chain of `levels` Y.Maps nested under root `blocks` key "x", as one update, and its top item's id. */
+function chainUpdate(levels: number): { update: Uint8Array; top: Y.ID } {
+  const doc = new Y.Doc();
+  doc.clientID = 9;
+  doc.transact(() => {
+    let map = new Y.Map<unknown>();
+    doc.getMap("blocks").set("x", map);
+    for (let i = 1; i < levels; i++) {
+      const inner = new Y.Map<unknown>();
+      map.set("c", inner);
+      map = inner;
+    }
+  });
+  return { update: Y.encodeStateAsUpdate(doc), top: doc.getMap("blocks")._map.get("x")!.id };
+}
+
+/** An update that only deletes the item `id` (no structs). */
+function deleteOnly(id: Y.ID): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 0); // clients with structs
+  encoding.writeVarUint(encoder, 1); // clients in the delete set
+  encoding.writeVarUint(encoder, id.client);
+  encoding.writeVarUint(encoder, 1);
+  encoding.writeVarUint(encoder, id.clock);
+  encoding.writeVarUint(encoder, 1);
+  return encoding.toUint8Array(encoder);
+}
+
+describe("nested Y types from a peer", () => {
+  it("a 20,000-deep chain of Y.Maps and a delete of its top, in one update, is refused", () => {
+    const { update, top } = chainUpdate(20_000);
+    const merged = Y.mergeUpdates([update, deleteOnly(top)]);
+    // Yjs deletes nested types recursively: applying this overflows the stack.
+    expect(() => Y.applyUpdate(new Y.Doc(), merged)).toThrow(RangeError);
+    expect(isSafePeerUpdate(merged, { maxBytes: Infinity })).toBe(false);
+  });
+
+  it("the chain alone is refused, so a later delete of its top has nothing deep to delete", () => {
+    const { update, top } = chainUpdate(5_000);
+    expect(isSafePeerUpdate(update, { maxBytes: Infinity })).toBe(false);
+    const room = new Y.Doc();
+    expect(isSafePeerUpdate(deleteOnly(top), { doc: room })).toBe(true);
+    expect(() => Y.applyUpdate(room, deleteOnly(top))).not.toThrow();
+  });
+
+  it("a nested Y.Map placed through an origin inside a block entry (no parent written) is refused", () => {
+    const { a, b } = pair([p("x", "hello")]);
+    const before = Y.encodeStateVector(b.ydoc);
+    b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.attrs, new Y.Map()));
+    const update = Y.encodeStateAsUpdate(b.ydoc, before);
+    expect(isSafePeerUpdate(update, { doc: a.ydoc })).toBe(false);
+    // Without the document the neighbour can't be placed, so the update is refused too.
+    expect(isSafePeerUpdate(update)).toBe(false);
+  });
+
+  it("re-creating a block's entry under an existing key (an origin, no parent written) passes with the document", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    a.edit([{ type: "remove_block", blockId: "x" }]);
+    net.settle();
+    const before = Y.encodeStateVector(a.ydoc);
+    a.edit([{ type: "insert_block", parentId: null, index: 0, block: p("x", "again") }]);
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc, before), { doc: b.ydoc })).toBe(true);
+  });
+});
+
+describe("update size", () => {
+  it("is capped at jsonLimits.maxUpdateBytes unless the caller sets its own cap", () => {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "x".repeat(jsonLimits.maxUpdateBytes));
+    const update = Y.encodeStateAsUpdate(doc);
+    expect(isSafePeerUpdate(update)).toBe(false);
+    expect(isSafePeerUpdate(update, { maxBytes: 2 * jsonLimits.maxUpdateBytes })).toBe(true);
+  });
+});
+
+/** Strings with lone surrogates and "__proto__" among the keys; numbers including -0. */
+const oddString = fc.oneof(
+  fc.constantFrom("\uD800", "a\uDC00b", "\uDBFF\uDFFF", "__proto__", "x"),
+  fc.array(fc.integer({ min: 0xd7f0, max: 0xe010 }), { maxLength: 4 }).map((codes) => String.fromCharCode(...codes)),
+);
+const oddJson = fc.letrec<{ value: unknown }>((tie) => ({
+  value: fc.oneof(
+    { depthSize: "small" },
+    oddString,
+    fc.constantFrom(-0, 0, 1.5, -7, 2 ** 40, true, null),
+    fc.array(tie("value"), { maxLength: 3 }),
+    fc.array(fc.tuple(oddString, tie("value")), { maxLength: 3 }).map((entries) => {
+      const object: Record<string, unknown> = {};
+      for (const [key, item] of entries) Object.defineProperty(object, key, { value: item, enumerable: true, writable: true, configurable: true });
+      return object;
+    }),
+  ),
+})).value;
+const oddAttrs = fc.array(fc.tuple(oddString, oddJson), { maxLength: 4 }).map((entries) => {
+  const attrs: Record<string, unknown> = {};
+  for (const [key, item] of entries) Object.defineProperty(attrs, key, { value: item, enumerable: true, writable: true, configurable: true });
+  return attrs;
+});
+
+describe("the writer stores attrs the way its peers read them", () => {
+  it("for any attrs, with __proto__ keys, lone surrogates and -0 anywhere, the writer's and the peer's stored docs are equal", () => {
+    fc.assert(
+      fc.property(oddAttrs, oddAttrs, oddAttrs, (blockAttrs, markAttrs, atomAttrs) => {
+        const { net, a, b } = pair([p("x", "hello")]);
+        a.edit([
+          { type: "set_block", blockId: "x", blockType: "heading", attrs: blockAttrs as never },
+          { type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type: "comment", attrs: markAttrs as never } },
+          { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ type: "mention", attrs: atomAttrs as never }] },
+        ]);
+        net.settle();
+        // readDoc, not storedDoc: no JSON round trip, so -0, __proto__ and lone surrogates show.
+        expect(readDoc(b.ydoc, testSchema)).toStrictEqual(readDoc(a.ydoc, testSchema));
+        expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc), { maxBytes: Infinity })).toBe(true);
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });

@@ -2,13 +2,17 @@
 // that anyone in the room can send. Reading them must take bounded time and never throw, so
 // values are walked with an explicit stack and capped in depth and size. A value that is too
 // deep, too big or not plain JSON (a Y type, a BigInt, binary) is refused: its attribute is
-// dropped and the block, mark or atom keeps the rest. Every replica refuses the same values.
+// dropped and the block, mark or atom keeps the rest. Every replica refuses the same values, and
+// local values go through the same reader before they are stored.
 
 import * as Y from "yjs";
 import type { Attrs } from "@molat/engine";
 
-/** Caps for one attrs object: nesting depth of any value, and values counted over all keys. */
-export const jsonLimits = { depth: 64, nodes: 10_000 } as const;
+/**
+ * Caps: nesting depth of any attrs value, values counted over one attrs object, and the size of
+ * one update (the same as @molat/backend's default update cap).
+ */
+export const jsonLimits = { depth: 64, nodes: 10_000, maxUpdateBytes: 512 * 1024 } as const;
 
 /** Whether `value` is a plain object: made by a literal or JSON.parse, not a class instance. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -49,42 +53,102 @@ function isAcceptable(value: unknown, budget: { nodes: number }, maxDepth: numbe
   return true;
 }
 
+const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** `text` with each lone surrogate replaced by U+FFFD, as Yjs's TextEncoder writes it. */
+export function wellFormed(text: string): string {
+  return text.replace(loneSurrogate, "\uFFFD");
+}
+
+function defineKey(object: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
 /**
- * Attrs as a peer stored them, without the attributes that are too deep, too big or not plain
- * JSON. Undefined when nothing is left, or when `value` is not a plain object at all.
+ * A copy of acceptable JSON in the form every replica reads back, whichever way Yjs encodes it:
+ * strings well-formed, -0 as 0, and no "__proto__" keys (lib0 decodes one as the prototype).
+ */
+function normalized(value: unknown): unknown {
+  const root: Record<string, unknown> = {};
+  const stack: Array<{ source: unknown; into: Record<string, unknown> | unknown[]; at: string | number }> = [{ source: value, into: root, at: "value" }];
+  while (stack.length > 0) {
+    const { source, into, at } = stack.pop()!;
+    let copy: unknown = source;
+    if (typeof source === "string") copy = wellFormed(source);
+    else if (source === 0) copy = 0;
+    else if (Array.isArray(source)) {
+      const array: unknown[] = new Array(source.length);
+      for (let i = 0; i < source.length; i++) stack.push({ source: source[i], into: array, at: i });
+      copy = array;
+    } else if (source !== null && typeof source === "object") {
+      const object: Record<string, unknown> = {};
+      for (const key of Object.keys(source)) {
+        if (key === "__proto__") continue;
+        const name = wellFormed(key);
+        // Defined first, in source order, so the copy keeps its key order.
+        if (!Object.hasOwn(object, name)) defineKey(object, name, null);
+        stack.push({ source: (source as Record<string, unknown>)[key], into: object, at: name });
+      }
+      copy = object;
+    }
+    if (Array.isArray(into)) into[at as number] = copy;
+    else into[at as string] = copy;
+  }
+  return root.value;
+}
+
+/**
+ * Attrs as every replica reads them: without the attributes that are too deep, too big or not
+ * plain JSON, and normalized (see `normalized`). Used for local values before they are stored
+ * too, so the writer stores what its peers will read. Undefined when nothing is left, or when
+ * `value` is not a plain object at all.
  */
 export function readPeerAttrs(value: unknown): Attrs | undefined {
   if (!isPlainObject(value)) return undefined;
   const budget = { nodes: jsonLimits.nodes };
-  const kept: Array<[string, unknown]> = [];
-  const keys = Object.keys(value);
-  for (const key of keys) {
-    const item = value[key];
-    // An undefined value is no attribute: left out without spending the budget.
-    if (item !== undefined && isAcceptable(item, budget)) kept.push([key, item]);
-  }
-  if (kept.length === 0) return undefined;
-  if (kept.length === keys.length) return value as Attrs;
-  // Defined, not assigned: a "__proto__" key must stay a key, not set the prototype.
   const attrs: Record<string, unknown> = {};
-  for (const [key, item] of kept) Object.defineProperty(attrs, key, { value: item, enumerable: true, writable: true, configurable: true });
-  return attrs as Attrs;
+  let count = 0;
+  for (const key of Object.keys(value)) {
+    const item = value[key];
+    // An undefined value is no attribute: left out without spending the budget. A "__proto__"
+    // key is refused: lib0 decodes it as the prototype, so peers could not read it back.
+    if (item === undefined || key === "__proto__" || !isAcceptable(item, budget)) continue;
+    const name = wellFormed(key);
+    if (!Object.hasOwn(attrs, name)) count++;
+    defineKey(attrs, name, normalized(item));
+  }
+  return count > 0 ? (attrs as Attrs) : undefined;
+}
+
+/** Options for `isSafePeerUpdate`. */
+export interface PeerUpdateCheck {
+  /** The document the update will be applied to; needed to place items whose parent Yjs leaves out. */
+  readonly doc?: Y.Doc;
+  /** Largest update accepted, in bytes. Defaults to `jsonLimits.maxUpdateBytes`. */
+  readonly maxBytes?: number;
 }
 
 /**
- * Whether a Yjs (v1) update from a peer holds only JSON this package can read and Yjs can encode
- * again. Yjs writes format values and embeds with a recursive `JSON.stringify` and decodes other
- * values with a recursive reader, so a few thousand levels of nesting make any Y.Doc holding them
- * throw a stack overflow whenever it encodes an update or a snapshot. A relay should check each
- * update with this before applying or forwarding it. Linear in the update's size.
+ * Whether a Yjs (v1) update from a peer is one this package can read and Yjs can handle without a
+ * stack overflow. A relay should check each update with this before applying or forwarding it.
+ * Linear in the update's size. It refuses:
+ * - updates over `maxBytes`, or that don't decode;
+ * - JSON nested or sized past the attrs limits: Yjs writes format values and embeds with a
+ *   recursive `JSON.stringify` and decodes other values with a recursive reader, so a few thousand
+ *   levels make a Y.Doc holding them throw whenever it encodes an update or a snapshot;
+ * - a Y type inside another Y type, or one it can't place: Yjs deletes nested types recursively,
+ *   and the binding only ever puts types directly under a root (`blocks`, `texts`);
+ * - subdocuments, which the binding never writes.
  */
-export function isSafePeerUpdate(update: Uint8Array): boolean {
+export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}): boolean {
+  if (update.byteLength > (check.maxBytes ?? jsonLimits.maxUpdateBytes)) return false;
   let structs: ReturnType<typeof Y.decodeUpdate>["structs"];
   try {
     structs = Y.decodeUpdate(update).structs;
   } catch {
     return false;
   }
+  const isUnderRoot = rootPlacement(structs, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
   // an atom embed `{ type, attrs }` adds two levels and three values.
   const maxDepth = jsonLimits.depth + 2;
@@ -93,6 +157,10 @@ export function isSafePeerUpdate(update: Uint8Array): boolean {
     const content: unknown = struct.content;
     // The binding never writes subdocuments, and their options are JSON too.
     if (content instanceof Y.ContentDoc) return false;
+    if (content instanceof Y.ContentType) {
+      if (!isUnderRoot(struct)) return false;
+      continue;
+    }
     const values =
       content instanceof Y.ContentFormat ? [content.value]
       : content instanceof Y.ContentEmbed ? [content.embed]
@@ -104,6 +172,79 @@ export function isSafePeerUpdate(update: Uint8Array): boolean {
     for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth, isAttrs)) return false;
   }
   return true;
+}
+
+type Struct = ReturnType<typeof Y.decodeUpdate>["structs"][number];
+
+/**
+ * Tells whether a decoded item's parent is a root type. Yjs writes the parent only for an item
+ * with no neighbour; otherwise the item shares its neighbour's parent, so this follows neighbours
+ * through the update and then `doc`. An item it can't place counts as not under a root. Each
+ * struct is visited once over all calls, so the total work is linear.
+ */
+function rootPlacement(structs: readonly Struct[], doc: Y.Doc | undefined): (item: Y.Item) => boolean {
+  const byClient = new Map<number, Struct[]>();
+  for (const struct of structs) {
+    const list = byClient.get(struct.id.client);
+    if (list) list.push(struct);
+    else byClient.set(struct.id.client, [struct]);
+  }
+  const find = (id: Y.ID): Struct | undefined => {
+    const inUpdate = byClient.get(id.client);
+    const found = inUpdate === undefined ? undefined : structAt(inUpdate, id.clock);
+    if (found !== undefined) return found;
+    const stored = doc?.store.clients.get(id.client) as Struct[] | undefined;
+    return stored === undefined ? undefined : structAt(stored, id.clock);
+  };
+  const known = new Map<Struct, boolean>();
+  return (item) => {
+    const path = new Set<Struct>();
+    let current: Struct | undefined = item;
+    let isRoot = false;
+    for (;;) {
+      if (current === undefined || path.has(current)) break;
+      const seen = known.get(current);
+      if (seen !== undefined) {
+        isRoot = seen;
+        break;
+      }
+      // A neighbour that was deleted and collected: Yjs drops the item instead of placing it.
+      if (current instanceof Y.GC) {
+        isRoot = true;
+        break;
+      }
+      if (!(current instanceof Y.Item)) break;
+      path.add(current);
+      const parent: unknown = current.parent;
+      if (typeof parent === "string") {
+        isRoot = true;
+        break;
+      }
+      if (parent instanceof Y.AbstractType) {
+        isRoot = parent._item === null;
+        break;
+      }
+      if (parent instanceof Y.ID) break;
+      const neighbour: Y.ID | null = current.origin ?? current.rightOrigin;
+      current = neighbour === null ? undefined : find(neighbour);
+    }
+    for (const struct of path) known.set(struct, isRoot);
+    return isRoot;
+  };
+}
+
+/** The struct covering `clock` in a client's structs (sorted by clock), if any. */
+function structAt(list: readonly Struct[], clock: number): Struct | undefined {
+  let low = 0;
+  let high = list.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    const struct = list[mid]!;
+    if (clock < struct.id.clock) high = mid - 1;
+    else if (clock >= struct.id.clock + struct.length) low = mid + 1;
+    else return struct;
+  }
+  return undefined;
 }
 
 /**
