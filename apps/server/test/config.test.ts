@@ -18,7 +18,19 @@ describe("readConfig", () => {
       maxMessageBytes: 1024 * 1024,
       flushIntervalMs: 200,
       compactAfterUpdates: 500,
+      acceptQueryToken: true,
+      reauthorizeIntervalMs: 60_000,
+      adminToken: undefined,
     });
+  });
+
+  it("reads the token settings", () => {
+    expect(
+      readConfig({ ...minimal, MOLAT_ACCEPT_QUERY_TOKEN: "false", MOLAT_REAUTHORIZE_INTERVAL_MS: "0", MOLAT_ADMIN_TOKEN: "a".repeat(32) }),
+    ).toMatchObject({ acceptQueryToken: false, reauthorizeIntervalMs: 0, adminToken: "a".repeat(32) });
+    expect(() => readConfig({ ...minimal, MOLAT_ACCEPT_QUERY_TOKEN: "no" })).toThrowError(/MOLAT_ACCEPT_QUERY_TOKEN must be "true" or "false"/);
+    expect(() => readConfig({ ...minimal, MOLAT_ADMIN_TOKEN: "short" })).toThrowError(/MOLAT_ADMIN_TOKEN must be at least 32/);
+    expect(() => readConfig({ ...minimal, MOLAT_REAUTHORIZE_INTERVAL_MS: "500" })).toThrowError(/MOLAT_REAUTHORIZE_INTERVAL_MS must be 0 or at least 1000/);
   });
 
   it("uses path-style S3 addressing when a custom endpoint is set, unless told otherwise", () => {
