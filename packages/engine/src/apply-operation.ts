@@ -5,7 +5,7 @@ import { contentLength, insertContent, mapMarks, markEqual, markSpans, normalize
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark, Point } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
-import { isTooDeep, MAX_NESTING } from "./json.ts";
+import { attrsEqual, isTooDeep, MAX_NESTING } from "./json.ts";
 import { fail, ok } from "./result.ts";
 
 /** An operation as applied: filled in, plus what selection mapping and history rebasing need. */
@@ -202,7 +202,8 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       if (!isOffset(op.to, length) || op.to < op.from) return offsetOutOfRange(block.id, op.to, length);
       if (typeof op.markType !== "string") return invalidOp("remove_mark needs markType.", "Pass markType: \"bold\".");
       const target: Mark = op.attrs === undefined ? { type: op.markType } : { type: op.markType, attrs: op.attrs };
-      const matches = (m: Mark) => m.type === op.markType && (op.attrs === undefined || markEqual(m, target));
+      // By type and attrs: a mark's extra (fields this client doesn't know) doesn't stop it matching.
+      const matches = (m: Mark) => m.type === op.markType && (op.attrs === undefined || attrsEqual(m.attrs, target.attrs));
       const removed = markSpans(block.content!, op.from, op.to, matches);
       replaceBlock(view, withContent(block, mapMarks(block.content!, op.from, op.to, (marks) => marks.filter((m) => !matches(m)))));
       touched.blocks.add(block.id);

@@ -333,14 +333,15 @@ function conformContent(d: Draft, blockId: BlockId, targetType: string): void {
     const allowed = new Set(spec.marks);
     const present = new Set<string>();
     for (const inline of target.content) for (const mark of inline.marks ?? []) present.add(mark.type);
-    for (const type of present) if (!allowed.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
+    // Marks the schema doesn't know are kept: they are content this editor can't judge.
+    for (const type of present) if (!allowed.has(type) && d.state.schema.marks.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
   }
   if (spec.atoms) {
     const allowed = new Set(spec.atoms);
     const atoms: { offset: number; type: string }[] = [];
     let offset = 0;
     for (const inline of block(d, blockId).content!) {
-      if (!isTextRun(inline) && !allowed.has(inline.type)) atoms.push({ offset, type: inline.type });
+      if (!isTextRun(inline) && !allowed.has(inline.type) && d.state.schema.atoms.has(inline.type)) atoms.push({ offset, type: inline.type });
       offset += isTextRun(inline) ? inline.text.length : 1;
     }
     for (let i = atoms.length - 1; i >= 0; i--) {

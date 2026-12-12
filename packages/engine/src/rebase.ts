@@ -460,6 +460,7 @@ class Tracked {
           newBlockId: op.newBlockId,
           ...(op.newBlockType !== undefined ? { newBlockType: op.newBlockType } : {}),
           ...(op.newBlockAttrs !== undefined ? { newBlockAttrs: op.newBlockAttrs } : {}),
+          ...(op.newBlockExtra !== undefined ? { newBlockExtra: op.newBlockExtra } : {}),
         }];
       }
       case "merge_block": {

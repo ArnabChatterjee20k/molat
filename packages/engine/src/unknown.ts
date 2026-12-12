@@ -77,6 +77,21 @@ export function findUnknownContent(doc: Doc, schema: Schema): UnknownContent[] {
   return out;
 }
 
+function unknownKey(item: UnknownContent): string {
+  return `${item.kind}\u0000${item.owner ?? ""}\u0000${item.name}`;
+}
+
+const namesCache = new WeakMap<Schema, WeakMap<Doc, ReadonlySet<string>>>();
+
+/** The unknown names a document holds (kind, owner and name), cached per document and schema. */
+export function unknownNamesOf(doc: Doc, schema: Schema): ReadonlySet<string> {
+  let byDoc = namesCache.get(schema);
+  if (!byDoc) namesCache.set(schema, (byDoc = new WeakMap()));
+  let names = byDoc.get(doc);
+  if (!names) byDoc.set(doc, (names = new Set(findUnknownContent(doc, schema).map(unknownKey))));
+  return names;
+}
+
 /** Whether a block, or any block it sits in, is of a type the schema doesn't know. */
 function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean {
   for (let current = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
@@ -110,9 +125,9 @@ function unknownNames(found: readonly UnknownContent[]): MolatError {
 /**
  * Checks one local operation, applied to `view`, against the rules for unknown content: it may not
  * edit inside a block of unknown type, and (unless it restores earlier content, as undo and redo
- * do) it may not add names the schema doesn't know.
+ * do) it may not add names that neither the schema nor the document before the transaction has.
  */
-export function checkLocalOperation(view: DocView, schema: Schema, applied: AppliedOperation, restores: boolean): MolatError | null {
+export function checkLocalOperation(view: DocView, schema: Schema, applied: AppliedOperation, restores: boolean, namesBefore: () => ReadonlySet<string>): MolatError | null {
   const op = applied.op;
   const targets: (BlockId | null)[] = [];
   switch (op.type) {
@@ -147,17 +162,14 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
   const found: UnknownContent[] = [];
   switch (op.type) {
     case "insert_inline": {
-      // Typing next to text with an unknown mark carries that mark on: marks the block already
-      // had outside the inserted text may be used again.
+      // Fast path for typing: marks the block already has outside the inserted text (an unknown
+      // mark, or a known one with an unknown attr) carry on without looking at the whole document.
       const block = blockOf(view, op.blockId);
       const length = contentLength(op.inlines);
       const around = block?.content ? [...sliceContent(block.content, 0, op.offset), ...sliceContent(block.content, op.offset + length, contentLength(block.content))] : [];
       const present = new Set(around.flatMap((inline) => (inline.marks ?? []).map(markKey)));
-      const inserted: UnknownContent[] = [];
-      unknownInInlines(schema, op.inlines, op.blockId, inserted);
-      const markKeys = new Map<string, boolean>();
-      for (const inline of op.inlines) for (const mark of inline.marks ?? []) markKeys.set(mark.type, (markKeys.get(mark.type) ?? true) && present.has(markKey(mark)));
-      for (const item of inserted) if (!(item.kind === "mark" && markKeys.get(item.name))) found.push(item);
+      const fresh = op.inlines.map((inline) => (inline.marks ? { ...inline, marks: inline.marks.filter((mark) => !present.has(markKey(mark))) } : inline));
+      unknownInInlines(schema, fresh, op.blockId, found);
       break;
     }
     case "add_mark":
@@ -167,7 +179,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       unknownInBlocks(schema, [op.block], found);
       break;
     case "set_block": {
-      // Attrs the block already had (known to this schema or not) may be sent back as they were.
+      // Attrs the block already had may be sent back as they were, even with a new type.
       const kept = new Set(Object.keys(op.previous?.attrs ?? {}));
       const type = op.blockType ?? op.previous?.blockType;
       const spec = type === undefined ? undefined : schema.blocks.get(type);
@@ -176,14 +188,19 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       break;
     }
     case "split_block": {
-      const source = blockOf(view, op.blockId);
-      const type = op.newBlockType ?? source?.type;
+      const type = op.newBlockType ?? blockOf(view, op.blockId)?.type;
       const spec = type === undefined ? undefined : schema.blocks.get(type);
-      const kept = new Set(Object.keys(source?.attrs ?? {}));
       if (type !== undefined && !spec) found.push({ kind: "block", name: type, blockId: op.newBlockId });
-      else for (const name of attrNames(spec?.attrs, op.newBlockAttrs)) if (!kept.has(name)) found.push({ kind: "attr", name, blockId: op.newBlockId, owner: type });
+      else for (const name of attrNames(spec?.attrs, op.newBlockAttrs)) found.push({ kind: "attr", name, blockId: op.newBlockId, owner: type });
       break;
     }
   }
-  return found.length > 0 ? unknownNames(found) : null;
+  // A name the document already had before this transaction (a block's own attrs sent back,
+  // a block copied with its attrs, a mark used elsewhere) is not new.
+  if (found.length > 0) {
+    const before = namesBefore();
+    const fresh = found.filter((item) => !before.has(unknownKey(item)));
+    return fresh.length > 0 ? unknownNames(fresh) : null;
+  }
+  return null;
 }

@@ -28,7 +28,7 @@ export function marksEqual(a: readonly Mark[] | undefined, b: readonly Mark[] | 
 }
 
 function hasAttrs(attrs: Attrs | undefined): attrs is Attrs {
-  return attrs !== undefined && Object.keys(attrs).length > 0;
+  return typeof attrs === "object" && attrs !== null && Object.keys(attrs).length > 0;
 }
 
 /** Whether `attrs` or `extra` is present but empty (canonical form leaves it out). */

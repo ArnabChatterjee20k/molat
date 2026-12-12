@@ -94,12 +94,16 @@ describe("content the schema doesn't know", () => {
     for (const ops of cases) expect(codeOf(apply(state, ops)), ops[0]!.type).toBe("read_only_content");
   });
 
-  it("can't be added by local changes, but typing carries on an unknown mark already there", () => {
+  it("can't be added by local changes unless the document already has the name; typing carries on an unknown mark", () => {
     const state = open();
-    expect(codeOf(apply(state, [{ type: "insert_block", parentId: null, index: 0, block: { id: "n", type: "callout_v9", content: [] } }]))).toBe("schema_violation");
-    expect(codeOf(apply(state, [{ type: "add_mark", blockId: "p2", from: 0, to: 1, mark: { type: "glow" } }]))).toBe("schema_violation");
-    expect(codeOf(apply(state, [{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ type: "poll" }] }]))).toBe("schema_violation");
-    expect(codeOf(apply(state, [{ type: "set_block", blockId: "p2", attrs: { align: "left" } }]))).toBe("schema_violation");
+    expect(codeOf(apply(state, [{ type: "insert_block", parentId: null, index: 0, block: { id: "n", type: "callout_v10", content: [] } }]))).toBe("schema_violation");
+    expect(codeOf(apply(state, [{ type: "add_mark", blockId: "p2", from: 0, to: 1, mark: { type: "shine" } }]))).toBe("schema_violation");
+    expect(codeOf(apply(state, [{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ type: "quiz" }] }]))).toBe("schema_violation");
+    expect(codeOf(apply(state, [{ type: "set_block", blockId: "p2", attrs: { valign: "top" } }]))).toBe("schema_violation");
+    // Names the document already has are not new: copying a block or a mark the way commands do.
+    expect(codeOf(apply(state, [{ type: "insert_block", parentId: null, index: 0, block: { id: "n", type: "callout_v9", content: [] } }]))).toBe("ok");
+    expect(codeOf(apply(state, [{ type: "add_mark", blockId: "p2", from: 0, to: 1, mark: { type: "glow" } }]))).toBe("ok");
+    expect(codeOf(apply(state, [{ type: "set_block", blockId: "p2", attrs: { align: "left" } }]))).toBe("ok");
     // p1 already has "align": sending it back with a change of type is fine.
     expect(codeOf(apply(state, [{ type: "set_block", blockId: "p1", blockType: "heading", attrs: { level: 1, align: "center" } }]))).toBe("ok");
     const typed = must(apply(state, [{ type: "insert_inline", blockId: "p1", offset: 2, inlines: [{ text: "z", marks: [{ type: "glow", attrs: { size: 2 } }] }] }])).state;
@@ -153,6 +157,68 @@ describe("content the schema doesn't know", () => {
         code = (error as { code?: string }).code ?? String(error);
       }
       expect(code, JSON.stringify(content)).toBe("schema_violation");
+    }
+  });
+
+  it("commands that change a block's type keep the marks and atoms the schema doesn't know", () => {
+    let state = createState({
+      doc: { blocks: [{ id: "c", type: "code_block", content: [{ text: "x" }] }, { id: "p", type: "paragraph", content: [{ text: "a", marks: [{ type: "glow" }] }, { type: "poll" }] }] },
+      selection: { kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 0 } },
+    });
+    const joined = must(runCommand(state, "joinBackward", undefined, ann)).state;
+    expect(joined.doc.blocks).toEqual([{ id: "c", type: "code_block", content: [{ text: "x" }, { text: "a", marks: [{ type: "glow" }] }, { type: "poll" }] }]);
+    state = must(runCommand(state, "setBlockType", { type: "code_block" }, ann)).state;
+    expect(state.doc.blocks[1]!.content).toEqual([{ text: "a", marks: [{ type: "glow" }] }, { type: "poll" }]);
+  });
+
+  it("lets the user type inside a mark that has an attr the schema doesn't know", () => {
+    const link = { type: "link", attrs: { href: "https://x", rel2: "y" } };
+    const state = createState({
+      doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "abc", marks: [link] }] }] },
+      selection: { kind: "text", anchor: { blockId: "p", offset: 1 }, head: { blockId: "p", offset: 1 } },
+    });
+    const typed = must(runCommand(state, "insertText", { text: "z" }, ann)).state;
+    expect(typed.doc.blocks[0]!.content).toEqual([{ text: "azbc", marks: [link] }]);
+  });
+
+  it("lets Enter and list commands copy a block's attrs the schema doesn't know", () => {
+    const at = (blockId: string, offset: number) => ({ kind: "text" as const, anchor: { blockId, offset }, head: { blockId, offset } });
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", attrs: { align: "center" }, content: [{ text: "ab" }] }] }, selection: at("p", 0) });
+    state = must(runCommand(state, "splitBlock", undefined, ann)).state;
+    expect(state.doc.blocks.map((b) => b.attrs)).toEqual([{ align: "center" }, { align: "center" }]);
+    const item = (id: string) => ({ id, type: "list_item", children: [{ id: `${id}p`, type: "paragraph", content: [{ text: id }] }] });
+    state = createState({ doc: { blocks: [{ id: "l", type: "bullet_list", attrs: { tight: true }, children: [item("i1"), item("i2"), item("i3")] }] }, selection: at("i2p", 0) });
+    state = must(runCommand(state, "toggleList", { type: "bullet_list" }, ann)).state;
+    expect(state.doc.blocks.filter((b) => b.type === "bullet_list").every((b) => b.attrs?.tight === true)).toBe(true);
+  });
+
+  it("restores a merged block's extra on undo after someone else edited the block it joined", () => {
+    let state = createState({ doc: { blocks: [{ id: "a", type: "paragraph", content: [{ text: "a" }] }, { id: "b", type: "paragraph", extra: { k: 1 }, content: [{ text: "b" }] }] } });
+    state = must(apply(state, [{ type: "merge_block", blockId: "b", intoBlockId: "a" }])).state;
+    state = must(apply(state, [{ type: "insert_inline", blockId: "a", offset: 0, inlines: [{ text: "P" }] }], { remote: true })).state;
+    state = must(undo(state, ann)).state;
+    expect(state.doc.blocks).toEqual([{ id: "a", type: "paragraph", content: [{ text: "Pa" }] }, { id: "b", type: "paragraph", extra: { k: 1 }, content: [{ text: "b" }] }]);
+  });
+
+  it("removes a mark by its type and attrs whatever extra it carries", () => {
+    const state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab", marks: [{ type: "link", attrs: { href: "https://x" }, extra: { k: 1 } }] }] }] } });
+    const removed = must(apply(state, [{ type: "remove_mark", blockId: "p", from: 0, to: 2, markType: "link", attrs: { href: "https://x" } }])).state;
+    expect(removed.doc.blocks[0]!.content).toEqual([{ text: "ab" }]);
+    expect(must(undo(removed, ann)).state.doc).toEqual(state.doc);
+  });
+
+  it("refuses null extra or attrs on inlines and marks with schema_violation, not a crash", () => {
+    const inlines: unknown[] = [{ text: "a", extra: null }, { text: "a", marks: [{ type: "bold", extra: null }] }, { type: "mention", attrs: { id: "x" }, extra: null }, { text: "a", marks: [{ type: "glow", attrs: null }] }];
+    for (const inline of inlines) {
+      for (const type of ["paragraph", "future"]) {
+        let code = "ok";
+        try {
+          createState({ doc: { blocks: [{ id: "p", type, content: [inline] }] } as unknown as Doc });
+        } catch (error) {
+          code = (error as { code?: string }).code ?? String(error);
+        }
+        expect(code, `${type} ${JSON.stringify(inline)}`).toBe("schema_violation");
+      }
     }
   });
 });

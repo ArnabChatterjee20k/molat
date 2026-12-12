@@ -15,7 +15,7 @@ import { isTooDeep, MAX_NESTING } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateDoc } from "./validate.ts";
-import { checkLocalOperation } from "./unknown.ts";
+import { checkLocalOperation, unknownNamesOf } from "./unknown.ts";
 
 /** Everything an editor knows at one moment. Immutable: applying a transaction returns a new state. */
 export interface EditorState {
@@ -42,10 +42,16 @@ export interface ApplyOptions {
   readonly dryRun?: boolean;
 }
 
+function isObjectOrAbsent(value: unknown): boolean {
+  return value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value));
+}
+
+/** Whether an inline (and its marks) can be normalized: objects, with attrs and extra objects when present. */
 function isInlineShaped(inline: unknown): boolean {
   if (typeof inline !== "object" || inline === null) return false;
-  const marks = (inline as { marks?: unknown }).marks;
-  return marks === undefined || (Array.isArray(marks) && marks.every((mark) => typeof mark === "object" && mark !== null));
+  const { marks, attrs, extra } = inline as { marks?: unknown; attrs?: unknown; extra?: unknown };
+  if (!isObjectOrAbsent(attrs) || !isObjectOrAbsent(extra)) return false;
+  return marks === undefined || (Array.isArray(marks) && marks.every((mark) => typeof mark === "object" && mark !== null && isObjectOrAbsent((mark as { attrs?: unknown }).attrs) && isObjectOrAbsent((mark as { extra?: unknown }).extra)));
 }
 
 /** Canonical form of a block tree: normalized content, no empty attrs. Leaves malformed parts for validateDoc to report. */
@@ -124,7 +130,7 @@ export function addOperation(draft: Draft, op: Operation): Result<AppliedOperati
   const result = runOperation(draft.run, op);
   if (!result.ok) return result;
   if (draft.origin !== "remote") {
-    const error = checkLocalOperation(draft.run.view, draft.state.schema, result.value, draft.origin === "restore");
+    const error = checkLocalOperation(draft.run.view, draft.state.schema, result.value, draft.origin === "restore", () => unknownNamesOf(draft.state.doc, draft.state.schema));
     if (error) return { ok: false, error };
   }
   if (draft.selection) draft.selection = mapSelection(draft.selection, result.value);
