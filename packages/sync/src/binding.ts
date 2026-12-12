@@ -76,6 +76,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const positions = new Map<BlockId, StoredPosition>();
   const storedChildren = new Map<BlockId | null, Set<BlockId>>();
   const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
+  // Each text block's length as the editor has it. Yjs zeroes a deleted Y.Text's length, so a
+  // replaced entry's old length has to be known from here.
+  const textLengths = new Map<BlockId, number>();
+  const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id);
   // The tree as the editor's Doc has it: placement and sorted siblings of every shown block.
   const shownParent = new Map<BlockId, BlockId | null>();
   const shownSibling = new Map<BlockId, Sibling>();
@@ -89,6 +93,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (position === undefined) {
       positions.delete(id);
       typesAndAttrs.delete(id);
+      textLengths.delete(id);
       return;
     }
     positions.set(id, position);
@@ -106,6 +111,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const parent = entry.has(field.parent) || known === undefined ? readParent(entry) : known.parent;
     const order = entry.has(field.order) || known === undefined ? readOrder(entry) : known.order;
     setStored(id, { parent, order });
+    const text = contentOf(entry);
+    if (text !== undefined) textLengths.set(id, text.length);
+    else textLengths.delete(id);
     const typed = typesAndAttrs.get(id);
     typesAndAttrs.set(id, {
       type: entry.has(field.type) || typed === undefined ? readType(entry) : typed.type,
@@ -168,7 +176,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   for (const id of entries.keys()) readStored(id);
   for (const id of positions.keys()) {
-    const placement = placementOf(id, positions);
+    const placement = placementOf(id, positionOf);
     if (!placement.isShown) continue;
     const sibling = { id, order: positions.get(id)!.order };
     siblingsOf(placement.parent).push(sibling);
@@ -207,20 +215,45 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (let i = index; i < end; i++) {
       const sibling = list[i]!;
       const order = keys[i - index + 1]!;
-      writePosition(entries.get(sibling.id)!, parent, order);
+      // Only the key: the block stays where it is, so a concurrent move of it still wins.
+      entries.get(sibling.id)!.set(field.order, order);
       setStored(sibling.id, { parent, order });
       sibling.order = order;
     }
     return keys[0]!;
   };
 
+  /** Deletes a stored block the editor does not show, and every stored block below it. */
+  const dropHidden = (id: BlockId): void => {
+    const ids = [id];
+    for (let i = 0; i < ids.length; i++) {
+      for (const child of storedChildren.get(ids[i]!) ?? []) if (!shownParent.has(child)) ids.push(child);
+    }
+    for (const hidden of ids) {
+      entries.delete(hidden);
+      setStored(hidden, undefined);
+    }
+  };
+
   const writeBlock = (block: Block, parent: BlockId | null, order: string): void => {
-    if (entries.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
+    if (entries.has(block.id)) {
+      if (shownParent.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
+      // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
+      dropHidden(block.id);
+    }
     entries.set(block.id, createEntry(block, parent, order, encoding));
     setStored(block.id, { parent, order });
     typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
+    const text = contentOf(entries.get(block.id)!);
+    if (text !== undefined) textLengths.set(block.id, text.length);
     place(block.id, parent, order);
     const children = block.children ?? [];
+    // Blocks a peer put under this id while it was removed are hidden; the inserted block
+    // replaces them, so delete them rather than let them reappear on other replicas only.
+    const inserted = new Set(children.map((child) => child.id));
+    for (const stored of [...(storedChildren.get(block.id) ?? [])]) {
+      if (!inserted.has(stored) && !shownParent.has(stored)) dropHidden(stored);
+    }
     const keys = keysBetween(null, null, children.length);
     children.forEach((child, i) => writeBlock(child, block.id, keys[i]!));
   };
@@ -275,9 +308,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return writeBlock(op.block, op.parentId, keyAt(op.parentId, op.index));
       }
       case "remove_block":
+        settleCycleAround(op.blockId);
         return removeBlock(op.blockId);
       case "move_block": {
         const entry = entryOf(op.blockId);
+        settleCycleAround(op.blockId);
         if (op.parentId !== null) entryOf(op.parentId);
         unplace(op.blockId);
         const order = keyAt(op.parentId, op.index);
@@ -311,6 +346,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return;
       }
       case "merge_block": {
+        settleCycleAround(op.blockId);
         const moved = readInlines(textOf(op.blockId), encoding);
         const into = textOf(op.intoBlockId);
         insertInlines(into, into.length, moved);
@@ -319,23 +355,27 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
-  /** Writes the stored parent of blocks shown at the top level after a cycle, so stored and shown agree. */
-  const settleHoisted = (): void => {
-    for (const id of hoisted) {
-      const entry = entries.get(id);
-      const order = positions.get(id)?.order;
+  /**
+   * Before a local move or removal of a block in a broken parent cycle, writes `parent: null` for
+   * the block shown at the top level because of that cycle. Otherwise the move would end the cycle
+   * and that block would fall back under its stored parent, which the editor does not expect.
+   */
+  const settleCycleAround = (id: BlockId): void => {
+    for (const top of [...hoisted]) {
+      if (top === id || !cycleAbove(top, positionOf).includes(id)) continue;
+      const entry = entries.get(top);
+      const order = positions.get(top)?.order;
       if (entry === undefined || order === undefined) continue;
       writePosition(entry, null, order);
-      setStored(id, { parent: null, order });
+      setStored(top, { parent: null, order });
+      hoisted.delete(top);
     }
-    hoisted.clear();
   };
 
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
     if (ops.length === 0) return;
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
-      settleHoisted();
       for (const op of ops) applyOne(op);
     }, origin ?? null);
   };
@@ -346,9 +386,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const structural = new Set<BlockId>();
     const retyped = new Set<BlockId>();
     const textEvents = new Map<BlockId, Y.YTextEvent>();
+    // Ids whose entry was replaced by another (two replicas re-inserted the same removed id).
+    const replaced = new Set<BlockId>();
     for (const event of events) {
       if (event.target === entries && event instanceof Y.YMapEvent) {
         for (const key of event.keysChanged) structural.add(key);
+        for (const [key, change] of event.changes.keys) {
+          if (change.action === "update") {
+            replaced.add(key);
+            retyped.add(key);
+          }
+        }
         continue;
       }
       const id = event.path[0];
@@ -364,6 +412,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ops: Operation[] = [];
     const previousTypes = new Map<BlockId, TypeAndAttrs | undefined>();
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
+    const previousLengths = new Map<BlockId, number>();
+    for (const id of replaced) previousLengths.set(id, textLengths.get(id) ?? 0);
     for (const id of structural) readStored(id);
     for (const id of retyped) readStored(id);
 
@@ -374,9 +424,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     while (queue.length > 0) {
       const id = queue.pop()!;
       if (next.has(id)) continue;
-      const placement = placementOf(id, positions);
+      const placement = placementOf(id, positionOf);
       next.set(id, placement);
-      for (const member of cycleAbove(id, positions)) if (!next.has(member)) queue.push(member);
+      for (const member of cycleAbove(id, positionOf)) if (!next.has(member)) queue.push(member);
       if (shownParent.has(id) !== placement.isShown) {
         for (const child of storedChildren.get(id) ?? []) if (!next.has(child)) queue.push(child);
       }
@@ -481,16 +531,27 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         previous: { blockType: before.type, ...attrsField(before.attrs) },
       });
     }
-    for (const [id, event] of textEvents) {
+    for (const id of replaced) {
       if (!shownParent.has(id) || inserted.has(id)) continue;
+      const oldLength = previousLengths.get(id) ?? 0;
+      if (oldLength > 0) ops.push({ type: "remove_inline", blockId: id, offset: 0, length: oldLength });
+      const text = contentOf(entries.get(id)!);
+      const inlines = text === undefined ? [] : readInlines(text, encoding);
+      if (inlines.length > 0) ops.push({ type: "insert_inline", blockId: id, offset: 0, inlines });
+    }
+    for (const [id, event] of textEvents) {
+      if (!shownParent.has(id) || inserted.has(id) || replaced.has(id)) continue;
       ops.push(...operationsFromTextDelta(id, event.delta as TextDelta, event.target as Y.Text, encoding));
     }
     return ops;
   };
 
   const observer = (events: Y.YEvent<any>[], transaction: Y.Transaction): void => {
-    if (ownTransactions.has(transaction)) return;
-    const ops = operationsFromYEvents(events);
+    const ops = ownTransactions.has(transaction) ? [] : operationsFromYEvents(events);
+    for (const event of events) {
+      const id = event.path[0];
+      if (event instanceof Y.YTextEvent && typeof id === "string" && positions.has(id)) textLengths.set(id, (event.target as Y.Text).length);
+    }
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, transaction.origin);
   };
   entries.observeDeep(observer);

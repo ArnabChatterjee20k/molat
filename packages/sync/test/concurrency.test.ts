@@ -273,3 +273,56 @@ describe("review follow-ups", () => {
     }
   });
 });
+
+describe("independent review follow-ups", () => {
+  it("re-inserting a removed block (undo) does not bring back a child a peer added meanwhile", () => {
+    const { replicas, net } = concurrently(
+      [quote("q", [p("q1", "kept")])],
+      [[{ type: "remove_block", blockId: "q" }], [{ type: "insert_block", parentId: "q", index: 1, block: p("n1", "concurrent") }]],
+    );
+    replicas[0]!.edit([{ type: "insert_block", parentId: null, index: 0, block: quote("q", [p("q1", "kept")]) }]);
+    net.settle();
+    const doc = editorDoc(replicas[0]!);
+    for (const replica of replicas) {
+      expect(storedDoc(replica)).toEqual(doc);
+      expect(editorDoc(replica)).toEqual(doc);
+    }
+    expect(ids(doc.blocks[0]!.children!)).toEqual(["q1"]);
+  });
+
+  it("two replicas undo the same removal at once: one copy wins everywhere", () => {
+    const { replicas, net } = concurrently(
+      [p("x", "one"), p("y", "two")],
+      [[{ type: "remove_block", blockId: "x" }], [{ type: "remove_block", blockId: "x" }]],
+    );
+    replicas[0]!.edit([{ type: "insert_block", parentId: null, index: 0, block: p("x", "one A") }]);
+    replicas[1]!.edit([{ type: "insert_block", parentId: null, index: 1, block: { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "one B" }] } }]);
+    net.settle();
+    const doc = storedDoc(replicas[0]!);
+    for (const replica of replicas) {
+      expect(storedDoc(replica)).toEqual(doc);
+      expect(editorDoc(replica)).toEqual(doc);
+    }
+    expect(ids(doc.blocks).filter((id) => id === "x")).toHaveLength(1);
+  });
+
+  it("re-keying a run of siblings does not cancel a concurrent move of one of them", () => {
+    for (const clientOrder of [[1, 2], [2, 1]]) {
+      const net = new Network();
+      const a = net.add("a", clientOrder[0]!);
+      const b = net.add("b", clientOrder[1]!);
+      a.edit([{ type: "insert_block", parentId: null, index: 0, block: quote("q") }, { type: "insert_block", parentId: null, index: 1, block: p("s0") }]);
+      net.settle();
+      // s1 and s2 get the same key: both inserted after s0 at once.
+      a.edit([{ type: "insert_block", parentId: null, index: 2, block: p("s1") }]);
+      b.edit([{ type: "insert_block", parentId: null, index: 2, block: p("s2") }]);
+      net.settle();
+      a.edit([{ type: "insert_block", parentId: null, index: 3, block: p("between") }]);
+      b.edit([{ type: "move_block", blockId: "s2", parentId: "q", index: 0 }]);
+      net.settle();
+      const doc = storedDoc(a);
+      for (const replica of [a, b]) expect(editorDoc(replica)).toEqual(doc);
+      expect(ids(doc.blocks[0]!.children!)).toEqual(["s2"]);
+    }
+  });
+});

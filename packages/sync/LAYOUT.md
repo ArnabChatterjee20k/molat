@@ -19,7 +19,8 @@ Y.Doc
 
 - **Flat map, not nested types.** A move rewrites two keys of one block (`parent`, `order`), not
   a delete and re-insert, so a move never loses concurrent edits to the moved block's text.
-- **`type` + `attrs` are always written together**, and so are **`parent` + `order`**. Yjs settles
+- **`type` + `attrs` are always written together**, and so are **`parent` + `order` for a move**
+  (re-keying a block in place writes only `order`, so it never cancels a concurrent move). Yjs settles
   concurrent writes to a map key the same way for every key written by the same transactions, so
   the pair a replica sees always came from one operation. Concurrent `set_block`s therefore never
   mix one side's type with the other side's attrs (e.g. a paragraph with a heading level). The
@@ -75,6 +76,12 @@ stored state into the same tree on every replica:
 
 Removing a block deletes its entry and the entries of everything shown below it.
 
+**Re-inserting a removed id** (undo of `remove_block` or `merge_block`): blocks a peer put under
+that id while it was removed are stored but hidden. The insert deletes them in the same
+transaction, so they do not come back on other replicas while the undoing editor never shows them.
+If two replicas re-insert the same id at once, one entry wins in Yjs; the other replica's editor
+gets `set_block` plus a full text replace for that block.
+
 ## Operations in, operations out
 
 - **Local:** `binding.applyOperations(ops)` writes ops the editor has already applied, in one Yjs
@@ -97,6 +104,9 @@ Removing a block deletes its entry and the entries of everything shown below it.
   the text after the later offset.
 - `merge_block` copies the merged block's text; text typed into it concurrently is lost with it.
 - Concurrent inserts at one spot from two replicas interleave by block id, not by author.
+- After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
+  `parent: null` for the block shown at the top level. A concurrent move of that same block can
+  lose to this write.
 - Constraints that depend on block types and two operations together (marks or atoms a block
   type does not allow after a concurrent type change, a child type a container does not allow)
   are not repaired here. That is schema normalization, which belongs to the engine. The same goes for a block shown at the top

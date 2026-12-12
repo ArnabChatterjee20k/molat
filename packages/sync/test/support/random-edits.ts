@@ -66,15 +66,65 @@ const marks: Mark[] = [
   { type: "comment", attrs: { id: "c2" } },
 ];
 
+/** What a replica could undo: a removed block (re-insert it) or a merge (split it back out). */
+type Undo =
+  | { readonly kind: "remove"; readonly block: Block; readonly parentId: BlockId | null; readonly index: number }
+  | { readonly kind: "merge"; readonly block: Block; readonly intoBlockId: BlockId; readonly joinOffset: number };
+
+const undoHistory = new WeakMap<Replica, Undo[]>();
+
 export function editRandomly(replica: Replica, seed: number, ids: IdSource): void {
   const pick = random(seed);
   const opCount = 1 + pick(2);
-  const ops: Operation[] = [];
+  const undos = undoHistory.get(replica) ?? [];
+  undoHistory.set(replica, undos);
   for (let i = 0; i < opCount; i++) {
-    const op = randomOperation(replica.doc, pick, ids);
+    const op = randomOperation(replica.doc, pick, ids, undos);
+    const undo = undoFor(replica.doc, op);
     replica.edit([op]);
-    ops.push(op);
+    if (undo) undos.push(undo);
   }
+}
+
+function undoFor(doc: Doc, op: Operation): Undo | undefined {
+  const all = locate(doc);
+  if (op.type === "remove_block") {
+    const at = all.find((l) => l.block.id === op.blockId)!;
+    return { kind: "remove", block: at.block, parentId: at.parentId, index: at.index };
+  }
+  if (op.type === "merge_block") {
+    const block = all.find((l) => l.block.id === op.blockId)!.block;
+    const into = all.find((l) => l.block.id === op.intoBlockId)!.block;
+    return { kind: "merge", block, intoBlockId: into.id, joinOffset: lengthOf(into) };
+  }
+  return undefined;
+}
+
+/** Undo of a removal or merge, as the engine's history would send it: the same block ids again. */
+function undoOperation(doc: Doc, pick: (n: number) => number, undos: Undo[]): Operation | undefined {
+  if (undos.length === 0) return undefined;
+  const at = pick(undos.length);
+  const undo = undos[at]!;
+  const present = new Set(locate(doc).map((l) => l.block.id));
+  if (locate({ blocks: [undo.block] }).some((l) => present.has(l.block.id))) return undefined;
+  if (undo.kind === "remove") {
+    const parent = undo.parentId === null ? undefined : locate(doc).find((l) => l.block.id === undo.parentId)?.block;
+    if (undo.parentId !== null && parent?.children === undefined) return undefined;
+    undos.splice(at, 1);
+    const index = Math.min(undo.index, childCount(doc, undo.parentId));
+    return { type: "insert_block", parentId: undo.parentId, index, block: undo.block };
+  }
+  const into = locate(doc).find((l) => l.block.id === undo.intoBlockId)?.block;
+  if (into?.content === undefined || lengthOf(into) < undo.joinOffset) return undefined;
+  undos.splice(at, 1);
+  return {
+    type: "split_block",
+    blockId: into.id,
+    offset: undo.joinOffset,
+    newBlockId: undo.block.id,
+    newBlockType: undo.block.type,
+    newBlockAttrs: undo.block.attrs ?? {},
+  };
 }
 
 function randomInlines(pick: (n: number) => number): Inline[] {
@@ -96,7 +146,7 @@ function randomBlock(pick: (n: number) => number, ids: IdSource): Block {
   }
 }
 
-export function randomOperation(doc: Doc, pick: (n: number) => number, ids: IdSource): Operation {
+export function randomOperation(doc: Doc, pick: (n: number) => number, ids: IdSource, undos: Undo[] = []): Operation {
   const all = locate(doc);
   const texts = all.filter((l) => l.block.content !== undefined);
   const containers = all.filter((l) => l.block.children !== undefined);
@@ -107,6 +157,12 @@ export function randomOperation(doc: Doc, pick: (n: number) => number, ids: IdSo
     return [from, from + pick(length - from + 1)];
   };
   const parents: (BlockId | null)[] = [null, ...containers.map((c) => c.block.id)];
+
+  // Undo often: re-inserting removed ids while peers edit around them is where bugs hide.
+  if (undos.length > 0 && pick(4) === 0) {
+    const undo = undoOperation(doc, pick, undos);
+    if (undo) return undo;
+  }
 
   switch (pick(10)) {
     case 0:
@@ -175,6 +231,11 @@ export function randomOperation(doc: Doc, pick: (n: number) => number, ids: IdSo
         if (before.content !== undefined) return { type: "merge_block", blockId: anyText.block.id, intoBlockId: before.id };
       }
       break;
+    case 9: {
+      const undo = undoOperation(doc, pick, undos);
+      if (undo) return undo;
+      break;
+    }
   }
   const parentId = parents[pick(parents.length)]!;
   return { type: "insert_block", parentId, index: pick(childCount(doc, parentId) + 1), block: randomBlock(pick, ids) };
