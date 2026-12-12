@@ -60,6 +60,17 @@ describe("chart spec", () => {
     expect(codeOf({ version: 1, type: "line", future: Array.from({ length: 100_000 }, () => 0) })).toBe("invalid_spec");
   });
 
+  it("counts kept unknown fields against the spec size limit when the spec arrives as an object", () => {
+    const big = { version: 1, type: "column", x: "k", y: ["v"], extra: Array.from({ length: 4_095 }, () => "x".repeat(2_000)) };
+    expect(codeOf(big)).toBe("invalid_spec");
+    const wide = { version: 1, type: "column", x: "k", y: ["v"], extra: Object.fromEntries(Array.from({ length: 2_000 }, (_, i) => [`k${i}`.padEnd(150, "x"), 1])) };
+    expect(codeOf(wide)).toBe("invalid_spec");
+    const escaped = { version: 1, type: "column", extra: Array.from({ length: 40 }, () => "\u0001".repeat(1_000)) };
+    expect(codeOf(escaped)).toBe("invalid_spec");
+    const fits = { version: 1, type: "column", x: "k", extra: Array.from({ length: 20 }, () => "x".repeat(2_000)) };
+    expect(parseChartSpec(JSON.stringify(parseChartSpec(fits)))).toEqual(parseChartSpec(fits));
+  });
+
   it("refuses other versions and bad values for known fields with ChartError", () => {
     expect(codeOf({ version: 2, type: "line" })).toBe("unsupported_version");
     expect(codeOf({ type: "line" })).toBe("invalid_spec");

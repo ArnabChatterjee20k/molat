@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import fc from "fast-check";
+import { ChartError } from "../src/error.ts";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { largestTriangleThreeBuckets } from "../src/downsample.ts";
@@ -100,6 +101,16 @@ describe("histogram bins", () => {
       ),
       { numRuns: propertyRuns() },
     );
+  });
+
+  it("refuses a range too large for a number with ChartError, for any values inside it", () => {
+    fc.assert(
+      fc.property(fc.array(fc.double({ min: -1e308, max: 1e308, noNaN: true }), { maxLength: 20 }), (middle) => {
+        expect(() => histogramBins([-1e308, ...middle, 1e308], 10)).toThrow(ChartError);
+      }),
+      { numRuns: propertyRuns() },
+    );
+    expect(histogramBins([-8e307, 8e307], 200).counts.length).toBeLessThanOrEqual(200);
   });
 });
 

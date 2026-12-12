@@ -115,7 +115,8 @@ const KEYS = new Set([
 /**
  * A chart spec from JSON text or a parsed value, checked field by field. Returns a fresh object.
  * Fields this version doesn't know, written by a newer client, are kept as they are (when they are
- * plain JSON within the size limits) so the spec round-trips, and are not used for drawing.
+ * plain JSON within the size limits) so the spec round-trips, and are not used for drawing. The
+ * whole spec, kept fields included, must fit in 65,536 characters of JSON however it arrives.
  * Throws ChartError("invalid_spec" | "unsupported_version").
  */
 export function parseChartSpec(input: unknown): ChartSpec {
@@ -133,7 +134,7 @@ export function parseChartSpec(input: unknown): ChartSpec {
     if (typeof raw.version === "number") throw new ChartError("unsupported_version", `Chart spec version ${raw.version} is not supported; this reader knows version ${CHART_SPEC_VERSION}.`);
     throw invalid(`spec.version must be ${CHART_SPEC_VERSION}.`);
   }
-  const budget = { nodes: MAX_KEPT_NODES };
+  const budget = { nodes: MAX_KEPT_NODES, characters: MAX_SPEC_LENGTH };
   const spec: ChartSpec = { version: CHART_SPEC_VERSION, type: oneOf(raw.type, CHART_TYPES, "spec.type") };
   if (raw.x !== undefined) spec.x = text(raw.x, "spec.x", MAX_NAME);
   if (raw.y !== undefined) spec.y = list(raw.y, "spec.y", MAX_LIST).map((item, i) => text(item, `spec.y[${i}]`, MAX_NAME));
@@ -182,6 +183,9 @@ export function parseChartSpec(input: unknown): ChartSpec {
     keepUnknown(source, ["name", "url"], spec.source, "spec.source", budget);
   }
   keepUnknown(raw, KEYS, spec, "spec", budget);
+  // A spec that arrived as an object must still fit the limit as JSON, so it re-reads from its own text.
+  const length = JSON.stringify(spec).length;
+  if (length > MAX_SPEC_LENGTH) throw invalid(`The spec is ${length} characters as JSON; the limit is ${MAX_SPEC_LENGTH}.`);
   return spec;
 }
 
@@ -191,6 +195,8 @@ const MAX_KEPT_DEPTH = 16;
 
 interface KeptBudget {
   nodes: number;
+  /** Characters of field names and strings the unknown fields may still hold. */
+  characters: number;
 }
 
 /**
@@ -203,6 +209,7 @@ function keepUnknown(raw: Record<string, unknown>, known: ReadonlySet<string> | 
     if (isKnown(key)) continue;
     const label = `${path}.${key.slice(0, 40)}`;
     if (key.length > MAX_NAME) throw invalid(`${path} has a field name longer than ${MAX_NAME} characters.`);
+    spendCharacters(key.length, budget);
     Object.defineProperty(target, key, { value: plainJson(raw[key], label, budget, 0), enumerable: true, writable: true, configurable: true });
   }
 }
@@ -218,6 +225,7 @@ function plainJson(value: unknown, path: string, budget: KeptBudget, depth: numb
   }
   if (typeof value === "string") {
     if (value.length > MAX_TEXT) throw invalid(`${path} is longer than ${MAX_TEXT} characters.`);
+    spendCharacters(value.length, budget);
     return value;
   }
   if (Array.isArray(value)) return value.map((item, i) => plainJson(item, `${path}[${i}]`, budget, depth + 1));
@@ -226,11 +234,17 @@ function plainJson(value: unknown, path: string, budget: KeptBudget, depth: numb
     const copy: Record<string, unknown> = {};
     for (const key of Object.keys(value as object)) {
       if (key.length > MAX_NAME) throw invalid(`${path} has a field name longer than ${MAX_NAME} characters.`);
+      spendCharacters(key.length, budget);
       Object.defineProperty(copy, key, { value: plainJson((value as Record<string, unknown>)[key], `${path}.${key.slice(0, 40)}`, budget, depth + 1), enumerable: true, writable: true, configurable: true });
     }
     return copy;
   }
   throw invalid(`${path} must be plain JSON.`);
+}
+
+function spendCharacters(count: number, budget: KeptBudget): void {
+  budget.characters -= count;
+  if (budget.characters < 0) throw invalid(`The spec's unknown fields hold more than ${MAX_SPEC_LENGTH} characters.`);
 }
 
 function invalid(message: string): ChartError {

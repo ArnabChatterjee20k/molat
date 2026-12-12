@@ -194,6 +194,16 @@ describe("data edge cases", () => {
     expect(areas.svg).toMatch(/>-25%<\/text>|>-20%<\/text>/);
   });
 
+  it("refuses a histogram whose range is too large for a number with ChartError", () => {
+    const table = readCsv("v\n-1e308\n1e308\n");
+    expect(() => renderChart(table, { version: v, type: "histogram", x: "v" })).toThrow(ChartError);
+    try {
+      renderChart(table, { version: v, type: "histogram", x: "v", bins: 200 });
+    } catch (error) {
+      expect((error as ChartError).code).toBe("value_out_of_range");
+    }
+  });
+
   it("shows sums too large for a number as too large, never as a value", () => {
     const table = readCsv("k,v\na,1e308\na,1e308\nb,5\nc,3\n");
     const columns = renderChart(table, { version: v, type: "column", x: "k", y: ["v"] });

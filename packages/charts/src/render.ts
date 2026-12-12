@@ -29,7 +29,10 @@ export interface RenderedChart {
   svg: string;
   /** The plotted values as an HTML <table>, for screen readers, keyboard users and "show data". */
   table: string;
-  /** The text alternative used in <desc>: the spec's alt text, or one generated from the data. */
+  /**
+   * The text alternative used in <desc>: the spec's alt text, or one generated from the data.
+   * Generated text wraps names in U+2068 and U+2069 (bidi isolates), which are invisible.
+   */
   alt: string;
   width: number;
   height: number;
@@ -63,7 +66,8 @@ const PLANNERS: Record<ChartType, Planner> = {
 
 /**
  * Draws a chart. The spec is checked with parseChartSpec first, so a spec from anywhere is safe to
- * pass. Throws ChartError when the spec names a missing column or one of the wrong type.
+ * pass. Throws ChartError when the spec names a missing column or one of the wrong type, or when a
+ * histogram's values span a range too large for a number ("value_out_of_range").
  */
 export function renderChart(table: Table, spec: ChartSpec | unknown, options: RenderOptions = {}): RenderedChart {
   const checked = parseChartSpec(spec);

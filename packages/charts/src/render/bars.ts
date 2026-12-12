@@ -368,12 +368,16 @@ export function histogramBins(values: readonly number[], wanted: number): { star
     if (value > max) max = value;
   }
   if (values.length === 0) return { start: 0, step: 1, counts: [], indexOf: () => 0 };
+  if (!Number.isFinite(max - min)) throw new ChartError("value_out_of_range", "The histogram's values span a range too large for a number.");
   let step = max === min ? 1 : niceStep(max - min, wanted);
   // The tolerance keeps float error at an edge from moving a value to the bin before.
   const startFor = (width: number) => Math.floor(min / width + 1e-9) * width;
   const binFrom = (from: number, width: number, value: number) => Math.floor((value - from) / width + 1e-9);
   // Rounding the width down can need more bins than allowed: widen it until they cover the data.
-  while (binFrom(startFor(step), step, max) + 1 > MAX_BINS) step = nextNiceStep(step);
+  while (binFrom(startFor(step), step, max) + 1 > MAX_BINS) {
+    step = nextNiceStep(step);
+    if (!Number.isFinite(step)) throw new ChartError("value_out_of_range", "The histogram's values span a range too large for a number.");
+  }
   const start = startFor(step);
   const count = Math.max(1, binFrom(start, step, max) + 1);
   const indexOf = (value: number) => Math.max(0, Math.min(count - 1, binFrom(start, step, value)));

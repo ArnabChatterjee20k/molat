@@ -10,7 +10,8 @@ export type ChartErrorCode =
   | "invalid_spec"
   | "unsupported_version"
   | "unknown_column"
-  | "wrong_column_type";
+  | "wrong_column_type"
+  | "value_out_of_range";
 
 /** The only error the charts package throws for bad input. */
 export class ChartError extends Error {
