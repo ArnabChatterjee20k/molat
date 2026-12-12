@@ -1,0 +1,15 @@
+{
+  "name": "@molat/embeds",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Paste a URL, get an embed: provider registry, <molat-embed> element and a server unfurl handler.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server/index.ts"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/engine": "*"
+  }
+}
