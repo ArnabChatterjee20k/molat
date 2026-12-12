@@ -141,6 +141,20 @@ describe("<molat-slash-menu> actor", () => {
   });
 });
 
+describe("surface", () => {
+  test("takes an element or an id, since frameworks set a surface=\"id\" prop as the property", () => {
+    const surface = document.body.appendChild(document.createElement("div"));
+    surface.id = "typing-here";
+    const menu = document.body.appendChild(document.createElement("molat-slash-menu"));
+    menu.surface = "typing-here";
+    expect(menu.getAttribute("surface")).toBe("typing-here");
+    expect(menu.surface).toBe(surface);
+    const other = document.body.appendChild(document.createElement("div"));
+    menu.surface = other;
+    expect(menu.surface).toBe(other);
+  });
+});
+
 describe("editorTextAdapter", () => {
   test("reads the text before the caret in its block", () => {
     const { controller } = setup("Hello /wor");

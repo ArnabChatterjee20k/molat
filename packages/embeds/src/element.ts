@@ -96,6 +96,11 @@ export class MolatEmbed extends ElementBase {
   context: FrameContext = {};
   /** Rewrites every image URL before it is loaded, e.g. to serve thumbnails from your own origin. */
   imageSource: (url: string) => string = (url) => url;
+  /**
+   * Headers for each request to the `unfurl` endpoint, such as `{ authorization: "Bearer …" }` for
+   * molat-server. Called per request, so a token can be refreshed in between.
+   */
+  unfurlHeaders: () => Record<string, string> | Promise<Record<string, string>> = () => ({});
 
   #embed: EmbedData | null = null;
   #isActive = false;
@@ -182,7 +187,10 @@ export class MolatEmbed extends ElementBase {
     // Fragments never reach a server; some hold secrets (Excalidraw keeps the scene key there).
     const target = embed.url.split("#")[0]!;
     try {
-      const response = await fetch(`${endpoint}${endpoint.includes("?") ? "&" : "?"}url=${encodeURIComponent(target)}`, { credentials: "same-origin", headers: { accept: "application/json" } });
+      const extra = this.unfurlHeaders();
+      // Awaited only when it is a promise, so a plain object adds no tick before the request.
+      const headers = { ...(extra instanceof Promise ? await extra : extra), accept: "application/json" };
+      const response = await fetch(`${endpoint}${endpoint.includes("?") ? "&" : "?"}url=${encodeURIComponent(target)}`, { credentials: "same-origin", headers });
       if (!response.ok) return;
       const data = readEmbedData(await response.json());
       if (data === null || request !== this.#request) return;
