@@ -508,7 +508,8 @@ describe("OfflineProvider", () => {
       (error: { code?: string }) => error.code,
     );
     // Whatever happens, a clear that succeeds never loses an edit the server lacks.
-    expect(serverText(server, setup.documentId)).toBe("AB-edit");
+    // The two edits are concurrent inserts at the start, so Yjs orders them by client id: either order.
+    expect(["AB-edit", "B-editA"]).toContain(serverText(server, setup.documentId));
     expect(outcome).toBe("cleared");
   });
 
