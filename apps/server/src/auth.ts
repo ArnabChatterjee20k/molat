@@ -5,9 +5,16 @@ export type Access = "read" | "comment" | "suggest" | "edit";
 
 export const accessLevels: readonly Access[] = ["read", "comment", "suggest", "edit"];
 
+/** What kind of actor is connecting; the same values as `Actor.kind` in @molat/engine. */
+export type ActorKind = "user" | "agent" | "system";
+
+export const actorKinds: readonly ActorKind[] = ["user", "agent", "system"];
+
 /** The outcome of a successful authorization: who is connecting and what they may do. */
 export interface Authorization {
   actor: string;
+  /** Shown to other clients in presence. Absent means "user": a client can't make itself an agent. */
+  kind?: ActorKind;
   access: Access;
   /** Epoch milliseconds after which the connection must stop being served. */
   expiresAt?: number;
@@ -26,6 +33,8 @@ export interface TokenClaims {
   access: Access;
   /** Expiry in epoch seconds, as in JWT. Required. */
   exp: number;
+  /** Optional; "user" when absent. */
+  kind?: ActorKind;
 }
 
 export function canEdit(access: Access): boolean {
@@ -45,7 +54,7 @@ export function createTokenAuthorizer(secret: string, now: () => number = Date.n
     const claims = verifyToken(secret, token, now());
     if (!claims) return null;
     if (claims.doc !== "*" && claims.doc !== documentId) return null;
-    return { actor: claims.sub, access: claims.access, expiresAt: claims.exp * 1000 };
+    return { actor: claims.sub, access: claims.access, expiresAt: claims.exp * 1000, ...(claims.kind ? { kind: claims.kind } : {}) };
   };
 }
 
@@ -60,12 +69,13 @@ function verifyToken(secret: string, token: string, nowMs: number): TokenClaims 
   if (!isRecord(headerJson) || headerJson.alg !== "HS256") return null;
   const claims = decodeSegment(payload);
   if (!isRecord(claims)) return null;
-  const { sub, doc, access, exp } = claims;
+  const { sub, doc, access, exp, kind } = claims;
   if (typeof sub !== "string" || sub === "") return null;
   if (typeof doc !== "string" || doc === "") return null;
   if (typeof access !== "string" || !accessLevels.includes(access as Access)) return null;
   if (typeof exp !== "number" || !Number.isFinite(exp) || exp * 1000 <= nowMs) return null;
-  return { sub, doc, access: access as Access, exp };
+  if (kind !== undefined && (typeof kind !== "string" || !actorKinds.includes(kind as ActorKind))) return null;
+  return { sub, doc, access: access as Access, exp, ...(kind ? { kind: kind as ActorKind } : {}) };
 }
 
 function sign(secret: string, input: string): Buffer {

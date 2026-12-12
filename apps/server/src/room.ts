@@ -20,8 +20,12 @@ export const closeCode = {
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
-/** How many presence client ids a room remembers the actor of. */
-const maxRememberedPresenceIds = 10_000;
+/** Presence client ids one connection may hold. y-protocols uses one per Y.Doc, so a few is plenty. */
+const maxPresenceIdsPerConnection = 4;
+/** Presence client ids a room remembers per actor after their connections leave. */
+const maxRememberedPresenceIdsPerActor = 64;
+/** Deepest nesting a presence state may have; deeper JSON is refused before it is parsed. */
+const maxPresenceStateDepth = 32;
 /** Longest wait between compaction attempts after failures. */
 const maxCompactRetryDelayMs = 60_000;
 /** Longest wait between retries of a closing room's flush. */
@@ -53,6 +57,8 @@ export class Room {
   private readonly peers = new Map<Peer, Set<number>>();
   /** The actor each presence client id belongs to. Kept after the peer leaves, so no other actor can take the id over. */
   private readonly presenceActors = new Map<number, string>();
+  /** Each actor's remembered presence ids, oldest first; an actor can only push out its own ids. */
+  private readonly actorPresenceIds = new Map<string, Set<number>>();
   /** The connection currently sending each presence client id. */
   private readonly presencePeers = new Map<number, Peer>();
   private pendingUpdates: Uint8Array[] = [];
@@ -229,17 +235,23 @@ export class Room {
   }
 
   private receiveAwareness(peer: Peer, update: Uint8Array): void {
-    const clientIds = awarenessClientIds(update);
+    const clientIds = new Set(awarenessClientIds(update));
     const { actor } = peer.authorization;
     for (const id of clientIds) {
-      // A client id belongs to the first actor that sends it, for as long as the room is open.
-      const owner = this.presenceActors.get(id);
+      // A client id belongs to the first actor that sends it, for as long as the room remembers it.
+      const owner = this.presenceActors.get(id) ?? this.presencePeers.get(id)?.authorization.actor;
       if (owner !== undefined && owner !== actor) {
         countRejection(this.metrics, "awareness-not-owned");
         return;
       }
     }
     const owned = this.peers.get(peer)!;
+    let added = 0;
+    for (const id of clientIds) if (!owned.has(id)) added += 1;
+    if (owned.size + added > maxPresenceIdsPerConnection) {
+      this.refuse(peer, "too-many-presence-ids", closeCode.malformedMessage);
+      return;
+    }
     for (const id of clientIds) {
       const previous = this.presencePeers.get(id);
       if (previous && previous !== peer) this.peers.get(previous)?.delete(id);
@@ -247,24 +259,32 @@ export class Room {
       this.rememberPresenceActor(id, actor);
       owned.add(id);
     }
-    // Clients show the server's word for who this is, not the name the client sent.
-    const stamped = awarenessProtocol.modifyAwarenessUpdate(update, (state: Record<string, unknown> | null) =>
-      state === null ? null : { ...state, actor: { id: actor } },
-    );
+    // Clients show the server's word for who this is, not what the client sent: at the top level and in
+    // the `molat` field that @molat/sync's presence reads.
+    const identity = { id: actor, kind: peer.authorization.kind ?? "user" };
+    const stamped = awarenessProtocol.modifyAwarenessUpdate(update, (state: Record<string, unknown> | null) => {
+      if (state === null) return null;
+      const { molat } = state;
+      return isRecord(molat) ? { ...state, actor: identity, molat: { ...molat, actor: identity } } : { ...state, actor: identity };
+    });
     awarenessProtocol.applyAwarenessUpdate(this.awareness, stamped, peer);
   }
 
   private rememberPresenceActor(id: number, actor: string): void {
-    if (!this.presenceActors.has(id) && this.presenceActors.size >= maxRememberedPresenceIds) {
-      // Forget the oldest id nobody is using, so a long-lived room's memory stays bounded.
-      for (const remembered of this.presenceActors.keys()) {
-        if (!this.presencePeers.has(remembered)) {
-          this.presenceActors.delete(remembered);
-          break;
-        }
-      }
+    let ids = this.actorPresenceIds.get(actor);
+    if (!ids) {
+      ids = new Set();
+      this.actorPresenceIds.set(actor, ids);
     }
+    ids.delete(id);
+    ids.add(id);
     this.presenceActors.set(id, actor);
+    if (ids.size > maxRememberedPresenceIdsPerActor) {
+      // Forget this actor's own oldest id; a live one stays protected through presencePeers.
+      const oldest = ids.values().next().value!;
+      ids.delete(oldest);
+      this.presenceActors.delete(oldest);
+    }
   }
 
 
@@ -377,14 +397,42 @@ function isCovered(ranges: readonly { clock: number; len: number }[], start: num
 function awarenessClientIds(update: Uint8Array): number[] {
   const decoder = decoding.createDecoder(update);
   const count = decoding.readVarUint(decoder);
+  if (count > maxPresenceIdsPerConnection) throw new Error("too many presence entries in one message");
   const ids: number[] = [];
   for (let i = 0; i < count; i++) {
     ids.push(decoding.readVarUint(decoder));
     decoding.readVarUint(decoder); // clock
     // The state, parsed here so a bad entry refuses the whole message; it must be an object (or null to clear).
-    const state: unknown = JSON.parse(decoding.readVarString(decoder));
+    const text = decoding.readVarString(decoder);
+    if (!isNestingWithin(text, maxPresenceStateDepth)) throw new Error("presence state nested too deeply");
+    const state: unknown = JSON.parse(text);
     if (state !== null && (typeof state !== "object" || Array.isArray(state))) throw new Error("presence state must be an object");
   }
   if (decoding.hasContent(decoder)) throw new Error("trailing bytes in awareness update");
   return ids;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** True when the JSON text never nests objects or arrays deeper than `max`. One pass, linear in the text. */
+function isNestingWithin(text: string, max: number): boolean {
+  let depth = 0;
+  let isInString = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (isInString) {
+      if (code === 0x5c) i += 1; // backslash: skip the escaped character
+      else if (code === 0x22) isInString = false;
+    } else if (code === 0x22) {
+      isInString = true;
+    } else if (code === 0x7b || code === 0x5b) {
+      depth += 1;
+      if (depth > max) return false;
+    } else if (code === 0x7d || code === 0x5d) {
+      depth -= 1;
+    }
+  }
+  return true;
 }

@@ -18,6 +18,12 @@ describe("createTokenAuthorizer", () => {
     expect(await authorize(token, "anything")).toMatchObject({ actor: "bot", access: "read" });
   });
 
+  it("carries an agent kind from the token, and refuses an unknown kind", async () => {
+    const agent = signToken(secret, { sub: "bot", doc: "*", access: "edit", exp: inOneHour, kind: "agent" });
+    expect(await authorize(agent, "doc-1")).toMatchObject({ actor: "bot", kind: "agent" });
+    expect(await authorize(handMadeToken({ alg: "HS256" }, { sub: "a", doc: "*", access: "edit", exp: inOneHour, kind: "admin" }), "d")).toBeNull();
+  });
+
   it("refuses a token for another document", async () => {
     const token = signToken(secret, { sub: "alice", doc: "doc-1", access: "edit", exp: inOneHour });
     expect(await authorize(token, "doc-2")).toBeNull();

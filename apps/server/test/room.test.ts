@@ -6,6 +6,7 @@ import * as Y from "yjs";
 import type { Access } from "../src/auth.ts";
 import { createMetrics } from "../src/metrics.ts";
 import { closeCode, messageType, Room, type Peer } from "../src/room.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createMemoryStore } from "./collab-client.ts";
 
 const options = { flushIntervalMs: 0, compactAfterUpdates: 1000 };
@@ -164,7 +165,7 @@ describe("Room", () => {
     room.join(mallory);
     room.receive(alice, presenceMessage(7, { name: "Alice" }));
     room.receive(mallory, presenceMessage(7, { name: "Not Alice" }));
-    expect(room.awareness.getStates().get(7)).toEqual({ name: "Alice", actor: { id: "alice" } });
+    expect(room.awareness.getStates().get(7)).toEqual({ name: "Alice", actor: { id: "alice", kind: "user" } });
 
     room.leave(alice);
     expect(room.awareness.getStates().has(7)).toBe(false);
@@ -186,7 +187,7 @@ describe("Room", () => {
     const aliceAgain = fakePeer("edit", "alice");
     room.join(aliceAgain);
     room.receive(aliceAgain, presenceMessage(7, { name: "Alice" }, 6));
-    expect(room.awareness.getStates().get(7)).toMatchObject({ name: "Alice", actor: { id: "alice" } });
+    expect(room.awareness.getStates().get(7)).toMatchObject({ name: "Alice", actor: { id: "alice", kind: "user" } });
   });
 
   it("stamps the authenticated actor onto presence, over whatever the client claims", async () => {
@@ -197,11 +198,11 @@ describe("Room", () => {
     room.join(viewer);
     room.receive(mallory, presenceMessage(9, { name: "Alice", actor: { id: "alice" } }));
 
-    expect(room.awareness.getStates().get(9)).toEqual({ name: "Alice", actor: { id: "mallory" } });
+    expect(room.awareness.getStates().get(9)).toEqual({ name: "Alice", actor: { id: "mallory", kind: "user" } });
     const relayed = new awarenessProtocol.Awareness(new Y.Doc());
     const lastMessage = viewer.sent.at(-1)!;
     awarenessProtocol.applyAwarenessUpdate(relayed, lastMessage.subarray(2), "server");
-    expect(relayed.getStates().get(9)).toEqual({ name: "Alice", actor: { id: "mallory" } });
+    expect(relayed.getStates().get(9)).toEqual({ name: "Alice", actor: { id: "mallory", kind: "user" } });
   });
 
   it("refuses a presence state that is not an object, since the server stamps the actor onto it", async () => {
@@ -219,6 +220,115 @@ describe("Room", () => {
     room.receive(peer, encoding.toUint8Array(message));
     expect(peer.closedWith?.code).toBe(closeCode.malformedMessage);
     expect(room.awareness.getStates().has(3)).toBe(false);
+  });
+
+  it("closes a connection that lists more presence ids in one message than a connection may hold, without slowing down", async () => {
+    const flood = async () => {
+      const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+      const flooder = fakePeer("read", "mallory");
+      room.join(flooder);
+      const started = performance.now();
+      room.receive(flooder, floodMessage);
+      return { room, flooder, elapsed: performance.now() - started };
+    };
+    const update = encoding.createEncoder();
+    const entries = 40_000;
+    encoding.writeVarUint(update, entries);
+    for (let id = 1; id <= entries; id++) {
+      encoding.writeVarUint(update, id);
+      encoding.writeVarUint(update, 1);
+      encoding.writeVarString(update, "{}");
+    }
+    const message = encoding.createEncoder();
+    encoding.writeVarUint(message, messageType.awareness);
+    encoding.writeVarUint8Array(message, encoding.toUint8Array(update));
+    const floodMessage = encoding.toUint8Array(message);
+    expect(floodMessage.byteLength).toBeGreaterThan(200_000);
+
+    await flood(); // warm-up
+    const { room, flooder, elapsed } = await flood();
+    expect(elapsed).toBeLessThan(timeBudgetMs());
+    expect(flooder.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(room.awareness.getStates().size).toBe(0);
+  });
+
+  it("refuses a deeply nested presence state before parsing it, within the time budget", async () => {
+    const depth = 100_000;
+    const state = '{"a":'.repeat(depth) + "1" + "}".repeat(depth);
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, 1);
+    encoding.writeVarUint(update, 11);
+    encoding.writeVarUint(update, 1);
+    encoding.writeVarString(update, state);
+    const message = encoding.createEncoder();
+    encoding.writeVarUint(message, messageType.awareness);
+    encoding.writeVarUint8Array(message, encoding.toUint8Array(update));
+    const deepMessage = encoding.toUint8Array(message);
+    const send = async () => {
+      const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+      const peer = fakePeer("edit");
+      room.join(peer);
+      const started = performance.now();
+      room.receive(peer, deepMessage);
+      return { room, peer, elapsed: performance.now() - started };
+    };
+    await send(); // warm-up
+    const { room, peer, elapsed } = await send();
+    expect(elapsed).toBeLessThan(timeBudgetMs());
+    expect(peer.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(room.awareness.getStates().has(11)).toBe(false);
+  });
+
+  it("closes a connection that claims more presence ids than a connection may hold", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const peer = fakePeer("edit", "alice");
+    room.join(peer);
+    for (const id of [1, 2, 3, 4]) room.receive(peer, presenceMessage(id, { n: id }));
+    expect(peer.closedWith).toBeNull();
+    room.receive(peer, presenceMessage(5, { n: 5 }));
+    expect(peer.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(room.awareness.getStates().has(5)).toBe(false);
+  });
+
+  it("keeps a departed user's presence id when another actor floods the room with ids from many connections", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer("edit", "alice");
+    room.join(alice);
+    room.receive(alice, presenceMessage(7, { name: "Alice" }));
+    room.leave(alice);
+
+    // 12,000 ids from one actor over 3,000 connections: more than any room-wide cap would hold.
+    let nextId = 1_000;
+    const flood = (connections: number) => {
+      const messages = Array.from({ length: connections * 4 }, () => presenceMessage(nextId++, {}));
+      const started = performance.now();
+      for (let connection = 0; connection < connections; connection++) {
+        const mallory = fakePeer("read", "mallory");
+        room.join(mallory);
+        for (let i = 0; i < 4; i++) room.receive(mallory, messages[connection * 4 + i]!);
+        room.leave(mallory);
+      }
+      return performance.now() - started;
+    };
+    flood(100); // warm-up
+    const elapsed = flood(3_000);
+    expect(elapsed).toBeLessThan(timeBudgetMs());
+
+    const mallory = fakePeer("read", "mallory");
+    room.join(mallory);
+    room.receive(mallory, presenceMessage(7, { name: "Alice" }, 5));
+    expect(room.awareness.getStates().has(7)).toBe(false);
+  });
+
+  it("stamps the server's actor into the molat presence field that @molat/sync reads", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const viewer = fakePeer("read", "mallory");
+    room.join(viewer);
+    room.receive(viewer, presenceMessage(9, { molat: { actor: { id: "alice", kind: "agent" }, color: "#f00", selection: null } }));
+    expect(room.awareness.getStates().get(9)).toEqual({
+      actor: { id: "mallory", kind: "user" },
+      molat: { actor: { id: "mallory", kind: "user" }, color: "#f00", selection: null },
+    });
   });
 
   it("refuses a presence update with a malformed state before applying any of it", async () => {
