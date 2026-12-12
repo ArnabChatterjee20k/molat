@@ -75,14 +75,18 @@ test("composing over a selected block replaces it, like typing (Chromium, CDP)",
     window.molat.controller.apply({ ops: [], actor: { kind: "user", id: "e2e" }, selectionAfter: { kind: "blocks", blockIds: ["rule"] } });
   });
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Input.imeSetComposition", { text: "か", selectionStart: 1, selectionEnd: 1 });
-  await cdp.send("Input.insertText", { text: "か" });
+  // A real IME: the key goes to it first (keyCode 229), then the composition grows over several keystrokes.
+  await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", windowsVirtualKeyCode: 229, key: "Process", code: "KeyN" });
+  for (const step of ["n", "に", "にh", "にほ", "にほn", "にほん", "日本"]) {
+    await cdp.send("Input.imeSetComposition", { text: step, selectionStart: step.length, selectionEnd: step.length });
+  }
+  await cdp.send("Input.insertText", { text: "日本" });
   await expect.poll(() => page.evaluate(() => window.molat.controller.doc.blocks.map((b) => b.id))).toEqual(["title", "intro", "empty", "list", "last"]);
-  await expect.poll(() => docText(page)).toContain("\nかLast paragraph.");
-  await expect(page.locator('[data-block-id="last"]')).toHaveText("かLast paragraph.");
+  await expect.poll(() => docText(page)).toContain("\n日本Last paragraph.");
+  await expect(page.locator('[data-block-id="last"]')).toHaveText("日本Last paragraph.");
   await expect(page.locator("#editor hr")).toHaveCount(0);
   const ran = (await commands(page)).filter((c) => c.command === "insertText");
-  expect(ran).toEqual([{ command: "insertText", args: { text: "か" } }]);
+  expect(ran).toEqual([{ command: "insertText", args: { text: "日本" } }]);
 });
 
 test("a cancelled composition leaves the document unchanged (Chromium, CDP)", async ({ page, browserName }) => {

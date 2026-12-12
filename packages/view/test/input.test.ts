@@ -321,6 +321,82 @@ describe("composition (contenteditable)", () => {
     expect([...el.childNodes].map((n) => n.textContent)).toEqual(["ab", "かzz"]);
   });
 
+  it("replaces a selected block on the IME's keydown, before composition starts", () => {
+    vi.useFakeTimers();
+    const doc: Doc = {
+      blocks: [
+        { id: "p", type: "paragraph", content: [{ text: "ab" }] },
+        { id: "hr", type: "horizontal_rule" },
+        { id: "z", type: "paragraph", content: [{ text: "zz" }] },
+      ],
+    };
+    const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", keyCode: 229, bubbles: true, cancelable: true }));
+    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", "z"]);
+    expect(controller.selection).toEqual(at("z", 0));
+    expect(view!.selectionFromDOM()).toEqual(at("z", 0));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const z = el.querySelector('[data-block-id="z"]')!;
+    for (const step of ["n", "に", "日本"]) (z.firstChild as Text).data = step + "zz";
+    document.getSelection()!.collapse(z.firstChild!, 2);
+    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("ab\n日本zz");
+    expect(controller.calls.map((c) => c.command)).toEqual(["deleteSelection", "insertText"]);
+  });
+
+  it("drops what Chromium committed when it restarts a composition (compositionstart twice)", () => {
+    vi.useFakeTimers();
+    const { el, controller } = mount(paragraphs("zz"), at("p1", 0));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const p = el.firstElementChild!;
+    (p.firstChild as Text).data = "nzz";
+    document.getSelection()!.collapse(p.firstChild!, 1);
+    // Chromium finished "n" as plain text and started over; the IME's composition goes on.
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    (p.firstChild as Text).data = "n日本zz";
+    document.getSelection()!.collapse(p.firstChild!, 3);
+    const end = new CompositionEvent("compositionend", { bubbles: true });
+    Object.defineProperty(end, "data", { value: "日本" });
+    el.dispatchEvent(end);
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("日本zz");
+    expect(el.textContent).toBe("日本zz");
+    expect(controller.calls.filter((c) => c.command === "insertText")).toEqual([{ command: "insertText", args: { text: "日本" } }]);
+  });
+
+  it("leaves nothing behind when a restarted composition is cancelled", () => {
+    vi.useFakeTimers();
+    const { el, controller } = mount(paragraphs("zz"), at("p1", 0));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const p = el.firstElementChild!;
+    (p.firstChild as Text).data = "nzz";
+    document.getSelection()!.collapse(p.firstChild!, 1);
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("zz");
+    expect(el.textContent).toBe("zz");
+  });
+
+  it("doesn't delete twice when a delete key arrives as an IME keydown (Android)", () => {
+    const doc: Doc = {
+      blocks: [
+        { id: "p", type: "paragraph", content: [{ text: "ab" }] },
+        { id: "hr", type: "horizontal_rule" },
+        { id: "z", type: "paragraph", content: [{ text: "zz" }] },
+      ],
+    };
+    const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Unidentified", keyCode: 229, bubbles: true, cancelable: true }));
+    const del = beforeInput(el, "deleteContentBackward");
+    expect(del.defaultPrevented).toBe(true);
+    expect(docText(controller.doc)).toBe("ab\nzz");
+    // The next key is a normal one again.
+    beforeInput(el, "deleteContentBackward");
+    expect(docText(controller.doc)).toBe("abzz");
+  });
+
   it("commits once when Chromium ends a composition with insertText and no compositionend", () => {
     const doc: Doc = {
       blocks: [
@@ -344,6 +420,19 @@ describe("composition (contenteditable)", () => {
     el.dispatchEvent(late);
     beforeInput(el, "insertText", { data: "!" });
     expect(docText(controller.doc)).toBe("ab\nか!zz");
+  });
+
+  it("commits the insertText's data when the DOM holds something else (early commit)", () => {
+    const doc: Doc = { blocks: [{ id: "z", type: "paragraph", content: [{ text: "zz" }] }] };
+    const { el, controller } = mount(doc, at("z", 0));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const z = el.querySelector('[data-block-id="z"]')!;
+    // The DOM still shows the last preview reading; the IME commits the converted text.
+    (z.firstChild as Text).data = "にほんzz";
+    document.getSelection()!.collapse(z.firstChild!, 3);
+    beforeInput(el, "insertText", { data: "日本" });
+    expect(docText(controller.doc)).toBe("日本zz");
+    expect(el.textContent).toBe("日本zz");
   });
 
   it("rebuilds the DOM and inserts the text when no caret can be made for a composition", () => {

@@ -159,7 +159,7 @@ export function attachEditContext(host: InputHost): EditContextInput {
       before: entry ? blockText(entry.block) : "",
       caret: sel.kind === "text" ? sel.head.offset : 0,
     };
-    host.beginComposition();
+    host.beginComposition(blockId);
   };
 
   const onCompositionEnd = () => {

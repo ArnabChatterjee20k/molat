@@ -115,8 +115,11 @@ export interface InputHost {
    * the IME composes at a caret in one text block. Returns that block, or null if there is no caret.
    */
   prepareComposition(): BlockId | null;
-  /** Starts a composition: from now on the view leaves the DOM alone and records incoming transactions. */
-  beginComposition(): void;
+  /**
+   * Starts a composition in `blockId` (null: no caret): from now on the view leaves the DOM alone and
+   * records incoming transactions.
+   */
+  beginComposition(blockId: BlockId | null): void;
   /** Ends a composition whose text isn't in a known block: rebuilds the DOM from the model and inserts `text` at the caret. */
   endCompositionWithoutCaret(text: string): void;
   /**
@@ -151,6 +154,13 @@ class View implements EditorView, InputHost {
   #commitTimer: ReturnType<typeof setTimeout> | undefined;
   /** What compositionend said was composed, to fall back on when the IME wrote outside the block. */
   #composedData = "";
+  /** An IME keydown (keyCode 229) deleted the selection; the input it leads to starts from a caret. */
+  #selectionReplacedByKey = false;
+  /** The block a composition is in, and its text-block neighbours as last rendered. */
+  #composingIn: BlockId | null = null;
+  /** Chromium started the composition over without ending it; see #onCompositionStart. */
+  #compositionRestarted = false;
+  #composingNeighbours: { before?: BlockId; after?: BlockId } = {};
   /** Transactions applied while an IME composed (remote, agent): the composed text is mapped through them. */
   #transactionsDuringComposition: Transaction[] = [];
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
@@ -231,6 +241,7 @@ class View implements EditorView, InputHost {
     // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
     if (this.isComposing || this.#compositionBlock) {
       this.#transactionsDuringComposition.push(change.transaction);
+      this.#noteComposingNeighbours();
       // EditContext draws the composition itself, so it can show others' edits right away.
       if (this.isComposing) this.#editContext?.refreshComposition();
       return;
@@ -420,8 +431,16 @@ class View implements EditorView, InputHost {
   // ---- Events -----------------------------------------------------------------------------
 
   #onKeyDown(event: KeyboardEvent): void {
-    // keyCode 229: the key went to an input method (also how Android keyboards send every key).
-    if (this.isComposing || event.isComposing || event.keyCode === 229) return;
+    this.#selectionReplacedByKey = false;
+    if (this.isComposing || event.isComposing) return;
+    if (event.keyCode === 229) {
+      // The key went to an input method (also how Android keyboards send every key). Replace a
+      // selection now, as typing would: changing the DOM once composition has started makes Chromium
+      // restart it and commit the first keystroke as raw text.
+      this.#commitComposition();
+      this.#selectionReplacedByKey = this.#replaceSelection();
+      return;
+    }
     this.#commitComposition();
     if (this.handleShortcut(event)) return;
     this.#editContext?.onKeyDown(event);
@@ -472,7 +491,7 @@ class View implements EditorView, InputHost {
         event.preventDefault();
         this.#composedData = event.data ?? "";
         this.isComposing = false;
-        this.#commitComposition();
+        this.#commitComposition(true);
       }
       return;
     }
@@ -484,6 +503,10 @@ class View implements EditorView, InputHost {
     }
     this.#commitComposition();
     event.preventDefault();
+    const replaced = this.#selectionReplacedByKey;
+    this.#selectionReplacedByKey = false;
+    // The IME key already deleted the selection; a delete key must not delete again.
+    if (replaced && (type.startsWith("delete"))) return;
     this.readDOMSelection();
     if (!event.cancelable) this.#blocksToRestore = this.#selectionBlocks();
 
@@ -537,25 +560,52 @@ class View implements EditorView, InputHost {
   }
 
   #onCompositionStart(): void {
+    this.#selectionReplacedByKey = false;
+    if (this.isComposing && this.#compositionBlock) {
+      // Chromium restarted the composition (no compositionend): it finished the text so far as plain
+      // text, but the IME's composition goes on and its final text replaces it. Keep one composition.
+      this.#compositionRestarted = true;
+      return;
+    }
     this.#commitComposition();
+    // Usually a no-op: the IME's keydown already replaced the selection. Safari has no such keydown.
     this.#compositionBlock = this.prepareComposition();
-    this.beginComposition();
+    this.beginComposition(this.#compositionBlock);
   }
 
   prepareComposition(): BlockId | null {
-    this.readDOMSelection();
-    const sel = this.controller.selection;
-    const isCaret = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
-    // Like typing a key: a text range or selected blocks (an image, a rule) are replaced by what's composed.
-    if (!isCaret) this.run("deleteSelection");
+    this.#replaceSelection();
     const after = this.controller.selection;
     if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
     return after.head.blockId;
   }
 
-  beginComposition(): void {
+  /** Like typing a key: a text range or selected blocks (an image, a rule) are deleted. True if it did. */
+  #replaceSelection(): boolean {
+    this.readDOMSelection();
+    const sel = this.controller.selection;
+    const isCaret = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
+    if (isCaret) return false;
+    this.run("deleteSelection");
+    return true;
+  }
+
+  beginComposition(blockId: BlockId | null): void {
     this.#transactionsDuringComposition = [];
+    this.#compositionRestarted = false;
+    this.#composingIn = blockId;
+    this.#composingNeighbours = {};
+    this.#noteComposingNeighbours();
     this.isComposing = true;
+  }
+
+  /**
+   * Remembers the text blocks around the one composed in while it is still rendered: a preview
+   * re-render (EditContext) drops it once someone removes it, and the commit puts the text next to it.
+   */
+  #noteComposingNeighbours(): void {
+    const id = this.#composingIn;
+    if (id && this.tree.get(id)) this.#composingNeighbours = this.mapping.textBlockNeighbours(id);
   }
 
   #onCompositionEnd(event: CompositionEvent): void {
@@ -572,7 +622,7 @@ class View implements EditorView, InputHost {
   }
 
   /** Turns what the IME left in the DOM into one edit, then re-renders the block from the model. */
-  #commitComposition(): void {
+  #commitComposition(isEndedByInsertText = false): void {
     const blockId = this.#compositionBlock;
     if (!blockId) return;
     clearTimeout(this.#commitTimer);
@@ -588,14 +638,20 @@ class View implements EditorView, InputHost {
     const change = diffText(blockText(entry.block), textFromDOM(entry.contentDOM), caret);
     const data = this.#composedData;
     this.#composedData = "";
+    const isDataFinal = isEndedByInsertText || this.#compositionRestarted;
+    this.#compositionRestarted = false;
     // Text was composed but not into the block: the browser placed it elsewhere (e.g. where a block
     // selection was before we replaced it). Rebuild the DOM and insert it at the caret.
     if (!change && data) return this.endCompositionWithoutCaret(data);
-    this.commitComposed(blockId, change);
+    // An insertText that ends the composition says what was committed, and the DOM may lag behind it;
+    // after a restart the DOM also holds the text Chromium finished early. The IME's text is the truth.
+    const final = isDataFinal && change && change.text !== data ? { ...change, text: data } : change;
+    this.commitComposed(blockId, final && (final.text || final.from !== final.to) ? final : null);
   }
 
   endCompositionWithoutCaret(text: string): void {
     this.#transactionsDuringComposition = [];
+    this.#composingIn = null;
     this.isComposing = false;
     // The IME wrote wherever the browser put it: rebuild everything from the model.
     this.tree.reset();
@@ -608,8 +664,11 @@ class View implements EditorView, InputHost {
     const ops = this.#transactionsDuringComposition.flatMap((t) => t.ops);
     this.#transactionsDuringComposition = [];
     this.isComposing = false;
-    // Rendering was held back, so the DOM still shows where the block was among its neighbours.
-    const neighbours = this.mapping.textBlockNeighbours(blockId);
+    // The block's neighbours as last rendered (EditContext may have re-rendered it away already).
+    this.#noteComposingNeighbours();
+    const neighbours = this.#composingIn === blockId ? this.#composingNeighbours : this.mapping.textBlockNeighbours(blockId);
+    this.#composingIn = null;
+    this.#composingNeighbours = {};
     this.render();
     const target = change && this.#composedTarget({ blockId, from: change.from, to: change.to }, ops, neighbours);
     if (change && target) this.replaceInBlock(target.blockId, { from: target.from, to: target.to, text: change.text });
