@@ -5,6 +5,11 @@ import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
 export interface BlockView {
   readonly dom: HTMLElement;
   readonly contentDOM?: HTMLElement;
+  /**
+   * Shows new attrs of the same block in place. Return true when done; without it (or on false)
+   * the block is rebuilt. Lets a custom element keep its state, e.g. a playing video.
+   */
+  readonly update?: (block: Block) => boolean;
 }
 
 export type BlockRenderer = (block: Block, document: Document) => BlockView;
@@ -33,11 +38,14 @@ export interface RenderedBlock {
   readonly kind: BlockKind;
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement;
+  readonly update?: (block: Block) => boolean;
 }
 
 export const ATOM_ATTR = "data-atom";
 export const FILLER_ATTR = "data-molat-filler";
 export const BLOCK_ATTR = "data-block-id";
+/** Set on a block whose type neither the schema nor any renderer knows: it is shown read-only. */
+export const UNKNOWN_BLOCK_ATTR = "data-molat-unknown";
 /** Stands for an inline atom in the flat text of a block (one UTF-16 unit, like the atom's length). */
 export const ATOM_CHAR = "￼";
 
@@ -144,7 +152,7 @@ export const defaultAtomRenderers: Readonly<Record<string, AtomRenderer>> = {
 };
 
 function renderMark(mark: Mark, doc: Document, renderers: Renderers): HTMLElement {
-  const el = renderers.marks[mark.type]?.(mark, doc) ?? element(doc, "span");
+  const el = (Object.hasOwn(renderers.marks, mark.type) ? renderers.marks[mark.type] : undefined)?.(mark, doc) ?? element(doc, "span");
   el.dataset.mark = mark.type;
   return el;
 }
@@ -160,7 +168,7 @@ function wrapInMarks(node: Node, marks: readonly Mark[] | undefined, doc: Docume
 }
 
 function renderAtom(atom: InlineAtom, doc: Document, renderers: Renderers): HTMLElement {
-  const el = renderers.atoms[atom.type]?.(atom, doc) ?? element(doc, "span");
+  const el = (Object.hasOwn(renderers.atoms, atom.type) ? renderers.atoms[atom.type] : undefined)?.(atom, doc) ?? element(doc, "span");
   el.setAttribute(ATOM_ATTR, atom.type);
   if (el.tagName !== "BR") el.contentEditable = "false";
   return el;
@@ -239,13 +247,27 @@ export function renderInlines(
 }
 
 /** Creates the DOM for a block, without its children (the caller reconciles those). */
-export function createBlockView(block: Block, kind: BlockKind, renderers: Renderers, doc: Document): RenderedBlock {
-  const view = renderers.blocks[block.type]?.(block, doc) ?? { dom: element(doc, "div") };
+export function createBlockView(block: Block, kind: BlockKind, renderers: Renderers, doc: Document, schema?: SchemaSpec): RenderedBlock {
+  const renderer = Object.hasOwn(renderers.blocks, block.type) ? renderers.blocks[block.type] : undefined;
+  const view = renderer?.(block, doc) ?? unknownBlockView(block, kind, doc, schema);
   const { dom } = view;
   dom.setAttribute(BLOCK_ATTR, block.id);
   dom.dataset.type = block.type;
   if (kind === "atom") dom.contentEditable = "false";
-  return { block, kind, dom, contentDOM: view.contentDOM ?? dom };
+  return { block, kind, dom, contentDOM: view.contentDOM ?? dom, ...(view.update ? { update: view.update } : {}) };
+}
+
+/**
+ * A block nothing here knows how to show, e.g. a custom block this app hasn't defined: kept in
+ * the document and shown read-only with its type, so it is never lost.
+ */
+function unknownBlockView(block: Block, kind: BlockKind, doc: Document, schema: SchemaSpec | undefined): BlockView {
+  const dom = element(doc, "div");
+  if (!schema || Object.hasOwn(schema.blocks, block.type)) return { dom };
+  dom.setAttribute(UNKNOWN_BLOCK_ATTR, "");
+  if (kind === "atom") dom.textContent = `Unsupported block: ${block.type}`;
+  else dom.contentEditable = "false";
+  return { dom };
 }
 
 export function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
@@ -350,9 +372,17 @@ export class BlockTree {
     const mustWalk = entry?.kind === "container" && (force.size > 0 || preview !== undefined);
     if (entry && entry.block === block && !isForced && !mustWalk) return entry;
     const kind = blockKind(block, this.#schema);
-    if (!entry || entry.kind !== kind || entry.block.type !== block.type || !sameAttrs(entry.block.attrs, block.attrs)) {
+    const isSameShape = !!entry && entry.kind === kind && entry.block.type === block.type;
+    const attrsChanged = !!entry && !sameAttrs(entry.block.attrs, block.attrs);
+    if (entry && isSameShape && attrsChanged && entry.update?.(block)) {
+      // Updated in place: the element keeps its state; only the content below may need drawing.
+      this.lastRendered.push(block.id);
+      if (kind === "text" && (entry.block.content !== block.content || isForced)) {
+        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview));
+      }
+    } else if (!entry || !isSameShape || attrsChanged) {
       if (entry) dropped.push(entry);
-      entry = createBlockView(block, kind, this.#renderers, this.#root.ownerDocument);
+      entry = createBlockView(block, kind, this.#renderers, this.#root.ownerDocument, this.#schema);
       this.#rendered.set(block.id, entry);
       this.lastRendered.push(block.id);
       if (kind === "text") renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview));

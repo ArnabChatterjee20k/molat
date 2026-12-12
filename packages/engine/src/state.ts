@@ -15,6 +15,7 @@ import { isTooDeep, MAX_NESTING } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateDoc } from "./validate.ts";
+import { checkLocalOperation, unknownNamesOf } from "./unknown.ts";
 
 /** Everything an editor knows at one moment. Immutable: applying a transaction returns a new state. */
 export interface EditorState {
@@ -39,14 +40,36 @@ export interface ApplyOptions {
   readonly time?: number;
   /** Compute the result without handing the block index to the new doc. Use for previews and `can` checks. */
   readonly dryRun?: boolean;
+  /**
+   * "remote": the transaction comes from another replica (the sync binding's onRemoteTransaction)
+   * and carries content the schema doesn't know as it is. Default "local": it may not edit inside
+   * such content or add new unknown names. Never part of a transaction, so a caller can't send it.
+   */
+  readonly origin?: "local" | "remote";
+}
+
+function isObjectOrAbsent(value: unknown): boolean {
+  return value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value));
+}
+
+/** Whether an inline (and its marks) can be normalized: objects, with attrs and extra objects when present. */
+function isInlineShaped(inline: unknown): boolean {
+  if (typeof inline !== "object" || inline === null) return false;
+  const { marks, attrs, extra } = inline as { marks?: unknown; attrs?: unknown; extra?: unknown };
+  if (!isObjectOrAbsent(attrs) || !isObjectOrAbsent(extra)) return false;
+  return marks === undefined || (Array.isArray(marks) && marks.every((mark) => typeof mark === "object" && mark !== null && isObjectOrAbsent((mark as { attrs?: unknown }).attrs) && isObjectOrAbsent((mark as { extra?: unknown }).extra)));
 }
 
 /** Canonical form of a block tree: normalized content, no empty attrs. Leaves malformed parts for validateDoc to report. */
 function canonicalBlock(block: Block): Block {
   if (typeof block !== "object" || block === null) return block;
-  const out: { id: string; type: string; attrs?: Block["attrs"]; content?: Block["content"]; children?: Block["children"] } = { id: block.id, type: block.type };
+  const out: { id: string; type: string; attrs?: Block["attrs"]; content?: Block["content"]; children?: Block["children"]; extra?: Block["extra"] } = { id: block.id, type: block.type };
   if (block.attrs && Object.keys(block.attrs).length > 0) out.attrs = block.attrs;
-  if (block.content !== undefined) out.content = Array.isArray(block.content) ? normalizeContent(block.content) : block.content;
+  // Forward-compatible fields stay exactly as they came: an empty object is dropped like empty attrs.
+  if (block.extra !== null && typeof block.extra === "object" && Object.keys(block.extra).length > 0) out.extra = block.extra;
+  else if (block.extra !== undefined && (block.extra === null || typeof block.extra !== "object")) out.extra = block.extra;
+  // Content with items that aren't objects is left for validateDoc to report.
+  if (block.content !== undefined) out.content = Array.isArray(block.content) && block.content.every(isInlineShaped) ? normalizeContent(block.content) : block.content;
   if (block.children !== undefined) out.children = Array.isArray(block.children) ? block.children.map(canonicalBlock) : block.children;
   return out;
 }
@@ -96,6 +119,12 @@ export interface Draft {
   selection: Selection | null;
   /** Set to change the stored marks; leave undefined to reset them when the doc or selection changes. */
   storedMarks?: readonly Mark[] | null;
+  /**
+   * Where the ops come from, for content the schema doesn't know. "local" (default): may not edit
+   * inside it or add new unknown names. "restore" (undo, redo): may bring back unknown names.
+   * "remote" (ApplyOptions.origin): carried as it is.
+   */
+  origin?: "local" | "restore" | "remote";
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
@@ -106,6 +135,10 @@ export function startDraft(state: EditorState, actor: Actor): Draft {
 export function addOperation(draft: Draft, op: Operation): Result<AppliedOperation> {
   const result = runOperation(draft.run, op);
   if (!result.ok) return result;
+  if (draft.origin !== "remote") {
+    const error = checkLocalOperation(draft.run.view, draft.state.schema, result.value, draft.origin === "restore", () => unknownNamesOf(draft.state.doc, draft.state.schema));
+    if (error) return { ok: false, error };
+  }
   if (draft.selection) draft.selection = mapSelection(draft.selection, result.value);
   return result;
 }
@@ -194,6 +227,7 @@ export function applyWithMode(state: EditorState, transaction: Transaction, mode
     if (!expected.ok) return expected;
   }
   const draft = startDraft(state, transaction.actor);
+  if (options.origin === "remote" && mode === undefined) draft.origin = "remote";
   for (let i = 0; i < transaction.ops.length; i++) {
     const result = addOperation(draft, transaction.ops[i]!);
     if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, opIndex: i } } };

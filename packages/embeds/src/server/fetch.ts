@@ -11,6 +11,7 @@ export type UnfurlErrorCode =
   | "blocked-address"
   | "blocked-port"
   | "too-many-redirects"
+  | "blocked-redirect"
   | "timeout"
   | "too-large"
   | "unsupported-content"
@@ -56,13 +57,18 @@ export interface PublicRequest {
   readonly signal?: AbortSignal;
   /** Stops before following a redirect to a URL this returns true for, and returns that URL with an empty body. */
   readonly stopAt?: (url: URL) => boolean;
+  /** "bytes" leaves `body` empty and returns the raw `bytes` only, for images. Default "text". */
+  readonly as?: "text" | "bytes";
 }
 
 export interface PublicResponse {
   /** Where the content came from, after redirects. */
   readonly url: URL;
   readonly contentType: string;
+  /** The body decoded as text, or "" when the request asked for bytes. */
   readonly body: string;
+  /** The body as received, after decompression. */
+  readonly bytes: Uint8Array;
 }
 
 const DEFAULT_PORTS: readonly number[] = [80, 443];
@@ -193,7 +199,7 @@ export async function fetchPublic(url: URL, request: PublicRequest, policy: Fetc
         throw new UnfurlError("invalid-url");
       }
       current.hash = "";
-      if (request.stopAt?.(current) === true) return { url: current, contentType: "", body: "" };
+      if (request.stopAt?.(current) === true) return { url: current, contentType: "", body: "", bytes: new Uint8Array() };
       continue;
     }
     if (status < 200 || status >= 300) {
@@ -218,7 +224,7 @@ export async function fetchPublic(url: URL, request: PublicRequest, policy: Fetc
     } catch (error) {
       throw deadline.aborted ? new UnfurlError("timeout") : error;
     }
-    return { url: current, contentType, body: decode(body, contentType) };
+    return { url: current, contentType, body: request.as === "bytes" ? "" : decode(body, contentType), bytes: body };
   }
   throw new UnfurlError("too-many-redirects");
 }

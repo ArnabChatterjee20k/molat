@@ -1,0 +1,4 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "include": ["src/frameworks/*.ts", "test/frameworks/fixtures/*.vue", "test/frameworks/fixtures/*.svelte", "test/frameworks/fixtures/svelte-typings.ts"]
+}
