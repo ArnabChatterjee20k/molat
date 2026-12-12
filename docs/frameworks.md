@@ -18,7 +18,7 @@ Give `<molat-editor>` a document and it makes its own editor, with undo history:
 - **`value`**: the same document as Molat JSON, as a property or an attribute. An attribute survives server rendering; `value=""` is an empty document.
 - **`controller`**: an `EditorController` you made yourself (for collaboration, or to share one editor with the toolbar and menus). It wins over `doc` and `value`; setting it back to `null` returns to the element's own editor.
 
-With none of them, the element shows nothing, so a server-rendered tag stays empty until the browser takes over.
+With none of them, the element shows nothing, so a server-rendered tag stays empty until the browser takes over. A `doc` or `value` set before the element first joins the page loads when it does, so `schema` can be set before or after it.
 
 | Property | Attribute | What it is |
 |---|---|---|
@@ -38,7 +38,7 @@ With none of them, the element shows nothing, so a server-rendered tag stays emp
 
 The element renders its document by itself, so **typing never re-renders your component**. Listening to `molat-change` doesn't either, unless your handler sets state.
 
-**A controlled document is debounced.** Keep the document from `molat-doc-change` in state and pass it back as `doc`: the element recognises its own report (the same object, or a copy with the same content, which is what Vue's `ref()` and Svelte's `$state` give back) and leaves the editor and the caret alone. Setting the same `doc` object again (a parent re-rendering) is ignored too. Any other document replaces the content and the undo history. So to throw away edits, pass a document that differs from the last one reported: one with the same content reads as that report coming back.
+**A controlled document is debounced.** Keep the document from `molat-doc-change` in state and pass it back as `doc`: the element recognises its own report (the same object, or a copy with the same content, which is what Vue's `ref()` and Svelte's `$state` give back) and leaves the editor and the caret alone. Setting the same `doc` object again (a parent re-rendering) is ignored too. Any other document replaces the content and the undo history. So to throw away edits, pass a document that differs from the last one reported, such as the one you started with: one with the same content as that report reads as the report coming back.
 
 Properties set before the element is defined are kept: Svelte, Vue `.prop` and plain scripts can set `doc` on the tag first. React 19 can't: on an undefined tag it writes `doc="[object Object]"` as an attribute instead. So in React, import `@molat/elements` (statically, as the examples do) before the tag renders. If you load it lazily with `defineElements()` from `@molat/elements/define`, render the tag only once that promise resolves.
 

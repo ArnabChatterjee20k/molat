@@ -48,7 +48,8 @@ export interface MolatEditorEventMap {
 /**
  * `<molat-editor>`: the editable document. It renders a controller's document into a text box
  * inside itself with @molat/view, then reports changes as DOM events. The controller is the one
- * you set, or else its own editor (with history), made from `doc`, `value` or an empty document.
+ * you set, or else its own editor (with history), made from `doc` or `value` (with neither, it
+ * shows nothing). A document set before the element first joins the page loads when it does.
  * The element's own attributes stay with whoever renders it (a framework, a template).
  */
 export class MolatEditor extends ElementBase {
@@ -67,11 +68,13 @@ export class MolatEditor extends ElementBase {
   #lastDocSet: Doc | null = null;
   #lastValue: string | null = null;
   /** What the own editor was last asked to show, so a new schema can load it again. */
-  #source: { readonly doc: Doc | undefined; isLoaded: boolean } | null = null;
+  #source: { readonly doc: Doc | undefined } | null = null;
   /** The own editor's document when it was made: while it's unchanged, a new schema reloads the source. */
   #ownInitialDoc: Doc | null = null;
-  /** A `value` attribute seen before the element joined the page, loaded once early properties (schema) are in. */
-  #pendingValueAttribute: string | null | undefined;
+  /** Whether the element has joined a page: until then, `doc` and `value` wait for `schema`. */
+  #hasConnected = false;
+  /** The last `doc` or `value` set before the element first joined the page. */
+  #sourceBeforeConnect: { readonly doc: Doc } | { readonly value: string } | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
   /** The document the view was mounted in: its listeners and styles live there. */
@@ -105,8 +108,18 @@ export class MolatEditor extends ElementBase {
   }
 
   set doc(doc: Doc | null | undefined) {
-    if (doc == null || doc === this.#lastDocSet || doc === this.#ownController?.doc || doc === this.#lastReportedDoc) return;
+    if (doc == null) return;
+    if (!this.#hasConnected) {
+      this.#sourceBeforeConnect = { doc };
+      return;
+    }
+    if (typeof doc !== "object") {
+      this.#fail("invalid_value", "A doc is a Molat document: { blocks: [...] }.");
+      return;
+    }
+    const isSameObject = doc === this.#lastDocSet;
     this.#lastDocSet = doc;
+    if (isSameObject || doc === this.#ownController?.doc || doc === this.#lastReportedDoc) return;
     // Vue's ref() and Svelte's $state hand back a proxied copy: the same content is nothing to load.
     const own = this.#ownController?.doc;
     try {
@@ -128,7 +141,12 @@ export class MolatEditor extends ElementBase {
   }
 
   set value(value: string | null | undefined) {
-    if (value == null || value === this.#lastValue) return;
+    if (value == null) return;
+    if (!this.#hasConnected) {
+      this.#sourceBeforeConnect = { value };
+      return;
+    }
+    if (value === this.#lastValue) return;
     if (value.length > MAX_VALUE_LENGTH) {
       this.#fail("too_large", `A value is at most ${MAX_VALUE_LENGTH} characters.`);
       return;
@@ -141,14 +159,17 @@ export class MolatEditor extends ElementBase {
       this.#lastValue = value;
       return;
     }
-    let doc: Doc | undefined;
+    let doc: unknown;
     try {
-      doc = value === "" ? undefined : (JSON.parse(value) as Doc);
+      doc = value === "" ? undefined : JSON.parse(value);
     } catch {
+      doc = null;
+    }
+    if (doc !== undefined && (typeof doc !== "object" || doc === null || Array.isArray(doc))) {
       this.#fail("invalid_value", "A value is a Molat JSON document: { \"blocks\": [...] }.");
       return;
     }
-    if (this.#loadOwnDoc(doc)) {
+    if (this.#loadOwnDoc(doc as Doc | undefined)) {
       this.#lastValue = value;
       this.#lastDocSet = null;
     }
@@ -156,7 +177,7 @@ export class MolatEditor extends ElementBase {
 
   /**
    * The schema for the element's own editor. Read when that editor is made (a new `doc` or `value`);
-   * a document that failed to load, or hasn't been edited yet, is loaded again with the new schema.
+   * the last document asked for is loaded again with the new schema while the editor is unedited.
    */
   get schema(): Schema | undefined {
     return this.#schema;
@@ -166,7 +187,8 @@ export class MolatEditor extends ElementBase {
     if (schema === this.#schema) return;
     this.#schema = schema;
     const source = this.#source;
-    if (source && (!source.isLoaded || this.#ownController?.doc === this.#ownInitialDoc)) this.#loadOwnDoc(source.doc);
+    // Unedited: no user work to lose. Once edited, a failed document stays failed.
+    if (source && (this.#ownController === null || this.#ownController.doc === this.#ownInitialDoc)) this.#loadOwnDoc(source.doc);
   }
 
   /** Read when the view mounts (a new controller, or joining the page); later changes wait for the next mount. */
@@ -198,12 +220,15 @@ export class MolatEditor extends ElementBase {
   }
 
   connectedCallback(): void {
-    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "schema"]);
-    const valueAttribute = this.#pendingValueAttribute;
-    this.#pendingValueAttribute = undefined;
-    if (valueAttribute !== undefined) this.value = valueAttribute;
-    // Set as properties, value wins over doc, as it would if set later.
-    adoptEarlyProperties(this, ["doc", "value", "controller"]);
+    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "schema", "doc", "value", "controller"]);
+    if (!this.#hasConnected) {
+      // The schema is in now, whatever order a framework set things in: load the last doc or value.
+      this.#hasConnected = true;
+      const source = this.#sourceBeforeConnect;
+      this.#sourceBeforeConnect = null;
+      if (source && "doc" in source) this.doc = source.doc;
+      else if (source) this.value = source.value;
+    }
     this.#mount();
   }
 
@@ -220,9 +245,7 @@ export class MolatEditor extends ElementBase {
 
   attributeChangedCallback(name: string, _old: string | null, value: string | null): void {
     if (name === "value") {
-      // Parsed HTML sets attributes before the element connects, and before a framework sets `schema`.
-      if (this.isConnected) this.value = value;
-      else this.#pendingValueAttribute = value;
+      this.value = value;
       return;
     }
     const surface = this.#view?.dom;
@@ -244,10 +267,8 @@ export class MolatEditor extends ElementBase {
 
   /** Gives the own editor `doc` (or an empty one). Returns false (after `molat-error`) when the engine refuses it. */
   #loadOwnDoc(doc: Doc | undefined): boolean {
-    const source = { doc, isLoaded: false };
-    this.#source = source;
+    this.#source = { doc };
     if (!this.#makeOwnEditor(doc)) return false;
-    source.isLoaded = true;
     this.#ownInitialDoc = this.#ownController!.doc;
     this.#lastReportedDoc = null;
     // The host replaced the content, so a change it hasn't been told about no longer matters.
@@ -258,7 +279,7 @@ export class MolatEditor extends ElementBase {
   #makeOwnEditor(doc?: Doc): boolean {
     let editor: EditorController;
     try {
-      editor = createEditor({ ...(doc ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
+      editor = createEditor({ ...(doc !== undefined ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
     } catch (error) {
       const { code, message } = error as { code?: unknown; message?: unknown };
       this.#fail(typeof code === "string" ? code : "invalid_value", typeof message === "string" ? message : "The document can't be loaded.");

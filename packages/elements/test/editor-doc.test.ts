@@ -165,7 +165,7 @@ describe("<molat-editor> with no controller", () => {
     element.value = "x".repeat(MAX_VALUE_LENGTH + 1);
     element.doc = { blocks: [{ id: "p1", type: "no-such-block" }] } as unknown as Doc;
     element.setAttribute("value", "[]");
-    expect(errors).toEqual(["invalid_value", "too_large", "schema_violation", "schema_violation"]);
+    expect(errors).toEqual(["invalid_value", "too_large", "schema_violation", "invalid_value"]);
     expect(shown(element)).toBe("kept");
   });
 
@@ -250,6 +250,8 @@ describe("<molat-editor> with no controller", () => {
     const count = Math.floor(MAX_VALUE_LENGTH / (block(999_999).length + 1)) - 1;
     const value = (first: string) => `{"blocks":[${Array.from({ length: count }, (_, i) => block(i)).join(",")}]}`.replace('"x"', `"${first}"`);
     const element = document.createElement("molat-editor");
+    document.body.append(element); // it loads documents once it has joined a page...
+    element.remove(); // ...and outside the page it loads without a view
     const errors: string[] = [];
     element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
     element.value = value("warm-up");
@@ -261,6 +263,67 @@ describe("<molat-editor> with no controller", () => {
     expect(next.length).toBeLessThanOrEqual(MAX_VALUE_LENGTH);
     expect(errors).toEqual([]);
     expect(element.doc!.blocks).toHaveLength(count);
+  });
+
+  it("resets to the first doc object when the host passes it again after reports", () => {
+    vi.useFakeTimers();
+    const initial = paragraphs("start");
+    const element = editor((element) => {
+      element.doc = initial;
+      element.docChangeDelay = 0;
+    });
+    element.addEventListener("molat-doc-change", (event) => (element.doc = event.detail.doc)); // setDoc
+    typeInto(element, "X");
+    vi.advanceTimersByTime(0);
+    element.doc = initial; // a reset button: setDoc(initial)
+    expect(shown(element)).toBe("start");
+  });
+
+  it("loads doc or value set before it joins the page with the schema, in whatever order they were set", () => {
+    const schema = createSchema({
+      ...defaultSchemaSpec,
+      blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
+      topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+    });
+    const callout: Doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "note" }] }] };
+    const errors: string[] = [];
+    const element = editor((element) => {
+      element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+      element.doc = callout; // React 19 sets props in JSX order
+      element.schema = schema;
+    });
+    expect(errors).toEqual([]);
+    expect(shown(element)).toBe("note");
+  });
+
+  it("loads whichever of a value attribute and a doc came last before it joined the page", () => {
+    const element = document.createElement("molat-editor");
+    element.setAttribute("value", JSON.stringify(paragraphs("attribute")));
+    element.doc = paragraphs("property");
+    document.body.append(element);
+    expect(shown(element)).toBe("property");
+  });
+
+  it("fails a value or doc that isn't a document object instead of showing an empty one", () => {
+    const element = editor((element) => (element.doc = paragraphs("kept")));
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    for (const value of ["null", "0", "false", '""', "[]"]) element.value = value;
+    for (const doc of ["", 0, false]) element.doc = doc as unknown as Doc;
+    expect(errors).toHaveLength(8);
+    expect(shown(element)).toBe("kept");
+  });
+
+  it("doesn't bring back a document that failed to load once the user has edited, when the schema changes", () => {
+    const element = editor((element) => (element.doc = paragraphs("A")));
+    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "B" }] }] } as Doc; // fails: no callout
+    typeInto(element, "!");
+    element.schema = createSchema({
+      ...defaultSchemaSpec,
+      blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
+      topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+    });
+    expect(shown(element)).toBe("!A");
   });
 
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
