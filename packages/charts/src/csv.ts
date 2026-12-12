@@ -45,7 +45,8 @@ const LF = 10;
 export function readCsv(text: string, options: CsvReadOptions = {}): Table {
   const delimiter = options.delimiter ?? sniffDelimiter(stripBom(text));
   const rows = readCsvRows(text, { ...options, delimiter });
-  return tableFromCells(rows, { ...options, preferredDecimal: options.preferredDecimal ?? (delimiter === ";" ? "," : ".") });
+  const maxCells = options.limits?.maxCells ?? DEFAULT_CSV_LIMITS.maxCells;
+  return tableFromCells(rows, { ...options, maxCells, preferredDecimal: options.preferredDecimal ?? (delimiter === ";" ? "," : ".") });
 }
 
 /** The rows of cells in CSV or TSV text, unchanged except for formula escapes the writer added. */
@@ -209,8 +210,13 @@ export interface CsvWriteOptions {
   newline?: "\r\n" | "\n";
 }
 
-/** CSV text for a table: a header row of column names, then one line per row. */
+/**
+ * CSV text for a table: a header row of column names, then one line per row. A table with decimal
+ * commas is written with semicolons, so readCsv reads its numbers the same way again.
+ */
 export function writeCsv(table: Table, options: CsvWriteOptions = {}): string {
+  const hasDecimalCommas = table.columns.some((column) => column.type !== "category" && column.decimal === ",");
+  options = { delimiter: hasDecimalCommas ? ";" : ",", ...options };
   const rows: string[][] = [table.columns.map((column) => column.name)];
   for (let r = 0; r < table.rowCount; r++) rows.push(table.columns.map((column) => column.cells[r] ?? ""));
   return writeCsvRows(rows, options);

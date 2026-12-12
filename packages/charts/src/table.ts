@@ -28,6 +28,10 @@ export interface NumericColumn extends ColumnBase {
   values: readonly (number | null)[];
   /** The currency symbol, for currency columns. */
   unit?: string;
+  /** Set when the numbers were written with a decimal comma ("1,5"). */
+  decimal?: ",";
+  /** Set when slash dates were read day first ("31/01/2024"). */
+  dayOrder?: "dmy";
 }
 
 /** A column of labels. */
@@ -52,7 +56,12 @@ export interface TableOptions {
   decimal?: DecimalSeparator | "auto";
   /** Which separator "auto" prefers when a column reads either way, such as "1,234". */
   preferredDecimal?: DecimalSeparator;
+  /** The most cells the table may hold once short rows are padded. */
+  maxCells?: number;
 }
+
+/** The default cap on a table's cells, padding included. */
+export const MAX_TABLE_CELLS = 10_000_000;
 
 const MAX_NAME_LENGTH = 200;
 
@@ -62,6 +71,10 @@ export function tableFromCells(rows: readonly (readonly string[])[], options: Ta
   let width = 0;
   for (const row of rows) width = Math.max(width, row.length);
   if (width === 0) throw new ChartError("empty_table", "The table has no columns.");
+  const maxCells = options.maxCells ?? MAX_TABLE_CELLS;
+  if (width * rows.length > maxCells) {
+    throw new ChartError("too_many_cells", `The table needs ${width * rows.length} cells once short rows are padded; the limit is ${maxCells}.`);
+  }
   const decimalOption = options.decimal ?? "auto";
   const preferred = options.preferredDecimal ?? ".";
 
@@ -85,7 +98,7 @@ export function inferColumn(name: string, cells: readonly string[], decimal: Dec
   if (first !== undefined) {
     // Each pass parses every cell once and stops at the first that does not fit.
     if (parseDateCell(first, "mdy") !== undefined || parseDateCell(first, "dmy") !== undefined) {
-      const order = dayOrderOf(cells.filter((_, i) => !missing[i]));
+      const order = dayOrderOf(cells.filter((_, i) => !missing[i]), preferred === "," ? "dmy" : "mdy");
       const values: (number | null)[] = [];
       let isDate = true;
       for (let i = 0; i < cells.length && isDate; i++) {
@@ -96,12 +109,12 @@ export function inferColumn(name: string, cells: readonly string[], decimal: Dec
           else values.push(time);
         }
       }
-      if (isDate) return { name, type: "date", cells, values };
+      if (isDate) return order === "dmy" ? { name, type: "date", cells, values, dayOrder: "dmy" } : { name, type: "date", cells, values };
     }
     const separators: DecimalSeparator[] = decimal === "auto" ? (preferred === "." ? [".", ","] : [",", "."]) : [decimal];
     for (const separator of separators) {
       const numeric = numericColumn(name, cells, missing, separator);
-      if (numeric) return numeric;
+      if (numeric) return separator === "," ? { ...numeric, decimal: "," } : numeric;
     }
   }
   return { name, type: "category", cells, values: cells.map((cell, i) => (missing[i] ? null : cell.trim())) };
@@ -136,7 +149,8 @@ function numericColumn(name: string, cells: readonly string[], missing: readonly
   return unit === undefined ? { name, type: kind, cells, values } : { name, type: kind, cells, values, unit };
 }
 
-function dayOrderOf(cells: readonly string[]): DayOrder {
+/** The day order of slash dates; ambiguous dates take the fallback, or day first when written with dots. */
+function dayOrderOf(cells: readonly string[], fallback: DayOrder): DayOrder {
   let dotted = false;
   for (const cell of cells) {
     const parts = slashDateParts(cell);
@@ -145,7 +159,7 @@ function dayOrderOf(cells: readonly string[]): DayOrder {
     if (parts[1] > 12) return "mdy";
     dotted ||= cell.includes(".");
   }
-  return dotted ? "dmy" : "mdy";
+  return dotted ? "dmy" : fallback;
 }
 
 /**
@@ -164,7 +178,11 @@ function looksLikeHeader(columnCells: readonly string[][], bodyColumns: readonly
   if (typed.length === 0) return new Set(named).size === named.length;
   const mismatched = typed.some(({ column, first }) => inferColumn("", [first], "auto").type !== column.type && !sameNumericFamily(column, first));
   if (mismatched) return true;
-  return typed.every(({ first }) => /^\s*[12]\d{3}\s*$/.test(first)) && new Set(typed.map(({ first }) => first.trim())).size === typed.length;
+  // Years over the value columns ("Country,2022,2023") name them: they rise, and a label column is named too.
+  const years = typed.map(({ first }) => (/^\s*(?:19|20)\d{2}\s*$/.test(first) ? Number(first) : NaN));
+  const isRising = years.every((year, i) => year > (i === 0 ? 0 : years[i - 1]!));
+  const hasNamedLabels = bodyColumns.some((column, c) => column.type === "category" && !isMissingCell(firsts[c]!));
+  return isRising && hasNamedLabels;
 }
 
 /** Whether a lone first cell reads as the column's kind, allowing "0" atop a currency column. */

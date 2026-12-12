@@ -60,6 +60,12 @@ describe("CSV reader", () => {
     expect(table.columns.map((column) => column.name)).toEqual(["Country", "2022", "2023"]);
   });
 
+  it("keeps the first row of headerless numbers that look like years", () => {
+    expect(readCsv("2019\n2020\n2021\n").rowCount).toBe(3);
+    expect(readCsv("Paris,1500,2300\nLyon,1200,1800\n").rowCount).toBe(2);
+    expect(readCsv("Country,2019,2021,2023\nFR,1,2,3\n").columns.map((column) => column.name)).toEqual(["Country", "2019", "2021", "2023"]);
+  });
+
   it("can be told whether there is a header", () => {
     expect(readCsv("a,b\nc,d", { header: false }).rowCount).toBe(2);
     expect(readCsv("1,2\n3,4", { header: true }).columns[0]!.name).toBe("1");
@@ -88,6 +94,11 @@ describe("column types", () => {
     expect(column(["12%", "4"]).type).toBe("category");
   });
 
+  it("reads ambiguous slash dates day first in semicolon files", () => {
+    expect(readCsv("Day;Value\n01/02/2024;1\n01/03/2024;2").columns[0]!.values).toEqual([Date.UTC(2024, 1, 1), Date.UTC(2024, 2, 1)]);
+    expect(readCsv("Day,Value\n01/02/2024,1\n01/03/2024,2").columns[0]!.values).toEqual([Date.UTC(2024, 0, 2), Date.UTC(2024, 0, 3)]);
+  });
+
   it("reads ISO, slash and month-name dates as UTC", () => {
     const iso = column(["2024-03-01", "2024-03-01T12:30:00Z", "2024-03-01T12:30+02:00", "2024-03"]) as NumericColumn;
     expect(iso.type).toBe("date");
@@ -98,8 +109,9 @@ describe("column types", () => {
     expect(column(["2024-02-30"]).type).toBe("category");
   });
 
-  it("reads missing values as null without changing the column type", () => {
+  it("reads missing values and spreadsheet error values as null without changing the column type", () => {
     expect(column(["1", "", "NA", "n/a", "-", "null", "3"]).values).toEqual([1, null, null, null, null, null, 3]);
+    expect(column(["1", "#DIV/0!", "#VALUE!", "#REF!", "#NUM!", "#NAME?", "#NULL!", "#N/A", "2"]).values).toEqual([1, null, null, null, null, null, null, null, 2]);
     expect(column(["", ""]).type).toBe("category");
   });
 
@@ -122,6 +134,12 @@ describe("CSV writer", () => {
     expect(readCsvRows(text)).toEqual([cells]);
   });
 
+  it("round-trips a semicolon file with decimal commas", () => {
+    const table = readCsv("Preis;Menge\n0,125;3\n0,250;4\n");
+    expect(table.columns[0]!.values).toEqual([0.125, 0.25]);
+    expect(readCsv(writeCsv(table), { header: true })).toEqual(table);
+  });
+
   it("round-trips a table through writeCsv and readCsv", () => {
     const table = readCsv('Region,Sales,Note\nNorth,"1,200",=A1\nSouth,,"multi\nline"\n');
     const again = readCsv(writeCsv(table), { header: true });
@@ -135,6 +153,9 @@ describe("CSV limits", () => {
     expect(codeOf(() => readCsv("a\n".repeat(10), { limits: { maxRows: 5 } }))).toBe("too_many_rows");
     expect(codeOf(() => readCsv("a,b,c,d", { limits: { maxColumns: 3 } }))).toBe("too_many_columns");
     expect(codeOf(() => readCsv("a,b\nc,d\ne,f", { limits: { maxCells: 5 } }))).toBe("too_many_cells");
+    // Short rows are padded to the widest one, so the cap counts the padded cells.
+    expect(codeOf(() => readCsv(`${",".repeat(9)}\n${"1\n".repeat(10)}`, { limits: { maxCells: 50 } }))).toBe("too_many_cells");
+    expect(codeOf(() => tableFromCells([Array.from({ length: 1_000 }, () => "a"), ...Array.from({ length: 20_000 }, () => ["1"])]))).toBe("too_many_cells");
     expect(codeOf(() => readCsv("abcdef", { limits: { maxCellLength: 5 } }))).toBe("cell_too_large");
     expect(codeOf(() => readCsv('"abc""def"', { limits: { maxCellLength: 5 } }))).toBe("cell_too_large");
     expect(codeOf(() => readCsv('a,"b\nc,d'))).toBe("unclosed_quote");

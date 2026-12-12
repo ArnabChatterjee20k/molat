@@ -16,7 +16,7 @@ export interface NumberCell {
 }
 
 const MAX_VALUE_LENGTH = 64;
-const MISSING = new Set(["", "na", "n/a", "nan", "null", "none", "-", "–", "—", "#n/a", "?"]);
+const MISSING = new Set(["", "na", "n/a", "nan", "null", "none", "-", "–", "—", "#n/a", "?", "#div/0!", "#value!", "#ref!", "#num!", "#name?", "#null!"]);
 const CURRENCY_SYMBOLS = "$€£¥₹₩₽₺₪฿₣";
 const LEADING_CURRENCY = new RegExp(`^[${CURRENCY_SYMBOLS}]`);
 const TRAILING_CURRENCY = new RegExp(`[${CURRENCY_SYMBOLS}]$`);

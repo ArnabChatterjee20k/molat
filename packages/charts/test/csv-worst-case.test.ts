@@ -31,6 +31,7 @@ const cases: { name: string; text: string; code?: string }[] = [
   { name: "one huge cell", text: "a".repeat(SIZE), code: "cell_too_large" },
   { name: "one huge quoted cell", text: `"${"a".repeat(SIZE)}"`, code: "cell_too_large" },
   { name: "deep quote escaping", text: `"${'""'.repeat(15_000)}"\n`.repeat(10) },
+  { name: "one wide row then many one-cell rows", text: `${",".repeat(999)}\n${"1\n".repeat(200_000)}`, code: "too_many_cells" },
   { name: "only quotes", text: '"'.repeat(SIZE) },
   { name: "only line breaks", text: "\r\n".repeat(SIZE / 2), code: "empty_table" },
   { name: "long digit runs in every cell", text: `a,b\n${`${"1".repeat(60)},${"9,".repeat(30)}\n`.repeat(2_000)}` },
