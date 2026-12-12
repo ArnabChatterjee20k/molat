@@ -5,6 +5,9 @@ export interface SharedSyncState {
   connection: ConnectionState;
   pendingChanges: number;
   lastSyncedAt: number | null;
+  /** The leader's running edit count and how far the server has confirmed it. */
+  editCount: number;
+  confirmedCount: number;
   /** For each tab, the number of its last edit the leader has applied: `[tabId, editNumber]`. */
   appliedEdits: [string, number][];
 }
@@ -85,6 +88,8 @@ export function isTabMessage(value: unknown): value is TabMessage {
         typeof state.connection === "string" &&
         connectionStates.has(state.connection) &&
         isCount(state.pendingChanges) &&
+        isCount(state.editCount) &&
+        isCount(state.confirmedCount) &&
         (state.lastSyncedAt === null || isCount(state.lastSyncedAt)) &&
         isAppliedEdits(state.appliedEdits)
       );

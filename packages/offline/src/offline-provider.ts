@@ -140,6 +140,8 @@ export class OfflineProvider {
   /** Called on every confirmation and connection change while `destroy` waits for the server. */
   private readonly confirmationWaiters = new Set<() => void>();
   private closing: Promise<void> | null = null;
+  /** Stored uncounted edits seen on load and not folded in by a save yet; counted as pending meanwhile. */
+  private unfoldedUncounted = 0;
   private isDestroyed = false;
 
   constructor(options: OfflineProviderOptions) {
@@ -199,7 +201,8 @@ export class OfflineProvider {
    */
   get pendingChanges(): number {
     if (this.leadership.isLeader) {
-      return Math.max(0, this.progress.editCount - this.progress.confirmedCount) + this.editsWhileTakingOver;
+      const counted = Math.max(0, this.progress.editCount - this.progress.confirmedCount);
+      return counted + this.editsWhileTakingOver + this.unfoldedUncounted;
     }
     const unseenOwnEdits = Math.max(0, this.ownEditCount - this.ownEditsAppliedByLeader);
     return (this.sharedState?.pendingChanges ?? 0) + unseenOwnEdits;
@@ -248,6 +251,8 @@ export class OfflineProvider {
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.connection?.stop();
     this.connection = null;
+    // Tell the other tabs the connection is gone, so their own close doesn't wait for it.
+    if (this.isLeading) this.broadcastState();
     clearTimeout(this.idleTimer);
     clearTimeout(this.progressTimer);
     clearTimeout(this.wholeStateTimer);
@@ -308,10 +313,11 @@ export class OfflineProvider {
 
   private async loadFromStore(): Promise<void> {
     if (!this.store) return;
-    const { updates, progress } = await this.store.load();
+    const { updates, progress, uncountedEdits } = await this.store.load();
     if (this.isDestroyed) return;
     this.recordCount = updates.length;
     this.progress = progress;
+    this.unfoldedUncounted = uncountedEdits;
     if (updates.length > 0) Y.applyUpdate(this.doc, Y.mergeUpdates(updates), storeOrigin);
   }
 
@@ -468,13 +474,31 @@ export class OfflineProvider {
   }
 
   /**
-   * Waits, at most `replyTimeoutMs`, until nothing this tab is responsible for is unconfirmed:
-   * - leading: the server confirmed every edit counted so far (other tabs' included), or it is not connected;
-   * - following: the leader reported applying this tab's edits and has none unconfirmed, or it is not connected.
-   * Returns at once when offline, or when this tab has nothing to wait for.
+   * Waits, at most `replyTimeoutMs`, until the edits counted when it is called are confirmed. Edits made
+   * meanwhile (in this tab or others) are still counted and sent, but not waited for, so a tab that keeps
+   * writing can't hold up a close.
+   * - leading: until the server confirms the leader's count as it was at the start, or it is not connected;
+   * - following: until the leader reports this tab's edits applied, then confirms its count as it was in that report.
+   * Returns at once when offline, when no leader is heard, or when this tab has nothing to wait for.
    */
   private async waitForConfirmation(): Promise<void> {
-    if (this.isConfirmed()) return;
+    const isConnected = (state: ConnectionState | undefined) => state === "open" || state === "syncing";
+    const leaderTarget = this.progress.editCount;
+    const ownTarget = this.ownEditCount;
+    let followerTarget: number | null = null;
+    const isConfirmed = (): boolean => {
+      if (this.isLeading) {
+        return !isConnected(this.connection?.currentState) || this.progress.confirmedCount >= leaderTarget;
+      }
+      // Taking over, or no leader heard: nobody can confirm; closing records this tab's edits as uncounted.
+      if (this.leadership.isLeader) return true;
+      const leader = this.sharedState;
+      if (ownTarget === 0 || !leader || !isConnected(leader.connection)) return true;
+      if (this.ownEditsAppliedByLeader < ownTarget) return false;
+      followerTarget ??= leader.editCount;
+      return leader.confirmedCount >= followerTarget;
+    };
+    if (isConfirmed()) return;
     if (this.isLeading) this.connection?.confirmNow();
     await new Promise<void>((resolve) => {
       const done = () => {
@@ -483,24 +507,11 @@ export class OfflineProvider {
         resolve();
       };
       const wake = () => {
-        if (this.isConfirmed()) done();
+        if (isConfirmed()) done();
       };
       const timer = setTimeout(done, this.timing.replyTimeoutMs);
       this.confirmationWaiters.add(wake);
     });
-  }
-
-  /** True when this tab can close without waiting: see `waitForConfirmation`. */
-  private isConfirmed(): boolean {
-    const isConnected = (state: ConnectionState | undefined) => state === "open" || state === "syncing";
-    if (this.isLeading) {
-      return !isConnected(this.connection?.currentState) || this.progress.confirmedCount >= this.progress.editCount;
-    }
-    // Taking over, or no leader heard: nobody can confirm; closing records this tab's edits as uncounted.
-    if (this.leadership.isLeader) return true;
-    const leader = this.sharedState;
-    if (this.ownEditCount === 0 || !leader || !isConnected(leader.connection)) return true;
-    return this.ownEditsAppliedByLeader >= this.ownEditCount && leader.pendingChanges === 0;
   }
 
   private wakeConfirmationWaiters(): void {
@@ -552,6 +563,8 @@ export class OfflineProvider {
         connection: this.connection?.currentState ?? "closed",
         pendingChanges: this.pendingChanges,
         lastSyncedAt: this.lastSyncedAt,
+        editCount: this.progress.editCount,
+        confirmedCount: this.progress.confirmedCount,
         appliedEdits: this.appliedEditsReport(),
       },
     });
@@ -699,8 +712,9 @@ export class OfflineProvider {
       .then(async () => {
         const folded = await store.saveProgress(progress);
         if (folded === 0) return;
-        // Now part of the stored count; count them here too, and have the server confirm them.
+        // Now part of the stored count; count them here instead, and have the server confirm them.
         this.progress.editCount += folded;
+        this.unfoldedUncounted = Math.max(0, this.unfoldedUncounted - folded);
         if (!this.isLeading) return;
         this.connection?.scheduleConfirmation();
         this.scheduleStateBroadcast();

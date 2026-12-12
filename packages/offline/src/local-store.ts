@@ -64,6 +64,8 @@ export interface LocalStoreOptions {
 export interface LoadedDocument {
   updates: Uint8Array[];
   progress: SyncProgress;
+  /** Edits closing tabs stored as uncounted, not yet folded into `progress.editCount`. */
+  uncountedEdits: number;
 }
 
 /** One document's updates in IndexedDB: appended as they happen and merged into one snapshot now and then. */
@@ -124,7 +126,7 @@ export class LocalStore {
   /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
   async load(): Promise<LoadedDocument> {
     const { records, record } = await this.readAll();
-    return { updates: await this.openAll(records), progress: progressOf(record) };
+    return { updates: await this.openAll(records), progress: progressOf(record), uncountedEdits: uncountedOf(record) };
   }
 
   /** Decrypts and checks every record. Throws "unreadable" for one that is malformed, tampered with or under another key. */

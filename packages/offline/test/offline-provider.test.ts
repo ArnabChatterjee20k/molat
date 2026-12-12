@@ -62,9 +62,9 @@ async function unusedPort(): Promise<number> {
   return port;
 }
 
-async function waitFor(check: () => boolean, what: string, timeoutMs = 5_000): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>, what: string, timeoutMs = 5_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -82,6 +82,25 @@ function type(provider: OfflineProvider, value: string): void {
 function serverText(server: TestServer, documentId: string): string {
   const doc = server.docs.get(documentId);
   return doc ? text(doc) : "";
+}
+
+/** The stored `uncountedEdits` of a document (0 when absent). */
+async function storedUncounted(setup: { databaseName: string; documentId: string }): Promise<number> {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(setup.databaseName);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    const record = await new Promise<{ uncountedEdits?: number } | undefined>((resolve, reject) => {
+      const get = db.transaction("documents").objectStore("documents").get(setup.documentId);
+      get.onsuccess = () => resolve(get.result);
+      get.onerror = () => reject(get.error);
+    });
+    return record?.uncountedEdits ?? 0;
+  } finally {
+    db.close();
+  }
 }
 
 async function reopenLocally(setup: { databaseName: string; documentId: string }, extra: Partial<OfflineProviderOptions> = {}) {
@@ -510,7 +529,9 @@ describe("OfflineProvider", () => {
     // Whatever happens, a clear that succeeds never loses an edit the server lacks.
     // The two edits are concurrent inserts at the start, so Yjs orders them by client id: either order.
     expect(["AB-edit", "B-editA"]).toContain(serverText(server, setup.documentId));
-    expect(outcome).toBe("cleared");
+    // The leader sends an edit made during its close but doesn't wait for it (a tab that keeps writing
+    // can't hold up a close), so it may still be stored as pending: the clear may refuse, never lose it.
+    expect(["cleared", "pending-changes"]).toContain(outcome);
   });
 
   it("lets a follower sign out right after typing: its destroy waits for the leader's confirmation", async () => {
@@ -548,6 +569,114 @@ describe("OfflineProvider", () => {
     await waitFor(() => reopened.isLeader && reopened.status === "offline", "reopened");
     await waitFor(() => reopened.pendingChanges === 1, "the edit counted as pending", 1_000);
     expect(text(reopened.doc)).toBe("only on this device");
+  });
+
+  it("counts edits another tab stored as uncounted from the moment a new leader takes over", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const url = `ws://127.0.0.1:${port}`;
+    // A tab that never leads and never hears a leader: closing stores its edits as uncounted.
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const lone = open({ ...setup, url, platform: { locks: neverGranted } });
+    await lone.whenLoaded;
+    type(lone, "1");
+    type(lone, "2");
+    type(lone, "3");
+    await closeProvider(lone);
+
+    // Hold the new leader's first save, so the takeover window stays open.
+    const { LocalStore } = await import("../src/local-store.ts");
+    const prototype = LocalStore.prototype;
+    const original = prototype.saveProgress;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    prototype.saveProgress = async function (this: typeof prototype, progress) {
+      await gate;
+      return original.call(this, progress);
+    };
+    restorers.push(() => {
+      prototype.saveProgress = original;
+      release();
+    });
+    const leader = open({ ...setup, url, platform: { isOnline: () => false } });
+    await leader.whenLoaded;
+    await waitFor(() => leader.isLeader && leader.status === "offline", "leader");
+    expect(leader.pendingChanges).toBe(3);
+    // The answer to clearLocalCopy's question is right too.
+    await expect(clearLocalCopy("all", { databaseName: setup.databaseName })).rejects.toMatchObject({ code: "pending-changes" });
+    // Once the save folds them in, they are counted once, not twice.
+    release();
+    await waitFor(async () => (await storedUncounted(setup)) === 0, "the fold");
+    expect(leader.pendingChanges).toBe(3);
+  });
+
+  it("waits only for the edits counted when the leader's close starts", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const timing = { ...fastTiming, confirmDelayMs: 50, replyTimeoutMs: 3_000 };
+    const leader = open({ ...setup, url: server.url, timing });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    type(leader, "L");
+    // Something keeps writing: each confirmation is followed at once by another edit.
+    let isClosing = false;
+    let isTyping = false;
+    let extra = 0;
+    leader.onChange(() => {
+      if (!isClosing || isTyping || extra >= 5_000) return;
+      extra += 1;
+      isTyping = true;
+      type(leader, ".");
+      isTyping = false;
+    });
+    isClosing = true;
+    const started = Date.now();
+    await leader.destroy();
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(serverText(server, setup.documentId)).toContain("L");
+  });
+
+  it("waits only for the follower's own edits from when its close starts", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const timing = { ...fastTiming, confirmDelayMs: 50, replyTimeoutMs: 3_000 };
+    const leader = open({ ...setup, url: server.url, timing });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url: server.url, timing, platform: { locks: neverGranted } });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    type(follower, "F");
+    let isClosing = false;
+    let isTyping = false;
+    let extra = 0;
+    follower.onChange(() => {
+      if (!isClosing || isTyping || extra >= 5_000) return;
+      extra += 1;
+      isTyping = true;
+      type(follower, ".");
+      isTyping = false;
+    });
+    isClosing = true;
+    const started = Date.now();
+    await follower.destroy();
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(serverText(server, setup.documentId)).toContain("F");
+  });
+
+  it("closes a follower at once once the leader has closed, keeping its edits counted", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const timing = { ...fastTiming, replyTimeoutMs: 3_000 };
+    const leader = open({ ...setup, url: server.url, timing });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url: server.url, timing, platform: { locks: neverGranted } });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    await leader.destroy();
+    type(follower, "after the leader left");
+    const started = Date.now();
+    await follower.destroy();
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(await storedUncounted(setup)).toBe(1);
   });
 
   it("makes a second destroy call wait as long as the first", async () => {
@@ -635,7 +764,8 @@ describe("OfflineProvider", () => {
     const port = await unusedPort();
     const first = open({ ...setup, url: `ws://127.0.0.1:${port}` });
     await first.whenLoaded;
-    await waitFor(() => first.isLeader, "leader");
+    // Leading, not just holding the lock: the takeover has loaded the stored counts.
+    await waitFor(() => first.isLeader && first.status === "offline", "leader");
     type(first, "1");
     type(first, "2");
     type(first, "3");
@@ -643,7 +773,8 @@ describe("OfflineProvider", () => {
     await closeProvider(first);
 
     const second = open({ ...setup, url: `ws://127.0.0.1:${port}` });
-    await waitFor(() => second.isLeader, "leader");
+    await second.whenLoaded;
+    await waitFor(() => second.isLeader && second.status === "offline", "leader");
     expect(second.pendingChanges).toBe(3);
     const server = await serve({ port });
     await waitFor(() => second.status === "synced", "synced");
