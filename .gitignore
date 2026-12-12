@@ -3,3 +3,7 @@ dist/
 .env
 .env.*
 .claude/settings.local.json
+
+# Local-only planning files (kept out of the repo)
+/board/
+/docs/PLAN.md

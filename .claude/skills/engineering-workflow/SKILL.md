@@ -9,7 +9,7 @@ The goal is not to open a PR. The goal is to do the thing correctly. More code i
 
 ## 1. Task queue: track, pick, delegate
 
-- Track all work on the **file-based board** in `board/` (see `board/README.md`). Anything you need to do or keep track of goes there as an issue file. The user may waive this for a task; follow that.
+- Track all work on the **file-based board**. It lives outside git (the coordinator gives you its path) and is never committed. Anything you need to do or keep track of goes there as an issue file. The user may waive this for a task; follow that.
 - One issue = one unit of work: one PR, finding or problem, with its description and solution attached.
 - Split big tasks into sub-issues that name their parent in `parent:`.
 - Before filing, check whether the issue already exists. If it does, reference it instead of filing a duplicate.
@@ -74,7 +74,7 @@ A rename is done only when it covers every call site, doc, test name and the PR 
 
 The description explains the change to a reviewer who has not read the code. Start with "Stacked on #<n>." when the PR is stacked. Then these sections, skipping any that do not apply:
 
-- **Issue / Description**: what is wrong or missing, and the board issue (`board/issues/NNNN-….md`).
+- **Issue / Description**: what is wrong or missing, and the board issue id.
 - **Solution**: what changed and why this approach.
 - **Schema**: every database or storage schema change: attributes, indexes, migrations, whether a migration can run twice safely.
 - **Interfaces**: every new class, interface or public function: where it lives (short file tree), its signature, a short usage example, and how a future implementation plugs in when that's the point of it.

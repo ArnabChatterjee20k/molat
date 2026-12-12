@@ -1,6 +1,6 @@
 # AGENTS.md: how to work in the Molat repo
 
-Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. The plan is in `docs/PLAN.md`. Read §0, §1 and the section your task touches before you start.
+Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. The product plan and the task board are kept outside git. The coordinator gives you their paths in your brief; read the plan sections your task touches before you start. Never commit them.
 
 ## Hard rules
 
@@ -9,7 +9,7 @@ Molat is a rich-text editing platform: our own editor engine, UI built from ui-s
 3. **The engine has no DOM and no framework.** `packages/engine` runs in Node, Bun, workers and browsers. Anything that touches the DOM goes in `packages/view` or `packages/elements`.
 4. **The contract is in `packages/engine/src/{model,operation,schema,editor-state}.ts`.** If you need to change it, say so in your PR under "Interfaces" and explain why. Don't change it quietly.
 5. **Follow the engineering workflow** in `.claude/skills/engineering-workflow/SKILL.md`: one issue, one branch, one PR, tests with every change, red → green for every bug fix.
-6. **UI follows the design rules** in `docs/PLAN.md` §6 (Emil Kowalski's design-engineering rules): no animation on keyboard-triggered UI, popovers grow from their trigger, animate only `transform` and `opacity`, never `transition: all`, honor `prefers-reduced-motion`.
+6. **UI follows Emil Kowalski's design-engineering rules**: no animation on keyboard-triggered UI, popovers grow from their trigger, animate only `transform` and `opacity`, never `transition: all`, honor `prefers-reduced-motion`.
 
 ## Layout
 
@@ -21,7 +21,6 @@ packages/elements   <molat-editor> and the toolbar, menus and popovers built on 
 packages/sync       Yjs ↔ document binding, presence
 apps/server         molat-server: collaboration rooms, persistence (Postgres + MinIO/S3), REST, MCP
 apps/playground     Vite app with every feature, for manual testing and demos
-board/              the file-based task board (see board/README.md)
 ```
 
 ## Commands
