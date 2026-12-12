@@ -113,7 +113,8 @@ const defaultTextCapacity = 128;
 /**
  * Binds a Y.Doc to an editor. The editor's Doc must equal `readDoc(ydoc)` at this moment.
  * Local changes go in through `applyOperations`; every other change to the Y.Doc comes out as
- * a transaction (`addToHistory: false`) through `onRemoteTransaction`.
+ * a transaction (`addToHistory: false`) through `onRemoteTransaction`; apply it with
+ * `applyTransaction(state, transaction, { origin: "remote" })`.
  */
 export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const entries = blocksOf(ydoc);
