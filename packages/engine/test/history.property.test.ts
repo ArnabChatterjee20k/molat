@@ -150,18 +150,32 @@ describe("history performance", () => {
           const block = r.pick(blocks);
           const offset = r.int(textOf(block).length);
           const roll = r.int(9);
-          if (roll <= 3) {
+          if (roll === 0) {
+            // A step away from the caret: the user adds a block at the end with the caret elsewhere.
+            const caret = { blockId: block.id, offset };
+            state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
+            const block2 = { id: `u${i}`, type: "paragraph", content: [{ text: "u" }] };
+            state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: state.doc.blocks.length, block: block2 }], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }, { time }));
+          } else if (roll <= 3) {
             const caret = { blockId: block.id, offset };
             state = must(applyTransaction(state, { ops: [], actor: user, selectionAfter: { kind: "text", anchor: caret, head: caret } }));
             const command = r.pick(["insertText", "insertText", "deleteBackward", "deleteForward", "splitBlock"] as const);
             const result = runCommand(state, command, command === "insertText" ? { text: r.pick(["a", "b", "cd"]) } : undefined, user, { time });
             if (result.ok) state = result.value.state;
+          } else if (roll === 6 && textOf(block).length > offset) {
+            // The agent removes a range, which collapses positions inside it until it is undone.
+            const length = 1 + r.int(textOf(block).length - offset - 1);
+            state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: block.id, offset, length }], actor: agent }, { time }));
           } else if (roll <= 6) {
             const letter = String.fromCharCode(65 + (i % 26));
             const ops = r.chance(0.8)
               ? [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }]
               : [{ type: "insert_inline" as const, blockId: block.id, offset, inlines: [{ text: letter }] }, { type: "split_block" as const, blockId: block.id, offset, newBlockId: `s${i}` }];
             state = must(applyTransaction(state, { ops, actor: agent }, { time }));
+          } else if (roll === 9 && r.chance(0.5)) {
+            // The agent undoes its own last step, so later links mirror each other.
+            const undone = undo(state, agent, { time });
+            if (undone.ok) state = undone.value.state;
           } else {
             state = both(roll === 7 ? "undo" : "redo") ?? state;
           }

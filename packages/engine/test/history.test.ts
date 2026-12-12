@@ -231,3 +231,17 @@ describe("expectedBlocks", () => {
     expect(applyTransaction(state, { ops: [insert], actor: agent, expectedBlocks: { [ROOT_KEY]: topLevelHash(state.doc) } }).ok).toBe(true);
   });
 });
+
+describe("undo of a step nothing touched, after others undid their own edits", () => {
+  it("restores the caret that another actor's removal and undo carried away and back", () => {
+    let state = createState({
+      doc: { blocks: [{ id: "p0", type: "paragraph", content: [{ text: "abcdefghij" }] }] },
+      selection: { kind: "text", anchor: { blockId: "p0", offset: 5 }, head: { blockId: "p0", offset: 5 } },
+    });
+    state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "new", type: "paragraph", content: [] } }], actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "p0", offset: 2, length: 6 }], actor: agent }, { time: 1000 })).state;
+    state = must(undo(state, agent, { time: 2000 })).state;
+    state = must(undo(state, ann, { time: 3000 })).state;
+    expect(show(state)).toBe("<p>abcde|fghij</p>");
+  });
+});

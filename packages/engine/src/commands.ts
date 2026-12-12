@@ -856,10 +856,12 @@ function replayUnmapped(
     }
   }
   // The step and its inverses cancel out, so the selection before the step only needs to follow
-  // the later edits. No recovery can be used on the way (nothing later mirrors them), and the work
-  // is bounded: past it the caret goes where finishing the draft puts it.
+  // the later edits. Only recoveries for later links that are themselves undone or redone later on
+  // can be used, and the work is bounded: past it the caret goes where finishing the draft puts it.
   const before = step.selection;
-  const mapped = before.kind === "text" ? withReplayLimits(new Set(), REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(later).result())) : null;
+  const willReturn = new Set<number>();
+  for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
+  const mapped = before.kind === "text" ? withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(later).result())) : null;
   const [anchor, head] = mapped ?? [];
   const selection: Selection | null = step.selection.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : step.selection;
   return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
