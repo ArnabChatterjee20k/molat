@@ -1,0 +1,434 @@
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+import type { WebSocketConstructor } from "./platform.ts";
+
+/** Message tags on the wire, as molat-server reads them: a varUint tag, then the y-protocols payload. */
+export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
+
+/** The largest message, update or state vector accepted from the server or another tab. */
+export const maxMessageBytes = 64 * 1024 * 1024;
+
+/** Deepest nesting accepted in a presence state; deeper JSON would overflow the stack when re-encoded. */
+const maxPresenceDepth = 64;
+
+/** Close codes molat-server sends besides the standard ones. */
+export const closeCode = { malformedMessage: 4400, authorizationExpired: 4401, readOnly: 4403 } as const;
+
+/** Where a token comes from. A function is called before every connection attempt, so it can refresh. */
+export type TokenSource = string | (() => string | Promise<string>);
+
+/**
+ * - `idle`: created, not started.
+ * - `connecting`: opening a socket (or fetching a token for it).
+ * - `syncing`: open, the first exchange with the server isn't confirmed yet.
+ * - `open`: the server has everything we had when we connected.
+ * - `waiting`: closed, a retry is scheduled.
+ * - `paused`: closed because the host is offline; `resume` connects again.
+ * - `refused`: the server refused this client for good (read-only); no retries.
+ * - `closed`: stopped on purpose; final.
+ *
+ * `start` and `resume` connect from idle, waiting or paused. `pause` works from any state but refused and closed.
+ */
+export type ConnectionState = "idle" | "connecting" | "syncing" | "open" | "waiting" | "paused" | "refused" | "closed";
+
+export interface ConnectionTiming {
+  /** First retry delay; doubles per failed attempt, with jitter. */
+  initialRetryDelayMs: number;
+  maxRetryDelayMs: number;
+  /** With nothing heard from the server for this long, ask it for a reply. */
+  heartbeatIntervalMs: number;
+  /** A request the server hasn't answered in this long means the connection is dead. */
+  replyTimeoutMs: number;
+  /** Edits are confirmed in batches: one round trip after this long. */
+  confirmDelayMs: number;
+}
+
+export interface ServerConnectionOptions extends ConnectionTiming {
+  /** Server base URL (ws: or wss:). The document is served at `<url>/collab/<documentId>`. */
+  url: string;
+  documentId: string;
+  token: TokenSource | undefined;
+  doc: Y.Doc;
+  awareness: awarenessProtocol.Awareness;
+  WebSocket: WebSocketConstructor;
+  /** Origin given to updates and presence that came from the server. */
+  serverOrigin: unknown;
+  /** The edit count to confirm: every edit up to it has been applied to `doc`. */
+  editCount(): number;
+  /** The awareness client ids of this browser's tabs, re-announced on every new connection. */
+  localAwarenessClients(): number[];
+  onConfirmed(editCount: number): void;
+  onState(state: ConnectionState): void;
+  /** Presence from the server, as received, for other tabs. */
+  onRemoteAwareness(update: Uint8Array): void;
+}
+
+/** A WebSocket to molat-server for one document that reconnects until stopped. */
+export class ServerConnection {
+  private readonly options: ServerConnectionOptions;
+  private socket: WebSocket | null = null;
+  private state: ConnectionState = "idle";
+  private failedAttempts = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+  private replyTimer: ReturnType<typeof setTimeout> | undefined;
+  private confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  /** One entry per sync step 1 we sent; the server answers each with one step 2, in order. Null marks the handshake. */
+  private awaitingReplies: (number | null)[] = [];
+  private lastHeardAt = 0;
+  private hasAnsweredServer = false;
+  /** Bumped per socket, so events from an old socket are ignored. */
+  private generation = 0;
+
+  constructor(options: ServerConnectionOptions) {
+    this.options = options;
+  }
+
+  get currentState(): ConnectionState {
+    return this.state;
+  }
+
+  start(): void {
+    if (this.canConnect()) void this.connect();
+  }
+
+  /** Connects now, skipping any backoff, e.g. when the network comes back. No-op while connected or connecting. */
+  resume(): void {
+    if (!this.canConnect()) return;
+    this.failedAttempts = 0;
+    void this.connect();
+  }
+
+  /** Closes the socket until `resume` (the host reports it is offline). */
+  pause(): void {
+    if (this.state === "closed" || this.state === "refused") return;
+    this.closeSocket();
+    this.setState("paused");
+  }
+
+  stop(): void {
+    this.closeSocket();
+    this.setState("closed");
+  }
+
+  private canConnect(): boolean {
+    return this.state === "idle" || this.state === "waiting" || this.state === "paused";
+  }
+
+  sendUpdate(update: Uint8Array): void {
+    // Before the server has joined us, edits wait: the step 2 we answer its step 1 with carries them, merged.
+    if (!this.isOpen() || !this.hasAnsweredServer) return;
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    syncProtocol.writeUpdate(encoder, update);
+    this.send(encoding.toUint8Array(encoder));
+    this.scheduleConfirmation();
+  }
+
+  sendAwareness(update: Uint8Array): void {
+    if (!this.isOpen() || !this.hasAnsweredServer) return;
+    this.send(awarenessMessage(update));
+  }
+
+  /** Asks the server to confirm every edit so far right away, skipping the batching delay. */
+  confirmNow(): void {
+    if (!this.isOpen() || !this.hasAnsweredServer) return;
+    clearTimeout(this.confirmTimer);
+    this.confirmTimer = undefined;
+    this.requestReply(this.options.editCount());
+  }
+
+  /** Asks the server to confirm edits soon. */
+  scheduleConfirmation(): void {
+    if (!this.isOpen() || !this.hasAnsweredServer || this.confirmTimer) return;
+    this.confirmTimer = setTimeout(() => {
+      this.confirmTimer = undefined;
+      this.requestReply(this.options.editCount());
+    }, this.options.confirmDelayMs);
+  }
+
+  private async connect(): Promise<void> {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    const generation = ++this.generation;
+    this.setState("connecting");
+    let url: string;
+    try {
+      url = documentUrl(this.options.url, this.options.documentId, await resolveToken(this.options.token));
+    } catch {
+      if (generation === this.generation) this.scheduleRetry();
+      return;
+    }
+    if (generation !== this.generation) return;
+    let socket: WebSocket;
+    try {
+      socket = new this.options.WebSocket(url);
+    } catch {
+      this.scheduleRetry();
+      return;
+    }
+    socket.binaryType = "arraybuffer";
+    this.socket = socket;
+    socket.onopen = () => {
+      if (generation === this.generation) this.onOpen();
+    };
+    socket.onmessage = (event: MessageEvent) => {
+      if (generation === this.generation && event.data instanceof ArrayBuffer) this.onMessage(new Uint8Array(event.data));
+    };
+    socket.onclose = (event: CloseEvent) => {
+      if (generation === this.generation) this.onClose(event.code);
+    };
+    socket.onerror = () => {
+      // A close event always follows; handled there.
+    };
+  }
+
+  private onOpen(): void {
+    this.setState("syncing");
+    this.lastHeardAt = Date.now();
+    this.hasAnsweredServer = false;
+    this.awaitingReplies = [];
+    this.requestReply(null);
+    this.heartbeatTimer = setInterval(() => {
+      const isQuiet = Date.now() - this.lastHeardAt >= this.options.heartbeatIntervalMs;
+      if (this.hasAnsweredServer && this.awaitingReplies.length === 0 && isQuiet) {
+        this.requestReply(this.options.editCount());
+      }
+    }, Math.max(1, Math.floor(this.options.heartbeatIntervalMs / 2)));
+  }
+
+  private onMessage(message: Uint8Array): void {
+    this.lastHeardAt = Date.now();
+    try {
+      if (message.byteLength > maxMessageBytes) throw new Error("message too large");
+      const decoder = decoding.createDecoder(message);
+      const type = decoding.readVarUint(decoder);
+      if (type === messageType.sync) this.onSyncMessage(decoder);
+      else if (type === messageType.awareness) this.onAwarenessMessage(decoding.readVarUint8Array(decoder));
+      // Other tags (e.g. a future one) are ignored, as y-protocols peers do.
+    } catch {
+      // A message we can't read: reconnect and let the handshake repair the state.
+      this.socket?.close(closeCode.malformedMessage, "malformed message");
+    }
+  }
+
+  /** Throws on anything malformed; the caller drops the connection. */
+  private onSyncMessage(decoder: decoding.Decoder): void {
+    const syncType = decoding.readVarUint(decoder);
+    const payload = decoding.readVarUint8Array(decoder);
+    const { doc, serverOrigin } = this.options;
+    if (syncType === syncProtocol.messageYjsSyncStep1) {
+      // The server's state vector: send everything it lacks, then ask it to confirm.
+      const update = Y.encodeStateAsUpdate(doc, readStateVector(payload));
+      this.send(syncMessage(syncProtocol.messageYjsSyncStep2, update));
+      this.hasAnsweredServer = true;
+      this.announcePresence();
+      this.requestReply(this.options.editCount());
+    } else if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
+      applyRemoteUpdate(doc, payload, serverOrigin);
+      if (syncType === syncProtocol.messageYjsSyncStep2) this.onReply();
+    } else {
+      throw new Error("unknown sync message");
+    }
+  }
+
+  private onAwarenessMessage(update: Uint8Array): void {
+    awarenessUpdateClients(update);
+    awarenessProtocol.applyAwarenessUpdate(this.options.awareness, update, this.options.serverOrigin);
+    this.options.onRemoteAwareness(update);
+  }
+
+  /** Sends this browser's tabs' presence; the server drops a connection's presence when it closes. */
+  private announcePresence(): void {
+    const states = this.options.awareness.getStates();
+    const clients = this.options.localAwarenessClients().filter((id) => states.has(id));
+    if (clients.length > 0) this.send(awarenessMessage(awarenessProtocol.encodeAwarenessUpdate(this.options.awareness, clients)));
+  }
+
+  /** The server answered our oldest sync step 1, so it has applied everything we sent before it. */
+  private onReply(): void {
+    const confirmed = this.awaitingReplies.shift();
+    clearTimeout(this.replyTimer);
+    this.replyTimer = undefined;
+    if (this.awaitingReplies.length > 0) this.startReplyTimer();
+    if (confirmed === undefined || confirmed === null) return;
+    if (this.state === "syncing") {
+      this.failedAttempts = 0;
+      this.setState("open");
+    }
+    this.options.onConfirmed(confirmed);
+  }
+
+  private onClose(code: number): void {
+    this.socket = null;
+    this.clearSessionTimers();
+    if (this.state === "closed" || this.state === "refused" || this.state === "paused") return;
+    if (code === closeCode.readOnly) {
+      this.setState("refused");
+      return;
+    }
+    // An expired token is refreshed on the next attempt, so retry at once the first time.
+    if (code === closeCode.authorizationExpired && this.failedAttempts === 0) {
+      this.failedAttempts = 1;
+      void this.connect();
+      return;
+    }
+    this.scheduleRetry();
+  }
+
+  private requestReply(editCount: number | null): void {
+    if (!this.isOpen()) return;
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    syncProtocol.writeSyncStep1(encoder, this.options.doc);
+    this.awaitingReplies.push(editCount);
+    this.send(encoding.toUint8Array(encoder));
+    if (!this.replyTimer) this.startReplyTimer();
+  }
+
+  private startReplyTimer(): void {
+    this.replyTimer = setTimeout(() => {
+      // No answer: the connection is dead even if the socket hasn't noticed.
+      this.replyTimer = undefined;
+      const socket = this.socket;
+      this.generation += 1;
+      this.socket = null;
+      socket?.close();
+      this.onClose(1006);
+    }, this.options.replyTimeoutMs);
+  }
+
+  private scheduleRetry(): void {
+    this.setState("waiting");
+    const ceiling = Math.min(this.options.maxRetryDelayMs, this.options.initialRetryDelayMs * 2 ** this.failedAttempts);
+    this.failedAttempts += 1;
+    // Half fixed, half random, so many clients don't all reconnect in the same instant after an outage.
+    const delay = ceiling / 2 + Math.random() * (ceiling / 2);
+    this.retryTimer = setTimeout(() => void this.connect(), delay);
+  }
+
+  private send(message: Uint8Array): void {
+    if (this.isOpen()) this.socket!.send(message);
+  }
+
+  private isOpen(): boolean {
+    return this.socket !== null && this.socket.readyState === 1;
+  }
+
+  private closeSocket(): void {
+    this.generation += 1;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    this.clearSessionTimers();
+    const socket = this.socket;
+    this.socket = null;
+    if (socket && socket.readyState <= 1) socket.close();
+  }
+
+  private clearSessionTimers(): void {
+    clearInterval(this.heartbeatTimer);
+    clearTimeout(this.replyTimer);
+    clearTimeout(this.confirmTimer);
+    this.heartbeatTimer = undefined;
+    this.replyTimer = undefined;
+    this.confirmTimer = undefined;
+    this.awaitingReplies = [];
+    this.hasAnsweredServer = false;
+  }
+
+  private setState(state: ConnectionState): void {
+    if (this.state === state) return;
+    this.state = state;
+    this.options.onState(state);
+  }
+}
+
+function syncMessage(syncType: number, payload: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.sync);
+  encoding.writeVarUint(encoder, syncType);
+  encoding.writeVarUint8Array(encoder, payload);
+  return encoding.toUint8Array(encoder);
+}
+
+/** Checks a state vector from outside this tab, throwing on anything malformed. */
+export function readStateVector(bytes: Uint8Array): Uint8Array {
+  const decoder = decoding.createDecoder(bytes);
+  for (let count = decoding.readVarUint(decoder); count > 0; count--) {
+    decoding.readVarUint(decoder); // client
+    decoding.readVarUint(decoder); // clock
+  }
+  if (decoding.hasContent(decoder)) throw new Error("trailing bytes in state vector");
+  return bytes;
+}
+
+/**
+ * Applies an update from outside this tab. It is fully decoded first (linear in its size),
+ * so a malformed one throws before anything is applied.
+ */
+export function applyRemoteUpdate(doc: Y.Doc, update: Uint8Array, origin: unknown): void {
+  if (update.byteLength > maxMessageBytes) throw new Error("update too large");
+  Y.decodeUpdate(update);
+  Y.applyUpdate(doc, update, origin);
+}
+
+/**
+ * The client ids a presence update is about. Throws on malformed input, trailing bytes,
+ * a state that isn't JSON, or one nested deeper than `maxPresenceDepth`, before anything is applied.
+ */
+export function awarenessUpdateClients(update: Uint8Array): number[] {
+  if (update.byteLength > maxMessageBytes) throw new Error("presence update too large");
+  const decoder = decoding.createDecoder(update);
+  const ids: number[] = [];
+  for (let count = decoding.readVarUint(decoder); count > 0; count--) {
+    ids.push(decoding.readVarUint(decoder));
+    decoding.readVarUint(decoder); // clock
+    const state = decoding.readVarString(decoder);
+    if (jsonDepth(state) > maxPresenceDepth) throw new Error("presence state nested too deeply");
+    JSON.parse(state);
+  }
+  if (decoding.hasContent(decoder)) throw new Error("trailing bytes in presence update");
+  return ids;
+}
+
+/** The deepest bracket nesting in a JSON text, in one pass without recursion. */
+function jsonDepth(text: string): number {
+  let depth = 0;
+  let deepest = 0;
+  let isInString = false;
+  for (let i = 0; i < text.length; i++) {
+    const char = text.charCodeAt(i);
+    if (isInString) {
+      if (char === 0x5c) i++; // backslash: skip the escaped character
+      else if (char === 0x22) isInString = false;
+    } else if (char === 0x22) {
+      isInString = true;
+    } else if (char === 0x5b || char === 0x7b) {
+      deepest = Math.max(deepest, ++depth);
+    } else if (char === 0x5d || char === 0x7d) {
+      depth--;
+    }
+  }
+  return deepest;
+}
+
+function awarenessMessage(update: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.awareness);
+  encoding.writeVarUint8Array(encoder, update);
+  return encoding.toUint8Array(encoder);
+}
+
+async function resolveToken(token: TokenSource | undefined): Promise<string | undefined> {
+  return typeof token === "function" ? await token() : token;
+}
+
+/** `<base>/collab/<documentId>`, with the token as a query parameter (browsers can't set WebSocket headers). */
+export function documentUrl(base: string, documentId: string, token: string | undefined): string {
+  const url = new URL(`collab/${encodeURIComponent(documentId)}`, base.endsWith("/") ? base : `${base}/`);
+  if (token !== undefined) url.searchParams.set("token", token);
+  return url.toString();
+}
