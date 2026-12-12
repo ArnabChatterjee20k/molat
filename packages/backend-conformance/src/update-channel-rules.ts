@@ -215,6 +215,7 @@ const cursorForward: UpdateRule = {
     const follower = new Replica(await succeeds(subject.open(documentId, "editor"), "open", context.timeoutMs));
     // The contract lets loadSince(c) also return updates c covers, so one call may return more than the call before
     // (say, after the backend compacted on its own side). A cursor that moves backwards returns more on every call.
+    // Out of reach from outside: a cursor that swings back and forth (all, nothing, all) looks like allowed re-returns.
     let cursor: string | null = null;
     let previous: number | null = null;
     let growth = 0;
