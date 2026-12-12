@@ -74,6 +74,8 @@ export const embedBlock = defineBlock({
     const url = urlOf(block);
     return url === null ? [] : [{ text: url, marks: [{ type: "link", attrs: { href: url } }] }];
   },
+  // In the slash menu: "/embed" asks for the URL, then runs insertEmbed with it.
+  menu: { label: "Embed", keywords: ["video", "youtube", "tweet", "link", "url"], icon: "▶", command: "insertEmbed", input: { name: "url", label: "Paste a link" } },
   commands: {
     /** Inserts an embed for `url` after the block holding the selection (or after `after`, a block id). */
     insertEmbed: (context, args) => {
