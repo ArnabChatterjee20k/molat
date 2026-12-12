@@ -141,10 +141,13 @@ describe("history performance", () => {
       fc.property(fc.integer(), fc.integer({ min: 1, max: 30 }), checkDirectPathMatchesMapped),
       {
         numRuns: propertyRuns(),
-        // Counterexamples found by the property, kept as fixed cases (#200, #201).
+        // Counterexamples found by the property, kept as fixed cases (#200, #201, #214).
         examples: [
           [98483612, 6],
           [-1448883599, 7],
+          [-2142416010, 20],
+          [-118475777, 16],
+          [-1061194006, 15],
         ],
       },
     );
