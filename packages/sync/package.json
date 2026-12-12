@@ -1,0 +1,17 @@
+{
+  "name": "@molat/sync",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Keeps a Molat Doc and a Yjs Y.Doc in step, plus presence and remote cursors.",
+  "exports": { ".": "./src/index.ts" },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/engine": "*",
+    "yjs": "^13.6.0",
+    "y-protocols": "^1.0.6"
+  },
+  "devDependencies": {
+    "fast-check": "^4.0.0"
+  }
+}
