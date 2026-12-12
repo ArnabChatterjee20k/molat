@@ -1,0 +1,82 @@
+// Replicas of one document, each an editor Doc bound to its own Y.Doc, synced in memory.
+import * as Y from "yjs";
+import type { Doc, Operation, Transaction } from "@molat/engine";
+import { bindYDoc, readDoc, type YDocBinding } from "../../src/index.ts";
+import { applyOperations, canonicalDoc } from "./reference-applier.ts";
+import { testSchema } from "./schema.ts";
+
+const fromNetwork = Symbol("network");
+
+export interface Replica {
+  readonly name: string;
+  readonly ydoc: Y.Doc;
+  readonly binding: YDocBinding;
+  /** The editor's Doc: local ops applied directly, remote ones through the binding's transactions. */
+  doc: Doc;
+  readonly received: Transaction[];
+  edit(ops: readonly Operation[]): void;
+}
+
+interface Message {
+  readonly to: Replica;
+  readonly update: Uint8Array;
+}
+
+export class Network {
+  readonly replicas: Replica[] = [];
+  readonly inFlight: Message[] = [];
+
+  add(name: string, clientId: number): Replica {
+    const ydoc = new Y.Doc();
+    ydoc.clientID = clientId;
+    // A replica joining late starts from everyone's current state.
+    for (const other of this.replicas) Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(other.ydoc), fromNetwork);
+    const received: Transaction[] = [];
+    const replica: Replica = {
+      name,
+      ydoc,
+      doc: readDoc(ydoc),
+      received,
+      binding: undefined as unknown as YDocBinding,
+      edit(ops) {
+        replica.doc = applyOperations(replica.doc, ops, testSchema);
+        replica.binding.applyOperations(ops);
+      },
+    };
+    (replica as { binding: YDocBinding }).binding = bindYDoc(ydoc, {
+      schema: testSchema,
+      onRemoteTransaction: (transaction) => {
+        received.push(transaction);
+        replica.doc = applyOperations(replica.doc, transaction.ops, testSchema);
+      },
+    });
+    ydoc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin === fromNetwork) return;
+      for (const other of this.replicas) if (other !== replica) this.inFlight.push({ to: other, update });
+    });
+    this.replicas.push(replica);
+    return replica;
+  }
+
+  /** Delivers one in-flight update, chosen by `pick`. */
+  deliver(pick: number): void {
+    if (this.inFlight.length === 0) return;
+    const [message] = this.inFlight.splice(pick % this.inFlight.length, 1);
+    Y.applyUpdate(message!.to.ydoc, message!.update, fromNetwork);
+  }
+
+  /** Delivers everything, in the order `picks` chooses, until nothing is in flight. */
+  settle(picks: readonly number[] = []): void {
+    let i = 0;
+    while (this.inFlight.length > 0) this.deliver(picks[i++ % Math.max(picks.length, 1)] ?? 0);
+  }
+}
+
+/** The document as each replica's Y.Doc holds it, in canonical form. */
+export function storedDoc(replica: Replica): Doc {
+  return canonicalDoc(readDoc(replica.ydoc));
+}
+
+export function editorDoc(replica: Replica): Doc {
+  return canonicalDoc(replica.doc);
+}

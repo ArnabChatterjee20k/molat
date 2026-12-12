@@ -1,0 +1,596 @@
+import * as Y from "yjs";
+import type { Actor, Attrs, Block, BlockId, Inline, Operation, SchemaSpec, Transaction } from "@molat/engine";
+import {
+  blocksOf,
+  canonicalJson,
+  contentOf,
+  createEntry,
+  deltaLength,
+  deltaToInlines,
+  field,
+  inlinesToDelta,
+  markEncodingFor,
+  markFromAttribute,
+  marksToAttributes,
+  markTypeOfKey,
+  readAttrs,
+  readInlines,
+  readOrder,
+  readParent,
+  readShallowBlock,
+  readType,
+  writePosition,
+  writeTypeAndAttrs,
+  type DeltaInsert,
+  type MarkEncoding,
+} from "./layout.ts";
+import { keyBetween, keysBetween } from "./order-key.ts";
+import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
+
+export interface BindingOptions {
+  /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
+  readonly onRemoteTransaction: (transaction: Transaction, origin: unknown) => void;
+  /** Mark types with `allowsOverlap` are stored so that several of them can cover the same text. */
+  readonly schema?: SchemaSpec;
+  /** Actor given to remote transactions. Yjs updates do not say who made them. */
+  readonly remoteActor?: Actor;
+}
+
+/** A Y.Doc kept in step with one editor's Molat Doc. */
+export interface YDocBinding {
+  /**
+   * Writes operations the editor has already applied to its Doc into the Y.Doc, in one Yjs
+   * transaction. Operations must be valid for the Doc as the binding last saw it.
+   */
+  applyOperations(ops: readonly Operation[], origin?: unknown): void;
+  /** Stops listening to the Y.Doc. */
+  destroy(): void;
+}
+
+const defaultRemoteActor: Actor = { kind: "system", id: "sync" };
+
+interface Sibling {
+  readonly id: BlockId;
+  order: string;
+}
+
+interface TypeAndAttrs {
+  readonly type: string;
+  readonly attrs: Attrs | undefined;
+}
+
+/**
+ * Binds a Y.Doc to an editor. The editor's Doc must equal `readDoc(ydoc)` at this moment.
+ * Local changes go in through `applyOperations`; every other change to the Y.Doc comes out as
+ * a transaction (`addToHistory: false`) through `onRemoteTransaction`.
+ */
+export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
+  const entries = blocksOf(ydoc);
+  const encoding = markEncodingFor(options.schema);
+  const remoteActor = options.remoteActor ?? defaultRemoteActor;
+  const ownTransactions = new WeakSet<Y.Transaction>();
+
+  // Every stored block, shown or not.
+  const positions = new Map<BlockId, StoredPosition>();
+  const storedChildren = new Map<BlockId | null, Set<BlockId>>();
+  const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
+  // The tree as the editor's Doc has it: placement and sorted siblings of every shown block.
+  const shownParent = new Map<BlockId, BlockId | null>();
+  const shownSibling = new Map<BlockId, Sibling>();
+  const childrenOf = new Map<BlockId | null, Sibling[]>();
+  // Shown at the top level only because a parent cycle was broken there.
+  const hoisted = new Set<BlockId>();
+
+  const setStored = (id: BlockId, position: StoredPosition | undefined): void => {
+    const before = positions.get(id);
+    if (before !== undefined) storedChildren.get(before.parent)?.delete(id);
+    if (position === undefined) {
+      positions.delete(id);
+      typesAndAttrs.delete(id);
+      return;
+    }
+    positions.set(id, position);
+    let siblings = storedChildren.get(position.parent);
+    if (siblings === undefined) storedChildren.set(position.parent, (siblings = new Set()));
+    siblings.add(id);
+  };
+
+  const readStored = (id: BlockId): void => {
+    const entry = entries.get(id);
+    if (entry === undefined) return setStored(id, undefined);
+    // An update that arrives before one it depends on can delete a key's old value while its new
+    // value waits, so a key can be missing for a while. Keep the last value seen until it lands.
+    const known = positions.get(id);
+    const parent = entry.has(field.parent) || known === undefined ? readParent(entry) : known.parent;
+    const order = entry.has(field.order) || known === undefined ? readOrder(entry) : known.order;
+    setStored(id, { parent, order });
+    const typed = typesAndAttrs.get(id);
+    typesAndAttrs.set(id, {
+      type: entry.has(field.type) || typed === undefined ? readType(entry) : typed.type,
+      attrs: entry.has(field.attrs) || typed === undefined ? readAttrs(entry) : typed.attrs,
+    });
+  };
+
+  /** Type and attrs of a shown block, as the editor's Doc has them. */
+  const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
+
+  const siblingsOf = (parent: BlockId | null): Sibling[] => {
+    let list = childrenOf.get(parent);
+    if (list === undefined) childrenOf.set(parent, (list = []));
+    return list;
+  };
+
+  /** How many siblings come before a block with this order key and id. */
+  const insertionIndex = (list: readonly Sibling[], item: Sibling): number => {
+    let low = 0;
+    let high = list.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (comesBefore(list[mid]!, item)) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  };
+
+  const indexOfShown = (id: BlockId): number => {
+    const sibling = shownSibling.get(id);
+    if (sibling === undefined) throw missingBlock(id);
+    return insertionIndex(siblingsOf(shownParent.get(id) ?? null), sibling);
+  };
+
+  const place = (id: BlockId, parent: BlockId | null, order: string): number => {
+    const list = siblingsOf(parent);
+    const sibling = { id, order };
+    const index = insertionIndex(list, sibling);
+    list.splice(index, 0, sibling);
+    shownParent.set(id, parent);
+    shownSibling.set(id, sibling);
+    return index;
+  };
+
+  const unplace = (id: BlockId): number => {
+    const index = indexOfShown(id);
+    siblingsOf(shownParent.get(id) ?? null).splice(index, 1);
+    shownParent.delete(id);
+    shownSibling.delete(id);
+    return index;
+  };
+
+  const shownSubtree = (id: BlockId): BlockId[] => {
+    const ids = [id];
+    for (let i = 0; i < ids.length; i++) for (const child of childrenOf.get(ids[i]!) ?? []) ids.push(child.id);
+    return ids;
+  };
+
+  // ---- Initial state ------------------------------------------------------------------------
+
+  for (const id of entries.keys()) readStored(id);
+  for (const id of positions.keys()) {
+    const placement = placementOf(id, positions);
+    if (!placement.isShown) continue;
+    const sibling = { id, order: positions.get(id)!.order };
+    siblingsOf(placement.parent).push(sibling);
+    shownParent.set(id, placement.parent);
+    shownSibling.set(id, sibling);
+    if (placement.parent === null && positions.get(id)!.parent !== null) hoisted.add(id);
+  }
+  for (const list of childrenOf.values()) list.sort((a, b) => (comesBefore(a, b) ? -1 : comesBefore(b, a) ? 1 : 0));
+
+  // ---- Local operations → Y.Doc -------------------------------------------------------------
+
+  const entryOf = (id: BlockId): Y.Map<unknown> => {
+    const entry = entries.get(id);
+    if (entry === undefined || !shownParent.has(id)) throw missingBlock(id);
+    return entry;
+  };
+
+  const textOf = (id: BlockId): Y.Text => {
+    const text = contentOf(entryOf(id));
+    if (text === undefined) throw new Error(`sync: block "${id}" is not a text block`);
+    return text;
+  };
+
+  /** Order key for a new block at `index` among `parent`'s children. Re-keys siblings whose keys collide. */
+  const keyAt = (parent: BlockId | null, index: number): string => {
+    const list = siblingsOf(parent);
+    const before = list[index - 1];
+    const after = list[index];
+    if (before === undefined || after === undefined || before.order !== after.order) {
+      return keyBetween(before?.order ?? null, after?.order ?? null);
+    }
+    // `before` and `after` share a key: nothing fits between them, so give the run new keys.
+    let end = index;
+    while (list[end]?.order === before.order) end++;
+    const keys = keysBetween(before.order, list[end]?.order ?? null, end - index + 1);
+    for (let i = index; i < end; i++) {
+      const sibling = list[i]!;
+      const order = keys[i - index + 1]!;
+      writePosition(entries.get(sibling.id)!, parent, order);
+      setStored(sibling.id, { parent, order });
+      sibling.order = order;
+    }
+    return keys[0]!;
+  };
+
+  const writeBlock = (block: Block, parent: BlockId | null, order: string): void => {
+    if (entries.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
+    entries.set(block.id, createEntry(block, parent, order, encoding));
+    setStored(block.id, { parent, order });
+    typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
+    place(block.id, parent, order);
+    const children = block.children ?? [];
+    const keys = keysBetween(null, null, children.length);
+    children.forEach((child, i) => writeBlock(child, block.id, keys[i]!));
+  };
+
+  const removeBlock = (id: BlockId): void => {
+    entryOf(id);
+    for (const removed of shownSubtree(id).reverse()) {
+      entries.delete(removed);
+      unplace(removed);
+      setStored(removed, undefined);
+      childrenOf.delete(removed);
+    }
+  };
+
+  const insertInlines = (text: Y.Text, offset: number, inlines: readonly Inline[]): void => {
+    let at = offset;
+    for (const { insert, attributes } of inlinesToDelta(inlines, encoding)) {
+      if (typeof insert === "string") text.insert(at, insert, attributes ?? {});
+      else text.insertEmbed(at, insert, attributes ?? {});
+      at += deltaLength(insert);
+    }
+  };
+
+  const applyOne = (op: Operation): void => {
+    switch (op.type) {
+      case "insert_inline":
+        return insertInlines(textOf(op.blockId), op.offset, op.inlines);
+      case "remove_inline":
+        return textOf(op.blockId).delete(op.offset, op.length);
+      case "add_mark": {
+        // One formatting key per mark type replaces a same-type mark; overlapping types get a key per attrs.
+        const text = textOf(op.blockId);
+        const conflicting = encoding.conflicts.get(op.mark.type);
+        if (conflicting !== undefined) clearMarks(text, op.from, op.to, (key) => conflicting.has(markTypeOfKey(key)));
+        return text.format(op.from, op.to - op.from, marksToAttributes([op.mark], encoding));
+      }
+      case "remove_mark": {
+        const wanted = op.attrs === undefined ? undefined : canonicalJson(op.attrs);
+        return clearMarks(textOf(op.blockId), op.from, op.to, (key, value) => {
+          if (markTypeOfKey(key) !== op.markType) return false;
+          return wanted === undefined || canonicalJson(markFromAttribute(key, value).attrs ?? {}) === wanted;
+        });
+      }
+      case "insert_block": {
+        if (op.parentId !== null) entryOf(op.parentId);
+        return writeBlock(op.block, op.parentId, keyAt(op.parentId, op.index));
+      }
+      case "remove_block":
+        return removeBlock(op.blockId);
+      case "move_block": {
+        const entry = entryOf(op.blockId);
+        if (op.parentId !== null) entryOf(op.parentId);
+        unplace(op.blockId);
+        const order = keyAt(op.parentId, op.index);
+        writePosition(entry, op.parentId, order);
+        setStored(op.blockId, { parent: op.parentId, order });
+        place(op.blockId, op.parentId, order);
+        return;
+      }
+      case "set_block": {
+        const entry = entryOf(op.blockId);
+        const current = typeAndAttrsOf(op.blockId);
+        const type = op.blockType ?? current.type;
+        const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
+        writeTypeAndAttrs(entry, type, attrs);
+        typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
+        return;
+      }
+      case "split_block": {
+        const text = textOf(op.blockId);
+        const tail = sliceInlines(readInlines(text), op.offset);
+        const parent = shownParent.get(op.blockId) ?? null;
+        const index = indexOfShown(op.blockId) + 1;
+        const newBlock: Block = {
+          id: op.newBlockId,
+          type: op.newBlockType ?? typeAndAttrsOf(op.blockId).type,
+          ...attrsField(op.newBlockAttrs !== undefined ? op.newBlockAttrs : typeAndAttrsOf(op.blockId).attrs),
+          content: tail,
+        };
+        writeBlock(newBlock, parent, keyAt(parent, index));
+        text.delete(op.offset, text.length - op.offset);
+        return;
+      }
+      case "merge_block": {
+        const moved = readInlines(textOf(op.blockId));
+        const into = textOf(op.intoBlockId);
+        insertInlines(into, into.length, moved);
+        return removeBlock(op.blockId);
+      }
+    }
+  };
+
+  /** Writes the stored parent of blocks shown at the top level after a cycle, so stored and shown agree. */
+  const settleHoisted = (): void => {
+    for (const id of hoisted) {
+      const entry = entries.get(id);
+      const order = positions.get(id)?.order;
+      if (entry === undefined || order === undefined) continue;
+      writePosition(entry, null, order);
+      setStored(id, { parent: null, order });
+    }
+    hoisted.clear();
+  };
+
+  const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
+    if (ops.length === 0) return;
+    ydoc.transact((transaction) => {
+      ownTransactions.add(transaction);
+      settleHoisted();
+      for (const op of ops) applyOne(op);
+    }, origin ?? null);
+  };
+
+  // ---- Y.Doc events → operations ------------------------------------------------------------
+
+  const operationsFromYEvents = (events: readonly Y.YEvent<any>[]): Operation[] => {
+    const structural = new Set<BlockId>();
+    const retyped = new Set<BlockId>();
+    const textEvents = new Map<BlockId, Y.YTextEvent>();
+    for (const event of events) {
+      if (event.target === entries && event instanceof Y.YMapEvent) {
+        for (const key of event.keysChanged) structural.add(key);
+        continue;
+      }
+      const id = event.path[0];
+      if (typeof id !== "string") continue;
+      if (event instanceof Y.YTextEvent) {
+        textEvents.set(id, event);
+      } else if (event instanceof Y.YMapEvent && event.path.length === 1) {
+        if (event.keysChanged.has(field.parent) || event.keysChanged.has(field.order)) structural.add(id);
+        if (event.keysChanged.has(field.type) || event.keysChanged.has(field.attrs)) retyped.add(id);
+      }
+    }
+
+    const ops: Operation[] = [];
+    const previousTypes = new Map<BlockId, TypeAndAttrs | undefined>();
+    for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
+    for (const id of structural) readStored(id);
+    for (const id of retyped) readStored(id);
+
+    // Which blocks may now sit somewhere else: changed ones, anything near a cycle, and the
+    // stored children of every block that appears or disappears.
+    const next = new Map<BlockId, Placement>();
+    const queue = [...structural, ...hoisted];
+    while (queue.length > 0) {
+      const id = queue.pop()!;
+      if (next.has(id)) continue;
+      const placement = placementOf(id, positions);
+      next.set(id, placement);
+      for (const member of cycleAbove(id, positions)) if (!next.has(member)) queue.push(member);
+      if (shownParent.has(id) !== placement.isShown) {
+        for (const child of storedChildren.get(id) ?? []) if (!next.has(child)) queue.push(child);
+      }
+    }
+    for (const [id, placement] of next) {
+      if (placement.isShown && placement.parent === null && positions.get(id)?.parent !== null) hoisted.add(id);
+      else hoisted.delete(id);
+    }
+
+    const inserted = new Set<BlockId>();
+    const moved: BlockId[] = [];
+    const removed = new Set<BlockId>();
+    for (const [id, placement] of next) {
+      const wasShown = shownParent.has(id);
+      if (placement.isShown && !wasShown) inserted.add(id);
+      else if (!placement.isShown && wasShown) removed.add(id);
+      else if (placement.isShown) {
+        if (shownParent.get(id) !== placement.parent || shownSibling.get(id)?.order !== positions.get(id)!.order) moved.push(id);
+      }
+    }
+    const finalParent = (id: BlockId): BlockId | null => {
+      const placement = next.get(id);
+      return placement?.isShown ? placement.parent : (shownParent.get(id) ?? null);
+    };
+
+    // 1. New blocks, parents first. A new block's new children travel inside it.
+    const newChildren = new Map<BlockId | null, Sibling[]>();
+    for (const id of inserted) {
+      const parent = finalParent(id);
+      const list = newChildren.get(parent) ?? [];
+      list.push({ id, order: positions.get(id)!.order });
+      newChildren.set(parent, list);
+    }
+    for (const list of newChildren.values()) list.sort((a, b) => (comesBefore(a, b) ? -1 : 1));
+    const snapshot = (id: BlockId): Block => {
+      const { type, attrs } = typeAndAttrsOf(id);
+      // Stored attrs may be briefly missing (see readStored), so use the last known ones.
+      const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!);
+      const block: Block = { ...shallow, type, ...attrsField(attrs) };
+      if (block.children === undefined) return block;
+      const children = (newChildren.get(id) ?? []).map((child) => {
+        place(child.id, id, child.order);
+        return snapshot(child.id);
+      });
+      return { ...block, children };
+    };
+    const insertShown = (id: BlockId): void => {
+      if (shownParent.has(id)) return;
+      const parent = finalParent(id);
+      if (parent !== null && inserted.has(parent)) {
+        insertShown(parent);
+        if (shownParent.has(id)) return;
+      }
+      const index = place(id, parent, positions.get(id)!.order);
+      ops.push({ type: "insert_block", parentId: parent, index, block: snapshot(id) });
+    };
+    for (const id of inserted) insertShown(id);
+
+    // 2. Moves, shallowest final depth first, so no move puts a block inside itself.
+    const depths = new Map<BlockId, number>();
+    const depthOf = (id: BlockId): number => {
+      const known = depths.get(id);
+      if (known !== undefined) return known;
+      const parent = finalParent(id);
+      const depth = parent === null ? 0 : depthOf(parent) + 1;
+      depths.set(id, depth);
+      return depth;
+    };
+    moved.sort((a, b) => depthOf(a) - depthOf(b));
+    for (const id of moved) {
+      const from = { parentId: shownParent.get(id) ?? null, index: unplace(id) };
+      const parent = finalParent(id);
+      const index = place(id, parent, positions.get(id)!.order);
+      if (from.parentId === parent && from.index === index) continue;
+      ops.push({ type: "move_block", blockId: id, parentId: parent, index, from });
+    }
+
+    // 3. Removals: only the topmost; descendants go with them.
+    for (const id of removed) {
+      if (!shownParent.has(id)) continue;
+      const parent = shownParent.get(id) ?? null;
+      if (parent !== null && removed.has(parent)) continue;
+      ops.push({ type: "remove_block", blockId: id });
+      for (const gone of shownSubtree(id).reverse()) {
+        unplace(gone);
+        childrenOf.delete(gone);
+      }
+    }
+
+    // 4. Type and attrs, then text, for blocks that were shown before and still are.
+    for (const id of retyped) {
+      if (!shownParent.has(id) || inserted.has(id)) continue;
+      const before = previousTypes.get(id);
+      const after = typesAndAttrs.get(id);
+      if (before === undefined || after === undefined) continue;
+      if (before.type === after.type && canonicalJson(before.attrs ?? {}) === canonicalJson(after.attrs ?? {})) continue;
+      ops.push({
+        type: "set_block",
+        blockId: id,
+        blockType: after.type,
+        attrs: after.attrs ?? {},
+        previous: { blockType: before.type, ...attrsField(before.attrs) },
+      });
+    }
+    for (const [id, event] of textEvents) {
+      if (!shownParent.has(id) || inserted.has(id)) continue;
+      ops.push(...operationsFromTextDelta(id, event.delta as TextDelta));
+    }
+    return ops;
+  };
+
+  const observer = (events: Y.YEvent<any>[], transaction: Y.Transaction): void => {
+    if (ownTransactions.has(transaction)) return;
+    const ops = operationsFromYEvents(events);
+    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, transaction.origin);
+  };
+  entries.observeDeep(observer);
+
+  return {
+    applyOperations,
+    destroy: () => entries.unobserveDeep(observer),
+  };
+}
+
+type TextDelta = readonly { insert?: string | object; retain?: number; delete?: number; attributes?: Record<string, unknown> }[];
+
+function operationsFromTextDelta(blockId: BlockId, delta: TextDelta): Operation[] {
+  const ops: Operation[] = [];
+  let at = 0;
+  for (const change of delta) {
+    if (change.insert !== undefined) {
+      const inlines = deltaToInlines([{ insert: change.insert, attributes: change.attributes } as DeltaInsert]);
+      if (inlines.length > 0) ops.push({ type: "insert_inline", blockId, offset: at, inlines });
+      at += deltaLength(change.insert);
+    } else if (change.delete !== undefined) {
+      ops.push({ type: "remove_inline", blockId, offset: at, length: change.delete });
+    } else if (change.retain !== undefined) {
+      for (const [key, value] of Object.entries(change.attributes ?? {})) {
+        const from = at;
+        const to = at + change.retain;
+        if (value === null || value === undefined) {
+          const markType = markTypeOfKey(key);
+          ops.push(
+            key === markType
+              ? { type: "remove_mark", blockId, from, to, markType }
+              : { type: "remove_mark", blockId, from, to, markType, ...attrsField(attrsOfOverlapKey(key)) },
+          );
+        } else {
+          ops.push({ type: "add_mark", blockId, from, to, mark: markFromAttribute(key, value) });
+        }
+      }
+      at += change.retain;
+    }
+  }
+  return ops;
+}
+
+function attrsOfOverlapKey(key: string): Attrs | undefined {
+  try {
+    const parsed: unknown = JSON.parse(key.slice(markTypeOfKey(key).length + 1));
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Attrs) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Removes, on [from, to), every mark whose formatting key and value `matches` accepts. */
+function clearMarks(text: Y.Text, from: number, to: number, matches: (key: string, value: unknown) => boolean): void {
+  for (const segment of formattingIn(text, from, to)) {
+    const cleared: Record<string, null> = {};
+    for (const [key, value] of Object.entries(segment.attributes)) if (value !== null && matches(key, value)) cleared[key] = null;
+    if (Object.keys(cleared).length > 0) text.format(segment.from, segment.length, cleared);
+  }
+}
+
+interface FormattedSegment {
+  readonly from: number;
+  readonly length: number;
+  readonly attributes: Record<string, unknown>;
+}
+
+/** The parts of [from, to) in a Y.Text, each with the formatting it has. */
+function formattingIn(text: Y.Text, from: number, to: number): FormattedSegment[] {
+  const segments: FormattedSegment[] = [];
+  let at = 0;
+  for (const { insert, attributes } of text.toDelta() as DeltaInsert[]) {
+    const length = deltaLength(insert);
+    const start = Math.max(at, from);
+    const end = Math.min(at + length, to);
+    if (start < end && attributes !== undefined) segments.push({ from: start, length: end - start, attributes });
+    at += length;
+    if (at >= to) break;
+  }
+  return segments;
+}
+
+/** The inlines after `offset`. */
+function sliceInlines(inlines: readonly Inline[], offset: number): Inline[] {
+  const tail: Inline[] = [];
+  let at = 0;
+  for (const inline of inlines) {
+    const length = "text" in inline && typeof inline.text === "string" ? inline.text.length : 1;
+    if (at + length <= offset) {
+      at += length;
+      continue;
+    }
+    if ("text" in inline && typeof inline.text === "string" && at < offset) tail.push({ ...inline, text: inline.text.slice(offset - at) });
+    else tail.push(inline);
+    at += length;
+  }
+  return tail;
+}
+
+function nonEmpty(attrs: Attrs | undefined): Attrs | undefined {
+  return attrs !== undefined && Object.keys(attrs).length > 0 ? attrs : undefined;
+}
+
+function attrsField(attrs: Attrs | undefined): { attrs?: Attrs } {
+  const value = nonEmpty(attrs);
+  return value === undefined ? {} : { attrs: value };
+}
+
+function missingBlock(id: BlockId): Error {
+  return Object.assign(new Error(`sync: block "${id}" is not in the document`), { code: "block_not_found" });
+}
