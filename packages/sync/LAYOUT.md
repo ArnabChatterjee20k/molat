@@ -163,7 +163,8 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - **Local values are stored the same way**, so the writer's Y.Doc matches its peers' and a relay
   accepts its updates. Values past the limits are dropped from what is stored. The writer's editor
   still holds them until the document is read again, because the engine's schema is what should
-  reject them. An `undefined` attr value is left out, and doesn't count as refused.
+  reject them. An attrs object's own `undefined` value is left out; `undefined` nested deeper
+  refuses that attribute, since Yjs writes format values and embeds as JSON.
 - **`canonicalJson`** uses an explicit stack, so it handles any depth, and writes non-JSON values as `null`.
 - **Order keys** that are not order keys read as `""` and sort first. A local insert next to them
   gives them valid keys.
