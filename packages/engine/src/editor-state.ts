@@ -20,16 +20,26 @@ export interface EditorController {
   /** Marks that typed text would get right now. */
   activeMarks(): readonly Mark[];
 
-  apply(transaction: Transaction): Result;
+  /** Applies a transaction. On success, returns it with every op's "filled in by apply" fields set. */
+  apply(transaction: Transaction): Result<Transaction>;
   /** Called after every applied transaction. Returns an unsubscribe function. */
   subscribe(listener: (change: EditorChange) => void): () => void;
 
   /** Screen rectangle of the selection or of a block, for positioning popovers. Null when not visible. */
-  rectOf(target: Selection | BlockId): DOMRect | null;
+  rectOf(target: Selection | BlockId): Rect | null;
   focus(): void;
 }
 
+/** A rectangle in viewport pixels. Kept DOM-free so the engine compiles without the DOM lib. */
+export interface Rect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface EditorChange {
+  /** The applied transaction, with every op's "filled in by apply" fields set (safe to invert). */
   readonly transaction: Transaction;
   readonly docChanged: boolean;
   readonly selectionChanged: boolean;

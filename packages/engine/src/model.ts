@@ -1,6 +1,6 @@
 // The Molat document model. Plain JSON data: safe to store, send to an agent, or diff.
 
-/** Stable, unique id of a block. Never reused, never changes when the block moves or is edited. */
+/** Stable, unique id of a block. Never reused, never changes when the block moves or is edited. Never starts with "$". */
 export type BlockId = string;
 
 /** Free-form attributes. Values must be JSON. */
