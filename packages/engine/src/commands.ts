@@ -1,16 +1,19 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
-import { dropTop, historyOf } from "./history.ts";
+import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
+import { invertOperation } from "./apply-operation.ts";
+import { followTogether, PointRebase, Rebase } from "./rebase.ts";
+import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
 import { attrsEqual } from "./json.ts";
 import { isTextRun } from "./model.ts";
-import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail } from "./result.ts";
 import type { BlockSpec } from "./schema.ts";
 import { caret, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
-import { addOperation, applyWithMode, finishDraft, newBlockId, startDraft } from "./state.ts";
+import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState } from "./state.ts";
 
 /** Arguments of every built-in command. */
@@ -819,14 +822,43 @@ export function redo(state: EditorState, actor: Actor, options: ApplyOptions = {
 }
 
 function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions): Result<AppliedTransaction> {
-  const stacks = historyOf(state.history, actor);
-  const entry = (mode === "undo" ? stacks.undo : stacks.redo).at(-1);
-  if (!entry) return fail(mode === "undo" ? "nothing_to_undo" : "nothing_to_redo", `There is nothing to ${mode} for this actor.`, "Check can(\"" + mode + "\") first.");
-  const result = applyWithMode(state, { ops: entry.ops, actor }, mode, { ...options, preferredSelection: entry.selection });
-  if (!result.ok) {
-    return fail(`${mode}_conflict`, `The last ${mode} step no longer applies: later changes by others replaced what it would restore.`, `Drop the step with discardHistoryStep and ${mode} again.`, { cause: result.error });
+  const history = state.history;
+  const stacks = historyOf(history, actor);
+  const step = (mode === "undo" ? stacks.undo : stacks.redo).at(-1);
+  if (!step) return fail(mode === "undo" ? "nothing_to_undo" : "nothing_to_redo", `There is nothing to ${mode} for this actor.`, `Check can("${mode}") first.`);
+  const conflict = (cause: MolatError) =>
+    fail(`${mode}_conflict`, `The last ${mode} step no longer applies: later changes replaced what it would restore.`, `Drop the step with discardHistoryStep and ${mode} again.`, { cause });
+
+  // The inverse of the step's k-th op applies right after that op. It is mapped through
+  // everything since: the step's later ops, the log after the step (one pass shared by all of
+  // the step's inverses), then the inverses already applied here. Those mirror the step's later
+  // ops, so positions the later ops collapsed come back exactly.
+  const pending: Rebase[] = [];
+  for (let k = step.end - 1; k >= step.start; k--) {
+    const inverse = invertOperation(logEntry(history, k).applied.op);
+    if (!inverse.ok) return conflict(inverse.error);
+    pending.push(new Rebase(inverse.value).through(logRange(history, k + 1, step.end)));
   }
-  return result;
+  // The selection before the step comes back too, carried through the same changes.
+  const selected = step.selection.kind === "text" ? [new PointRebase(step.selection.anchor), new PointRebase(step.selection.head)] : [];
+  for (const point of selected) point.through(logRange(history, step.start, step.end));
+  followTogether(pending, selected, logRange(history, step.end));
+  const draft = startDraft(state, actor);
+  const undone: ChainLink[] = [];
+  const mirrors: number[] = [];
+  for (const [i, rebase] of pending.entries()) {
+    const k = step.end - 1 - i;
+    for (const op of rebase.through(undone).result()) {
+      const applied = addOperation(draft, op);
+      if (!applied.ok) return conflict(applied.error);
+      undone.push({ id: history.length + undone.length, applied: applied.value, mirror: k });
+      mirrors.push(k);
+    }
+  }
+  if (undone.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  const [anchor, head] = selected.map((point) => point.through(undone).result());
+  const selection: Selection | null = step.selection.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : step.selection;
+  return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
 }
 
 /** Drops the actor's top undo or redo step, e.g. after it failed with undo_conflict. */

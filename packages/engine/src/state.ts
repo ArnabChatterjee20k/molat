@@ -1,11 +1,11 @@
-import { commitRun, invertOperations, runOperation, startRun } from "./apply-operation.ts";
+import { commitRun, invertOperation, runOperation, startRun } from "./apply-operation.ts";
 import type { AppliedOperation, OperationRun } from "./apply-operation.ts";
 import { blockHash, topLevelHash } from "./block-hash.ts";
 import { createBlockId } from "./block-id.ts";
 import type { Schema } from "./create-schema.ts";
 import { defaultSchema } from "./default-schema.ts";
 import { entryOf, findBlock } from "./doc-index.ts";
-import { emptyHistory, recordHistory } from "./history.ts";
+import { createHistory, recordHistory } from "./history.ts";
 import type { History, HistoryMode } from "./history.ts";
 import { normalizeContent } from "./inline.ts";
 import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
@@ -81,7 +81,7 @@ export function createState(options: StateOptions = {}): EditorState {
   const selectionOk = checkSelectionIn(run.view, selection);
   if (!selectionOk.ok) throw errorOf(selectionOk.error);
   if (selection.kind === "blocks" && selection.blockIds.length === 0) selection = startSelection(doc);
-  return { schema, doc, selection, version: 0, storedMarks: null, history: emptyHistory };
+  return { schema, doc, selection, version: 0, storedMarks: null, history: createHistory() };
 }
 
 /** A transaction being built against a state: operations apply as they are added. */
@@ -135,6 +135,8 @@ export interface FinishOptions extends ApplyOptions {
   readonly mode?: HistoryMode;
   /** Selection to use if it is valid; otherwise the mapped selection is used (undo/redo). */
   readonly preferredSelection?: Selection;
+  /** For undo and redo: the log id each applied operation reverts. */
+  readonly mirrors?: readonly number[];
   readonly transaction?: Omit<Transaction, "ops">;
 }
 
@@ -154,17 +156,15 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const base = options.transaction;
   const actor = base?.actor ?? draft.actor;
   const addToHistory = base?.addToHistory !== false;
-  const mode: HistoryMode = options.mode ?? (addToHistory ? "record" : "skip");
-  let history = state.history;
-  if (ops.length > 0 || mode === "undo" || mode === "redo") {
-    let inverse: readonly Operation[] = [];
-    if (mode !== "skip") {
-      const inverted = invertOperations(ops);
-      if (!inverted.ok) return inverted;
-      inverse = inverted.value;
-    }
-    history = recordHistory(history, actor, mode, ops, inverse, run.applied, base?.selectionBefore ?? state.selection, options.time ?? Date.now());
-  }
+  // A change whose ops changed nothing (say, removing a mark nobody had) gets no undo step.
+  const changedSomething = run.applied.some((applied) => {
+    const inverse = invertOperation(applied.op);
+    return !inverse.ok || inverse.value.length > 0;
+  });
+  const mode: HistoryMode = options.mode ?? (addToHistory && changedSomething ? "record" : "skip");
+  // Dry runs (previews, can()) never touch history: it is shared with the state they started from.
+  const history = options.dryRun ? state.history : recordHistory(state.history, actor, mode, run.applied, base?.selectionBefore ?? state.selection, options.time ?? Date.now(), options.mirrors);
+
 
   const docChanged = ops.length > 0;
   const selectionChanged = !selectionsEqual(selection, state.selection);

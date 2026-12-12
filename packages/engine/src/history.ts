@@ -1,36 +1,56 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { contentLength, normalizeContent } from "./inline.ts";
+import type { ChainLink } from "./rebase.ts";
+import { contentLength } from "./inline.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, BlockId, Selection } from "./model.ts";
-import type { Operation } from "./operation.ts";
-import { rebaseOperations } from "./rebase.ts";
+
+// Undo history. Every applied operation goes into one append-only log, shared by all actors.
+// A history step is a range of that log. Undo inverts the step's operations and maps them past
+// everything applied after the step (other actors' edits, and this actor's own later steps and
+// their undos), so the work happens when someone undoes, never per keystroke.
 
 /** Typing within this many milliseconds, at the end of the previous insert, joins the same undo step. */
 export const TYPING_GROUP_DELAY = 500;
 /** Undo steps kept per actor. */
 export const HISTORY_DEPTH = 200;
+/** Operations one typing step can hold before typing starts a new step. */
+const TYPING_GROUP_LIMIT = 100;
 
-/** One undo (or redo) step: the operations that revert it, and the selection to restore. */
-export interface HistoryEntry {
-  readonly ops: readonly Operation[];
+type Typing = { readonly kind: "insert" | "delete"; readonly blockId: BlockId; readonly offset: number };
+
+/** One undo (or redo) step: the log range [start, end) it reverts, and the selection before it. */
+export interface HistoryStep {
+  readonly start: number;
+  readonly end: number;
   readonly selection: Selection;
   /** When the step last grew, in ms. */
   readonly time: number;
-  /** Set while the step is a run of typing (or deleting) that later keystrokes can join. */
-  readonly typing?: { readonly kind: "insert" | "delete"; readonly blockId: BlockId; readonly offset: number };
+  /** Set while the step is a run of typing (or deleting) that the next keystroke can join. */
+  readonly typing?: Typing;
 }
 
 export interface ActorHistory {
-  readonly undo: readonly HistoryEntry[];
-  readonly redo: readonly HistoryEntry[];
+  readonly undo: readonly HistoryStep[];
+  readonly redo: readonly HistoryStep[];
+}
+
+/** The shared log. `entries[i]` has id `base + i`. Appending mutates it; a state that is not the newest copies it first. */
+interface OperationLog {
+  readonly entries: ChainLink[];
+  readonly base: number;
 }
 
 /** Undo and redo stacks for every actor, so undoing one actor's changes leaves the others' alone. */
 export interface History {
   readonly actors: ReadonlyMap<string, ActorHistory>;
+  readonly log: OperationLog;
+  /** Number of log entries this state has seen. */
+  readonly length: number;
 }
 
-export const emptyHistory: History = { actors: new Map() };
+export function createHistory(): History {
+  return { actors: new Map(), log: { entries: [], base: 0 }, length: 0 };
+}
 
 export function actorKey(actor: Actor): string {
   return `${actor.kind}:${actor.id}`;
@@ -40,11 +60,42 @@ export function historyOf(history: History, actor: Actor): ActorHistory {
   return history.actors.get(actorKey(actor)) ?? { undo: [], redo: [] };
 }
 
-type Typing = NonNullable<HistoryEntry["typing"]>;
+/** The log entry with an id. */
+export function logEntry(history: History, id: number): ChainLink {
+  return history.log.entries[id - history.log.base]!;
+}
 
-function typingOf(ops: readonly Operation[]): Typing | undefined {
-  if (ops.length !== 1) return undefined;
-  const op = ops[0]!;
+/** Log entries with ids in [from, to), in order. */
+export function logRange(history: History, from: number, to: number = history.length): readonly ChainLink[] {
+  return history.log.entries.slice(from - history.log.base, to - history.log.base);
+}
+
+function append(history: History, applied: readonly AppliedOperation[], mirrors: readonly number[] | undefined): OperationLog {
+  let log = history.log;
+  // Another state built on the same log already appended past this one: branch off a copy.
+  if (log.base + log.entries.length !== history.length) log = { entries: log.entries.slice(0, history.length - log.base), base: log.base };
+  applied.forEach((op, i) => {
+    const mirror = mirrors?.[i];
+    log.entries.push(mirror === undefined ? { id: history.length + i, applied: op } : { id: history.length + i, applied: op, mirror });
+  });
+  return log;
+}
+
+/** Drops log entries no step can reach any more, once there are many of them. */
+function trim(log: OperationLog, actors: ReadonlyMap<string, ActorHistory>, length: number): OperationLog {
+  let oldest = length;
+  for (const stacks of actors.values()) {
+    if (stacks.undo[0]) oldest = Math.min(oldest, stacks.undo[0].start);
+    if (stacks.redo[0]) oldest = Math.min(oldest, stacks.redo[0].start);
+  }
+  const unused = oldest - log.base;
+  if (unused < 1024 || unused < log.entries.length / 2) return log;
+  return { entries: log.entries.slice(unused), base: oldest };
+}
+
+function typingOf(applied: readonly AppliedOperation[]): Typing | undefined {
+  if (applied.length !== 1) return undefined;
+  const op = applied[0]!.op;
   if (op.type === "insert_inline" && op.inlines.length > 0 && op.inlines.every((inline) => isTextRun(inline) && !inline.text.includes("\n"))) {
     return { kind: "insert", blockId: op.blockId, offset: op.offset + contentLength(op.inlines) };
   }
@@ -52,106 +103,58 @@ function typingOf(ops: readonly Operation[]): Typing | undefined {
   return undefined;
 }
 
-/** Joins a keystroke into the previous typing step. Returns null when they do not join. */
-function joinTyping(top: HistoryEntry, ops: readonly Operation[], inverse: readonly Operation[], time: number): HistoryEntry | null {
-  const typing = typingOf(ops);
+/** The typing state when a keystroke continues the step on top: same kind and block, right where the last one ended, nothing logged in between. */
+function continuesTyping(top: HistoryStep, applied: readonly AppliedOperation[], start: number, time: number): Typing | undefined {
+  const typing = typingOf(applied);
   const previous = top.typing;
-  if (!typing || !previous || typing.kind !== previous.kind || typing.blockId !== previous.blockId || time - top.time > TYPING_GROUP_DELAY) return null;
-  const op = ops[0]!;
-  const undoNew = inverse[0]!;
-  const undoOld = top.ops[0]!;
-  if (top.ops.length !== 1) return null;
-  if (op.type === "insert_inline" && undoNew.type === "remove_inline" && undoOld.type === "remove_inline") {
-    if (op.offset !== previous.offset) return null;
-    const ops = [{ type: "remove_inline" as const, blockId: op.blockId, offset: undoOld.offset, length: undoOld.length + undoNew.length, removed: normalizeContent([...(undoOld.removed ?? []), ...(undoNew.removed ?? [])]) }];
-    return { ops, selection: top.selection, time, typing };
-  }
-  if (op.type === "remove_inline" && undoNew.type === "insert_inline" && undoOld.type === "insert_inline") {
-    // Backspace: the new removal ends where the last one started. Delete: both start at the same offset.
-    if (op.offset + op.length === previous.offset) {
-      return { ops: [{ ...undoOld, offset: op.offset, inlines: normalizeContent([...undoNew.inlines, ...undoOld.inlines]) }], selection: top.selection, time, typing };
-    }
-    if (op.offset === previous.offset) {
-      return { ops: [{ ...undoOld, inlines: normalizeContent([...undoOld.inlines, ...undoNew.inlines]) }], selection: top.selection, time, typing };
-    }
-  }
-  return null;
+  if (!typing || !previous || top.end !== start || typing.kind !== previous.kind || typing.blockId !== previous.blockId) return undefined;
+  if (time - top.time > TYPING_GROUP_DELAY || top.end - top.start >= TYPING_GROUP_LIMIT) return undefined;
+  const op = applied[0]!.op;
+  if (op.type === "insert_inline") return op.offset === previous.offset ? typing : undefined;
+  // Backspace ends where the last removal started; Delete starts at the same offset.
+  if (op.type === "remove_inline") return op.offset + op.length === previous.offset || op.offset === previous.offset ? typing : undefined;
+  return undefined;
 }
 
 export type HistoryMode = "record" | "skip" | "undo" | "redo";
 
-/** Rebases steps past applied ops. Steps the ops do not touch stay the same objects, and so does the list when none changed. */
-function rebaseEntries(entries: readonly HistoryEntry[], applied: readonly AppliedOperation[]): readonly HistoryEntry[] {
-  let changed = false;
-  const out: HistoryEntry[] = [];
-  for (const entry of entries) {
-    const ops = rebaseOperations(entry.ops, applied);
-    if (ops === entry.ops) {
-      out.push(entry);
-      continue;
-    }
-    changed = true;
-    // A rebased step can no longer join typing: its offsets are not the user's caret any more.
-    if (ops.length > 0) out.push({ ops, selection: entry.selection, time: entry.time });
-  }
-  return changed ? out : entries;
-}
-
 /**
- * The history after a transaction: records (or groups) its undo step for its actor, and moves
- * every other actor's steps past its operations so they still apply.
+ * The history after a transaction: logs its applied operations and records (or extends) the
+ * actor's undo step. "skip" only logs them (remote changes); "undo" and "redo" move the step across.
+ * `mirrors[i]` is the id of the log entry that `applied[i]` reverts, for undo and redo.
  */
-export function recordHistory(
-  history: History,
-  actor: Actor,
-  mode: HistoryMode,
-  ops: readonly Operation[],
-  inverse: readonly Operation[],
-  applied: readonly AppliedOperation[],
-  selectionBefore: Selection,
-  time: number,
-): History {
-  // Undo and redo always pop their step, even when it holds no ops, so a step can never get stuck on top.
-  if (ops.length === 0 && (mode === "record" || mode === "skip")) return history;
-  const key = actorKey(actor);
-  const actors = new Map<string, ActorHistory>();
-  for (const [otherKey, stacks] of history.actors) {
-    if (otherKey === key && mode !== "skip") {
-      actors.set(otherKey, stacks);
-      continue;
-    }
-    const undo = rebaseEntries(stacks.undo, applied);
-    const redo = rebaseEntries(stacks.redo, applied);
-    if (undo === stacks.undo && redo === stacks.redo) actors.set(otherKey, stacks);
-    else if (undo.length || redo.length) actors.set(otherKey, { undo, redo });
-  }
-  if (mode === "skip") return { actors };
+export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly number[]): History {
+  // Undo and redo always pop their step, even when it applied nothing, so a step can never get stuck on top.
+  if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
+  const start = history.length;
+  const length = start + applied.length;
+  const log = applied.length > 0 ? append(history, applied, mirrors) : history.log;
+  if (mode === "skip") return { actors: history.actors, log: trim(log, history.actors, length), length };
 
+  const key = actorKey(actor);
   const own = history.actors.get(key) ?? { undo: [], redo: [] };
-  const entry: HistoryEntry = { ops: inverse, selection: selectionBefore, time };
-  const isEmpty = inverse.length === 0;
+  const step: HistoryStep = { start, end: length, selection: selectionBefore, time };
   let undo = own.undo;
   let redo = own.redo;
   if (mode === "record") {
-    // A transaction whose ops changed nothing (e.g. removing a mark that was not there) leaves no undo step.
-    if (isEmpty) return { actors: actors.set(key, own) };
     const top = undo[undo.length - 1];
-    const joined = top ? joinTyping(top, ops, inverse, time) : null;
-    if (joined) undo = [...undo.slice(0, -1), joined];
+    const typing = top ? continuesTyping(top, applied, start, time) : undefined;
+    if (top && typing) undo = [...undo.slice(0, -1), { ...top, end: length, time, typing }];
     else {
-      const typing = typingOf(ops);
-      undo = [...undo.slice(undo.length >= HISTORY_DEPTH ? 1 : 0), typing ? { ...entry, typing } : entry];
+      const newTyping = typingOf(applied);
+      undo = [...undo.slice(undo.length >= HISTORY_DEPTH ? 1 : 0), newTyping ? { ...step, typing: newTyping } : step];
     }
     redo = [];
   } else if (mode === "undo") {
     undo = undo.slice(0, -1);
-    if (!isEmpty) redo = [...redo, entry];
+    if (applied.length > 0) redo = [...redo, step];
   } else {
     redo = redo.slice(0, -1);
-    if (!isEmpty) undo = [...undo, entry];
+    if (applied.length > 0) undo = [...undo, step];
   }
+  const actors = new Map(history.actors);
   actors.set(key, { undo, redo });
-  return { actors };
+  return { actors, log: trim(log, actors, length), length };
 }
 
 /** The history with an actor's top undo (or redo) step dropped, e.g. after it no longer applies. */
@@ -161,5 +164,5 @@ export function dropTop(history: History, actor: Actor, stack: "undo" | "redo"):
   if (!own) return history;
   const actors = new Map(history.actors);
   actors.set(key, stack === "undo" ? { undo: own.undo.slice(0, -1), redo: own.redo } : { undo: own.undo, redo: own.redo.slice(0, -1) });
-  return { actors };
+  return { ...history, actors };
 }

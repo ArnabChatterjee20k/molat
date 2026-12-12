@@ -151,6 +151,50 @@ describe("undo per actor", () => {
     expect(state.history.actors.get("agent:writer")).toBe(before);
   });
 
+  // Review of PR #8: older steps are in older coordinates, so they must be mapped past everything after them.
+  it("a second undo keeps the agent's text (abc: x@0, yy@0, agent Z@1)", () => {
+    let state = stateOf("<p>|abc</p>");
+    state = type(state, "x", 0);
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 0 } } })).state;
+    state = type(state, "yy", 2000);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "Z" }] }], actor: agent }, { time: 2100 })).state;
+    expect(render(state.doc)).toBe("<p>yZyxabc</p>");
+    state = must(undo(state, ann, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p>Zxabc</p>");
+    state = must(undo(state, ann, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>Zabc</p>");
+  });
+
+  it("undoing a step of several ops keeps the agent's text (abcdef: X@3 then remove 0..2, agent Z@2)", () => {
+    let state = stateOf("<p>abcdef</p>");
+    const ops: Operation[] = [
+      { type: "insert_inline", blockId: "b1", offset: 3, inlines: [{ text: "X" }] },
+      { type: "remove_inline", blockId: "b1", offset: 0, length: 2 },
+    ];
+    state = must(applyTransaction(state, { ops, actor: ann }, { time: 0 })).state;
+    expect(render(state.doc)).toBe("<p>cXdef</p>");
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Z" }] }], actor: agent }, { time: 100 })).state;
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(render(state.doc)).toBe("<p>abcZdef</p>");
+  });
+
+  it("redo maps past the agent's edit made after the undo", () => {
+    let state = stateOf("<p>abc|</p>");
+    state = type(state, "x", 0);
+    state = must(undo(state, ann, { time: 1000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "Z" }] }], actor: agent }, { time: 1100 })).state;
+    state = must(redo(state, ann, { time: 1200 })).state;
+    expect(render(state.doc)).toBe("<p>aZbcx</p>");
+  });
+
+  it("puts the caret back where it was, mapped past the agent's edit", () => {
+    let state = stateOf("<p>hello|</p>");
+    state = type(state, "!", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "AAA " }] }], actor: agent, addToHistory: false }, { time: 100 })).state;
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(show(state)).toBe("<p>AAA hello|</p>");
+  });
+
   it("drops the user's step when the agent removed its block", () => {
     let state = stateOf("<p>ab|</p><p>cd</p>");
     state = type(state, "Z", 0);
