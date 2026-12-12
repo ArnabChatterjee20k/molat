@@ -1,10 +1,14 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { fromHTML, fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, doc, p, t, unwrap } from "./docs.ts";
 import { countingIds, schema } from "./schema.ts";
 
 const budget = timeBudgetMs();
+
+// These reads are synchronous and the file runs for about a minute, so vitest's worker never gets
+// back to its event loop and its RPC to the runner times out. Yield once after each test.
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 /**
  * Times a read after one warm-up run of the same read, so JIT compilation isn't counted. The
@@ -23,9 +27,8 @@ const timed = <T>(read: () => T): { result: T; ms: number } => {
 };
 
 describe("readers stay linear and never throw on hostile input", () => {
-  // 16 KB of openers; markdown-growth.test.ts checks 10k of them grow linearly.
-  test("700 unclosed fallback openers read within budget, each as its own block", () => {
-    const { result, ms } = timed(() => fromMarkdown("<!-- block:callout -->\n\n".repeat(700) + "last\n", schema));
+  test("10k unclosed fallback openers read in under 500 ms, each as its own block", () => {
+    const { result, ms } = timed(() => fromMarkdown("<!-- block:callout -->\n\n".repeat(10_000) + "last\n", schema));
     expect(ms).toBeLessThan(budget);
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.value.blocks.at(-1)).toMatchObject({ type: "paragraph", content: [{ text: "last" }] });
@@ -38,7 +41,7 @@ describe("readers stay linear and never throw on hostile input", () => {
   });
 
   test("fallback blocks nested past the limit are an error, not a crash", () => {
-    const markdown = "<!-- block:callout -->\n".repeat(350) + "x\n" + "<!-- /block:callout -->\n".repeat(350);
+    const markdown = "<!-- block:callout -->\n".repeat(5_000) + "x\n" + "<!-- /block:callout -->\n".repeat(5_000);
     const { result, ms } = timed(() => fromMarkdown(markdown, schema));
     expect(ms).toBeLessThan(budget);
     expect(result).toMatchObject({ ok: false, error: { code: "too_deep" } });
@@ -76,11 +79,6 @@ describe("readers stay linear and never throw on hostile input", () => {
 
 /** `unit` repeated to exactly 16 KB. */
 const kb16 = (unit: string): string => unit.repeat(Math.ceil(16_384 / unit.length)).slice(0, 16_384);
-/**
- * `unit` repeated to exactly 8 KB, for block shapes: micromark spends several times more per
- * character on a line of containers than on text. markdown-growth.test.ts checks them to 64 KB.
- */
-const kb8 = (unit: string): string => unit.repeat(Math.ceil(8_192 / unit.length)).slice(0, 8_192);
 
 describe("Markdown the parser is slow on reads in linear time", () => {
   // Inputs from the PR #10 reviews plus other shapes that were super-linear in micromark.
@@ -93,10 +91,10 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     ["*a*_", kb16("*a*_")],
     ["*_ in one table cell", `| a | b |\n|---|---|\n| ${kb16("*_")} | x |\n`],
     ["paragraphs of 1000 delimiters", kb16(`${"*_".repeat(500)}\n\n`)],
-    ["setext headings", kb8("a\n=\n")],
-    ["setext headings with blank lines", kb8("a\n=\n\n")],
-    ["list items opening a list", kb8("- - x\n")],
-    ["lines of 16 nested list markers", kb8(`${"- ".repeat(16)}x\n`)],
+    ["setext headings", kb16("a\n=\n")],
+    ["setext headings with blank lines", kb16("a\n=\n\n")],
+    ["list items opening a list", kb16("- - x\n")],
+    ["lines of 16 nested list markers", kb16(`${"- ".repeat(16)}x\n`)],
     // Indented four spaces, these are lazy continuation lines of one paragraph, not list items.
     ["indented list-like lines continuing one paragraph", `a\n${kb16(`    - ${"*_".repeat(499)}\n`)}`],
     ["unclosed inline comments", kb16("a <!-- ")],
@@ -107,7 +105,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     ["unclosed attribute values", kb16('<a b="')],
     ["bracket pairs that are not links", kb16("[a]")],
     ["unclosed definition destinations", kb16("[x]: <")],
-    ["indented nested lists", kb8("- a\n  - b\n    - c\n      - d\n")],
+    ["indented nested lists", kb16("- a\n  - b\n    - c\n      - d\n")],
     ["reference-like brackets", kb16("[a][")],
     ["[ and ](", kb16("[a](")],
     ["brackets", kb16("[")],
@@ -117,7 +115,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     ["< autolink openers", kb16("<http:")],
     ["table with 2000 columns", `|${"a|".repeat(2000)}\n|${"-|".repeat(2000)}\n|${"b|".repeat(2000)}\n`],
     ["> chains", Array.from({ length: 150 }, (_, i) => `${">".repeat(i)} x`).join("\n")],
-    ["list items starting with *", kb8("- *a\n")],
+    ["list items starting with *", kb16("- *a\n")],
     ["blockquoted list items past a dense paragraph", `a\n${kb16(`> - ${"*_".repeat(499)}\n`)}`],
     ["strong runs between punctuated text", kb16("**b**a! ")],
     ["escapes between text and brackets", kb16("\\*a] ")],
@@ -129,6 +127,44 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     const { result, ms } = timed(() => fromMarkdown(markdown, schema));
     expect(ms).toBeLessThan(budget);
     expect(result.ok || result.error.code).not.toBe("unreadable");
+  });
+
+  /** `unit` repeated to `size` characters. */
+  const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  /** How much longer reading `unit` repeated to `large` takes than to `small`, after a warm-up. */
+  const growth = (unit: string, small: number, large: number): number => {
+    const read = (size: number) => fromMarkdown(sized(unit, size), schema, { maxLength: large });
+    read(small);
+    let start = performance.now();
+    read(small);
+    const smallMs = performance.now() - start;
+    start = performance.now();
+    const result = read(large);
+    expect(result.ok || result.error.code).not.toBe("unreadable");
+    return (performance.now() - start) / Math.max(smallMs, 1);
+  };
+
+  // One paragraph (or one line) of each shape, 32 KB then 256 KB: 8x the input. Linear reading
+  // takes about 8x the time; quadratic reading takes 64x.
+  test.each([
+    "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
+    "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "](", "[", "a]", "![", "[x]: <", "``a`", "&#", "prose, ",
+  ])("one paragraph of %j grows linearly from 32 KB to 256 KB", (unit) => {
+    expect(growth(unit, 32 * 1024, 256 * 1024)).toBeLessThan(16);
+  });
+
+  // Block shapes cost more per character in micromark, so they are measured from 8 KB to 64 KB.
+  test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n`, "- a\n  - b\n    - c\n", "- *a\n", "|a|\n|-|\n", "[a]: x\n", "> > x\n"])(
+    "a document of %j blocks grows linearly from 8 KB to 64 KB",
+    (unit) => {
+      expect(growth(unit, 8 * 1024, 64 * 1024)).toBeLessThan(16);
+    },
+  );
+
+  test("lines of many nested blockquote markers read in linear time", () => {
+    const { result, ms } = timed(() => fromMarkdown(`${"> ".repeat(28)}x\n`, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
   });
 
   test("a line opening more than maxDepth / 2 containers is too_deep, found before parsing", () => {
@@ -163,6 +199,19 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).toContain("<strong>b0</strong>");
     expect(fromMarkdown(markdown, schema)).toEqual({ ok: true, value: d });
+  });
+
+  test("a 256 KB paragraph that opens with a few unclosed comments reads within budget", () => {
+    // Below the count that turns on escaping, each opener still costs micromark one scan of the paragraph.
+    const markdown = "a <!-- ".repeat(8) + "lorem ipsum dolor sit amet. ".repeat(9000);
+    const { result, ms } = timed(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
+  });
+
+  test("a flat dense paragraph of 256 KB reads (it is not too_deep)", () => {
+    const result = fromMarkdown(kb16("*_").repeat(16), schema);
+    expect(result.ok || result.error).toBe(true);
   });
 
   test("openers that can't close or form a link read as text; closed HTML, links, references, code and tasks are kept", () => {

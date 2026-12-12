@@ -79,6 +79,7 @@ export const cheapOpeners = 8;
 // A line that is blank (inside any blockquotes), or that starts a list item or heading at most three
 // spaces in (inside any blockquotes), ends the paragraph before it: such a line can never continue
 // one. Further-indented look-alikes can (they are lazy continuation lines), so they don't reset.
+// Tested on a line with its blockquote markers removed (afterBlockquotes).
 const endsParagraph = /^(?:[ \t]*$| {0,3}(?:(?:[-+*]|1[.)])[ \t]+\S|#{1,6}(?:[ \t]|$)))/;
 
 /**
