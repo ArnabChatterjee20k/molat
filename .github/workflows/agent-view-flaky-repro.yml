@@ -19,4 +19,4 @@ jobs:
       - run: npx playwright install --with-deps chromium firefox webkit
       - name: Editing specs and the probe, all projects in parallel, 30 repeats
         working-directory: apps/playground
-        run: npx playwright test e2e/editing.spec.ts e2e/agent-view-probe.spec.ts --repeat-each=30 --retries=0 --reporter=line
+        run: npx playwright test e2e/editing.spec.ts e2e/agent-view-probe.spec.ts --repeat-each=60 --retries=0 --reporter=line
