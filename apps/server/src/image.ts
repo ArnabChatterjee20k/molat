@@ -11,7 +11,7 @@ import {
   type PublicImage,
 } from "@molat/embeds/server";
 import type { Rate } from "./limits.ts";
-import { Counts, FairSlots, KeyedBuckets, addressKey } from "./unfurl.ts";
+import { Counts, FairSlots, KeyedBuckets, QueueDisplaced, addressKey } from "./unfurl.ts";
 
 /**
  * GET /image?url=<image>: card and facade images served from the server's own origin, so readers'
@@ -173,7 +173,7 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
       if (!addresses.take(address)) {
         return refuse("rate-limited", 429, "rate-limited", { "retry-after": String(Math.max(1, Math.ceil(1 / limits.addressRate.perSecond))) });
       }
-      if (!slots.hasRoom()) return refuse("busy", 503, "busy", { "retry-after": "1" });
+      if (!slots.hasRoom(address)) return refuse("busy", 503, "busy", { "retry-after": "1" });
 
       const controller = new AbortController();
       const waitLimit = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.queueTimeoutMs)]);
@@ -213,8 +213,8 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
       return serve(result, await entry.promise);
     } catch (error) {
       if (signal?.aborted) return refuse("cancelled", 499, "cancelled");
-      // The queue deadline, whether it passed in the queue or during the fetch.
-      if (isTimeout(error)) return refuse("busy", 503, "busy", { "retry-after": "1" });
+      // Past the queue deadline, or displaced from a full queue by an address with a shorter line.
+      if (isTimeout(error) || error instanceof QueueDisplaced) return refuse("busy", 503, "busy", { "retry-after": "1" });
       const code = error instanceof UnfurlError ? error.code : "network";
       return refuse("failed", errorStatus[code] ?? 502, code);
     } finally {

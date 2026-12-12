@@ -21,6 +21,14 @@ export interface Config {
   unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
   /** How many proxies in front of the server append to X-Forwarded-For; 0 uses the socket's peer. */
   trustedProxies: number;
+  /** Accept the deprecated `?token=` query parameter. */
+  acceptQueryToken: boolean;
+  /** How often open connections are authorized again; 0 turns it off. */
+  reauthorizeIntervalMs: number;
+  /** How long failing re-authorizations keep a connection open; 0 keeps it open. */
+  reauthorizeMaxStaleMs: number;
+  /** When set, serves `POST /admin/reauthorize` behind it. */
+  adminToken: string | undefined;
 }
 
 const minimumSecretLength = 32;
@@ -58,6 +66,22 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const unfurlSwitch = optional("MOLAT_UNFURL");
   if (unfurlSwitch !== undefined && unfurlSwitch !== "on" && unfurlSwitch !== "off") {
     problems.push(`MOLAT_UNFURL must be "on" or "off", got "${unfurlSwitch}"`);
+  }
+  const acceptQueryToken = optional("MOLAT_ACCEPT_QUERY_TOKEN");
+  if (acceptQueryToken !== undefined && acceptQueryToken !== "true" && acceptQueryToken !== "false") {
+    problems.push(`MOLAT_ACCEPT_QUERY_TOKEN must be "true" or "false", got "${acceptQueryToken}"`);
+  }
+  const reauthorizeIntervalMs = integer("MOLAT_REAUTHORIZE_INTERVAL_MS", 60_000, 0, 24 * 60 * 60 * 1000);
+  if (reauthorizeIntervalMs > 0 && reauthorizeIntervalMs < 1000) {
+    problems.push("MOLAT_REAUTHORIZE_INTERVAL_MS must be 0 or at least 1000");
+  }
+  const reauthorizeMaxStaleMs = integer("MOLAT_REAUTHORIZE_MAX_STALE_MS", 15 * 60 * 1000, 0, 7 * 24 * 60 * 60 * 1000);
+  if (reauthorizeMaxStaleMs > 0 && reauthorizeMaxStaleMs < reauthorizeIntervalMs) {
+    problems.push("MOLAT_REAUTHORIZE_MAX_STALE_MS must be 0 or at least MOLAT_REAUTHORIZE_INTERVAL_MS");
+  }
+  const adminToken = optional("MOLAT_ADMIN_TOKEN");
+  if (adminToken !== undefined && adminToken.length < minimumSecretLength) {
+    problems.push(`MOLAT_ADMIN_TOKEN must be at least ${minimumSecretLength} characters`);
   }
   const authSecret = required("MOLAT_AUTH_SECRET");
   if (authSecret && authSecret.length < minimumSecretLength) {
@@ -103,6 +127,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       cacheSeconds: integer("MOLAT_UNFURL_CACHE_SECONDS", 86_400, 0, 30 * 86_400),
     },
     trustedProxies: integer("MOLAT_TRUSTED_PROXIES", 0, 0, 16),
+    acceptQueryToken: acceptQueryToken !== "false",
+    reauthorizeIntervalMs,
+    reauthorizeMaxStaleMs,
+    adminToken,
   };
   if (problems.length > 0) throw new Error(`Invalid configuration:\n- ${problems.join("\n- ")}`);
   return config;

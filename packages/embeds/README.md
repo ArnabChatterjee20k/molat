@@ -100,7 +100,7 @@ molat-server serves `GET /unfurl?doc=<documentId>&url=<page>` with these checks:
 - **Rate limits.** Each fetch costs one token from the actor's budget, then one from the caller's address budget. The actor's is checked first, so an actor who is over budget and keeps retrying spends only its own tokens. An address is an IPv4 address or an IPv6 /64.
 - **Free repeats.** A URL that is cached, or already being fetched for someone else, costs nothing.
 - **Fair queueing.** At most 16 fetches run at once, at most 4 of them for one actor. Each actor waits in its own line, and a freed slot goes to the actor with the fewest fetches running, so one actor's slow URLs never hold everyone else up.
-- **Bounded waiting.** An actor may have 64 unfurls running or waiting, and an address 256. A request that waits 10 s without a slot gets 503.
+- **Bounded waiting.** An actor may have 64 unfurls running or waiting, and an address 64, so filling the server-wide queue of 1,024 takes at least 16 addresses. When the queue is full, a caller whose line is shorter than the longest still gets in, and the newest request of the longest line gets 503 instead. A request that waits 10 s without a slot gets 503.
 - **Cancellation.** When the client disconnects, its queued unfurl is dropped, and a running fetch nobody else is waiting for is aborted.
 - **Refusals:**
 
@@ -137,7 +137,7 @@ Settings, as environment variables:
 | `MOLAT_UNFURL_MAX_RUNNING_PER_ACTOR` | Fetches one actor runs at once | 4 |
 | `MOLAT_UNFURL_MAX_QUEUED` | Fetches waiting, server-wide | 1024 |
 | `MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ACTOR` | Fetches one actor has running or waiting | 64 |
-| `MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ADDRESS` | Fetches one address has running or waiting | 256 |
+| `MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ADDRESS` | Fetches one address has running or waiting | 64 |
 | `MOLAT_UNFURL_QUEUE_SECONDS` | Longest wait for a slot | 10 |
 | `MOLAT_UNFURL_CACHE_ENTRIES` | Cached results (at most 100000) | 10000 |
 | `MOLAT_UNFURL_CACHE_BYTES` | Memory the cache may hold, counted as UTF-16 JSON | 33554432 (32 MiB) |

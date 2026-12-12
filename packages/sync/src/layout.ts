@@ -1,9 +1,13 @@
 // How a Molat document is stored in a Y.Doc. LAYOUT.md describes the same thing for humans.
 import * as Y from "yjs";
 import type { Attrs, Block, BlockId, Inline, InlineAtom, JsonValue, Mark, SchemaSpec, TextRun } from "@molat/engine";
+import type { Segment } from "./segments.ts";
 
 /** Name of the top-level Y.Map holding every block by id. */
 export const blocksKey = "blocks";
+
+/** Name of the top-level Y.Map of shared texts: each a Y.Text holding several text blocks' content as segments (see segments.ts). */
+export const textsKey = "texts";
 
 export type BlockKind = "text" | "container" | "atom";
 
@@ -14,11 +18,18 @@ export const field = {
   kind: "kind",
   parent: "parent",
   order: "order",
-  content: "content",
+  /** Text blocks only: the key of the shared text that holds the block's content. */
+  text: "text",
+  /** Text blocks only: the token of the boundary that starts the block's segment in that text. */
+  boundary: "boundary",
 } as const;
 
 export function blocksOf(ydoc: Y.Doc): Y.Map<Y.Map<unknown>> {
   return ydoc.getMap(blocksKey);
+}
+
+export function textsOf(ydoc: Y.Doc): Y.Map<Y.Text> {
+  return ydoc.getMap(textsKey);
 }
 
 export function kindOf(block: Block): BlockKind {
@@ -54,9 +65,21 @@ export function readOrder(entry: Y.Map<unknown>): string {
   return typeof order === "string" ? order : "";
 }
 
-export function contentOf(entry: Y.Map<unknown>): Y.Text | undefined {
-  const content = entry.get(field.content);
-  return content instanceof Y.Text ? content : undefined;
+/** Where a text block's content is: a shared text's key and its boundary's token. */
+export interface TextPlace {
+  readonly text: string;
+  readonly token: string;
+}
+
+export function readTextPlace(entry: Y.Map<unknown>): TextPlace | undefined {
+  const text = entry.get(field.text);
+  const token = entry.get(field.boundary);
+  return typeof text === "string" && typeof token === "string" ? { text, token } : undefined;
+}
+
+export function writeTextPlace(entry: Y.Map<unknown>, place: TextPlace): void {
+  entry.set(field.text, place.text);
+  entry.set(field.boundary, place.token);
 }
 
 /** Type and attrs are always written together, so concurrent changes keep a matching pair. */
@@ -71,18 +94,13 @@ export function writePosition(entry: Y.Map<unknown>, parent: BlockId | null, ord
   entry.set(field.order, order);
 }
 
-/** A new block entry (without its children, which are entries of their own). */
-export function createEntry(block: Block, parent: BlockId | null, order: string, marks: MarkEncoding): Y.Map<unknown> {
+/** A new block entry (without its children, which are entries of their own, or its content, which is in the shared text). */
+export function createEntry(block: Block, parent: BlockId | null, order: string, place: TextPlace | undefined): Y.Map<unknown> {
   const entry = new Y.Map<unknown>();
   writeTypeAndAttrs(entry, block.type, block.attrs);
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
-  if (block.content !== undefined) {
-    const text = new Y.Text();
-    // A Y.Text must be edited after it is part of a document; prelim content is applied on integration.
-    text.applyDelta(inlinesToDelta(block.content, marks));
-    entry.set(field.content, text);
-  }
+  if (place !== undefined) writeTextPlace(entry, place);
   return entry;
 }
 
@@ -219,36 +237,38 @@ export function inlinesToDelta(inlines: readonly Inline[], encoding: MarkEncodin
   return delta;
 }
 
-export function deltaToInlines(delta: readonly DeltaInsert[], encoding: MarkEncoding = noMarkRules): Inline[] {
+/** The inlines a segment holds, with runs of equal marks joined. */
+export function segmentInlines(segment: Segment | undefined, encoding: MarkEncoding = noMarkRules): Inline[] {
   const inlines: Inline[] = [];
-  for (const { insert, attributes } of delta) {
-    const marks = attributesToMarks(attributes, encoding);
-    if (typeof insert === "string") {
-      if (insert.length === 0) continue;
-      inlines.push(marks.length > 0 ? { text: insert, marks } : { text: insert });
+  for (const unit of segment?.units ?? []) {
+    if (unit.kind === "end") continue;
+    const marks = attributesToMarks(unit.attributes, encoding);
+    if (unit.kind === "atom") {
+      inlines.push(embedToAtom(unit.embed, marks));
+      continue;
+    }
+    if (unit.text.length === 0) continue;
+    const last = inlines[inlines.length - 1];
+    if (last !== undefined && isText(last) && sameMarks(last.marks ?? [], marks)) {
+      inlines[inlines.length - 1] = { ...last, text: last.text + unit.text };
     } else {
-      inlines.push(embedToAtom(insert, marks));
+      inlines.push(marks.length > 0 ? { text: unit.text, marks } : { text: unit.text });
     }
   }
   return inlines;
 }
 
-export function readInlines(text: Y.Text, encoding: MarkEncoding = noMarkRules): Inline[] {
-  return deltaToInlines(text.toDelta() as DeltaInsert[], encoding);
+export function sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
+  return a.length === b.length && a.every((mark, i) => compareMarks(mark, b[i]!) === 0);
 }
 
-/** Inline units in a Y.Text delta entry: string length, or 1 for an embed. */
-export function deltaLength(insert: string | object): number {
-  return typeof insert === "string" ? insert.length : 1;
-}
-
-/** A block as stored, without children. */
-export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, encoding: MarkEncoding = noMarkRules): Block {
+/** A block as stored, without children. `content` is its segment's inlines for a text block. */
+export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[]): Block {
   const block: { id: BlockId; type: string; attrs?: Attrs; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
   const attrs = readAttrs(entry);
   if (attrs !== undefined) block.attrs = attrs;
   const kind = readKind(entry);
-  if (kind === "text") block.content = readInlines(contentOf(entry) ?? new Y.Text(), encoding);
+  if (kind === "text") block.content = [...content];
   if (kind === "container") block.children = [];
   return block;
 }

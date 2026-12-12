@@ -38,6 +38,10 @@ const server = createCollabServer({
   ...(config.unfurl.isEnabled
     ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
     : {}),
+  acceptQueryToken: config.acceptQueryToken,
+  reauthorizeIntervalMs: config.reauthorizeIntervalMs,
+  reauthorizeMaxStaleMs: config.reauthorizeMaxStaleMs,
+  ...(config.adminToken ? { adminToken: config.adminToken } : {}),
 });
 const address = await server.listen(config.port, config.host);
 logEvent("info", "server.listening", { host: address.address, port: address.port });
