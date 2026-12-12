@@ -1,9 +1,7 @@
 // Who else is in the document and where their selection is, over y-protocols awareness.
-import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
-import type { Actor, BlockId, Point, Selection } from "@molat/engine";
-import { blocksOf, contentOf, readOrder, readParent } from "./layout.ts";
-import { placementOf } from "./placement.ts";
+import type { Actor, BlockId, Selection } from "@molat/engine";
+import type { YDocBinding } from "./binding.ts";
 
 /** One other participant, with their selection resolved against this replica's document. */
 export interface Peer {
@@ -28,6 +26,8 @@ export interface Presence {
 
 export interface PresenceOptions {
   readonly actor: Actor;
+  /** The binding of the awareness's Y.Doc: it ties points to the text and says which blocks the editor shows. */
+  readonly binding: YDocBinding;
   /** CSS colour for this participant's cursor. Defaults to one picked from the actor id. */
   readonly color?: string;
 }
@@ -35,15 +35,9 @@ export interface PresenceOptions {
 /** Awareness field holding Molat presence. */
 const presenceField = "molat";
 
-/** A point as shared: the block, a Yjs relative position in its text, and the offset it was sent at. */
-interface SharedPoint {
-  readonly blockId: BlockId;
-  readonly offset: number;
-  readonly position: unknown;
-}
-
+/** A selection as shared. Text points are anchors from `YDocBinding.anchorPoint`. */
 type SharedSelection =
-  | { readonly kind: "text"; readonly anchor: SharedPoint; readonly head: SharedPoint }
+  | { readonly kind: "text"; readonly anchor: unknown; readonly head: unknown }
   | { readonly kind: "blocks"; readonly blockIds: readonly BlockId[] };
 
 interface SharedPresence {
@@ -61,7 +55,7 @@ export function colorFor(actorId: string): string {
 }
 
 export function createPresence(awareness: Awareness, options: PresenceOptions): Presence {
-  const ydoc = awareness.doc;
+  const { binding } = options;
   const color = options.color ?? colorFor(options.actor.id);
   const publish = (selection: SharedSelection | null): void => {
     const state: SharedPresence = { actor: options.actor, color, selection };
@@ -77,7 +71,7 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
 
   return {
     setSelection(selection) {
-      publish(selection === null ? null : share(ydoc, selection));
+      publish(selection === null ? null : share(binding, selection));
     },
     peers() {
       const peers: Peer[] = [];
@@ -90,7 +84,7 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
           actor: shared.actor,
           isAgent: shared.actor.kind === "agent",
           color: typeof shared.color === "string" ? shared.color : colorFor(shared.actor.id),
-          selection: shared.selection === null ? null : resolve(ydoc, shared.selection),
+          selection: shared.selection === null ? null : resolve(binding, shared.selection),
         });
       }
       return peers;
@@ -107,44 +101,17 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
   };
 }
 
-function share(ydoc: Y.Doc, selection: Selection): SharedSelection {
+function share(binding: YDocBinding, selection: Selection): SharedSelection {
   if (selection.kind === "blocks") return { kind: "blocks", blockIds: [...selection.blockIds] };
-  return { kind: "text", anchor: sharePoint(ydoc, selection.anchor), head: sharePoint(ydoc, selection.head) };
+  return { kind: "text", anchor: binding.anchorPoint(selection.anchor), head: binding.anchorPoint(selection.head) };
 }
 
-function sharePoint(ydoc: Y.Doc, point: Point): SharedPoint {
-  const entry = blocksOf(ydoc).get(point.blockId);
-  const text = entry === undefined ? undefined : contentOf(entry);
-  const position = text === undefined ? null : Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(text, point.offset));
-  return { blockId: point.blockId, offset: point.offset, position };
-}
-
-/** Whether the editor shows this block: stored, and not under a deleted ancestor. */
-function isShown(ydoc: Y.Doc, id: BlockId): boolean {
-  const blocks = blocksOf(ydoc);
-  return placementOf(id, (other) => {
-    const entry = blocks.get(other);
-    return entry === undefined ? undefined : { parent: readParent(entry), order: readOrder(entry) };
-  }).isShown;
-}
-
-function resolve(ydoc: Y.Doc, selection: SharedSelection): Selection | null {
+function resolve(binding: YDocBinding, selection: SharedSelection): Selection | null {
   if (selection.kind === "blocks") {
-    const blockIds = selection.blockIds.filter((id) => isShown(ydoc, id));
+    const blockIds = (selection.blockIds ?? []).filter((id: BlockId) => binding.isShown(id));
     return blockIds.length > 0 ? { kind: "blocks", blockIds } : null;
   }
-  const anchor = resolvePoint(ydoc, selection.anchor);
-  const head = resolvePoint(ydoc, selection.head);
+  const anchor = binding.resolveAnchor(selection.anchor);
+  const head = binding.resolveAnchor(selection.head);
   return anchor === null || head === null ? null : { kind: "text", anchor, head };
-}
-
-function resolvePoint(ydoc: Y.Doc, point: SharedPoint): Point | null {
-  const entry = blocksOf(ydoc).get(point.blockId);
-  if (entry === undefined || !isShown(ydoc, point.blockId)) return null;
-  const text = contentOf(entry);
-  if (text === undefined || point.position === null) return { blockId: point.blockId, offset: point.offset };
-  const absolute = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(point.position), ydoc);
-  // Before this replica has received the text the position refers to, fall back to the sent offset.
-  if (absolute === null || absolute.type !== text) return { blockId: point.blockId, offset: Math.min(point.offset, text.length) };
-  return { blockId: point.blockId, offset: absolute.index };
 }

@@ -26,6 +26,9 @@ export class Network {
   readonly replicas: Replica[] = [];
   readonly inFlight: Message[] = [];
 
+  /** `textCapacity` for every binding; small values put blocks in many shared texts. */
+  constructor(private readonly textCapacity?: number) {}
+
   add(name: string, clientId: number): Replica {
     const ydoc = new Y.Doc();
     ydoc.clientID = clientId;
@@ -45,6 +48,7 @@ export class Network {
     };
     (replica as { binding: YDocBinding }).binding = bindYDoc(ydoc, {
       schema: testSchema,
+      ...(this.textCapacity === undefined ? {} : { textCapacity: this.textCapacity }),
       onRemoteTransaction: (transaction) => {
         received.push(transaction);
         replica.doc = applyOperations(replica.doc, transaction.ops, testSchema);

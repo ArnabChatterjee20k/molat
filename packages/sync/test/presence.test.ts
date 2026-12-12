@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import type { Actor } from "@molat/engine";
-import { bindYDoc, createPresence, type Presence } from "../src/index.ts";
+import { bindYDoc, createPresence, type Presence, type YDocBinding } from "../src/index.ts";
 
 interface Participant {
   ydoc: Y.Doc;
   awareness: Awareness;
+  binding: YDocBinding;
   presence: Presence;
 }
 
@@ -15,7 +16,8 @@ function room(actors: Actor[]): Participant[] {
     const ydoc = new Y.Doc();
     ydoc.clientID = i + 1;
     const awareness = new Awareness(ydoc);
-    return { ydoc, awareness, presence: createPresence(awareness, { actor }) };
+    const binding = bindYDoc(ydoc, { onRemoteTransaction: () => {} });
+    return { ydoc, awareness, binding, presence: createPresence(awareness, { actor, binding }) };
   });
   for (const from of participants) {
     from.ydoc.on("update", (update: Uint8Array, origin: unknown) => {
@@ -51,8 +53,7 @@ describe("presence", () => {
 
   it("a remote cursor stays on the same character while others type before it", () => {
     const [a, b] = room([alice, agent]);
-    const bindingA = bindYDoc(a!.ydoc, { onRemoteTransaction: () => {} });
-    bindYDoc(b!.ydoc, { onRemoteTransaction: () => {} });
+    const bindingA = a!.binding;
     bindingA.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [{ text: "hello world" }] } }]);
 
     b!.presence.setSelection({ kind: "text", anchor: { blockId: "x", offset: 6 }, head: { blockId: "x", offset: 11 } });
@@ -62,9 +63,17 @@ describe("presence", () => {
     expect(a!.presence.peers()[0]!.selection).toEqual({ kind: "text", anchor: { blockId: "x", offset: 9 }, head: { blockId: "x", offset: 14 } });
   });
 
+  it("a remote cursor in text that is split off moves into the new block", () => {
+    const [a, b] = room([alice, agent]);
+    a!.binding.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [{ text: "hello world" }] } }]);
+    b!.presence.setSelection({ kind: "text", anchor: { blockId: "x", offset: 8 }, head: { blockId: "x", offset: 8 } });
+    a!.binding.applyOperations([{ type: "split_block", blockId: "x", offset: 6, newBlockId: "y" }]);
+    expect(a!.presence.peers()[0]!.selection).toEqual({ kind: "text", anchor: { blockId: "y", offset: 2 }, head: { blockId: "y", offset: 2 } });
+  });
+
   it("a selection in a deleted block resolves to null; block selections drop deleted ids", () => {
     const [a, b] = room([alice, agent]);
-    const bindingA = bindYDoc(a!.ydoc, { onRemoteTransaction: () => {} });
+    const bindingA = a!.binding;
     bindingA.applyOperations([
       { type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [{ text: "abc" }] } },
       { type: "insert_block", parentId: null, index: 1, block: { id: "y", type: "paragraph", content: [] } },
@@ -92,8 +101,7 @@ describe("presence", () => {
 describe("presence and hidden blocks", () => {
   it("a selection in a block the editor does not show resolves to null", () => {
     const [a, b] = room([alice, agent]);
-    const bindingA = bindYDoc(a!.ydoc, { onRemoteTransaction: () => {} });
-    const bindingB = bindYDoc(b!.ydoc, { onRemoteTransaction: () => {} });
+    const bindingA = a!.binding;
     bindingA.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "quote", children: [] } }]);
     // A removes q while an offline copy of B adds a paragraph inside it; then A receives that.
     const stateA = Y.encodeStateVector(a!.ydoc);
@@ -105,7 +113,6 @@ describe("presence and hidden blocks", () => {
     Y.applyUpdate(a!.ydoc, Y.encodeStateAsUpdate(offline, stateA));
     b!.presence.setSelection({ kind: "blocks", blockIds: ["n1"] });
     expect(a!.presence.peers()[0]!.selection).toBeNull();
-    bindingB.destroy();
     bindingOffline.destroy();
   });
 });

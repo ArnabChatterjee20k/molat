@@ -186,14 +186,88 @@ describe.each(["forward", "backward"] as const)("concurrent edits, delivered %s"
     for (const inline of content) expect(inline.marks!.filter((mark) => mark.type === "link")).toHaveLength(1);
   });
 
-  it("merge on one side while the other types into the merged block: merged text survives, later typing is lost", () => {
+  it("merge on one side while the other types into the merged block: the typing survives in the merged text", () => {
     const { doc } = concurrently(
       [p("x", "one"), p("y", "two")],
       [[{ type: "merge_block", blockId: "y", intoBlockId: "x" }], [{ type: "insert_inline", blockId: "y", offset: 3, inlines: [{ text: "!" }] }]],
       order,
     );
     expect(ids(doc.blocks)).toEqual(["x"]);
-    expect(text(doc.blocks[0])).toBe("onetwo");
+    expect(text(doc.blocks[0])).toBe("onetwo!");
+  });
+});
+
+// Issue 37: splits and merges move a block boundary inside one shared text instead of copying text.
+describe.each(["forward", "backward"] as const)("typing against splits and merges, delivered %s", (order) => {
+  it("text typed into the tail of a concurrently split block lands in the new block", () => {
+    const { doc } = concurrently(
+      [p("x", "hello world")],
+      [[{ type: "split_block", blockId: "x", offset: 5, newBlockId: "y" }], [{ type: "insert_inline", blockId: "x", offset: 8, inlines: [{ text: "!" }] }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["hello", " wo!rld"]);
+    expect(ids(doc.blocks)).toEqual(["x", "y"]);
+  });
+
+  it("two concurrent splits of one block keep every character once, in order", () => {
+    const { doc } = concurrently(
+      [p("x", "abcdefgh")],
+      [[{ type: "split_block", blockId: "x", offset: 2, newBlockId: "y" }], [{ type: "split_block", blockId: "x", offset: 5, newBlockId: "z" }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["ab", "cde", "fgh"]);
+    expect(ids(doc.blocks)).toEqual(["x", "y", "z"]);
+  });
+
+  it("typing at the end of a block stays there while the other side splits it at the end", () => {
+    const { doc } = concurrently(
+      [p("x", "abc"), p("w", "next")],
+      [[{ type: "split_block", blockId: "x", offset: 3, newBlockId: "y" }], [{ type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "d" }] }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["abcd", "", "next"]);
+  });
+
+  it("typing at the start of the next block stays there while the other side inserts a block between", () => {
+    const { doc } = concurrently(
+      [p("x", "abc"), p("w", "next")],
+      [
+        [{ type: "insert_block", parentId: null, index: 1, block: p("n", "new") }],
+        [{ type: "insert_inline", blockId: "w", offset: 0, inlines: [{ text: ">" }] }, { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "<" }] }],
+      ],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["abc<", "new", ">next"]);
+  });
+
+  it("a split and a merge of the same blocks at once keep every character once", () => {
+    const { doc } = concurrently(
+      [p("x", "one"), p("y", "two")],
+      [[{ type: "merge_block", blockId: "y", intoBlockId: "x" }], [{ type: "split_block", blockId: "y", offset: 1, newBlockId: "z" }]],
+      order,
+    );
+    expect(doc.blocks.map(text).join("|")).toBe("onet|wo");
+  });
+
+  it("text typed into a removed block stays hidden", () => {
+    const { doc } = concurrently(
+      [p("x", "one"), p("y", "gone"), p("z", "two")],
+      [[{ type: "remove_block", blockId: "y" }], [{ type: "insert_inline", blockId: "y", offset: 4, inlines: [{ text: "+" }] }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["one", "two"]);
+  });
+
+  it("a merge across a removed block keeps the typing in the merged block", () => {
+    const { doc } = concurrently(
+      [p("x", "one"), p("y", "gone"), p("z", "two")],
+      [
+        [{ type: "remove_block", blockId: "y" }, { type: "merge_block", blockId: "z", intoBlockId: "x" }],
+        [{ type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "+" }] }],
+      ],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["one+two"]);
   });
 });
 
