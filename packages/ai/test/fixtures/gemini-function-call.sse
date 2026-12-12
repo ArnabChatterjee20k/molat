@@ -1,0 +1,2 @@
+data: {"candidates": [{"content": {"parts": [{"text": "Checking.", "thought": true},{"functionCall": {"id": "fc_1","name": "get_weather","args": {"location": "Paris"}},"thoughtSignature": "CiQBVKhc7pq2"}],"role": "model"},"finishReason": "STOP","index": 0}],"usageMetadata": {"promptTokenCount": 40,"candidatesTokenCount": 12,"totalTokenCount": 52},"modelVersion": "gemini-3.8-flash","responseId": "def456"}
+

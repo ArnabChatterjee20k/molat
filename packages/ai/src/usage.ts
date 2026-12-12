@@ -2,10 +2,13 @@
 
 import type { ModelEvent, ModelProvider, ModelRequest, TokenUsage } from "./model.ts";
 
+/** Tokens one model call used, and which provider and model used them. */
+export type UsageRecord = TokenUsage & { provider: string; model: string };
+
 /** A record of each workspace's token use. Memory in tests, Postgres in molat-server. */
 export interface UsageLedger {
   total(workspaceId: string): Promise<TokenUsage>;
-  record(workspaceId: string, usage: TokenUsage & { provider: string; model: string }): Promise<void>;
+  record(workspaceId: string, usage: UsageRecord): Promise<void>;
 }
 
 export class MemoryUsageLedger implements UsageLedger {
@@ -15,7 +18,7 @@ export class MemoryUsageLedger implements UsageLedger {
     return { ...(this.#totals.get(workspaceId) ?? { inputTokens: 0, outputTokens: 0 }) };
   }
 
-  async record(workspaceId: string, usage: TokenUsage): Promise<void> {
+  async record(workspaceId: string, usage: UsageRecord): Promise<void> {
     const total = await this.total(workspaceId);
     this.#totals.set(workspaceId, {
       inputTokens: total.inputTokens + usage.inputTokens,
