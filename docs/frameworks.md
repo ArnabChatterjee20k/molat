@@ -12,6 +12,8 @@ import "@molat/elements"; // registers every element in the browser; on the serv
 
 Import it once, in code that also runs in the browser (a client component or your app's entry). Importing it on the server is safe: it touches no `window`, `document` or `customElements`.
 
+Properties set before the element is defined are kept: Svelte, Vue `.prop` and plain scripts can set `controller` on the tag first, and the element picks the value up when it's defined. React 19 can't: it checks whether the element has a `controller` property, finds none on an undefined tag, and writes `controller="[object Object]"` as an attribute instead. So in React, import `@molat/elements` (statically, as the examples do) before the tag renders. If you load it lazily with `defineElements()` from `@molat/elements/define`, render the tag only once that promise resolves.
+
 | Property | Attribute | What it is |
 |---|---|---|
 | `controller` | none | The `EditorController` to show. Setting a new one mounts a new view. |
@@ -111,7 +113,19 @@ export function ServerRenderedEditor({ controller, onChange, onDocChange }: Prop
 
 A server component can render `<molat-editor>` directly. Only the component that sets the controller needs `"use client"`.
 
-**React 18** sets every prop as an attribute and doesn't listen for custom events. The ref-callback pattern above works there too: return nothing from the ref, and remove the listeners in a `useEffect` cleanup instead. It's untested here, since the repo tests React 19.
+**React 18** sets every prop as an attribute and doesn't listen for custom events, and it ignores a cleanup returned from a ref callback, so the pattern above would add listeners on every render. Use a ref and an effect instead. This is untested here, since the repo tests React 19:
+
+```tsx
+const ref = useRef<MolatEditor>(null);
+useEffect(() => {
+  const editor = ref.current!;
+  editor.controller = controller;
+  const listener = (event: CustomEvent<EditorChange>) => onChange?.(event.detail);
+  editor.addEventListener("molat-change", listener);
+  return () => editor.removeEventListener("molat-change", listener);
+}, [controller, onChange]);
+return <molat-editor ref={ref} aria-label="Document" />;
+```
 
 ## Vue 3
 
@@ -145,7 +159,7 @@ const emit = defineEmits<{ change: [change: EditorChange]; docChange: [doc: Doc]
 </template>
 ```
 
-`.prop` sets `controller` as a property even before the element is defined, and keeps it out of the server-rendered HTML. Vue doesn't camelize a `.prop` name, so write it as the property is spelled: `:docChangeDelay.prop`, not `:doc-change-delay.prop`. A plain `doc-change-delay="500"` attribute works too. Vue also sets props as properties on hydration, so server rendering (Nuxt) needs nothing more.
+`.prop` sets `controller` as a property (the element picks it up even if it's defined later), and keeps it out of the server-rendered HTML. Vue doesn't camelize a `.prop` name, so write it as the property is spelled: `:docChangeDelay.prop`, not `:doc-change-delay.prop`. A plain `doc-change-delay="500"` attribute works too. Vue also sets props as properties on hydration, so server rendering (Nuxt) needs nothing more.
 
 ## Svelte 5
 

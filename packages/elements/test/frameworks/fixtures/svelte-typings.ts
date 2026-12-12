@@ -1,0 +1,25 @@
+// Type checks only (svelte-check and tsc, not vitest): what the Svelte typings reject. If they
+// degraded to `any`, every @ts-expect-error below would be unused and fail the check.
+import type {} from "@molat/elements/svelte";
+import type { SvelteHTMLElements } from "svelte/elements";
+import type { EditorController } from "@molat/engine";
+
+type EditorProps = SvelteHTMLElements["molat-editor"];
+declare const controller: EditorController;
+
+export const accepted: EditorProps = { controller, docChangeDelay: 200, "onmolat-change": (event) => event.detail.docChanged };
+
+// @ts-expect-error a controller is an EditorController, not a string
+export const wrongController: EditorProps = { controller: "nope" };
+// @ts-expect-error docChangeDelay is a number
+export const wrongDelay: EditorProps = { docChangeDelay: "slow" };
+export const wrongDetail: EditorProps = {
+  // @ts-expect-error molat-change's detail is an EditorChange, which has no `nope`
+  "onmolat-change": (event) => event.detail.nope,
+};
+export const wrongDocDetail: EditorProps = {
+  // @ts-expect-error molat-doc-change's detail is { doc }
+  "onmolat-doc-change": (event) => event.detail.controller,
+};
+// @ts-expect-error the slash menu's actor is an Actor
+export const wrongActor: SvelteHTMLElements["molat-slash-menu"] = { actor: "me" };

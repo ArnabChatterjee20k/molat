@@ -1,6 +1,6 @@
 import { createEditor, type Doc, type EditorChange, type EditorController, type Schema } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
-import { define } from "./editor-element.ts";
+import { adoptEarlyProperties, define } from "./editor-element.ts";
 
 // On the server there is no HTMLElement; the class still loads and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -145,6 +145,7 @@ export class MolatEditor extends ElementBase {
   }
 
   connectedCallback(): void {
+    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "controller"]);
     this.#mount();
   }
 

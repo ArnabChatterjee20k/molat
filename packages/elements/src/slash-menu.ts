@@ -17,6 +17,8 @@ type TriggerMenuElement = HTMLElement & {
  * Point it at the element people type in with `surface="id"` or the `surface` property (an element or an id).
  */
 export class MolatSlashMenu extends EditorElement {
+  protected static override readonly earlyProperties = ["controller", "surface", "actor"];
+
   #surface: HTMLElement | null = null;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
   #items: HTMLElement[] = [];
