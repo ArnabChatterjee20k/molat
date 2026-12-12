@@ -310,12 +310,18 @@ describe("<molat-embed> widget height", () => {
     expect(boxOf(mount(post(6), { widgets: "" })).style.height).toBe("560px");
   });
 
-  it("stops listening once removed from the page", () => {
+  it("stops listening once removed from the page, so a removed element isn't kept alive by the window", () => {
+    // A detached frame has no window, so a message can't show the listener is gone: watch the window's listeners.
+    const added = vi.spyOn(window, "addEventListener");
+    const removed = vi.spyOn(window, "removeEventListener");
     const element = mount(post(7), { widgets: "" });
-    const frame = frameOf(element).contentWindow;
     element.remove();
-    send(frame, { type: "molat-embed-size", height: 300 });
-    expect(boxOf(element).style.height).toBe("560px");
+    const listener = added.mock.calls.find(([type]) => type === "message")?.[1];
+    const releases = removed.mock.calls.filter(([type, handler]) => type === "message" && handler === listener);
+    added.mockRestore();
+    removed.mockRestore();
+    expect(listener).toBeTypeOf("function");
+    expect(releases).toHaveLength(1);
   });
 });
 

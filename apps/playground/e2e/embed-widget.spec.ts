@@ -4,7 +4,7 @@ import { expect, test } from "./fixtures.ts";
 // The embeds package, served by the playground's Vite server from the workspace.
 const embedsModule = `/@fs${fileURLToPath(new URL("../../../packages/embeds/src/index.ts", import.meta.url))}`;
 
-/** Mounts a `<molat-embed widgets>` showing `html` under a provider with no scripts of its own, and returns its box height. */
+/** Mounts a `<molat-embed widgets>` showing `html` under a provider with no scripts of its own. `boxHeight` reads its box height. */
 async function mountWidget(page: import("@playwright/test").Page, id: string, html: string): Promise<void> {
   await page.evaluate(
     async ([module, id, html]) => {

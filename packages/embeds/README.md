@@ -79,6 +79,7 @@ An opt-in widget's frame takes the height of its content. Its `srcdoc` carries o
 
 - `<molat-embed>` accepts the message only from its own widget frame, and only with a finite number. It clamps the height to 80–4000 px and sets it at once, with no animation.
 - Each new height is dispatched as a bubbling, composed `molat-embed-resize` event with `detail: { height }`. Store it in the block's `height`: the frame starts at `embed.height`, else at the last height seen for that URL on the page (up to 500 URLs), else 560 px, so a widget seen before loads without shifting the page.
+- Readers see the widget at different widths, so they can report different heights for the same post. If every reader saves each `molat-embed-resize` to the shared block, the stored height can flip between their values. Save it from one reader only (for example the one who inserted the embed), or only when no height is stored yet.
 
 ## Server unfurl
 
