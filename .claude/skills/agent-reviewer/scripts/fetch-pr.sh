@@ -23,7 +23,7 @@ case "$ref" in
 esac
 owner="${repo%/*}"; name="${repo#*/}"
 
-"$here/preflight.sh" "$repo"
+bash "$here/preflight.sh" "$repo"
 me=$(gh api user --jq .login)
 
 out="${2:-${TMPDIR:-/tmp}/agent-review/${owner}-${name}-${num}}"

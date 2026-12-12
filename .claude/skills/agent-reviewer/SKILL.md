@@ -10,7 +10,7 @@ that checks each finding against the code and drops the ones that do not hold up
 model's mood, decides the grade and the verdict at the end.
 
 Adapted from the prompts and pipeline of [appwrite/hansi](https://github.com/appwrite/hansi)
-(BSD-3-Clause, © Appwrite and contributors).
+(BSD-3-Clause, © Appwrite and contributors; see [LICENSE](LICENSE)).
 
 ## 0. Ground rules (read first)
 

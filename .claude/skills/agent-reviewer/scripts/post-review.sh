@@ -22,7 +22,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$1"; num="$2"; payload="$3"
 [ -f "$payload" ] || { echo "no such payload: $payload" >&2; exit 2; }
 
-"$here/preflight.sh" "$repo"
+bash "$here/preflight.sh" "$repo"
 
 grep -q 'agent-reviewer:review' "$payload" || echo "warning: review body has no <!-- agent-reviewer:review --> marker; follow-ups will not find it" >&2
 

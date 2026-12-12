@@ -93,6 +93,7 @@ A PR is not done until all of these are true on the current head:
 
 - CI is green, or every failure is proven to be infra and has been re-run.
 - A review has been run with the **`agent-reviewer` skill** on the current head and graded **S-tier** (only info-level findings left open). Every finding is fixed or answered with evidence, and the verdict is posted on the PR as a comment. Anything below S means another fix-and-review round. UI changes also get a review against `emil-design-eng` (Before / After / Why table).
+- That S-tier review is an **independent** one: a fresh reviewer that didn't write the PR, whose comment starts with `<!-- molat-independent-review head=<SHA> tier=<tier> -->`. Builders may run `agent-reviewer` on their own work, but never write that marker; a self-review doesn't count toward done.
 - Every "out of scope" item has a GitHub issue, linked in the PR.
 - The issue has the `status: in-review` label and the PR body says `Closes #N`.
 
