@@ -1,0 +1,123 @@
+// Fractional order keys: strings that sort with plain `<` and always leave room between two of them.
+//
+// A key is an integer part followed by an optional fraction. Digits are base 62 in ASCII order.
+// The integer part's first character says how many digits follow: "a".."z" are 1..26 digits
+// (non-negative numbers), "Z".."A" are 1..26 digits (negative numbers). So appending or
+// prepending only bumps the integer, and keys grow by one character per 62× more blocks, not
+// linearly. A fraction never ends in "0", so there is always a key before any key.
+
+const digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+const base = digits.length;
+const zero = digits[0]!;
+const top = digits[base - 1]!;
+const firstKey = "a" + zero;
+
+/** A key strictly between `before` and `after`. `null` means the start or the end of the list. */
+export function keyBetween(before: string | null, after: string | null): string {
+  if (before !== null) assertKey(before);
+  if (after !== null) assertKey(after);
+  if (before !== null && after !== null && !(before < after)) {
+    throw new Error(`keyBetween: "${before}" must sort before "${after}"`);
+  }
+  if (before === null && after === null) return firstKey;
+  if (before === null) {
+    const integer = integerPart(after!);
+    const fraction = after!.slice(integer.length);
+    if (fraction.length > 0) return integer;
+    const lower = decrement(integer);
+    if (lower === null) throw new Error("keyBetween: no key sorts before the smallest integer key");
+    return lower;
+  }
+  const integer = integerPart(before);
+  const fraction = before.slice(integer.length);
+  if (after === null) return increment(integer) ?? integer + midpoint(fraction, null);
+  if (integer === integerPart(after)) return integer + midpoint(fraction, after.slice(integer.length));
+  const higher = increment(integer);
+  return higher !== null && higher < after ? higher : integer + midpoint(fraction, null);
+}
+
+/** `count` increasing keys strictly between `before` and `after`. */
+export function keysBetween(before: string | null, after: string | null, count: number): string[] {
+  const keys: string[] = [];
+  let previous = before;
+  for (let i = 0; i < count; i++) {
+    previous = keyBetween(previous, after);
+    keys.push(previous);
+  }
+  return keys;
+}
+
+/** Whether `key` is a well-formed order key. */
+export function isOrderKey(key: unknown): key is string {
+  if (typeof key !== "string" || key.length === 0) return false;
+  const length = integerLength(key[0]!);
+  if (length === undefined || key.length < length) return false;
+  for (const char of key.slice(1)) if (!digits.includes(char)) return false;
+  return !(key.length > length && key.endsWith(zero));
+}
+
+function assertKey(key: string): void {
+  if (!isOrderKey(key)) throw new Error(`keyBetween: "${key}" is not an order key`);
+}
+
+/** Length of the integer part (head + digits) that starts with `head`. */
+function integerLength(head: string): number | undefined {
+  if (head >= "a" && head <= "z") return head.charCodeAt(0) - "a".charCodeAt(0) + 2;
+  if (head >= "A" && head <= "Z") return "Z".charCodeAt(0) - head.charCodeAt(0) + 2;
+  return undefined;
+}
+
+function integerPart(key: string): string {
+  return key.slice(0, integerLength(key[0]!)!);
+}
+
+/** The next integer, or null after the largest one. */
+function increment(integer: string): string | null {
+  const head = integer[0]!;
+  const body = integer.slice(1).split("");
+  let i = body.length - 1;
+  while (i >= 0 && body[i] === top) body[i--] = zero;
+  if (i >= 0) {
+    body[i] = digits[digits.indexOf(body[i]!) + 1]!;
+    return head + body.join("");
+  }
+  // Every digit overflowed: move to the next head.
+  if (head === "Z") return firstKey;
+  if (head === "z") return null;
+  const next = String.fromCharCode(head.charCodeAt(0) + 1);
+  const length = integerLength(next)! - 1;
+  return next + zero.repeat(length);
+}
+
+/** The previous integer, or null before the smallest one. */
+function decrement(integer: string): string | null {
+  const head = integer[0]!;
+  const body = integer.slice(1).split("");
+  let i = body.length - 1;
+  while (i >= 0 && body[i] === zero) body[i--] = top;
+  if (i >= 0) {
+    body[i] = digits[digits.indexOf(body[i]!) - 1]!;
+    return head + body.join("");
+  }
+  if (head === "a") return "Z" + top;
+  if (head === "A") return null;
+  const previous = String.fromCharCode(head.charCodeAt(0) - 1);
+  const length = integerLength(previous)! - 1;
+  return previous + top.repeat(length);
+}
+
+/** A fraction strictly between `low` and `high` (`null` = no upper bound). Neither ends in "0". */
+function midpoint(low: string, high: string | null): string {
+  if (high !== null) {
+    // Shared prefix (a shorter `low` is padded with the lowest digit).
+    let shared = 0;
+    while ((low[shared] ?? zero) === high[shared]) shared++;
+    if (shared > 0) return high.slice(0, shared) + midpoint(low.slice(shared), high.slice(shared));
+  }
+  const lowDigit = low.length > 0 ? digits.indexOf(low[0]!) : 0;
+  const highDigit = high !== null ? digits.indexOf(high[0]!) : base;
+  if (highDigit - lowDigit > 1) return digits[Math.round((lowDigit + highDigit) / 2)]!;
+  // Adjacent first digits: a longer `high` cut to its first digit already fits.
+  if (high !== null && high.length > 1) return high.slice(0, 1);
+  return digits[lowDigit]! + midpoint(low.slice(1), null);
+}

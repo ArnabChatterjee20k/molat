@@ -1,0 +1,218 @@
+// TEMPORARY: a minimal, test-only operation applier for plain Docs. It stands in for the engine's
+// `applyOperation` (issue 2) and will be replaced by it once the engine runtime lands.
+import type { Attrs, Block, BlockId, Doc, Inline, InlineAtom, Mark, Operation, SchemaSpec } from "@molat/engine";
+
+type Unit = { readonly char: string; marks: Mark[] } | { readonly atom: Omit<InlineAtom, "marks">; marks: Mark[] };
+
+interface MutableBlock {
+  id: BlockId;
+  type: string;
+  attrs?: Attrs;
+  content?: Unit[];
+  children?: MutableBlock[];
+}
+
+export function applyOperations(doc: Doc, ops: readonly Operation[], schema: SchemaSpec): Doc {
+  const root = doc.blocks.map(toMutable);
+  for (const op of ops) applyOne(root, op, schema);
+  return canonicalDoc({ blocks: root.map(toBlock) });
+}
+
+function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void {
+  switch (op.type) {
+    case "insert_inline": {
+      const block = find(root, op.blockId).block;
+      within(op, op.offset, textOf(block).length);
+      block.content!.splice(op.offset, 0, ...toUnits(op.inlines));
+      return;
+    }
+    case "remove_inline":
+      const content = textOf(find(root, op.blockId).block);
+      within(op, op.offset + op.length, content.length);
+      content.splice(op.offset, op.length);
+      return;
+    case "add_mark": {
+      const overlaps = schema.marks[op.mark.type]?.allowsOverlap === true;
+      const conflicts = (type: string): boolean =>
+        type !== op.mark.type &&
+        ((schema.marks[op.mark.type]?.excludes ?? []).includes(type) || (schema.marks[type]?.excludes ?? []).includes(op.mark.type));
+      const content = textOf(find(root, op.blockId).block);
+      within(op, op.to, content.length);
+      for (const unit of content.slice(op.from, op.to)) {
+        unit.marks = unit.marks.filter((mark) => !conflicts(mark.type) && (mark.type !== op.mark.type || (overlaps && !sameAttrs(mark.attrs, op.mark.attrs))));
+        unit.marks.push(cleanMark(op.mark));
+      }
+      return;
+    }
+    case "remove_mark": {
+      const content = textOf(find(root, op.blockId).block);
+      within(op, op.to, content.length);
+      for (const unit of content.slice(op.from, op.to)) {
+        unit.marks = unit.marks.filter((mark) => mark.type !== op.markType || (op.attrs !== undefined && !sameAttrs(mark.attrs, op.attrs)));
+      }
+      return;
+    }
+    case "insert_block": {
+      const list = childrenOf(root, op.parentId);
+      within(op, op.index, list.length);
+      list.splice(op.index, 0, toMutable(op.block));
+      return;
+    }
+    case "remove_block": {
+      const { list, index } = find(root, op.blockId);
+      list.splice(index, 1);
+      return;
+    }
+    case "move_block": {
+      const { list, index, block } = find(root, op.blockId);
+      list.splice(index, 1);
+      const target = childrenOf(root, op.parentId);
+      within(op, op.index, target.length);
+      target.splice(op.index, 0, block);
+      return;
+    }
+    case "set_block": {
+      const { block } = find(root, op.blockId);
+      if (op.blockType !== undefined) block.type = op.blockType;
+      if (op.attrs !== undefined) block.attrs = op.attrs;
+      return;
+    }
+    case "split_block": {
+      const { list, index, block } = find(root, op.blockId);
+      within(op, op.offset, textOf(block).length);
+      const tail = block.content!.splice(op.offset);
+      const attrs = op.newBlockAttrs !== undefined ? op.newBlockAttrs : block.attrs;
+      list.splice(index + 1, 0, { id: op.newBlockId, type: op.newBlockType ?? block.type, ...(attrs ? { attrs } : {}), content: tail });
+      return;
+    }
+    case "merge_block": {
+      const { list, index, block } = find(root, op.blockId);
+      find(root, op.intoBlockId).block.content!.push(...block.content!);
+      list.splice(index, 1);
+      return;
+    }
+  }
+}
+
+/** Throws when an offset or index is past the end: a real engine rejects such an op. */
+function within(op: Operation, position: number, length: number): void {
+  if (!Number.isInteger(position) || position < 0 || position > length) {
+    throw new Error(`reference applier: ${op.type} reaches ${position}, past the end (${length}): ${JSON.stringify(op)}`);
+  }
+}
+
+function textOf(block: MutableBlock): Unit[] {
+  if (block.content === undefined) throw new Error(`reference applier: block ${block.id} has no text`);
+  return block.content;
+}
+
+function find(root: MutableBlock[], id: BlockId): { list: MutableBlock[]; index: number; block: MutableBlock } {
+  const search = (list: MutableBlock[]): { list: MutableBlock[]; index: number; block: MutableBlock } | undefined => {
+    for (let index = 0; index < list.length; index++) {
+      const block = list[index]!;
+      if (block.id === id) return { list, index, block };
+      const found = block.children ? search(block.children) : undefined;
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const found = search(root);
+  if (!found) throw new Error(`reference applier: block ${id} not found`);
+  return found;
+}
+
+function childrenOf(root: MutableBlock[], parentId: BlockId | null): MutableBlock[] {
+  return parentId === null ? root : find(root, parentId).block.children!;
+}
+
+function toMutable(block: Block): MutableBlock {
+  return {
+    id: block.id,
+    type: block.type,
+    ...(block.attrs ? { attrs: block.attrs } : {}),
+    ...(block.content ? { content: toUnits(block.content) } : {}),
+    ...(block.children ? { children: block.children.map(toMutable) } : {}),
+  };
+}
+
+function toBlock(block: MutableBlock): Block {
+  return {
+    id: block.id,
+    type: block.type,
+    ...(block.attrs ? { attrs: block.attrs } : {}),
+    ...(block.content ? { content: fromUnits(block.content) } : {}),
+    ...(block.children ? { children: block.children.map(toBlock) } : {}),
+  };
+}
+
+function toUnits(inlines: readonly Inline[]): Unit[] {
+  const units: Unit[] = [];
+  for (const inline of inlines) {
+    const marks = (inline.marks ?? []).map(cleanMark);
+    if ("text" in inline && typeof inline.text === "string") for (const char of inline.text.split("")) units.push({ char, marks: [...marks] });
+    else {
+      const atom = inline as InlineAtom;
+      units.push({ atom: { type: atom.type, ...(atom.attrs ? { attrs: atom.attrs } : {}) }, marks });
+    }
+  }
+  return units;
+}
+
+function fromUnits(units: readonly Unit[]): Inline[] {
+  return units.map((unit) => ("char" in unit ? { text: unit.char, marks: unit.marks } : { ...unit.atom, marks: unit.marks }));
+}
+
+function cleanMark(mark: Mark): Mark {
+  return mark.attrs && Object.keys(mark.attrs).length > 0 ? { type: mark.type, attrs: mark.attrs } : { type: mark.type };
+}
+
+function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
+  return canonicalJson(a ?? {}) === canonicalJson(b ?? {});
+}
+
+// ---- Canonical form: the one shape two equal documents always have ------------------------
+
+export function canonicalDoc(doc: Doc): Doc {
+  return { blocks: doc.blocks.map(canonicalBlock) };
+}
+
+function canonicalBlock(block: Block): Block {
+  const attrs = block.attrs && Object.keys(block.attrs).length > 0 ? block.attrs : undefined;
+  return {
+    id: block.id,
+    type: block.type,
+    ...(attrs ? { attrs: JSON.parse(canonicalJson(attrs)) as Attrs } : {}),
+    ...(block.content ? { content: canonicalInlines(block.content) } : {}),
+    ...(block.children ? { children: block.children.map(canonicalBlock) } : {}),
+  };
+}
+
+function canonicalInlines(inlines: readonly Inline[]): Inline[] {
+  const result: Inline[] = [];
+  for (const inline of inlines) {
+    const marks = [...(inline.marks ?? [])].map(cleanMark).sort((a, b) => {
+      const left = a.type + "\u0000" + canonicalJson(a.attrs ?? {});
+      const right = b.type + "\u0000" + canonicalJson(b.attrs ?? {});
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+    const withMarks = marks.length > 0 ? { marks } : {};
+    if ("text" in inline && typeof inline.text === "string") {
+      if (inline.text.length === 0) continue;
+      const last = result[result.length - 1];
+      if (last && "text" in last && canonicalJson(last.marks ?? []) === canonicalJson(marks)) {
+        result[result.length - 1] = { text: last.text + inline.text, ...withMarks };
+      } else result.push({ text: inline.text, ...withMarks });
+    } else {
+      const atom = inline as InlineAtom;
+      result.push({ type: atom.type, ...(atom.attrs && Object.keys(atom.attrs).length > 0 ? { attrs: atom.attrs } : {}), ...withMarks });
+    }
+  }
+  return result;
+}
+
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
+}
