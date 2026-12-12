@@ -418,6 +418,32 @@ describe("<molat-editor> with no controller", () => {
     expect(errors).toEqual(["invalid_value"]);
   });
 
+  it("loads the doc the host asked for last once a schema fits it, after a schema that fit neither", () => {
+    const withBlocks = (...types: string[]) =>
+      createSchema({
+        ...defaultSchemaSpec,
+        blocks: { ...defaultSchemaSpec.blocks, ...Object.fromEntries(types.map((type) => [type, defaultSchemaSpec.blocks.paragraph!])) },
+        topLevel: [...defaultSchemaSpec.topLevel, ...types],
+      });
+    const element = editor((element) => (element.schema = withBlocks("callout")));
+    element.doc = { blocks: [{ id: "a", type: "callout", content: [{ text: "A" }] }] } as Doc;
+    element.doc = { blocks: [{ id: "b", type: "aside", content: [{ text: "B" }] }] } as Doc; // fails
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    element.schema = withBlocks(); // fits neither: one error, for B
+    expect(errors).toEqual(["schema_violation"]);
+    element.schema = withBlocks("callout", "aside");
+    expect(shown(element)).toBe("B");
+  });
+
+  it("keeps a doc a molat-error listener loads during a schema change", () => {
+    const element = editor((element) => (element.doc = paragraphs("D1")));
+    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc; // fails
+    element.addEventListener("molat-error", () => (element.doc = paragraphs("fallback")));
+    element.schema = createSchema({ ...defaultSchemaSpec }); // still no callout
+    expect(shown(element)).toBe("fallback");
+  });
+
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
     const element = editor((element) => (element.doc = paragraphs("hi")));
     element.controller!.focus();
