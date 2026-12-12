@@ -40,8 +40,26 @@ npx vitest run packages/engine   # one package
 - Never leave a dev server, watcher or browser running. Stop every process you start before you hand back.
 - Browser tests (once Playwright is added): Chromium only locally, one worker. Firefox and WebKit run in CI.
 - A test that hangs is a bug: fix it, don't relaunch it.
+- Worktrees and scratch clones often link `node_modules` to the main checkout's with a junction, and that install links `@molat/*` back into the main checkout's `packages/`. Deleting through the link (a glob like `node_modules/*`, or a tool that follows junctions) wipes both, which has happened here. Before deleting such a folder, remove the link itself: `unlink <link>` in Git Bash, `cmd /c rmdir "<backslash path>"` in PowerShell (not `Remove-Item`, which prompts in PowerShell 5.1). Check with `ls` that it's gone, then delete the folder, then confirm `git -C <main checkout> status --short` shows no deletions.
 
 TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development.
+
+## Untrusted input
+
+Documents, pastes, uploads, URLs, fetched pages and agent requests can come from anyone. Code that reads them must hold up against hostile input, not only typical input.
+
+- **Bounded work.** Every parser, scanner and decoder runs in time and memory linear in its input, with a size cap. Common traps:
+  - a lazy regex that runs to a closing tag (`/<!--[\s\S]*?-->/g`) on text with many openers and no closer rescans to the end from every opener;
+  - an `indexOf` loop does the same unless it stops at the first missing closer;
+  - parsers that are quadratic on unmatched delimiters (`*`, `_`, `[`): pre-scan and cap them before parsing;
+  - recursion on nesting depth: use an explicit stack and cap the depth (`too_deep`).
+- **Prove it with a test.** For each reader of untrusted text, feed a few hundred KB of the worst case you can think of (repeated openers, unmatched delimiters, deep nesting). Time it after one warm-up run against `timeBudgetMs()` from `test-support/time-budget.ts` (500 ms in CI, 2000 ms locally). It must finish within budget and, if it fails, fail with the package's own error, never an unexpected throw such as a stack overflow, a stray `TypeError` or running out of memory.
+- **Archives:** cap the number of entries and the total and per-entry output, stop decompressing as soon as output passes what was declared, and read the archive index exactly the way the decompressor does.
+- **XML:** refuse or skip `DOCTYPE`, and never expand custom or external entities.
+- **JSON** that arrives over REST, MCP or sync: cap size and nesting depth before using it.
+- **Links and images** go through `isSafeLinkUrl` / `isSafeImageUrl` from `@molat/engine`, in readers, writers and renderers, with character references decoded first.
+- **Plain objects are not maps.** Look up names that come from input (part names, attribute names, ids) in a `Map` or `Object.create(null)`, so `constructor` or `__proto__` can't resolve to a built-in.
+- **Server-side fetches** of user-supplied URLs use one shared fetcher (`fetchPublic` in `@molat/embeds`, once it lands). It allows only http and https without credentials, on ports 80 and 443; resolves DNS itself and requires every resolved address to be public (no private, loopback, link-local, CGNAT, multicast, reserved, `0.0.0.0/8` or metadata addresses, including IPv4 written in IPv6 form); connects to the address it checked; re-checks every redirect; and enforces a deadline and a body size cap.
 
 ## Naming
 

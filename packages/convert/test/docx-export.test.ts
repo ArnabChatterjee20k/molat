@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest";
+import { unzipSync } from "fflate";
+import { exportDocx } from "../src/index.ts";
+import { doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
+import { sampleDoc } from "./sample.ts";
+
+describe("DOCX export", () => {
+  it("writes the package parts Word needs, [Content_Types].xml first", async () => {
+    const file = await exportDocx(sampleDoc);
+    const names = Object.keys(unzipSync(file));
+    expect(names[0]).toBe("[Content_Types].xml");
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "_rels/.rels",
+        "word/document.xml",
+        "word/_rels/document.xml.rels",
+        "word/styles.xml",
+        "word/numbering.xml",
+        "word/settings.xml",
+        "word/media/image1.png",
+      ]),
+    );
+  });
+
+  it("matches the golden XML", async () => {
+    const parts = unzipText(await exportDocx(sampleDoc));
+    for (const name of ["word/document.xml", "word/numbering.xml", "word/styles.xml", "word/_rels/document.xml.rels", "[Content_Types].xml"]) {
+      await expect(prettyXml(parts[name]!)).toMatchFileSnapshot(`golden/${name.replace(/[\[\]]/g, "").replace(/\//g, "_")}`);
+    }
+  });
+
+  it("embeds data URL images and links the rest", async () => {
+    const file = await exportDocx(doc(image(pngDataUrl, "dot", 10, 10), image("https://example.com/x.png", null, 10, 10)));
+    expect(unzipSync(file)["word/media/image1.png"]).toEqual(pngBytes);
+    const rels = unzipText(file)["word/_rels/document.xml.rels"]!;
+    expect(rels).toContain('Target="media/image1.png"');
+    expect(rels).toContain('Target="https://example.com/x.png" TargetMode="External"');
+  });
+
+  it("uses loadImage to embed remote images, sized from the file when the block has no size", async () => {
+    const loaded: string[] = [];
+    const file = await exportDocx(
+      { blocks: [{ id: "i", type: "image", attrs: { src: "https://example.com/x.png", alt: null, width: null, height: null } }] },
+      {
+        loadImage: (src) => {
+          loaded.push(src);
+          return { bytes: pngBytes, mime: "image/png" };
+        },
+      },
+    );
+    expect(loaded).toEqual(["https://example.com/x.png"]);
+    const xml = unzipText(file)["word/document.xml"]!;
+    // 1×1 pixel = 9525 EMU.
+    expect(xml).toContain('<wp:extent cx="9525" cy="9525"/>');
+  });
+
+  it("embeds JPEG data URLs labelled image/jpg, and leaves out data URLs Word cannot hold instead of linking them", async () => {
+    const jpegHeader = "/9j/4AAQSkZJRgABAQ=="; // FF D8 FF E0 … JFIF
+    const file = await exportDocx(doc(image(`data:image/jpg;base64,${jpegHeader}`, null, 10, 10), image("data:image/avif;base64,AAAA", null, 10, 10), p(text("after"))));
+    const parts = unzipText(file);
+    expect(Object.keys(unzipSync(file))).toContain("word/media/image1.jpeg");
+    expect(parts["[Content_Types].xml"]).toContain('<Default Extension="jpeg" ContentType="image/jpeg"/>');
+    expect(parts["word/_rels/document.xml.rels"]).not.toContain("data:");
+    expect(parts["word/document.xml"]!.match(/<w:drawing>/g)).toHaveLength(1);
+  });
+
+  it("does not take a MIME type named after a built-in for a known format", async () => {
+    const file = await exportDocx(doc(image("data:constructor;base64,AAAA", null, 10, 10), image("data:toString;base64,AAAA", null, 10, 10)));
+    expect(Object.keys(unzipSync(file)).filter((name) => name.startsWith("word/media/"))).toEqual([]);
+    expect(unzipText(file)["word/document.xml"]).not.toContain("<w:drawing>");
+  });
+
+  it("loads at most 4 images at once and names media in document order", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const sources = Array.from({ length: 10 }, (_, i) => `https://example.com/${i}.png`);
+    const file = await exportDocx(doc(...sources.map((src) => image(src, null, 1, 1))), {
+      loadImage: async (src) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        // Later images finish first.
+        await new Promise((resolve) => setTimeout(resolve, 50 - Number(/(\d+)\.png/.exec(src)![1]) * 5));
+        inFlight--;
+        return { bytes: Uint8Array.of(Number(/(\d+)\.png/.exec(src)![1])), mime: "image/png" };
+      },
+    });
+    expect(peak).toBe(4);
+    const media = unzipSync(file);
+    sources.forEach((_, i) => expect(media[`word/media/image${i + 1}.png`]).toEqual(Uint8Array.of(i)));
+  });
+
+  it("writes links the engine refuses as plain text, with no relationship", async () => {
+    const parts = unzipText(await exportDocx(doc(p(text("bad", link("javascript:alert(1)")), text(" file", link("file:///etc/passwd")), text(" ok", link("https://example.com"))))));
+    const xml = parts["word/document.xml"]!;
+    expect(xml.match(/<w:hyperlink/g)).toHaveLength(1);
+    expect(xml).toContain('<w:t xml:space="preserve">bad</w:t>');
+    expect(parts["word/_rels/document.xml.rels"]).not.toMatch(/javascript|file:/);
+  });
+
+  it("scales images wider than the text column down to fit, keeping the aspect ratio", async () => {
+    const xml = unzipText(await exportDocx(doc(image(pngDataUrl, null, 1248, 200))))["word/document.xml"]!;
+    expect(xml).toContain(`<wp:extent cx="${624 * 9525}" cy="${100 * 9525}"/>`);
+  });
+
+  it("gives every list its own numbering instance so each one counts from 1", async () => {
+    const numbering = unzipText(await exportDocx(sampleDoc))["word/numbering.xml"]!;
+    const numIds = [...numbering.matchAll(/<w:num w:numId="(\d+)">/g)].map((m) => m[1]);
+    expect(numIds.length).toBeGreaterThan(5);
+    expect(new Set(numIds).size).toBe(numIds.length);
+    expect(numbering).toContain('<w:startOverride w:val="1"/>');
+  });
+
+  it("produces the same bytes for the same document", async () => {
+    expect(await exportDocx(sampleDoc)).toEqual(await exportDocx(sampleDoc));
+  });
+
+  it("writes one empty paragraph for an empty document", async () => {
+    const xml = unzipText(await exportDocx(doc()))["word/document.xml"]!;
+    expect(xml).toContain("<w:body><w:p/><w:sectPr>");
+  });
+
+  it("drops characters XML 1.0 cannot carry", async () => {
+    const xml = unzipText(await exportDocx(doc(p(text("a\u0000b\u000Bc￾d\uD800e")))))["word/document.xml"]!;
+    expect(xml).toContain(">abcde</w:t>");
+  });
+});
