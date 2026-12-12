@@ -35,8 +35,10 @@ export class MolatSlashMenu extends EditorElement {
 
   set blocks(blocks: readonly BlockDefinition[]) {
     this.#blocks = blocks;
-    this.#choices = [...slashChoices, ...customBlockChoices(blocks)];
-    this.#renderItems();
+    const seen = new Set<string>();
+    const custom = customBlockChoices(blocks).filter((choice) => !seen.has(choice.value) && seen.add(choice.value));
+    this.#choices = [...slashChoices, ...custom];
+    this.#renderCustomItems();
   }
 
   /** Who removes the typed "/query" when a block is chosen. */
@@ -77,7 +79,10 @@ export class MolatSlashMenu extends EditorElement {
       </ui-trigger-menu>
     `);
     this.#list = this.querySelector("ui-trigger-menu-list");
-    this.#renderItems();
+    const list = this.#list!;
+    setMarkup(list, this.#choices.map(itemMarkup).join(""));
+    this.#items = [...list.querySelectorAll<HTMLElement>("ui-trigger-menu-item")];
+    if (this.controller) this.#updateItems(this.controller);
     const menu = this.#menu();
     menu.triggers = [{ char: "/" }];
     menu.addEventListener("itemselect", (event) => {
@@ -100,20 +105,36 @@ export class MolatSlashMenu extends EditorElement {
     this.#items.forEach((item, index) => item.toggleAttribute("disabled", !canChoose(controller, this.#choices[index]!)));
   }
 
-  /** Writes one item per choice. Labels, keywords and icons come from app code, so all of it is escaped. */
-  #renderItems(): void {
+  /**
+   * Brings the custom-block items in line with `#choices`, leaving the built-in items alone.
+   * ui-sdk drops a removed item's value later, not at once, so an item that is removed and
+   * written again with the same value in one task counts twice and breaks keyboard
+   * navigation. Items whose value stays are therefore updated in place, never replaced.
+   */
+  #renderCustomItems(): void {
     const list = this.#list;
     if (!list) return;
-    const items = this.#choices
-      .map(
-        (choice) => `
-          <ui-trigger-menu-item value="${escapeHtml(choice.value)}" label="${escapeHtml(choice.label)}" keywords="${escapeHtml(choice.keywords.join(","))}">
-            <ui-trigger-menu-item-icon><span class="molat-glyph">${escapeHtml(choice.glyph)}</span></ui-trigger-menu-item-icon>${escapeHtml(choice.label)}
-          </ui-trigger-menu-item>`,
-      )
-      .join("");
-    setMarkup(list, items);
-    this.#items = [...list.querySelectorAll<HTMLElement>("ui-trigger-menu-item")];
+    const builtIns = this.#items.slice(0, slashChoices.length);
+    const previous = new Map(this.#items.slice(slashChoices.length).map((item) => [item.getAttribute("value"), item]));
+    const custom = this.#choices.slice(slashChoices.length).map((choice) => {
+      const kept = previous.get(choice.value);
+      previous.delete(choice.value);
+      if (!kept) return itemFrom(list, choice);
+      kept.setAttribute("label", choice.label);
+      kept.setAttribute("keywords", choice.keywords.join(","));
+      kept.querySelector(".molat-glyph")!.textContent = choice.glyph;
+      kept.querySelector(".molat-slash-menu-label")!.textContent = choice.label;
+      return kept;
+    });
+    for (const stale of previous.values()) stale.remove();
+    // Append only what is out of order, so kept items aren't moved (a move reconnects them).
+    let after: Element | null = builtIns.at(-1) ?? null;
+    for (const item of custom) {
+      const next: Element | null = after ? after.nextElementSibling : list.firstElementChild;
+      if (next !== item) list.insertBefore(item, next);
+      after = item;
+    }
+    this.#items = [...builtIns, ...custom];
     if (this.controller) this.#updateItems(this.controller);
   }
 
@@ -132,6 +153,20 @@ export class MolatSlashMenu extends EditorElement {
   #menu(): TriggerMenuElement {
     return this.querySelector("ui-trigger-menu") as TriggerMenuElement;
   }
+}
+
+/** One item's markup. Labels, keywords and icons come from app code, so all of it is escaped. */
+function itemMarkup(choice: BlockChoice): string {
+  return `
+    <ui-trigger-menu-item value="${escapeHtml(choice.value)}" label="${escapeHtml(choice.label)}" keywords="${escapeHtml(choice.keywords.join(","))}">
+      <ui-trigger-menu-item-icon><span class="molat-glyph">${escapeHtml(choice.glyph)}</span></ui-trigger-menu-item-icon><span class="molat-slash-menu-label">${escapeHtml(choice.label)}</span>
+    </ui-trigger-menu-item>`;
+}
+
+function itemFrom(list: Element, choice: BlockChoice): HTMLElement {
+  const template = list.ownerDocument.createElement("template");
+  template.innerHTML = itemMarkup(choice);
+  return template.content.querySelector("ui-trigger-menu-item")!;
 }
 
 define("molat-slash-menu", MolatSlashMenu);
