@@ -41,7 +41,7 @@ export interface UpdatesSince {
  * - **Catch-up.** On every (re)connect the editor subscribes first, then calls `loadSince(lastCursor)`, so nothing
  *   falls into the gap between the two. A cursor is opaque, made only by the backend, stands for the stored updates it
  *   covers, and never moves backwards. `loadSince(null)` returns everything.
- * - **A cursor never covers an update its holder hasn't received.** Beware sequence numbers that commit out of order:
+ * - **A cursor never covers an update its holder doesn't have** (received, or sent itself). Beware sequence numbers that commit out of order:
  *   a cursor "up to 11" handed out before 10 commits would skip 10 for good.
  * - **Synced.** The editor shows "synced" when the channel is online, every local update's `send` has resolved,
  *   and `loadSince` has caught up since the last connect.
