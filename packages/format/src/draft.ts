@@ -48,7 +48,7 @@ export function readDoc(read: () => Block[]): Result<Doc> {
   } catch (error) {
     if (error instanceof ReadFailure) return { ok: false, error: error.failure };
     // Last resort: a stack overflow on input deeper than the checks above anticipated.
-    if (error instanceof RangeError) return { ok: false, error: tooDeep("The input").failure };
+    if (error instanceof RangeError && /call stack/i.test(error.message)) return { ok: false, error: tooDeep("The input").failure };
     return { ok: false, error: { code: "unreadable", message: error instanceof Error ? error.message : String(error) } };
   }
 }

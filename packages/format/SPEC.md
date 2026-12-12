@@ -180,6 +180,8 @@ mark or atom.
 - Writers (`toMarkdown`, `toHTML`) drop the same things first, so their output is safe for a
   document that never went through a reader.
 - `validateDoc` reports each one as `unsafe_url`.
+- The checks see URLs with character references decoded (`javascript&#58;` is `javascript:`), and
+  the Markdown writer escapes an `&` that would start a reference, so a URL reads back as written.
 
 So `ftp:`, `file:` and `blob:` links come out as plain text.
 
@@ -187,5 +189,6 @@ So `ftp:`, `file:` and `blob:` links come out as plain text.
 
 Readers return `Result<Doc>` and never throw. Input that nests more than 200 levels (Markdown
 blocks, fallback blocks or HTML elements) fails with `too_deep`; `validateDoc` reports a
-`too_deep` problem at the block where it stops checking. Reading takes time linear in the input
-apart from the Markdown parser itself.
+`too_deep` problem at the block where it stops checking. Reading takes time linear in the input,
+except inside the Markdown parser: micromark resolves emphasis in time quadratic in the number of
+`*`/`_` delimiters in one paragraph (board issue 20).
