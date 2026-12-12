@@ -977,7 +977,21 @@ export function replayAroundLater(
   const before = step.selection;
   const willReturn = new Set(mirrored);
   for (const link of own) willReturn.add(link.id);
-  const points = before.kind === "text" ? withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(own).through(later).through(undone).result())) : null;
+  // Each removal that collapses the point adds work to every link after it, so a long step can
+  // run out of budget. Then the point follows the later changes with the edits in the step's
+  // blocks moved back before the step: linear, and exact unless #220's case meets a long step.
+  const follow = (chain: readonly (readonly ChainLink[])[], returning: ReadonlySet<number>) =>
+    withReplayLimits(returning, REPLAY_WORK_LIMIT, () =>
+      before.kind === "text" ? [before.anchor, before.head].map((point) => chain.reduce((rebase, links) => rebase.through(links), new PointRebase(point)).result()) : [],
+    );
+  let points: ReturnType<typeof follow> = null;
+  if (before.kind === "text") {
+    points = follow([own, later, undone], willReturn);
+    if (!points) {
+      const moved = new Map(edits.links().map((link) => [link.id, link]));
+      points = follow([later.map((link) => moved.get(link.id) ?? link)], mirrored);
+    }
+  }
   const [anchor, head] = points ?? [];
   const selection: Selection | null = before.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : before;
   return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
