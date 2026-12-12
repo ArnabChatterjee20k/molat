@@ -818,7 +818,7 @@ export class OfflineProvider {
   private async applyStoredEdits(store: LocalStore): Promise<boolean> {
     let updates: Uint8Array[];
     try {
-      ({ updates } = await store.load());
+      updates = await store.loadUpdates();
     } catch {
       return false;
     }
