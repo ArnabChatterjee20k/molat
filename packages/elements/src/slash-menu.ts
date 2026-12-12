@@ -1,6 +1,6 @@
-import type { Actor, EditorController } from "@molat/engine";
+import type { Actor, BlockDefinition, EditorController } from "@molat/engine";
 import "@ui-sdk/web/trigger-menu";
-import { canChoose, choose, slashChoices } from "./block-choices.ts";
+import { canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { editorTextAdapter, localUser } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
@@ -15,12 +15,27 @@ type TriggerMenuElement = HTMLElement & {
  * `<molat-slash-menu>`: typing "/" in the editor lists the blocks it can become,
  * narrowed as you type. Keyboard first, and it opens and closes without animation.
  * Point it at the element people type in with `surface="id"` or the `surface` property.
+ * Custom blocks with a `menu` entry, set through the `blocks` property, are listed after the built-ins.
  */
 export class MolatSlashMenu extends EditorElement {
   #surface: HTMLElement | null = null;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
   #items: HTMLElement[] = [];
+  #list: HTMLElement | null = null;
   #actor: Actor = localUser;
+  #blocks: readonly BlockDefinition[] = [];
+  #choices: readonly BlockChoice[] = slashChoices;
+
+  /** Custom blocks (from `defineBlock`) to offer; those with a `menu` entry are listed. */
+  get blocks(): readonly BlockDefinition[] {
+    return this.#blocks;
+  }
+
+  set blocks(blocks: readonly BlockDefinition[]) {
+    this.#blocks = blocks;
+    this.#choices = [...slashChoices, ...customBlockChoices(blocks)];
+    this.#renderItems();
+  }
 
   /** Who removes the typed "/query" when a block is chosen. */
   get actor(): Actor {
@@ -44,30 +59,23 @@ export class MolatSlashMenu extends EditorElement {
   }
 
   protected build(): void {
-    const items = slashChoices
-      .map(
-        (choice) => `
-          <ui-trigger-menu-item value="${choice.value}" label="${escapeHtml(choice.label)}" keywords="${escapeHtml(choice.keywords.join(","))}">
-            <ui-trigger-menu-item-icon><span class="molat-glyph">${escapeHtml(choice.glyph)}</span></ui-trigger-menu-item-icon>${escapeHtml(choice.label)}
-          </ui-trigger-menu-item>`,
-      )
-      .join("");
     setMarkup(this, `
       <ui-trigger-menu class="molat-slash-menu">
         <div class="molat-visually-hidden"><ui-trigger-menu-status></ui-trigger-menu-status></div>
         <ui-trigger-menu-content class="molat-popup molat-slash-menu-content" side-offset="6" collision-padding="8">
           <ui-trigger-menu-empty class="molat-slash-menu-empty">No matching blocks</ui-trigger-menu-empty>
-          <ui-trigger-menu-list aria-label="Blocks">${items}</ui-trigger-menu-list>
+          <ui-trigger-menu-list aria-label="Blocks"></ui-trigger-menu-list>
         </ui-trigger-menu-content>
       </ui-trigger-menu>
     `);
-    this.#items = [...this.querySelectorAll<HTMLElement>("ui-trigger-menu-item")];
+    this.#list = this.querySelector("ui-trigger-menu-list");
+    this.#renderItems();
     const menu = this.#menu();
     menu.triggers = [{ char: "/" }];
     menu.addEventListener("itemselect", (event) => {
       const detail = (event as CustomEvent<{ value: string; insert(content: string): void }>).detail;
       const controller = this.controller;
-      const choice = slashChoices.find((candidate) => candidate.value === detail.value);
+      const choice = this.#choices.find((candidate) => candidate.value === detail.value);
       if (!controller || !choice) return;
       // Remove the typed "/query", then turn the block into the choice.
       detail.insert("");
@@ -77,10 +85,28 @@ export class MolatSlashMenu extends EditorElement {
 
   protected update(controller: EditorController): void {
     if (!this.#menu().editor) this.#connectEditor(controller);
-    for (const item of this.#items) {
-      const choice = slashChoices.find((candidate) => candidate.value === item.getAttribute("value"))!;
-      item.toggleAttribute("disabled", !canChoose(controller, choice));
-    }
+    this.#updateItems(controller);
+  }
+
+  #updateItems(controller: EditorController): void {
+    this.#items.forEach((item, index) => item.toggleAttribute("disabled", !canChoose(controller, this.#choices[index]!)));
+  }
+
+  /** Writes one item per choice. Labels, keywords and icons come from app code, so all of it is escaped. */
+  #renderItems(): void {
+    const list = this.#list;
+    if (!list) return;
+    const items = this.#choices
+      .map(
+        (choice) => `
+          <ui-trigger-menu-item value="${escapeHtml(choice.value)}" label="${escapeHtml(choice.label)}" keywords="${escapeHtml(choice.keywords.join(","))}">
+            <ui-trigger-menu-item-icon><span class="molat-glyph">${escapeHtml(choice.glyph)}</span></ui-trigger-menu-item-icon>${escapeHtml(choice.label)}
+          </ui-trigger-menu-item>`,
+      )
+      .join("");
+    setMarkup(list, items);
+    this.#items = [...list.querySelectorAll<HTMLElement>("ui-trigger-menu-item")];
+    if (this.controller) this.#updateItems(this.controller);
   }
 
   protected override release(): void {

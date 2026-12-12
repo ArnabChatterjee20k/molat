@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { createEditor, defineBlock, fail, findPlace, ok } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
 import { editorTextAdapter } from "../src/index.ts";
@@ -184,5 +185,68 @@ describe("editorTextAdapter", () => {
       { type: "input", inserted: "", range: { start: 0, end: 1 }, user: false },
       { type: "selection" },
     ]);
+  });
+});
+
+describe("<molat-slash-menu> with custom blocks", () => {
+  const poll = defineBlock({
+    type: "poll",
+    spec: { kind: "atom", attrs: { question: { default: "", validate: (value) => typeof value === "string" && value.length <= 200 } } },
+    menu: { label: "Poll <b>", keywords: ["survey", "vote"], icon: "?", command: "insertPoll", args: { question: "Lunch?" } },
+    commands: {
+      insertPoll: (context, args) => {
+        if (context.selection.kind !== "text") return fail("command_not_applicable", "insertPoll needs a caret.");
+        const place = findPlace(context.doc, context.selection.head.blockId)!;
+        return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "poll", attrs: { question: String(args.question) } } }] });
+      },
+    },
+  });
+  const quiet = defineBlock({ type: "quiet", spec: { kind: "atom" } });
+
+  async function mountWithBlocks() {
+    const editor = createEditor({ blocks: [poll, quiet], doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] } });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, editor);
+    const element = root.querySelector("molat-slash-menu")!;
+    element.blocks = [poll, quiet];
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+    const type = async (text: string) => {
+      for (const char of text) {
+        editor.run("insertText", { text: char });
+        await settle();
+      }
+    };
+    const items = () => [...document.querySelectorAll<HTMLElement>(".molat-slash-menu-content ui-trigger-menu-item")];
+    const visibleItems = () => items().filter((item) => !item.hidden && item.style.display !== "none").map((item) => item.getAttribute("value"));
+    return { editor, menu, type, items, visibleItems };
+  }
+
+  test("lists the built-ins, then blocks with a menu entry, with their label and icon escaped", async () => {
+    const { type, items, visibleItems } = await mountWithBlocks();
+    await type("/");
+    expect(visibleItems().slice(-2)).toEqual(["image", "block:poll"]);
+    const item = items().find((candidate) => candidate.getAttribute("value") === "block:poll")!;
+    expect(item.getAttribute("label")).toBe("Poll <b>");
+    expect(item.querySelector("b")).toBeNull();
+    expect(item.querySelector(".molat-glyph")!.textContent).toBe("?");
+    expect(item.hasAttribute("disabled")).toBe(false);
+  });
+
+  test("finds a block by its keywords", async () => {
+    const { type, visibleItems } = await mountWithBlocks();
+    await type("/vote");
+    expect(visibleItems()).toEqual(["block:poll"]);
+  });
+
+  test("choosing it removes /query and runs its command as one undo step", async () => {
+    const { editor, menu, type } = await mountWithBlocks();
+    await type("/surv");
+    expect(menu.api.choose("block:poll")).toBe(true);
+    await settle();
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "poll"]);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ question: "Lunch?" });
+    expect(editor.doc.blocks[0]!.content).toEqual([]);
+    editor.run("undo");
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
   });
 });
