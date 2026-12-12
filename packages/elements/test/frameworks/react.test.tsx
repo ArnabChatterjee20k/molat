@@ -65,6 +65,24 @@ describe("<molat-editor> in React 19", () => {
     expect(commits - commitsAfterMount).toBe(0);
   });
 
+  it("reports the last keystrokes of a note when the element is keyed per note and the host switches notes", async () => {
+    const saved: Record<string, string> = {};
+    const notes: Record<string, Doc> = { a: paragraph("note A"), b: paragraph("note B") };
+    let show: (id: string) => void = () => {};
+    function Host() {
+      const [id, setId] = useState("a");
+      show = setId;
+      return <Editor key={id} doc={notes[id]} onDocChange={(doc) => (saved[id] = docText(doc))} />;
+    }
+    await render(<Host />);
+    const first = editors()[0]!;
+    first.docChangeDelay = 10_000;
+    typeInto(first, "!");
+    await act(async () => show("b"));
+    expect(docText(editors()[0]!.doc!)).toBe("note B");
+    expect(saved).toEqual({ a: "!note A" });
+  });
+
   it("round-trips a controlled doc (onDocChange={setDoc}) without replacing the editor or moving the caret", async () => {
     const rendered: Doc[] = [];
     function Host() {

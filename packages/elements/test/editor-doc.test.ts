@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEditor, createSchema, defaultSchemaSpec, type Doc, type Editor, type EditorChange } from "@molat/engine";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { countedController, docText, typeInto } from "../../../test-support/typing.ts";
-import { MAX_VALUE_LENGTH, type MolatEditor } from "../src/editor.ts";
+import { MAX_VALUE_LENGTH, REMEMBERED_REPORTS, type MolatEditor } from "../src/editor.ts";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -151,6 +151,63 @@ describe("<molat-editor> with no controller", () => {
     expect(shown(element)).toBe("abc");
     element.doc = paragraphs("abd"); // different content still replaces it
     expect(shown(element)).toBe("abd");
+  });
+
+  it("ignores an older report that comes back after a newer one, as a slow save does", () => {
+    vi.useFakeTimers();
+    const element = editor((element) => {
+      element.doc = paragraphs("");
+      element.docChangeDelay = 10;
+    });
+    const reports: Doc[] = [];
+    element.addEventListener("molat-doc-change", (event) => reports.push(event.detail.doc));
+    const controller = element.controller;
+    typeInto(element, "a");
+    vi.advanceTimersByTime(10);
+    typeInto(element, "b");
+    vi.advanceTimersByTime(10);
+    typeInto(element, "c"); // not reported yet
+    expect(reports.map(docText)).toEqual(["a", "ab"]);
+    element.doc = JSON.parse(JSON.stringify(reports[0])) as Doc; // the first save's response, after the second
+    element.value = JSON.stringify(reports[0], null, 2);
+    expect(element.controller).toBe(controller);
+    expect(shown(element)).toBe("abc");
+    vi.advanceTimersByTime(10);
+    expect(reports.map(docText)).toEqual(["a", "ab", "abc"]);
+  });
+
+  it(`remembers only its last ${REMEMBERED_REPORTS} reports: an older one loads`, () => {
+    vi.useFakeTimers();
+    const element = editor((element) => {
+      element.doc = paragraphs("");
+      element.docChangeDelay = 0;
+    });
+    const reports: Doc[] = [];
+    element.addEventListener("molat-doc-change", (event) => reports.push(event.detail.doc));
+    for (let i = 0; i <= REMEMBERED_REPORTS; i++) {
+      typeInto(element, "x");
+      vi.advanceTimersByTime(0);
+    }
+    expect(reports).toHaveLength(REMEMBERED_REPORTS + 1);
+    element.doc = JSON.parse(JSON.stringify(reports[1])) as Doc; // the oldest one remembered
+    expect(shown(element)).toBe("x".repeat(REMEMBERED_REPORTS + 1));
+    element.doc = JSON.parse(JSON.stringify(reports[0])) as Doc; // forgotten
+    expect(shown(element)).toBe("x");
+  });
+
+  it("loads an older report again once the host has loaded another document since", () => {
+    vi.useFakeTimers();
+    const element = editor((element) => {
+      element.doc = paragraphs("");
+      element.docChangeDelay = 0;
+    });
+    const reports: Doc[] = [];
+    element.addEventListener("molat-doc-change", (event) => reports.push(event.detail.doc));
+    typeInto(element, "a");
+    vi.advanceTimersByTime(0);
+    element.doc = paragraphs("other"); // another note
+    element.doc = JSON.parse(JSON.stringify(reports[0])) as Doc; // back to the first note
+    expect(shown(element)).toBe("a");
   });
 
   it("drops an unreported change when the host replaces the document", () => {

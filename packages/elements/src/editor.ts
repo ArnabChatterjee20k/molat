@@ -12,6 +12,9 @@ export const DEFAULT_DOC_CHANGE_DELAY = 300;
 export const MAX_VALUE_LENGTH = 4 * 1024 * 1024;
 
 /** Labels set on `<molat-editor>` that belong on the text box inside it. */
+/** How many of the own editor's reports a host can send back out of order and still have them read as echoes. */
+export const REMEMBERED_REPORTS = 8;
+
 const SURFACE_LABELS = ["aria-label", "aria-labelledby", "aria-describedby"];
 
 function validDelay(delay: number | null | undefined): number | undefined {
@@ -72,8 +75,8 @@ export class MolatEditor extends ElementBase {
   /** The controller the view shows (or will, once the element is in the page). */
   #controller: EditorController | null = null;
   #schema: Schema | undefined;
-  /** The last document this element reported: when a host sets it back as `doc`, nothing changes. */
-  #lastReportedDoc: Doc | null = null;
+  /** The own editor's last REMEMBERED_REPORTS reports since it loaded, newest last: one set back as `doc` or `value` (a save answered late) changes nothing. */
+  #reports: Doc[] = [];
   /** The last `doc` object or `value` string set: setting it again (a host re-rendering) keeps the edits. */
   #lastInput: Doc | string | null = null;
   /** What the host asked for last; it failed to load if it isn't `#loaded`. */
@@ -113,8 +116,8 @@ export class MolatEditor extends ElementBase {
    * The document shown. Setting one gives the element's own editor that document, with a new
    * history; it shows once no explicit `controller` is set. Ignored, so feeding reports back or
    * re-rendering doesn't reset the caret: the last doc or value set (even one that failed: only a new
-   * schema retries it), the own editor's current document, the last one reported in `molat-doc-change`,
-   * copies of those two, and, after a failed load, the doc that's shown. null and undefined are
+   * schema retries it), the own editor's current document, its last REMEMBERED_REPORTS reports in
+   * `molat-doc-change` since it loaded (in any order), copies of those, and, after a failed load, the doc that's shown. null and undefined are
    * ignored. A document that isn't valid fires `molat-error`.
    */
   get doc(): Doc | null {
@@ -169,7 +172,7 @@ export class MolatEditor extends ElementBase {
     // Its own document, or the last one it reported, coming back as the same JSON: nothing to parse.
     const isSameJson =
       (this.#ownController !== null && value === JSON.stringify(this.#ownController.doc)) ||
-      (this.#lastReportedDoc !== null && value === JSON.stringify(this.#lastReportedDoc)) ||
+      (this.#reports.length > 0 && value === JSON.stringify(this.#reports.at(-1))) ||
       (this.#hasFailed() && value === this.#loaded!.value);
     if (isSameJson) {
       this.#wanted = this.#loaded;
@@ -308,11 +311,13 @@ export class MolatEditor extends ElementBase {
     return this.#loaded !== null && this.#wanted !== this.#loaded;
   }
 
-  /** Whether `doc` is the own editor's document or its last report, or a copy of either (Vue's ref() and Svelte's $state hand back proxied copies). Throws if reading `doc` throws. */
+  /** Whether `doc` is the own editor's document or one of its remembered reports, or a copy of one (Vue's ref() and Svelte's $state hand back proxied copies). Throws if reading `doc` throws. */
   #isEcho(doc: unknown): boolean {
     const own = this.#ownController?.doc;
-    const reported = this.#lastReportedDoc;
-    return doc === own || doc === reported || (own !== undefined && hasSameContent(doc, own)) || (reported !== null && hasSameContent(doc, reported));
+    if (doc === own || this.#reports.includes(doc as Doc)) return true;
+    if (own !== undefined && hasSameContent(doc, own)) return true;
+    for (let i = this.#reports.length - 1; i >= 0; i--) if (hasSameContent(doc, this.#reports[i])) return true;
+    return false;
   }
 
   /** Gives the own editor the request's document. Returns false (after `molat-error`, if `reportsErrors`) when the engine refuses it. */
@@ -321,7 +326,7 @@ export class MolatEditor extends ElementBase {
     this.#loaded = request;
     this.#ownInitialDoc = this.#ownController!.doc;
     this.#lastInput = request.value ?? request.doc ?? null;
-    this.#lastReportedDoc = null;
+    this.#reports = [];
     // The host replaced the content, so a change it hasn't been told about no longer matters.
     this.#show(true);
     return true;
@@ -401,7 +406,10 @@ export class MolatEditor extends ElementBase {
 
   #reportDoc(doc: Doc): void {
     // Only the own editor's reports: an explicit controller's document set as `doc` later is a real load.
-    if (doc === this.#ownController?.doc) this.#lastReportedDoc = doc;
+    if (doc === this.#ownController?.doc && this.#reports.at(-1) !== doc) {
+      this.#reports.push(doc);
+      if (this.#reports.length > REMEMBERED_REPORTS) this.#reports.shift();
+    }
     this.dispatchEvent(new CustomEvent("molat-doc-change", { detail: { doc } }));
   }
 }
