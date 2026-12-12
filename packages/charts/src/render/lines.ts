@@ -19,7 +19,9 @@ type Position = { x: number; y: number } | null;
 function lineData(table: Table, spec: ChartSpec, singleValue = false): GroupedData {
   const x = spec.x === undefined ? undefined : columnsByName(table).get(spec.x);
   const isCategoryX = x?.type === "category";
-  return groupRows(table, spec, { maxSeries: 8, maxCategories: isCategoryX ? MAX_CATEGORY_POINTS : Number.POSITIVE_INFINITY, singleValue });
+  // A line over numbers or dates always runs left to right, so only labels can be sorted.
+  const ordered = isCategoryX ? spec : { ...spec, sort: undefined };
+  return groupRows(table, ordered, { maxSeries: 8, maxCategories: isCategoryX ? MAX_CATEGORY_POINTS : Number.POSITIVE_INFINITY, singleValue });
 }
 
 /** The last value in each series, for end dots and end labels. */
@@ -182,17 +184,20 @@ function drawLines(box: Box, data: GroupedData, context: ChartContext, isArea: b
     const color = context.colorOf(series, count);
     const top = tops[s]!;
     const raw = top.map((value, c) => (value == null || (isLog && value <= 0) ? null : { x: xOf(c), y: yScale.map(value) }));
-    const points = thinned(raw, budget);
+    // Series split from one column are measured at their own x values: join their points across the others'.
+    const isJoined = spec.series !== undefined && data.xKind.type !== "category";
+    const points = thinned(isJoined ? raw.filter((point) => point !== null) : raw, budget);
     if (isArea) {
       const lower = stack === "none" ? null : bottoms[s]!.map((value, c) => ({ x: xOf(c), y: yScale.map(value) }));
       marks.push(areaPath(points, lower ? thinned(lower, budget) : null, base, color));
     }
     marks.push(el("g", {}, strokePath(linePath(points), color), tooltip(series.name)));
-    const last = lastIndex(top);
+    // Stacked tops are never missing, so the end is the series' own last value.
+    const last = lastIndex(series.values);
     if (last >= 0) {
       const x = xOf(last);
       const y = yScale.map(top[last]!);
-      endMarks.push(dot(x, y, 4, color, context, `${series.name}, ${context.formatX(data.categories[last]!.value, data.xKind)}: ${context.formatValue(series.values[last] ?? 0, data.valueKind)}`));
+      endMarks.push(dot(x, y, 4, color, context, `${series.name}, ${context.formatX(data.categories[last]!.value, data.xKind)}: ${context.formatValue(series.values[last]!, data.valueKind)}`));
       if (endTexts[s]) ends.push({ x, y, text: endTexts[s]! });
     }
   });

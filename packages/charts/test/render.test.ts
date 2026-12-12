@@ -54,6 +54,8 @@ describe("rendering rules", () => {
     const all = renderChart(regions, spec).svg;
     const filtered = renderChart(regions, { ...spec, filter: [{ column: "Product", op: "ne" as const, value: "Laptops" }] }).svg;
     const strokeOf = (svg: string, name: string) => new RegExp(`stroke="(#[0-9a-f]{6})"[^>]*/><title>${name}</title>`).exec(svg)?.[1];
+    expect(strokeOf(all, "Phones")).toMatch(/^#/);
+    expect(strokeOf(all, "Tablets")).toMatch(/^#/);
     expect(strokeOf(filtered, "Phones")).toBe(strokeOf(all, "Phones"));
     expect(strokeOf(filtered, "Tablets")).toBe(strokeOf(all, "Tablets"));
   });
@@ -128,5 +130,84 @@ describe("rendering rules", () => {
   it("says so when a filter leaves nothing to draw", () => {
     const out = renderChart(regions, { version: v, type: "column", x: "Region", y: ["Sales"], filter: [{ column: "Region", op: "eq", value: "Mars" }] });
     expect(allText(readMarkup(out.svg, "svg"))).toContain("No data");
+  });
+});
+
+describe("data edge cases", () => {
+  const linePaths = (svg: string) => [...svg.matchAll(/<path d="([^"]+)" fill="none" stroke="#/g)].map((match) => match[1]!);
+  const xsOf = (d: string) => [...d.matchAll(/[ML]([\d.-]+) /g)].map((match) => Number(match[1]));
+  const cellAfter = (html: string, label: string) => new RegExp(`${label}</t[hd]><td class="number">([^<]*)<`).exec(html)?.[1];
+
+  it("joins the points of series measured at different x values", () => {
+    const table = readCsv("t,s,v\n1,A,1\n2,B,5\n3,A,2\n4,B,6\n5,A,3\n6,B,7\n");
+    const paths = linePaths(renderChart(table, { version: v, type: "line", x: "t", y: ["v"], series: "s" }).svg);
+    expect(paths).toHaveLength(2);
+    for (const d of paths) expect(d).toMatch(/^M[^M]*L[^M]*L/);
+  });
+
+  it("draws numeric x left to right whatever the sort", () => {
+    const table = readCsv("t,v\n1,5\n2,1\n3,9\n4,3\n");
+    for (const sort of [{ by: "y" as const }, { by: "x" as const, order: "desc" as const }]) {
+      const out = renderChart(table, { version: v, type: "line", x: "t", y: ["v"], sort });
+      const xs = xsOf(linePaths(out.svg)[0]!);
+      expect(xs).toEqual([...xs].sort((a, b) => a - b));
+      expect(out.alt).not.toContain("from 4 to 1");
+    }
+  });
+
+  it("counts every value in a histogram, including the minimum and values on a bin edge", () => {
+    const out = renderChart(readCsv("v\n1.7\n1.7\n2.5\n3.4\n"), { version: v, type: "histogram", x: "v", bins: 20 });
+    const counts = [...out.table.matchAll(/<td class="number">(\d+)<\/td>/g)].map((match) => Number(match[1]));
+    expect(counts.reduce((sum, count) => sum + count, 0)).toBe(4);
+    expect(cellAfter(out.table, "2.5 to 2.6")).toBe("1");
+  });
+
+  it("refuses a combo chart with more y columns than it draws", () => {
+    const names = Array.from({ length: 9 }, (_, i) => `m${i}`);
+    const table = readCsv(`x,${names.join(",")}\na,${names.map((_, i) => i + 1).join(",")}\n`);
+    const render = () => renderChart(table, { version: v, type: "combo", x: "x", y: names });
+    expect(render).toThrow(ChartError);
+    expect(render).toThrow(/at most 8/);
+  });
+
+  it("labels a mixed-sign stack's total once", () => {
+    const out = renderChart(readCsv("x,a,b\nA,10,-30\n"), { version: v, type: "column", x: "x", y: ["a", "b"], stack: "stacked", labels: true });
+    // Value labels sit centred on the bar; the axis tick for -20 is right-aligned.
+    expect(out.svg.match(/<text[^>]*text-anchor="middle"[^>]*>-20<\/text>/g)).toHaveLength(1);
+  });
+
+  it("does not report a missing value as zero at the end of a stacked area", () => {
+    const out = renderChart(readCsv("x,s,v\n1,a,1\n1,b,2\n2,a,3\n"), { version: v, type: "area", x: "x", y: ["v"], series: "s", stack: "stacked" });
+    expect(out.svg).not.toContain("<title>b, 2: 0</title>");
+  });
+
+  it("gives charts of different data different ids", () => {
+    const spec = { version: v, type: "column" as const, x: "x", y: ["v"] };
+    const idOf = (csv: string) => /aria-labelledby="([^"]+)"/.exec(renderChart(readCsv(csv), spec).svg)?.[1];
+    expect(idOf("x,v\na,1\n")).not.toBe(idOf("x,v\na,99\n"));
+  });
+
+  it("names an unnamed source by its address", () => {
+    const out = renderChart(readCsv(monthlyCsv), { version: v, type: "line", x: "Month", y: ["Revenue"], source: { name: "", url: "https://example.com/data" } });
+    expect(out.table).toContain(">https://example.com/data</a>");
+    expect(out.svg).toContain("Source: https://example.com/data");
+  });
+
+  it("folds pie slices with the spec's aggregate, leaving out values at or below zero", () => {
+    const rows = (pairs: [string, number][]) => readCsv(["k,v", ...pairs.map(([k, value]) => `${k},${value}`)].join("\n"));
+    const means = renderChart(rows([["a", 10], ["b", 9], ["c", 8], ["d", 7], ["e", 6], ["f", 4], ["g", 3], ["h", 2]]), { version: v, type: "pie", x: "k", y: ["v"], aggregate: "mean" });
+    expect(cellAfter(means.table, "Other")).toBe("3");
+    const mixed = renderChart(rows([["a", 10], ["b", 9], ["c", 8], ["d", 7], ["e", 6], ["f", 5], ["g", 4], ["h", -4]]), { version: v, type: "pie", x: "k", y: ["v"] });
+    expect(cellAfter(mixed.table, "Other")).toBe("9");
+    expect(mixed.svg).toContain("1 value at or below zero left out.");
+  });
+
+  it("reads filter values the way the column was read", () => {
+    const days = readCsv("Day;V\n01/02/2024;1\n01/06/2024;2\n15/06/2024;3\n");
+    const fromJune = renderChart(days, { version: v, type: "table", y: ["Day", "V"], filter: [{ column: "Day", op: "gte", value: "01/06/2024" }] });
+    expect(fromJune.table.split("<tr>").length - 2).toBe(2);
+    const amounts = readCsv("N;V\n1.234;1\n2.000;2\n500;3\n");
+    const large = renderChart(amounts, { version: v, type: "table", y: ["N", "V"], filter: [{ column: "N", op: "gt", value: "1.000" }] });
+    expect(large.table.split("<tr>").length - 2).toBe(2);
   });
 });

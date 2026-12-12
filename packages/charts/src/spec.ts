@@ -29,7 +29,7 @@ export type Stacking = "none" | "stacked" | "percent";
 export type FilterOp = "eq" | "ne" | "lt" | "lte" | "gt" | "gte" | "in" | "contains" | "present";
 export type LegendPosition = "auto" | "top" | "bottom" | "right" | "none";
 export type PaletteName = "categorical" | "sequential" | "emphasis";
-export type DateFormat = "auto" | "YYYY-MM-DD" | "YYYY-MM" | "YYYY" | "MMM YYYY" | "MMM D" | "D MMM YYYY" | "YYYY-MM-DD HH:mm" | "HH:mm";
+export type DateFormat = "auto" | "YYYY-MM-DD" | "YYYY-MM" | "YYYY" | "MMM YYYY" | "MMM D" | "D MMM YYYY" | "YYYY-MM-DD HH:mm" | "HH:mm" | "HH:mm:ss";
 
 export interface AxisSpec {
   title?: string;
@@ -158,7 +158,7 @@ export function parseChartSpec(input: unknown): ChartSpec {
     spec.format = {};
     if (format.number !== undefined) spec.format.number = numberFormat(format.number);
     if (format.date !== undefined) {
-      spec.format.date = oneOf(format.date, ["auto", "YYYY-MM-DD", "YYYY-MM", "YYYY", "MMM YYYY", "MMM D", "D MMM YYYY", "YYYY-MM-DD HH:mm", "HH:mm"] as const, "spec.format.date");
+      spec.format.date = oneOf(format.date, ["auto", "YYYY-MM-DD", "YYYY-MM", "YYYY", "MMM YYYY", "MMM D", "D MMM YYYY", "YYYY-MM-DD HH:mm", "HH:mm", "HH:mm:ss"] as const, "spec.format.date");
     }
   }
   if (raw.legend !== undefined) spec.legend = oneOf(raw.legend, ["auto", "top", "bottom", "right", "none"] as const, "spec.legend");

@@ -6,7 +6,7 @@ import type { Table } from "./table.ts";
 import { type ThemeName, themeOf } from "./theme.ts";
 import { barPlan, comboPlan, histogramPlan } from "./render/bars.ts";
 import { kpiPlan } from "./render/figures.ts";
-import { type ChartContext, type ChartPlan, createContext, frameChart, idFrom, tableHtml } from "./render/frame.ts";
+import { type ChartContext, type ChartPlan, createContext, frameChart, idFrom, MAX_TABLE_ROWS, tableHtml } from "./render/frame.ts";
 import { heatmapPlan } from "./render/heatmap.ts";
 import { linePlan, sparklinePlan } from "./render/lines.ts";
 import { pointPlan } from "./render/points.ts";
@@ -72,7 +72,8 @@ export function renderChart(table: Table, spec: ChartSpec | unknown, options: Re
   const height = clamp(options.height ?? defaultHeight, 24, 4_000);
   const context = createContext(checked, themeOf(options.theme ?? "light"), width, height);
   const plan = PLANNERS[checked.type](table, checked, context);
-  const id = idFrom(options.id, JSON.stringify(checked) + table.rowCount);
+  // The default id follows the data too, so two charts of one spec on a page don't share ids.
+  const id = idFrom(options.id, JSON.stringify(checked) + plan.summary + JSON.stringify(plan.table.rows.slice(0, MAX_TABLE_ROWS)));
   const { svg, alt } = frameChart({ plan, context, id, background: options.background !== false });
   return { svg, table: tableHtml(plan.table, checked), alt, width, height };
 }

@@ -49,6 +49,31 @@ describe("ticks", () => {
   });
 });
 
+describe("ticks near the limits of numbers", () => {
+  it("stays finite and bounded for values near the largest number", () => {
+    for (const [min, max] of [[0, 1.7e308], [-1.7e308, 0], [-1.7e308, 1.7e308]] as const) {
+      const ticks = linearTicks(min, max, 5);
+      expect(ticks.values.length).toBeGreaterThan(0);
+      expect(ticks.values.length).toBeLessThan(20);
+      for (const value of [...ticks.values, ticks.min, ticks.max]) expect(Number.isFinite(value)).toBe(true);
+    }
+  });
+
+  it("labels a time axis shorter than a minute", () => {
+    const at = Date.UTC(2024, 0, 1, 10, 0, 10);
+    const ticks = timeTicks(at, at + 40_000, 5);
+    expect(ticks.values.length).toBeGreaterThan(1);
+    expect(formatDate(ticks.values[0]!, ticks.format)).toMatch(/^10:00:\d\d$/);
+  });
+
+  it("moves up a unit when rounding reaches a thousand", () => {
+    expect(compactNumber(999_950)).toBe("1M");
+    expect(compactNumber(999_999_999)).toBe("1B");
+    expect(compactNumber(999_940)).toBe("999.9K");
+    expect(compactNumber(-999_950)).toBe("-1M");
+  });
+});
+
 describe("number and date text", () => {
   it("groups thousands and trims zeros", () => {
     expect(plainNumber(1234567.891)).toBe("1,234,568");

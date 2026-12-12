@@ -45,8 +45,14 @@ function autoDecimals(value: number): number {
 /** 12.9K, 4.2M. */
 export function compactNumber(value: number, decimals = 1): string {
   const abs = Math.abs(value);
-  for (const { limit, suffix } of COMPACT) {
-    if (abs >= limit) return `${plainNumber(value / limit, decimals)}${suffix}`;
+  const scale = 10 ** decimals;
+  // Units run largest first; a value that rounds to 1000 of one unit takes the next one up.
+  for (let i = 0; i < COMPACT.length; i++) {
+    const { limit, suffix } = COMPACT[i]!;
+    if (abs < limit) continue;
+    const larger = COMPACT[i - 1];
+    if (larger && Math.round((abs / limit) * scale) / scale >= 1000) return `${plainNumber(value / larger.limit, decimals)}${larger.suffix}`;
+    return `${plainNumber(value / limit, decimals)}${suffix}`;
   }
   return plainNumber(value, abs >= 1 ? decimals : undefined);
 }
@@ -119,6 +125,8 @@ export function formatDate(time: number, format: DateFormat = "auto"): string {
       return `${iso} ${hh}:${mm}`;
     case "HH:mm":
       return `${hh}:${mm}`;
+    case "HH:mm:ss":
+      return `${hh}:${mm}:${pad(date.getUTCSeconds())}`;
     default:
       return time % 86_400_000 === 0 ? iso : `${iso} ${hh}:${mm}`;
   }

@@ -209,7 +209,7 @@ export function frameChart({ plan, context, id, background }: FrameInput): { svg
   const footer: string[] = [];
   if (spec.caption) footer.push(...wrapText(spec.caption, inner, SMALL, 3));
   footer.push(...plan.notes.map((note) => fitText(note, inner, SMALL)));
-  if (spec.source?.name || spec.source?.url) footer.push(fitText(`Source: ${spec.source.name ?? spec.source.url}`, inner, SMALL));
+  if (spec.source?.name || spec.source?.url) footer.push(fitText(`Source: ${spec.source.name || spec.source.url}`, inner, SMALL));
   if (footer.length > 0) {
     bottom -= footer.length * 16;
     footer.forEach((line, i) => parts.push(textEl(line, { x: pad, y: bottom + 16 + i * 16 - 3, "font-size": SMALL, fill: theme.textSecondary })));
@@ -260,7 +260,7 @@ export function tableHtml(view: TableView, spec: ChartSpec): string {
   if (spec.title) captionParts.push(escapeText(spec.title));
   const source = spec.source;
   if (source?.url || source?.name) {
-    const label = escapeText(source.name ?? source.url ?? "");
+    const label = escapeText(source.name || source.url || "");
     // A data source links out only to an absolute web address.
     const link = source.url && isSafeLinkUrl(source.url) && /^https?:\/\//i.test(source.url) ? el("a", { href: source.url, rel: "noopener noreferrer" }, label) : label;
     captionParts.push(`Source: ${link}`);

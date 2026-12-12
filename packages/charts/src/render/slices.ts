@@ -26,7 +26,7 @@ export function slicePlan(table: Table, spec: ChartSpec, context: ChartContext, 
     { maxSeries: 1, maxCategories: MAX_SLICES, foldCategories: true, singleValue: true },
   );
   const values = data.series[0]?.values ?? [];
-  let dropped = 0;
+  let dropped = data.nonPositiveFolded;
   const kept: { label: string; value: number }[] = [];
   data.categories.forEach((category, c) => {
     const value = values[c];

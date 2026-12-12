@@ -36,6 +36,8 @@ export interface GroupedData {
   series: Series[];
   /** Categories left out because the chart has room for fewer. */
   omittedCategories: number;
+  /** With foldCategories: categories at or below zero, left out of "Other" since they are no part of a whole. */
+  nonPositiveFolded: number;
 }
 
 export interface PlotPoint {
@@ -153,7 +155,8 @@ function rowTest(column: Column, filter: FilterSpec): (row: number) => boolean {
   const values = column.values;
   const toNumber = (operand: string | number): number => {
     if (typeof operand === "number") return operand;
-    const parsed = column.type === "date" ? parseDateCell(operand, "mdy") : parseNumberCell(operand, ".")?.value;
+    // Read the operand the way the column's own cells were read.
+    const parsed = column.type === "date" ? parseDateCell(operand, column.dayOrder ?? "mdy") : parseNumberCell(operand, column.decimal ?? ".")?.value;
     if (parsed === undefined) throw new ChartError("invalid_spec", `The filter on "${column.name.slice(0, 80)}" compares it with "${operand.slice(0, 80)}", which is not a ${column.type === "date" ? "date" : "number"}.`);
     return parsed;
   };
@@ -340,24 +343,29 @@ export function groupRows(table: Table, spec: ChartSpec, options: GroupOptions):
     folded = order.slice(room);
   }
   const omittedCategories = options.foldCategories ? 0 : folded.length;
+  let nonPositiveFolded = 0;
+  if (options.foldCategories && folded.length > 0) {
+    const total = (c: number) => all!.reduce((sum, values) => sum + (values[c] ?? 0), 0);
+    const hasValue = (c: number) => all!.some((values) => values[c] != null);
+    nonPositiveFolded = folded.filter((c) => hasValue(c) && total(c) <= 0).length;
+    folded = folded.filter((c) => total(c) > 0);
+  }
   const isFolding = options.foldCategories === true && folded.length > 0;
   const finalCategories = kept.map((c) => categories[c]!);
   if (isFolding) finalCategories.push({ value: OTHER });
   let keptValues: (number | null)[][];
-  if (all) {
+  if (all && !isFolding) {
     keptValues = all.map((values) => kept.map((c) => values[c]!));
   } else {
+    // "Other" aggregates the rows of every folded category, so a mean stays a mean.
     const target = new Int32Array(categories.length).fill(-1);
     kept.forEach((c, i) => {
       target[c] = i;
     });
-    keptValues = aggregateInto(target, kept.length);
+    if (isFolding) for (const c of folded) target[c] = kept.length;
+    keptValues = aggregateInto(target, kept.length + (isFolding ? 1 : 0));
   }
-  const finalSeries: Series[] = sources.map((source, s) => {
-    const values = keptValues[s]!;
-    if (isFolding) values.push(folded.reduce((sum, c) => sum + (all![s]![c] ?? 0), 0));
-    return { name: source.name, slot: source.slot, values };
-  });
+  const finalSeries: Series[] = sources.map((source, s) => ({ name: source.name, slot: source.slot, values: keptValues[s]! }));
 
   const first = yColumns[0];
   return {
@@ -368,6 +376,7 @@ export function groupRows(table: Table, spec: ChartSpec, options: GroupOptions):
     categories: finalCategories,
     series: finalSeries,
     omittedCategories,
+    nonPositiveFolded,
   };
 }
 

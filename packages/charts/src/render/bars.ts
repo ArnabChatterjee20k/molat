@@ -26,6 +26,7 @@ import { type Box, type ChartContext, type ChartPlan, emptyPlot, type LegendItem
 const MAX_BAR = 24;
 const GAP = 2;
 const LABEL_SIZE = 11;
+const MAX_COMBO_SERIES = 8;
 
 /** Rows of the grouped values: one per category, one column per series. */
 export function groupedTable(data: GroupedData, context: ChartContext): TableView {
@@ -194,8 +195,11 @@ function drawBars(box: Box, data: GroupedData, stack: NonNullable<ChartSpec["sta
       const category = categoryLabels[c]!;
       const text = `${category}${seriesCount > 1 ? `, ${series.name}` : ""}: ${context.formatValue(value, data.valueKind)}`;
       marks.push(el("path", { d, fill: color }, tooltip(text)));
-      if (showLabels && (stack === "none" || (stack === "stacked" && isOuter))) {
-        const shown = stack === "stacked" ? stackTotal(data, c) : value;
+      // A stack's total is labelled once, at the end it points to.
+      const total = stack === "stacked" ? stackTotal(data, c) : value;
+      const isTotalEnd = stack === "stacked" && s === (total >= 0 ? outermost[c]!.top : outermost[c]!.bottom);
+      if (showLabels && (stack === "none" || isTotalEnd)) {
+        const shown = total;
         const label = context.formatValue(shown, data.valueKind, { compact: true });
         const tip = end;
         const outward = (stack === "stacked" ? shown : value) >= 0 ? 1 : -1;
@@ -249,7 +253,8 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
   const lineNames = new Set(spec.lines ?? [spec.y![spec.y!.length - 1]!]);
   for (const name of lineNames) if (!spec.y!.includes(name)) throw new ChartError("invalid_spec", `spec.lines names "${name.slice(0, 80)}", which is not one of the y columns.`);
   if (lineNames.size === spec.y!.length) throw new ChartError("invalid_spec", "A combo chart needs at least one y column drawn as columns.");
-  const data = groupRows(table, spec, { maxSeries: 8, maxCategories: Math.max(10, Math.floor((context.width - 80) / 8)) });
+  if (spec.y!.length > MAX_COMBO_SERIES) throw new ChartError("invalid_spec", `A combo chart draws at most ${MAX_COMBO_SERIES} y columns; this spec has ${spec.y!.length}.`);
+  const data = groupRows(table, spec, { maxSeries: MAX_COMBO_SERIES, maxCategories: Math.max(10, Math.floor((context.width - 80) / 8)) });
   const columnSeries = data.series.filter((series) => !lineNames.has(series.name));
   const lineSeries = data.series.filter((series) => lineNames.has(series.name));
   const extent = (series: typeof data.series) => {
@@ -352,10 +357,12 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
   }
   const wanted = spec.bins ?? Math.max(5, Math.min(50, Math.ceil(Math.log2(Math.max(1, values.length))) + 1));
   const step = values.length === 0 ? 1 : max === min ? 1 : niceStep(max - min, wanted);
-  const start = values.length === 0 ? 0 : Math.floor(min / step) * step;
-  const binCount = values.length === 0 ? 0 : Math.min(200, Math.max(1, Math.floor((max - start) / step) + 1));
+  // Bin edges are rounded, and a value on an edge goes to the bin it starts, despite float error.
+  const start = values.length === 0 ? 0 : Number((Math.floor(min / step + 1e-9) * step).toPrecision(12));
+  const binOf = (value: number) => Math.floor((value - start) / step + 1e-9);
+  const binCount = values.length === 0 ? 0 : Math.min(200, Math.max(1, binOf(max) + 1));
   const counts = new Array<number>(binCount).fill(0);
-  for (const value of values) counts[Math.min(binCount - 1, Math.floor((value - start) / step))]!++;
+  for (const value of values) counts[Math.max(0, Math.min(binCount - 1, binOf(value)))]!++;
   const kind = kindOf(column);
   const edge = (i: number) => Number((start + i * step).toPrecision(12));
   const range = (i: number) => `${context.formatX(edge(i), kind)} to ${context.formatX(edge(i + 1), kind)}`;

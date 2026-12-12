@@ -12,6 +12,8 @@ export interface Ticks {
 }
 
 const MAX_TICKS = 50;
+/** Tick values stay within this, so rounding outward never overflows. */
+const LARGEST_TICK = 1e300;
 
 /** 1, 2 or 5 times a power of ten, near span / count. */
 export function niceStep(span: number, count: number): number {
@@ -28,6 +30,9 @@ export function niceStep(span: number, count: number): number {
 /** Round ticks covering [min, max], about `count` of them. */
 export function linearTicks(min: number, max: number, count: number, wholeNumbers = false): Ticks {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1, values: [0, 1], step: 1 };
+  // Keep the span and the rounded outer ticks finite.
+  min = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, min));
+  max = Math.max(-LARGEST_TICK, Math.min(LARGEST_TICK, max));
   if (min === max) {
     const pad = min === 0 ? 1 : Math.abs(min) * 0.1;
     min -= min === 0 ? 0 : pad;
@@ -42,7 +47,7 @@ export function linearTicks(min: number, max: number, count: number, wholeNumber
   if (first > min) first -= step;
   if (last < max) last += step;
   const values: number[] = [];
-  for (let i = 0; first + i * step <= last + step * 1e-9; i++) {
+  for (let i = 0; i <= MAX_TICKS * 4 && first + i * step <= last + step * 1e-9; i++) {
     const value = clean(first + i * step);
     if (value !== values.at(-1)) values.push(value);
   }
@@ -83,6 +88,10 @@ const DAY = 24 * HOUR;
 
 // Fixed spacings in milliseconds; months and years step through the calendar instead.
 const FIXED: readonly { span: number; format: DateFormat }[] = [
+  { span: SECOND, format: "HH:mm:ss" },
+  { span: 5 * SECOND, format: "HH:mm:ss" },
+  { span: 15 * SECOND, format: "HH:mm:ss" },
+  { span: 30 * SECOND, format: "HH:mm:ss" },
   { span: MINUTE, format: "HH:mm" },
   { span: 5 * MINUTE, format: "HH:mm" },
   { span: 15 * MINUTE, format: "HH:mm" },
@@ -110,6 +119,7 @@ export function timeTicks(min: number, max: number, count: number): TimeTicks {
     if (fixed.span >= target) {
       const values: number[] = [];
       for (let t = Math.ceil(min / fixed.span) * fixed.span; t <= max; t += fixed.span) values.push(t);
+      if (values.length === 0) values.push(min);
       return { min, max, values, step: fixed.span, format: fixed.format };
     }
   }
