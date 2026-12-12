@@ -1,0 +1,227 @@
+import type { Block, Doc } from "@molat/engine";
+import { unzipSync } from "fflate";
+import { describe, expect, it } from "vitest";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { exportPptx } from "../src/index.ts";
+import { parseXml, type XmlElement } from "../src/xml.ts";
+import { bold, code, doc, h, hardBreak, highlight, hr, image, italic, link, p, pngBytes, pngDataUrl, strike, sub, sup, text, underline, unzipText } from "./kit.ts";
+
+const notes = (...children: Block[]): Block => ({ id: `n${Math.random()}`, type: "notes", children });
+const item = (...children: Block[]): Block => ({ id: `i${Math.random()}`, type: "list_item", children });
+const list = (type: string, items: Block[], attrs?: Block["attrs"]): Block => ({ id: `l${Math.random()}`, type, children: items, ...(attrs ? { attrs } : {}) });
+
+/** Every element, depth first, without recursion. */
+function elements(root: XmlElement): XmlElement[] {
+  const out: XmlElement[] = [];
+  const stack: XmlElement[] = [root];
+  while (stack.length > 0) {
+    const element = stack.pop()!;
+    out.push(element);
+    for (let i = element.children.length - 1; i >= 0; i--) {
+      const child = element.children[i]!;
+      if (typeof child !== "string") stack.push(child);
+    }
+  }
+  return out;
+}
+
+/** The text of each paragraph (a:p) in a part, with a:br as "\n". */
+function paragraphs(xml: string): string[] {
+  return elements(parseXml(xml))
+    .filter((element) => element.name === "a:p")
+    .map((paragraph) =>
+      elements(paragraph)
+        .map((element) => (element.name === "a:t" ? element.children.join("") : element.name === "a:br" ? "\n" : ""))
+        .join(""),
+    );
+}
+
+const slidePart = (parts: Record<string, string>, n: number) => parts[`ppt/slides/slide${n}.xml`]!;
+
+describe("PPTX export", () => {
+  it("writes one slide per H1 and rule, in order, with every part the package names", async () => {
+    const file = await exportPptx(doc(h(1, text("Intro")), p(text("Hello")), h(1, text("Plan")), p(text("Step one")), hr(), p(text("Questions?"))));
+    const zip = unzipSync(file);
+    const names = Object.keys(zip);
+    expect(names[0]).toBe("[Content_Types].xml");
+    const parts = unzipText(file);
+    expect(paragraphs(slidePart(parts, 1))).toEqual(["Intro", "Hello"]);
+    expect(paragraphs(slidePart(parts, 2))).toEqual(["Plan", "Step one"]);
+    expect(paragraphs(slidePart(parts, 3))).toEqual(["Questions?"]);
+    expect(parts["ppt/slides/slide4.xml"]).toBeUndefined();
+    const presentation = parseXml(parts["ppt/presentation.xml"]!);
+    expect(elements(presentation).filter((e) => e.name === "p:sldId").map((e) => e.attrs.id)).toEqual(["256", "257", "258"]);
+
+    // Every part is well-formed XML, has a content type, and every internal relationship points at a part.
+    const contentTypes = parts["[Content_Types].xml"]!;
+    for (const name of names) {
+      if (/\.(xml|rels)$/.test(name)) expect(() => parseXml(parts[name]!), name).not.toThrow();
+      const extension = name.split(".").pop()!;
+      const typed = contentTypes.includes(`PartName="/${name}"`) || contentTypes.includes(`Extension="${extension}"`);
+      expect(typed, name).toBe(true);
+    }
+    for (const [name, xml] of Object.entries(parts)) {
+      if (!name.endsWith(".rels")) continue;
+      const base = name.replace(/_rels\/[^/]*\.rels$/, "");
+      for (const rel of elements(parseXml(xml)).filter((e) => e.name.endsWith("Relationship"))) {
+        if (rel.attrs.TargetMode === "External") continue;
+        const target = new URL(rel.attrs.Target!, `file:///${base}`).pathname.slice(1);
+        expect(zip[target], `${name} → ${rel.attrs.Target}`).toBeDefined();
+      }
+    }
+  });
+
+  it("splits at H2 too with headingLevel 2", async () => {
+    const parts = unzipText(await exportPptx(doc(h(1, text("A")), h(2, text("B")), p(text("b"))), { headingLevel: 2 }));
+    expect(paragraphs(slidePart(parts, 2))).toEqual(["B", "b"]);
+  });
+
+  it("puts the heading in the title placeholder", async () => {
+    const slide = slidePart(unzipText(await exportPptx(doc(h(1, text("Title"), text(" here", bold)), p(text("x"))))), 1);
+    const title = elements(parseXml(slide)).find((e) => e.name === "p:ph");
+    expect(title?.attrs.type).toBe("title");
+    expect(slide).toMatch(/<p:ph type="title"\/>.*<a:t>Title<\/a:t>.*<a:rPr[^>]* b="1"[^>]*\/><a:t> here<\/a:t>/s);
+  });
+
+  it("writes marks as run properties", async () => {
+    const slide = slidePart(
+      unzipText(
+        await exportPptx(doc(p(text("b", bold), text("i", italic), text("u", underline), text("s", strike), text("c", code), text("^", sup), text("_", sub), text("hl", highlight("#ff0")), text("n", highlight("green"))))),
+      ),
+      1,
+    );
+    const runs = elements(parseXml(slide)).filter((e) => e.name === "a:r");
+    const props = (t: string) => runs.find((r) => elements(r).some((e) => e.name === "a:t" && e.children.join("") === t))!;
+    const attrs = (t: string) => elements(props(t)).find((e) => e.name === "a:rPr")!.attrs;
+    expect(attrs("b").b).toBe("1");
+    expect(attrs("i").i).toBe("1");
+    expect(attrs("u").u).toBe("sng");
+    expect(attrs("s").strike).toBe("sngStrike");
+    expect(attrs("^").baseline).toBe("30000");
+    expect(attrs("_").baseline).toBe("-25000");
+    expect(elements(props("c")).find((e) => e.name === "a:latin")?.attrs.typeface).toBe("Consolas");
+    expect(elements(props("hl")).find((e) => e.name === "a:srgbClr")?.attrs.val).toBe("FFFF00");
+    expect(elements(props("n")).find((e) => e.name === "a:srgbClr")?.attrs.val).toBe("00FF00");
+  });
+
+  it("links through the slide's relationships, and writes unsafe or in-page links as plain text", async () => {
+    const file = await exportPptx(doc(p(text("ok", link("https://example.com/a")), text(" bad", link("javascript:alert(1)")), text(" here", link("#top")), text(" again", link("https://example.com/a")))));
+    const parts = unzipText(file);
+    const slide = slidePart(parts, 1);
+    const rels = parts["ppt/slides/_rels/slide1.xml.rels"]!;
+    expect(rels).toContain('Target="https://example.com/a" TargetMode="External"');
+    expect(rels).not.toContain("javascript");
+    expect(slide.match(/<a:hlinkClick /g)).toHaveLength(2);
+    expect(rels.match(/example\.com\/a/g)).toHaveLength(1);
+    expect(paragraphs(slide)).toEqual(["ok bad here again"]);
+  });
+
+  it("writes lists with bullets, explicit numbers and task boxes, by level", async () => {
+    const file = await exportPptx(
+      doc(
+        list("bullet_list", [item(p(text("One")), list("ordered_list", [item(p(text("Three"))), item(p(text("Four")))], { start: 3 })), item(p(text("Two")), p(text("more")))]),
+        list("task_list", [{ id: "t1", type: "task_item", attrs: { checked: true }, children: [p(text("Done"))] }, { id: "t2", type: "task_item", attrs: { checked: false }, children: [p(text("Open"))] }]),
+      ),
+    );
+    const slide = slidePart(unzipText(file), 1);
+    const paras = elements(parseXml(slide)).filter((e) => e.name === "a:p");
+    const describe = paras.map((para) => {
+      const pPr = para.children.find((c): c is XmlElement => typeof c !== "string" && c.name === "a:pPr")!;
+      const bullet = pPr.children.find((c): c is XmlElement => typeof c !== "string" && /^a:bu(Char|AutoNum|None)$/.test(c.name))!;
+      const mark = bullet.name === "a:buChar" ? bullet.attrs.char : bullet.name === "a:buAutoNum" ? `#${bullet.attrs.startAt}` : "-";
+      return `${pPr.attrs.lvl ?? "0"} ${mark}`;
+    });
+    expect(describe).toEqual(["1 •", "2 #3", "2 #4", "1 •", "1 -", "1 ☑", "1 ☐"]);
+    expect(paragraphs(slide)).toEqual(["One", "Three", "Four", "Two", "more", "Done", "Open"]);
+  });
+
+  it("writes code with line breaks in a monospace face, and quotes indented in italics", async () => {
+    const quote: Block = { id: "q", type: "blockquote", children: [p(text("Quoted"))] };
+    const codeBlock: Block = { id: "c", type: "code_block", attrs: { language: "ts" }, content: [{ text: "a = 1\nb = 2" }] };
+    const slide = slidePart(unzipText(await exportPptx(doc(quote, codeBlock, p(text("x"), hardBreak, text("y"))))), 1);
+    expect(paragraphs(slide)).toEqual(["Quoted", "a = 1\nb = 2", "x\ny"]);
+    expect(slide).toMatch(/<a:pPr marL="457200"[^>]*>.*?<a:rPr[^>]* i="1"[^>]*\/><a:t>Quoted/s);
+    expect(slide).toMatch(/<a:latin typeface="Consolas"\/>.*<a:t>a = 1<\/a:t>/s);
+  });
+
+  it("embeds data URL images, links safe remote ones, and leaves out unsafe ones", async () => {
+    const file = await exportPptx(doc(image(pngDataUrl, "dot", 10, 10), image("https://example.com/x.png", null, 10, 10), image("javascript:alert(1)", null, 10, 10), image("data:text/html,<b>x</b>", null, 10, 10)));
+    const zip = unzipSync(file);
+    expect(zip["ppt/media/image1.png"]).toEqual(pngBytes);
+    const parts = unzipText(file);
+    const rels = parts["ppt/slides/_rels/slide1.xml.rels"]!;
+    expect(rels).toContain('Target="../media/image1.png"');
+    expect(rels).toContain('Target="https://example.com/x.png" TargetMode="External"');
+    expect(rels).not.toMatch(/javascript|text\/html/);
+    expect(slidePart(parts, 1).match(/<p:pic>/g)).toHaveLength(2);
+    expect(parts["[Content_Types].xml"]).toContain('Extension="png" ContentType="image/png"');
+  });
+
+  it("uses loadImage, keeps pictures inside the slide, and survives a loader that throws", async () => {
+    const big = image("https://example.com/big.png", "big", 5000, 4000);
+    const file = await exportPptx(doc(big, image("https://example.com/fail.png", null, 10, 10)), {
+      loadImage: (src) => {
+        if (src.includes("fail")) throw new Error("network");
+        return { bytes: pngBytes, mime: "image/png" };
+      },
+    });
+    const slide = slidePart(unzipText(file), 1);
+    const offsets = elements(parseXml(slide)).filter((e) => e.name === "p:pic").map((pic) => elements(pic));
+    for (const pic of offsets) {
+      const off = pic.find((e) => e.name === "a:off")!.attrs;
+      const ext = pic.find((e) => e.name === "a:ext")!.attrs;
+      expect(Number(off.x) + Number(ext.cx)).toBeLessThanOrEqual(12192000);
+      expect(Number(off.y) + Number(ext.cy)).toBeLessThanOrEqual(6858000);
+    }
+    expect(offsets).toHaveLength(2);
+  });
+
+  it("writes speaker notes to a notes page, and adds the notes master only when needed", async () => {
+    const withNotes = unzipText(await exportPptx(doc(h(1, text("A")), notes(p(text("Say hello"))), h(1, text("B")))));
+    expect(paragraphs(withNotes["ppt/notesSlides/notesSlide1.xml"]!)).toEqual(["Say hello"]);
+    expect(withNotes["ppt/notesSlides/notesSlide2.xml"]).toBeUndefined();
+    expect(withNotes["ppt/slides/_rels/slide1.xml.rels"]).toContain("../notesSlides/notesSlide1.xml");
+    expect(withNotes["ppt/presentation.xml"]).toContain("<p:notesMasterIdLst>");
+    expect(paragraphs(withNotes["ppt/slides/slide1.xml"]!)).toEqual(["A", ""]);
+
+    const without = unzipText(await exportPptx(doc(h(1, text("A")))));
+    expect(without["ppt/notesMasters/notesMaster1.xml"]).toBeUndefined();
+    expect(without["ppt/presentation.xml"]).not.toContain("notesMaster");
+  });
+
+  it("an empty document is one empty slide", async () => {
+    const parts = unzipText(await exportPptx(doc()));
+    expect(parts["ppt/slides/slide1.xml"]).toBeDefined();
+    expect(parts["ppt/slides/slide2.xml"]).toBeUndefined();
+  });
+
+  it("drops characters XML can't hold, and escapes the rest", async () => {
+    const slide = slidePart(unzipText(await exportPptx(doc(p(text("a\u0000b\u001Fc <d> & \"e\" \uD800f"))))), 1);
+    expect(paragraphs(slide)).toEqual(['abc <d> & "e" f']);
+  });
+
+  it("the same document gives the same bytes", async () => {
+    const make = () => exportPptx(doc(h(1, text("A")), p(text("x", link("https://example.com/"))), image(pngDataUrl, null, 5, 5)));
+    expect(await make()).toEqual(await make());
+  });
+
+  it("deep nesting and large documents finish in time, without overflowing the stack", async () => {
+    // 20,000 nested lists and quotes, and 100 slides of heavily marked-up text (a few hundred KB).
+    let nested: Block = p(text("deep"));
+    for (let i = 0; i < 20_000; i++) {
+      nested = i % 2 === 0 ? list("bullet_list", [item(p(text("x")), nested)]) : { id: `q${i}`, type: "blockquote", children: [nested] };
+    }
+    const many: Block[] = [];
+    for (let i = 0; i < 100; i++) many.push(h(1, text(`S${i}`)), p(...Array.from({ length: 100 }, (_, j) => text(` <&> ${j}`, j % 2 ? bold : link(`https://example.com/${i}/${j}`)))));
+    const hostile: Doc = { blocks: [nested, ...many] };
+    await exportPptx(doc(p(text("warm up"))));
+    const started = performance.now();
+    const file = await exportPptx(hostile);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const slide = slidePart(unzipText(file), 1);
+    // Indents stop growing at PowerPoint's nine levels.
+    for (const match of slide.matchAll(/marL="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(342900 * 9);
+    for (const match of slide.matchAll(/lvl="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(8);
+    expect(paragraphs(slide).at(-1)).toBe("deep");
+  });
+});
