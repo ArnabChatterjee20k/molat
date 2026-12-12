@@ -67,7 +67,7 @@ describe("text intent under concurrent splits and merges", () => {
   it("every character survives exactly once, in the order its author saw it", () => {
     fc.assert(
       fc.property(fc.integer({ min: 2, max: 3 }), fc.array(step, { maxLength: 40 }), fc.array(fc.nat(), { maxLength: 20 }), (count, steps, finalPicks) => {
-        const net = new Network();
+        const net = new Network(undefined, true);
         const replicas = Array.from({ length: count }, (_, i) => net.add(`r${i}`, i + 1));
         replicas[0]!.edit(initial.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
         net.settle();

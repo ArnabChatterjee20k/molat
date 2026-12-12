@@ -160,6 +160,9 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   in all, or when it is not plain JSON (a Y type, a class instance, BigInt, binary, NaN). The block,
   mark or atom keeps its other attributes. Yjs decodes a `__proto__` key as the object's prototype,
   so such attrs are not plain and are refused whole.
+- **Normalized the same way everywhere.** Strings have lone surrogates replaced by U+FFFD (Yjs
+  writes map values with TextEncoder), `-0` becomes `0`, and `__proto__` keys are dropped at any
+  depth (lib0 decodes one as the prototype).
 - **Local values are stored the same way**, so the writer's Y.Doc matches its peers' and a relay
   accepts its updates. Values past the limits are dropped from what is stored. The writer's editor
   still holds them until the document is read again, because the engine's schema is what should
@@ -171,12 +174,18 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 - **Presence** passes on only the actor's `kind`, `id`, `model` and `runId` (strings of at most 256
   characters), and a colour only if it is a hex colour, a name, or an `rgb()`/`hsl()`/`oklch()` call.
 - **Relays must check updates.** Yjs writes format values and embeds with a recursive
-  `JSON.stringify` and decodes other values with a recursive reader. A few thousand levels of
-  nesting therefore make any Y.Doc holding them throw a stack overflow whenever it encodes an
-  update or a snapshot, before this package sees anything. `isSafePeerUpdate(update)` decodes an
-  update and returns false if any JSON in it is deeper or bigger than the attrs limits allow, or if it
-  holds a subdocument (the binding never writes one). A
-  server should call it before applying or forwarding each update.
+  `JSON.stringify`, decodes other values with a recursive reader, and deletes nested Y types
+  recursively. Deep JSON or a deep chain of nested types therefore makes a Y.Doc throw a stack
+  overflow when it applies or encodes an update, before this package sees anything.
+  `isSafePeerUpdate(update, { doc, maxBytes })` decodes an update once (linear) and returns false
+  for:
+  - an update over `maxBytes` (default `jsonLimits.maxUpdateBytes`, 512 KiB);
+  - JSON past the attrs limits;
+  - a Y type that isn't directly under a root, or that it can't place (pass the document the update
+    will be applied to: Yjs leaves out the parent of an item that has a neighbour);
+  - a subdocument.
+
+  A server should call it before applying or forwarding each update.
 
 ## Known limits of this layout
 

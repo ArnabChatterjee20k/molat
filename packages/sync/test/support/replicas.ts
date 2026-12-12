@@ -1,7 +1,7 @@
 // Replicas of one document, each an editor Doc bound to its own Y.Doc, synced in memory.
 import * as Y from "yjs";
 import type { Doc, Operation, Transaction } from "@molat/engine";
-import { bindYDoc, readDoc, type YDocBinding } from "../../src/index.ts";
+import { bindYDoc, isSafePeerUpdate, readDoc, type YDocBinding } from "../../src/index.ts";
 import { applyOperations, canonicalDoc } from "./reference-applier.ts";
 import { testSchema } from "./schema.ts";
 
@@ -27,8 +27,15 @@ export class Network {
   readonly replicas: Replica[] = [];
   readonly inFlight: Message[] = [];
 
-  /** `textCapacity` for every binding; small values put blocks in many shared texts. */
-  constructor(private readonly textCapacity?: number) {}
+  /**
+   * `textCapacity` for every binding; small values put blocks in many shared texts. With
+   * `checksUpdates`, every update a replica sends must pass `isSafePeerUpdate` against the
+   * sender's document (a relay that has everything the sender has), or sending throws.
+   */
+  constructor(
+    private readonly textCapacity?: number,
+    private readonly checksUpdates = false,
+  ) {}
 
   add(name: string, clientId: number): Replica {
     const ydoc = new Y.Doc();
@@ -57,6 +64,7 @@ export class Network {
     });
     ydoc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === fromNetwork) return;
+      if (this.checksUpdates && !isSafePeerUpdate(update, { doc: ydoc })) throw new Error(`${name} sent an update isSafePeerUpdate refuses`);
       for (const other of this.replicas) if (other !== replica) this.inFlight.push({ from: replica, to: other, update });
     });
     this.replicas.push(replica);
