@@ -133,3 +133,42 @@ test("the dark theme sets the slide colours through CSS variables", async ({ pag
   const background = await slide(page).evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(background).toBe("rgb(20, 20, 23)");
 });
+
+test("a click then O and O again doesn't replay the crossfade", async ({ page }) => {
+  await present(page);
+  const box = (await page.locator(".molat-stage").boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height / 2);
+  expect(await label(page)).toBe("Slide 2 of 4: Plan");
+  await page.keyboard.press("o");
+  await expect(page.locator(".molat-overview")).toBeVisible();
+  await page.keyboard.press("o");
+  await expect(slide(page)).toBeVisible();
+  expect(await animations(page)).toEqual([]);
+});
+
+test("an image that loads after the slide is shown is fitted again", async ({ page }) => {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/late.svg", async (route) => {
+    await released;
+    await route.fulfill({
+      contentType: "image/svg+xml",
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="3000"><rect width="400" height="3000" fill="#888"/></svg>',
+    });
+  });
+  await present(page);
+  await page.keyboard.press("ArrowRight");
+  await page.evaluate(() => {
+    window.molatPresent.editor.apply({
+      ops: [{ type: "insert_block", parentId: null, index: 4, block: { id: "late", type: "image", attrs: { src: "/late.svg", alt: "A tall picture" } } }],
+      actor: { kind: "agent", id: "e2e" },
+    });
+  });
+  const fit = () => page.locator(".molat-slide-body").evaluate((el) => Number(getComputedStyle(el).getPropertyValue("--molat-fit") || 1));
+  expect(await fit()).toBeGreaterThan(0.99);
+  release();
+  await expect.poll(fit).toBeLessThan(0.95);
+  const slideBox = (await slide(page).boundingBox())!;
+  const image = (await page.getByAltText("A tall picture").boundingBox())!;
+  expect(image.y + image.height).toBeLessThanOrEqual(slideBox.y + slideBox.height + 1);
+});
