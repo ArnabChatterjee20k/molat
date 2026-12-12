@@ -276,9 +276,11 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     return [before, after];
   }
   // A mirror puts back content that was inside the range when it was removed, so it never splits it.
+  // The new edges sit at the insertion, not at the old edges: they must not inherit removed text
+  // an old edge waits for, or undoing that removal pulls the second piece back over the first.
   if (link.mirror === undefined && !start.gone && !end.gone && start.blockId === end.blockId && (op.type === "insert_inline" || op.type === "split_block") && op.blockId === start.blockId && op.offset > start.offset && op.offset < end.offset) {
-    const before: Range = { start, end: copyPos(end, start.blockId, op.offset, -1), splitBy: link.id };
-    const afterStart = op.type === "insert_inline" ? copyPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : copyPos(start, op.newBlockId, 0, 1);
+    const before: Range = { start, end: seamPos(end, start.blockId, op.offset, -1), splitBy: link.id };
+    const afterStart = op.type === "insert_inline" ? seamPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : seamPos(start, op.newBlockId, 0, 1);
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
   }
