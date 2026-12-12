@@ -4,6 +4,7 @@ import { writeIdComment } from "../ids.ts";
 import { hasAttrs, markKey, normalizeInlines, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, escapeHtmlAttr, markHtml } from "../tags.ts";
 import { readInlineMarkdown } from "./read.ts";
+import { withSafeUrls } from "../url.ts";
 
 export interface MarkdownWriteOptions {
   /** Write each block's id as an HTML comment (Molat Markdown). Default false: plain Markdown. */
@@ -12,7 +13,7 @@ export interface MarkdownWriteOptions {
 
 /** Writes a document as Markdown; with `ids`, as Molat Markdown that `fromMarkdown` reads back exactly. */
 export function toMarkdown(doc: Doc, options: MarkdownWriteOptions = {}): string {
-  const lines = new MarkdownWriter(options.ids ?? false).blocks(doc.blocks, null, []);
+  const lines = new MarkdownWriter(options.ids ?? false).blocks(withSafeUrls(doc.blocks), null, []);
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
 

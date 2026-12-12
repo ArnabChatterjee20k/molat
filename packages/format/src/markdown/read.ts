@@ -11,7 +11,8 @@ import { finishDrafts, type Draft, type ReadOptions } from "../draft.ts";
 import { readIdComment } from "../ids.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
-import { isSafeUrl, markOfElement, readDataAttrs, readTag } from "../tags.ts";
+import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
+import { isSafeUrl } from "../url.ts";
 
 /** Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`. */
 export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Doc {
@@ -218,7 +219,7 @@ class MarkdownReader {
       if (atomDepth === 0 && text) content.push(withMarks({ text }, [...marks, ...tagMarks()]));
     };
     const pushImage = (src: string, alt: string | null | undefined, title: string | null | undefined, extra?: Record<string, JsonValue>): void => {
-      if (!isSafeUrl(src, true)) return;
+      if (!isSafeUrl(src, "image")) return;
       const attrs: Record<string, JsonValue> = { src };
       if (alt) attrs.alt = alt;
       if (title) attrs.title = title;
@@ -313,7 +314,7 @@ class MarkdownReader {
 
 function isSeparated(node: PhrasingContent | undefined): boolean {
   if (!node) return false;
-  if (node.type === "image") return isSafeUrl(node.url, true);
+  if (node.type === "image") return isSafeUrl(node.url, "image");
   if (node.type === "imageReference") return true;
   return node.type === "html" && (readIdComment(node.value) !== null || readTag(node.value)?.name === "img");
 }

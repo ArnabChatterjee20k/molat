@@ -1,11 +1,12 @@
 import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, Doc, Inline } from "@molat/engine";
 import { hasAttrs, markKey, normalizeInlines } from "../inline.ts";
+import { withSafeUrls } from "../url.ts";
 import { atomHtml, dataAttrs, escapeHtmlAttr, escapeHtmlText, markHtml } from "../tags.ts";
 
 /** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. */
 export function toHTML(doc: Doc): string {
-  return doc.blocks.map(writeBlock).join("");
+  return withSafeUrls(doc.blocks).map(writeBlock).join("");
 }
 
 /** Element and the attrs it writes as HTML attributes, per block type; other attrs go in data-attrs. */

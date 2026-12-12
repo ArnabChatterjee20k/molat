@@ -4,6 +4,7 @@ import { parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
 import type { Attrs, JsonValue, Mark } from "@molat/engine";
 import { hasAttrs, mark } from "./inline.ts";
+import { isSafeUrl } from "./url.ts";
 
 export function escapeHtmlText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -91,21 +92,6 @@ export function markOfElement(name: string, attribs: Readonly<Record<string, str
 export function atomHtml(type: string, attrs: Attrs | undefined): string {
   const label = typeof attrs?.label === "string" ? escapeHtmlText(attrs.label) : "";
   return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}>${label}</span>`;
-}
-
-/** Whether a link or image URL is safe to keep: not `javascript:`, `vbscript:` or (for links) `data:`. */
-export function isSafeUrl(url: string, isImage = false): boolean {
-  // Browsers ignore control characters and whitespace inside the scheme.
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url.replace(/[\u0000- \u007f]/g, ""))?.[1]?.toLowerCase();
-  if (scheme === "javascript" || scheme === "vbscript") return false;
-  if (scheme === "data") return isImage && /^data:image\//i.test(url.trim());
-  return true;
-}
-
-/** Whether attrs hold an `href` or `src` that `isSafeUrl` rejects, wherever the attrs came from. */
-export function hasUnsafeUrl(attrs: Readonly<Record<string, unknown>> | undefined): boolean {
-  if (!attrs) return false;
-  return (typeof attrs.href === "string" && !isSafeUrl(attrs.href)) || (typeof attrs.src === "string" && !isSafeUrl(attrs.src, true));
 }
 
 /** Reads one opening tag such as `<span data-mark="x">`; null for closing tags, comments and text. */

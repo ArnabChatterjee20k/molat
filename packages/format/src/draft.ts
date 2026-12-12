@@ -3,7 +3,7 @@ import { isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockId, BlockSpec, Inline, JsonValue, Mark, SchemaSpec } from "@molat/engine";
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withMarks } from "./inline.ts";
-import { hasUnsafeUrl } from "./tags.ts";
+import { hasUnsafeUrl } from "./url.ts";
 
 export interface Draft {
   type: string;

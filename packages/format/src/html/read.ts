@@ -3,7 +3,8 @@ import { isTag, type ChildNode, type Element } from "domhandler";
 import type { Doc, Inline, JsonValue, Mark, SchemaSpec } from "@molat/engine";
 import { finishDrafts, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
-import { isSafeUrl, markOfElement, readDataAttrs } from "../tags.ts";
+import { markOfElement, readDataAttrs } from "../tags.ts";
+import { isSafeUrl } from "../url.ts";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
@@ -340,7 +341,7 @@ function withIdentity(draft: Draft, element: Element): Draft {
 function imageDraft(element: Element): Draft | null {
   const src = element.attribs.src;
   // Google Docs draws task checkboxes as images.
-  if (!src || !isSafeUrl(src, true) || element.attribs["aria-roledescription"] === "checkbox") return null;
+  if (!src || !isSafeUrl(src, "image") || element.attribs["aria-roledescription"] === "checkbox") return null;
   const attrs: Record<string, JsonValue> = { src };
   for (const key of ["alt", "title"] as const) {
     if (element.attribs[key]) attrs[key] = element.attribs[key];

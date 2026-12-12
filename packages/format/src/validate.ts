@@ -1,5 +1,6 @@
 import type { AttrSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { stableJson } from "./inline.ts";
+import { isSafeUrl, urlAttrs } from "./url.ts";
 
 /** One way a document breaks its schema. `path` points at the value, e.g. `blocks[2].children[0].attrs.level`. */
 export interface SchemaProblem {
@@ -32,6 +33,10 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     }
     const attrs = (value ?? {}) as Record<string, unknown>;
     for (const [key, attr] of Object.entries(attrs)) {
+      const kind = urlAttrs[key];
+      if (kind && typeof attr === "string" && !isSafeUrl(attr, kind)) {
+        report(`${path}.${key}`, "unsafe_url", `${what} has a URL with a scheme that is not allowed (http, https, mailto, tel or relative${kind === "image" ? ", or data:image/" : ""}).`, blockId);
+      }
       const spec = specs?.[key];
       if (!spec) report(`${path}.${key}`, "unknown_attr", `${what} has no attr "${key}".`, blockId);
       else if (!isJson(attr)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value.`, blockId);
