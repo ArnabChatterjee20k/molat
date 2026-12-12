@@ -1,4 +1,5 @@
 export { mountView, type EditorView, type InputMode, type ViewOptions } from "./view.ts";
+export { renderReadOnly, type ReadOnlyBlocks, type ReadOnlyBlocksOptions } from "./read-only.ts";
 export {
   defaultAtomRenderers,
   defaultBlockRenderers,
