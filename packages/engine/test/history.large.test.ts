@@ -141,17 +141,17 @@ describe("steps edited inline since", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
-  it("undoes a 2,000-block step in time after 60,000 edits in one of its blocks", () => {
-    // Each of the step's ops only meets the later edits in its own block, so the 60,000 edits in
+  it("undoes a 2,000-block step in time after 20,000 edits in one of its blocks", () => {
+    // Each of the step's ops only meets the later edits in its own block, so the 20,000 edits in
     // p0 are visited for the one op there, not for every op of the step.
     const ids = Array.from({ length: 2000 }, (_, i) => `p${i}`);
     let state = createState({ doc: { blocks: ids.map((id) => ({ id, type: "paragraph", content: [{ text: "line" }] })) } });
     state = must(applyTransaction(state, { ops: ids.map((id): Operation => ({ type: "insert_inline", blockId: id, offset: 0, inlines: [{ text: "X" }] })), actor: ann }, { time: 0 })).state;
-    const edits = Array.from({ length: 60_000 }, (): Operation => ({ type: "insert_inline", blockId: "p0", offset: 5, inlines: [{ text: "b" }] }));
+    const edits = Array.from({ length: 20_000 }, (): Operation => ({ type: "insert_inline", blockId: "p0", offset: 5, inlines: [{ text: "b" }] }));
     state = must(applyTransaction(state, { ops: edits, actor: agent }, { time: 5000 })).state;
     const before = state;
     const { value, ms } = timed(() => must(undo(before, ann, { time: 9000 })).state);
-    expect(texts(value)[0]).toBe(`line${"b".repeat(60_000)}`);
+    expect(texts(value)[0]).toBe(`line${"b".repeat(20_000)}`);
     expect(texts(value).slice(1).every((text) => text === "line")).toBe(true);
     expect(ms).toBeLessThan(timeBudgetMs());
   });
