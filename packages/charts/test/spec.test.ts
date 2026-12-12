@@ -1,0 +1,71 @@
+import { describe, expect, it } from "vitest";
+import { ChartError, parseChartSpec } from "../src/index.ts";
+
+function codeOf(input: unknown): string {
+  try {
+    parseChartSpec(input);
+  } catch (error) {
+    if (error instanceof ChartError) return error.code;
+    throw error;
+  }
+  return "no error";
+}
+
+describe("chart spec", () => {
+  it("reads a full spec from JSON and returns only known fields", () => {
+    const spec = parseChartSpec(
+      JSON.stringify({
+        version: 1,
+        type: "column",
+        x: "Region",
+        y: ["Sales"],
+        series: "Product",
+        aggregate: "mean",
+        filter: [{ column: "Year", op: "in", value: [2023, "2024"] }, { column: "Region", op: "present" }],
+        sort: { by: "y", order: "desc" },
+        stack: "percent",
+        axes: { x: { title: "Region" }, y: { title: "Sales", zero: true } },
+        format: { number: { style: "currency", decimals: 0, currency: "€" }, date: "MMM YYYY" },
+        legend: "bottom",
+        palette: "emphasis",
+        highlight: "North",
+        colors: { North: "#AA0000" },
+        labels: true,
+        title: "T",
+        caption: "C",
+        alt: "A",
+        source: { name: "Ministry", url: "https://example.com/data.csv" },
+      }),
+    );
+    expect(spec).toMatchObject({ type: "column", stack: "percent", colors: { North: "#aa0000" }, filter: [{ op: "in", value: [2023, "2024"] }, { op: "present" }] });
+  });
+
+  it("refuses other versions, unknown fields and bad values with ChartError", () => {
+    expect(codeOf({ version: 2, type: "line" })).toBe("unsupported_version");
+    expect(codeOf({ type: "line" })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "radar" })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", onclick: "x" })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", y: "Sales" })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", bins: 1000 })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", colors: { a: "red" } })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", colors: { a: "#fff\" onload=\"x" } })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", title: "x".repeat(3000) })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", y: Array.from({ length: 33 }, () => "a") })).toBe("invalid_spec");
+    expect(codeOf("{not json")).toBe("invalid_spec");
+    expect(codeOf(`{"version":1,"type":"line","title":"${"x".repeat(70_000)}"}`)).toBe("invalid_spec");
+    expect(codeOf(null)).toBe("invalid_spec");
+    expect(codeOf([])).toBe("invalid_spec");
+  });
+
+  it("keeps series names like __proto__ and constructor as plain colour keys", () => {
+    const spec = parseChartSpec(JSON.parse('{"version":1,"type":"line","colors":{"__proto__":"#010203","constructor":"#040506"}}'));
+    expect(Object.getPrototypeOf(spec.colors)).toBeNull();
+    expect(Object.keys(spec.colors!)).toEqual(["__proto__", "constructor"]);
+    expect(codeOf(JSON.parse('{"version":1,"type":"line","axes":{"x":{"constructor":1}}}'))).toBe("no error");
+  });
+
+  it("reads deeply nested JSON without recursing into it", () => {
+    const deep = `{"version":1,"type":"line","axes":${"[".repeat(20_000)}${"]".repeat(20_000)}}`;
+    expect(codeOf(deep)).toBe("invalid_spec");
+  });
+});

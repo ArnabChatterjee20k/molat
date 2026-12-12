@@ -1,0 +1,34 @@
+export { ChartError, type ChartErrorCode } from "./error.ts";
+export {
+  type CsvDelimiter,
+  type CsvLimits,
+  type CsvReadOptions,
+  type CsvWriteOptions,
+  DEFAULT_CSV_LIMITS,
+  readCsv,
+  readCsvRows,
+  sniffDelimiter,
+  writeCsv,
+  writeCsvRows,
+} from "./csv.ts";
+export { type CategoryColumn, type Column, type ColumnType, inferColumn, type NumericColumn, type Table, type TableOptions, tableFromCells } from "./table.ts";
+export {
+  type Aggregate,
+  type AxisSpec,
+  CHART_SPEC_VERSION,
+  CHART_TYPES,
+  type ChartSpec,
+  type ChartType,
+  type DateFormat,
+  type FilterOp,
+  type FilterSpec,
+  type LegendPosition,
+  type NumberFormat,
+  type PaletteName,
+  parseChartSpec,
+  type SortSpec,
+  type Stacking,
+} from "./spec.ts";
+export { type RenderedChart, renderChart, type RenderOptions } from "./render.ts";
+export { type ChartSuggestion, suggestChart } from "./suggest.ts";
+export { type ChartTheme, DARK_THEME, LIGHT_THEME, type ThemeName } from "./theme.ts";
