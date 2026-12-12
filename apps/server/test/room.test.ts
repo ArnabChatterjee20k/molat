@@ -127,6 +127,23 @@ describe("Room", () => {
     expect(room.doc.getText("body").toString()).toBe("hello world");
   });
 
+  it("still closes a read-only peer that sends new content for a client the document already knows", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "a");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(source)));
+
+    // The same client's next edit starts above clock 0, relayed by a viewer.
+    source.getText("body").insert(1, "b");
+    const viewer = fakePeer("read", "bob");
+    room.join(viewer);
+    room.receive(viewer, updateMessage(Y.encodeStateAsUpdate(source, Y.encodeStateVector(room.doc))));
+    expect(viewer.closedWith?.code).toBe(closeCode.readOnly);
+    expect(room.doc.getText("body").toString()).toBe("a");
+  });
+
   it("closes a peer that sends a malformed message", async () => {
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const peer = fakePeer("edit");

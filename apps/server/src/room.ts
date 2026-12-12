@@ -327,10 +327,12 @@ interface AwarenessChange {
 /** True when applying `update` would add content `doc` lacks or delete something `doc` hasn't deleted. */
 function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
   const known = Y.decodeStateVector(Y.encodeStateVector(doc));
-  for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update))) {
-    if (clock > (known.get(client) ?? 0)) return true;
+  const { structs, ds } = Y.decodeUpdate(update);
+  // Each struct on its own: a client's structs may start above clock 0, which a state vector of the update hides.
+  for (const struct of structs) {
+    if (struct instanceof Y.Skip) continue;
+    if (struct.id.clock + struct.length > (known.get(struct.id.client) ?? 0)) return true;
   }
-  const { ds } = Y.decodeUpdate(update);
   if (ds.clients.size === 0) return false;
   const deleted = Y.createDeleteSetFromStructStore(doc.store).clients;
   for (const [client, ranges] of ds.clients) {
