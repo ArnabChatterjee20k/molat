@@ -5,7 +5,7 @@
 //   POST /documents       -> 201 { documentId, version }
 //
 // Every request needs `Authorization: Bearer <token>`. Refusals: 401 (no or unknown token), 403 (no access, or
-// read-only), 413 (document over the cap), 400 (malformed).
+// read-only), 413 (document over the cap), 400 (malformed, or not valid UTF-8).
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -28,6 +28,10 @@ export interface RestServerOptions {
 export const defaultMaxDocumentBytes = 1024 * 1024;
 
 const documentIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
+
+// Strict: a lenient decoder turns each invalid byte into U+FFFD (3 bytes), so a body at the cap could be stored at
+// about 3x the cap, larger than any client would then load.
+const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 class Refusal extends Error {
   readonly status: number;
@@ -74,7 +78,12 @@ export function createRestServer(options: RestServerOptions): Server {
       if (size > maxDocumentBytes) throw new Refusal(413, "document too large");
       chunks.push(chunk);
     }
-    const text = Buffer.concat(chunks).toString("utf8");
+    let text: string;
+    try {
+      text = utf8.decode(Buffer.concat(chunks));
+    } catch {
+      throw new Refusal(400, "the body is not valid UTF-8");
+    }
     if (!isDocShaped(parseJson(text))) throw new Refusal(400, "the body is not a Molat document");
     return text;
   }
