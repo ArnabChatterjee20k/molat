@@ -44,6 +44,7 @@ const server = createCollabServer({
   maxIdleRooms: config.maxIdleRooms,
   ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
   trustedProxies: config.trustedProxies,
+  ...(config.images.isEnabled ? { images: { limits: config.images.limits, cacheSeconds: config.images.cacheSeconds } } : {}),
   ...(config.unfurl.isEnabled
     ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
     : {}),

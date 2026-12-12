@@ -17,7 +17,7 @@ export function contentLength(content: readonly Inline[]): number {
 }
 
 export function markEqual(a: Mark, b: Mark): boolean {
-  return a.type === b.type && attrsEqual(a.attrs, b.attrs);
+  return a.type === b.type && attrsEqual(a.attrs, b.attrs) && attrsEqual(a.extra, b.extra);
 }
 
 export function marksEqual(a: readonly Mark[] | undefined, b: readonly Mark[] | undefined): boolean {
@@ -28,7 +28,12 @@ export function marksEqual(a: readonly Mark[] | undefined, b: readonly Mark[] | 
 }
 
 function hasAttrs(attrs: Attrs | undefined): attrs is Attrs {
-  return attrs !== undefined && Object.keys(attrs).length > 0;
+  return typeof attrs === "object" && attrs !== null && Object.keys(attrs).length > 0;
+}
+
+/** Whether `attrs` or `extra` is present but empty (canonical form leaves it out). */
+function isEmptyPresent(value: Attrs | undefined): boolean {
+  return value !== undefined && !hasAttrs(value);
 }
 
 /** Whether an object has only the given keys (anything else is dropped by normalization). */
@@ -37,22 +42,29 @@ function hasOnlyKeys(value: object, keys: readonly string[]): boolean {
   return true;
 }
 
+const MARK_KEYS = ["type", "attrs", "extra"];
+
 function canonicalMark(mark: Mark): Mark {
-  if ((mark.attrs === undefined || hasAttrs(mark.attrs)) && hasOnlyKeys(mark, ["type", "attrs"])) return mark;
-  return hasAttrs(mark.attrs) ? { type: mark.type, attrs: mark.attrs } : { type: mark.type };
+  if (!isEmptyPresent(mark.attrs) && !isEmptyPresent(mark.extra) && hasOnlyKeys(mark, MARK_KEYS)) return mark;
+  return { type: mark.type, ...(hasAttrs(mark.attrs) ? { attrs: mark.attrs } : {}), ...(hasAttrs(mark.extra) ? { extra: mark.extra } : {}) };
+}
+
+/** A key that is equal for equal marks: type, attrs and extra. */
+export function markKey(mark: Mark): string {
+  return mark.type + "\u0000" + canonicalJson(mark.attrs ?? {}) + (hasAttrs(mark.extra) ? "\u0000" + canonicalJson(mark.extra) : "");
 }
 
 function compareMarks(a: Mark, b: Mark): number {
   if (a.type !== b.type) return a.type < b.type ? -1 : 1;
-  const aKey = canonicalJson(a.attrs ?? {});
-  const bKey = canonicalJson(b.attrs ?? {});
+  const aKey = markKey(a);
+  const bKey = markKey(b);
   return aKey < bKey ? -1 : aKey > bKey ? 1 : 0;
 }
 
 function isCanonicalMarkList(marks: readonly Mark[]): boolean {
   for (let i = 0; i < marks.length; i++) {
     const mark = marks[i]!;
-    if ((mark.attrs !== undefined && !hasAttrs(mark.attrs)) || !hasOnlyKeys(mark, ["type", "attrs"])) return false;
+    if (isEmptyPresent(mark.attrs) || isEmptyPresent(mark.extra) || !hasOnlyKeys(mark, MARK_KEYS)) return false;
     if (i > 0 && compareMarks(marks[i - 1]!, mark) >= 0) return false;
   }
   return true;
@@ -71,17 +83,20 @@ export function canonicalMarks(marks: readonly Mark[] | undefined): readonly Mar
 /** The same inline with other marks (canonicalized). */
 export function withMarks(inline: Inline, marks: readonly Mark[] | undefined): Inline {
   const canonical = canonicalMarks(marks);
-  if (isTextRun(inline)) return canonical ? { text: inline.text, marks: canonical } : { text: inline.text };
-  const atom: { type: string; attrs?: Attrs; marks?: readonly Mark[] } = { type: inline.type };
+  const extra = hasAttrs(inline.extra) ? { extra: inline.extra } : {};
+  if (isTextRun(inline)) return canonical ? { text: inline.text, marks: canonical, ...extra } : { text: inline.text, ...extra };
+  const atom: { type: string; attrs?: Attrs; marks?: readonly Mark[]; extra?: Attrs } = { type: inline.type };
   if (hasAttrs(inline.attrs)) atom.attrs = inline.attrs;
   if (canonical) atom.marks = canonical;
+  if (hasAttrs(inline.extra)) atom.extra = inline.extra;
   return atom;
 }
 
 function isCanonicalInline(inline: Inline): boolean {
   if (inline.marks !== undefined && (inline.marks.length === 0 || !isCanonicalMarkList(inline.marks))) return false;
-  if (!isTextRun(inline) && inline.attrs !== undefined && !hasAttrs(inline.attrs)) return false;
-  return hasOnlyKeys(inline, isTextRun(inline) ? ["text", "marks"] : ["type", "attrs", "marks"]);
+  if (!isTextRun(inline) && isEmptyPresent(inline.attrs)) return false;
+  if (isEmptyPresent(inline.extra)) return false;
+  return hasOnlyKeys(inline, isTextRun(inline) ? ["text", "marks", "extra"] : ["type", "attrs", "marks", "extra"]);
 }
 
 /** Canonical content. Returns the same array when it already is canonical. */
@@ -92,13 +107,13 @@ export function normalizeContent(content: readonly Inline[]): readonly Inline[] 
     const inline = isCanonicalInline(raw) ? raw : withMarks(raw, raw.marks);
     const previous = out ? out[out.length - 1] : i > 0 ? content[i - 1] : undefined;
     const isEmptyText = isTextRun(inline) && inline.text.length === 0;
-    const joinsPrevious = !isEmptyText && isTextRun(inline) && previous !== undefined && isTextRun(previous) && marksEqual(previous.marks, inline.marks);
+    const joinsPrevious = !isEmptyText && isTextRun(inline) && previous !== undefined && isTextRun(previous) && marksEqual(previous.marks, inline.marks) && attrsEqual(previous.extra, inline.extra);
     if (out === null && inline === raw && !isEmptyText && !joinsPrevious) continue;
     if (out === null) out = content.slice(0, i) as Inline[];
     if (isEmptyText) continue;
     if (joinsPrevious) {
       const prev = previous as TextRun;
-      out[out.length - 1] = withMarks({ text: prev.text + (inline as TextRun).text }, prev.marks);
+      out[out.length - 1] = withMarks({ ...prev, text: prev.text + (inline as TextRun).text }, prev.marks);
       continue;
     }
     out.push(inline);
@@ -121,7 +136,7 @@ export function sliceContent(content: readonly Inline[], from: number, to: numbe
     if (isTextRun(inline)) {
       const cutStart = Math.max(from, start) - start;
       const cutEnd = Math.min(to, end) - start;
-      out.push(cutStart === 0 && cutEnd === length ? inline : withMarks({ text: inline.text.slice(cutStart, cutEnd) }, inline.marks));
+      out.push(cutStart === 0 && cutEnd === length ? inline : withMarks({ ...inline, text: inline.text.slice(cutStart, cutEnd) }, inline.marks));
     } else {
       out.push(inline);
     }
@@ -163,7 +178,7 @@ export function markSpans(content: readonly Inline[], from: number, to: number, 
     const seen = new Set<string>();
     for (const mark of inline.marks ?? []) {
       if (!matches(mark)) continue;
-      const key = mark.type + "\u0000" + canonicalJson(mark.attrs ?? {});
+      const key = markKey(mark);
       seen.add(key);
       const current = open.get(key);
       if (current && current.to === spanStart) current.to = spanEnd;

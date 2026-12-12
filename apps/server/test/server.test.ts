@@ -805,3 +805,52 @@ describe("GET /unfurl", () => {
     expect(await ask(direct.base, 2, "203.0.113.2")).toBe(429);
   });
 });
+
+describe("GET /image", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const fetchImage = async () => ({ contentType: "image/png", width: 1, height: 1, bytes: png });
+  const imageUrl = (base: string, url: string) => `http://${base}/image?url=${encodeURIComponent(url)}`;
+
+  it("is not served unless configured", async () => {
+    const { base } = await start();
+    expect((await fetch(imageUrl(base, "https://i.ytimg.com/vi/a/hqdefault.jpg"))).status).toBe(404);
+  });
+
+  it("serves provider images and the images /unfurl answered with, as bytes with inert headers", async () => {
+    const fetchEmbed = async (url: string) => ({ provider: "link", id: "", url, title: "A page", image: "https://news.example/cover.png" });
+    const { base } = await start(undefined, undefined, { unfurl: { fetchEmbed }, images: { fetchImage } });
+    const provider = await fetch(imageUrl(base, "https://i.ytimg.com/vi/a/hqdefault.jpg"));
+    expect(provider.status).toBe(200);
+    expect(provider.headers.get("content-type")).toBe("image/png");
+    expect(provider.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(provider.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(new Uint8Array(await provider.arrayBuffer())).toEqual(png);
+
+    expect((await fetch(imageUrl(base, "https://news.example/cover.png"))).status).toBe(404);
+    const unfurled = await fetch(`http://${base}/unfurl?doc=doc-1&url=${encodeURIComponent("https://news.example/story")}`, {
+      headers: { authorization: `Bearer ${token("doc-1", "read")}` },
+    });
+    expect(unfurled.status).toBe(200);
+    expect((await fetch(imageUrl(base, "https://news.example/cover.png"))).status).toBe(200);
+
+    const metrics = await (await fetch(`http://${base}/metrics`)).text();
+    expect(metrics).toContain('molat_image_requests_total{result="fetched"} 2');
+    expect(metrics).toContain('molat_image_requests_total{result="unknown"} 1');
+  });
+
+  it("aborts the image fetch when the client disconnects before the answer", async () => {
+    let seen: AbortSignal | undefined;
+    const held = async (_url: URL, options: { signal?: AbortSignal }) => {
+      seen = options.signal;
+      await new Promise((resolve) => options.signal?.addEventListener("abort", resolve));
+      throw new Error("aborted");
+    };
+    const { base } = await start(undefined, undefined, { images: { fetchImage: held } });
+    const client = new AbortController();
+    const request = fetch(imageUrl(base, "https://i.ytimg.com/vi/slow/a.jpg"), { signal: client.signal }).catch(() => "aborted");
+    await waitFor(() => seen !== undefined);
+    client.abort();
+    expect(await request).toBe("aborted");
+    await waitFor(() => seen?.aborted === true);
+  });
+});

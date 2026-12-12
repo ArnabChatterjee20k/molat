@@ -93,6 +93,8 @@ export interface UnfurlRouteOptions {
   policy?: Omit<UnfurlOptions, "cache" | "ttlSeconds">;
   /** Most actors and most addresses tracked at once; the least recently seen are forgotten first. */
   maxTrackedKeys?: number;
+  /** Called with every result the route answers with, cached or not, e.g. to allow its images in /image. */
+  onAnswer?: (data: EmbedData) => void;
   /** Replaces `unfurl` from @molat/embeds/server, for tests. */
   fetchEmbed?: (url: string, options: UnfurlOptions) => Promise<EmbedData>;
   /** Milliseconds, for the token buckets. */
@@ -132,7 +134,10 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
     };
   };
   // The answer depends only on the URL, but the caller had to sign in to get it: keep it out of shared caches.
-  const found = (result: UnfurlResult, data: EmbedData) => answer(result, 200, data, { "cache-control": "private, max-age=3600" });
+  const found = (result: UnfurlResult, data: EmbedData) => {
+    options.onAnswer?.(data);
+    return answer(result, 200, data, { "cache-control": "private, max-age=3600" });
+  };
   const limited = (result: UnfurlResult, limit: "actor" | "address", rate: Rate) =>
     answer(result, 429, { error: "rate-limited", limit }, { "retry-after": String(retryAfterSeconds(rate)) });
   const crowded = (result: UnfurlResult, limit: "actor" | "address") => answer(result, 429, { error: "too-many-in-progress", limit }, { "retry-after": "1" });
@@ -220,7 +225,7 @@ interface Fetch {
 }
 
 /** How many of something each key has; keys at zero are dropped. */
-class Counts {
+export class Counts {
   readonly #counts = new Map<string, number>();
 
   of(key: string): number {

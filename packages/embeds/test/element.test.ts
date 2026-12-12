@@ -131,6 +131,19 @@ describe("<molat-embed>", () => {
     expect(shadow(proxied).querySelector("img")!.getAttribute("src")).toBe("/img?u=https%3A%2F%2Fi.ytimg.com%2Fvi%2FdQw4w9WgXcQ%2Fhqdefault.jpg");
   });
 
+  it("takes out an image that fails to load, keeping the rest of the card", () => {
+    const element = mount({ provider: "link", id: "", url: "https://news.example/", title: "A story", image: "https://news.example/cover.png", avatar: "https://news.example/me.png" } as EmbedData);
+    const [cover, avatar] = Array.from(shadow(element).querySelectorAll("img"));
+    cover!.dispatchEvent(new Event("error"));
+    expect(shadow(element).querySelectorAll("img")).toEqual(expect.objectContaining({ length: 1 }));
+    expect(avatar!.isConnected).toBe(true);
+    expect(shadow(element).textContent).toContain("A story");
+    const video = mount(youtube());
+    shadow(video).querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(shadow(video).querySelector("img")).toBeNull();
+    expect(shadow(video).querySelector("button")).not.toBeNull();
+  });
+
   it("keeps a playing frame when unfurl data arrives after the click", async () => {
     let answer: (response: Response) => void = () => undefined;
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));

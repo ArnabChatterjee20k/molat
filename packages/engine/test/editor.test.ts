@@ -86,7 +86,8 @@ describe("schema and state errors", () => {
     const bad = (doc: Doc) => () => createState({ doc });
     expect(bad({ blocks: [] })).toThrow(/no blocks/);
     expect(bad({ blocks: [{ id: "a", type: "list_item", children: [{ id: "b", type: "paragraph", content: [] }] }] })).toThrow(/not allowed in the top level/);
-    expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "glow" }] }] }] })).toThrow(/Unknown mark/);
+    // A mark the schema doesn't know is kept, not refused (see unknown-content.test.ts).
+    expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "glow" }] }] }] })).not.toThrow();
     expect(bad({ blocks: [{ id: "a", type: "image" }] })).toThrow(/required attr "src"/);
     expect(bad({ blocks: [{ id: "$a", type: "paragraph", content: [] }] })).toThrow(/not valid/);
     expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [] }, { id: "a", type: "paragraph", content: [] }] })).toThrow(/appears twice/);

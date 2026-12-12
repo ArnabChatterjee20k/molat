@@ -1,16 +1,24 @@
-import { activeMarks, canRunCommand, discardHistoryStep, isActive, runCommand } from "./commands.ts";
+import { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, runCommand } from "./commands.ts";
 import type { CommandArgs, CommandName } from "./commands.ts";
+import { createBlockId } from "./block-id.ts";
+import { createSchema } from "./create-schema.ts";
 import type { Schema } from "./create-schema.ts";
+import { blockCommands, schemaWithBlocks } from "./custom-block.ts";
+import type { BlockCommand, BlockDefinition } from "./custom-block.ts";
+import { defaultSchemaSpec } from "./default-schema.ts";
+import { findBlock } from "./doc-index.ts";
 import type { EditorChange, EditorController, Rect } from "./editor-state.ts";
 import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
 import type { Result, Transaction } from "./operation.ts";
-import { ok } from "./result.ts";
+import { fail, ok } from "./result.ts";
 import { selectionsEqual } from "./selection.ts";
 import { applyTransaction, createState } from "./state.ts";
 import type { AppliedTransaction, EditorState } from "./state.ts";
 
 export interface EditorOptions {
   readonly schema?: Schema;
+  /** Custom blocks (from `defineBlock`): added to the schema (or to the default one), with their commands. */
+  readonly blocks?: readonly BlockDefinition[];
   readonly doc?: Doc;
   readonly selection?: Selection;
   /** Who edits through `run`. Defaults to a local user. */
@@ -32,7 +40,10 @@ const localUser: Actor = { kind: "user", id: "local" };
 
 /** Creates a headless editor. Throws (with a code and fix) when the doc or selection is invalid. */
 export function createEditor(options: EditorOptions = {}): Editor {
-  let state = createState({ ...(options.schema ? { schema: options.schema } : {}), ...(options.doc ? { doc: options.doc } : {}), ...(options.selection ? { selection: options.selection } : {}) });
+  const blocks = options.blocks ?? [];
+  const schema = blocks.length ? createSchema(schemaWithBlocks(options.schema?.spec ?? defaultSchemaSpec, blocks)) : options.schema;
+  const customCommands = blockCommands(blocks, [...commandNames, "paste"]);
+  let state = createState({ ...(schema ? { schema } : {}), ...(options.doc ? { doc: options.doc } : {}), ...(options.selection ? { selection: options.selection } : {}) });
   const actor = options.actor ?? localUser;
   const now = options.now ?? Date.now;
   const listeners = new Set<(change: EditorChange) => void>();
@@ -58,8 +69,43 @@ export function createEditor(options: EditorOptions = {}): Editor {
     if (errors.length > 1) throw new AggregateError(errors, `${errors.length} editor listeners failed.`);
   }
 
+  /** Runs a custom block's command against the current state; `dryRun` leaves history alone. */
+  function runBlockCommand(command: BlockCommand, name: string, args: Readonly<Record<string, unknown>> | undefined, dryRun: boolean) {
+    const current = state;
+    const context = {
+      doc: current.doc,
+      selection: current.selection,
+      schema: current.schema,
+      createBlockId: () => createBlockId((id) => findBlock(current.doc, id) !== undefined),
+    };
+    let edit;
+    try {
+      edit = command(context, args ?? {});
+    } catch (error) {
+      // A command is app code; a bug in it fails the command instead of the editor.
+      return fail("command_failed", `Command "${name}" threw: ${error instanceof Error ? error.message : "a value that is not an Error"}.`, "Fix the command, or check its args.", { command: name });
+    }
+    if (typeof edit !== "object" || edit === null || typeof edit.ok !== "boolean") return fail("command_failed", `Command "${name}" did not return a Result.`, "Return ok({ ops }) or a failure.", { command: name });
+    if (!edit.ok) return edit;
+    if (typeof edit.value !== "object" || edit.value === null) return fail("command_failed", `Command "${name}" returned no edit.`, "Return ok({ ops }), with an empty ops list for no change.", { command: name });
+    const transaction: Transaction = { ops: edit.value.ops, actor, ...(edit.value.selectionAfter ? { selectionAfter: edit.value.selectionAfter } : {}) };
+    try {
+      return applyTransaction(current, transaction, { time: now(), dryRun });
+    } catch (error) {
+      // Ops built by app code can hold values the engine never meant to see; nothing escapes run().
+      return fail("command_failed", `Command "${name}" produced ops that could not be applied: ${error instanceof Error ? error.message : "unknown error"}.`, "Fix the command's ops.", { command: name });
+    }
+  }
+
   function run(name: string, args?: Readonly<Record<string, unknown>>): Result {
     const previous = state;
+    const custom = customCommands.get(name);
+    if (custom) {
+      const result = runBlockCommand(custom, name, args, false);
+      if (!result.ok) return result;
+      commit(previous, result.value);
+      return ok();
+    }
     const result = runCommand(previous, name, args, actor, { time: now() });
     if (!result.ok) {
       if (result.error.code === "undo_conflict" || result.error.code === "redo_conflict") {
@@ -93,6 +139,8 @@ export function createEditor(options: EditorOptions = {}): Editor {
       return run(name, args[0] as Readonly<Record<string, unknown>> | undefined);
     },
     can(name: string, args?: Readonly<Record<string, unknown>>) {
+      const custom = customCommands.get(name);
+      if (custom) return runBlockCommand(custom, name, args, true).ok;
       return canRunCommand(state, name, args, actor);
     },
     isActive(name: string, attrs?: Attrs) {
