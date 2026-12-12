@@ -16,14 +16,16 @@ Pair it with a `DocumentStore` (the [REST example](../rest/README.md), for insta
 |---|---|
 | `GET /documents/:id/events?for=updates` | an event stream: `hello`, then `update` (base64 bytes) |
 | `GET /documents/:id/events?for=presence` | an event stream: `hello`, then `peer` and `leave` |
-| `GET /documents/:id/updates?since=<cursor>` | `{ updates: [base64], cursor, hasMore }`; the adapter asks again while `hasMore` |
+| `GET /documents/:id/updates?since=<cursor>` | `{ updates: [base64], cursor, hasMore }`; the adapter asks again while `hasMore` (see below) |
 | `POST /documents/:id/updates` | body: the update bytes. `204` once committed |
 | `POST /documents/:id/compact?upTo=<cursor>` | body: the merged update. `204` |
 | `POST /documents/:id/presence` | `{ peerId, state }`, where `state: null` leaves. `204` |
 
 `hello` is `{ peerId, isReadOnly, maxUpdateBytes }`, so the editor knows the access and the limit before anyone types. The adapter reads the stream with `fetch`, not `EventSource`, because `EventSource` can't send the `Authorization` header and the token must never go in a URL.
 
-Refusals: `401` signed out, `403` no access or read-only, `413` over a limit, `400` a cursor the server didn't issue (the adapter reports it as `invalid`), `429` and `5xx` with an optional `Retry-After`.
+Refusals: `401` signed out, `403` no access or read-only, `413` over a limit, `400` a malformed request or a cursor the server didn't issue (the adapter reports it as `invalid`), `410` a presence `peerId` whose stream is gone (the adapter reports it as `offline`; the reconnected stream's `hello` brings a new id and the adapter publishes again), `429` and `5xx` with an optional `Retry-After`.
+
+The adapter doesn't trust the server's paging either. `loadSince` refuses a page that says `hasMore` without moving the cursor (`invalid`), and stops after 1024 pages or 256 MiB of updates (`too-large`; the byte cap is the `maxLoadBytes` option). An event on the update stream is at most 6 MiB, one 4 MiB update as base64.
 
 ## How it keeps the UpdateChannel rules
 
@@ -47,10 +49,13 @@ A peer leaves when it publishes `null`, or when its stream closes. A stream clos
 
 ## Use it
 
+Serve the API from the editor's own origin, or behind a reverse proxy on it (`/molat` below). The server sends no CORS headers: a browser on another origin sends a preflight `OPTIONS` without the `Authorization` header, gets `401`, and blocks every request, so the channels stay `offline`. Keeping one origin adds no CORS policy to get wrong.
+
 ```ts
 import { createSsePresenceChannel, createSseUpdateChannel } from "@molat/example-backend-rest-sse";
 
-const connection = { baseUrl: "https://api.example.com/molat", token: identity.token };
+// The page's own origin: https://editor.example.com serves the editor, and proxies /molat to the server.
+const connection = { baseUrl: "/molat", token: identity.token };
 const backend = {
   identity,
   updates: (documentId: string) => createSseUpdateChannel(connection, documentId),

@@ -301,11 +301,15 @@ export function createSyncServer(options: SyncServerOptions): Server {
     if (route === "POST presence") {
       accessTo(user, documentId, "read");
       const body = parseJson(new TextDecoder().decode(await bodyOf(request, maxPresenceStateBytes + 1024)));
-      const { peerId, state } = (typeof body === "object" && body !== null ? body : {}) as { peerId?: unknown; state?: unknown };
+      // Not JSON, too deep, or not `{ peerId, state }`: malformed, so 400 (`invalid`).
+      if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Refusal(400, "a presence body is { peerId, state }");
+      const { peerId, state } = body as { peerId?: unknown; state?: unknown };
+      if (typeof peerId !== "string") throw new Refusal(400, "a presence body is { peerId, state }");
       const room = rooms.get(documentId);
-      const peer = typeof peerId === "string" ? room?.peers.get(peerId) : undefined;
-      // A peer id is only good for the stream it was issued on, and only for that stream's user.
-      if (!room || !peer || peer.user.id !== user.id) throw new Refusal(409, "open the presence stream first");
+      const peer = room?.peers.get(peerId);
+      // A peer id is only good for the stream it was issued on, and only for that stream's user. Otherwise that stream
+      // is gone (or was never this caller's): 410, which the adapter reports as `offline`; its new stream brings a new id.
+      if (!room || !peer || peer.user.id !== user.id) throw new Refusal(410, "no open presence stream has this peer id");
       if (state === null) {
         leave(room, peer);
         return send(response, 204);

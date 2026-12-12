@@ -56,10 +56,15 @@ describe("REST+SSE example server", () => {
     const { peerId } = JSON.parse(/data: (.*)/.exec(first)![1]!) as Hello;
     const post = (state: unknown, userId?: string) => call("POST", "/documents/peers/presence", JSON.stringify({ peerId, state }), userId);
     expect((await post({ cursor: 1 })).status).toBe(204);
-    expect((await post({ cursor: 1 }, "editor-2")).status).toBe(409);
+    // A peer id that isn't this user's open stream is a stream gone: 410, which the presence adapter reports as offline.
+    expect((await post({ cursor: 1 }, "editor-2")).status).toBe(410);
     expect((await post({ padding: "x".repeat(4096) })).status).toBe(413);
     expect((await post([1, 2])).status).toBe(400);
-    expect((await call("POST", "/documents/peers/presence", JSON.stringify({ peerId: "__proto__", state: {} }))).status).toBe(409);
+    expect((await call("POST", "/documents/peers/presence", JSON.stringify({ peerId: "__proto__", state: {} }))).status).toBe(410);
+    // A body that isn't `{ peerId, state }` is malformed: 400 (`invalid`), not a conflict.
+    expect((await call("POST", "/documents/peers/presence", "not json")).status).toBe(400);
+    expect((await call("POST", "/documents/peers/presence", JSON.stringify({ state: {} }))).status).toBe(400);
+    expect((await call("POST", "/documents/peers/presence", "[1]")).status).toBe(400);
     await reader.cancel();
   });
 
@@ -67,7 +72,7 @@ describe("REST+SSE example server", () => {
     const deep = `{"peerId":"p","state":${"[".repeat(4000)}`;
     await call("POST", "/documents/deep/presence", deep);
     const started = performance.now();
-    expect((await call("POST", "/documents/deep/presence", deep)).status).toBe(409);
+    expect((await call("POST", "/documents/deep/presence", deep)).status).toBe(400);
     expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
 

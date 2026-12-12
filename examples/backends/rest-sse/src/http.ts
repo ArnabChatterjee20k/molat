@@ -20,7 +20,15 @@ export async function request(
   connection: Connection,
   method: string,
   path: string,
-  init: { body?: BodyInit; contentType?: string; accept?: string; signal?: AbortSignal; isStream?: boolean } = {},
+  init: {
+    body?: BodyInit;
+    contentType?: string;
+    accept?: string;
+    signal?: AbortSignal;
+    isStream?: boolean;
+    /** What a refusal means for this request, where it differs from `errorFor`. */
+    refusal?: (response: Response) => BackendError | undefined;
+  } = {},
 ): Promise<Response> {
   const fetchFrom = connection.fetch ?? globalThis.fetch.bind(globalThis);
   for (let attempt = 1; ; attempt++) {
@@ -47,7 +55,7 @@ export async function request(
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw errorFor(response);
+      throw init.refusal?.(response) ?? errorFor(response);
     }
     return response;
   }

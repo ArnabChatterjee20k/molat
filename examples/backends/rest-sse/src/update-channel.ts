@@ -7,8 +7,20 @@ import { jsonOf, request, type Connection } from "./http.ts";
 /** A page of `GET /updates` is at most 4 MiB of updates, and no row is bigger; as base64 in JSON, a little over 4/3. */
 const maxPageResponseBytes = 6 * 1024 * 1024;
 
+/** The largest event the update stream carries: one update of at most 4 MiB (the server's largest limit), as base64. */
+const maxEventBytes = maxPageResponseBytes;
+
+/** How many pages one `loadSince` follows. 512 rows a page, so about half a million updates; compaction keeps far fewer. */
+const maxLoadPages = 1024;
+
+export interface UpdateChannelOptions {
+  /** The most update bytes one `loadSince` gathers before it gives up with `too-large`. Default 256 MiB. */
+  readonly maxLoadBytes?: number;
+}
+
 /** A channel to one document on a server made with `createSyncServer`. */
-export function createSseUpdateChannel(connection: Connection, documentId: string): UpdateChannel {
+export function createSseUpdateChannel(connection: Connection, documentId: string, options: UpdateChannelOptions = {}): UpdateChannel {
+  const maxLoadBytes = options.maxLoadBytes ?? 256 * 1024 * 1024;
   const path = `/documents/${encodeURIComponent(documentId)}`;
   const closing = new AbortController();
   const statusListeners = new Set<(status: ChannelStatus) => void>();
@@ -39,8 +51,7 @@ export function createSseUpdateChannel(connection: Connection, documentId: strin
       // Keep what the last hello said about access and limits while reconnecting.
       onDown: (error) => setStatus({ ...status, state: "offline", error }),
     },
-    // The largest event is one update at the largest limit the server could state, as base64.
-    64 * 1024 * 1024,
+    maxEventBytes,
   );
 
   return {
@@ -70,13 +81,19 @@ export function createSseUpdateChannel(connection: Connection, documentId: strin
       ensureOpen();
       const updates: Uint8Array[] = [];
       let since = cursor;
-      for (;;) {
+      let size = 0;
+      // Bounded whatever the backend answers: every page must move the cursor, and the pages and bytes are capped.
+      for (let pages = 1; ; pages++) {
         const query = since === null ? "" : `?since=${encodeURIComponent(since)}`;
         const response = await request(connection, "GET", `${path}/updates${query}`, { signal: closing.signal });
         const page = pageFrom(await jsonOf(response, maxPageResponseBytes));
+        if (!page.hasMore) return { updates: [...updates, ...page.updates], cursor: page.cursor } satisfies UpdatesSince;
+        if (page.updates.length === 0 || page.cursor === since) throw new BackendError("invalid", "the backend said there is more, but its cursor didn't move");
+        for (const update of page.updates) size += update.byteLength;
+        if (size > maxLoadBytes) throw new BackendError("too-large", `the updates since this cursor are over ${maxLoadBytes} bytes`);
+        if (pages === maxLoadPages) throw new BackendError("too-large", `the updates since this cursor are over ${maxLoadPages} pages`);
         updates.push(...page.updates);
         since = page.cursor;
-        if (!page.hasMore) return { updates, cursor: page.cursor } satisfies UpdatesSince;
       }
     },
 

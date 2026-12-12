@@ -80,6 +80,9 @@ export function createSsePresenceChannel(connection: Connection, documentId: str
             body: JSON.stringify({ peerId, state }),
             contentType: "application/json",
             signal: closing.signal,
+            // 410: the server no longer has the stream this peer id came from. The stream reconnects and its hello
+            // publishes again under the new id, so this is `offline`, not `not-found`.
+            refusal: (refused) => (refused.status === 410 ? new BackendError("offline", "the presence stream this peer id came from is gone") : undefined),
           });
           await response.body?.cancel();
           settle(sending, (waiter) => waiter.resolve());
