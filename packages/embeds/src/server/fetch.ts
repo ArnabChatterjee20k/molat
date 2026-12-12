@@ -3,7 +3,7 @@ import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
-import type { Readable } from "node:stream";
+import { pipeline, type Readable } from "node:stream";
 import { isPublicAddress } from "./address.ts";
 
 export type UnfurlErrorCode =
@@ -135,10 +135,9 @@ function send(url: URL, address: string, accept: string, policy: FetchPolicy, si
 
 async function readBody(response: IncomingMessage, maxBytes: number, allowPartial: boolean): Promise<Buffer> {
   const encoding = String(response.headers["content-encoding"] ?? "").toLowerCase();
-  let stream: Readable = response;
-  if (encoding === "gzip" || encoding === "x-gzip") stream = response.pipe(createGunzip());
-  else if (encoding === "deflate") stream = response.pipe(createInflate());
-  else if (encoding === "br") stream = response.pipe(createBrotliDecompress());
+  const decompressor = encoding === "gzip" || encoding === "x-gzip" ? createGunzip() : encoding === "deflate" ? createInflate() : encoding === "br" ? createBrotliDecompress() : null;
+  // pipeline, not pipe: an aborted response must also end the decompressor, or reading waits forever.
+  const stream: Readable = decompressor === null ? response : pipeline(response, decompressor, () => undefined);
   const chunks: Buffer[] = [];
   let size = 0;
   try {

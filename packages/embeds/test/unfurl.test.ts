@@ -12,7 +12,7 @@ const hits = new Map<string, number>();
 
 const page = (head: string, body = "") => `<!doctype html><html><head>${head}</head><body>${body}</body></html>`;
 
-function route(path: string, origin: string): { status?: number; type?: string; body?: string | Buffer; headers?: Record<string, string> } | "hang" {
+function route(path: string, origin: string): { status?: number; type?: string; body?: string | Buffer; headers?: Record<string, string> } | "hang" | "stall-gzip" {
   switch (path) {
     case "/article":
       return {
@@ -42,6 +42,8 @@ function route(path: string, origin: string): { status?: number; type?: string; 
       return { status: 302, headers: { location: "/loop" } };
     case "/to-youtube":
       return { status: 301, headers: { location: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=5" } };
+    case "/gzip-stall":
+      return "stall-gzip";
     case "/slow":
       return "hang";
     case "/image":
@@ -73,6 +75,12 @@ beforeAll(async () => {
     hits.set(path, (hits.get(path) ?? 0) + 1);
     const answer = route(path, `http://127.0.0.1:${port}`);
     if (answer === "hang") return;
+    if (answer === "stall-gzip") {
+      // Headers and half a gzip stream, then nothing.
+      response.writeHead(200, { "content-type": "text/html", "content-encoding": "gzip" });
+      response.write(gzipSync(page("<title>Never ends</title>", "x".repeat(10_000))).subarray(0, 40));
+      return;
+    }
     response.writeHead(answer.status ?? 200, { "content-type": answer.type ?? "text/html; charset=utf-8", ...answer.headers });
     response.end(answer.body ?? "");
   });
@@ -236,6 +244,28 @@ describe("unfurl", () => {
 
   it("times out a server that never answers", async () => {
     await expect(unfurl(at("/slow"), options({ timeoutMs: 300 }))).rejects.toMatchObject({ code: "timeout" });
+  });
+
+  it("times out a compressed body that stops halfway", async () => {
+    const started = Date.now();
+    await expect(unfurl(at("/gzip-stall"), options({ timeoutMs: 300 }))).rejects.toMatchObject({ code: "timeout" });
+    expect(Date.now() - started).toBeLessThan(3000);
+  });
+
+  it("does not cache a result when nothing could be fetched", async () => {
+    const down: EmbedProvider = {
+      name: "down",
+      label: "Down",
+      hosts: ["page.test"],
+      match: (url) => (url.pathname === "/gone" ? { id: "1" } : null),
+      oembed: `http://oembed.test:${port}/missing`,
+      csp: { frame: [], img: [] },
+      docs: ["https://example.com/docs"],
+    };
+    const cache = memoryCache();
+    await unfurl(at("/gone"), options({ providers: [down], cache }));
+    await unfurl(at("/gone"), options({ providers: [down], cache }));
+    expect(hits.get("/missing")).toBe(2);
   });
 
   it("refuses content that isn't HTML", async () => {

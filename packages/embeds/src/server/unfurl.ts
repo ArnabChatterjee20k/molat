@@ -158,7 +158,8 @@ export async function unfurl(input: string, options: UnfurlOptions = {}): Promis
     page = pageUrl === null ? null : ((await fetchPage(pageUrl, options, signal))?.meta ?? null);
   }
   const data = merge(embed, provider, oembed, page);
-  await options.cache?.set(key, data, options.ttlSeconds ?? 86_400);
+  // Nothing came back (provider down, network error): answer, but don't keep the bare result for a day.
+  if (oembed !== null || page !== null) await options.cache?.set(key, data, options.ttlSeconds ?? 86_400);
   return data;
 }
 

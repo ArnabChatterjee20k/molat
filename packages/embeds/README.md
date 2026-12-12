@@ -64,7 +64,7 @@ export const peertube: EmbedProvider = {
 
 ## Server unfurl
 
-`unfurl(url, options)` returns `EmbedData`. For a known provider it calls the provider's oEmbed endpoint and reads the page head when that adds something (avatar, a title for providers without oEmbed). For any other URL it reads OpenGraph and Twitter Card tags and follows `<link rel="alternate" type="application/json+oembed">` discovery. Short links (vm.tiktok.com, spotify.link, maps.app.goo.gl) are followed until they reach a provider URL.
+`unfurl(url, options)` returns `EmbedData`. For a known provider it calls the provider's oEmbed endpoint and reads the page head when that adds something (avatar, a title for providers without oEmbed). For any other URL it reads OpenGraph and Twitter Card tags and follows `<link rel="alternate" type="application/json+oembed">` discovery. Short links that answer with an HTTP redirect (e.g. maps.app.goo.gl, vm.tiktok.com) are followed until a redirect reaches a provider URL; a short link that redirects with JavaScript stays a link card.
 
 Every request:
 
