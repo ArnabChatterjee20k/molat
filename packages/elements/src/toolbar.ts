@@ -1,0 +1,152 @@
+import type { EditorController } from "@molat/engine";
+import "@ui-sdk/web/select";
+import "@ui-sdk/web/toggle";
+import "@ui-sdk/web/toolbar";
+import "@ui-sdk/web/tooltip";
+import { canChoose, choose, isCurrent, listChoices, textBlockChoices } from "./block-choices.ts";
+import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
+import {
+  connectControls,
+  connectTooltip,
+  escapeHtml,
+  linkButtonHtml,
+  linkHint,
+  markHints,
+  markTogglesHtml,
+  setIfChanged,
+  syncMarkToggles,
+  tooltipHtml,
+  withTooltip,
+  type Hint,
+} from "./formatting.ts";
+import { icons } from "./icons.ts";
+
+const listIcons: Record<string, string> = {
+  bullet_list: icons.bulletList,
+  ordered_list: icons.orderedList,
+  task_list: icons.taskList,
+};
+
+const hints: Record<string, Hint> = {
+  ...markHints,
+  link: linkHint,
+  undo: { label: "Undo", shortcut: "mod+z" },
+  redo: { label: "Redo", shortcut: "mod+shift+z" },
+  bullet_list: { label: "Bulleted list", shortcut: "mod+shift+8" },
+  ordered_list: { label: "Numbered list", shortcut: "mod+shift+7" },
+  task_list: { label: "To-do list", shortcut: "mod+shift+9" },
+};
+
+type SelectElement = HTMLElement & { value: string | null; disabled: boolean };
+
+/**
+ * `<molat-toolbar>`: the editor's formatting bar. Set its `controller`; it shows
+ * the selection's marks and block type, and runs commands when pressed.
+ * Name a `<molat-link-popover>` with `link-popover="id"` when the page has several.
+ */
+export class MolatToolbar extends EditorElement {
+  #disconnectControls: (() => void) | null = null;
+
+  protected build(): void {
+    const tooltipId = uniqueId("molat-toolbar-tip");
+    const historyButton = (command: "undo" | "redo") =>
+      withTooltip(
+        tooltipId,
+        command,
+        `<ui-toolbar-button data-action="${command}"><button type="button" class="molat-button" aria-label="${hints[command]!.label}">${icons[command]}</button></ui-toolbar-button>`,
+      );
+    const listToggles = listChoices
+      .map((choice) =>
+        withTooltip(
+          tooltipId,
+          choice.value,
+          `<ui-toggle data-list="${choice.value}"><button type="button" class="molat-button" aria-label="${escapeHtml(choice.label)}">${listIcons[choice.value]}</button></ui-toggle>`,
+        ),
+      )
+      .join("");
+    const blockItems = textBlockChoices
+      .map(
+        (choice) =>
+          `<ui-select-item value="${choice.value}" data-block="${choice.value}">${escapeHtml(choice.label)}<ui-select-item-indicator>${icons.check}</ui-select-item-indicator></ui-select-item>`,
+      )
+      .join("");
+
+    setMarkup(this, `
+      <ui-toolbar class="molat-bar" aria-label="${escapeHtml(this.getAttribute("aria-label") ?? "Formatting")}">
+        ${historyButton("undo")}${historyButton("redo")}
+        <ui-toolbar-separator></ui-toolbar-separator>
+        <ui-select class="molat-block-select" placeholder="Text">
+          <ui-toolbar-button>
+            <ui-select-trigger>
+              <button type="button" class="molat-button molat-block-select-trigger" aria-label="Block type">
+                <ui-select-value></ui-select-value>${icons.chevronDown}
+              </button>
+            </ui-select-trigger>
+          </ui-toolbar-button>
+          <ui-select-content class="molat-menu">${blockItems}</ui-select-content>
+        </ui-select>
+        <ui-toolbar-separator></ui-toolbar-separator>
+        ${markTogglesHtml(tooltipId)}
+        <ui-toolbar-separator></ui-toolbar-separator>
+        ${listToggles}
+        <ui-toolbar-separator></ui-toolbar-separator>
+        ${linkButtonHtml(tooltipId)}
+      </ui-toolbar>
+      ${tooltipHtml(tooltipId)}
+    `);
+    connectTooltip(this, tooltipId, hints);
+
+    const select = this.querySelector("ui-select")!;
+    select.addEventListener("valuechange", (event) => {
+      const controller = this.controller;
+      const { value, source } = (event as CustomEvent).detail;
+      // Controlled: the select shows the block type once the editor reports it.
+      event.preventDefault();
+      const choice = textBlockChoices.find((candidate) => candidate.value === value);
+      if (!controller || !choice) return;
+      // As with toggles, the select ignores a value written while its event dispatches.
+      queueMicrotask(() => {
+        choose(controller, choice);
+        if (source !== "keyboard") controller.focus();
+      });
+    });
+  }
+
+  protected update(controller: EditorController): void {
+    this.#disconnectControls ??= connectControls(this, () => this.controller);
+    syncMarkToggles(this, controller);
+
+    for (const toggle of this.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-list]")) {
+      const choice = listChoices.find((candidate) => candidate.value === toggle.dataset.list)!;
+      setIfChanged(toggle, "pressed", isCurrent(controller, choice));
+      setIfChanged(toggle, "disabled", !canChoose(controller, choice));
+    }
+
+    for (const command of ["undo", "redo"]) {
+      this.querySelector(`ui-toolbar-button[data-action="${command}"]`)?.toggleAttribute("disabled", !controller.can(command));
+    }
+
+    const select = this.querySelector<SelectElement>("ui-select");
+    if (select) {
+      const current = textBlockChoices.find((choice) => isCurrent(controller, choice));
+      setIfChanged(select, "value", current?.value ?? null);
+      for (const item of select.querySelectorAll<HTMLElement>("ui-select-item[data-block]")) {
+        const choice = textBlockChoices.find((candidate) => candidate.value === item.dataset.block)!;
+        item.toggleAttribute("disabled", !canChoose(controller, choice));
+      }
+    }
+  }
+
+  protected override release(): void {
+    this.#disconnectControls?.();
+    this.#disconnectControls = null;
+  }
+}
+
+define("molat-toolbar", MolatToolbar);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-toolbar": MolatToolbar;
+  }
+}

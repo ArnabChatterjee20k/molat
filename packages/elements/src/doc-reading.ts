@@ -1,0 +1,50 @@
+// Reads what the elements need from a Doc: a block's text and the marks at a point.
+import { isTextRun, type Block, type BlockId, type Doc, type Mark, type Point, type Selection } from "@molat/engine";
+
+/** Stands for an inline atom in a block's text, as ui-sdk reads tokens. */
+export const ATOM_CHARACTER = "￼";
+
+export function findBlock(doc: Doc, id: BlockId): Block | undefined {
+  const search = (blocks: readonly Block[]): Block | undefined => {
+    for (const block of blocks) {
+      if (block.id === id) return block;
+      const inner = block.children && search(block.children);
+      if (inner) return inner;
+    }
+    return undefined;
+  };
+  return search(doc.blocks);
+}
+
+/** A text block's content as one string, one character per inline unit. */
+export function blockText(block: Block | undefined): string {
+  return (block?.content ?? []).map((inline) => (isTextRun(inline) ? inline.text : ATOM_CHARACTER)).join("");
+}
+
+/** The mark of `type` on the inline unit just after `point`, or just before it at the end of a run. */
+export function markAt(doc: Doc, point: Point, type: string): Mark | undefined {
+  const block = findBlock(doc, point.blockId);
+  let offset = 0;
+  let before: Mark | undefined;
+  for (const inline of block?.content ?? []) {
+    const length = isTextRun(inline) ? inline.text.length : 1;
+    const mark = inline.marks?.find((candidate) => candidate.type === type);
+    if (point.offset >= offset && point.offset < offset + length) return mark ?? before;
+    before = mark;
+    offset += length;
+  }
+  return before;
+}
+
+/** Whether the selection covers at least one character. */
+export function isRangeSelection(selection: Selection): boolean {
+  if (selection.kind !== "text") return false;
+  return selection.anchor.blockId !== selection.head.blockId || selection.anchor.offset !== selection.head.offset;
+}
+
+/** The start of a text selection, in document order when both ends share a block. */
+export function selectionStart(selection: Selection): Point | null {
+  if (selection.kind !== "text") return null;
+  if (selection.anchor.blockId !== selection.head.blockId) return selection.anchor;
+  return selection.anchor.offset <= selection.head.offset ? selection.anchor : selection.head;
+}
