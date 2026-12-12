@@ -25,4 +25,12 @@ export {
   type PresencePeer,
   type PresenceState,
 } from "./presence-channel.ts";
-export { defaultTimeoutMs, type ChannelStatus, type UpdateChannel, type UpdatesSince, type Unsubscribe } from "./update-channel.ts";
+export {
+  defaultTimeoutMs,
+  replacedUpdateRetentionMs,
+  type ChannelLimits,
+  type ChannelStatus,
+  type UpdateChannel,
+  type UpdatesSince,
+  type Unsubscribe,
+} from "./update-channel.ts";

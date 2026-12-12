@@ -20,7 +20,12 @@ interface DocumentStore {
 1. **Saved** means `save` resolved. The document is stored, a later `load` returns it (or something newer), and it survives a restart of the backend.
 2. **Versions are compared, never parsed.** `save` stores only when the current version equals `baseVersion`, then returns the new version. `baseVersion: null` means "create; the document must not exist yet". In any other case it rejects with `conflict`.
 3. **Check and write are one atomic step.** Two saves on the same base never both succeed. In SQL: `update … where id = $1 and version = $2`, and check one row changed. Over HTTP: `If-Match`, answering 412 on a mismatch.
-4. **Conflicts are resolved in the editor.** On `conflict`, the editor loads the current version and calls the host's merge hook with the base, its own and the current document. Without a hook, it keeps the local copy and shows the conflict to the user. Then it saves on the version it loaded.
+4. **Conflicts are resolved in the editor, and nothing is overwritten without the user.** On `conflict`, the editor loads the current version.
+   - **With a merge hook from the host**, it calls the hook with the base, its own document and the current one, then saves the result on the version it loaded.
+   - **Without a hook**, it never overwrites:
+     - it keeps the local version as a separate draft, saved under a new document id if the backend allows creating one, otherwise held locally;
+     - it shows the conflict, and the user chooses: keep theirs, open the draft, or replace theirs with the draft.
+   - It overwrites the other writer's version only on that explicit choice.
 5. **Read-only.** Return `isReadOnly: true` from `load`, so the editor opens read-only instead of failing on the first save. `save` still rejects with `forbidden`.
 6. **Errors** are `BackendError`s: `unauthorized`, `forbidden`, `not-found` (saving a document that was deleted), `conflict`, `too-large`, `rate-limited`, `unavailable` and `offline`. `load` returns null for a missing document instead of throwing. See [errors](errors.md).
 7. **The document is untrusted data.** It came from a client. If your backend reads it (search, previews, exports), cap its size and treat it as hostile input. Molat validates it again on load.
