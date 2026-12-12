@@ -177,29 +177,41 @@ function webpSize(bytes: Uint8Array): { width: number; height: number } | null {
   return null;
 }
 
-/** Finds the `ispe` (image spatial extents) property along meta → iprp → ipco → ispe. */
+/**
+ * The largest `ispe` (image spatial extents) property in meta → iprp → ipco. A file can hold several,
+ * for the primary item, alpha, thumbnails or grid tiles; the largest is what the caps must hold for.
+ * Visits at most 64 boxes on each level.
+ */
 function avifSize(bytes: Uint8Array): { width: number; height: number } | null {
-  const path = ["meta", "iprp", "ipco", "ispe"];
   let start = 0;
   let end = bytes.length;
-  for (const name of path) {
-    let at = start;
-    let content = -1;
-    let contentEnd = -1;
-    for (let visited = 0; visited < 64 && at + 8 <= end; visited++) {
-      const size = u32be(bytes, at);
-      if (size < 8 || at + size > end) return null;
-      if (isAscii(bytes, at + 4, name)) {
-        content = at + 8;
-        contentEnd = at + size;
-        break;
-      }
-      at += size;
-    }
-    if (content < 0) return null;
-    // meta and ispe are full boxes: version and flags take 4 bytes before their content.
-    start = name === "meta" || name === "ispe" ? content + 4 : content;
-    end = contentEnd;
+  for (const name of ["meta", "iprp", "ipco"]) {
+    const found = childBoxes(bytes, start, end).find((child) => child.name === name);
+    if (found === undefined) return null;
+    // meta is a full box: version and flags take 4 bytes before its children.
+    start = name === "meta" ? found.start + 4 : found.start;
+    end = found.end;
   }
-  return start + 8 <= end ? sized(u32be(bytes, start), u32be(bytes, start + 4)) : null;
+  let largest: { width: number; height: number } | null = null;
+  for (const child of childBoxes(bytes, start, end)) {
+    // ispe: version and flags, then width and height.
+    if (child.name !== "ispe" || child.start + 12 > child.end) continue;
+    const size = sized(u32be(bytes, child.start + 4), u32be(bytes, child.start + 8));
+    if (size === null) return null;
+    if (largest === null || size.width * size.height > largest.width * largest.height) largest = size;
+  }
+  return largest;
+}
+
+/** The first 64 boxes between `start` and `end`: name and content range. Stops at a malformed box. */
+function childBoxes(bytes: Uint8Array, start: number, end: number): Array<{ name: string; start: number; end: number }> {
+  const boxes: Array<{ name: string; start: number; end: number }> = [];
+  let at = start;
+  while (boxes.length < 64 && at + 8 <= end) {
+    const size = u32be(bytes, at);
+    if (size < 8 || at + size > end) break;
+    boxes.push({ name: String.fromCharCode(bytes[at + 4]!, bytes[at + 5]!, bytes[at + 6]!, bytes[at + 7]!), start: at + 8, end: at + size });
+    at += size;
+  }
+  return boxes;
 }

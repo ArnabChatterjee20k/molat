@@ -69,6 +69,12 @@ describe("imageSizeOf", () => {
     expect(imageSizeOf(png(0xffffffff, 1), "image/png")).toEqual({ width: 0xffffffff, height: 1 });
   });
 
+  it("holds an AVIF to its largest image, not the first one it declares", () => {
+    const ispe = (width: number, height: number) => box("ispe", [0, 0, 0, 0], u32be(width), u32be(height));
+    const file = bytes(box("ftyp", ascii("avif")), box("meta", [0, 0, 0, 0], box("iprp", box("ipco", ispe(64, 64), box("pixi", [0, 0, 0, 0, 1, 8]), ispe(100_000, 100_000), ispe(32, 32)))));
+    expect(imageSizeOf(file, "image/avif")).toEqual({ width: 100_000, height: 100_000 });
+  });
+
   it("skips JPEG tables that share the frame-header range", () => {
     // DHT (C4) sits in the SOF range but is not a frame header.
     const table = bytes([0xff, 0xd8], [0xff, 0xc4], u16be(4), [0, 0], [0xff, 0xc0], u16be(17), [8], u16be(10), u16be(20), new Array(10).fill(0));
