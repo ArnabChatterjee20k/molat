@@ -176,6 +176,40 @@ describe("PPTX export", () => {
     expect(offsets).toHaveLength(2);
   });
 
+  it("writes a finite, capped size for a huge width or height", async () => {
+    const wide: Block = { id: "w", type: "image", attrs: { src: "https://example.com/a.png", width: 1e308 } };
+    const tall: Block = { id: "t", type: "image", attrs: { src: "https://example.com/b.png", height: 1e308 } };
+    const both = image("https://example.com/c.png", null, 1e308, 1e308);
+    const slide = slidePart(unzipText(await exportPptx(doc(wide, tall, both))), 1);
+    const pictures = elements(parseXml(slide)).filter((e) => e.name === "p:pic");
+    expect(pictures).toHaveLength(3);
+    for (const pic of pictures) {
+      const { x, y } = elements(pic).find((e) => e.name === "a:off")!.attrs;
+      const { cx, cy } = elements(pic).find((e) => e.name === "a:ext")!.attrs;
+      for (const value of [x, y, cx, cy]) expect(value).toMatch(/^-?\d+$/);
+      expect(Number(cx)).toBeGreaterThanOrEqual(1);
+      expect(Number(cy)).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("treats a 0 x 0 image header as an unknown size, like the DOCX writer", async () => {
+    const zeroSized = pngBytes.slice();
+    zeroSized.fill(0, 16, 24);
+    const slide = slidePart(unzipText(await exportPptx(doc(image("https://example.com/zero.png", null, 0, 0)), { loadImage: () => ({ bytes: zeroSized, mime: "image/png" }) })), 1);
+    const ext = elements(parseXml(slide)).find((e) => e.name === "p:pic")!;
+    const { cx, cy } = elements(ext).find((e) => e.name === "a:ext")!.attrs;
+    expect(Number(cx)).toBeGreaterThan(1);
+    expect(Number(cy)).toBeGreaterThan(1);
+  });
+
+  it("never links a relative or blob: source it could not embed, since it resolves to nothing outside the page", async () => {
+    const parts = unzipText(await exportPptx(doc(p(text("Body")), image("/x.png", null, 10, 10), image("x.png", null, 10, 10), image("blob:https://a/b", null, 10, 10), image("https://example.com/y.png", null, 10, 10))));
+    const rels = parts["ppt/slides/_rels/slide1.xml.rels"]!;
+    expect(rels).not.toMatch(/x\.png|blob:/);
+    expect(rels).toContain('Target="https://example.com/y.png" TargetMode="External"');
+    expect(slidePart(parts, 1).match(/<p:pic>/g)).toHaveLength(1);
+  });
+
   it("writes speaker notes to a notes page, and adds the notes master only when needed", async () => {
     const withNotes = unzipText(await exportPptx(doc(h(1, text("A")), notes(p(text("Say hello"))), h(1, text("B")))));
     expect(paragraphs(withNotes["ppt/notesSlides/notesSlide1.xml"]!)).toEqual(["Say hello"]);
