@@ -74,7 +74,12 @@ export const markHints: Record<string, Hint> = Object.fromEntries(
  * Runs a control's command when it's pressed. Toggles stay controlled: their press
  * is canceled, and `syncMarkToggles` presses them once the editor reports the change.
  */
-export function connectControls(root: Element, controller: () => EditorController | null): () => void {
+export function connectControls(
+  root: Element,
+  controller: () => EditorController | null,
+  /** The element whose `link-popover` attribute names the popover the Link button opens. */
+  host: Element = root,
+): () => void {
   const events = new AbortController();
   const { signal } = events;
 
@@ -115,7 +120,7 @@ export function connectControls(root: Element, controller: () => EditorControlle
       if (!button || !editor || button.hasAttribute("disabled")) return;
       const action = button.dataset.action;
       if (action === "link") {
-        findLinkPopover(root)?.edit();
+        findLinkPopover(host)?.edit();
         return;
       }
       if (action) editor.run(action);

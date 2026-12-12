@@ -93,7 +93,7 @@ export class MolatBubbleMenu extends EditorElement {
   }
 
   protected update(controller: EditorController): void {
-    this.#disconnectControls ??= connectControls(this.#content, () => this.controller);
+    this.#disconnectControls ??= connectControls(this.#content, () => this.controller, this);
     this.#stopWaitingForPointer ??= onPointerRelease(() => this.controller && this.#place(this.controller));
     syncMarkToggles(this.#content, controller);
     this.#place(controller);

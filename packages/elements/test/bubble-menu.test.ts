@@ -160,4 +160,20 @@ describe("<molat-bubble-menu>", () => {
     expect(popover.open).toBe(false);
     expect((root.querySelector("molat-link-popover") as HTMLElement & { isEditing: boolean }).isEditing).toBe(true);
   });
+
+  test("the link button opens the link popover it names", async () => {
+    const { controller } = setup();
+    const root = await mount(
+      `<molat-link-popover id="other"></molat-link-popover><molat-bubble-menu link-popover="mine"></molat-bubble-menu><molat-link-popover id="mine"></molat-link-popover>`,
+      controller,
+    );
+    controller.select(range("p1", 0, 5));
+    await settle();
+
+    button(document.querySelector(".molat-bubble-menu-content")!, "Link").click();
+    await settle();
+    const isEditing = (id: string) => (root.querySelector(`#${id}`) as HTMLElement & { isEditing: boolean }).isEditing;
+    expect(isEditing("mine")).toBe(true);
+    expect(isEditing("other")).toBe(false);
+  });
 });
