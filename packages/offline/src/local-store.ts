@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { batchUnderLimit } from "./update-batches.ts";
 import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
 
 /** Bump when the stores change, and add the step to `upgrade`. */
@@ -51,6 +52,12 @@ export class LocalStoreError extends Error {
   }
 }
 
+/**
+ * The largest record compaction writes, so a stored update can always be sent as it is: the backend contract's
+ * `defaultMaxUpdateBytes` (512 KiB), the limit an editor assumes before it has learned the backend's.
+ */
+export const defaultMaxRecordBytes = 512 * 1024;
+
 /** The most document ids a `pending-changes` refusal lists. */
 export const maxReportedDocuments = 1000;
 
@@ -59,6 +66,8 @@ export interface LocalStoreOptions {
   databaseName?: string;
   /** AES-GCM key. When given, every update is encrypted; data written without it (or with another key) is refused. */
   encryptionKey?: CryptoKey | null;
+  /** Compaction writes no record larger than this, unless one stored update already is. Default `defaultMaxRecordBytes`. */
+  maxRecordBytes?: number;
 }
 
 export interface LoadedDocument {
@@ -74,14 +83,16 @@ export class LocalStore {
   private readonly db: IDBDatabase;
   private readonly key: CryptoKey | null;
   private readonly copyId: string;
+  private readonly maxRecordBytes: number;
   /** The counts as this store last read or saved them; another leader's save shows up as a difference. */
   private knownProgress: SyncProgress | null = null;
 
-  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string) {
+  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string, maxRecordBytes: number) {
     this.documentId = documentId;
     this.db = db;
     this.key = key;
     this.copyId = copyId;
+    this.maxRecordBytes = maxRecordBytes;
   }
 
   /** Opens the database and checks the key. Throws `LocalStoreError` ("unreadable") on a key mismatch. */
@@ -118,7 +129,7 @@ export class LocalStore {
       } else if (key && updateCount > 0) {
         throw new LocalStoreError("unreadable", "the local copy is not encrypted");
       }
-      return new LocalStore(documentId, db, key, record.copyId);
+      return new LocalStore(documentId, db, key, record.copyId, options.maxRecordBytes ?? defaultMaxRecordBytes);
     } catch (error) {
       db.close();
       throw asStoreError(error);
@@ -184,23 +195,48 @@ export class LocalStore {
   }
 
   /**
-   * Merges every stored update, plus `extra` when given, into one record.
-   * The swap is one transaction, so a crash leaves either the old records or the snapshot, never neither.
+   * Merges the stored updates into as few records as fit under `maxRecordBytes` each (a stored update already
+   * over it stays as it is). With `extra` (the whole document, when a write failed), everything is merged into
+   * one record, whatever its size: that path is about making room, and splitting the whole document isn't
+   * possible yet.
+   * The swap is one transaction, so a crash leaves either the old records or the new ones, never neither.
    */
   async compact(extra?: Uint8Array): Promise<void> {
     const { keys, records } = await this.readAll();
     if (records.length === 0 && !extra) return;
     if (records.length === 1 && !extra) return;
     const updates = await this.openAll(records);
-    if (extra) updates.push(extra);
-    const snapshot = await seal(Y.mergeUpdates(updates), this.key, this.documentId);
+    let merged: Uint8Array[];
+    if (extra) {
+      updates.push(extra);
+      merged = [Y.mergeUpdates(updates)];
+    } else {
+      merged = this.chunksUnderLimit(updates);
+      if (merged.length >= records.length) return;
+    }
+    const sealed = await Promise.all(merged.map((update) => seal(update, this.key, this.documentId)));
     await this.write([updatesStore], (tx) => {
       const store = tx.objectStore(updatesStore);
-      // Only the records this snapshot covers are deleted (first, so quota recovery never needs room for both),
-      // and it goes under a new key, never over another tab's snapshot. Records appended meanwhile stay.
+      // Only the records this compaction covers are deleted (first, so quota recovery never needs room for both),
+      // and the new ones go under new keys, never over another tab's. Records appended meanwhile stay.
       for (const key of keys) store.delete(key);
-      store.add({ documentId: this.documentId, ...snapshot } satisfies UpdateRecord);
+      for (const record of sealed) store.add({ documentId: this.documentId, ...record } satisfies UpdateRecord);
     });
+  }
+
+  /** The updates merged in order into chunks under `maxRecordBytes`, each one already over it kept on its own. */
+  private chunksUnderLimit(updates: Uint8Array[]): Uint8Array[] {
+    const chunks: Uint8Array[] = [];
+    let rest: readonly Uint8Array[] = updates;
+    while (rest.length > 0) {
+      const { batches, tooLarge, unreadable, coveredCount } = batchUnderLimit(rest, this.maxRecordBytes);
+      if (unreadable) throw unreadable;
+      chunks.push(...batches);
+      if (!tooLarge) break;
+      chunks.push(tooLarge);
+      rest = rest.slice(coveredCount + 1);
+    }
+    return chunks;
   }
 
   /** How many update records the document has. */

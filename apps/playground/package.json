@@ -10,6 +10,7 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@molat/elements": "*",
     "@molat/engine": "*",
     "@molat/view": "*"
   },
