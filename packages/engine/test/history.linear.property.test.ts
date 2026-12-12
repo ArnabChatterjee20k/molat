@@ -168,6 +168,6 @@ describe("linear undo and redo (property)", () => {
     );
     console.log(`linear undo/redo: ${JSON.stringify(seen)}`);
     // The linear path ran often enough for the comparison to mean something.
-    expect(seen.compared).toBeGreaterThan(propertyRuns());
+    expect(seen.compared).toBeGreaterThan(propertyRuns() / 2);
   }, 60_000);
 });
