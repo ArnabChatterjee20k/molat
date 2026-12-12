@@ -44,7 +44,7 @@ describe("Gemini adapter", () => {
           { role: "user", content: "Weather?" },
           {
             role: "assistant",
-            content: [{ type: "tool_call", id: "fc_1", name: "get_weather", input: { location: "Paris" }, providerMetadata: { thoughtSignature: "sig" } }],
+            content: [{ type: "reasoning", text: "hidden", providerMetadata: { signature: "s" } }, { type: "tool_call", id: "fc_1", name: "get_weather", input: { location: "Paris" }, providerMetadata: { thoughtSignature: "sig" } }],
           },
           { role: "user", content: [{ type: "tool_result", toolCallId: "fc_1", toolName: "get_weather", output: "Sunny" }] },
         ],

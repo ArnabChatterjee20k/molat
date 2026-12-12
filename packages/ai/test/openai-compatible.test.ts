@@ -39,7 +39,7 @@ describe("OpenAI-compatible adapter", () => {
         tools: [{ name: "get_weather", inputSchema: { type: "object" } }],
         messages: [
           { role: "user", content: "Weather?" },
-          { role: "assistant", content: [{ type: "text", text: "Checking." }, { type: "tool_call", id: "call_1", name: "get_weather", input: { city: "Paris" } }] },
+          { role: "assistant", content: [{ type: "reasoning", text: "hidden", providerMetadata: { signature: "s" } }, { type: "text", text: "Checking." }, { type: "tool_call", id: "call_1", name: "get_weather", input: { city: "Paris" } }] },
           { role: "user", content: [{ type: "tool_result", toolCallId: "call_1", toolName: "get_weather", output: "Sunny" }, { type: "text", text: "Thanks" }] },
         ],
       }),

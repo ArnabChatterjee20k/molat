@@ -74,25 +74,32 @@ function requestBody(request: ModelRequest): Record<string, unknown> {
 }
 
 function toGeminiContent(message: Message): Record<string, unknown> {
-  const parts = partsOf(message).map((part) => {
+  const parts = partsOf(message).flatMap((part): Array<Record<string, unknown>> => {
     switch (part.type) {
       case "text":
-        return { text: part.text };
+        return [{ text: part.text }];
+      case "reasoning":
+        // Gemini carries its reasoning as thoughtSignature on the function call instead.
+        return [];
       case "tool_call": {
         const signature = part.providerMetadata?.thoughtSignature;
-        return {
-          functionCall: { id: part.id, name: part.name, args: part.input ?? {} },
-          ...(typeof signature === "string" ? { thoughtSignature: signature } : {}),
-        };
+        return [
+          {
+            functionCall: { id: part.id, name: part.name, args: part.input ?? {} },
+            ...(typeof signature === "string" ? { thoughtSignature: signature } : {}),
+          },
+        ];
       }
       case "tool_result":
-        return {
-          functionResponse: {
-            id: part.toolCallId,
-            name: part.toolName,
-            response: part.isError ? { error: part.output } : { output: part.output },
+        return [
+          {
+            functionResponse: {
+              id: part.toolCallId,
+              name: part.toolName,
+              response: part.isError ? { error: part.output } : { output: part.output },
+            },
           },
-        };
+        ];
     }
   });
   return { role: message.role === "assistant" ? "model" : "user", parts };

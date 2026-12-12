@@ -104,6 +104,9 @@ function toOpenAIMessages(message: Message): Array<Record<string, unknown>> {
       case "tool_result":
         result.push({ role: "tool", tool_call_id: part.toolCallId, content: part.output });
         break;
+      case "reasoning":
+        // Chat Completions has no field for earlier reasoning.
+        break;
     }
   }
   if (text.length || toolCalls.length) {

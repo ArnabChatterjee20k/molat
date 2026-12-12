@@ -11,6 +11,16 @@ export type ToolCallPart = {
   providerMetadata?: Record<string, unknown>;
 };
 
+/**
+ * The model's reasoning before an answer or tool call. Providers that need it back (Anthropic,
+ * within a tool-use turn) get it unchanged and in place; `providerMetadata` holds the signature.
+ */
+export type ReasoningPart = {
+  type: "reasoning";
+  text: string;
+  providerMetadata?: Record<string, unknown>;
+};
+
 /** The result of running a tool, sent back to the model in a user message. */
 export type ToolResultPart = {
   type: "tool_result";
@@ -21,7 +31,8 @@ export type ToolResultPart = {
 };
 
 export type UserMessage = { role: "user"; content: string | Array<TextPart | ToolResultPart> };
-export type AssistantMessage = { role: "assistant"; content: string | Array<TextPart | ToolCallPart> };
+/** Send assistant content back as it streamed, reasoning included, so tool-use turns stay intact. */
+export type AssistantMessage = { role: "assistant"; content: string | Array<TextPart | ReasoningPart | ToolCallPart> };
 export type Message = UserMessage | AssistantMessage;
 
 export type ToolDefinition = {
@@ -37,7 +48,9 @@ export type ModelRequest = {
   system?: string;
   messages: Message[];
   tools?: ToolDefinition[];
+  /** Defaults to the provider's own limit (`defaultOutputLimit` for Anthropic, which requires one). */
   maxOutputTokens?: number;
+  /** Not sent to Anthropic: API version 2026-10-21 rejects sampling parameters. */
   temperature?: number;
   signal?: AbortSignal;
 };
@@ -57,12 +70,13 @@ export type StopReason =
 
 export type ModelEvent =
   | { type: "text"; text: string }
+  | ({ type: "reasoning" } & Omit<ReasoningPart, "type">)
   | ({ type: "tool_call" } & Omit<ToolCallPart, "type">)
   | ({ type: "usage" } & TokenUsage)
   | { type: "stop"; reason: StopReason; providerReason?: string };
 
 /**
- * One model backend. `stream` yields text and complete tool calls as they arrive,
+ * One model backend. `stream` yields text, complete reasoning blocks and complete tool calls as they arrive,
  * then usage, and always ends with exactly one `stop` event. Aborting `request.signal`
  * makes the iterator throw the signal's reason; HTTP and stream errors throw `ModelProviderError`.
  */
@@ -80,7 +94,10 @@ export type ProviderOptions = {
   fetch?: typeof fetch;
 };
 
-export type MessagePart = TextPart | ToolCallPart | ToolResultPart;
+export type MessagePart = TextPart | ReasoningPart | ToolCallPart | ToolResultPart;
+
+/** An output limit every supported model accepts; used when a limit is needed and none was given. */
+export const defaultOutputLimit = 8192;
 
 /** A message's content as parts; a plain string is one text part. */
 export function partsOf(message: Message): MessagePart[] {

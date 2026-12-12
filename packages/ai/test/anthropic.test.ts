@@ -65,6 +65,60 @@ describe("Anthropic adapter", () => {
     });
   });
 
+  it("does not send temperature, which API version 2026-10-21 rejects", async () => {
+    const fake = fakeFetch(fixture("anthropic-text.sse"));
+    const provider = createAnthropicProvider({ apiKey, fetch: fake.fetch });
+    await collect(provider.stream({ temperature: 0.2, messages: [{ role: "user", content: "Hi" }] }));
+    expect(fake.calls[0]?.body).not.toHaveProperty("temperature");
+  });
+
+  it("emits thinking and redacted thinking as reasoning events, in order, with what must go back", async () => {
+    const provider = createAnthropicProvider({ apiKey, fetch: fakeFetch(fixture("anthropic-thinking-tool-use.sse"), { chunkSize: 4 }).fetch });
+    const events = await collect(provider.stream({ messages: [{ role: "user", content: "Weather in Paris?" }] }));
+    expect(events).toEqual<ModelEvent[]>([
+      { type: "usage", inputTokens: 120, outputTokens: 1 },
+      {
+        type: "reasoning",
+        text: "The user wants the weather.\nI should call get_weather.",
+        providerMetadata: { signature: "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdjrkzLoky3dl1pkiMOYds..." },
+      },
+      { type: "reasoning", text: "", providerMetadata: { redactedData: "EmwKAhgBEgy3va3pzix/LafPsn4aDFIT2Xlxh0L5L8rLVyIwxtE3rAFBa8cr3qpP..." } },
+      { type: "tool_call", id: "toolu_01A", name: "get_weather", input: { location: "Paris" } },
+      { type: "usage", inputTokens: 120, outputTokens: 64 },
+      { type: "stop", reason: "tool_calls", providerReason: "tool_use" },
+    ]);
+  });
+
+  it("sends thinking blocks back unchanged and in order with the tool call", async () => {
+    const fake = fakeFetch(fixture("anthropic-text.sse"));
+    const provider = createAnthropicProvider({ apiKey, fetch: fake.fetch });
+    await collect(
+      provider.stream({
+        messages: [
+          { role: "user", content: "Weather in Paris?" },
+          {
+            role: "assistant",
+            content: [
+              { type: "reasoning", text: "Call the tool.", providerMetadata: { signature: "sig-1" } },
+              { type: "reasoning", text: "", providerMetadata: { redactedData: "opaque" } },
+              { type: "reasoning", text: "From another provider, no signature" },
+              { type: "tool_call", id: "toolu_01A", name: "get_weather", input: { location: "Paris" } },
+            ],
+          },
+          { role: "user", content: [{ type: "tool_result", toolCallId: "toolu_01A", toolName: "get_weather", output: "Sunny" }] },
+        ],
+      }),
+    );
+    expect(fake.calls[0]?.body.messages[1]).toEqual({
+      role: "assistant",
+      content: [
+        { type: "thinking", thinking: "Call the tool.", signature: "sig-1" },
+        { type: "redacted_thinking", data: "opaque" },
+        { type: "tool_use", id: "toolu_01A", name: "get_weather", input: { location: "Paris" } },
+      ],
+    });
+  });
+
   it("throws an overloaded error sent mid-stream", async () => {
     const provider = createAnthropicProvider({ apiKey, fetch: fakeFetch(fixture("anthropic-overloaded.sse")).fetch });
     const error = await collect(provider.stream({ messages: [{ role: "user", content: "Hi" }] })).catch((e) => e);
