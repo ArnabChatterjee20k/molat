@@ -1,6 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { contentLength } from "./inline.ts";
-import type { BlockId } from "./model.ts";
+import type { Block, BlockId, Inline } from "./model.ts";
 import type { BlockPlace, Operation } from "./operation.ts";
 
 // Moves an operation recorded earlier (part of an undo step) past the operations applied since,
@@ -239,6 +239,13 @@ function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): 
   return { blockId, offset, bias, gone: pos.gone, recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)), ...(pos.isAnchor ? { isAnchor: true } : {}) };
 }
 
+/** A new edge inside a range: it shares the edge's block history, but not the removed text the edge waits for at its own offset. */
+function seamPos(edge: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
+  const pos = copyPos(edge, blockId, offset, bias);
+  pos.recoveries = pos.recoveries.filter((r) => r.kind !== "inline");
+  return pos;
+}
+
 /** Maps a range. Text inserted, or a split, strictly inside it splits it in two, so the operation never covers new content. */
 function mapRange(range: Range, link: ChainLink): Range[] {
   const op = link.applied.op;
@@ -258,10 +265,22 @@ function mapRange(range: Range, link: ChainLink): Range[] {
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
   }
+  // Text removed strictly inside the range comes back inside it when the removal is undone. Split
+  // the range at the removed text, so both new edges wait for it and return past it, and what is
+  // inserted there meanwhile falls between the pieces.
+  if (link.mirror === undefined && op.type === "remove_inline" && canKeep(link) && !start.gone && !end.gone && start.blockId === op.blockId && end.blockId === op.blockId && op.offset > start.offset && op.offset + op.length < end.offset) {
+    const seam = op.offset + op.length;
+    const before: Range = { start, end: seamPos(end, op.blockId, seam, -1), splitBy: link.id };
+    const after: Range = { start: seamPos(start, op.blockId, seam, 1), end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) };
+    for (const pos of [start, before.end, after.start, end]) mapText(pos, link);
+    return [before, after];
+  }
   // A mirror puts back content that was inside the range when it was removed, so it never splits it.
+  // The new edges sit at the insertion, not at the old edges: they must not inherit removed text
+  // an old edge waits for, or undoing that removal pulls the second piece back over the first.
   if (link.mirror === undefined && !start.gone && !end.gone && start.blockId === end.blockId && (op.type === "insert_inline" || op.type === "split_block") && op.blockId === start.blockId && op.offset > start.offset && op.offset < end.offset) {
-    const before: Range = { start, end: copyPos(end, start.blockId, op.offset, -1), splitBy: link.id };
-    const afterStart = op.type === "insert_inline" ? copyPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : copyPos(start, op.newBlockId, 0, 1);
+    const before: Range = { start, end: seamPos(end, start.blockId, op.offset, -1), splitBy: link.id };
+    const afterStart = op.type === "insert_inline" ? seamPos(start, start.blockId, op.offset + contentLength(op.inlines), 1) : seamPos(start, op.newBlockId, 0, 1);
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
   }
@@ -277,7 +296,11 @@ function joinRanges(ranges: Range[], undone: number): Range[] {
   for (const range of ranges) {
     const last = joined[joined.length - 1];
     if (last && last.splitBy === undone && !last.end.gone && !range.start.gone && last.end.blockId === range.start.blockId && last.end.offset === range.start.offset) {
-      joined[joined.length - 1] = { start: last.start, end: range.end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) };
+      // An empty second piece ends where the first does: keep the first's end, which still waits
+      // for its removed text to come back before it, and add what the second's end waits for.
+      const isEmpty = !range.end.gone && range.end.blockId === last.end.blockId && range.end.offset === last.end.offset;
+      if (isEmpty) for (const r of range.end.recoveries) if (!last.end.recoveries.some((q) => q.link === r.link && q.kind === r.kind)) last.end.recoveries.push(r);
+      joined[joined.length - 1] = { start: last.start, end: isEmpty ? last.end : range.end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) };
     } else joined.push(range);
   }
   return joined;
@@ -343,7 +366,10 @@ class Tracked {
   readonly places: PlacePos[] = [];
   ranges: Range[] = [];
 
-  constructor(readonly op: Operation) {
+  readonly op: Operation;
+
+  constructor(op: Operation) {
+    this.op = op;
     switch (op.type) {
       case "insert_inline":
       case "split_block":
@@ -457,6 +483,7 @@ class Tracked {
           newBlockId: op.newBlockId,
           ...(op.newBlockType !== undefined ? { newBlockType: op.newBlockType } : {}),
           ...(op.newBlockAttrs !== undefined ? { newBlockAttrs: op.newBlockAttrs } : {}),
+          ...(op.newBlockExtra !== undefined ? { newBlockExtra: op.newBlockExtra } : {}),
         }];
       }
       case "merge_block": {
@@ -562,4 +589,255 @@ export function followTogether(rebases: readonly Rebase[], points: readonly Poin
 /** Maps operations past a chain of applied operations. */
 export function rebaseThrough(ops: readonly Operation[], chain: Iterable<ChainLink>): Operation[] {
   return new Rebase(ops).through(chain).result();
+}
+
+// Undo or redo in time linear in the step. Instead of moving each of the step's inverses past
+// everything logged since, the later edits in the step's blocks are moved back past the step's
+// plain inverses, one op at a time, so each inverse only needs to move past those few edits.
+// Only inline edits are moved this way; anything else returns null and the caller maps instead.
+
+/** A later inline edit in one of the step's blocks, at its position in the document the next inverse applies to. */
+interface LaterEdit {
+  readonly id: number;
+  readonly mirror?: number;
+  readonly inlines?: readonly Inline[];
+  /** Where it inserts (inlines set), or where its removal starts. */
+  at: TextPos;
+  /** Where its removal ends. */
+  readonly end?: TextPos;
+}
+
+const blockOps = new Set<Operation["type"]>(["insert_block", "remove_block", "move_block", "split_block", "merge_block"]);
+
+function subtreeIds(block: Block, into: Set<BlockId>): Set<BlockId> {
+  const stack = [block];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    into.add(next.id);
+    if (next.children) stack.push(...next.children);
+  }
+  return into;
+}
+
+/**
+ * The later inline edits in the blocks a step touches, kept relative to "the step undone up to
+ * the current op". Null when a later change moves, splits, joins, adds or removes one of those
+ * blocks, or reverts one of the step's ops: those are left to mapping.
+ */
+export class LaterTextEdits {
+  /**
+   * The edits by the block they sit in, each list in log order. An op only meets the edits in
+   * the blocks it touches, so it visits those lists and no others.
+   */
+  private readonly byBlock = new Map<BlockId, LaterEdit[]>();
+
+  private readonly mirrors: ReadonlySet<number>;
+
+  private constructor(edits: LaterEdit[]) {
+    for (const edit of edits) this.add(edit);
+    this.mirrors = new Set(edits.flatMap((edit) => (edit.mirror === undefined ? [] : [edit.mirror])));
+  }
+
+  /** Adds an edit to its block's list, keeping the list in log order. */
+  private add(edit: LaterEdit): void {
+    const list = this.byBlock.get(edit.at.blockId);
+    if (!list) {
+      this.byBlock.set(edit.at.blockId, [edit]);
+      return;
+    }
+    let at = list.length;
+    // Edits are added in log order, so this only searches when an op moved one into a block it
+    // does not count as touched.
+    if (at > 0 && list[at - 1]!.id > edit.id) {
+      let low = 0;
+      while (low < at) {
+        const mid = (low + at) >> 1;
+        if (list[mid]!.id < edit.id) low = mid + 1;
+        else at = mid;
+      }
+    }
+    list.splice(at, 0, edit);
+  }
+
+  /** The edits in these blocks, in log order, taken out of the index when `take` is set. */
+  private in(blocks: ReadonlySet<BlockId>, take: boolean): LaterEdit[] {
+    const found: LaterEdit[] = [];
+    for (const id of blocks) {
+      const list = this.byBlock.get(id);
+      if (!list) continue;
+      found.push(...list);
+      if (take) this.byBlock.delete(id);
+    }
+    // Lists of several blocks interleave in the log. Within one list the order is kept, so the
+    // sort only has to merge them.
+    if (found.length > 0 && blocks.size > 1) found.sort((a, b) => a.id - b.id);
+    return found;
+  }
+
+  static of(step: readonly ChainLink[], later: readonly ChainLink[]): LaterTextEdits | null {
+    if (step.length === 0) return null;
+    const ids = new Set<string>();
+    for (const link of step) {
+      for (const id of touchedBy(link.applied)) ids.add(id);
+      for (const id of link.applied.removedIds ?? []) ids.add(id);
+    }
+    const first = step[0]!.id;
+    const last = step[step.length - 1]!.id;
+    const edits: LaterEdit[] = [];
+    for (const link of later) {
+      if (link.mirror !== undefined && link.mirror >= first && link.mirror <= last) return null;
+      const op = link.applied.op;
+      const touches = touchedBy(link.applied).some((id) => ids.has(id)) || [...(link.applied.removedIds ?? [])].some((id) => ids.has(id));
+      if (!touches) continue;
+      if (blockOps.has(op.type)) return null;
+      const mirror = link.mirror === undefined ? {} : { mirror: link.mirror };
+      // Marks and block attrs move no position, so they never change where an inverse applies.
+      if (op.type === "insert_inline") edits.push({ id: link.id, ...mirror, inlines: op.inlines, at: textPos(op.blockId, op.offset, 1) });
+      else if (op.type === "remove_inline") edits.push({ id: link.id, ...mirror, at: textPos(op.blockId, op.offset, 1), end: textPos(op.blockId, op.offset + op.length, -1) });
+    }
+    return new LaterTextEdits(edits);
+  }
+
+  /** The edits as a chain, at their current positions; with `ops`, only those in blocks the ops touch. */
+  links(ops?: readonly Operation[]): ChainLink[] {
+    if (!ops) return [...this.byBlock.values()].flat().sort((a, b) => a.id - b.id).map(linkOf);
+    return this.in(blocksTouchedBy(ops), false).map(linkOf);
+  }
+
+  /**
+   * Moves the edits back past one op of the step, given as its plain inverse (applied to the
+   * document the edits are relative to now). Text the inverse puts back where an edit inserted
+   * goes before that edit's text. False when the edits can't be moved exactly (an edit's removal
+   * would split, or an edit brings back text the op works inside): the caller maps instead.
+   */
+  moveBefore(inverse: readonly Operation[]): boolean {
+    for (const op of inverse) if (!this.moveBeforeOp(op)) return false;
+    return true;
+  }
+
+  private moveBeforeOp(op: Operation): boolean {
+    const outer = mirrored;
+    try {
+      // Each edit applies after the ones before it, so the op follows the edits one by one: the
+      // edit moves past the op as it stands at that edit, then the op moves past the edit.
+      const removedIds = op.type === "remove_block" && op.removed?.block ? subtreeIds(op.removed.block, new Set()) : undefined;
+      const follower = new Tracked(op);
+      const join = op.type === "merge_block" ? textPos(op.intoBlockId, op.joinOffset ?? 0, 1) : null;
+      // Inline edits in other blocks neither move the op nor are moved by it.
+      const blocks = blocksTouchedBy([op]);
+      const met = this.in(blocks, true);
+      const kept: LaterEdit[] = [];
+      // Positions of the op that a later removal reached: where they now sit, the text around them
+      // decides the order, so an insert there is left to mapping.
+      const collapsed = new WeakSet<TextPos>();
+      for (const edit of met) {
+        const editLink = linkOf(edit);
+        const ops = follower.result().map((current) => (current.type === "merge_block" && join ? { ...current, joinOffset: join.offset } : current));
+        // Where the op inserts at the same point as the edit, the op goes after the edit's text
+        // only when it waits there for the edit to bring removed text back.
+        const point = follower.texts[0];
+        const isTie = !!edit.inlines && !!point && !point.gone && point.blockId === edit.at.blockId && point.offset === edit.at.offset;
+        // Text inserted where the op waits for another edit to bring removed text back: which side
+        // it lands on depends on text that is not there yet, so mapping decides.
+        if (edit.inlines && waitsAt(follower, edit.at.blockId, edit.at.offset, edit.mirror)) return false;
+        if (edit.inlines && positionsIn(follower).some((pos) => collapsed.has(pos) && !pos.gone && pos.blockId === edit.at.blockId && pos.offset === edit.at.offset)) return false;
+        if (edit.end) for (const pos of positionsIn(follower)) if (!pos.gone && pos.blockId === edit.at.blockId && pos.offset >= edit.at.offset && pos.offset <= edit.end.offset) collapsed.add(pos);
+        const was = edit.inlines ? positionsOf(follower) : null;
+        mirrored = this.mirrors;
+        follower.map(editLink);
+        // Past an insertion a position stays, moves past the text, or (at its point) picks a side.
+        // Anything else is a removal's undo pulling it elsewhere: left to mapping.
+        if (was && !movedPlainly(was, positionsOf(follower), edit.at.blockId, edit.at.offset, contentLength(edit.inlines!))) return false;
+        mirrored = new Set();
+        // The end of the block the op joins into: it never waits for removed text.
+        if (join) mapText(join, editLink);
+        // An edit that puts back text the op works inside (an undo of a removal that took it) would
+        // have to change what the edit inserts: left to mapping.
+        if (edit.inlines && reachesInto(follower, edit.at.blockId, edit.at.offset, edit.at.offset + contentLength(edit.inlines))) return false;
+        const goesFirst = isTie && point!.blockId === edit.at.blockId && point!.offset > edit.at.offset;
+        // A tied undo of a removal that the op does not wait for may still be what brings the next
+        // ops' text back: moving it past the op would lose that, so mapping decides.
+        if (isTie && !goesFirst && edit.mirror !== undefined) return false;
+        if (goesFirst) edit.at = { ...edit.at, bias: -1 };
+        for (const current of ops) {
+          if (!moveEdit(edit, { id: -1, applied: removedIds ? { op: current, removedIds } : { op: current } })) return false;
+        }
+        if (goesFirst) edit.at = { ...edit.at, bias: 1 };
+        if (!(edit.at.gone && (!edit.end || edit.end.gone))) kept.push(edit);
+      }
+      // The op moves positions only within the blocks it touches, so the kept edits land in lists
+      // that were taken out above and are rebuilt here in log order.
+      for (const edit of kept) this.add(edit);
+      return true;
+    } finally {
+      mirrored = outer;
+    }
+  }
+}
+
+function linkOf(edit: LaterEdit): ChainLink {
+  const { blockId, offset } = edit.at;
+  const op: Operation = edit.inlines
+    ? { type: "insert_inline", blockId, offset, inlines: edit.inlines }
+    : { type: "remove_inline", blockId, offset, length: edit.end!.offset - offset };
+  return edit.mirror === undefined ? { id: edit.id, applied: { op } } : { id: edit.id, applied: { op }, mirror: edit.mirror };
+}
+
+/** Moves an edit past one op applied before it. False when its removal would no longer be one range. */
+function moveEdit(edit: LaterEdit, link: ChainLink): boolean {
+  const op = link.applied.op;
+  const { at, end } = edit;
+  if (end && !at.gone && (op.type === "insert_inline" || op.type === "split_block") && op.blockId === at.blockId && op.offset > at.offset && op.offset < end.offset) return false;
+  mapText(at, link);
+  if (end) mapText(end, link);
+  if (at.gone && (!end || end.gone)) return true;
+  return !end || (!at.gone && !end.gone && at.blockId === end.blockId && end.offset >= at.offset);
+}
+
+/** Whether the op's positions fall strictly inside [from, to] of a block, or one of its ranges overlaps it. */
+function reachesInto(item: Tracked, blockId: BlockId, from: number, to: number): boolean {
+  const inside = (pos: TextPos) => !pos.gone && pos.blockId === blockId && pos.offset > from && pos.offset < to;
+  if (item.texts.some(inside)) return true;
+  return item.ranges.some(({ start, end }) => inside(start) || inside(end) || (!start.gone && !end.gone && start.blockId === blockId && end.blockId === blockId && start.offset < to && end.offset > from));
+}
+
+function positionsIn(item: Tracked): TextPos[] {
+  return [...item.texts, ...item.ranges.flatMap((range) => [range.start, range.end])];
+}
+
+function positionsOf(item: Tracked): { blockId: BlockId; offset: number; gone: boolean }[] {
+  return positionsIn(item).map(({ blockId, offset, gone }) => ({ blockId, offset, gone }));
+}
+
+function movedPlainly(before: ReturnType<typeof positionsOf>, after: ReturnType<typeof positionsOf>, blockId: BlockId, at: number, length: number): boolean {
+  if (before.length !== after.length) return false;
+  return before.every((was, i) => {
+    const now = after[i]!;
+    if (was.gone || now.gone) return was.gone === now.gone;
+    if (now.blockId !== was.blockId) return false;
+    if (was.blockId !== blockId || was.offset < at) return now.offset === was.offset;
+    if (was.offset > at) return now.offset === was.offset + length;
+    return now.offset === at || now.offset === at + length;
+  });
+}
+
+/** Blocks an op can move a text position in, or out of. */
+function blocksTouchedBy(ops: readonly Operation[]): Set<BlockId> {
+  const ids = new Set<BlockId>();
+  for (const op of ops) {
+    if (op.type === "insert_block") subtreeIds(op.block, ids);
+    else if (op.type === "remove_block" && op.removed?.block) subtreeIds(op.removed.block, ids);
+    if ("blockId" in op) ids.add(op.blockId);
+    if (op.type === "split_block") ids.add(op.newBlockId);
+    if (op.type === "merge_block") ids.add(op.intoBlockId);
+  }
+  return ids;
+}
+
+/** Whether a position of the op waits at a point for removed text that an edit other than `mirror` brings back. */
+function waitsAt(item: Tracked, blockId: BlockId, offset: number, mirror: number | undefined): boolean {
+  return positionsIn(item).some((pos) => pos.recoveries.some((r) => {
+    if (r.kind !== "inline" || r.link === mirror) return false;
+    const anchor = r.at ?? pos;
+    return !anchor.gone && anchor.blockId === blockId && anchor.offset === offset;
+  }));
 }

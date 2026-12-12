@@ -297,6 +297,46 @@ describe("unfurl", () => {
   });
 });
 
+describe("memoryCache", () => {
+  // The largest result readEmbedData allows: every text field full, every URL 2048 characters, 20 K of html.
+  const largest = (n: number) => ({
+    provider: "x",
+    id: String(n),
+    url: `https://example.com/${n}/${"u".repeat(2000)}`,
+    title: "t".repeat(300),
+    description: "d".repeat(600),
+    thumbnail: `https://example.com/${"i".repeat(2030)}`,
+    image: `https://example.com/${"j".repeat(2030)}`,
+    avatar: `https://example.com/${"k".repeat(2030)}`,
+    html: "h".repeat(20_000),
+  });
+  const sizeOf = (value: unknown) => JSON.stringify(value).length * 2;
+
+  it("holds at most maxBytes, forgetting the least recently used first", () => {
+    const maxBytes = 10 * sizeOf(largest(0));
+    const cache = memoryCache(1000, Date.now, maxBytes);
+    for (let n = 0; n < 100; n++) cache.set(`https://example.com/${n}`, largest(n), 60);
+    let held = 0;
+    for (let n = 0; n < 100; n++) {
+      const value = cache.get(`https://example.com/${n}`);
+      if (value !== undefined) held += sizeOf(value);
+    }
+    expect(held).toBeLessThanOrEqual(maxBytes);
+    expect(held).toBeGreaterThan(maxBytes / 2);
+    expect(cache.get("https://example.com/99")).toEqual(largest(99));
+    expect(cache.get("https://example.com/0")).toBeUndefined();
+  });
+
+  it("keeps a recently read entry over older ones", () => {
+    const cache = memoryCache(1000, Date.now, 3 * sizeOf(largest(0)) + 1000);
+    for (let n = 0; n < 3; n++) cache.set(`k${n}`, largest(n), 60);
+    cache.get("k0");
+    cache.set("k3", largest(3), 60);
+    expect(cache.get("k0")).toBeDefined();
+    expect(cache.get("k1")).toBeUndefined();
+  });
+});
+
 describe("createUnfurlHandler", () => {
   const handler = () => createUnfurlHandler(options());
 

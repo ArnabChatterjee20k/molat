@@ -28,7 +28,11 @@ export class Network {
   readonly inFlight: Message[] = [];
 
   /** `textCapacity` for every binding; small values put blocks in many shared texts. */
-  constructor(private readonly textCapacity?: number) {}
+  private readonly textCapacity: number | undefined;
+
+  constructor(textCapacity?: number) {
+    this.textCapacity = textCapacity;
+  }
 
   add(name: string, clientId: number): Replica {
     const ydoc = new Y.Doc();
