@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { widgetDocument, x } from "../src/index.ts";
 import { readPageMeta, readPostMarkup } from "../src/server/page.ts";
-import { textOfHtml } from "../src/text.ts";
+import fc from "fast-check";
+import { htmlTokens, textOfHtml } from "../src/text.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 const MB = 1_000_000;
@@ -114,5 +116,64 @@ describe("widgetDocument", () => {
     expect(html).toContain("<blockquote>Hi &amp; bye</blockquote>");
     expect(html).toContain('<script>var a = "<meta>";</script>');
     expect(html).not.toContain("elsewhere.test");
+  });
+});
+
+// "İ" (U+0130) lowercases to two UTF-16 units, so any index found in a lowercased copy is off by one in the original.
+describe("text whose lowercase form is longer does not shift what is read after it", () => {
+  const dotted = "İ";
+
+  it("reads meta tags after it", () => {
+    expect(readPageMeta(`<head><title>${dotted}stanbul</title><meta property="og:title" content="Istanbul"><meta property="og:description" content="Guide"></head>`, base)).toEqual({
+      title: "Istanbul",
+      description: "Guide",
+    });
+  });
+
+  it("reads attributes that contain it, and tags after them", () => {
+    expect(readPageMeta(`<meta property="og:title" content="${dotted.repeat(3)}zmir"><meta property="og:image" content="/i.png">`, base)).toEqual({
+      title: `${dotted.repeat(3)}zmir`,
+      image: "https://example.com/i.png",
+    });
+  });
+
+  it("reads a post whose paragraph contains it", () => {
+    expect(readPostMarkup(`<blockquote><p lang="tr">${dotted}yi günler <a href="/t">#test</a></p>&mdash; Poster <a href="/p/1">May 5, 2014</a></blockquote>`)).toEqual({
+      description: `${dotted}yi günler #test`,
+      published: "May 5, 2014",
+    });
+  });
+
+  it("never reads script text when it comes before a script", () => {
+    expect(textOfHtml(`${dotted.repeat(3)}<script>secret()</script>visible`)).toBe(`${dotted.repeat(3)} visible`);
+  });
+
+  it("still drops meta tags from widget markup after it", () => {
+    const html = widgetDocument(`<p>${dotted}</p><meta http-equiv="refresh" content="0;url=https://elsewhere.test">`, x)!;
+    expect(html).not.toContain("elsewhere.test");
+  });
+
+  it("reads the same tags after any non-ASCII text as without it", () => {
+    const nonAscii = fc
+      .array(
+        fc.oneof(
+          fc.constantFrom("İ", "ẞ", "Ω", "K", "ﬃ", "ŉ", "ΐ"),
+          fc.integer({ min: 0x80, max: 0x10ffff }).filter((code) => code < 0xd800 || code > 0xdfff).map((code) => String.fromCodePoint(code)),
+        ),
+        { minLength: 1, maxLength: 20 },
+      )
+      .map((parts) => parts.join(""));
+    const rest = '<head><meta property="og:title" content="T"><script>secret()</script><STYLE>p{}</STYLE><title>x</title></head><p>visible</p>';
+    const tokensOf = (html: string, shift: number) => [...htmlTokens(html)].map((token) => ({ ...token, start: token.start - shift, end: token.end - shift }));
+    fc.assert(
+      fc.property(nonAscii, (prefix) => {
+        const [first, ...after] = tokensOf(prefix + rest, prefix.length);
+        expect(first).toEqual({ kind: "text", text: prefix, start: -prefix.length, end: 0 });
+        expect(after).toEqual(tokensOf(rest, 0));
+        expect(readPageMeta(prefix + rest, base)).toEqual(readPageMeta(rest, base));
+        expect(textOfHtml(prefix + rest)).not.toContain("secret");
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });

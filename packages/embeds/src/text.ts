@@ -70,12 +70,20 @@ function tagEnd(html: string, at: number): number {
 }
 
 /**
+ * Lowercases A-Z only. Unlike `toLowerCase`, the result has the same length as the input
+ * ("İ" lowercases to two code units), so an index found in it is an index into the input.
+ */
+export function asciiLowercase(text: string): string {
+  return text.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+}
+
+/**
  * Splits HTML into text and tags in one forward pass, so time grows linearly with the input.
  * Comments are skipped. An unclosed comment or tag ends the input: nothing after it is read.
  * The content of script, style, title and textarea is one text token with `rawTextOf` set.
  */
 export function* htmlTokens(html: string): Generator<HtmlToken> {
-  const lower = html.toLowerCase();
+  const lower = asciiLowercase(html);
   let at = 0;
   let textStart = 0;
   while (true) {

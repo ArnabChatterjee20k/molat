@@ -11,5 +11,8 @@
   "sideEffects": false,
   "dependencies": {
     "@molat/engine": "*"
+  },
+  "devDependencies": {
+    "fast-check": "^4.0.0"
   }
 }
