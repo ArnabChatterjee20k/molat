@@ -14,7 +14,8 @@ export interface UsageLedger {
   /**
    * Atomically sets aside up to `tokens` of the budget for a call in flight, so concurrent calls
    * cannot each spend the same remainder. Grants `min(tokens, maxTokens - recorded - held)`, or 0.
-   * A database ledger must do the check and the update in one transaction (row lock).
+   * A database ledger must do the check and the update in one transaction (row lock), and expire
+   * holds after the request timeout so a crashed process does not keep them.
    */
   hold(workspaceId: string, tokens: number, maxTokens: number): Promise<number>;
   /** Returns tokens set aside by `hold` once the call has ended. */
