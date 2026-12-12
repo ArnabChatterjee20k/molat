@@ -15,7 +15,9 @@
     "yjs": "^13.6.33"
   },
   "devDependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
     "@molat/backend-conformance": "*",
-    "@molat/server": "*"
+    "@molat/server": "*",
+    "postgres": "^4.3.0"
   }
 }

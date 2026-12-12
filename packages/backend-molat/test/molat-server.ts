@@ -16,8 +16,8 @@ export interface TestServerOptions {
 export interface TestServer {
   /** `ws://127.0.0.1:<port>` */
   readonly url: string;
-  /** A token the server accepts, for every document. */
-  token(actor: Actor, access: Access): string;
+  /** A token the server accepts, for every document, or only for `documentId` when given. */
+  token(actor: Actor, access: Access, documentId?: string): string;
   /** A token the server refuses (signed with another secret). */
   foreignToken(actor: Actor): string;
   /**
@@ -89,11 +89,11 @@ export async function startServer(options: TestServerOptions = {}): Promise<Test
   }
 
   await start();
-  const sign = (key: string, actor: Actor, access: Access) =>
-    signToken(key, { sub: actor.id, kind: actor.kind, doc: "*", access, exp: Math.floor(Date.now() / 1000) + 3600 });
+  const sign = (key: string, actor: Actor, access: Access, documentId = "*") =>
+    signToken(key, { sub: actor.id, kind: actor.kind, doc: documentId, access, exp: Math.floor(Date.now() / 1000) + 3600 });
   return {
     url: `ws://127.0.0.1:${port}`,
-    token: (actor, access) => sign(secret, actor, access),
+    token: (actor, access, documentId) => sign(secret, actor, access, documentId),
     foreignToken: (actor) => sign(`${secret}-other`, actor, "edit"),
     async crash() {
       current.store.crash();
