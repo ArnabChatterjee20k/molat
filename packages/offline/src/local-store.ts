@@ -84,6 +84,8 @@ export class LocalStore {
   private readonly key: CryptoKey | null;
   private readonly copyId: string;
   private readonly maxRecordBytes: number;
+  /** The counts as this store last read or saved them; another leader's save shows up as a difference. */
+  private knownProgress: SyncProgress | null = null;
 
   private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string, maxRecordBytes: number) {
     this.documentId = documentId;
@@ -134,10 +136,38 @@ export class LocalStore {
     }
   }
 
+  /** Only the stored counts, without reading any update (for when reading the updates failed). */
+  async readProgress(): Promise<{ progress: SyncProgress; uncountedEdits: number }> {
+    let record: DocumentRecord | undefined;
+    try {
+      await transact(this.db, [documentsStore], "readonly", (tx) => {
+        const get = tx.objectStore(documentsStore).get(this.documentId);
+        get.onsuccess = () => {
+          record = get.result as DocumentRecord | undefined;
+        };
+      });
+    } catch (error) {
+      throw asStoreError(error);
+    }
+    this.knownProgress = progressOf(record);
+    return { progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+  }
+
   /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
   async load(): Promise<LoadedDocument> {
     const { records, record } = await this.readAll();
-    return { updates: await this.openAll(records), progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+    const updates = await this.openAll(records);
+    this.knownProgress = progressOf(record);
+    return { updates, progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+  }
+
+  /**
+   * Every stored update, decrypted, without the counts: the counts this store knows stay the ones it last
+   * loaded or saved, so another leader's save meanwhile still shows up at the next save.
+   */
+  async loadUpdates(): Promise<Uint8Array[]> {
+    const { records } = await this.readAll();
+    return this.openAll(records);
   }
 
   /** Decrypts and checks every record. Throws "unreadable" for one that is malformed, tampered with or under another key. */
@@ -231,12 +261,30 @@ export class LocalStore {
    */
   async saveProgress(progress: SyncProgress): Promise<number> {
     let folded = 0;
+    let saved: SyncProgress | null = null;
     await this.write([], (tx, record) => {
-      folded = uncountedOf(record);
+      folded = Math.min(Number.MAX_SAFE_INTEGER, uncountedOf(record) + this.othersUnconfirmed(record));
       const editCount = Math.min(Number.MAX_SAFE_INTEGER, progress.editCount + folded);
+      saved = { ...progress, editCount };
       tx.objectStore(documentsStore).put({ ...record, ...progress, editCount, uncountedEdits: 0 } satisfies DocumentRecord);
     });
+    this.knownProgress = saved;
     return folded;
+  }
+
+  /**
+   * Another leader saved its counts since this store last read or wrote them (two tabs leading at once,
+   * which the heartbeat fallback allows for a moment): how far its unconfirmed edits grew past the ones
+   * this store last saw, which this save would otherwise overwrite. Only the growth: the rest is already
+   * in this leader's count, and folding it again on every save would compound. Counting some twice is the safe side.
+   */
+  private othersUnconfirmed(record: DocumentRecord): number {
+    const known = this.knownProgress;
+    if (!known) return 0;
+    const stored = progressOf(record);
+    const storedUnconfirmed = Math.max(0, stored.editCount - stored.confirmedCount);
+    const knownUnconfirmed = Math.max(0, known.editCount - known.confirmedCount);
+    return Math.max(0, storedUnconfirmed - knownUnconfirmed);
   }
 
   close(): void {

@@ -17,6 +17,10 @@ const maxPresenceDepth = 64;
 /** Close codes molat-server sends besides the standard ones. */
 export const closeCode = { malformedMessage: 4400, authorizationExpired: 4401, readOnly: 4403 } as const;
 
+/** The subprotocol molat-server selects. The token rides along as `molat.token.<token>` and is never echoed back. */
+export const subprotocol = "molat";
+const tokenProtocolPrefix = "molat.token.";
+
 /** Where a token comes from. A function is called before every connection attempt, so it can refresh. */
 export type TokenSource = string | (() => string | Promise<string>);
 
@@ -27,12 +31,28 @@ export type TokenSource = string | (() => string | Promise<string>);
  * - `open`: the server has everything we had when we connected.
  * - `waiting`: closed, a retry is scheduled.
  * - `paused`: closed because the host is offline; `resume` connects again.
- * - `refused`: the server refused this client for good (read-only); no retries.
+ * - `refused`: the server refused this client for good; no retries.
+ * - `unauthorized`: access is gone (4401 twice in a row, or a fresh token refused); no retries. The app should
+ *   ask the user to sign in again and open a new provider.
+ * - `invalid-token`: the token has characters a subprotocol can't carry (see `isSendableToken`); no retries.
  * - `closed`: stopped on purpose; final.
+ *
+ * A 4403 (the server lowered this user's role) is not a state: the connection reconnects at once read-only
+ * (`isReadOnly`), sends no edits, never claims them confirmed, and keeps receiving updates.
  *
  * `start` and `resume` connect from idle, waiting or paused. `pause` works from any state but refused and closed.
  */
-export type ConnectionState = "idle" | "connecting" | "syncing" | "open" | "waiting" | "paused" | "refused" | "closed";
+export type ConnectionState =
+  | "idle"
+  | "connecting"
+  | "syncing"
+  | "open"
+  | "waiting"
+  | "paused"
+  | "refused"
+  | "unauthorized"
+  | "invalid-token"
+  | "closed";
 
 export interface ConnectionTiming {
   /** First retry delay; doubles per failed attempt, with jitter. */
@@ -44,6 +64,11 @@ export interface ConnectionTiming {
   replyTimeoutMs: number;
   /** Edits are confirmed in batches: one round trip after this long. */
   confirmDelayMs: number;
+  /**
+   * A 4401 gets one refresh-and-retry. Another 4401 within this long after it means access is gone
+   * (`unauthorized`); later ones (a token that expired again after a good session) get a retry of their own.
+   */
+  authorizationRetryWindowMs: number;
 }
 
 export interface ServerConnectionOptions extends ConnectionTiming {
@@ -80,6 +105,12 @@ export class ServerConnection {
   private awaitingReplies: (number | null)[] = [];
   private lastHeardAt = 0;
   private hasAnsweredServer = false;
+  private isReadOnlyNow = false;
+  /** When the last 4401 arrived, or null. */
+  private lastAuthorizationCloseAt: number | null = null;
+  /** This attempt retries a 4401 with a fresh token: if it fails before opening, access is gone. */
+  private isRetryingAuthorization = false;
+  private hasOpened = false;
   /** Bumped per socket, so events from an old socket are ignored. */
   private generation = 0;
 
@@ -89,6 +120,11 @@ export class ServerConnection {
 
   get currentState(): ConnectionState {
     return this.state;
+  }
+
+  /** True once the server lowered this user's role (4403): connected read-only from then on. */
+  get isReadOnly(): boolean {
+    return this.isReadOnlyNow;
   }
 
   start(): void {
@@ -104,7 +140,7 @@ export class ServerConnection {
 
   /** Closes the socket until `resume` (the host reports it is offline). */
   pause(): void {
-    if (this.state === "closed" || this.state === "refused") return;
+    if (this.isFinal()) return;
     this.closeSocket();
     this.setState("paused");
   }
@@ -114,13 +150,18 @@ export class ServerConnection {
     this.setState("closed");
   }
 
+  /** A state no event leaves. */
+  private isFinal(): boolean {
+    return this.state === "closed" || this.state === "refused" || this.state === "unauthorized" || this.state === "invalid-token";
+  }
+
   private canConnect(): boolean {
     return this.state === "idle" || this.state === "waiting" || this.state === "paused";
   }
 
   sendUpdate(update: Uint8Array): void {
     // Before the server has joined us, edits wait: the step 2 we answer its step 1 with carries them, merged.
-    if (!this.isOpen() || !this.hasAnsweredServer) return;
+    if (!this.isOpen() || !this.hasAnsweredServer || this.isReadOnlyNow) return;
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageType.sync);
     syncProtocol.writeUpdate(encoder, update);
@@ -138,15 +179,15 @@ export class ServerConnection {
     if (!this.isOpen() || !this.hasAnsweredServer) return;
     clearTimeout(this.confirmTimer);
     this.confirmTimer = undefined;
-    this.requestReply(this.options.editCount());
+    this.requestReply(this.confirmableCount());
   }
 
   /** Asks the server to confirm edits soon. */
   scheduleConfirmation(): void {
-    if (!this.isOpen() || !this.hasAnsweredServer || this.confirmTimer) return;
+    if (!this.isOpen() || !this.hasAnsweredServer || this.isReadOnlyNow || this.confirmTimer) return;
     this.confirmTimer = setTimeout(() => {
       this.confirmTimer = undefined;
-      this.requestReply(this.options.editCount());
+      this.requestReply(this.confirmableCount());
     }, this.options.confirmDelayMs);
   }
 
@@ -155,17 +196,22 @@ export class ServerConnection {
     this.retryTimer = undefined;
     const generation = ++this.generation;
     this.setState("connecting");
-    let url: string;
+    let token: string | undefined;
     try {
-      url = documentUrl(this.options.url, this.options.documentId, await resolveToken(this.options.token));
+      token = await resolveToken(this.options.token);
     } catch {
       if (generation === this.generation) this.scheduleRetry();
       return;
     }
     if (generation !== this.generation) return;
+    // The WebSocket constructor would throw on it, and every retry would too.
+    if (token !== undefined && !isSendableToken(token)) return this.setState("invalid-token");
+    this.hasOpened = false;
+    // The token goes in the subprotocol list, never the URL, which proxies and access logs can record.
+    const protocols = token === undefined ? [subprotocol] : [subprotocol, tokenProtocolPrefix + token];
     let socket: WebSocket;
     try {
-      socket = new this.options.WebSocket(url);
+      socket = new this.options.WebSocket(documentUrl(this.options.url, this.options.documentId), protocols);
     } catch {
       this.scheduleRetry();
       return;
@@ -187,6 +233,18 @@ export class ServerConnection {
   }
 
   private onOpen(): void {
+    if (this.socket?.protocol !== subprotocol) {
+      // Not molat-server (or one that predates the subprotocol): this attempt failed.
+      const socket = this.socket;
+      this.generation += 1;
+      this.socket = null;
+      // close() accepts only 1000 and 3000-4999; 1002 would throw and leave this attempt hanging.
+      socket?.close(1000, "unsupported subprotocol");
+      this.onClose(1002);
+      return;
+    }
+    this.hasOpened = true;
+    this.isRetryingAuthorization = false;
     this.setState("syncing");
     this.lastHeardAt = Date.now();
     this.hasAnsweredServer = false;
@@ -195,7 +253,7 @@ export class ServerConnection {
     this.heartbeatTimer = setInterval(() => {
       const isQuiet = Date.now() - this.lastHeardAt >= this.options.heartbeatIntervalMs;
       if (this.hasAnsweredServer && this.awaitingReplies.length === 0 && isQuiet) {
-        this.requestReply(this.options.editCount());
+        this.requestReply(this.confirmableCount());
       }
     }, Math.max(1, Math.floor(this.options.heartbeatIntervalMs / 2)));
   }
@@ -221,12 +279,14 @@ export class ServerConnection {
     const payload = decoding.readVarUint8Array(decoder);
     const { doc, serverOrigin } = this.options;
     if (syncType === syncProtocol.messageYjsSyncStep1) {
-      // The server's state vector: send everything it lacks, then ask it to confirm.
-      const update = Y.encodeStateAsUpdate(doc, readStateVector(payload));
+      // The server's state vector: send everything it lacks, then ask it to confirm. Read-only, send
+      // nothing (the server would refuse local edits again), but still answer the handshake.
+      const stateVector = readStateVector(payload);
+      const update = this.isReadOnlyNow ? emptyUpdate : Y.encodeStateAsUpdate(doc, stateVector);
       this.send(syncMessage(syncProtocol.messageYjsSyncStep2, update));
       this.hasAnsweredServer = true;
       this.announcePresence();
-      this.requestReply(this.options.editCount());
+      this.requestReply(this.confirmableCount());
     } else if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
       applyRemoteUpdate(doc, payload, serverOrigin);
       if (syncType === syncProtocol.messageYjsSyncStep2) this.onReply();
@@ -254,29 +314,49 @@ export class ServerConnection {
     clearTimeout(this.replyTimer);
     this.replyTimer = undefined;
     if (this.awaitingReplies.length > 0) this.startReplyTimer();
-    if (confirmed === undefined || confirmed === null) return;
-    if (this.state === "syncing") {
+    if (confirmed === undefined) return;
+    // Open once a reply confirms edits; read-only (no edits to confirm), once the server has joined us.
+    const isUsable = confirmed !== null || (this.isReadOnlyNow && this.hasAnsweredServer);
+    if (this.state === "syncing" && isUsable) {
       this.failedAttempts = 0;
       this.setState("open");
     }
+    if (confirmed === null) return;
     this.options.onConfirmed(confirmed);
   }
 
   private onClose(code: number): void {
     this.socket = null;
     this.clearSessionTimers();
-    if (this.state === "closed" || this.state === "refused" || this.state === "paused") return;
+    if (this.isFinal() || this.state === "paused") return;
     if (code === closeCode.readOnly) {
-      this.setState("refused");
-      return;
-    }
-    // An expired token is refreshed on the next attempt, so retry at once the first time.
-    if (code === closeCode.authorizationExpired && this.failedAttempts === 0) {
-      this.failedAttempts = 1;
+      if (this.isReadOnlyNow) return this.setState("refused");
+      // The role was lowered: reconnect at once, read-only.
+      this.isReadOnlyNow = true;
       void this.connect();
       return;
     }
+    if (code === closeCode.authorizationExpired) {
+      // Expired or revoked: refresh the token and retry at once, once. A second 4401 soon after means access is gone.
+      const now = Date.now();
+      const last = this.lastAuthorizationCloseAt;
+      if (this.isRetryingAuthorization || (last !== null && now - last < this.options.authorizationRetryWindowMs)) {
+        return this.setState("unauthorized");
+      }
+      this.lastAuthorizationCloseAt = now;
+      this.isRetryingAuthorization = true;
+      void this.connect();
+      return;
+    }
+    // The retry with a fresh token never opened: browsers report a refused upgrade (401) only as 1006.
+    if (this.isRetryingAuthorization && !this.hasOpened) return this.setState("unauthorized");
+    this.isRetryingAuthorization = false;
     this.scheduleRetry();
+  }
+
+  /** The edit count a reply may confirm; null while read-only, since edits aren't sent then. */
+  private confirmableCount(): number | null {
+    return this.isReadOnlyNow ? null : this.options.editCount();
   }
 
   private requestReply(editCount: number | null): void {
@@ -426,9 +506,18 @@ async function resolveToken(token: TokenSource | undefined): Promise<string | un
   return typeof token === "function" ? await token() : token;
 }
 
-/** `<base>/collab/<documentId>`, with the token as a query parameter (browsers can't set WebSocket headers). */
-export function documentUrl(base: string, documentId: string, token: string | undefined): string {
-  const url = new URL(`collab/${encodeURIComponent(documentId)}`, base.endsWith("/") ? base : `${base}/`);
-  if (token !== undefined) url.searchParams.set("token", token);
-  return url.toString();
+/**
+ * True when the token can ride in a subprotocol: RFC 7230 token characters only, which base64url tokens and
+ * JWTs are. Anything else (standard base64's `/` and `=`, spaces, `:`) makes the WebSocket constructor throw.
+ */
+export function isSendableToken(token: string): boolean {
+  return /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(token);
 }
+
+/** `<base>/collab/<documentId>`. The token is never part of it: it goes in the subprotocol list. */
+export function documentUrl(base: string, documentId: string): string {
+  return new URL(`collab/${encodeURIComponent(documentId)}`, base.endsWith("/") ? base : `${base}/`).toString();
+}
+
+/** An update that changes nothing: the read-only answer to the server's sync step 1. */
+const emptyUpdate = Y.encodeStateAsUpdate(new Y.Doc());

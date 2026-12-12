@@ -5,6 +5,8 @@ export interface SharedSyncState {
   connection: ConnectionState;
   pendingChanges: number;
   lastSyncedAt: number | null;
+  /** The server lowered this user's role: the leader stays connected read-only and sends no edits. */
+  isReadOnly: boolean;
   /** The leader's running edit count and how far the server has confirmed it. */
   editCount: number;
   confirmedCount: number;
@@ -35,8 +37,38 @@ export type TabMessage =
   | { type: "leader-resign"; tabId: string };
 
 const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
-  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "closed",
+  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "unauthorized", "invalid-token", "closed",
 ]);
+
+/**
+ * The version of the messages between tabs. Just after a deploy, tabs of two builds share one leader, and a
+ * message a tab drops can be an edit the leader never sends. So a version may only add message types, fields
+ * or values, never change what an existing one means; bump it with each addition, and teach
+ * `readTabMessage` to fill in what older versions leave out.
+ * - 0 (no `version` field): before `isReadOnly` and the `unauthorized` state.
+ * - 1: `sync-state` carries `isReadOnly`.
+ * - 2: the `invalid-token` connection state.
+ */
+export const tabMessageVersion = 2;
+
+/**
+ * A message from a tab of any build, as this build reads it: older versions get the fields they lack, and
+ * newer ones are read as far as this build knows their shape. Null for anything it can't read.
+ */
+export function readTabMessage(data: unknown): TabMessage | null {
+  if (typeof data !== "object" || data === null) return null;
+  const message = data as Record<string, unknown>;
+  const version = message.version ?? 0;
+  if (typeof version !== "number") return null;
+  if (version < 1 && message.type === "sync-state") {
+    const state = message.state;
+    // Version 0 had no read-only connections.
+    if (typeof state === "object" && state !== null && !("isReadOnly" in state)) {
+      data = { ...message, state: { ...state, isReadOnly: false } };
+    }
+  }
+  return isTabMessage(data) ? data : null;
+}
 
 function isBytes(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && value.byteLength <= maxMessageBytes;
@@ -88,6 +120,7 @@ export function isTabMessage(value: unknown): value is TabMessage {
         typeof state.connection === "string" &&
         connectionStates.has(state.connection) &&
         isCount(state.pendingChanges) &&
+        typeof state.isReadOnly === "boolean" &&
         isCount(state.editCount) &&
         isCount(state.confirmedCount) &&
         (state.lastSyncedAt === null || isCount(state.lastSyncedAt)) &&
@@ -113,8 +146,8 @@ export class TabChannel {
   constructor(Channel: typeof BroadcastChannel, name: string) {
     this.channel = new Channel(name);
     this.channel.onmessage = (event: MessageEvent) => {
-      const message: unknown = event.data;
-      if (!isTabMessage(message)) return;
+      const message = readTabMessage(event.data);
+      if (!message) return;
       for (const listener of this.listeners) {
         try {
           listener(message);
@@ -127,7 +160,7 @@ export class TabChannel {
 
   post(message: TabMessage): void {
     try {
-      this.channel.postMessage(message);
+      this.channel.postMessage({ ...message, version: tabMessageVersion });
     } catch {
       // A closed channel: this tab is going away.
     }

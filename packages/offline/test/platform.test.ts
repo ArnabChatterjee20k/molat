@@ -35,8 +35,8 @@ describe("requestPersistentStorage", () => {
 });
 
 describe("documentUrl", () => {
-  it("serves the document at <base>/collab/<id> with the token as a query parameter", () => {
-    expect(documentUrl("wss://collab.example.com", "doc-1", "t.o.k")).toBe("wss://collab.example.com/collab/doc-1?token=t.o.k");
-    expect(documentUrl("wss://example.com/api/", "doc-1", undefined)).toBe("wss://example.com/api/collab/doc-1");
+  it("serves the document at <base>/collab/<id>, with no token in it", () => {
+    expect(documentUrl("wss://collab.example.com", "doc-1")).toBe("wss://collab.example.com/collab/doc-1");
+    expect(documentUrl("wss://example.com/api/", "doc 1")).toBe("wss://example.com/api/collab/doc%201");
   });
 });
