@@ -154,8 +154,6 @@ class View implements EditorView, InputHost {
   #commitTimer: ReturnType<typeof setTimeout> | undefined;
   /** What compositionend said was composed, to fall back on when the IME wrote outside the block. */
   #composedData = "";
-  /** An IME keydown (keyCode 229) deleted the selection; the input it leads to starts from a caret. */
-  #selectionReplacedByKey = false;
   /** The block a composition is in, and its text-block neighbours as last rendered. */
   #composingIn: BlockId | null = null;
   /** Chromium started the composition over without ending it; see #onCompositionStart. */
@@ -431,16 +429,9 @@ class View implements EditorView, InputHost {
   // ---- Events -----------------------------------------------------------------------------
 
   #onKeyDown(event: KeyboardEvent): void {
-    this.#selectionReplacedByKey = false;
-    if (this.isComposing || event.isComposing) return;
-    if (event.keyCode === 229) {
-      // The key went to an input method (also how Android keyboards send every key). Replace a
-      // selection now, as typing would: changing the DOM once composition has started makes Chromium
-      // restart it and commit the first keystroke as raw text.
-      this.#commitComposition();
-      this.#selectionReplacedByKey = this.#replaceSelection();
-      return;
-    }
+    // keyCode 229: the key went to an input method (also how Android keyboards send every key).
+    // Nothing to do yet: input, if any, follows as beforeinput or a composition.
+    if (this.isComposing || event.isComposing || event.keyCode === 229) return;
     this.#commitComposition();
     if (this.handleShortcut(event)) return;
     this.#editContext?.onKeyDown(event);
@@ -503,10 +494,6 @@ class View implements EditorView, InputHost {
     }
     this.#commitComposition();
     event.preventDefault();
-    const replaced = this.#selectionReplacedByKey;
-    this.#selectionReplacedByKey = false;
-    // The IME key already deleted the selection; a delete key must not delete again.
-    if (replaced && (type.startsWith("delete"))) return;
     this.readDOMSelection();
     if (!event.cancelable) this.#blocksToRestore = this.#selectionBlocks();
 
@@ -560,7 +547,6 @@ class View implements EditorView, InputHost {
   }
 
   #onCompositionStart(): void {
-    this.#selectionReplacedByKey = false;
     if (this.isComposing && this.#compositionBlock) {
       // Chromium restarted the composition (no compositionend): it finished the text so far as plain
       // text, but the IME's composition goes on and its final text replaces it. Keep one composition.
@@ -568,26 +554,21 @@ class View implements EditorView, InputHost {
       return;
     }
     this.#commitComposition();
-    // Usually a no-op: the IME's keydown already replaced the selection. Safari has no such keydown.
     this.#compositionBlock = this.prepareComposition();
     this.beginComposition(this.#compositionBlock);
   }
 
   prepareComposition(): BlockId | null {
-    this.#replaceSelection();
-    const after = this.controller.selection;
-    if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
-    return after.head.blockId;
-  }
-
-  /** Like typing a key: a text range or selected blocks (an image, a rule) are deleted. True if it did. */
-  #replaceSelection(): boolean {
     this.readDOMSelection();
     const sel = this.controller.selection;
     const isCaret = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
-    if (isCaret) return false;
-    this.run("deleteSelection");
-    return true;
+    // Like typing a key: a text range or selected blocks (an image, a rule) are replaced by what's
+    // composed. Changing the DOM here makes Chromium restart the composition; #onCompositionStart
+    // handles that restart.
+    if (!isCaret) this.run("deleteSelection");
+    const after = this.controller.selection;
+    if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
+    return after.head.blockId;
   }
 
   beginComposition(blockId: BlockId | null): void {

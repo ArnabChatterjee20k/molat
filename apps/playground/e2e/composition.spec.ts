@@ -89,6 +89,18 @@ test("composing over a selected block replaces it, like typing (Chromium, CDP)",
   expect(ran).toEqual([{ command: "insertText", args: { text: "日本" } }]);
 });
 
+test("an IME key that types nothing (Shift, mode keys) keeps the selection (Chromium, CDP)", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "CDP key events with keyCode 229 are Chromium-only");
+  await select(page, ["p1", 1], ["p1", 3]);
+  const cdp = await page.context().newCDPSession(page);
+  for (const code of ["ShiftLeft", "Lang1", "Convert"]) {
+    await cdp.send("Input.dispatchKeyEvent", { type: "rawKeyDown", windowsVirtualKeyCode: 229, key: "Process", code });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", windowsVirtualKeyCode: 229, key: "Process", code });
+  }
+  expect(await docText(page)).toBe("one\ntwo");
+  expect(await modelSelection(page)).toEqual({ kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p1", offset: 3 } });
+});
+
 test("a cancelled composition leaves the document unchanged (Chromium, CDP)", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "CDP Input.imeSetComposition is Chromium-only");
   await select(page, ["p2", 1]);

@@ -321,7 +321,7 @@ describe("composition (contenteditable)", () => {
     expect([...el.childNodes].map((n) => n.textContent)).toEqual(["ab", "かzz"]);
   });
 
-  it("replaces a selected block on the IME's keydown, before composition starts", () => {
+  it("composes over a selected block when Chromium restarts the composition", () => {
     vi.useFakeTimers();
     const doc: Doc = {
       blocks: [
@@ -332,17 +332,40 @@ describe("composition (contenteditable)", () => {
     };
     const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", keyCode: 229, bubbles: true, cancelable: true }));
-    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", "z"]);
-    expect(controller.selection).toEqual(at("z", 0));
-    expect(view!.selectionFromDOM()).toEqual(at("z", 0));
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", "z"]);
     const z = el.querySelector('[data-block-id="z"]')!;
-    for (const step of ["n", "に", "日本"]) (z.firstChild as Text).data = step + "zz";
-    document.getSelection()!.collapse(z.firstChild!, 2);
-    el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    (z.firstChild as Text).data = "nzz";
+    // Removing the rule made Chromium finish "n" and start over; the IME goes on composing.
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    (z.firstChild as Text).data = "n日本zz";
+    document.getSelection()!.collapse(z.firstChild!, 3);
+    const end = new CompositionEvent("compositionend", { bubbles: true });
+    Object.defineProperty(end, "data", { value: "日本" });
+    el.dispatchEvent(end);
     vi.runAllTimers();
     expect(docText(controller.doc)).toBe("ab\n日本zz");
     expect(controller.calls.map((c) => c.command)).toEqual(["deleteSelection", "insertText"]);
+  });
+
+  it("keeps the selection on an IME keydown that no input follows (Shift, IME mode keys)", () => {
+    const { el, controller } = mount(paragraphs("one"), { kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p1", offset: 3 } });
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", code: "ShiftLeft", keyCode: 229, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", code: "Lang1", keyCode: 229, bubbles: true, cancelable: true }));
+    expect(docText(controller.doc)).toBe("one");
+    expect(controller.calls).toEqual([]);
+  });
+
+  it("restores the DOM after an uncancellable delete that follows an IME keydown (Android)", () => {
+    const { el, controller } = mount(paragraphs("abcdef"), { kind: "text", anchor: { blockId: "p1", offset: 2 }, head: { blockId: "p1", offset: 4 } });
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Unidentified", keyCode: 229, bubbles: true, cancelable: true }));
+    const del = new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: false });
+    el.dispatchEvent(del);
+    // The browser deletes anyway: one more character than the selection.
+    (el.firstElementChild!.firstChild as Text).data = "aef";
+    el.dispatchEvent(new InputEvent("input", { inputType: "deleteContentBackward", bubbles: true }));
+    expect(docText(controller.doc)).toBe("abef");
+    expect(el.textContent).toBe("abef");
   });
 
   it("drops what Chromium committed when it restarts a composition (compositionstart twice)", () => {
@@ -379,7 +402,7 @@ describe("composition (contenteditable)", () => {
     expect(el.textContent).toBe("zz");
   });
 
-  it("doesn't delete twice when a delete key arrives as an IME keydown (Android)", () => {
+  it("deletes a selected block once when a delete key arrives as an IME keydown (Android)", () => {
     const doc: Doc = {
       blocks: [
         { id: "p", type: "paragraph", content: [{ text: "ab" }] },
