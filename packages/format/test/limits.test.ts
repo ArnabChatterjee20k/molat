@@ -83,6 +83,16 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     ["setext headings with blank lines", kb16("a\n=\n\n")],
     ["list items opening a list", kb16("- - x\n")],
     ["lines of 16 nested list markers", kb16(`${"- ".repeat(16)}x\n`)],
+    // Indented four spaces, these are lazy continuation lines of one paragraph, not list items.
+    ["indented list-like lines continuing one paragraph", `a\n${kb16(`    - ${"*_".repeat(499)}\n`)}`],
+    ["unclosed inline comments", kb16("a <!-- ")],
+    ["unclosed instructions", kb16("a <? ")],
+    ["unclosed declarations", kb16("a <!A ")],
+    ["unclosed CDATA", kb16("a <![CDATA[ ")],
+    ["unclosed tags", kb16("<a ")],
+    ["unclosed attribute values", kb16('<a b="')],
+    ["bracket pairs that are not links", kb16("[a]")],
+    ["unclosed definition destinations", kb16("[x]: <")],
     ["indented nested lists", kb16("- a\n  - b\n    - c\n      - d\n")],
     ["reference-like brackets", kb16("[a][")],
     ["[ and ](", kb16("[a](")],
@@ -94,18 +104,49 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     ["table with 2000 columns", `|${"a|".repeat(2000)}\n|${"-|".repeat(2000)}\n|${"b|".repeat(2000)}\n`],
     ["> chains", Array.from({ length: 150 }, (_, i) => `${">".repeat(i)} x`).join("\n")],
     ["list items starting with *", kb16("- *a\n")],
+    ["strong runs between punctuated text", kb16("**b**a! ")],
+    ["escapes between text and brackets", kb16("\\*a] ")],
+    ["punctuated lines of one paragraph", kb16("a!\n")],
+    ["definitions", kb16("[a]: x\n")],
+    ["nested parentheses after brackets", kb16("[a](y(x)")],
+    ["unclosed single-quoted attributes", kb16("<a b='")],
   ])("%s", (_, markdown) => {
     const { result, ms } = timed(() => fromMarkdown(markdown, schema));
     expect(ms).toBeLessThan(budget);
     expect(result.ok || result.error.code).not.toBe("unreadable");
   });
 
-  test("reading time grows linearly: 4x the input takes well under 16x the time", () => {
-    const unit = "a\n=\n- - *_ [a][ ~a\n\n";
-    const at = (size: number) => timed(() => fromMarkdown(unit.repeat(Math.ceil(size / unit.length)), schema)).ms;
-    const ratio = at(32_768) / at(8_192);
-    expect(ratio).toBeLessThan(8);
+  /** `unit` repeated to `size` characters. */
+  const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  /** How much longer reading `unit` repeated to `large` takes than to `small`, after a warm-up. */
+  const growth = (unit: string, small: number, large: number): number => {
+    const read = (size: number) => fromMarkdown(sized(unit, size), schema, { maxLength: large });
+    read(small);
+    let start = performance.now();
+    read(small);
+    const smallMs = performance.now() - start;
+    start = performance.now();
+    const result = read(large);
+    expect(result.ok || result.error.code).not.toBe("unreadable");
+    return (performance.now() - start) / Math.max(smallMs, 1);
+  };
+
+  // One paragraph (or one line) of each shape, 32 KB then 256 KB: 8x the input. Linear reading
+  // takes about 8x the time; quadratic reading takes 64x.
+  test.each([
+    "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
+    "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "](", "[", "a]", "![", "[x]: <", "``a`", "&#", "prose, ",
+  ])("one paragraph of %j grows linearly from 32 KB to 256 KB", (unit) => {
+    expect(growth(unit, 32 * 1024, 256 * 1024)).toBeLessThan(16);
   });
+
+  // Block shapes cost more per character in micromark, so they are measured from 8 KB to 64 KB.
+  test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n`, "- a\n  - b\n    - c\n", "- *a\n", "|a|\n|-|\n", "[a]: x\n", "> > x\n"])(
+    "a document of %j blocks grows linearly from 8 KB to 64 KB",
+    (unit) => {
+      expect(growth(unit, 8 * 1024, 64 * 1024)).toBeLessThan(16);
+    },
+  );
 
   test("a line opening more than maxDepth / 2 containers is too_deep, found before parsing", () => {
     const { result, ms } = timed(() => fromMarkdown(`${"- ".repeat(8_000)}x`, schema));
@@ -139,6 +180,37 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).toContain("<strong>b0</strong>");
     expect(fromMarkdown(markdown, schema)).toEqual({ ok: true, value: d });
+  });
+
+  test("a flat dense paragraph of 256 KB reads (it is not too_deep)", () => {
+    const result = fromMarkdown(kb16("*_").repeat(16), schema);
+    expect(result.ok || result.error).toBe(true);
+  });
+
+  test("openers that can't close or form a link read as text; closed HTML, links, references, code and tasks are kept", () => {
+    const loose = "a <!-- b <? c <!D e <![CDATA[ f <g h [i] [j][k] l] [m ";
+    const brackets = "[i] [j][k] l] [m ".repeat(8);
+    const kept = '<!-- c --> <span data-mark="comment">x_y</span> [l](http://a_b) [r] `[code] <!--` <http://x>';
+    const markdown = `- [ ] task\n\n${loose.repeat(8)}\n\n${brackets}${kept}\n\n[r]: /u\n`;
+    const blocks = unwrap(fromMarkdown(markdown, schema, { createId: countingIds() })).blocks;
+    expect(blocks[0]).toMatchObject({ type: "task_list" });
+    expect(blocks[1]!.content).toEqual([t(loose.repeat(8).trimEnd())]);
+    expect(blocks[2]!.content).toEqual([
+      t(`${brackets} `),
+      t("x_y", "comment"),
+      t(" "),
+      t("l", { type: "link", attrs: { href: "http://a_b" } }),
+      t(" "),
+      t("r", { type: "link", attrs: { href: "/u" } }),
+      t(" "),
+      t("[code] <!--", "code"),
+      t(" "),
+      t("http://x", { type: "link", attrs: { href: "http://x" } }),
+    ]);
+  });
+
+  test("the default maxLength is 256 KiB", () => {
+    expect(fromMarkdown("x".repeat(256 * 1024 + 1), schema)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
   test("maxLength: longer input is too_large, for both readers", () => {

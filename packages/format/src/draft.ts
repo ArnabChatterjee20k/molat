@@ -19,11 +19,11 @@ export interface Draft {
 export interface ReadOptions {
   /** Makes ids for blocks that have none. Defaults to short random ids. Collisions are retried. */
   readonly createId?: () => BlockId;
-  /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 2 MiB. */
+  /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 256 KiB: larger documents should be read in parts, or off the main thread with a larger limit. */
   readonly maxLength?: number;
 }
 
-const defaultMaxLength = 2 * 1024 * 1024;
+const defaultMaxLength = 256 * 1024;
 
 /** How deep readers let a document nest (parsed tree levels); deeper input is a `too_deep` error. */
 export const maxDepth = 200;
