@@ -311,13 +311,7 @@ export class MolatEmbed extends ElementBase {
     const thumbnail = embed.thumbnail ?? embed.image;
     const thumbnailUrl = thumbnail === undefined ? null : this.#imageUrl(thumbnail);
     if (thumbnailUrl !== null) {
-      const image = document.createElement("img");
-      image.className = "thumbnail";
-      image.alt = "";
-      image.loading = "lazy";
-      image.decoding = "async";
-      image.referrerPolicy = "no-referrer";
-      image.src = thumbnailUrl;
+      const image = lazyImage("thumbnail", thumbnailUrl);
       button.append(image);
     }
     const play = document.createElement("span");
@@ -385,14 +379,7 @@ export class MolatEmbed extends ElementBase {
     const image = (className: string, url: string | undefined) => {
       const src = url === undefined ? null : this.#imageUrl(url);
       if (src === null) return null;
-      const element = document.createElement("img");
-      element.className = className;
-      element.alt = "";
-      element.loading = "lazy";
-      element.decoding = "async";
-      element.referrerPolicy = "no-referrer";
-      element.src = src;
-      return element;
+      return lazyImage(className, src);
     };
     const byline = document.createElement("span");
     byline.className = "byline";
@@ -413,4 +400,20 @@ export class MolatEmbed extends ElementBase {
 /** Registers `<molat-embed>` (or `name`) once. Safe to call more than once. */
 export function defineMolatEmbed(name = "molat-embed"): void {
   if (typeof customElements !== "undefined" && customElements.get(name) === undefined) customElements.define(name, class extends MolatEmbed {});
+}
+
+/**
+ * A decorative image that loads when it nears the viewport and sends no referrer. One that fails
+ * (a refused proxy request, a removed upstream image) is taken out, so no broken-image icon shows.
+ */
+function lazyImage(className: string, src: string): HTMLImageElement {
+  const image = document.createElement("img");
+  image.className = className;
+  image.alt = "";
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.referrerPolicy = "no-referrer";
+  image.addEventListener("error", () => image.remove(), { once: true });
+  image.src = src;
+  return image;
 }

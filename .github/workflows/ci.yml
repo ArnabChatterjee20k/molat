@@ -68,13 +68,15 @@ jobs:
         run: npx vitest run apps/server/test/integration
         env:
           MOLAT_TEST_DATABASE_URL: postgres://molat:molat@127.0.0.1:5432/molat
-      - name: Compose server is ready and refuses unauthenticated connections and unfurls
+      - name: Compose server is ready and refuses unauthenticated connections, unfurls and unknown images
         run: |
           curl -fsS http://127.0.0.1:8080/readyz
           status=$(curl -s -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' http://127.0.0.1:8080/collab/smoke)
           test "$status" = 401
           status=$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/unfurl?doc=smoke&url=https%3A%2F%2Fexample.com%2F')
           test "$status" = 401
+          status=$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/image?url=https%3A%2F%2Fexample.com%2Fx.png')
+          test "$status" = 404
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs

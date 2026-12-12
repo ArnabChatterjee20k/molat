@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@molat/elements": "*",
+    "@molat/embeds": "*",
     "@molat/engine": "*",
     "@molat/view": "*"
   },
