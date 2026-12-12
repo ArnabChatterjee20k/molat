@@ -1,6 +1,13 @@
 // SAML 2.0 sign-in as a service provider, built on @node-saml/node-saml.
+import { inflateRawSync } from "node:zlib";
 import { SAML, ValidateInResponseTo, type CacheProvider, type Profile } from "@node-saml/node-saml";
-import { redirect, signInFailed, type RequestHandler, type SignInHooks, type SignInIdentity } from "./sign-in.ts";
+import { DOMParser } from "@xmldom/xmldom";
+import { readCookie, redirect, signInFailed, withCookieCleared, type RequestHandler, type SignInHooks, type SignInIdentity } from "./sign-in.ts";
+
+// Holds the id of the AuthnRequest this browser sent. SameSite=None: the identity provider POSTs cross-site.
+const REQUEST_COOKIE = "__Host-molat-saml-request";
+const REQUEST_COOKIE_ATTRIBUTES = "Path=/; HttpOnly; Secure; SameSite=None";
+const REQUEST_TTL_SECONDS = 600;
 
 export interface SamlSettings {
   /** The identity provider's single sign-on URL (HTTP-Redirect binding). */
@@ -37,8 +44,8 @@ export interface SamlSignIn {
 
 /**
  * SAML sign-in handlers. Every assertion must be signed by a configured certificate, name this service
- * provider as audience, be within its NotBefore / NotOnOrAfter window, answer a request this service
- * provider sent (InResponseTo) and not have been accepted before.
+ * provider as audience, be within its NotBefore / NotOnOrAfter window, answer the request this browser
+ * started (InResponseTo, matched to a cookie) and not have been accepted before.
  */
 export function createSamlSignIn(settings: SamlSettings, options: SamlSignInOptions): SamlSignIn {
   const saml = new SAML({
@@ -61,7 +68,9 @@ export function createSamlSignIn(settings: SamlSettings, options: SamlSignInOpti
 
   const start: RequestHandler = async (request) => {
     try {
-      return redirect(await saml.getAuthorizeUrlAsync("", {}));
+      const url = await saml.getAuthorizeUrlAsync("", {});
+      const requestId = encodeURIComponent(authnRequestId(url));
+      return redirect(url, `${REQUEST_COOKIE}=${requestId}; ${REQUEST_COOKIE_ATTRIBUTES}; Max-Age=${REQUEST_TTL_SECONDS}`);
     } catch (error) {
       options.onError?.(error, request);
       return signInFailed();
@@ -74,17 +83,46 @@ export function createSamlSignIn(settings: SamlSettings, options: SamlSignInOpti
       if (request.method !== "POST") throw new Error("the SAML response must be POSTed");
       const samlResponse = new URLSearchParams(await request.text()).get("SAMLResponse");
       if (!samlResponse) throw new Error("no SAMLResponse in the request body");
+      // Checked before validation, which then proves the signed content answers that same request.
+      const startedRequest = readCookie(request, REQUEST_COOKIE);
+      if (!startedRequest || decodeURIComponent(startedRequest) !== answeredRequestId(samlResponse)) {
+        throw new Error("the SAML response does not answer the request this browser started");
+      }
       const { profile } = await saml.validatePostResponseAsync({ SAMLResponse: samlResponse });
       if (!profile) throw new Error("the SAML response carries no assertion");
       identity = identityOf(profile);
     } catch (error) {
       options.onError?.(error, request);
-      return signInFailed();
+      return withCookieCleared(signInFailed(), REQUEST_COOKIE, REQUEST_COOKIE_ATTRIBUTES);
     }
-    return options.onSignIn(identity, request);
+    return withCookieCleared(await options.onSignIn(identity, request), REQUEST_COOKIE, REQUEST_COOKIE_ATTRIBUTES);
   };
 
   return { start, callback };
+}
+
+/** The ID of the AuthnRequest in an HTTP-Redirect binding URL. */
+function authnRequestId(url: string): string {
+  const encoded = new URL(url).searchParams.get("SAMLRequest");
+  if (!encoded) throw new Error("the sign-in URL carries no SAMLRequest");
+  const id = parseXml(inflateRawSync(Buffer.from(encoded, "base64")).toString("utf8")).getAttribute("ID");
+  if (!id) throw new Error("the AuthnRequest has no ID");
+  return id;
+}
+
+/** The InResponseTo of a base64 SAML Response, read from its root element as node-saml reads it. */
+function answeredRequestId(samlResponse: string): string | undefined {
+  const root = parseXml(Buffer.from(samlResponse, "base64").toString("utf8"));
+  return root.localName === "Response" ? (root.getAttribute("InResponseTo") ?? undefined) : undefined;
+}
+
+function parseXml(xml: string): Element {
+  const fail = (message: string) => {
+    throw new Error(`invalid XML: ${message}`);
+  };
+  const root = new DOMParser({ errorHandler: { warning: () => {}, error: fail, fatalError: fail } }).parseFromString(xml, "text/xml").documentElement;
+  if (!root) throw new Error("invalid XML: no root element");
+  return root as unknown as Element;
 }
 
 function identityOf(profile: Profile): SignInIdentity {

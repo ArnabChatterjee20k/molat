@@ -1,7 +1,7 @@
 // SCIM 2.0 provisioning (RFC 7643, RFC 7644): /Users and /Groups over a storage interface.
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { JsonValue } from "@molat/engine";
-import { contentHash, type AuditLog } from "./audit.ts";
+import { contentHash, type AuditEntry, type AuditLog } from "./audit.ts";
 import type { RequestHandler } from "./sign-in.ts";
 
 export interface ScimMeta {
@@ -35,16 +35,21 @@ export interface ScimEquals {
   readonly value: string;
 }
 
-/** Stored users or groups. Implementations compare `userName` and `displayName` case-insensitively. */
+/**
+ * Stored users or groups. Implementations compare `userName` and `displayName` case-insensitively.
+ * Each change comes with the audit entry that records it: a store writes both or neither (e.g. in one
+ * database transaction), so no change goes unaudited and no audit event describes a change that failed.
+ */
 export interface ScimCollection<T extends { readonly id: string }> {
   get(id: string): Promise<T | undefined>;
   /** Matching resources in a stable order, `startIndex` counted from 1. */
   list(filter: ScimEquals | undefined, page: { readonly startIndex: number; readonly count: number }): Promise<{ readonly total: number; readonly resources: readonly T[] }>;
   /** Stores a new resource. Returns false, storing nothing, when its unique name is taken. */
-  insert(resource: T): Promise<boolean>;
-  /** Replaces a stored resource. Returns false when the id is unknown or the new unique name is taken. */
-  replace(resource: T): Promise<boolean>;
-  remove(id: string): Promise<boolean>;
+  insert(resource: T, audit: AuditEntry): Promise<boolean>;
+  /** Replaces a stored resource. Returns false, storing nothing, when the id is unknown or the new unique name is taken. */
+  replace(resource: T, audit: AuditEntry): Promise<boolean>;
+  /** Returns false, storing nothing, when the id is unknown. */
+  remove(id: string, audit: AuditEntry): Promise<boolean>;
 }
 
 export interface ScimStore {
@@ -52,18 +57,25 @@ export interface ScimStore {
   readonly groups: ScimCollection<ScimGroup>;
 }
 
-/** Users and groups held in memory, for tests and development. */
+/** Users and groups held in memory, for tests and development. Changes are recorded in `audit` when given. */
 export class InMemoryScimStore implements ScimStore {
-  readonly users = new InMemoryCollection<ScimUser>((user) => user.userName);
-  readonly groups = new InMemoryCollection<ScimGroup>((group) => group.displayName);
+  readonly users: ScimCollection<ScimUser>;
+  readonly groups: ScimCollection<ScimGroup>;
+
+  constructor(audit?: AuditLog) {
+    this.users = new InMemoryCollection<ScimUser>((user) => user.userName, audit);
+    this.groups = new InMemoryCollection<ScimGroup>((group) => group.displayName, audit);
+  }
 }
 
 class InMemoryCollection<T extends { readonly id: string }> implements ScimCollection<T> {
   readonly #items = new Map<string, T>();
   readonly #uniqueName: (item: T) => string;
+  readonly #audit: AuditLog | undefined;
 
-  constructor(uniqueName: (item: T) => string) {
+  constructor(uniqueName: (item: T) => string, audit: AuditLog | undefined) {
     this.#uniqueName = uniqueName;
+    this.#audit = audit;
   }
 
   async get(id: string): Promise<T | undefined> {
@@ -75,20 +87,34 @@ class InMemoryCollection<T extends { readonly id: string }> implements ScimColle
     return { total: matches.length, resources: matches.slice(page.startIndex - 1, page.startIndex - 1 + page.count) };
   }
 
-  async insert(item: T): Promise<boolean> {
+  async insert(item: T, audit: AuditEntry): Promise<boolean> {
     if (this.#items.has(item.id) || this.#isNameTaken(item)) return false;
-    this.#items.set(item.id, item);
-    return true;
+    return this.#write(item.id, item, audit);
   }
 
-  async replace(item: T): Promise<boolean> {
+  async replace(item: T, audit: AuditEntry): Promise<boolean> {
     if (!this.#items.has(item.id) || this.#isNameTaken(item)) return false;
-    this.#items.set(item.id, item);
-    return true;
+    return this.#write(item.id, item, audit);
   }
 
-  async remove(id: string): Promise<boolean> {
-    return this.#items.delete(id);
+  async remove(id: string, audit: AuditEntry): Promise<boolean> {
+    if (!this.#items.has(id)) return false;
+    return this.#write(id, undefined, audit);
+  }
+
+  /** Applies the change, then records it; undoes the change if recording fails. */
+  async #write(id: string, item: T | undefined, audit: AuditEntry): Promise<boolean> {
+    const previous = this.#items.get(id);
+    if (item) this.#items.set(id, item);
+    else this.#items.delete(id);
+    try {
+      await this.#audit?.append(audit);
+    } catch (error) {
+      if (previous) this.#items.set(id, previous);
+      else this.#items.delete(id);
+      throw error;
+    }
+    return true;
   }
 
   #isNameTaken(item: T): boolean {
@@ -110,8 +136,6 @@ export interface ScimHandlerOptions {
   readonly bearerToken: string;
   /** Where the handler is mounted, e.g. `https://molat.example.com/scim/v2`. Used for paths and `meta.location`. */
   readonly baseUrl: string;
-  /** When given, every change is recorded with the actor `{ kind: "system", id: "scim" }`. */
-  readonly audit?: AuditLog;
   readonly clock?: () => Date;
 }
 
@@ -225,6 +249,7 @@ const users: ResourceKind<ScimUser> = {
       for (const [key, change] of Object.entries(objectOf(value, "value"))) users.applyPatch(attributes, { op, path: key, value: change });
       return;
     }
+    path = path.startsWith(SCHEMA.user + ":") ? path.slice(SCHEMA.user.length + 1) : path;
     if (op === "remove" && path === "active") throw invalidValue("active cannot be removed; set it to false");
     const emailOfType = /^emails\[type eq "([^"]*)"\](\.value)?$/.exec(path);
     if (emailOfType || path === "emails") {
@@ -232,9 +257,9 @@ const users: ResourceKind<ScimUser> = {
       return;
     }
     const [head, sub, ...more] = path.split(".");
-    if (!head || more.length > 0 || !USER_PATHS.includes(head) || (sub && (head !== "name" || !NAME_PARTS.includes(sub)))) {
-      throw new ScimError(400, `cannot patch ${path}`, "invalidPath");
-    }
+    // Attributes Molat does not keep (title, phoneNumbers, the enterprise extension...) are ignored, so a
+    // batch that also changes `active` still applies.
+    if (!head || more.length > 0 || !USER_PATHS.includes(head) || (sub && (head !== "name" || !NAME_PARTS.includes(sub)))) return;
     if (sub) {
       const name = { ...(attributes["name"] as Record<string, unknown> | undefined) };
       if (op === "remove") delete name[sub];
@@ -286,9 +311,8 @@ const groups: ResourceKind<ScimGroup> = {
       attributes[path] = value;
     } else if (path === "externalId") {
       delete attributes[path];
-    } else {
-      throw new ScimError(400, `cannot ${op} ${path}`, "invalidPath");
     }
+    // Other attributes are not kept, and are ignored like the user attributes above.
   },
   present(group, base) {
     return { schemas: [SCHEMA.group], ...group, meta: { ...group.meta, location: `${base.href}/Groups/${encodeURIComponent(group.id)}` } };
@@ -312,8 +336,8 @@ async function list<T extends { readonly id: string; readonly meta: ScimMeta }>(
 async function create<T extends { readonly id: string; readonly meta: ScimMeta }>(kind: ResourceKind<T>, body: Record<string, unknown>, context: Context): Promise<Response> {
   const now = context.clock().toISOString();
   const resource = kind.fromBody(body, crypto.randomUUID(), { resourceType: kind.resourceType, created: now, lastModified: now });
-  if (!(await kind.collection(context.options.store).insert(resource))) throw new ScimError(409, `a ${kind.resourceType} with that name exists`, "uniqueness");
-  await record(context, `scim.${kind.resourceType.toLowerCase()}.create`, resource.id, undefined, resource);
+  const audit = await auditEntry(context, `scim.${kind.resourceType.toLowerCase()}.create`, resource.id, undefined, resource);
+  if (!(await kind.collection(context.options.store).insert(resource, audit))) throw new ScimError(409, `a ${kind.resourceType} with that name exists`, "uniqueness");
   const presented = kind.present(resource, context.base);
   const response = scimJson(201, presented);
   response.headers.set("location", (presented["meta"] as { location: string }).location);
@@ -330,30 +354,29 @@ async function patch<T extends { readonly id: string; readonly meta: ScimMeta }>
   const { id: _id, meta: _meta, ...attributes } = structuredClone(before) as Record<string, unknown>;
   for (const raw of operations) kind.applyPatch(attributes, patchOperationOf(raw));
   const after = kind.fromBody(attributes, before.id, { ...before.meta, lastModified: context.clock().toISOString() });
-  if (!(await collection.replace(after))) throw new ScimError(409, `a ${kind.resourceType} with that name exists`, "uniqueness");
-  await record(context, `scim.${kind.resourceType.toLowerCase()}.update`, id, before, after);
+  const audit = await auditEntry(context, `scim.${kind.resourceType.toLowerCase()}.update`, id, before, after);
+  if (!(await collection.replace(after, audit))) throw new ScimError(409, `a ${kind.resourceType} with that name exists`, "uniqueness");
   return scimJson(200, kind.present(after, context.base));
 }
 
 async function remove<T extends { readonly id: string; readonly meta: ScimMeta }>(kind: ResourceKind<T>, id: string, context: Context): Promise<Response> {
   const collection = kind.collection(context.options.store);
   const before = await found(collection, id);
-  if (!(await collection.remove(id))) throw new ScimError(404, `${kind.resourceType} ${id} not found`);
-  await record(context, `scim.${kind.resourceType.toLowerCase()}.delete`, id, before, undefined);
+  const audit = await auditEntry(context, `scim.${kind.resourceType.toLowerCase()}.delete`, id, before, undefined);
+  if (!(await collection.remove(id, audit))) throw new ScimError(404, `${kind.resourceType} ${id} not found`);
   return new Response(null, { status: 204 });
 }
 
-async function record(context: Context, action: string, id: string, before: object | undefined, after: object | undefined): Promise<void> {
-  const { audit } = context.options;
-  if (!audit) return;
-  await audit.append({
+/** The audit entry for a SCIM change, made by the actor `{ kind: "system", id: "scim" }`. */
+async function auditEntry(context: Context, action: string, id: string, before: object | undefined, after: object | undefined): Promise<AuditEntry> {
+  return {
     actor: { kind: "system", id: "scim" },
     action,
     resource: { kind: action.split(".")[1]!, id },
     ...(before ? { beforeHash: await contentHash(before as JsonValue) } : {}),
     ...(after ? { afterHash: await contentHash(after as JsonValue) } : {}),
     requestId: context.requestId,
-  });
+  };
 }
 
 function decodedId(raw: string): string {

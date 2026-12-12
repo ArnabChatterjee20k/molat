@@ -37,7 +37,7 @@ async function auditActions(): Promise<string[]> {
 
 beforeEach(() => {
   audit = new InMemoryAuditLog();
-  scim = createScimHandler({ store: new InMemoryScimStore(), bearerToken: TOKEN, baseUrl: BASE, audit, clock: () => new Date("2026-12-12T10:00:00Z") });
+  scim = createScimHandler({ store: new InMemoryScimStore(audit), bearerToken: TOKEN, baseUrl: BASE, clock: () => new Date("2026-12-12T10:00:00Z") });
 });
 
 describe("SCIM authentication", () => {
@@ -171,11 +171,30 @@ describe("SCIM /Users", () => {
     expect(user["displayName"]).toBeUndefined();
   });
 
-  it("refuses a patch that would leave the user invalid or names an unknown path", async () => {
+  it("deactivates a user from a Microsoft Entra batch that also sets attributes Molat does not keep", async () => {
+    const { id } = await createUser("ana@example.test", { emails: [{ value: "ana@old.example.test", type: "work", primary: true }] });
+    const response = await call("PATCH", `/Users/${id}`, {
+      schemas: [PATCH_OP],
+      Operations: [
+        { op: "Replace", path: "title", value: "Engineer" },
+        { op: "Replace", path: 'emails[type eq "work"].value', value: "ana@example.test" },
+        { op: "Add", path: 'phoneNumbers[type eq "work"].value', value: "+1 555 0100" },
+        { op: "Replace", path: "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", value: "R&D" },
+        { op: "Add", value: { "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": { manager: { value: "u9" } } } },
+        { op: "Replace", path: "urn:ietf:params:scim:schemas:core:2.0:User:displayName", value: "Ana S." },
+        { op: "Replace", path: "active", value: "False" },
+      ],
+    });
+    expect(response.status).toBe(200);
+    const user = await json(response);
+    expect(user).toMatchObject({ active: false, displayName: "Ana S.", emails: [{ value: "ana@example.test", type: "work", primary: true }] });
+    expect(Object.keys(user).sort()).toEqual(["active", "displayName", "emails", "id", "meta", "schemas", "userName"]);
+  });
+
+  it("refuses a patch that would leave the user invalid", async () => {
     const { id } = await createUser("ana@example.test");
     const cases = [
       { body: { schemas: [PATCH_OP], Operations: [{ op: "remove", path: "userName" }] }, scimType: "invalidValue" },
-      { body: { schemas: [PATCH_OP], Operations: [{ op: "replace", path: "password", value: "x" }] }, scimType: "invalidPath" },
       { body: { schemas: [PATCH_OP], Operations: [{ op: "move", path: "active" }] }, scimType: "invalidValue" },
       { body: { Operations: [{ op: "replace", path: "active", value: false }] }, scimType: "invalidValue" },
     ];
@@ -206,6 +225,40 @@ describe("SCIM /Users", () => {
     expect((await call("GET", "/Schemas")).status).toBe(404);
     expect((await call("GET", "/Users/a/b")).status).toBe(404);
     expect((await call("PUT", "/Users/a", {})).status).toBe(405);
+  });
+
+  it("stores no change whose audit event could not be written", async () => {
+    const failingAudit = { append: async () => Promise.reject(new Error("audit storage is down")), list: audit.list.bind(audit) };
+    const store = new InMemoryScimStore(failingAudit);
+    const handler = createScimHandler({ store, bearerToken: TOKEN, baseUrl: BASE });
+    const request = (method: string, path: string, body?: unknown) =>
+      handler(new Request(BASE + path, { method, headers: { authorization: `Bearer ${TOKEN}` }, ...(body ? { body: JSON.stringify(body) } : {}) }));
+
+    await expect(request("POST", "/Users", { userName: "ana@example.test" })).rejects.toThrow("audit storage is down");
+    expect((await store.users.list(undefined, { startIndex: 1, count: 10 })).total).toBe(0);
+  });
+
+  it("restores a user when the audit event for its update or deletion could not be written", async () => {
+    const entries: unknown[] = [];
+    let isAuditDown = false;
+    const store = new InMemoryScimStore({
+      append: async (entry) => {
+        if (isAuditDown) throw new Error("audit storage is down");
+        entries.push(entry);
+        return { ...entry, id: "e", time: "t" };
+      },
+      list: audit.list.bind(audit),
+    });
+    const handler = createScimHandler({ store, bearerToken: TOKEN, baseUrl: BASE });
+    const request = (method: string, path: string, body?: unknown) =>
+      handler(new Request(BASE + path, { method, headers: { authorization: `Bearer ${TOKEN}` }, ...(body ? { body: JSON.stringify(body) } : {}) }));
+    const { id } = (await (await request("POST", "/Users", { userName: "ana@example.test" })).json()) as { id: string };
+
+    isAuditDown = true;
+    await expect(request("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "replace", path: "active", value: false }] })).rejects.toThrow();
+    await expect(request("DELETE", `/Users/${id}`)).rejects.toThrow();
+    expect(await store.users.get(id)).toMatchObject({ active: true });
+    expect(entries).toHaveLength(1);
   });
 
   it("records each change in the audit log with before and after hashes", async () => {

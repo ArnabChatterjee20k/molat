@@ -93,6 +93,7 @@ class MockIssuer {
       exp: now + 300,
       nonce: grant.nonce,
       email: "ana@example.test",
+      email_verified: true,
       name: "Ana",
       ...this.next.claims,
     })
@@ -157,6 +158,18 @@ describe("OIDC sign-in", () => {
     expect(response.status).toBe(303);
     expect(h.identities).toEqual([expect.objectContaining({ protocol: "oidc", issuer: h.issuer.issuer, subject: "user-42", email: "ana@example.test", name: "Ana" })]);
     expect(response.headers.getSetCookie().some((c) => c.startsWith("__Host-molat-oidc-state=;") && c.includes("Max-Age=0"))).toBe(true);
+  });
+
+  it("leaves out an email the provider has not verified, keeping it in the raw claims", async () => {
+    const h = await harness();
+    h.issuer.next = { claims: { email_verified: false } };
+    expect((await signInOnce(h)).response.status).toBe(303);
+    h.issuer.next = { claims: { email_verified: undefined } };
+    expect((await signInOnce(h)).response.status).toBe(303);
+    for (const identity of h.identities) {
+      expect(identity.email).toBeUndefined();
+      expect(identity.claims["email"]).toBe("ana@example.test");
+    }
   });
 
   it("sends a state cookie bound to the browser, HttpOnly, Secure and SameSite=Lax", async () => {

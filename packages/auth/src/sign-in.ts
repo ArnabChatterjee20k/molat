@@ -7,6 +7,11 @@ export interface SignInIdentity {
   readonly issuer: string;
   /** Stable id of the person at that provider (OIDC `sub`, SAML NameID). */
   readonly subject: string;
+  /**
+   * An email address the provider vouches for: with OIDC only when `email_verified` is true; with SAML the
+   * address the identity provider asserted. Map users by `issuer` + `subject`; matching an existing user
+   * by email is safe only with an identity provider the workspace trusts for that domain.
+   */
   readonly email?: string;
   readonly name?: string;
   /** Every claim or attribute the provider sent, for group or role mapping. */
@@ -31,6 +36,13 @@ export function redirect(location: string, cookie?: string): Response {
   const headers = new Headers({ location, "cache-control": "no-store" });
   if (cookie) headers.append("set-cookie", cookie);
   return new Response(null, { status: 302, headers });
+}
+
+/** A copy of `response` that also deletes the cookie `name`, set earlier with the same `attributes`. */
+export function withCookieCleared(response: Response, name: string, attributes: string): Response {
+  const copy = new Response(response.body, response);
+  copy.headers.append("set-cookie", `${name}=; ${attributes}; Max-Age=0`);
+  return copy;
 }
 
 export function readCookie(request: Request, name: string): string | undefined {

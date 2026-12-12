@@ -78,10 +78,10 @@ function signAssertion(xml: string, signer: SigningIdentity): string {
   return signature.getSignedXml();
 }
 
-function post(xml: string): Request {
+function post(xml: string, cookie?: string): Request {
   return new Request(ACS, {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
+    headers: { "content-type": "application/x-www-form-urlencoded", ...(cookie ? { cookie } : {}) },
     body: new URLSearchParams({ SAMLResponse: Buffer.from(xml).toString("base64") }).toString(),
   });
 }
@@ -99,6 +99,10 @@ interface Harness {
   readonly errors: Error[];
   /** Starts a sign-in and returns the id of the AuthnRequest sent to the identity provider. */
   requestId(): Promise<string>;
+  /** The request cookie the last started sign-in set, as the browser sends it back. */
+  cookie: string | undefined;
+  /** Posts a response from the browser that started the last sign-in. */
+  post(xml: string): Promise<Response>;
   lastError(): string;
 }
 
@@ -115,13 +119,16 @@ function harness(): Harness {
       },
     },
   );
-  return {
+  const h: Harness = {
     signIn,
     identities,
     errors,
+    cookie: undefined,
+    post: (xml) => signIn.callback(post(xml, h.cookie)),
     async requestId() {
       const started = await signIn.start(new Request("https://app.example.test/auth/saml/start"));
       expect(started.status).toBe(302);
+      h.cookie = started.headers.getSetCookie()[0]!.split(";")[0]!;
       const location = new URL(started.headers.get("location")!);
       expect(location.origin + location.pathname).toBe("https://idp.example.test/sso");
       const authnRequest = inflateRawSync(Buffer.from(location.searchParams.get("SAMLRequest")!, "base64")).toString("utf8");
@@ -129,12 +136,13 @@ function harness(): Harness {
     },
     lastError: () => String(errors.at(-1)?.message),
   };
+  return h;
 }
 
 describe("SAML sign-in", () => {
   it("signs in with a signed assertion that answers our request", async () => {
     const h = harness();
-    const response = await h.signIn.callback(post(signAssertion(responseXml({ inResponseTo: await h.requestId() }), idp)));
+    const response = await h.post((signAssertion(responseXml({ inResponseTo: await h.requestId() }), idp)));
     expect(h.errors).toEqual([]);
     expect(response.status).toBe(303);
     expect(h.identities).toEqual([
@@ -147,20 +155,20 @@ describe("SAML sign-in", () => {
     const signed = signAssertion(responseXml({ inResponseTo: await h.requestId() }), idp);
     const tampered = signed.replace(">ana@example.test</saml:NameID>", ">ben@example.test</saml:NameID>");
     expect(tampered).not.toBe(signed);
-    expect((await h.signIn.callback(post(tampered))).status).toBe(400);
+    expect((await h.post((tampered))).status).toBe(400);
     expect(h.lastError()).toMatch(/signature/i);
     expect(h.identities).toEqual([]);
   });
 
   it("refuses an unsigned assertion", async () => {
     const h = harness();
-    expect((await h.signIn.callback(post(responseXml({ inResponseTo: await h.requestId() })))).status).toBe(400);
+    expect((await h.post((responseXml({ inResponseTo: await h.requestId() })))).status).toBe(400);
     expect(h.lastError()).toMatch(/signature/i);
   });
 
   it("refuses an assertion signed by another key", async () => {
     const h = harness();
-    expect((await h.signIn.callback(post(signAssertion(responseXml({ inResponseTo: await h.requestId() }), stranger)))).status).toBe(400);
+    expect((await h.post((signAssertion(responseXml({ inResponseTo: await h.requestId() }), stranger)))).status).toBe(400);
     expect(h.lastError()).toMatch(/signature/i);
   });
 
@@ -170,57 +178,87 @@ describe("SAML sign-in", () => {
     const signed = signAssertion(responseXml({ inResponseTo: id }), idp);
     const injected = /<saml:Assertion[\s\S]*<\/saml:Assertion>/.exec(responseXml({ inResponseTo: id, nameId: "ben@example.test" }))![0];
     const wrapped = signed.replace("</samlp:Response>", injected + "</samlp:Response>");
-    expect((await h.signIn.callback(post(wrapped))).status).toBe(400);
+    expect((await h.post((wrapped))).status).toBe(400);
     expect(h.identities).toEqual([]);
   });
 
   it("refuses an assertion for another audience", async () => {
     const h = harness();
     const xml = signAssertion(responseXml({ inResponseTo: await h.requestId(), audience: "https://other.example.test" }), idp);
-    expect((await h.signIn.callback(post(xml))).status).toBe(400);
+    expect((await h.post((xml))).status).toBe(400);
     expect(h.lastError()).toMatch(/audience/i);
   });
 
   it("refuses an assertion whose subject confirmation is past its NotOnOrAfter", async () => {
     const h = harness();
     const xml = signAssertion(responseXml({ inResponseTo: await h.requestId(), notOnOrAfter: new Date(Date.now() - 1000) }), idp);
-    expect((await h.signIn.callback(post(xml))).status).toBe(400);
+    expect((await h.post((xml))).status).toBe(400);
     expect(h.lastError()).toMatch(/No valid subject confirmation/);
   });
 
   it("refuses an assertion whose conditions are past their NotOnOrAfter", async () => {
     const h = harness();
     const xml = signAssertion(responseXml({ inResponseTo: await h.requestId(), conditionsNotOnOrAfter: new Date(Date.now() - 1000) }), idp);
-    expect((await h.signIn.callback(post(xml))).status).toBe(400);
+    expect((await h.post((xml))).status).toBe(400);
     expect(h.lastError()).toMatch(/SAML assertion expired/);
   });
 
   it("refuses an assertion from another issuer, even signed with the right key", async () => {
     const h = harness();
     const xml = signAssertion(responseXml({ inResponseTo: await h.requestId(), issuer: "https://other-idp.example.test" }), idp);
-    expect((await h.signIn.callback(post(xml))).status).toBe(400);
+    expect((await h.post((xml))).status).toBe(400);
     expect(h.lastError()).toMatch(/issuer/i);
   });
 
-  it("refuses a response to a request we did not send", async () => {
+  it("refuses a response to a request we did not send, even with a matching cookie", async () => {
     const h = harness();
+    h.cookie = "__Host-molat-saml-request=_never-sent";
     const xml = signAssertion(responseXml({ inResponseTo: "_never-sent" }), idp);
-    expect((await h.signIn.callback(post(xml))).status).toBe(400);
+    expect((await h.post((xml))).status).toBe(400);
     expect(h.lastError()).toMatch(/InResponseTo/);
   });
 
   it("refuses a response with no InResponseTo", async () => {
     const h = harness();
-    expect((await h.signIn.callback(post(signAssertion(responseXml({}), idp)))).status).toBe(400);
-    expect(h.lastError()).toMatch(/InResponseTo/);
+    await h.requestId();
+    expect((await h.post((signAssertion(responseXml({}), idp)))).status).toBe(400);
+    expect(h.lastError()).toMatch(/request this browser started/);
   });
 
   it("accepts each response once", async () => {
     const h = harness();
     const xml = signAssertion(responseXml({ inResponseTo: await h.requestId() }), idp);
-    expect((await h.signIn.callback(post(xml))).status).toBe(303);
-    expect((await h.signIn.callback(post(xml))).status).toBe(400);
+    expect((await h.post((xml))).status).toBe(303);
+    expect((await h.post((xml))).status).toBe(400);
     expect(h.identities).toHaveLength(1);
+  });
+
+  it("sets a request cookie the cross-site POST can carry, and clears it after sign-in", async () => {
+    const h = harness();
+    const id = await h.requestId();
+    expect(h.cookie).toBe(`__Host-molat-saml-request=${encodeURIComponent(id)}`);
+    const started = await h.signIn.start(new Request("https://app.example.test/auth/saml/start"));
+    expect(started.headers.getSetCookie()[0]).toMatch(/; Path=\/; HttpOnly; Secure; SameSite=None; Max-Age=600$/);
+    const response = await h.post(signAssertion(responseXml({ inResponseTo: id }), idp));
+    expect(response.headers.getSetCookie()).toContain("__Host-molat-saml-request=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0");
+  });
+
+  it("refuses a valid response posted from a browser without the request cookie", async () => {
+    const h = harness();
+    const xml = signAssertion(responseXml({ inResponseTo: await h.requestId() }), idp);
+    expect((await h.signIn.callback(post(xml))).status).toBe(400);
+    expect(h.lastError()).toMatch(/request this browser started/);
+    expect(h.identities).toEqual([]);
+    // Nothing was used up: the browser that started the sign-in can still finish it.
+    expect((await h.post(xml)).status).toBe(303);
+  });
+
+  it("refuses a valid response posted with another sign-in's request cookie", async () => {
+    const h = harness();
+    const xml = signAssertion(responseXml({ inResponseTo: await h.requestId() }), idp);
+    await h.requestId(); // this browser started a different sign-in
+    expect((await h.post(xml)).status).toBe(400);
+    expect(h.lastError()).toMatch(/request this browser started/);
   });
 
   it("refuses a callback without a SAMLResponse", async () => {

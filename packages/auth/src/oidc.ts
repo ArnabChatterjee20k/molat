@@ -1,6 +1,6 @@
 // OpenID Connect sign-in: authorization code flow with PKCE, built on openid-client.
 import * as client from "openid-client";
-import { readCookie, redirect, signInFailed, type RequestHandler, type SignInHooks, type SignInIdentity } from "./sign-in.ts";
+import { readCookie, redirect, signInFailed, withCookieCleared, type RequestHandler, type SignInHooks, type SignInIdentity } from "./sign-in.ts";
 
 export interface OidcSettings {
   /** The provider's issuer URL. Its `/.well-known/openid-configuration` is read on first use. */
@@ -63,6 +63,7 @@ export interface OidcSignIn {
 }
 
 const STATE_COOKIE = "__Host-molat-oidc-state";
+const STATE_COOKIE_ATTRIBUTES = "Path=/; HttpOnly; Secure; SameSite=Lax";
 const PENDING_TTL_SECONDS = 600;
 
 /**
@@ -96,7 +97,7 @@ export function createOidcSignIn(settings: OidcSettings, options: OidcSignInOpti
         code_challenge: await client.calculatePKCECodeChallenge(codeVerifier),
         code_challenge_method: "S256",
       });
-      return redirect(url.href, `${STATE_COOKIE}=${state}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${PENDING_TTL_SECONDS}`);
+      return redirect(url.href, `${STATE_COOKIE}=${state}; ${STATE_COOKIE_ATTRIBUTES}; Max-Age=${PENDING_TTL_SECONDS}`);
     } catch (error) {
       options.onError?.(error, request);
       return signInFailed();
@@ -126,15 +127,16 @@ export function createOidcSignIn(settings: OidcSettings, options: OidcSignInOpti
         protocol: "oidc",
         issuer: claims.iss,
         subject: claims.sub,
-        ...(typeof claims.email === "string" ? { email: claims.email } : {}),
+        // Only an address the provider has verified; the raw claims keep the rest.
+        ...(typeof claims.email === "string" && claims.email_verified === true ? { email: claims.email } : {}),
         ...(typeof claims.name === "string" ? { name: claims.name } : {}),
         claims,
       };
     } catch (error) {
       options.onError?.(error, request);
-      return withCookieCleared(signInFailed());
+      return withCookieCleared(signInFailed(), STATE_COOKIE, STATE_COOKIE_ATTRIBUTES);
     }
-    return withCookieCleared(await options.onSignIn(identity, request));
+    return withCookieCleared(await options.onSignIn(identity, request), STATE_COOKIE, STATE_COOKIE_ATTRIBUTES);
   };
 
   return { start, callback };
@@ -152,10 +154,4 @@ async function discover(settings: OidcSettings, customFetch: typeof fetch | unde
   );
   client.enableNonRepudiationChecks(config);
   return config;
-}
-
-function withCookieCleared(response: Response): Response {
-  const copy = new Response(response.body, response);
-  copy.headers.append("set-cookie", `${STATE_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`);
-  return copy;
 }
