@@ -1,0 +1,73 @@
+// What layout hands to the writer: things to paint, in points, positioned on the page.
+import type { FaceChoice } from "../fonts/faces.ts";
+
+/** A color as red, green, blue, each 0–1. */
+export type Rgb = readonly [number, number, number];
+
+/** Where a link goes: a web address, or a block of this document. */
+export type LinkTarget = { readonly uri: string } | { readonly blockId: string };
+
+/**
+ * One thing to paint. `y` and `baseline` count down from the top of the fragment it belongs to; `x` is from the page's
+ * left edge. `isArtifact` marks decoration (backgrounds, rules, underlines) that the document's structure leaves out.
+ */
+export type Paint =
+  | { readonly kind: "text"; readonly x: number; readonly baseline: number; readonly size: number; readonly choice: FaceChoice; readonly text: string; readonly color: Rgb; readonly isArtifact: boolean }
+  | { readonly kind: "rect"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly color: Rgb; readonly isArtifact: boolean }
+  | { readonly kind: "ellipse"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly color: Rgb; readonly isFilled: boolean; readonly isArtifact: boolean }
+  | { readonly kind: "line"; readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number; readonly width: number; readonly color: Rgb; readonly isArtifact: boolean }
+  | { readonly kind: "path"; readonly points: readonly (readonly [number, number])[]; readonly width: number; readonly color: Rgb; readonly isArtifact: boolean }
+  | { readonly kind: "box"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly lineWidth: number; readonly color: Rgb; readonly isArtifact: boolean }
+  | { readonly kind: "image"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly image: number; readonly isArtifact: boolean };
+
+const hex = (value: string): Rgb => [
+  parseInt(value.slice(0, 2), 16) / 255,
+  parseInt(value.slice(2, 4), 16) / 255,
+  parseInt(value.slice(4, 6), 16) / 255,
+];
+
+export const colors = {
+  text: hex("1f2328"),
+  muted: hex("57606a"),
+  link: hex("0b57d0"),
+  rule: hex("d0d7de"),
+  quoteBar: hex("d0d7de"),
+  codeBackground: hex("f3f4f6"),
+  inlineCodeBackground: hex("eceef1"),
+  checkbox: hex("57606a"),
+} as const;
+
+/** Named highlight colors (Word's set and the usual CSS names), lighter so text stays readable on them. */
+const namedHighlights: Readonly<Record<string, string>> = {
+  yellow: "fff3a3",
+  green: "c8f0c0",
+  cyan: "c4f1f5",
+  magenta: "f7c6f2",
+  blue: "c9dcff",
+  red: "ffc9c9",
+  darkblue: "9db4e8",
+  darkcyan: "93d3d8",
+  darkgreen: "a3d39c",
+  darkmagenta: "d9a3d4",
+  darkred: "e5a3a3",
+  darkyellow: "e0d38a",
+  darkgray: "b8b8b8",
+  lightgray: "e4e4e4",
+  gray: "d6d6d6",
+  orange: "ffd8a8",
+  purple: "e0c8ff",
+  pink: "ffd1e6",
+  black: "bdbdbd",
+  white: "ffffff",
+};
+
+/** A highlight mark's color: `#rgb`, `#rrggbb`, or a name; anything else is yellow. */
+export function highlightColor(color: unknown): Rgb {
+  if (typeof color === "string") {
+    const value = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i.exec(color.trim())?.[1];
+    if (value) return hex(value.length === 3 ? [...value].map((c) => c + c).join("") : value);
+    const named = namedHighlights[color.trim().toLowerCase()];
+    if (named) return hex(named);
+  }
+  return hex(namedHighlights.yellow!);
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyTransaction, createState, redo, runCommand, undo } from "../src/index.ts";
 import type { Actor, EditorState, Operation } from "../src/index.ts";
+import { replay } from "../src/commands.ts";
 import { parse, render } from "./doc-text.ts";
 
 const ann: Actor = { kind: "user", id: "ann" };
@@ -322,5 +323,23 @@ describe("undo of a step nothing touched, after others undid their own edits", (
     state = must(undo(state, agent, { time: 2000 })).state;
     state = must(undo(state, ann, { time: 3000 })).state;
     expect(show(state)).toBe("<p>abcde|fghij</p>");
+  });
+});
+
+describe("the caret after text that undo or redo puts back (#200, #201)", () => {
+  // The user types b after 0123 and the agent C after it; the caret goes to the end. The user
+  // undoes, the agent undoes its C, and the user redoes: the caret was after b, so it comes back
+  // after b, on the direct path and when mapping through everything alike.
+  it.each(["auto", "mapped"] as const)("redo puts the caret after the restored text when its other neighbour is gone (%s)", (path) => {
+    let state = stateOf("<p>0123|</p>");
+    state = type(state, "b", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 5, inlines: [{ text: "C" }] }], actor: agent }, { time: 100 })).state;
+    const end = { blockId: "b1", offset: 6 };
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: end, head: end } })).state;
+    state = must(undo(state, ann, { time: 1000 })).state;
+    state = must(undo(state, agent, { time: 2000 })).state;
+    expect(show(state)).toBe("<p>0123|</p>");
+    state = must(replay(state, ann, "redo", { time: 3000 }, path)).state;
+    expect(show(state)).toBe("<p>0123b|</p>");
   });
 });

@@ -1,31 +1,19 @@
 "use client";
 import "@molat/elements";
 import type {} from "@molat/elements/react";
-import type { Doc, EditorChange, EditorController } from "@molat/engine";
+import type { Doc } from "@molat/engine";
 
-interface Props {
-  controller: EditorController;
-  onChange?: (change: EditorChange) => void;
-  onDocChange?: (doc: Doc) => void;
-}
-
-// React 19 doesn't set properties or add `on…` listeners on a custom element it hydrates,
-// so a server-rendered editor gets them from a ref callback, which runs after hydration too.
-export function ServerRenderedEditor({ controller, onChange, onDocChange }: Props) {
+// React 19 doesn't set properties or add `on…` listeners on an element it hydrates, so a ref callback does both.
+export function ServerRenderedEditor({ doc, onDocChange }: { doc: Doc; onDocChange?: (doc: Doc) => void }) {
   return (
     <molat-editor
       aria-label="Document"
       ref={(editor) => {
         if (!editor) return;
-        editor.controller = controller;
-        const change = (event: CustomEvent<EditorChange>) => onChange?.(event.detail);
-        const docChange = (event: CustomEvent<{ readonly doc: Doc }>) => onDocChange?.(event.detail.doc);
-        editor.addEventListener("molat-change", change);
-        editor.addEventListener("molat-doc-change", docChange);
-        return () => {
-          editor.removeEventListener("molat-change", change);
-          editor.removeEventListener("molat-doc-change", docChange);
-        };
+        editor.doc = doc;
+        const listener = (event: CustomEvent<{ readonly doc: Doc }>) => onDocChange?.(event.detail.doc);
+        editor.addEventListener("molat-doc-change", listener);
+        return () => editor.removeEventListener("molat-doc-change", listener);
       }}
     />
   );

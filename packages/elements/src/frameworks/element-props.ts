@@ -1,6 +1,6 @@
 // What each Molat element takes as properties and fires as events, for the framework typings
 // beside this file. Types only: nothing here runs.
-import type { Actor, EditorController } from "@molat/engine";
+import type { Actor, Doc, EditorController, Schema } from "@molat/engine";
 import type { ViewOptions } from "@molat/view";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
@@ -9,7 +9,14 @@ import type { MolatSlashMenu } from "../slash-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
 
 export interface MolatEditorProps {
+  /** Wins over `doc` and `value`; null goes back to the element's own editor. */
   controller?: EditorController | null;
+  /** The document for the element's own editor. Its own reported documents coming back are ignored. */
+  doc?: Doc | null;
+  /** The document as Molat JSON; as an attribute, it survives server rendering. */
+  value?: string | null;
+  /** Read when the element makes its own editor. */
+  schema?: Schema;
   /** Read when the view mounts. */
   viewOptions?: ViewOptions;
   docChangeDelay?: number;

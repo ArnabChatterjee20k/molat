@@ -46,7 +46,24 @@ function readableDate(value: string | undefined): string | undefined {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
 }
 
-/** Builds the srcdoc for the opt-in official widget: provider markup under a CSP that only allows the provider's scripts and frames. */
+/**
+ * The one first-party script in a widget's srcdoc: it reports the document's height to the parent
+ * whenever it changes, as `{ type: "molat-embed-size", height }`. The CSP allows it by hash only.
+ * The message holds nothing but a number, so it goes to any parent ("*"): the srcdoc's opaque
+ * origin can't name the page's.
+ */
+export const WIDGET_SIZE_SCRIPT =
+  '(()=>{let last=0;const send=()=>{const height=Math.ceil(document.documentElement.getBoundingClientRect().height);if(height!==last){last=height;parent.postMessage({type:"molat-embed-size",height},"*")}};new ResizeObserver(send).observe(document.documentElement);addEventListener("load",send)})()';
+/** `sha256-` of WIDGET_SIZE_SCRIPT, for the srcdoc's CSP. A test recomputes it. */
+export const WIDGET_SIZE_SCRIPT_HASH = "sha256-qK+60+sxsGHcSa9P+3/smeAhsP33TjjaykV7dWOmdcg=";
+/** Heights a widget may ask for. The ceiling bounds a widget whose content grows with its frame. */
+const MIN_WIDGET_HEIGHT = 80;
+const MAX_WIDGET_HEIGHT = 4000;
+
+/**
+ * Builds the srcdoc for the opt-in official widget: provider markup under a CSP that only allows the
+ * provider's scripts and frames, plus the size script.
+ */
 export function widgetDocument(html: string, provider: EmbedProvider): string | null {
   const widget = provider.widget;
   // Same limit readEmbedData keeps for provider markup.
@@ -54,7 +71,7 @@ export function widgetDocument(html: string, provider: EmbedProvider): string | 
   const sources = (list: readonly string[]) => (list.length === 0 ? "'none'" : list.join(" "));
   const csp = [
     "default-src 'none'",
-    `script-src ${sources(widget.scriptSrc)}`,
+    `script-src '${WIDGET_SIZE_SCRIPT_HASH}'${widget.scriptSrc.map((source) => ` ${source}`).join("")}`,
     `frame-src ${sources(widget.frameSrc)}`,
     `connect-src ${sources(widget.scriptSrc)}`,
     "img-src https: data:",
@@ -65,13 +82,32 @@ export function widgetDocument(html: string, provider: EmbedProvider): string | 
     "form-action 'none'",
   ].join("; ");
   // Rebuilt from tokens (linear time): drops meta and base tags, keeps everything else as written.
+  // The size script sits in the head, so markup that never closes a tag can't swallow it.
   const kept: string[] = [];
   for (const token of htmlTokens(html)) {
     if (token.kind === "tag" && !token.isEnd && (token.name === "meta" || token.name === "base")) continue;
     kept.push(html.slice(token.start, token.end));
   }
   const body = kept.join("");
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>body{margin:0}</style></head><body>${body}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><style>body{margin:0}</style><script>${WIDGET_SIZE_SCRIPT}</script></head><body>${body}</body></html>`;
+}
+
+/** The last height each widget reported, by embed URL, so a widget shown again starts at its size. */
+const widgetHeights = new Map<string, number>();
+const MAX_REMEMBERED_HEIGHTS = 500;
+
+function rememberHeight(url: string, height: number): void {
+  widgetHeights.delete(url);
+  widgetHeights.set(url, height);
+  if (widgetHeights.size > MAX_REMEMBERED_HEIGHTS) widgetHeights.delete(widgetHeights.keys().next().value!);
+}
+
+/** The height in a size message from a widget's srcdoc, within bounds, or null if it isn't one. */
+function reportedHeight(data: unknown): number | null {
+  if (typeof data !== "object" || data === null) return null;
+  const { type, height } = data as { type?: unknown; height?: unknown };
+  if (type !== "molat-embed-size" || typeof height !== "number" || !Number.isFinite(height)) return null;
+  return Math.min(MAX_WIDGET_HEIGHT, Math.max(MIN_WIDGET_HEIGHT, Math.ceil(height)));
 }
 
 // Lets the package load in Node and workers, where only the URL matching is used.
@@ -83,7 +119,11 @@ const ElementBase = (typeof HTMLElement === "undefined" ? class {} : HTMLElement
  * - Set `embed` (EmbedAttrs or unfurled EmbedData) or the `src` attribute (a URL).
  * - Players show a click-to-load facade; posts and other pages show a static card.
  * - `unfurl="/api/unfurl"` fetches card data for `src` from your server.
- * - `widgets` turns on official widgets for posts, in a sandboxed frame.
+ * - `widgets` turns on official widgets for posts, in a sandboxed frame. The frame takes the height
+ *   its content reports, with no animation, and starts at the last height known for that URL
+ *   (`embed.height`, else one seen earlier on the page), so loading shifts nothing it has seen
+ *   before. Each new height is dispatched as `molat-embed-resize` with `detail: { height }`;
+ *   store it in the block's `height` to reserve it next time.
  * - `host` is the embedding hostname for providers that need it (Twitch, Calendly); defaults to the page's.
  * - `thumbnails="none"` loads no images at all, so no third party sees the reader before a click.
  */
@@ -108,6 +148,18 @@ export class MolatEmbed extends ElementBase {
   /** The last failure reported, so a value that keeps failing is reported once in a row. */
   #lastFailure: string | null = null;
   readonly #root: ShadowRoot;
+  /** The widget frame on show, and the box whose height it sets. */
+  #widget: { frame: HTMLIFrameElement; box: HTMLElement; url: string } | null = null;
+  readonly #onMessage = (event: MessageEvent): void => {
+    const widget = this.#widget;
+    // Only the frame this element made may size it: its srcdoc's window, never another frame or the page.
+    if (widget === null || event.source === null || event.source !== widget.frame.contentWindow) return;
+    const height = reportedHeight(event.data);
+    if (height === null || widget.box.style.height === `${height}px`) return;
+    widget.box.style.height = `${height}px`;
+    rememberHeight(widget.url, height);
+    this.dispatchEvent(new CustomEvent("molat-embed-resize", { bubbles: true, composed: true, detail: { height } }));
+  };
 
   constructor() {
     super();
@@ -147,8 +199,13 @@ export class MolatEmbed extends ElementBase {
   }
 
   connectedCallback(): void {
+    window.addEventListener("message", this.#onMessage);
     this.#render();
     void this.#unfurl();
+  }
+
+  disconnectedCallback(): void {
+    window.removeEventListener("message", this.#onMessage);
   }
 
   attributeChangedCallback(name: string, previous: string | null, next: string | null): void {
@@ -213,6 +270,7 @@ export class MolatEmbed extends ElementBase {
    * instead, so no error escapes the setter or the lifecycle callbacks. The error is reported.
    */
   #render(): void {
+    this.#widget = null;
     try {
       this.#draw();
       this.#lastFailure = null;
@@ -287,7 +345,7 @@ export class MolatEmbed extends ElementBase {
     }
     const widgetHtml = this.hasAttribute("widgets") && provider?.widget !== undefined ? (embed.html ?? provider.widget.html?.(embed) ?? null) : null;
     const srcdoc = widgetHtml === null || provider === undefined ? null : widgetDocument(widgetHtml, provider);
-    root.append(srcdoc === null ? this.#card(embed, label) : this.#widget(srcdoc, embed, label, title));
+    root.append(srcdoc === null ? this.#card(embed, label) : this.#widgetFrame(srcdoc, embed, label, title));
   }
 
   /** The image URL to load after `imageSource`, or null when the shared image policy refuses it. */
@@ -354,8 +412,8 @@ export class MolatEmbed extends ElementBase {
     return box;
   }
 
-  #widget(srcdoc: string, embed: EmbedData, label: string, title: string): HTMLElement {
-    const box = this.#box({ height: embed.height ?? 560 });
+  #widgetFrame(srcdoc: string, embed: EmbedData, label: string, title: string): HTMLElement {
+    const box = this.#box({ height: embed.height ?? widgetHeights.get(embed.url) ?? 560 });
     const iframe = document.createElement("iframe");
     // No allow-same-origin: the markup runs in an opaque origin, away from the page and its storage.
     iframe.setAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
@@ -364,6 +422,7 @@ export class MolatEmbed extends ElementBase {
     iframe.setAttribute("title", `${label}: ${title}`);
     iframe.srcdoc = srcdoc;
     box.append(iframe);
+    this.#widget = { frame: iframe, box, url: embed.url };
     return box;
   }
 
