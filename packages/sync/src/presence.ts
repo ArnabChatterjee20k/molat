@@ -108,7 +108,7 @@ function share(binding: YDocBinding, selection: Selection): SharedSelection {
 
 function resolve(binding: YDocBinding, selection: SharedSelection): Selection | null {
   if (selection.kind === "blocks") {
-    const blockIds = (selection.blockIds ?? []).filter((id: BlockId) => binding.isShown(id));
+    const blockIds = Array.isArray(selection.blockIds) ? selection.blockIds.filter((id: BlockId) => typeof id === "string" && binding.isShown(id)) : [];
     return blockIds.length > 0 ? { kind: "blocks", blockIds } : null;
   }
   const anchor = binding.resolveAnchor(selection.anchor);

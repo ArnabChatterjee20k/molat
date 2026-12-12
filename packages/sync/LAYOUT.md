@@ -49,6 +49,9 @@ blocks per text, one **segment** per block:
   before it; a block inserted after it goes after it. The two never compete for the same spot in
   Yjs, so concurrent typing at the end of a block never jumps into a block inserted after it.
 - Text before the first boundary of a shared text shows nowhere.
+- If a token appears on two boundaries (only a broken or hostile peer writes that), the first in
+  text order counts. A value in `texts` that is not a Y.Text is ignored; a shared text replaced or
+  deleted under its key takes its blocks' content with it (they show the new text's, or none).
 - Offsets match Molat offsets exactly: text counts UTF-16 code units and each inline atom is one
   embed, length 1. Boundaries and end markers are not counted.
 
@@ -64,8 +67,8 @@ no text moves, so concurrent typing ends up where its author put it.
 | `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
 | `merge_block` of the next block | deletes the end marker(s) between the two contents, hidden leftovers between them, and the merged block's boundary |
 | `merge_block` of blocks in different texts, or with a shown block between their segments | copies the text (as before) and clears the merged block's content |
-| `remove_block` | deletes the content and end markers, **keeps the boundary**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it |
-| `insert_block` | a new segment right after the previous sibling's, or before the next sibling's, so merging them later is a boundary deletion |
+| `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
+| `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion |
 
 **Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
 Y.Text for the whole document would cost every keystroke a pass over the document. A new text
@@ -150,7 +153,7 @@ gets `set_block` plus a full text replace for that block.
 ## Known limits of this layout
 
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
-  other from elsewhere) copies the text, so text typed into the merged block at the same time is
+  other from elsewhere in the document) copies the text, so text typed into the merged block at the same time is
   lost with it. Within one shared text nothing is copied.
 - A merge that deletes the boundary of a removed block lying between the two segments reveals
   text a third replica typed into that removed block at the same time, in the merged block.

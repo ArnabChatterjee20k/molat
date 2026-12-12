@@ -155,6 +155,13 @@ function splitItem(item: Item, size: number): [Item, Item] {
   return [head, tail];
 }
 
+/** A segment's content as pieces that came from nowhere: all of it is new to whoever reads them. */
+export function piecesOf(segment: Segment): Piece[] {
+  const pieces: Piece[] = [];
+  for (const unit of segment.units) if (unit.kind !== "end") pieces.push({ ...unit, origin: null });
+  return pieces;
+}
+
 export class SegmentedText {
   private segments: Segment[] = [emptyLead];
   private readonly byToken = new Map<string, Segment>();
@@ -333,14 +340,12 @@ export class SegmentedText {
     if (out[0]?.boundary !== null) out.unshift(emptyLead);
     this.segments = out;
 
-    for (const segment of consumed) {
-      if (segment.boundary !== null && this.byToken.get(segment.boundary.token) === segment) this.byToken.delete(segment.boundary.token);
-    }
+    // A token seen twice (only a hostile or broken peer writes that) belongs to its first
+    // segment in text order, whatever order the boundaries arrived in, as `from` reads it.
+    this.byToken.clear();
+    for (const segment of out) if (segment.boundary !== null && !this.byToken.has(segment.boundary.token)) this.byToken.set(segment.boundary.token, segment);
     const rebuilt = new Map<Segment, readonly Piece[]>();
-    for (const [segment, items] of built) {
-      rebuilt.set(segment, items.filter((item): item is Piece => item.kind === "text" || item.kind === "atom"));
-      if (segment.boundary !== null && !this.byToken.has(segment.boundary.token)) this.byToken.set(segment.boundary.token, segment);
-    }
+    for (const [segment, items] of built) rebuilt.set(segment, items.filter((item): item is Piece => item.kind === "text" || item.kind === "atom"));
     return { rebuilt, consumed };
   }
 }

@@ -31,7 +31,7 @@ import {
 } from "./layout.ts";
 import { keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
-import { SegmentedText, boundaryEmbed, endEmbed, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
+import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -107,7 +107,7 @@ interface Located {
   readonly segment: Segment;
 }
 
-/** See `BindingOptions.textCapacity`. Splits in the middle of a block, which must stay in its text, can grow one past it. */
+/** See `BindingOptions.textCapacity`. Splits in the middle of a block must stay in its text, so they can grow it past this. */
 const defaultTextCapacity = 128;
 
 /**
@@ -138,7 +138,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     byYText.set(text, shared);
     return shared;
   };
-  for (const [key, text] of textsMap) register(key, text, SegmentedText.from(text.toDelta() as DeltaOp[]));
+  for (const [key, text] of textsMap) {
+    // A peer can put anything in the map; only Y.Texts hold content.
+    if (text instanceof Y.Text) register(key, text, SegmentedText.from(text.toDelta() as DeltaOp[]));
+  }
   const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id);
   // The tree as the editor's Doc has it: placement and sorted siblings of every shown block.
   const shownParent = new Map<BlockId, BlockId | null>();
@@ -353,15 +356,49 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return keys[0]!;
   };
 
+  /** The last (or first) shown text block with a segment in a block's subtree, in reading order. */
+  const edgeText = (id: BlockId, last: boolean): Located | undefined => {
+    const own = segmentOf(id);
+    if (own !== undefined) return own;
+    const children = childrenOf.get(id) ?? [];
+    for (let i = 0; i < children.length; i++) {
+      const found = edgeText(children[last ? children.length - 1 - i : i]!.id, last);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  };
+
+  /** The nearest text block before (or after) position `index` among `parent`'s children, in reading order. */
+  const nearestText = (parent: BlockId | null, index: number, before: boolean): Located | undefined => {
+    for (;;) {
+      const list = siblingsOf(parent);
+      if (before) {
+        for (let i = index - 1; i >= 0; i--) {
+          const found = edgeText(list[i]!.id, true);
+          if (found !== undefined) return found;
+        }
+      } else {
+        for (let i = index; i < list.length; i++) {
+          const found = edgeText(list[i]!.id, false);
+          if (found !== undefined) return found;
+        }
+      }
+      if (parent === null) return undefined;
+      const up = shownParent.get(parent) ?? null;
+      index = indexOfShown(parent) + (before ? 0 : 1);
+      parent = up;
+    }
+  };
+
   /**
-   * Where a new text block's segment goes: right after the previous sibling's, or right before
-   * the next sibling's, so a later merge of the two finds them adjacent; else in a new shared text.
+   * Where a new text block's segment goes: right after the nearest text block before it in reading
+   * order, or right before the nearest one after it, so a later merge of the two finds them
+   * adjacent; else in a new shared text.
    */
   const textPlaceFor = (parent: BlockId | null, index: number): { shared: SharedText; at: number } => {
-    const list = siblingsOf(parent);
-    const before = list[index - 1] === undefined ? undefined : segmentOf(list[index - 1]!.id);
+    const before = nearestText(parent, index, true);
     if (before !== undefined && hasRoom(before.shared)) return { shared: before.shared, at: before.shared.segments.startOf(before.segment) + before.segment.size };
-    const after = list[index] === undefined ? undefined : segmentOf(list[index]!.id);
+    const after = nearestText(parent, index, false);
     if (after !== undefined && hasRoom(after.shared)) return { shared: after.shared, at: after.shared.segments.startOf(after.segment) };
     return { shared: newText(), at: 0 };
   };
@@ -414,11 +451,21 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     writeEntry(block, parent, order, textPlace);
   };
 
-  /** Deletes a text block's content. Its boundary stays, so text typed into it concurrently stays hidden. */
+  /**
+   * Deletes a text block's content. Its boundary stays, so text typed into it concurrently stays
+   * hidden, and so do its end markers: a concurrent merge of this block into the one before it
+   * deletes that block's end marker and counts on this block's to close the result.
+   */
   const clearText = (id: BlockId): void => {
     const found = segmentOf(id);
-    if (found === undefined || found.segment.size <= 1) return;
-    edit(found.shared, [{ retain: found.shared.segments.startOf(found.segment) + 1 }, { delete: found.segment.size - 1 }]);
+    if (found === undefined || found.segment.length === 0) return;
+    const delta: DeltaOp[] = [];
+    let at = 0;
+    for (const range of contentRanges(found, 0, found.segment.length)) {
+      delta.push({ retain: range.at - at }, { delete: range.length });
+      at = range.at + range.length;
+    }
+    edit(found.shared, delta);
   };
 
   const removeBlock = (id: BlockId): void => {
@@ -665,17 +712,24 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const event of textEvents) {
       if (event.target !== textsMap || !(event instanceof Y.YMapEvent)) continue;
       for (const key of event.keysChanged) {
-        const text = textsMap.get(key);
-        if (text === undefined || sharedTexts.has(key)) continue;
+        const value: unknown = textsMap.get(key);
+        const known = sharedTexts.get(key);
+        if (known !== undefined && known.text === value) continue;
         created.add(key);
-        changes.push(register(key, text, new SegmentedText()).segments.apply(text.toDelta() as DeltaOp[]));
+        if (known !== undefined) {
+          // Replaced or deleted (only a hostile or broken peer does that): its segments are gone.
+          sharedTexts.delete(key);
+          byYText.delete(known.text);
+          changes.push({ consumed: new Set(known.segments.all()), rebuilt: new Map() });
+        }
+        if (value instanceof Y.Text) changes.push(register(key, value, new SegmentedText()).segments.apply(value.toDelta() as DeltaOp[]));
       }
     }
     for (const event of textEvents) {
       const key = event.path[0];
       if (!(event instanceof Y.YTextEvent) || typeof key !== "string" || created.has(key)) continue;
       const shared = sharedTexts.get(key);
-      if (shared !== undefined) changes.push(shared.segments.apply(event.delta as DeltaOp[]));
+      if (shared !== undefined && shared.text === event.target) changes.push(shared.segments.apply(event.delta as DeltaOp[]));
     }
     const consumedByToken = new Map<string, Segment>();
     const rebuilt = new Map<Segment, readonly Piece[]>();
@@ -847,7 +901,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     for (const [id, { before, after }] of textChanges) {
       if (!shownParent.has(id) || inserted.has(id)) continue;
-      ops.push(...textOperations(id, before, rebuilt.get(after) ?? [], encoding));
+      // A segment this change did not build (a duplicate boundary that became the first): all new.
+      ops.push(...textOperations(id, before, rebuilt.get(after) ?? piecesOf(after), encoding));
     }
     return ops;
   };
@@ -891,10 +946,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   const resolveAnchor = (value: unknown): Point | null => {
+    // Anchors come from peers' awareness states: anything can be in them.
     const anchor = value as Partial<Anchor> | null;
-    if (anchor === null || typeof anchor !== "object" || typeof anchor.blockId !== "string" || typeof anchor.offset !== "number") return null;
+    if (anchor === null || typeof anchor !== "object" || typeof anchor.blockId !== "string") return null;
     if (anchor.position !== null && anchor.position !== undefined) {
-      const absolute = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(anchor.position), ydoc);
+      let absolute: Y.AbsolutePosition | null = null;
+      try {
+        absolute = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(anchor.position), ydoc);
+      } catch {
+        absolute = null;
+      }
       const shared = absolute === null ? undefined : byYText.get(absolute.type as Y.Text);
       if (absolute !== null && shared !== undefined) {
         const found = shared.segments.pointAt(absolute.index);
@@ -905,7 +966,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     // Before this replica has the text the position refers to, use the sent offset.
     if (!shownParent.has(anchor.blockId)) return null;
-    return { blockId: anchor.blockId, offset: Math.min(anchor.offset, segmentOf(anchor.blockId)?.segment.length ?? 0) };
+    const offset = typeof anchor.offset === "number" && Number.isFinite(anchor.offset) ? Math.trunc(anchor.offset) : 0;
+    return { blockId: anchor.blockId, offset: Math.max(0, Math.min(offset, segmentOf(anchor.blockId)?.segment.length ?? 0)) };
   };
 
   return {

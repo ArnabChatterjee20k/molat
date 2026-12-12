@@ -1,6 +1,6 @@
-import type * as Y from "yjs";
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
-import { blocksOf, markEncodingFor, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
+import * as Y from "yjs";
+import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, placementOf, type StoredPosition } from "./placement.ts";
 import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
 
@@ -13,12 +13,15 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const entries = blocksOf(ydoc);
   const encoding = markEncodingFor(schema);
   const texts = new Map<string, SegmentedText>();
-  for (const [key, text] of textsOf(ydoc)) texts.set(key, SegmentedText.from(text.toDelta() as DeltaOp[]));
+  for (const [key, text] of textsOf(ydoc)) {
+    // A peer can put anything in the map; only Y.Texts hold content.
+    if (text instanceof Y.Text) texts.set(key, SegmentedText.from(text.toDelta() as DeltaOp[]));
+  }
   const positions = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();
   for (const [id, entry] of entries) {
     positions.set(id, { parent: readParent(entry), order: readOrder(entry) });
-    const place = readTextPlace(entry);
+    const place = readKind(entry) === "text" ? readTextPlace(entry) : undefined;
     const segment = place === undefined ? undefined : texts.get(place.text)?.segmentOf(place.token);
     if (place !== undefined && segment?.boundary?.block === id) segments.set(id, { text: place.text, segment });
   }
