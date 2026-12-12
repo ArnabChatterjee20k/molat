@@ -131,6 +131,23 @@ describe("undo and redo of large steps", () => {
     const caret = { blockId: "q", offset: texts(undone)[1]!.length };
     expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
   });
+  it.each([200, 1000])("undo of %i removals at the caret, after a later insertion in their block, puts the caret back after the removed text", (k) => {
+    // Each removal collapses the caret, so mapping it through the step costs about k squared: the
+    // caret must still come back where it was, not at the end of the restored text.
+    const text = "x".repeat(k) + "y".repeat(k);
+    const at = { blockId: "p", offset: k };
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text }] }] }, selection: { kind: "text", anchor: at, head: at } });
+    const removals: Operation[] = Array.from({ length: k }, () => ({ type: "remove_inline", blockId: "p", offset: k, length: 1 }));
+    state = must(applyTransaction(state, { ops: removals, actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "Z" }] }], actor: agent }, { time: 100 })).state;
+    const before = state;
+    const { value, ms } = timed(() => undo(before, ann, { time: 1000 }));
+    const undone = must(value).state;
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(texts(undone)).toEqual(["Z" + text]);
+    const caret = { blockId: "p", offset: k + 1 };
+    expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
+  });
 });
 
 describe("steps edited inline since", () => {
