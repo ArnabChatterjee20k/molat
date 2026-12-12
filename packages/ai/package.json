@@ -1,0 +1,9 @@
+{
+  "name": "@molat/ai",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Molat's model providers (bring your own key), encrypted key storage and usage budgets. No document logic.",
+  "exports": { ".": "./src/index.ts" },
+  "sideEffects": false
+}
