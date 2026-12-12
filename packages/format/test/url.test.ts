@@ -1,27 +1,28 @@
 import { describe, expect, test } from "vitest";
-import { fromHTML, isSafeUrl, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
+import { fromHTML, fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
+import { isSafeImageUrl, isSafeLinkUrl } from "../src/url.ts";
 import { doc, image, link, p, t } from "./docs.ts";
 import { countingIds, schema } from "./schema.ts";
 
-describe("isSafeUrl", () => {
+describe("URL checks (copy of the engine's, PR #13)", () => {
   test.each([
-    ["https://molat.dev/a?b=1", "link", true],
-    ["http://x.y", "link", true],
-    ["mailto:ann@x.y", "link", true],
-    ["tel:+123", "link", true],
-    ["/docs", "link", true],
-    ["../a b.png", "image", true],
-    ["#top", "link", true],
-    ["data:image/png;base64,AAAA", "image", true],
-    ["data:image/png;base64,AAAA", "link", false],
-    ["data:text/html,<script>", "image", false],
-    ["javascript:alert(1)", "link", false],
-    [" JAVA\tSCRIPT:alert(1)", "link", false],
-    ["vbscript:x", "link", false],
-    ["file:///etc/passwd", "image", false],
-    ["ftp://x.y", "link", false],
-  ] as const)("%s as %s → %s", (url, kind, expected) => {
-    expect(isSafeUrl(url, kind)).toBe(expected);
+    ["https://molat.dev/a?b=1", true, true],
+    ["http://x.y", true, true],
+    ["mailto:ann@x.y", true, false],
+    ["tel:+123", true, false],
+    ["/docs", true, true],
+    ["#top", true, true],
+    ["data:image/png;base64,AAAA", false, true],
+    ["data:image/svg+xml;base64,AAAA", false, false],
+    ["data:text/html,<script>", false, false],
+    ["blob:https://x.y/1", false, true],
+    ["javascript:alert(1)", false, false],
+    [" JAVA\tSCRIPT:alert(1)", false, false],
+    ["vbscript:x", false, false],
+    ["file:///etc/passwd", false, false],
+    ["ftp://x.y", false, false],
+  ] as const)("%s: link %s, image %s", (url, link, image) => {
+    expect([isSafeLinkUrl(url), isSafeImageUrl(url)]).toEqual([link, image]);
   });
 });
 
@@ -53,8 +54,12 @@ describe("writers never output an unsafe URL", () => {
     expect(codes).toEqual(["blocks[0].content[1].marks[0].attrs.href", "blocks[1].attrs.src", "blocks[2].attrs.url", "blocks[3].content[0].attrs.href"]);
   });
 
+  test("an ftp link keeps its text and loses the link (allowlist)", () => {
+    expect(fromMarkdown("[files](ftp://x.y/a)\n", schema, { createId: countingIds() })).toEqual({ ok: true, value: { blocks: [{ id: "n1", type: "paragraph", content: [t("files")] }] } });
+  });
+
   test("readers drop a `url` attr with an unsafe scheme", () => {
     const d = fromHTML(`<div data-type="embed" data-attrs='{"url":"javascript:x"}'></div><p>kept</p>`, schema, { createId: countingIds() });
-    expect(d).toEqual({ blocks: [{ id: "n1", type: "paragraph", content: [t("kept")] }] });
+    expect(d).toEqual({ ok: true, value: { blocks: [{ id: "n1", type: "paragraph", content: [t("kept")] }] } });
   });
 });

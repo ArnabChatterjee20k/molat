@@ -27,9 +27,16 @@ export function writeIdComment(path: readonly BlockId[]): string {
 
 /** Makes a short random block id. Callers check it against ids already in use. */
 export function randomBlockId(): string {
-  const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
-  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  // One getRandomValues call per 512 ids: a call per id dominated reading large documents.
+  if (randomOffset + 8 > randomPool.length) {
+    crypto.getRandomValues(randomPool);
+    randomOffset = 0;
+  }
   let id = "";
-  for (const byte of bytes) id += alphabet[byte % alphabet.length];
+  for (let i = 0; i < 8; i++) id += idAlphabet[randomPool[randomOffset++]! % idAlphabet.length];
   return id;
 }
+
+const idAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+const randomPool = new Uint8Array(4096);
+let randomOffset = randomPool.length;

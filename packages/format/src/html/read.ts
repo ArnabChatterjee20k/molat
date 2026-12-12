@@ -1,24 +1,49 @@
 import { parseDocument } from "htmlparser2";
 import { isTag, type ChildNode, type Element } from "domhandler";
-import type { Doc, Inline, JsonValue, Mark, SchemaSpec } from "@molat/engine";
-import { finishDrafts, type Draft, type ReadOptions } from "../draft.ts";
+import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { markOfElement, readDataAttrs } from "../tags.ts";
-import { isSafeUrl } from "../url.ts";
+import { isSafeImageUrl, isSafeLinkUrl } from "../url.ts";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
- * Word, Google Docs, Notion or a web page cleaned up (see SPEC.md §6).
+ * Word, Google Docs, Notion or a web page cleaned up (see SPEC.md §6). Fails with `too_deep` when
+ * elements nest more than `maxDepth` levels; never throws.
  */
-export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions = {}): Doc {
-  return { blocks: finishDrafts(readHtmlDrafts(html, schema), schema, options) };
+export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
+  return readDoc(() => finishDrafts(readHtmlDrafts(html, schema), schema, options));
 }
 
 export function readHtmlDrafts(html: string, schema?: SchemaSpec): Draft[] {
   const dom = parseDocument(html);
+  const holdsBlocks = elementsHoldingBlocks(dom.children);
   // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
   const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
-  return new HtmlReader(keepsWhitespace, schema).blocks(dom.children, []);
+  return new HtmlReader(keepsWhitespace, holdsBlocks, schema).blocks(dom.children, []);
+}
+
+/**
+ * The elements with a block element somewhere inside, found in one pass without recursion.
+ * Fails with `too_deep` past `maxDepth`, before any recursive reading starts.
+ */
+function elementsHoldingBlocks(roots: readonly ChildNode[]): WeakSet<Element> {
+  const holds = new WeakSet<Element>();
+  const order: { element: Element; parent: Element | undefined }[] = [];
+  const stack: { node: ChildNode; parent: Element | undefined; depth: number }[] = roots.map((node) => ({ node, parent: undefined, depth: 1 }));
+  while (stack.length) {
+    const { node, parent, depth } = stack.pop()!;
+    if (depth > maxDepth) throw tooDeep("The HTML");
+    if (!isTag(node)) continue;
+    order.push({ element: node, parent });
+    for (const child of node.children) stack.push({ node: child, parent: node, depth: depth + 1 });
+  }
+  // Children come after their parents in `order`, so walking it backwards visits children first.
+  for (let i = order.length - 1; i >= 0; i--) {
+    const { element, parent } = order[i]!;
+    if (parent && (isBlockElement(element) || holds.has(element))) holds.add(parent);
+  }
+  return holds;
 }
 
 const ignored = new Set(["head", "style", "script", "title", "meta", "link", "xml", "template", "noscript", "input", "button", "select", "textarea", "svg", "iframe", "object"]);
@@ -32,10 +57,6 @@ const otherBlocks = new Set(["blockquote", "ul", "ol", "li", "pre", "hr", "table
 function isBlockElement(node: ChildNode): boolean {
   if (!isTag(node)) return false;
   return transparentBlocks.has(node.name) || textBlocks.has(node.name) || otherBlocks.has(node.name) || node.attribs["data-type"] !== undefined;
-}
-
-function hasBlockInside(element: Element): boolean {
-  return element.children.some((child) => isBlockElement(child) || (isTag(child) && hasBlockInside(child)));
 }
 
 type Piece = Inline | { image: Draft };
@@ -53,10 +74,12 @@ class HtmlReader {
   private readonly wordLists = new WeakMap<Draft, WordListParagraph>();
 
   private readonly keepsWhitespace: boolean;
+  private readonly holdsBlocks: WeakSet<Element>;
   private readonly schema: SchemaSpec | undefined;
 
-  constructor(keepsWhitespace: boolean, schema?: SchemaSpec) {
+  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, schema?: SchemaSpec) {
     this.keepsWhitespace = keepsWhitespace;
+    this.holdsBlocks = holdsBlocks;
     this.schema = schema;
   }
 
@@ -71,7 +94,7 @@ class HtmlReader {
     };
     for (const node of nodes) {
       if (this.isMarkerComment(node)) continue;
-      if (isTag(node) && !ignored.has(node.name) && (isBlockElement(node) || hasBlockInside(node))) {
+      if (isTag(node) && !ignored.has(node.name) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
         flush();
         drafts.push(...(isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks))));
       } else {
@@ -341,7 +364,7 @@ function withIdentity(draft: Draft, element: Element): Draft {
 function imageDraft(element: Element): Draft | null {
   const src = element.attribs.src;
   // Google Docs draws task checkboxes as images.
-  if (!src || !isSafeUrl(src, "image") || element.attribs["aria-roledescription"] === "checkbox") return null;
+  if (!src || !isSafeImageUrl(src) || element.attribs["aria-roledescription"] === "checkbox") return null;
   const attrs: Record<string, JsonValue> = { src };
   for (const key of ["alt", "title"] as const) {
     if (element.attribs[key]) attrs[key] = element.attribs[key];

@@ -1,5 +1,5 @@
 // Documents shared by the Markdown and HTML tests.
-import type { Block, Doc, Inline, Mark } from "@molat/engine";
+import type { Block, Doc, Inline, Mark, Result } from "@molat/engine";
 
 let next = 0;
 const id = (): string => `x${(++next).toString(36)}`;
@@ -55,4 +55,10 @@ export function withoutIds(value: Doc): unknown {
     return children ? { ...rest, children: children.map(strip) } : rest;
   };
   return value.blocks.map(strip);
+}
+
+/** The document a reader returned; fails the test when the reader returned an error. */
+export function unwrap(result: Result<Doc>): Doc {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value;
 }

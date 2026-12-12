@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromHTML, toHTML, validateDoc } from "../src/index.ts";
-import { br, doc, everything, h, li, link, mention, p, t, ul } from "./docs.ts";
+import { br, doc, everything, h, li, link, mention, p, t, ul , unwrap } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
 import { countingIds, schema } from "./schema.ts";
+
+const readHTML = (...args: Parameters<typeof fromHTML>) => unwrap(fromHTML(...args));
 
 const fixture = (name: string): string => readFileSync(new URL(`fixtures/paste/${name}`, import.meta.url), "utf8");
 
@@ -27,7 +29,7 @@ describe("toHTML", () => {
 describe("doc → HTML → doc", () => {
   test("gives back the same document, ids included", () => {
     const d = everything();
-    expect(fromHTML(toHTML(d), schema)).toEqual(d);
+    expect(readHTML(toHTML(d), schema)).toEqual(d);
   });
 
   test("random documents", () => {
@@ -35,7 +37,7 @@ describe("doc → HTML → doc", () => {
     for (let i = 0; i < propertyRuns(); i++) {
       const d = randomDoc(random);
       const html = toHTML(d);
-      const back = fromHTML(html, schema);
+      const back = readHTML(html, schema);
       if (JSON.stringify(back) !== JSON.stringify(d)) expect({ html, back }).toEqual({ html, back: d });
     }
   }, 120_000);
@@ -43,19 +45,19 @@ describe("doc → HTML → doc", () => {
 
 describe("fromHTML cleans up pasted HTML", () => {
   test.each(["word.html", "google-docs.html", "notion.html"])("%s", async (name) => {
-    const d = fromHTML(fixture(name), schema, { createId: countingIds() });
+    const d = readHTML(fixture(name), schema, { createId: countingIds() });
     expect(validateDoc(d, schema)).toEqual({ ok: true, value: d });
     await expect(`${JSON.stringify(d, null, 2)}\n`).toMatchFileSnapshot(`fixtures/paste/${name.replace(".html", ".json")}`);
   });
 
   test("Google Docs: the font-weight:normal wrapper does not bold the document", () => {
-    const d = fromHTML(fixture("google-docs.html"), schema);
+    const d = readHTML(fixture("google-docs.html"), schema);
     const boldRuns = d.blocks.flatMap((b) => b.content ?? []).filter((inline) => inline.marks?.some((m) => m.type === "bold"));
     expect(boldRuns).toEqual([t("bold", "bold")]);
   });
 
   test("Word: list paragraphs become nested bullet and numbered lists without their typed markers", () => {
-    const d = fromHTML(fixture("word.html"), schema, { createId: countingIds() });
+    const d = readHTML(fixture("word.html"), schema, { createId: countingIds() });
     const lists = d.blocks.filter((b) => b.type.endsWith("_list"));
     expect(lists.map((b) => b.type)).toEqual(["bullet_list", "ordered_list"]);
     expect(JSON.stringify(lists[0])).toContain('"A detail of it"');
@@ -64,34 +66,34 @@ describe("fromHTML cleans up pasted HTML", () => {
   });
 
   test("drops scripts, styles, comments and javascript: links", () => {
-    const d = fromHTML(`<style>p{}</style><!-- x --><p onclick="x()">a <a href="javascript:alert(1)">b</a> <a href=" java\tscript:x">c</a><script>alert(1)</script></p><img src="javascript:x">`, schema, { createId: countingIds() });
+    const d = readHTML(`<style>p{}</style><!-- x --><p onclick="x()">a <a href="javascript:alert(1)">b</a> <a href=" java\tscript:x">c</a><script>alert(1)</script></p><img src="javascript:x">`, schema, { createId: countingIds() });
     expect(d).toEqual({ blocks: [{ id: "n1", type: "paragraph", content: [t("a b c")] }] });
   });
 
   test("drops unsafe URLs that come through data-attrs", () => {
-    const d = fromHTML(`<p><span data-mark="link" data-attrs='{"href":"javascript:alert(1)"}'>x</span><img src="a.png" data-attrs='{"src":"javascript:x"}'></p><div data-type="image" data-attrs='{"src":"javascript:y"}'></div>`, schema, { createId: countingIds() });
+    const d = readHTML(`<p><span data-mark="link" data-attrs='{"href":"javascript:alert(1)"}'>x</span><img src="a.png" data-attrs='{"src":"javascript:x"}'></p><div data-type="image" data-attrs='{"src":"javascript:y"}'></div>`, schema, { createId: countingIds() });
     expect(d).toEqual({ blocks: [{ id: "n1", type: "paragraph", content: [t("x")] }] });
   });
 
   test("background on a block (cell shading) is not a highlight; on inline text it is", () => {
-    const d = fromHTML(`<table><tr><td style="background:#D9D9D9"><p class=MsoNormal>shaded <span style="background:yellow">marked</span></p></td></tr></table>`, schema, { createId: countingIds() });
+    const d = readHTML(`<table><tr><td style="background:#D9D9D9"><p class=MsoNormal>shaded <span style="background:yellow">marked</span></p></td></tr></table>`, schema, { createId: countingIds() });
     const content = d.blocks[0]!.children![0]!.children![0]!.children![0]!.content;
     expect(content).toEqual([t("shaded "), t("marked", { type: "highlight", attrs: { color: "yellow" } })]);
   });
 
   test("ignores ids that are not portable, such as ones starting with $", () => {
-    const d = fromHTML(`<p data-block-id="$x">a</p><p data-block-id="ok">b</p>`, schema, { createId: countingIds() });
+    const d = readHTML(`<p data-block-id="$x">a</p><p data-block-id="ok">b</p>`, schema, { createId: countingIds() });
     expect(d.blocks.map((b) => b.id)).toEqual(["n1", "ok"]);
   });
 
   test("collapses whitespace like a browser, unless the HTML came from toHTML", () => {
-    expect(fromHTML("<p>  a \n  b&nbsp; <br> c </p>", schema, { createId: countingIds() })).toEqual(doc({ id: "n1", type: "paragraph", content: [t("a b"), br, t("c")] }));
+    expect(readHTML("<p>  a \n  b&nbsp; <br> c </p>", schema, { createId: countingIds() })).toEqual(doc({ id: "n1", type: "paragraph", content: [t("a b"), br, t("c")] }));
     const spaced = doc({ id: "p1", type: "paragraph", content: [t("  a  b ")] });
-    expect(fromHTML(toHTML(spaced), schema)).toEqual(spaced);
+    expect(readHTML(toHTML(spaced), schema)).toEqual(spaced);
   });
 
   test("puts loose inline content and stray list items into blocks the schema allows", () => {
-    const d = fromHTML("text <b>bold</b><div>block</div><li>orphan</li><ul><p>not an item</p></ul>", schema, { createId: countingIds() });
+    const d = readHTML("text <b>bold</b><div>block</div><li>orphan</li><ul><p>not an item</p></ul>", schema, { createId: countingIds() });
     expect(validateDoc(d, schema).ok).toBe(true);
     expect(d.blocks.map((b) => b.type)).toEqual(["paragraph", "paragraph", "bullet_list", "bullet_list"]);
   });

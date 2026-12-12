@@ -1,11 +1,13 @@
 import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
-import { block, br, code, doc, everything, h, hr, image, li, link, mention, ol, p, t, table, task, ul, withoutIds } from "./docs.ts";
+import { block, br, code, doc, everything, h, hr, image, li, link, mention, ol, p, t, table, task, ul, withoutIds , unwrap } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
 import { countingIds, schema } from "./schema.ts";
 
-const roundTrip = (d: ReturnType<typeof doc>) => fromMarkdown(toMarkdown(d, { ids: true }), schema);
+const readMarkdown = (...args: Parameters<typeof fromMarkdown>) => unwrap(fromMarkdown(...args));
+
+const roundTrip = (d: ReturnType<typeof doc>) => readMarkdown(toMarkdown(d, { ids: true }), schema);
 
 describe("toMarkdown", () => {
   test("writes Molat Markdown: every block's id in a comment, containers as paths", async () => {
@@ -26,7 +28,7 @@ describe("doc → Molat Markdown → doc", () => {
 
   test("without ids, gives back the same document with fresh ids", () => {
     const d = everything();
-    expect(withoutIds(fromMarkdown(toMarkdown(d), schema))).toEqual(withoutIds(d));
+    expect(withoutIds(readMarkdown(toMarkdown(d), schema))).toEqual(withoutIds(d));
   });
 
   test.each([
@@ -60,7 +62,7 @@ describe("doc → Molat Markdown → doc", () => {
     ["an image whose src and alt have newlines", doc(image({ src: "a\nb.png", alt: "two\nlines" }))],
     ["unknown block types (fallback)", doc(block("callout", [p(t("a")), ul(li(p(t("b"))))], { tone: "x'y\"z" }), { id: "e1", type: "embed", attrs: { url: "u" } })],
   ])("%s", (_name, d) => {
-    const fitted = fromMarkdown(toMarkdown(d, { ids: true }), schemaFor(d));
+    const fitted = readMarkdown(toMarkdown(d, { ids: true }), schemaFor(d));
     expect(fitted).toEqual(d);
   });
 
@@ -69,7 +71,7 @@ describe("doc → Molat Markdown → doc", () => {
     for (let i = 0; i < propertyRuns(); i++) {
       const d = randomDoc(random);
       const markdown = toMarkdown(d, { ids: true });
-      const back = fromMarkdown(markdown, schema);
+      const back = readMarkdown(markdown, schema);
       if (JSON.stringify(back) !== JSON.stringify(d)) expect({ markdown, back }).toEqual({ markdown, back: d });
     }
   }, 120_000);
@@ -90,7 +92,7 @@ function schemaFor(d: ReturnType<typeof doc>) {
 }
 
 describe("fromMarkdown reads what agents write", () => {
-  const read = (markdown: string) => fromMarkdown(markdown, schema, { createId: countingIds() });
+  const read = (markdown: string) => readMarkdown(markdown, schema, { createId: countingIds() });
 
   test("gives blocks without an id a fresh one", () => {
     expect(read("# Title\n\nText <!-- b:keep -->\n")).toEqual(doc(
@@ -131,17 +133,17 @@ describe("fromMarkdown reads what agents write", () => {
 
   test("leaves out a non-portable id in a path without shifting the others", () => {
     const d = { blocks: [{ id: "l 1", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [{ id: "p1", type: "paragraph", content: [t("a")] }] }] }] };
-    const back = fromMarkdown(toMarkdown(d, { ids: true }), schema, { createId: countingIds() });
+    const back = readMarkdown(toMarkdown(d, { ids: true }), schema, { createId: countingIds() });
     expect(back.blocks[0]).toMatchObject({ id: "n1", children: [{ id: "i1", children: [{ id: "p1" }] }] });
     const middle = { blocks: [{ id: "l1", type: "bullet_list", children: [{ id: "i 1", type: "list_item", children: [{ id: "p1", type: "paragraph", content: [t("a")] }] }] }] };
-    const back2 = fromMarkdown(toMarkdown(middle, { ids: true }), schema, { createId: countingIds() });
+    const back2 = readMarkdown(toMarkdown(middle, { ids: true }), schema, { createId: countingIds() });
     expect(back2.blocks[0]).toMatchObject({ id: "n1", children: [{ id: "n2", children: [{ id: "p1" }] }] });
   });
 
   test("reads fallback blocks whose type has dots or colons", () => {
     const d = { blocks: [{ id: "x", type: "ext.box", children: [{ id: "p", type: "paragraph", content: [t("in")] }] }] };
     const extended = { ...schema, topLevel: [...schema.topLevel, "ext.box"], blocks: { ...schema.blocks, "ext.box": { kind: "container" as const, children: ["paragraph"] } } };
-    expect(fromMarkdown(toMarkdown(d, { ids: true }), extended)).toEqual(d);
+    expect(readMarkdown(toMarkdown(d, { ids: true }), extended)).toEqual(d);
   });
 
   test("drops javascript: links and images", () => {

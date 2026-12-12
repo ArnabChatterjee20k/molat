@@ -1,6 +1,7 @@
 import type { AttrSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { stableJson } from "./inline.ts";
-import { isSafeUrl, urlAttrs } from "./url.ts";
+import { urlAttrs } from "./url.ts";
+import { maxDepth } from "./draft.ts";
 
 /** One way a document breaks its schema. `path` points at the value, e.g. `blocks[2].children[0].attrs.level`. */
 export interface SchemaProblem {
@@ -33,9 +34,9 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     }
     const attrs = (value ?? {}) as Record<string, unknown>;
     for (const [key, attr] of Object.entries(attrs)) {
-      const kind = urlAttrs[key];
-      if (kind && typeof attr === "string" && !isSafeUrl(attr, kind)) {
-        report(`${path}.${key}`, "unsafe_url", `${what} has a URL with a scheme that is not allowed (http, https, mailto, tel or relative${kind === "image" ? ", or data:image/" : ""}).`, blockId);
+      const isSafe = urlAttrs[key];
+      if (isSafe && typeof attr === "string" && !isSafe(attr)) {
+        report(`${path}.${key}`, "unsafe_url", `${what} has a URL whose scheme is not allowed (links: http, https, mailto, tel or relative; images also blob: and base64 raster data:).`, blockId);
       }
       const spec = specs?.[key];
       if (!spec) report(`${path}.${key}`, "unknown_attr", `${what} has no attr "${key}".`, blockId);
@@ -47,7 +48,11 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     }
   };
 
-  const checkBlock = (block: unknown, path: string, allowed: readonly string[], parent: string): void => {
+  const checkBlock = (block: unknown, path: string, allowed: readonly string[], parent: string, depth = 1): void => {
+    if (depth > maxDepth) {
+      report(path, "too_deep", `Blocks nest more than ${maxDepth} levels deep here; nothing below is checked.`);
+      return;
+    }
     if (!isObject(block)) {
       report(path, "not_a_block", "A block is an object with `id` and `type`.");
       return;
@@ -74,7 +79,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     } else if (spec.kind === "container") {
       if (hasContent) report(`${path}.content`, "unexpected_content", `"${type}" is a container: it has children, not content.`, id);
       if (!Array.isArray(block.children)) report(`${path}.children`, "missing_children", `"${type}" is a container and needs a children array.`, id);
-      else block.children.forEach((child, i) => checkBlock(child, `${path}.children[${i}]`, spec.children ?? [], `"${type}"`));
+      else block.children.forEach((child, i) => checkBlock(child, `${path}.children[${i}]`, spec.children ?? [], `"${type}"`, depth + 1));
     } else if (hasContent || hasChildren) {
       report(path, "unexpected_content", `"${type}" is an atom block: it has neither content nor children.`, id);
     }

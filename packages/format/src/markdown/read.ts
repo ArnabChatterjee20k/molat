@@ -6,17 +6,20 @@ import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import type { Definition, List, PhrasingContent, RootContent, Table } from "mdast";
-import type { Doc, Inline, JsonValue, Mark, SchemaSpec } from "@molat/engine";
-import { finishDrafts, type Draft, type ReadOptions } from "../draft.ts";
+import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readIdComment } from "../ids.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
-import { isSafeUrl } from "../url.ts";
+import { isSafeImageUrl, isSafeLinkUrl } from "../url.ts";
 
-/** Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`. */
-export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Doc {
-  return { blocks: finishDrafts(readMarkdownDrafts(text, schema), schema, options) };
+/**
+ * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`. Fails with
+ * `too_deep` when the input nests more than `maxDepth` levels; never throws.
+ */
+export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
+  return readDoc(() => finishDrafts(readMarkdownDrafts(text, schema), schema, options));
 }
 
 function parse(text: string) {
@@ -28,6 +31,7 @@ function parse(text: string) {
 
 export function readMarkdownDrafts(text: string, schema?: SchemaSpec): Draft[] {
   const root = parse(text);
+  if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
   const definitions = new Map<string, Definition>();
   const collect = (node: RootContent): void => {
     if (node.type === "definition") definitions.set(node.identifier, node);
@@ -59,7 +63,29 @@ class MarkdownReader {
     this.schema = schema;
   }
 
+  /** How many block lists (containers and fallback blocks) the reader is inside right now. */
+  private nesting = 0;
+
+  /** Blocks from sibling nodes. */
   flow(nodes: readonly RootContent[]): Draft[] {
+    return this.siblings(nodes, 0, nodes.length, matchFallbackCloses(nodes));
+  }
+
+  /**
+   * Blocks from `nodes[start..end)`. `closes` pairs fallback openers with their closes across the
+   * whole sibling list once, so reading the inside of a fallback block never rescans it.
+   */
+  private siblings(nodes: readonly RootContent[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
+    if (this.nesting >= maxDepth) throw tooDeep("The Markdown");
+    this.nesting++;
+    try {
+      return this.siblingsInside(nodes, start, end, closes);
+    } finally {
+      this.nesting--;
+    }
+  }
+
+  private siblingsInside(nodes: readonly RootContent[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
     const drafts: Draft[] = [];
     let pendingPath: string[] | undefined;
     const push = (...items: Draft[]): void => {
@@ -67,7 +93,7 @@ class MarkdownReader {
       pendingPath = undefined;
       drafts.push(...items);
     };
-    for (let i = 0; i < nodes.length; i++) {
+    for (let i = start; i < end; i++) {
       const node = nodes[i]!;
       if (node.type !== "html") {
         push(...this.block(node));
@@ -86,10 +112,11 @@ class MarkdownReader {
         const attrs = readDataAttrs(json);
         if (attrs) draft.attrs = attrs;
         if (idPart?.trim()) draft.idPath = idPart.trim().slice(2).split("/").filter(Boolean);
-        if (!selfClosing) {
-          const inner = takeUntilClose(nodes, i + 1, type!);
-          i = inner.end;
-          const children = this.flow(inner.nodes);
+        // An opener without a matching close reads as self-closing, so it never swallows what follows.
+        const close = selfClosing ? undefined : closes.get(i);
+        if (close !== undefined && close < end) {
+          const children = this.siblings(nodes, i + 1, close, closes);
+          i = close;
           if (this.schema?.blocks[type!]?.kind === "text") draft.content = joinContent(children);
           else draft.children = children;
         }
@@ -219,7 +246,7 @@ class MarkdownReader {
       if (atomDepth === 0 && text) content.push(withMarks({ text }, [...marks, ...tagMarks()]));
     };
     const pushImage = (src: string, alt: string | null | undefined, title: string | null | undefined, extra?: Record<string, JsonValue>): void => {
-      if (!isSafeUrl(src, "image")) return;
+      if (!isSafeImageUrl(src)) return;
       const attrs: Record<string, JsonValue> = { src };
       if (alt) attrs.alt = alt;
       if (title) attrs.title = title;
@@ -314,31 +341,51 @@ class MarkdownReader {
 
 function isSeparated(node: PhrasingContent | undefined): boolean {
   if (!node) return false;
-  if (node.type === "image") return isSafeUrl(node.url, "image");
+  if (node.type === "image") return isSafeImageUrl(node.url);
   if (node.type === "imageReference") return true;
   return node.type === "html" && (readIdComment(node.value) !== null || readTag(node.value)?.name === "img");
 }
 
 function linkMarks(url: string, title: string | null | undefined): Mark[] {
-  if (!isSafeUrl(url)) return [];
+  if (!isSafeLinkUrl(url)) return [];
   return [mark("link", title ? { href: url, title } : { href: url })];
 }
 
-function takeUntilClose(nodes: readonly RootContent[], start: number, type: string): { nodes: RootContent[]; end: number } {
-  let depth = 0;
-  for (let i = start; i < nodes.length; i++) {
-    const node = nodes[i]!;
-    if (node.type !== "html") continue;
+/**
+ * For each fallback opener among sibling nodes, the index of its close: the nearest unclaimed close
+ * of the same type after it, as brackets pair. One pass with a stack per type.
+ */
+function matchFallbackCloses(nodes: readonly RootContent[]): Map<number, number> {
+  const closes = new Map<number, number>();
+  const open = new Map<string, number[]>();
+  nodes.forEach((node, i) => {
+    if (node.type !== "html") return;
     const html = node.value.trim();
-    const open = blockOpen.exec(html);
-    if (open && open[1] === type && !open[4]) depth++;
-    const close = blockClose.exec(html);
-    if (close && close[1] === type) {
-      if (depth === 0) return { nodes: nodes.slice(start, i), end: i };
-      depth--;
+    const opener = blockOpen.exec(html);
+    if (opener && !opener[4]) {
+      const stack = open.get(opener[1]!) ?? [];
+      stack.push(i);
+      open.set(opener[1]!, stack);
+      return;
     }
+    const close = blockClose.exec(html);
+    const start = close ? open.get(close[1]!)?.pop() : undefined;
+    if (start !== undefined) closes.set(start, i);
+  });
+  return closes;
+}
+
+/** How many levels deep a parsed tree goes, counted without recursion. */
+function treeDepth(root: { children?: unknown[] }): number {
+  let deepest = 0;
+  const stack: { node: { children?: unknown[] }; depth: number }[] = [{ node: root, depth: 0 }];
+  while (stack.length) {
+    const { node, depth } = stack.pop()!;
+    deepest = Math.max(deepest, depth);
+    if (deepest > maxDepth) return deepest;
+    for (const child of node.children ?? []) stack.push({ node: child as { children?: unknown[] }, depth: depth + 1 });
   }
-  return { nodes: nodes.slice(start), end: nodes.length - 1 };
+  return deepest;
 }
 
 /** The content of a text block written with the fallback syntax: its paragraphs joined by hard breaks. */

@@ -1,6 +1,6 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
 import { isTextRun } from "@molat/engine";
-import type { AttrSpec, Block, BlockId, BlockSpec, Inline, JsonValue, Mark, SchemaSpec } from "@molat/engine";
+import type { AttrSpec, Block, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withMarks } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
@@ -18,6 +18,39 @@ export interface Draft {
 export interface ReadOptions {
   /** Makes ids for blocks that have none. Defaults to short random ids. Collisions are retried. */
   readonly createId?: () => BlockId;
+}
+
+/** How deep readers let a document nest (parsed tree levels); deeper input is a `too_deep` error. */
+export const maxDepth = 200;
+
+/** Thrown inside a reader to stop with an error; `readDoc` turns it into a failed Result. */
+export class ReadFailure extends Error {
+  readonly failure: MolatError;
+
+  constructor(failure: MolatError) {
+    super(failure.message);
+    this.failure = failure;
+  }
+}
+
+export function tooDeep(what: string): ReadFailure {
+  return new ReadFailure({
+    code: "too_deep",
+    message: `${what} nests more than ${maxDepth} levels deep.`,
+    fix: `Flatten the input so nothing nests more than ${maxDepth} levels.`,
+  });
+}
+
+/** Runs a reader and returns its document, or the error it stopped with. Never throws. */
+export function readDoc(read: () => Block[]): Result<Doc> {
+  try {
+    return { ok: true, value: { blocks: read() } };
+  } catch (error) {
+    if (error instanceof ReadFailure) return { ok: false, error: error.failure };
+    // Last resort: a stack overflow on input deeper than the checks above anticipated.
+    if (error instanceof RangeError) return { ok: false, error: tooDeep("The input").failure };
+    return { ok: false, error: { code: "unreadable", message: error instanceof Error ? error.message : String(error) } };
+  }
 }
 
 /** Gives every draft an id, makes the drafts fit the schema, and returns the blocks. */
