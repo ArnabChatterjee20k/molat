@@ -224,6 +224,16 @@ describe("surrogate pairs", () => {
     }
   });
 
+  it("widens a range whose ends split a pair (review of PR #8)", () => {
+    const { doc } = parse(`<p>a${emoji}b</p>`);
+    const range = (anchor: number, head: number) => createState({ doc, selection: { kind: "text", anchor: { blockId: "b1", offset: anchor }, head: { blockId: "b1", offset: head } } });
+    expect(textAfter(range(0, 2), "deleteSelection")).toBe("b");
+    expect(textAfter(range(2, 4), "deleteSelection")).toBe("a");
+    const bold = runCommand(range(0, 2), "toggleMark", { type: "bold" }, user);
+    if (!bold.ok) throw new Error(bold.error.message);
+    expect(render(bold.value.state.doc)).toBe(`<p><b>a${emoji}</b>b</p>`);
+  });
+
   it("deletes the whole pair", () => {
     expect(textAfter(caretAt(3), "deleteBackward")).toBe("ab");
     expect(textAfter(caretAt(1), "deleteForward")).toBe("ab");

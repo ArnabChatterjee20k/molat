@@ -115,6 +115,21 @@ function snapOffset(text: string, offset: number): number {
   return offset > 0 && offset < text.length && isHigh(text.charCodeAt(offset - 1)) && isLow(text.charCodeAt(offset)) ? offset + 1 : offset;
 }
 
+function splitsPair(text: string, offset: number): boolean {
+  return offset > 0 && offset < text.length && isHigh(text.charCodeAt(offset - 1)) && isLow(text.charCodeAt(offset));
+}
+
+/** A selection's start and end in document order, widened so neither end splits a surrogate pair. */
+function selectedRange(d: Draft, anchor: Point, head: Point): { from: Point; to: Point } {
+  const { from, to } = orderedRange(view(d), anchor, head);
+  const fromText = textOf(d, from.blockId);
+  const toText = to.blockId === from.blockId ? fromText : textOf(d, to.blockId);
+  return {
+    from: splitsPair(fromText, from.offset) ? { blockId: from.blockId, offset: from.offset - 1 } : from,
+    to: splitsPair(toText, to.offset) ? { blockId: to.blockId, offset: to.offset + 1 } : to,
+  };
+}
+
 function previousBoundary(text: string, offset: number): number {
   if (segmenter) {
     const start = Math.max(0, offset - WINDOW);
@@ -207,7 +222,7 @@ function selectedSegments(d: Draft): Segment[] {
     }
     return segments;
   }
-  const { from, to } = orderedRange(view(d), selection.anchor, selection.head);
+  const { from, to } = selectedRange(d, selection.anchor, selection.head);
   let current: Block | undefined = block(d, from.blockId);
   while (current) {
     const isFirst = current.id === from.blockId;
@@ -389,7 +404,7 @@ function deleteSelectionCommand(d: Draft): void {
   if (!selection) return notApplicable("Nothing is selected.");
   if (selection.kind === "blocks") return removeBlocks(d, selection.blockIds);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
-  const { from, to } = orderedRange(view(d), selection.anchor, selection.head);
+  const { from, to } = selectedRange(d, selection.anchor, selection.head);
   deleteRange(d, from, to);
 }
 
