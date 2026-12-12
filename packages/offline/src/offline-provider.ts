@@ -137,6 +137,8 @@ export class OfflineProvider {
   private isStateBroadcastQueued = false;
   private wholeStateTimer: ReturnType<typeof setTimeout> | undefined;
   private wholeStateFailures = 0;
+  /** Called on every confirmation and connection change while `destroy` waits for the server. */
+  private readonly confirmationWaiters = new Set<() => void>();
   private isDestroyed = false;
 
   constructor(options: OfflineProviderOptions) {
@@ -225,12 +227,18 @@ export class OfflineProvider {
     return () => this.listeners.delete(listener);
   }
 
-  /** Stops syncing and waits for pending local writes. The local copy stays; use `clearLocalCopy` to remove it. */
+  /**
+   * Stops syncing and waits for pending local writes. If this tab owns the connection and the server is
+   * connected, it first waits (at most `replyTimeoutMs`) for the server to confirm edits already sent, so
+   * the stored count is right for `clearLocalCopy`. Offline it closes at once. The local copy stays.
+   */
   async destroy(): Promise<void> {
     if (this.isDestroyed) return;
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.awareness.clientID], "local");
     this.isDestroyed = true;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+    // Sent but unconfirmed edits: give the server a moment to confirm them, so the stored count is right.
+    await this.waitForConfirmation();
     this.connection?.stop();
     this.connection = null;
     clearTimeout(this.idleTimer);
@@ -444,6 +452,33 @@ export class OfflineProvider {
   private onConnectionState(): void {
     this.scheduleStateBroadcast();
     this.emitChange();
+    for (const wake of this.confirmationWaiters) wake();
+  }
+
+  /**
+   * While leading with the server connected, waits until it confirms every edit counted so far,
+   * the connection drops, or `replyTimeoutMs` passes. Returns at once otherwise (offline, or another tab leads).
+   */
+  private async waitForConfirmation(): Promise<void> {
+    const connection = this.connection;
+    const state = connection?.currentState;
+    if (!this.isLeading || !connection || (state !== "open" && state !== "syncing")) return;
+    const target = this.progress.editCount;
+    if (this.progress.confirmedCount >= target) return;
+    connection.confirmNow();
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        this.confirmationWaiters.delete(wake);
+        resolve();
+      };
+      const wake = () => {
+        const now = connection.currentState;
+        if (this.progress.confirmedCount >= target || (now !== "open" && now !== "syncing")) done();
+      };
+      const timer = setTimeout(done, this.timing.replyTimeoutMs);
+      this.confirmationWaiters.add(wake);
+    });
   }
 
   /** Every tab notes the last edit it applied from each tab, so whichever leads can report it. */
@@ -480,6 +515,7 @@ export class OfflineProvider {
     this.scheduleProgressSave();
     this.scheduleStateBroadcast();
     this.emitChange();
+    for (const wake of this.confirmationWaiters) wake();
   }
 
   private broadcastState(): void {
@@ -595,7 +631,12 @@ export class OfflineProvider {
       const isInScope = message.documentId === null || message.documentId === this.documentId;
       if (message.type === "cleared" && isInScope) this.onLocalCopyCleared();
       if (message.type === "pending-query" && isInScope && typeof message.id === "string") {
-        channel.postMessage({ type: "pending-reply", id: message.id, pendingChanges: this.pendingChanges } satisfies ClearMessage);
+        channel.postMessage({
+          type: "pending-reply",
+          id: message.id,
+          documentId: this.documentId,
+          pendingChanges: this.pendingChanges,
+        } satisfies ClearMessage);
       }
     };
     this.cleanups.push(() => channel.close());

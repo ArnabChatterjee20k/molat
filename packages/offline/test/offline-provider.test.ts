@@ -477,6 +477,33 @@ describe("OfflineProvider", () => {
     await waitFor(() => follower.status === "synced" && follower.pendingChanges === 0, "the follower to stay synced", 2_000);
   });
 
+  it("lets sign-out clear the copy right after typing: destroy waits for the server to confirm", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const provider = open({ ...setup, url: server.url, timing: { ...fastTiming, confirmDelayMs: 100 } });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "last words");
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    await closeProvider(provider);
+    expect(serverText(server, setup.documentId)).toBe("last words");
+    await clearLocalCopy("all", { databaseName: setup.databaseName });
+  });
+
+  it("closes at once when offline, and the refusal names the documents with unconfirmed edits", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const provider = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await waitFor(() => provider.isLeader && provider.status === "offline", "offline leader");
+    type(provider, "kept for later");
+    const started = Date.now();
+    await closeProvider(provider);
+    expect(Date.now() - started).toBeLessThan(fastTiming.replyTimeoutMs);
+    await expect(clearLocalCopy("all", { databaseName: setup.databaseName })).rejects.toMatchObject({
+      code: "pending-changes",
+      documentIds: [setup.documentId],
+    });
+  });
+
   it("refuses to clear a local copy with unconfirmed edits unless forced", async () => {
     const setup = newSetup();
     const port = await unusedPort();

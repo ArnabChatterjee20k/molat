@@ -36,12 +36,18 @@ export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable" 
 
 export class LocalStoreError extends Error {
   readonly code: LocalStoreErrorCode;
-  constructor(code: LocalStoreErrorCode, message: string, options?: ErrorOptions) {
+  /** For `pending-changes`: the documents with unconfirmed edits (at most `maxReportedDocuments`). */
+  readonly documentIds: string[];
+  constructor(code: LocalStoreErrorCode, message: string, options?: ErrorOptions & { documentIds?: string[] }) {
     super(message, options);
     this.name = "LocalStoreError";
     this.code = code;
+    this.documentIds = options?.documentIds ?? [];
   }
 }
+
+/** The most document ids a `pending-changes` refusal lists. */
+export const maxReportedDocuments = 1000;
 
 export interface LocalStoreOptions {
   indexedDB: IDBFactory;
@@ -255,11 +261,15 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
   const documentId = scope === "all" ? null : scope.documentId;
   const databaseName = options.databaseName ?? defaultDatabaseName;
   const isForced = options.force === true;
-  if (!isForced && (await openTabsHavePending(databaseName, documentId, options.pendingQueryMs ?? 150))) {
-    throw new LocalStoreError("pending-changes", "an open tab has edits the server hasn't confirmed");
-  }
+  // Documents with unconfirmed edits, as open tabs report them and then as stored.
+  const pending = new Set<string>();
+  if (!isForced) await collectOpenTabsPending(databaseName, documentId, options.pendingQueryMs ?? 150, pending);
+  const refuse = () =>
+    new LocalStoreError("pending-changes", "the local copy has edits the server hasn't confirmed", {
+      documentIds: [...pending].sort(),
+    });
+  if (pending.size > 0) throw refuse();
   const db = await openDatabase(factory, databaseName);
-  let hasPending = false;
   try {
     // Checked and deleted in one transaction, so no progress is saved in between.
     await transact(db, [documentsStore, updatesStore], "readwrite", (tx) => {
@@ -267,11 +277,13 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
       const updates = tx.objectStore(updatesStore);
       const records = documentId === null ? documents.getAll() : documents.getAll(documentId);
       records.onsuccess = () => {
-        hasPending = !isForced && (records.result as DocumentRecord[]).some((record) => {
-          const { editCount, confirmedCount } = progressOf(record);
-          return editCount > confirmedCount;
-        });
-        if (hasPending) return;
+        if (!isForced) {
+          for (const record of records.result as DocumentRecord[]) {
+            const { editCount, confirmedCount } = progressOf(record);
+            if (editCount > confirmedCount && pending.size < maxReportedDocuments) pending.add(String(record.documentId));
+          }
+        }
+        if (pending.size > 0) return;
         if (documentId === null) {
           documents.clear();
           updates.clear();
@@ -287,7 +299,7 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
   } finally {
     db.close();
   }
-  if (hasPending) throw new LocalStoreError("pending-changes", "the local copy has edits the server hasn't confirmed");
+  if (pending.size > 0) throw refuse();
   announce(databaseName, { type: "cleared", documentId });
 }
 
@@ -300,23 +312,29 @@ export function clearChannelName(databaseName: string): string {
 export type ClearMessage =
   | { type: "cleared"; documentId: string | null }
   | { type: "pending-query"; id: string; documentId: string | null }
-  | { type: "pending-reply"; id: string; pendingChanges: number };
+  | { type: "pending-reply"; id: string; documentId: string; pendingChanges: number };
 
-/** Asks every open provider in scope for its pending changes; true if any answers with more than zero. */
-async function openTabsHavePending(databaseName: string, documentId: string | null, waitMs: number): Promise<boolean> {
-  if (typeof BroadcastChannel !== "function") return false;
+/** Asks every open provider in scope for its pending changes, and adds the documents that have some to `pending`. */
+async function collectOpenTabsPending(
+  databaseName: string,
+  documentId: string | null,
+  waitMs: number,
+  pending: Set<string>,
+): Promise<void> {
+  if (typeof BroadcastChannel !== "function") return;
   const channel = new BroadcastChannel(clearChannelName(databaseName));
   const id = crypto.randomUUID();
-  let hasPending = false;
   channel.onmessage = (event: MessageEvent) => {
     const reply = event.data as Partial<Extract<ClearMessage, { type: "pending-reply" }>> | null;
     if (reply?.type !== "pending-reply" || reply.id !== id) return;
-    if (typeof reply.pendingChanges === "number" && reply.pendingChanges > 0) hasPending = true;
+    if (typeof reply.pendingChanges !== "number" || !(reply.pendingChanges > 0)) return;
+    // A reply naming no usable document still refuses, under the scope that was asked about.
+    const name = typeof reply.documentId === "string" && reply.documentId.length <= 1024 ? reply.documentId : (documentId ?? "");
+    if (pending.size < maxReportedDocuments) pending.add(name);
   };
   try {
     channel.postMessage({ type: "pending-query", id, documentId } satisfies ClearMessage);
     await new Promise((resolve) => setTimeout(resolve, waitMs));
-    return hasPending;
   } finally {
     channel.close();
   }

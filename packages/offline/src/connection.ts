@@ -133,6 +133,14 @@ export class ServerConnection {
     this.send(awarenessMessage(update));
   }
 
+  /** Asks the server to confirm every edit so far right away, skipping the batching delay. */
+  confirmNow(): void {
+    if (!this.isOpen() || !this.hasAnsweredServer) return;
+    clearTimeout(this.confirmTimer);
+    this.confirmTimer = undefined;
+    this.requestReply(this.options.editCount());
+  }
+
   /** Asks the server to confirm edits soon. */
   scheduleConfirmation(): void {
     if (!this.isOpen() || !this.hasAnsweredServer || this.confirmTimer) return;
