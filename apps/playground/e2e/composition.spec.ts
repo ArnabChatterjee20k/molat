@@ -36,6 +36,36 @@ test("IME composition over a selection replaces it (Chromium, CDP)", async ({ pa
   await expect.poll(() => docText(page)).toBe("oかwo");
 });
 
+test("edits that land during a composition keep the composed text in place (Chromium, CDP)", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "CDP Input.imeSetComposition is Chromium-only");
+  await select(page, ["p1", 2]);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Input.imeSetComposition", { text: "日", selectionStart: 1, selectionEnd: 1 });
+  // A collaborator or agent edits both sides of the caret, then deletes across where it was.
+  await page.evaluate(() => {
+    const { controller } = window.molat;
+    const actor = { kind: "agent", id: "e2e" } as const;
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "R" }] }], actor, addToHistory: false });
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 4, inlines: [{ text: "S" }] }], actor, addToHistory: false });
+  });
+  if ((await page.evaluate(() => window.molat.view.inputMode)) === "editcontext") {
+    // EditContext draws the composition, so others' edits show around it straight away.
+    await expect(page.locator('[data-block-id="p1"]')).toHaveText("Ron日eS");
+  }
+  await cdp.send("Input.insertText", { text: "日" });
+  await expect.poll(() => docText(page)).toBe("Ron日eS\ntwo");
+  await expect(page.locator('[data-block-id="p1"]')).toHaveText("Ron日eS");
+
+  await select(page, ["p2", 2]);
+  await cdp.send("Input.imeSetComposition", { text: "本", selectionStart: 1, selectionEnd: 1 });
+  await page.evaluate(() => {
+    window.molat.controller.apply({ ops: [{ type: "remove_inline", blockId: "p2", offset: 1, length: 2 }], actor: { kind: "agent", id: "e2e" }, addToHistory: false });
+  });
+  await cdp.send("Input.insertText", { text: "本" });
+  await expect.poll(() => docText(page)).toBe("Ron日eS\nt本");
+  await expect(page.locator('[data-block-id="p2"]')).toHaveText("t本");
+});
+
 test("a cancelled composition leaves the document unchanged (Chromium, CDP)", async ({ page, browserName }) => {
   test.skip(browserName !== "chromium", "CDP Input.imeSetComposition is Chromium-only");
   await select(page, ["p2", 1]);

@@ -46,6 +46,8 @@ interface TextWindow {
 export interface EditContextInput {
   /** Re-reads the model into the EditContext (text window, selection, bounds). */
   sync(): void;
+  /** The document changed during a composition: re-render the preview where the text will land. */
+  refreshComposition(): void;
   onKeyDown(event: KeyboardEvent): void;
   detach(): void;
 }
@@ -60,7 +62,7 @@ export function attachEditContext(host: InputHost): EditContextInput {
 
   let textWindow: TextWindow = { blockIds: [], starts: [], text: "" };
   /** The block being composed in and its text when composition started. */
-  let composition: { blockId: BlockId; before: string } | null = null;
+  let composition: { blockId: BlockId; before: string; caret: number } | null = null;
 
   const pointAt = (offset: number): Point | null => {
     for (let i = textWindow.blockIds.length - 1; i >= 0; i--) {
@@ -109,15 +111,17 @@ export function attachEditContext(host: InputHost): EditContextInput {
 
   const showComposition = (caret: number) => {
     if (!composition) return;
-    const change = diffText(composition.before, editContext.text, caret);
-    const entry = host.tree.get(composition.blockId);
-    if (!entry) return;
-    const at = change ?? { from: caret, to: caret, text: "" };
+    composition.caret = caret;
+    const change = diffText(composition.before, editContext.text, caret) ?? { from: caret, to: caret, text: "" };
+    // Others may have edited the document since compositionstart: show the text where it will land.
+    const at = host.mapDuringComposition({ blockId: composition.blockId, from: change.from, to: change.to });
+    const entry = at && host.tree.get(at.blockId);
+    if (!at || !entry) return;
     host.render(undefined, {
-      blockId: composition.blockId,
-      composition: { from: at.from, to: at.to, text: at.text, marks: host.controller.activeMarks() },
+      blockId: at.blockId,
+      composition: { from: at.from, to: at.to, text: change.text, marks: host.controller.activeMarks() },
     });
-    const pos = positionInBlock(entry.contentDOM, caret);
+    const pos = positionInBlock(entry.contentDOM, at.from + (caret - change.from));
     host.root.ownerDocument.getSelection()?.collapse(pos.node, pos.offset);
   };
 
@@ -150,8 +154,8 @@ export function attachEditContext(host: InputHost): EditContextInput {
     const after = host.controller.selection;
     if (after.kind !== "text") return;
     const entry = host.tree.get(after.head.blockId);
-    composition = { blockId: after.head.blockId, before: entry ? blockText(entry.block) : "" };
-    host.isComposing = true;
+    composition = { blockId: after.head.blockId, before: entry ? blockText(entry.block) : "", caret: after.head.offset };
+    host.beginComposition();
   };
 
   const onCompositionEnd = () => {
@@ -162,7 +166,7 @@ export function attachEditContext(host: InputHost): EditContextInput {
       return;
     }
     // The window is one block (the selection was collapsed at compositionstart), starting at 0.
-    host.commitComposed(ending.blockId, ending.before, diffText(ending.before, editContext.text, editContext.selectionEnd));
+    host.commitComposed(ending.blockId, diffText(ending.before, editContext.text, editContext.selectionEnd));
     sync();
   };
 
@@ -213,6 +217,9 @@ export function attachEditContext(host: InputHost): EditContextInput {
 
   return {
     sync,
+    refreshComposition: () => {
+      if (composition) showComposition(composition.caret);
+    },
     onKeyDown,
     detach: () => {
       for (const [target, type, fn] of listeners) target.removeEventListener(type, fn);

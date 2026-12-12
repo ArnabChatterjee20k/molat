@@ -1,9 +1,10 @@
 // @vitest-environment happy-dom
-import type { Doc, Selection } from "@molat/engine";
+import type { Doc, Operation, Selection } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { normalizeKeyName } from "../src/keymap.ts";
-import { diffText, rebaseChange } from "../src/text-change.ts";
+import { mapCompositionRange } from "../src/composition.ts";
+import { diffText } from "../src/text-change.ts";
 import { docText, FakeController, paragraphs } from "./fake-controller.ts";
 
 let view: EditorView | undefined;
@@ -213,45 +214,58 @@ describe("composition (contenteditable)", () => {
     expect(controller.doc.blocks[0]!.content).toEqual([{ text: "ab" }, { text: "日", marks: [{ type: "bold" }] }]);
   });
 
-  it("commits after a remote insert earlier in the block (review probe: abc + RR@0 while composing X at the end)", () => {
-    vi.useFakeTimers();
-    const { el, controller } = mount(paragraphs("abc"), at("p1", 3));
-    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    const p = el.firstElementChild!;
-    (p.firstChild as Text).data = "abcX";
-    document.getSelection()!.collapse(p.firstChild!, 4);
-    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "RR" }] }], actor: { kind: "agent", id: "a" }, addToHistory: false });
-    el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
-    vi.runAllTimers();
-    expect(docText(controller.doc)).toBe("RRabcX");
-  });
+  // Edits that land while the IME composes "X" at the caret: (text, caret, ops, expected).
+  const interleavings: [string, string, number, Operation[], string][] = [
+    ["insert before", "abc", 3, [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "RR" }] }], "RRabcX\nzz"],
+    ["insert after", "abcd", 2, [{ type: "insert_inline", blockId: "p1", offset: 3, inlines: [{ text: "S" }] }], "abXcSd\nzz"],
+    [
+      "inserts on both sides",
+      "abcd",
+      2,
+      [
+        { type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "R" }] },
+        { type: "insert_inline", blockId: "p1", offset: 5, inlines: [{ text: "S" }] },
+      ],
+      "RabXcdS\nzz",
+    ],
+    ["a delete spanning the caret", "abcd", 2, [{ type: "remove_inline", blockId: "p1", offset: 1, length: 2 }], "aXd\nzz"],
+    ["identical characters, insert before", "aa", 1, [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "a" }] }], "aaXa\nzz"],
+    ["identical characters, delete before", "aab", 1, [{ type: "remove_inline", blockId: "p1", offset: 0, length: 1 }], "Xab\nzz"],
+    ["split before the caret", "abcd", 3, [{ type: "split_block", blockId: "p1", offset: 1, newBlockId: "p9" }], "a\nbcXd\nzz"],
+    ["split after the caret", "abcd", 1, [{ type: "split_block", blockId: "p1", offset: 3, newBlockId: "p9" }], "aXbc\nd\nzz"],
+    ["block removed (falls back to the caret)", "ab", 1, [{ type: "remove_block", blockId: "p1" }], "Xzz"],
+  ];
 
-  it("keeps the composed text when a change lands between compositionend and the commit", () => {
-    vi.useFakeTimers();
-    const { el, controller } = mount(paragraphs("ab"), at("p1", 2));
-    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    const p = el.firstElementChild!;
-    (p.firstChild as Text).data = "abX";
-    document.getSelection()!.collapse(p.firstChild!, 3);
-    el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
-    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Z" }] }], actor: { kind: "user", id: "remote" }, addToHistory: false });
-    vi.runAllTimers();
-    expect(docText(controller.doc)).toBe("ZabX");
-  });
+  for (const [name, text, caret, ops, expected] of interleavings) {
+    it(`commits composed text after a concurrent edit: ${name}`, () => {
+      vi.useFakeTimers();
+      const doc = paragraphs(text, "zz");
+      const { el, controller } = mount(doc, at("p1", caret));
+      el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      const p = el.firstElementChild!;
+      (p.firstChild as Text).data = text.slice(0, caret) + "X" + text.slice(caret);
+      document.getSelection()!.collapse(p.firstChild!, caret + 1);
+      const selectionAfter = ops[0]!.type === "remove_block" ? at("p2", 0) : undefined;
+      controller.apply({ ops, actor: { kind: "agent", id: "a" }, addToHistory: false, ...(selectionAfter ? { selectionAfter } : {}) });
+      el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
+      vi.runAllTimers();
+      expect(docText(controller.doc)).toBe(expected);
+      expect(el.textContent).toBe(docText(controller.doc).replace(/\n/g, ""));
+    });
+  }
 
-  it("commits at the right place when the block changed during composition", () => {
+  it("commits composed text into the block it was merged into", () => {
     vi.useFakeTimers();
-    const { el, controller } = mount(paragraphs("ab"), at("p1", 2));
+    const { el, controller } = mount(paragraphs("ab", "cd"), at("p2", 1));
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    const p = el.firstElementChild!;
-    (p.firstChild as Text).data = "abX";
-    document.getSelection()!.collapse(p.firstChild!, 3);
-    // A collaborator inserts at the start meanwhile.
-    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Z" }] }], actor: { kind: "user", id: "remote" }, addToHistory: false });
+    const p2 = el.children[1]!;
+    (p2.firstChild as Text).data = "cXd";
+    document.getSelection()!.collapse(p2.firstChild!, 2);
+    controller.apply({ ops: [{ type: "merge_block", blockId: "p2", intoBlockId: "p1" }], actor: { kind: "agent", id: "a" }, addToHistory: false });
     el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
     vi.runAllTimers();
-    expect(docText(controller.doc)).toBe("ZabX");
-    expect(el.textContent).toBe("ZabX");
+    expect(docText(controller.doc)).toBe("abcXd");
+    expect(el.textContent).toBe("abcXd");
   });
 
   it("ignores keys sent to the input method", () => {
@@ -313,16 +327,39 @@ describe("diffText", () => {
     expect(diffText("aa", "aaa", 1)).toEqual({ from: 0, to: 0, text: "a" });
   });
 
-  it("moves a change past an earlier one and gives up on overlap", () => {
-    const change = { from: 2, to: 2, text: "X" };
-    expect(rebaseChange(change, null)).toBe(change);
-    expect(rebaseChange(change, { from: 0, to: 0, text: "ZZ" })).toEqual({ from: 4, to: 4, text: "X" });
-    expect(rebaseChange(change, { from: 3, to: 4, text: "" })).toBe(change);
-    expect(rebaseChange({ from: 1, to: 3, text: "X" }, { from: 2, to: 2, text: "Q" })).toBeNull();
-  });
-
   it("never splits a surrogate pair", () => {
     expect(diffText("😀", "😃")).toEqual({ from: 0, to: 2, text: "😃" });
+  });
+});
+
+describe("mapCompositionRange", () => {
+  const range = { blockId: "b", from: 2, to: 2 };
+  const cases: [string, Operation[], ReturnType<typeof mapCompositionRange>][] = [
+    ["insert before shifts right", [{ type: "insert_inline", blockId: "b", offset: 0, inlines: [{ text: "RR" }] }], { blockId: "b", from: 4, to: 4 }],
+    ["insert at the caret goes first", [{ type: "insert_inline", blockId: "b", offset: 2, inlines: [{ type: "mention" }] }], { blockId: "b", from: 3, to: 3 }],
+    ["insert after leaves it", [{ type: "insert_inline", blockId: "b", offset: 3, inlines: [{ text: "S" }] }], range],
+    ["inserts on both sides", [
+      { type: "insert_inline", blockId: "b", offset: 0, inlines: [{ text: "R" }] },
+      { type: "insert_inline", blockId: "b", offset: 5, inlines: [{ text: "S" }] },
+    ], { blockId: "b", from: 3, to: 3 }],
+    ["remove before shifts left", [{ type: "remove_inline", blockId: "b", offset: 0, length: 1 }], { blockId: "b", from: 1, to: 1 }],
+    ["remove spanning clamps to its start", [{ type: "remove_inline", blockId: "b", offset: 1, length: 2 }], { blockId: "b", from: 1, to: 1 }],
+    ["other blocks are ignored", [{ type: "remove_inline", blockId: "c", offset: 0, length: 5 }], range],
+    ["split before moves it to the new block", [{ type: "split_block", blockId: "b", offset: 1, newBlockId: "n" }], { blockId: "n", from: 1, to: 1 }],
+    ["split at the caret keeps it at the end of the first block", [{ type: "split_block", blockId: "b", offset: 2, newBlockId: "n" }], range],
+    ["merge moves it by the join offset", [{ type: "merge_block", blockId: "b", intoBlockId: "a", joinOffset: 7 }], { blockId: "a", from: 9, to: 9 }],
+    ["merge without a join offset gives up", [{ type: "merge_block", blockId: "b", intoBlockId: "a" }], null],
+    ["block removed gives up", [{ type: "remove_block", blockId: "b" }], null],
+    ["marks don't move it", [{ type: "add_mark", blockId: "b", from: 0, to: 4, mark: { type: "bold" } }], range],
+  ];
+  for (const [name, ops, expected] of cases) {
+    it(name, () => expect(mapCompositionRange(range, ops)).toEqual(expected));
+  }
+
+  it("widens a replaced range for an insert inside it, and clamps both ends for an overlapping remove", () => {
+    const replaced = { blockId: "b", from: 1, to: 4 };
+    expect(mapCompositionRange(replaced, [{ type: "insert_inline", blockId: "b", offset: 2, inlines: [{ text: "Q" }] }])).toEqual({ blockId: "b", from: 1, to: 5 });
+    expect(mapCompositionRange(replaced, [{ type: "remove_inline", blockId: "b", offset: 3, length: 3 }])).toEqual({ blockId: "b", from: 1, to: 3 });
   });
 });
 

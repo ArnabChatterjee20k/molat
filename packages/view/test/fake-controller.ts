@@ -12,6 +12,7 @@ import type {
   Inline,
   InlineAtom,
   Mark,
+  Operation,
   Point,
   Rect,
   Result,
@@ -376,15 +377,36 @@ export class FakeController implements EditorController {
 
   apply(transaction: Transaction): Result<Transaction> {
     let doc = this.doc;
+    const filled: Operation[] = [];
     for (const op of transaction.ops) {
       if (op.type === "remove_inline") {
         const units = this.#units(doc, op.blockId);
         units.splice(op.offset, op.length);
         doc = this.#setUnits(doc, op.blockId, units);
+        filled.push(op);
       } else if (op.type === "insert_inline") {
         const units = this.#units(doc, op.blockId);
         units.splice(op.offset, 0, ...toUnits(op.inlines));
         doc = this.#setUnits(doc, op.blockId, units);
+        filled.push(op);
+      } else if (op.type === "split_block") {
+        const units = this.#units(doc, op.blockId);
+        doc = {
+          blocks: mapBlock(doc.blocks, op.blockId, (b) => [
+            { ...b, content: fromUnits(units.slice(0, op.offset)) },
+            { id: op.newBlockId, type: op.newBlockType ?? b.type, content: fromUnits(units.slice(op.offset)) },
+          ]),
+        };
+        filled.push(op);
+      } else if (op.type === "merge_block") {
+        const into = this.#units(doc, op.intoBlockId);
+        const joinOffset = into.length;
+        doc = this.#setUnits(doc, op.intoBlockId, [...into, ...this.#units(doc, op.blockId)]);
+        doc = { blocks: mapBlock(doc.blocks, op.blockId, () => []) };
+        filled.push({ ...op, joinOffset });
+      } else if (op.type === "remove_block") {
+        doc = { blocks: mapBlock(doc.blocks, op.blockId, () => []) };
+        filled.push(op);
       } else {
         return { ok: false, error: { code: "unsupported_op", message: `The fake controller can't apply ${op.type}` } };
       }
@@ -393,8 +415,9 @@ export class FakeController implements EditorController {
       this.#undo.push({ doc: this.doc, selection: this.selection });
       this.#redo = [];
     }
-    this.#commit({ doc, selection: transaction.selectionAfter ?? this.selection }, transaction);
-    return { ok: true, value: transaction };
+    const applied = { ...transaction, ops: filled };
+    this.#commit({ doc, selection: transaction.selectionAfter ?? this.selection }, applied);
+    return { ok: true, value: applied };
   }
 
   #commit(state: State, transaction?: Transaction): void {

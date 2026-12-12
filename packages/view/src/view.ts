@@ -1,4 +1,5 @@
-import type { Actor, BlockId, EditorController, Point, Rect, SchemaSpec, Selection } from "@molat/engine";
+import type { Actor, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
   compileKeymap,
@@ -23,7 +24,7 @@ import {
 } from "./render.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import { installStyles } from "./style.ts";
-import { diffText, rebaseChange, type TextChange } from "./text-change.ts";
+import { diffText, type TextChange } from "./text-change.ts";
 
 export type InputMode = "editcontext" | "contenteditable";
 
@@ -109,11 +110,15 @@ export interface InputHost {
   hasFocus(): boolean;
   /** Set while an input method composes; the view then leaves the DOM and the model alone. */
   isComposing: boolean;
+  /** Starts a composition: from now on the view leaves the DOM alone and records incoming transactions. */
+  beginComposition(): void;
   /**
-   * Ends a composition: catches up with changes that arrived meanwhile, commits `change` (made
-   * against `before`, the block's text when composition started) as one edit, and rebuilds the block.
+   * Ends a composition: catches up with the model, commits `change` (made against the block as it
+   * was when composition started) as one edit at the place it maps to now, and rebuilds the block.
    */
-  commitComposed(blockId: BlockId, before: string, change: TextChange | null): void;
+  commitComposed(blockId: BlockId, change: TextChange | null): void;
+  /** Where a range of the block as it was at compositionstart is now, after the transactions recorded since. */
+  mapDuringComposition(range: CompositionRange): CompositionRange | null;
   /** Viewport box of the current selection, for placing IME windows. */
   rectOfSelection(): DOMRect | null;
 }
@@ -137,6 +142,8 @@ class View implements EditorView, InputHost {
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
   #compositionBlock: BlockId | null = null;
   #commitTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Transactions applied while an IME composed (remote, agent): the composed text is mapped through them. */
+  #transactionsDuringComposition: Transaction[] = [];
   /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
   #blocksToRestore: Set<BlockId> | null = null;
   #selectedBlockEls: HTMLElement[] = [];
@@ -188,7 +195,7 @@ class View implements EditorView, InputHost {
       this.#listen(element, "compositionstart", () => this.#onCompositionStart());
       this.#listen(element, "compositionend", () => this.#onCompositionEnd());
     }
-    const unsubscribe = controller.subscribe(() => this.#onChange());
+    const unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#cleanup.push(unsubscribe);
   }
 
@@ -211,9 +218,14 @@ class View implements EditorView, InputHost {
     this.#markSelectedBlocks();
   }
 
-  #onChange(): void {
+  #onChange(change: EditorChange): void {
     // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
-    if (this.isComposing || this.#compositionBlock) return;
+    if (this.isComposing || this.#compositionBlock) {
+      this.#transactionsDuringComposition.push(change.transaction);
+      // EditContext draws the composition itself, so it can show others' edits right away.
+      if (this.isComposing) this.#editContext?.refreshComposition();
+      return;
+    }
     this.render();
     this.syncDOMSelection();
     this.#editContext?.sync();
@@ -514,6 +526,11 @@ class View implements EditorView, InputHost {
     }
     const after = this.controller.selection;
     this.#compositionBlock = after.kind === "text" ? after.head.blockId : null;
+    this.beginComposition();
+  }
+
+  beginComposition(): void {
+    this.#transactionsDuringComposition = [];
     this.isComposing = true;
   }
 
@@ -531,27 +548,43 @@ class View implements EditorView, InputHost {
     clearTimeout(this.#commitTimer);
     this.#compositionBlock = null;
     const entry = this.tree.get(blockId);
-    if (!entry || entry.kind !== "text") return this.commitComposed(blockId, "", null);
+    if (!entry || entry.kind !== "text") return this.commitComposed(blockId, null);
     const domSel = this.root.ownerDocument.getSelection();
     const caret =
       domSel?.focusNode && entry.contentDOM.contains(domSel.focusNode)
         ? offsetInBlock(entry.contentDOM, domSel.focusNode, domSel.focusOffset)
         : undefined;
     // Rendering is held back while composing, so the rendered block is still the one composed against.
-    const before = blockText(entry.block);
-    this.commitComposed(blockId, before, diffText(before, textFromDOM(entry.contentDOM), caret));
+    this.commitComposed(blockId, diffText(blockText(entry.block), textFromDOM(entry.contentDOM), caret));
   }
 
-  commitComposed(blockId: BlockId, before: string, change: TextChange | null): void {
+  commitComposed(blockId: BlockId, change: TextChange | null): void {
+    const ops = this.#transactionsDuringComposition.flatMap((t) => t.ops);
+    this.#transactionsDuringComposition = [];
     this.isComposing = false;
     this.render();
-    const entry = this.tree.get(blockId);
-    if (change && entry?.kind === "text") {
-      const rebased = rebaseChange(change, diffText(before, blockText(entry.block)));
-      if (rebased) this.replaceInBlock(blockId, rebased);
-    }
-    this.render(new Set([blockId]));
+    const target = change && this.#composedTarget({ blockId, from: change.from, to: change.to }, ops);
+    if (change && target) this.replaceInBlock(target.blockId, { from: target.from, to: target.to, text: change.text });
+    this.render(new Set(target ? [blockId, target.blockId] : [blockId]));
     this.syncDOMSelection();
+  }
+
+  mapDuringComposition(range: CompositionRange): CompositionRange | null {
+    return mapCompositionRange(range, this.#transactionsDuringComposition.flatMap((t) => t.ops));
+  }
+
+  /** Where composed text goes now: mapped through the ops applied meanwhile, else at the caret. */
+  #composedTarget(range: CompositionRange, ops: readonly Operation[]): CompositionRange | null {
+    const mapped = mapCompositionRange(range, ops);
+    const entry = mapped && this.tree.get(mapped.blockId);
+    if (mapped && entry?.kind === "text") {
+      const length = blockText(entry.block).length;
+      return { blockId: mapped.blockId, from: Math.min(mapped.from, length), to: Math.min(mapped.to, length) };
+    }
+    // The block went away (removed, or merged without a known join point): use the mapped caret.
+    const sel = this.controller.selection;
+    if (sel.kind !== "text" || this.tree.get(sel.head.blockId)?.kind !== "text") return null;
+    return { blockId: sel.head.blockId, from: sel.head.offset, to: sel.head.offset };
   }
 
   rectOfSelection(): DOMRect | null {

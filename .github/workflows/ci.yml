@@ -20,6 +20,7 @@ jobs:
   e2e:
     # Typing, Enter, Backspace, selection, bold, paste and IME in real Chromium, Firefox and WebKit.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
