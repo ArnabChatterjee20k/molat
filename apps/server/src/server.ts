@@ -69,6 +69,9 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const messageRate = options.messageRate ?? defaultLimits.messageRate;
   const byteRate = options.byteRate ?? defaultLimits.byteRate;
   const maxConnectionsPerActor = options.maxConnectionsPerActor ?? defaultLimits.maxConnectionsPerActor;
+  if (byteRate.burst < maxMessageBytes) {
+    throw new Error(`byteRate.burst (${byteRate.burst}) must be at least maxMessageBytes (${maxMessageBytes}), or the largest messages are always refused`);
+  }
   const metricsToken = options.metricsToken ? Buffer.from(options.metricsToken) : undefined;
   /** Open connections per actor, across documents. */
   const actorConnections = new Map<string, number>();

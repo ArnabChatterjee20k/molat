@@ -37,8 +37,11 @@ export class TokenBucket {
 
 /** Limits that leave normal editing alone: each is many times what a person or a well-behaved agent uses. */
 export const defaultLimits = {
-  /** 64 MiB encoded: hundreds of books of text. */
-  maxDocumentBytes: 64 * 1024 * 1024,
+  /**
+   * 8 MiB encoded: thousands of pages typed in order. Memory is what binds: a heavily edited document can use about
+   * 45 times its encoded size in heap, so size this to about memory / (45 × documents open at once).
+   */
+  maxDocumentBytes: 8 * 1024 * 1024,
   /** Typing sends one or two messages per keystroke; 200 a second sustained, 2,000 at once. */
   messageRate: { perSecond: 200, burst: 2000 },
   /** 2 MiB a second sustained, 32 MiB at once (32 of the largest allowed messages). */

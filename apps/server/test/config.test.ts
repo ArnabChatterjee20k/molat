@@ -18,7 +18,7 @@ describe("readConfig", () => {
       maxMessageBytes: 1024 * 1024,
       flushIntervalMs: 200,
       compactAfterUpdates: 500,
-      maxDocumentBytes: 64 * 1024 * 1024,
+      maxDocumentBytes: 8 * 1024 * 1024,
       messageRate: { perSecond: 200, burst: 2000 },
       byteRate: { perSecond: 2 * 1024 * 1024, burst: 32 * 1024 * 1024 },
       maxConnectionsPerActor: 500,

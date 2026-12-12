@@ -32,6 +32,11 @@ const maxRememberedPresenceIdsPerActor = 64;
 const maxPresenceStateDepth = 32;
 /** Longest wait between compaction attempts after failures. */
 const maxCompactRetryDelayMs = 60_000;
+/**
+ * The most bytes one struct adds to the encoded document: an info byte, origin and right origin ids (client and
+ * clock, up to 8 bytes each as varuints), and a content length. Each item split adds at most one of these.
+ */
+const maxStructBytes = 48;
 /** Shortest time between two measures of a document near its size limit. */
 const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
@@ -86,6 +91,8 @@ export class Room {
   private isDocumentBytesExact = true;
   /** When the document was last measured (performance.now()), so editors can't force a measure per message. */
   private documentBytesMeasuredAt = Number.NEGATIVE_INFINITY;
+  /** When each connection last had a measure taken before a refusal; one per second per connection. */
+  private readonly refusalMeasuredAt = new WeakMap<Peer, number>();
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
@@ -115,6 +122,11 @@ export class Room {
     this.awareness.setLocalState(null);
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
     this.awareness.on("update", (change: AwarenessChange) => this.onAwarenessUpdate(change));
+  }
+
+  /** The tracked document size: an upper bound of the encoded size, used by the size limit. */
+  get documentSizeBound(): number {
+    return this.documentBytes;
   }
 
   get peerCount(): number {
@@ -245,7 +257,7 @@ export class Room {
       if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
       return;
     }
-    if (this.wouldExceedSizeLimit(update)) {
+    if (this.wouldExceedSizeLimit(update, peer)) {
       countLimitHit(this.metrics, "document-size");
       this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
       return;
@@ -329,31 +341,43 @@ export class Room {
 
 
   /**
-   * True when `update`'s new content would take the document past its size limit. O(1) while the document is
-   * well under the limit. Near it, the tracked size (an upper bound: deletions add to it too) is replaced by a
-   * measure, at most once a second, so editors pushing at the limit can't make every message cost a full encode;
-   * then only the update's new structs count, not the delete set a step 2 repeats.
+   * True when `update` would take the document past its size limit. O(update) and no encode while the tracked
+   * bound has room. Near the limit the room measures exactly, at most once a second, and estimates the update's real
+   * growth: its new structs, plus a struct header for every item it splits. Deleting whole items costs nothing,
+   * so users can always shrink a document. Before refusing (4413 says retrying won't help) it measures once more,
+   * at most once a second per connection, so recent deletions can't cause a false refusal.
    */
-  private wouldExceedSizeLimit(update: Uint8Array): boolean {
+  private wouldExceedSizeLimit(update: Uint8Array, peer: Peer): boolean {
     const max = this.options.maxDocumentBytes;
-    if (max === undefined || this.documentBytes + update.byteLength <= max) return false;
+    if (max === undefined) return false;
+    const decoded = Y.decodeUpdate(update);
+    if (this.documentBytes + growthBound(update, decoded) <= max) return false;
     const now = performance.now();
     if (!this.isDocumentBytesExact && now - this.documentBytesMeasuredAt >= minMeasureIntervalMs) {
       this.measureDocument(Y.encodeStateAsUpdate(this.doc), now);
-      if (this.documentBytes + update.byteLength <= max) return false;
     }
-    return this.documentBytes + addedBytes(this.doc, update) > max;
+    const growth = estimatedGrowth(this.doc, update, decoded);
+    if (this.documentBytes + growth <= max) return false;
+    if (!this.isDocumentBytesExact && now - (this.refusalMeasuredAt.get(peer) ?? Number.NEGATIVE_INFINITY) >= minMeasureIntervalMs) {
+      this.refusalMeasuredAt.set(peer, now);
+      this.measureDocument(Y.encodeStateAsUpdate(this.doc), now);
+      return this.documentBytes + growth > max;
+    }
+    return true;
   }
 
   private measureDocument(state: Uint8Array, now = performance.now()): void {
+    this.metrics.documentMeasures += 1;
     this.documentBytes = state.byteLength;
     this.isDocumentBytesExact = true;
     this.documentBytesMeasuredAt = now;
   }
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
-    this.documentBytes += update.byteLength;
-    this.isDocumentBytesExact = false;
+    if (this.options.maxDocumentBytes !== undefined) {
+      this.documentBytes += growthBound(update, Y.decodeUpdate(update));
+      this.isDocumentBytesExact = false;
+    }
     const message = this.syncUpdateMessage(update);
     for (const peer of this.peers.keys()) if (peer !== origin) peer.send(message);
     // Edits taken in from a snapshot are already saved.
@@ -450,10 +474,48 @@ function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
   return false;
 }
 
-/** About how many bytes `update` would add to `doc`: the encoded size of the structs `doc` lacks. O(update). */
-function addedBytes(doc: Y.Doc, update: Uint8Array): number {
-  const { structs } = Y.decodeUpdate(update);
-  if (!addsContent(doc, structs)) return 0;
+type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;
+
+/**
+ * An upper bound of how much applying `update` can grow any document: its own bytes, plus one struct header for each
+ * item its structs or delete ranges can split (an insert splits at most one item, a delete range at most two). O(update).
+ */
+function growthBound(update: Uint8Array, { structs, ds }: DecodedUpdate): number {
+  let splits = 0;
+  for (const struct of structs) if (!(struct instanceof Y.Skip)) splits += 1;
+  for (const ranges of ds.clients.values()) splits += 2 * ranges.length;
+  return update.byteLength + maxStructBytes * splits;
+}
+
+/** About how much applying `update` grows `doc`: the structs `doc` lacks, and a header for every item it splits. */
+function estimatedGrowth(doc: Y.Doc, update: Uint8Array, { structs, ds }: DecodedUpdate): number {
+  let splits = 0;
+  for (const [client, ranges] of ds.clients) splits += deletionSplits(doc, client, ranges);
+  const newStructs = structs.filter(
+    (struct) => !(struct instanceof Y.Skip) && struct.id.clock + struct.length > Y.getState(doc.store, struct.id.client),
+  ).length;
+  return (newStructs > 0 ? newStructBytes(doc, update, structs) : 0) + maxStructBytes * (newStructs + splits);
+}
+
+/** How many of `doc`'s live items the delete `ranges` cut in two: a range edge inside an item not yet deleted. O(ranges · log n). */
+function deletionSplits(doc: Y.Doc, client: number, ranges: readonly { clock: number; len: number }[]): number {
+  const held = doc.store.clients.get(client);
+  if (!held) return 0;
+  const known = Y.getState(doc.store, client);
+  let splits = 0;
+  for (const range of ranges) {
+    if (range.len <= 0) continue;
+    for (const edge of [range.clock, range.clock + range.len]) {
+      if (edge <= 0 || edge >= known) continue;
+      const item = held[Y.findIndexSS(held, edge)]!;
+      if (item.id.clock < edge && !item.deleted) splits += 1;
+    }
+  }
+  return splits;
+}
+
+/** The encoded size of the structs in `update` that `doc` lacks. O(update). */
+function newStructBytes(doc: Y.Doc, update: Uint8Array, structs: readonly (Y.Item | Y.GC | Y.Skip)[]): number {
   // Both diffs carry the same delete set; the first also carries the structs `doc` lacks.
   const everything = encoding.createEncoder();
   const clients = new Set(structs.map((struct) => struct.id.client));

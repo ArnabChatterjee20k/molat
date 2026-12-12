@@ -127,7 +127,7 @@ describe("createCollabServer", () => {
   });
 
   it("closes a connection that sends more bytes than its rate limit with 4429", async () => {
-    const { base } = await start(createMemoryStore(), 64 * 1024, { byteRate: { perSecond: 1024, burst: 8 * 1024 } });
+    const { base } = await start(createMemoryStore(), 8 * 1024, { byteRate: { perSecond: 1024, burst: 8 * 1024 } });
     const client = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
     await client.synced;
     for (let i = 0; i < 4; i++) client.doc.getText("body").insert(0, "x".repeat(3000));
@@ -175,6 +175,18 @@ describe("createCollabServer", () => {
     expect(await allowed.text()).toContain("molat_rooms 0");
     expect((await fetch(`http://${base}/healthz`)).status).toBe(200);
     expect((await fetch(`http://${base}/readyz`)).status).toBe(200);
+  });
+
+  it("refuses a byte burst smaller than the largest message, as the env path does", () => {
+    expect(() =>
+      createCollabServer({
+        store: createMemoryStore(),
+        authorize: createTokenAuthorizer(secret),
+        maxMessageBytes: 64 * 1024 * 1024,
+        flushIntervalMs: 5,
+        compactAfterUpdates: 1000,
+      }),
+    ).toThrowError(/byteRate.burst .* must be at least maxMessageBytes/);
   });
 
   it("closes a connection when its authorization expires", async () => {

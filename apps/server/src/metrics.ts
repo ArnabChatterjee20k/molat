@@ -9,6 +9,8 @@ export interface Metrics {
   messagesRejected: Map<string, number>;
   /** Times each limit closed a client: document-size, messages, bytes, connections-per-actor. */
   limitsHit: Map<string, number>;
+  /** Full encodes of a document near its size limit, to replace the tracked size with an exact one. */
+  documentMeasures: number;
 }
 
 export function createMetrics(): Metrics {
@@ -21,6 +23,7 @@ export function createMetrics(): Metrics {
     connectionsRefused: 0,
     messagesRejected: new Map(),
     limitsHit: new Map(),
+    documentMeasures: 0,
   };
 }
 
@@ -46,6 +49,7 @@ export function renderMetrics(metrics: Metrics, live: { rooms: number; connectio
   add("molat_persist_failures_total", "counter", "Failed update or snapshot writes.", metrics.persistFailures);
   add("molat_snapshots_written_total", "counter", "Snapshots written to object storage.", metrics.snapshotsWritten);
   add("molat_connections_refused_total", "counter", "WebSocket upgrades refused (auth, bad path, shutdown).", metrics.connectionsRefused);
+  add("molat_document_measures_total", "counter", "Full encodes of documents near their size limit.", metrics.documentMeasures);
   lines.push("# HELP molat_messages_rejected_total Client messages refused, by reason.", "# TYPE molat_messages_rejected_total counter");
   for (const [reason, count] of metrics.messagesRejected) {
     lines.push(`molat_messages_rejected_total{reason="${reason}"} ${count}`);
