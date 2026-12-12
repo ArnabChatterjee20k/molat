@@ -23,6 +23,13 @@ export interface CollabServerOptions extends RoomOptions {
   acceptQueryToken?: boolean;
   /** How often each open connection is authorized again, in ms; 0 turns it off. Default 60 s. */
   reauthorizeIntervalMs?: number;
+  /** How long one re-authorization may take before it counts as failed. Default the interval, at most 10 s. */
+  reauthorizeTimeoutMs?: number;
+  /**
+   * How long a connection stays open while its re-authorization keeps failing (the auth backend is down), counted
+   * from its last successful check; past it the connection is closed with 4401. 0 keeps it open. Default 15 min.
+   */
+  reauthorizeMaxStaleMs?: number;
   /** When set, `POST /admin/reauthorize` is served to requests with `Authorization: Bearer <adminToken>`. */
   adminToken?: string;
 }
@@ -32,6 +39,11 @@ export interface ConnectionFilter {
   actor?: string;
   documentId?: string;
 }
+
+/** How long a closed connection may take to answer the close frame before its socket is destroyed. */
+const closeGraceMs = 2000;
+/** Re-authorizations one `reauthorize` call runs at once, so a broad filter doesn't flood the auth backend. */
+const maxConcurrentChecks = 32;
 
 export interface CollabServer {
   readonly http: Server;
@@ -83,6 +95,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const { store, authorize, maxMessageBytes } = options;
   const acceptQueryToken = options.acceptQueryToken ?? true;
   const reauthorizeIntervalMs = options.reauthorizeIntervalMs ?? 60_000;
+  const reauthorizeTimeoutMs = options.reauthorizeTimeoutMs ?? Math.min(reauthorizeIntervalMs || 10_000, 10_000);
+  const reauthorizeMaxStaleMs = options.reauthorizeMaxStaleMs ?? 15 * 60_000;
   const adminToken = options.adminToken ? Buffer.from(options.adminToken) : undefined;
   const sessions = new Map<WebSocket, Session>();
   const roomOptions: RoomOptions = { flushIntervalMs: options.flushIntervalMs, compactAfterUpdates: options.compactAfterUpdates };
@@ -188,6 +202,23 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     ws.on("error", (error) => logEvent("warn", "connection.error", { documentId, error }));
     /** The latest authorization; re-authorization replaces it, and the room reads it on every message. */
     let current = authorization;
+    /** When the authorization was last confirmed by `authorize`. */
+    let confirmedAt = performance.now();
+    let room: Room | undefined;
+    let isOpen = true;
+    /** Set once the server closes the connection: nothing it sends after that is read. */
+    let isClosing = false;
+    let terminateTimer: NodeJS.Timeout | undefined;
+    // Leaves the room at once, and destroys the socket if the client doesn't answer the close frame in time:
+    // `ws` keeps delivering messages while it waits for the client's close frame.
+    function closeConnection(code: number, reason: string): void {
+      if (isClosing) return;
+      isClosing = true;
+      room?.leave(peer);
+      ws.close(code, reason);
+      terminateTimer = setTimeout(() => ws.terminate(), closeGraceMs);
+      terminateTimer.unref();
+    }
     const peer: Peer = {
       get authorization() {
         return current;
@@ -197,32 +228,56 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         if (ws.bufferedAmount > maxBufferedBytes) return void ws.terminate();
         ws.send(message);
       },
-      close(code, reason) {
-        ws.close(code, reason);
-      },
+      close: closeConnection,
     };
-    const expire = () => ws.close(closeCode.authorizationExpired, "authorization expired");
+    const expire = () => closeConnection(closeCode.authorizationExpired, "authorization expired");
     let stopExpiryTimer = onExpiry(current, expire);
-    let reauthorizing: Promise<"kept" | "revoked" | "failed"> | undefined;
-    const reauthorize = (): Promise<"kept" | "revoked" | "failed"> =>
-      (reauthorizing ??= checkAuthorization().finally(() => (reauthorizing = undefined)));
-    async function checkAuthorization(): Promise<"kept" | "revoked" | "failed"> {
+    type Outcome = "kept" | "revoked" | "failed";
+    let checking: Promise<Outcome> | undefined;
+    let freshCheck: Promise<Outcome> | undefined;
+    const startCheck = (): Promise<Outcome> => (checking = checkAuthorization().finally(() => (checking = undefined)));
+    // A periodic check joins one in flight; an on-demand check must read the backend after it was called.
+    const reauthorizeWhenDue = (): Promise<Outcome> => checking ?? startCheck();
+    const reauthorize = (): Promise<Outcome> => {
+      if (!checking) return startCheck();
+      return (freshCheck ??= checking.then(() => {
+        freshCheck = undefined;
+        return startCheck();
+      }));
+    };
+    async function checkAuthorization(): Promise<Outcome> {
       let next: Authorization | null;
+      let deadline: NodeJS.Timeout | undefined;
       try {
-        next = await authorize(token, documentId);
+        next = await Promise.race([
+          authorize(token, documentId),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(new Error(`authorize took longer than ${reauthorizeTimeoutMs} ms`)), reauthorizeTimeoutMs);
+          }),
+        ]);
       } catch (error) {
-        // Keep the connection: an auth backend outage shouldn't drop every editor. Expiry still applies.
+        // Keep the connection through a short auth backend outage, so it doesn't drop every editor; expiry still
+        // applies, and past the maximum staleness the connection is closed.
         metrics.reauthorizeFailures += 1;
         logEvent("warn", "connection.reauthorize_failed", { documentId, error });
+        if (!isOpen || isClosing) return "failed";
+        if (reauthorizeMaxStaleMs > 0 && performance.now() - confirmedAt > reauthorizeMaxStaleMs) {
+          metrics.authorizationsRevoked += 1;
+          closeConnection(closeCode.authorizationExpired, "authorization unconfirmed");
+          return "revoked";
+        }
         return "failed";
+      } finally {
+        clearTimeout(deadline);
       }
-      if (!isOpen) return "kept";
+      if (!isOpen || isClosing) return "kept";
       if (!next || isExpired(next) || next.actor !== authorization.actor) {
         metrics.authorizationsRevoked += 1;
-        ws.close(closeCode.authorizationExpired, "authorization revoked");
+        closeConnection(closeCode.authorizationExpired, "authorization revoked");
         return "revoked";
       }
       current = next;
+      confirmedAt = performance.now();
       stopExpiryTimer();
       stopExpiryTimer = onExpiry(current, expire);
       return "kept";
@@ -232,35 +287,35 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     let reauthorizeTimer: NodeJS.Timeout | undefined;
     const scheduleReauthorize = (delay: number) => {
       reauthorizeTimer = setTimeout(() => {
-        void reauthorize().finally(() => isOpen && scheduleReauthorize(reauthorizeIntervalMs));
+        void reauthorizeWhenDue().finally(() => isOpen && scheduleReauthorize(reauthorizeIntervalMs));
       }, delay);
       reauthorizeTimer.unref();
     };
     if (reauthorizeIntervalMs > 0) scheduleReauthorize(Math.random() * reauthorizeIntervalMs);
     const entry = enterRoom(documentId);
-    let room: Room | undefined;
-    let isOpen = true;
     const waiting: Uint8Array[] = [];
 
     ws.on("message", (data, isBinary) => {
+      if (isClosing || ws.readyState !== ws.OPEN) return;
       if (!isBinary) {
         countRejection(metrics, "text-message");
-        return ws.close(closeCode.malformedMessage, "binary messages only");
+        return closeConnection(closeCode.malformedMessage, "binary messages only");
       }
       if (isExpired(current)) {
         countRejection(metrics, "authorization-expired");
-        return ws.close(closeCode.authorizationExpired, "authorization expired");
+        return closeConnection(closeCode.authorizationExpired, "authorization expired");
       }
       const message = data as Buffer;
       if (room) return room.receive(peer, message);
       if (waiting.length >= maxMessagesWhileLoading) {
         countRejection(metrics, "too-many-messages");
-        return ws.close(1008, "too many messages before sync");
+        return closeConnection(1008, "too many messages before sync");
       }
       waiting.push(message);
     });
     ws.on("close", () => {
       isOpen = false;
+      clearTimeout(terminateTimer);
       stopExpiryTimer();
       clearTimeout(reauthorizeTimer);
       sessions.delete(ws);
@@ -276,7 +331,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       ws.close(1011, "document unavailable");
       return;
     }
-    if (!isOpen) return;
+    if (!isOpen || isClosing) return;
     if (isShuttingDown) return void ws.close(serverRestartCode, "server restarting");
     room.join(peer);
     for (const message of waiting.splice(0)) room.receive(peer, message);
@@ -325,7 +380,12 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         (filter.actor === undefined || session.actor === filter.actor) &&
         (filter.documentId === undefined || session.documentId === filter.documentId),
     );
-    const outcomes = await Promise.all(matching.map((session) => session.reauthorize()));
+    const outcomes: string[] = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < matching.length) outcomes.push(await matching[next++]!.reauthorize());
+    };
+    await Promise.all(Array.from({ length: Math.min(maxConcurrentChecks, matching.length) }, worker));
     return { checked: matching.length, revoked: outcomes.filter((outcome) => outcome === "revoked").length };
   }
 
@@ -338,7 +398,10 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     const body = await readBody(request, maxAdminBodyBytes);
     if (body === null) return void response.writeHead(413, { connection: "close" }).end();
     const filter = connectionFilter(body);
-    if (!filter) return void response.writeHead(400, { "content-type": "text/plain" }).end('expected {"actor"?: string, "documentId"?: string}\n');
+    if (!filter) {
+      const expected = 'expected {"actor"?: string, "documentId"?: string}, with at least one, or {"all": true}\n';
+      return void response.writeHead(400, { "content-type": "text/plain" }).end(expected);
+    }
     const result = await reauthorizeConnections(filter);
     logEvent("info", "admin.reauthorize", { ...filter, ...result });
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
@@ -389,7 +452,10 @@ function readBody(request: IncomingMessage, maxBytes: number): Promise<string | 
   });
 }
 
-/** The filter in an admin request body, or null when it isn't `{"actor"?: string, "documentId"?: string}`. */
+/**
+ * The filter in an admin request body: `{"actor"?: string, "documentId"?: string}` with at least one field, or
+ * `{"all": true}` for every connection, so a stray `{}` can't re-check every connection at once. Null otherwise.
+ */
 function connectionFilter(body: string): ConnectionFilter | null {
   let parsed: unknown;
   try {
@@ -398,14 +464,16 @@ function connectionFilter(body: string): ConnectionFilter | null {
     return null;
   }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const entries = Object.entries(parsed);
+  if (entries.length === 1 && entries[0]![0] === "all") return entries[0]![1] === true ? {} : null;
   const filter: ConnectionFilter = {};
-  for (const [key, value] of Object.entries(parsed)) {
+  for (const [key, value] of entries) {
     if (typeof value !== "string") return null;
     if (key === "actor") filter.actor = value;
     else if (key === "documentId") filter.documentId = value;
     else return null;
   }
-  return filter;
+  return entries.length > 0 ? filter : null;
 }
 
 /** Compares in constant time, so response timing doesn't reveal how much of the token matched. */
