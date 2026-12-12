@@ -73,10 +73,17 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     if (path === "/unfurl" && unfurl !== null) {
       const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
+      // Aborts when the client goes away before the answer is written, so its unfurl can be dropped.
+      const gone = new AbortController();
+      response.on("close", () => {
+        if (!response.writableFinished) gone.abort();
+      });
       unfurl
-        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address })
+        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone.signal)
         .then(
-          (answer) => response.writeHead(answer.status, answer.headers).end(answer.body),
+          (answer) => {
+            if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
+          },
           (error: unknown) => {
             logEvent("error", "unfurl.failed", { error });
             if (!response.headersSent) response.writeHead(500).end();

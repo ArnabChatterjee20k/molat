@@ -1,7 +1,7 @@
 import { UnfurlError, memoryCache, type EmbedData, type UnfurlOptions } from "@molat/embeds/server";
 import { describe, expect, it, vi } from "vitest";
 import { createTokenAuthorizer, signToken } from "../src/auth.ts";
-import { addressKey, clientAddress, createUnfurlRoute, KeyedBuckets, renderUnfurlMetrics, type UnfurlLimits, type UnfurlRequest, type UnfurlRouteOptions } from "../src/unfurl.ts";
+import { addressKey, clientAddress, createUnfurlRoute, defaultUnfurlLimits, KeyedBuckets, renderUnfurlMetrics, type UnfurlLimits, type UnfurlRequest, type UnfurlRouteOptions } from "../src/unfurl.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
 const page = "https://example.com/article";
@@ -10,7 +10,7 @@ function token(sub = "alice", doc = "doc-1", ttlSeconds = 60): string {
   return signToken(secret, { sub, doc, access: "read", exp: Math.floor(Date.now() / 1000) + ttlSeconds });
 }
 
-const roomy: UnfurlLimits = { actorRate: { perSecond: 1, burst: 100 }, addressRate: { perSecond: 1, burst: 100 }, maxConcurrent: 4, maxQueued: 4 };
+const roomy: UnfurlLimits = { ...defaultUnfurlLimits, actorRate: { perSecond: 1, burst: 100 }, addressRate: { perSecond: 1, burst: 100 }, maxConcurrent: 4, maxQueued: 4 };
 
 /** A route whose fetches resolve with a title named after the URL and, like unfurl(), fill the cache. */
 function setup(overrides: Partial<UnfurlRouteOptions> = {}) {
@@ -213,6 +213,148 @@ describe("GET /unfurl", () => {
         "",
       ].join("\n"),
     );
+  });
+});
+
+describe("GET /unfurl under load", () => {
+  /** A fetcher whose fetches for `slow` URLs settle only when released, or never. */
+  function heldFetches(isSlow: (url: string) => boolean) {
+    const held: Array<{ url: string; signal: AbortSignal | undefined; release: () => void }> = [];
+    const started: string[] = [];
+    const fetchEmbed = vi.fn((url: string, options: UnfurlOptions) => {
+      started.push(url);
+      const data: EmbedData = { provider: "link", id: "", url };
+      if (!isSlow(url)) return Promise.resolve(data);
+      return new Promise<EmbedData>((resolve) => held.push({ url, signal: options.signal, release: () => resolve(data) }));
+    });
+    return { fetchEmbed, held, started };
+  }
+  const as = (sub: string) => `Bearer ${token(sub)}`;
+  /** Resolves with the answer, or with "pending" if none came within `ms`. */
+  const within = <T,>(promise: Promise<T>, ms: number) => Promise.race([promise, new Promise<"pending">((resolve) => setTimeout(() => resolve("pending"), ms))]);
+
+  // The two probes from the review of fa5407a.
+  it("answers another actor promptly while one actor's burst of 60 slow URLs is under way", async () => {
+    const { fetchEmbed } = heldFetches((url) => url.includes("/slow/"));
+    const { ask } = setup({ fetchEmbed, limits: defaultUnfurlLimits });
+    const burst = Array.from({ length: 60 }, (_, n) => ask(`https://slow.example/slow/${n}`, { authorization: as("alice"), address: "203.0.113.1" }));
+    const other = await within(ask("https://example.com/quick", { authorization: as("bob"), address: "198.51.100.2" }), 200);
+    expect(other === "pending" ? "pending" : other.status).toBe(200);
+    void burst;
+  });
+
+  it("doesn't let five actors at one address make other callers wait for a full queue or get 503", async () => {
+    const releases: Array<() => void> = [];
+    const fetchEmbed = vi.fn((url: string) => new Promise<EmbedData>((resolve) => releases.push(() => resolve({ provider: "link", id: "", url }))));
+    const { ask } = setup({ fetchEmbed, limits: defaultUnfurlLimits });
+    const crowd = ["a", "b", "c", "d", "e"].flatMap((sub) =>
+      Array.from({ length: 60 }, (_, n) => ask(`https://example.com/${sub}/${n}`, { authorization: as(sub), address: "203.0.113.1" })),
+    );
+    const other = ask("https://example.com/other", { authorization: as("carol"), address: "198.51.100.2" });
+    // Slots free up one at a time; the other caller's line is served within the first round.
+    let answer: Awaited<typeof other> | "pending" = "pending";
+    for (let round = 0; round < 40 && answer === "pending"; round++) {
+      releases.shift()?.();
+      answer = await within(other, 5);
+    }
+    expect(answer === "pending" ? "pending" : answer.status).toBe(200);
+    for (const release of releases.splice(0)) release();
+    void crowd;
+  });
+
+  it("runs at most maxRunningPerActor fetches for one actor, and gives a freed slot to the actor running fewest", async () => {
+    const { fetchEmbed, held, started } = heldFetches(() => true);
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 3, maxRunningPerActor: 2 } });
+    for (let n = 0; n < 5; n++) void ask(`https://example.com/a/${n}`, { authorization: as("alice") });
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    for (let n = 0; n < 5; n++) void ask(`https://example.com/b/${n}`, { authorization: as("bob") });
+    await vi.waitFor(() => expect(started).toHaveLength(3));
+    expect(started).toEqual(["https://example.com/a/0", "https://example.com/a/1", "https://example.com/b/0"]);
+    // The server is full (3). alice finishes one: alice and bob each have one running, and alice's line waited longer.
+    held[0]!.release();
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    expect(started[3]).toBe("https://example.com/a/2");
+    // Then bob finishes: bob has none running, alice two, so bob's line goes next.
+    held[2]!.release();
+    await vi.waitFor(() => expect(started).toHaveLength(5));
+    expect(started[4]).toBe("https://example.com/b/1");
+  });
+
+  it("gives a freed slot to an actor with nothing running before an actor that already has some", async () => {
+    const { fetchEmbed, held, started } = heldFetches(() => true);
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 2, maxRunningPerActor: 2 } });
+    for (let n = 0; n < 5; n++) void ask(`https://example.com/a/${n}`, { authorization: as("alice") });
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    void ask("https://example.com/b/0", { authorization: as("bob") });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    held[0]!.release();
+    await vi.waitFor(() => expect(started).toHaveLength(3));
+    expect(started[2]).toBe("https://example.com/b/0");
+  });
+
+  it("refuses work past the per-actor and per-address caps, spending no budget", async () => {
+    const { fetchEmbed, held, started } = heldFetches(() => true);
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxInProgressPerActor: 2, maxInProgressPerAddress: 3, actorRate: { perSecond: 1, burst: 3 } } });
+    const work = [ask("https://example.com/a/0", { authorization: as("alice") }), ask("https://example.com/a/1", { authorization: as("alice") })];
+    await vi.waitFor(() => expect(started).toHaveLength(2));
+    const actorFull = await ask("https://example.com/a/2", { authorization: as("alice") });
+    expect([actorFull.status, JSON.parse(actorFull.body)]).toEqual([429, { error: "too-many-in-progress", limit: "actor" }]);
+    work.push(ask("https://example.com/b/0", { authorization: as("bob") }));
+    await vi.waitFor(() => expect(started).toHaveLength(3));
+    const addressFull = await ask("https://example.com/c/0", { authorization: as("carol") });
+    expect([addressFull.status, JSON.parse(addressFull.body)]).toEqual([429, { error: "too-many-in-progress", limit: "address" }]);
+    for (const fetch of held) fetch.release();
+    expect((await Promise.all(work)).map((answer) => answer.status)).toEqual([200, 200, 200]);
+    // The refusal spent none of alice's three tokens: one is left, then her budget is used up.
+    const third = ask("https://example.com/a/3", { authorization: as("alice") });
+    await vi.waitFor(() => expect(started).toHaveLength(4));
+    held[3]!.release();
+    expect((await third).status).toBe(200);
+    expect(JSON.parse((await ask("https://example.com/a/4", { authorization: as("alice") })).body)).toEqual({ error: "rate-limited", limit: "actor" });
+  });
+
+  it("answers 503 to work that waited past the queue deadline, without running it", async () => {
+    const { fetchEmbed, started } = heldFetches((url) => url.endsWith("/first"));
+    const { ask } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 1, queueTimeoutMs: 50 } });
+    void ask("https://example.com/first", { authorization: as("alice") });
+    const late = await within(ask("https://example.com/second", { authorization: as("bob") }), 1000);
+    expect(late === "pending" ? "pending" : [late.status, JSON.parse(late.body)]).toEqual([503, { error: "busy" }]);
+    expect(started).toEqual(["https://example.com/first"]);
+  });
+
+  it("drops queued work whose caller has gone, and aborts a running fetch nobody else waits for", async () => {
+    const { fetchEmbed, held, started } = heldFetches(() => true);
+    const { route } = setup({ fetchEmbed, limits: { ...roomy, maxConcurrent: 1 } });
+    const request = (url: string, sub: string) => ({ method: "GET", url: `/unfurl?doc=doc-1&url=${encodeURIComponent(url)}`, authorization: as(sub), address: "203.0.113.7" });
+    const running = new AbortController();
+    const queued = new AbortController();
+    const first = route.handle(request("https://example.com/1", "alice"), running.signal);
+    const second = route.handle(request("https://example.com/2", "bob"), queued.signal);
+    await vi.waitFor(() => expect(started).toHaveLength(1));
+    queued.abort();
+    expect((await second).status).toBe(499);
+    running.abort();
+    expect((await within(first, 0)) === "pending" || (await first).status === 499).toBe(true);
+    expect(held[0]!.signal?.aborted).toBe(true);
+    // The slot is free again, and the dropped request never ran.
+    held[0]!.release();
+    void route.handle(request("https://example.com/3", "carol"));
+    await vi.waitFor(() => expect(started).toEqual(["https://example.com/1", "https://example.com/3"]));
+  });
+
+  it("keeps a fetch going while another caller still waits for it", async () => {
+    const { fetchEmbed, held } = heldFetches(() => true);
+    const { route } = setup({ fetchEmbed });
+    const request = (sub: string) => ({ method: "GET", url: `/unfurl?doc=doc-1&url=${encodeURIComponent(page)}`, authorization: as(sub), address: "203.0.113.7" });
+    const leaving = new AbortController();
+    const gone = route.handle(request("alice"), leaving.signal);
+    const staying = route.handle(request("bob"), new AbortController().signal);
+    await vi.waitFor(() => expect(held).toHaveLength(1));
+    leaving.abort();
+    expect(held[0]!.signal?.aborted).toBe(false);
+    held[0]!.release();
+    expect((await staying).status).toBe(200);
+    void gone;
   });
 });
 
