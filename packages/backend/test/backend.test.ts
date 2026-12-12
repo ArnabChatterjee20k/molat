@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   BackendError,
   backendErrorKinds,
@@ -9,8 +9,14 @@ import {
   maxPresenceStateBytes,
   presenceTiming,
   recoveryFor,
+  replacedUpdateRetentionMs,
   type Backend,
   type BackendErrorKind,
+  type ChannelLimits,
+  type ChannelStatus,
+  type PresenceChannel,
+  type PresencePeer,
+  type UpdateChannel,
 } from "../src/index.ts";
 
 const docs = join(import.meta.dirname, "../../../docs/backend");
@@ -67,6 +73,7 @@ describe("the docs match the code", () => {
       "presenceTiming.republishMs": presenceTiming.republishMs,
       "presenceTiming.staleAfterMs": presenceTiming.staleAfterMs,
       maxPresenceStateBytes,
+      replacedUpdateRetentionMs,
     });
   });
 });
@@ -75,5 +82,26 @@ describe("Backend", () => {
   it("needs only an identity, so local-only is a valid backend", () => {
     const localOnly = { identity: { actor: { kind: "user", id: "alice" } } } satisfies Backend;
     expect(localOnly.identity.actor.id).toBe("alice");
+  });
+});
+
+describe("the contracts' shapes", () => {
+  it("delivers live updates without a cursor: cursors come only from loadSince", () => {
+    expectTypeOf<Parameters<Parameters<UpdateChannel["subscribe"]>[0]>>().toEqualTypeOf<[updates: readonly Uint8Array[]]>();
+  });
+
+  it("states the largest update up front, on the channel and in its status", () => {
+    expectTypeOf<UpdateChannel["limits"]>().toEqualTypeOf<ChannelLimits | undefined>();
+    expectTypeOf<ChannelStatus["limits"]>().toEqualTypeOf<ChannelLimits | undefined>();
+    expectTypeOf<ChannelLimits["maxUpdateBytes"]>().toEqualTypeOf<number | undefined>();
+  });
+
+  it("lets a presence publish fail, so the editor can send less", () => {
+    expectTypeOf<ReturnType<PresenceChannel["publish"]>>().toEqualTypeOf<Promise<void>>();
+  });
+
+  it("carries the backend's own name and colour for a verified peer", () => {
+    expectTypeOf<PresencePeer["displayName"]>().toEqualTypeOf<string | undefined>();
+    expectTypeOf<PresencePeer["color"]>().toEqualTypeOf<string | undefined>();
   });
 });

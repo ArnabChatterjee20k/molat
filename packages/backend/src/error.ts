@@ -10,7 +10,8 @@
  * - `too-large`: the change or file is over a size limit. Retrying won't help.
  * - `rate-limited`: too much, too fast. Retrying after a pause will.
  * - `unavailable`: the backend is up but can't serve this now (restarting, overloaded, storage down).
- * - `invalid`: the backend refused what the adapter sent as malformed. A bug in the adapter or the backend.
+ * - `invalid`: the backend refused what the adapter sent as malformed, including a cursor it didn't issue for the
+ *   document's current incarnation (the editor then loads from null). Otherwise a bug in the adapter or the backend.
  */
 export type BackendErrorKind =
   | "offline"
@@ -41,9 +42,10 @@ export const backendErrorKinds: readonly BackendErrorKind[] = [
  * - `back-off`: try again after at least `retryAfterMs`, then with growing backoff (rate-limited).
  * - `refresh-token`: call `Identity.token()` and retry once; a second `unauthorized` stops.
  * - `read-only`: stop sending changes and show the document as read-only (forbidden).
- * - `merge`: load the current version, merge, and save again (conflict).
- * - `stop`: stop and tell the user; retrying won't help (too-large, not-found).
- * - `report`: log it, reconnect once, then stop (invalid).
+ * - `merge`: load the current version and merge with the host's hook; without one, keep the local version as a draft
+ *   and let the user choose, never overwriting silently (conflict).
+ * - `stop`: stop and tell the user; retrying won't help (too-large, not-found). A too-large update is never re-sent.
+ * - `report`: log it, retry once, then stop (invalid); for a refused cursor, load again from null.
  */
 export type Recovery = "reconnect" | "back-off" | "refresh-token" | "read-only" | "merge" | "stop" | "report";
 

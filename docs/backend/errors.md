@@ -22,10 +22,10 @@ if (response.status === 429) throw new BackendError("rate-limited", "slow down",
 | `rate-limited` | `back-off` | Too much, too fast. HTTP 429. | Waits at least `retryAfterMs`, then retries with growing backoff. |
 | `unauthorized` | `refresh-token` | Credentials missing, expired or revoked. HTTP 401. | Calls `identity.token()` and retries once. A second `unauthorized` stops and asks the host to sign in again. |
 | `forbidden` | `read-only` | Valid credentials that may not do this, such as editing with read access. HTTP 403. | Stops sending changes and shows the document as read-only. |
-| `conflict` | `merge` | A save was based on a version that is no longer current. HTTP 409 or 412. | Loads the current version, merges, and saves again. |
-| `too-large` | `stop` | A change, a document or a file is over a size limit. HTTP 413. Retrying won't help. | Stops and tells the user; local edits are kept. |
+| `conflict` | `merge` | A save was based on a version that is no longer current. HTTP 409 or 412. | Loads the current version and merges with the host's hook. Without a hook it keeps the local version as a draft and lets the user choose; it never overwrites silently. |
+| `too-large` | `stop` | A change, a document or a file is over a size limit. HTTP 413. Retrying won't help. | Never re-sends it. For an update: stops sending, keeps the local copy, and offers to reload (dropping unsent edits only with the user's consent). For presence: sends less. The editor checks stated limits first, so this is rare. |
 | `not-found` | `stop` | The document, thread or asset doesn't exist (for example, deleted while open). HTTP 404. | Stops and tells the user. `DocumentStore.load` returns null instead of throwing this. |
-| `invalid` | `report` | The backend refused what the adapter sent as malformed. HTTP 400 or 422. A bug on one side. | Logs it, reconnects once, then stops. |
+| `invalid` | `report` | The backend refused what the adapter sent as malformed, including a cursor it didn't issue for the document's current incarnation. HTTP 400 or 422. | For a cursor: loads again from `null`. Otherwise logs it, retries once, then stops. |
 
 ## Timeouts
 

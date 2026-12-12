@@ -19,8 +19,10 @@ export interface LoadedDocument {
  * - **Versions.** `save` stores only when the current version equals `baseVersion`, and returns the new version.
  *   `baseVersion: null` means "create; the document must not exist yet". Otherwise it rejects with `conflict`.
  *   The check and the write are one atomic step: two saves on the same base never both succeed.
- * - **Conflicts** are resolved in the editor, not the backend: it loads the current version, calls the host's
- *   merge hook (or keeps the local copy and shows the conflict), and saves again on the version it loaded.
+ * - **Conflicts** are resolved in the editor, not the backend, and never by silently overwriting. On `conflict` the
+ *   editor loads the current version. With the host's merge hook it saves the merge on that version. Without one it
+ *   keeps the local version as a separate draft (under a new id if the backend allows, else locally), shows the
+ *   conflict, and overwrites the other writer's version only if the user chooses to.
  * - **Errors** reject with a `BackendError`: `unauthorized`, `forbidden` (read-only), `not-found` (save to a
  *   deleted document), `conflict`, `too-large`, `rate-limited`, `unavailable`, `offline`.
  * - **The document is data.** It came from a client: a backend that reads it (search, previews) treats it as
