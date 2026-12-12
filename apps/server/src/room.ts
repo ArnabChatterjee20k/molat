@@ -175,17 +175,21 @@ export class Room {
 
   private async flushUntilSaved(): Promise<void> {
     for (let attempt = 1; ; attempt++) {
+      let failure: unknown = new Error("updates still pending after flush");
       try {
-        return await this.flush();
+        await this.flush();
       } catch (error) {
-        const remaining = this.closeDeadline - Date.now();
-        if (remaining <= 0) {
-          logEvent("error", "updates.lost", { documentId: this.documentId, pendingUpdates: this.pendingUpdates.length, error });
-          throw error;
-        }
-        const backoff = Math.min(250 * 2 ** (attempt - 1), maxCloseRetryDelayMs);
-        await new Promise((resolve) => setTimeout(resolve, Math.min(backoff, remaining)));
+        failure = error;
       }
+      // A write already in flight may have failed and put its batch back, so check what is left, not just this call.
+      if (this.pendingUpdates.length === 0) return;
+      const remaining = this.closeDeadline - Date.now();
+      if (remaining <= 0) {
+        logEvent("error", "updates.lost", { documentId: this.documentId, pendingUpdates: this.pendingUpdates.length, error: failure });
+        throw failure;
+      }
+      const backoff = Math.min(250 * 2 ** (attempt - 1), maxCloseRetryDelayMs);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(backoff, remaining)));
     }
   }
 

@@ -252,4 +252,37 @@ describe("Room", () => {
       vi.useRealTimers();
     }
   });
+
+  it("saves a batch whose in-flight write fails while the room is closing", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createMemoryStore();
+      let appendCalls = 0;
+      const flaky = {
+        ...store,
+        async appendUpdate(documentId: string, update: Uint8Array) {
+          appendCalls += 1;
+          if (appendCalls === 1) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            throw new Error("database unavailable");
+          }
+          return store.appendUpdate(documentId, update);
+        },
+        compact: async () => Promise.reject(new Error("object storage unavailable")),
+      };
+      const room = await Room.load("doc", flaky, { flushIntervalMs: 0, compactAfterUpdates: 1000 }, createMetrics());
+      const editor = fakePeer("edit");
+      room.join(editor);
+      room.receive(editor, updateMessage(textEdit("in flight")));
+      await vi.advanceTimersByTimeAsync(1); // the timer's flush starts writing
+      room.leave(editor);
+
+      const closed = room.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await closed;
+      expect(store.documents.get("doc")?.updates ?? []).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
