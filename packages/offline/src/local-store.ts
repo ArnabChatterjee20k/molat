@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import type { RateLimit } from "./connection.ts";
 import { batchUnderLimit } from "./update-batches.ts";
 import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
 
@@ -30,6 +31,8 @@ interface DocumentRecord extends SyncProgress {
    * leader overwrites, and folded into it by the leader's next save. Absent in records written before.
    */
   uncountedEdits?: number;
+  /** The server's last rate limit on this document, so the next connection (any tab, after a reload) honours it. */
+  rateLimit?: RateLimit;
 }
 
 interface UpdateRecord extends StoredBytes {
@@ -75,6 +78,7 @@ export interface LoadedDocument {
   progress: SyncProgress;
   /** Edits closing tabs stored as uncounted, not yet folded into `progress.editCount`. */
   uncountedEdits: number;
+  rateLimit: RateLimit | null;
 }
 
 /** One document's updates in IndexedDB: appended as they happen and merged into one snapshot now and then. */
@@ -137,7 +141,7 @@ export class LocalStore {
   }
 
   /** Only the stored counts, without reading any update (for when reading the updates failed). */
-  async readProgress(): Promise<{ progress: SyncProgress; uncountedEdits: number }> {
+  async readProgress(): Promise<Omit<LoadedDocument, "updates">> {
     let record: DocumentRecord | undefined;
     try {
       await transact(this.db, [documentsStore], "readonly", (tx) => {
@@ -150,7 +154,7 @@ export class LocalStore {
       throw asStoreError(error);
     }
     this.knownProgress = progressOf(record);
-    return { progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+    return { progress: progressOf(record), uncountedEdits: uncountedOf(record), rateLimit: rateLimitOf(record) };
   }
 
   /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
@@ -158,7 +162,7 @@ export class LocalStore {
     const { records, record } = await this.readAll();
     const updates = await this.openAll(records);
     this.knownProgress = progressOf(record);
-    return { updates, progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+    return { updates, progress: progressOf(record), uncountedEdits: uncountedOf(record), rateLimit: rateLimitOf(record) };
   }
 
   /**
@@ -252,6 +256,13 @@ export class LocalStore {
     await this.write([], (tx, record) => {
       const uncountedEdits = Math.min(Number.MAX_SAFE_INTEGER, uncountedOf(record) + count);
       tx.objectStore(documentsStore).put({ ...record, uncountedEdits } satisfies DocumentRecord);
+    });
+  }
+
+  /** Keeps the server's last rate limit for the next connection. */
+  async saveRateLimit(rateLimit: RateLimit): Promise<void> {
+    await this.write([], (tx, record) => {
+      tx.objectStore(documentsStore).put({ ...record, rateLimit: { ...rateLimit } } satisfies DocumentRecord);
     });
   }
 
@@ -530,6 +541,15 @@ function progressOf(record: DocumentRecord | undefined): SyncProgress {
   const { editCount, confirmedCount, lastSyncedAt } = record ?? emptyRecord("");
   if (!isCount(editCount) || !isCount(confirmedCount)) return { editCount: 0, confirmedCount: 0, lastSyncedAt: null };
   return { editCount, confirmedCount, lastSyncedAt: isCount(lastSyncedAt) ? lastSyncedAt : null };
+}
+
+/** The stored rate limit, or null if there is none or it is malformed. */
+function rateLimitOf(record: DocumentRecord | undefined): RateLimit | null {
+  const rateLimit = record?.rateLimit as Partial<RateLimit> | undefined;
+  if (typeof rateLimit !== "object" || rateLimit === null) return null;
+  const { until, strikes, at } = rateLimit;
+  if (!isCount(until) || !isCount(strikes) || !isCount(at)) return null;
+  return { until, strikes, at };
 }
 
 function uncountedOf(record: DocumentRecord | undefined): number {

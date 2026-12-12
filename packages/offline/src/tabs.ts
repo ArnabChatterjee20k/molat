@@ -34,10 +34,13 @@ export type TabMessage =
   | { type: "sync-state-request" }
   | { type: "leader-heartbeat"; tabId: string }
   | { type: "leader-query" }
-  | { type: "leader-resign"; tabId: string };
+  | { type: "leader-resign"; tabId: string }
+  /** Any tab asks the tab that owns the connection to `retry()` it (see `OfflineProvider.reconnect`). */
+  | { type: "reconnect" };
 
 const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
-  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "unauthorized", "invalid-token", "closed",
+  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "unauthorized", "invalid-token", "too-large",
+  "closed",
 ]);
 
 /**
@@ -48,8 +51,9 @@ const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
  * - 0 (no `version` field): before `isReadOnly` and the `unauthorized` state.
  * - 1: `sync-state` carries `isReadOnly`.
  * - 2: the `invalid-token` connection state.
+ * - 3: the `too-large` connection state and the `reconnect` message.
  */
-export const tabMessageVersion = 2;
+export const tabMessageVersion = 3;
 
 /**
  * A message from a tab of any build, as this build reads it: older versions get the fields they lack, and
@@ -129,6 +133,7 @@ export function isTabMessage(value: unknown): value is TabMessage {
     }
     case "sync-state-request":
     case "leader-query":
+    case "reconnect":
       return true;
     case "leader-heartbeat":
     case "leader-resign":

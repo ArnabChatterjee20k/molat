@@ -7,6 +7,7 @@ import {
   ServerConnection,
   type ConnectionState,
   type ConnectionTiming,
+  type RateLimit,
   type TokenSource,
 } from "./connection.ts";
 import {
@@ -38,6 +39,12 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
  *   ask the user to sign in again, then open a new provider. Local edits stay in the local copy.
  * - `invalid-token`: `token` returned a value with characters a WebSocket subprotocol can't carry (it must use RFC 7230
  *   token characters; base64url and JWTs are fine). It no longer connects; fix the token source and open a new provider.
+ * - `refused`: the server closed with a code that means "don't retry" (4400-4499) and has no other rule here. It no
+ *   longer connects; local edits stay in the local copy, counted as pending.
+ * - `document-too-large`: the server refused an edit that would make the document too large (4413), or a message
+ *   over its size limit (1009), which an offline backlog sent in one message can be. It stops
+ *   reconnecting and keeps every edit in the local copy, counted as pending. Deleting content (here or in
+ *   another client) and then calling `reconnect()` may make room.
  * - `local-copy-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
  * - `local-copy-cleared`: `clearLocalCopy` deleted the local copy (sign-out) while this provider had it open; nothing more is written.
  * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
@@ -47,6 +54,8 @@ export type SyncErrorCode =
   | "read-only"
   | "unauthorized"
   | "invalid-token"
+  | "refused"
+  | "document-too-large"
   | "local-copy-unreadable"
   | "local-copy-cleared"
   | "storage-full"
@@ -88,6 +97,7 @@ const defaultTiming: ConnectionTiming & { leaderLeaseMs: number } = {
   replyTimeoutMs: 10_000,
   confirmDelayMs: 100,
   authorizationRetryWindowMs: 60_000,
+  rateLimitDelayMs: 5_000,
   leaderLeaseMs: 3_000,
 };
 
@@ -153,6 +163,8 @@ export class OfflineProvider {
   /** Called on every confirmation and connection change while `destroy` waits for the server. */
   private readonly confirmationWaiters = new Set<() => void>();
   private closing: Promise<void> | null = null;
+  /** The server's last rate limit, as stored; a new connection waits it out. */
+  private rateLimit: RateLimit | null = null;
   /** Stored uncounted edits seen on load and not folded in by a save yet; counted as pending meanwhile. */
   private unfoldedUncounted = 0;
   private isDestroyed = false;
@@ -234,9 +246,11 @@ export class OfflineProvider {
     if (state === "invalid-token") {
       return { code: "invalid-token", message: "the token has characters a WebSocket subprotocol can't carry; use base64url" };
     }
-    if (state === "refused" || this.isServerReadOnly) {
-      return { code: "read-only", message: "the server does not accept edits from this client" };
+    if (state === "too-large") {
+      return { code: "document-too-large", message: "the server refused an edit that would make the document too large" };
     }
+    if (this.isServerReadOnly) return { code: "read-only", message: "the server does not accept edits from this client" };
+    if (state === "refused") return { code: "refused", message: "the server refused this client and asked it not to retry" };
     return null;
   }
 
@@ -249,6 +263,16 @@ export class OfflineProvider {
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Connects again after the server refused an edit as too large (`document-too-large`), e.g. once content
+   * was deleted. Works from any tab: the tab that owns the connection retries it. No-op in other states.
+   */
+  reconnect(): void {
+    if (this.closing) return;
+    if (this.isLeading) this.connection?.retry();
+    else this.channel?.post({ type: "reconnect" });
   }
 
   /**
@@ -340,8 +364,9 @@ export class OfflineProvider {
 
   private async loadFromStore(): Promise<void> {
     if (!this.store) return;
-    const { updates, progress, uncountedEdits } = await this.store.load();
+    const { updates, progress, uncountedEdits, rateLimit } = await this.store.load();
     if (this.isDestroyed) return;
+    this.rateLimit = rateLimit;
     this.recordCount = updates.length;
     this.progress = progress;
     this.unfoldedUncounted = uncountedEdits;
@@ -432,6 +457,9 @@ export class OfflineProvider {
       case "sync-state-request":
         if (this.isLeading) this.broadcastState();
         break;
+      case "reconnect":
+        if (this.isLeading) this.connection?.retry();
+        break;
     }
   }
 
@@ -466,6 +494,7 @@ export class OfflineProvider {
           if (stored) {
             this.progress = stored.progress;
             this.unfoldedUncounted = stored.uncountedEdits;
+            this.rateLimit = stored.rateLimit;
           }
         } catch {
           // Storage is failing altogether: count nothing as unfolded; the save will fold what is stored.
@@ -492,6 +521,8 @@ export class OfflineProvider {
         editCount: () => this.progress.editCount,
         localAwarenessClients: () => [this.awareness.clientID, ...this.tabClients],
         onConfirmed: (editCount) => this.onConfirmed(editCount),
+        rateLimit: this.rateLimit,
+        onRateLimited: (rateLimit) => this.onRateLimited(rateLimit),
         onState: () => this.onConnectionState(),
         onRemoteAwareness: (update) => this.channel?.post({ type: "awareness", update, isFromTab: false }),
       });
@@ -593,6 +624,12 @@ export class OfflineProvider {
     this.scheduleStateBroadcast();
     this.emitChange();
     this.wakeConfirmationWaiters();
+  }
+
+  private onRateLimited(rateLimit: RateLimit): void {
+    this.rateLimit = rateLimit;
+    const store = this.store;
+    if (store) this.writes = this.writes.then(() => store.saveRateLimit(rateLimit)).catch(() => {});
   }
 
   private broadcastState(): void {

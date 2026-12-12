@@ -1067,6 +1067,202 @@ describe("OfflineProvider", () => {
     expect(text(reopened.doc)).toBe("");
   });
 
+  it("backs off after 4429 from a floor that grows, even when each connection synced first", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length <= 3) close(4429, "too many messages");
+      },
+    });
+    const floor = 200;
+    const provider = open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: floor, maxRetryDelayMs: 5_000 } });
+    await waitFor(() => syncedAt.length === 4, "four connections", 8_000);
+    const gaps = syncedAt.slice(1).map((at, index) => at - syncedAt[index]!);
+    expect(gaps[0]).toBeGreaterThanOrEqual(floor);
+    // The third 4429 in a row waits at least twice the floor: syncing in between didn't reset it.
+    expect(gaps[2]).toBeGreaterThanOrEqual(2 * floor);
+    await waitFor(() => provider.status === "synced", "synced");
+  });
+
+  it("honours a retry-after hint in a 4429 close reason", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4429, "too many connections; retry-after=0.6");
+      },
+    });
+    open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: 50 } });
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(600);
+  });
+
+  it("keeps a 4429 wait when the network or the page comes back meanwhile", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4429, "too many messages; retry-after=0.8");
+      },
+    });
+    const network = new EventTarget();
+    let isOnline = true;
+    open({ ...setup, url: server.url, platform: { network, isOnline: () => isOnline } });
+    await waitFor(() => syncedAt.length === 1, "the first sync");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Waiting: the network comes back (resume while waiting)...
+    network.dispatchEvent(new Event("online"));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // ...then drops and returns (resume after a pause cleared the timer).
+    isOnline = false;
+    network.dispatchEvent(new Event("offline"));
+    isOnline = true;
+    network.dispatchEvent(new Event("online"));
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(800);
+  });
+
+  it("stops on 4413, keeps the edits locally, and reconnects when asked from any tab", async () => {
+    const setup = newSetup();
+    let isTooLarge = true;
+    const server = await serve({
+      onWrite: (update) => (isTooLarge && Y.decodeUpdate(update).structs.length > 0 ? { code: 4413, reason: "document too large" } : null),
+    });
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leader synced");
+    const follower = open({ ...setup, url: server.url });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    type(leader, "a very large paste");
+    await waitFor(() => leader.error?.code === "document-too-large", "too large");
+    await waitFor(() => follower.error?.code === "document-too-large", "the follower to know");
+    const connections = server.acceptedConnections;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(server.acceptedConnections).toBe(connections);
+    expect(leader.pendingChanges).toBe(1);
+    expect(serverText(server, setup.documentId)).toBe("");
+
+    // Room was made elsewhere: any tab may ask to try again.
+    isTooLarge = false;
+    follower.reconnect();
+    await waitFor(() => leader.status === "synced" && follower.status === "synced", "synced again");
+    expect(serverText(server, setup.documentId)).toBe("a very large paste");
+  });
+
+  it("stays too-large when the network drops and returns, until asked to reconnect", async () => {
+    const setup = newSetup();
+    const server = await serve({
+      onWrite: (update) => (Y.decodeUpdate(update).structs.length > 0 ? { code: 4413, reason: "document too large" } : null),
+    });
+    const network = new EventTarget();
+    let isOnline = true;
+    const provider = open({ ...setup, url: server.url, platform: { network, isOnline: () => isOnline } });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "a very large paste");
+    await waitFor(() => provider.error?.code === "document-too-large", "too large");
+    const connections = server.acceptedConnections;
+    isOnline = false;
+    network.dispatchEvent(new Event("offline"));
+    isOnline = true;
+    network.dispatchEvent(new Event("online"));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(server.acceptedConnections).toBe(connections);
+    expect(provider.error?.code).toBe("document-too-large");
+  });
+
+  it("stops on 1009 (a message over the server's limit) instead of resending it forever", async () => {
+    const setup = newSetup();
+    const server = await serve({
+      onWrite: (update) => (Y.decodeUpdate(update).structs.length > 0 ? { code: 1009, reason: "message too big" } : null),
+    });
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "a step 2 over the limit");
+    await waitFor(() => provider.error?.code === "document-too-large", "too large");
+    const connections = server.acceptedConnections;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(server.acceptedConnections).toBe(connections);
+    expect(provider.pendingChanges).toBe(1);
+  });
+
+  it("backs off after 4529 as after 4429", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4529, "too many messages");
+      },
+    });
+    const floor = 400;
+    open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: floor } });
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(floor);
+  });
+
+  it("stops on a 44xx close it has no rule for, and retries a 45xx one", async () => {
+    const setup = newSetup();
+    const stopping = await serve({ afterSync: (close) => close(4450, "not for this client") });
+    const stopped = open({ ...setup, url: stopping.url });
+    await waitFor(() => stopped.error?.code === "refused", "refused");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(stopping.acceptedConnections).toBe(1);
+
+    const other = newSetup();
+    let closes = 0;
+    const retrying = await serve({ afterSync: (close) => closes++ === 0 && close(4503, "try again later") });
+    const retried = open({ ...other, url: retrying.url });
+    await waitFor(() => retrying.acceptedConnections === 2 && retried.status === "synced", "the retry");
+    expect(retried.error).toBeNull();
+  });
+
+  it("waits at least a second, with jitter, on a retry-after hint of 0", async () => {
+    const setup = newSetup();
+    const syncedAt: number[] = [];
+    const server = await serve({
+      afterSync: (close) => {
+        syncedAt.push(Date.now());
+        if (syncedAt.length === 1) close(4429, "too many connections; retry-after=0");
+      },
+    });
+    open({ ...setup, url: server.url, timing: { ...fastTiming, rateLimitDelayMs: 50 } });
+    await waitFor(() => syncedAt.length === 2, "the retry", 3_000);
+    expect(syncedAt[1]! - syncedAt[0]!).toBeGreaterThanOrEqual(1_000);
+  });
+
+  it("keeps a rate-limit wait across a takeover and a reload", async () => {
+    const setup = newSetup();
+    const connectedAt: number[] = [];
+    let closedAt = 0;
+    const server = await serve({
+      afterSync: (close) => {
+        connectedAt.push(Date.now());
+        if (connectedAt.length === 1) {
+          closedAt = Date.now();
+          close(4429, "too many connections; retry-after=1.5");
+        }
+      },
+    });
+    const first = open({ ...setup, url: server.url });
+    await waitFor(() => first.isLeader && connectedAt.length === 1, "first connects");
+    const second = open({ ...setup, url: server.url });
+    await second.whenLoaded;
+    await waitFor(() => closedAt > 0 && first.status === "offline", "the 4429");
+    // The leader goes away while it waits: the next tab takes over and must not connect sooner.
+    await closeProvider(first);
+    await waitFor(() => second.isLeader, "the takeover");
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    // ...and a reload of that tab must not either.
+    await closeProvider(second);
+    const reloaded = open({ ...setup, url: server.url });
+    await waitFor(() => connectedAt.length === 2, "the retry", 4_000);
+    expect(connectedAt[1]! - closedAt).toBeGreaterThanOrEqual(1_500);
+    await waitFor(() => reloaded.status === "synced", "synced");
+  });
+
   it("reconnects read-only when the role is lowered, and keeps receiving updates", async () => {
     const setup = newSetup();
     let role: "edit" | "read" = "edit";
