@@ -145,7 +145,7 @@ export class MolatEditor extends ElementBase {
   }
 
   connectedCallback(): void {
-    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "controller"]);
+    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "schema", "doc", "value", "controller"]);
     this.#mount();
   }
 
