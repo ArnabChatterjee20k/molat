@@ -4,14 +4,6 @@
 import "@molat/elements";
 
 export function Editor() {
-  return (
-    <molat-editor
-      id="notes"
-      aria-label="Notes"
-      ref={(editor) => {
-        // A real app sets editor.controller here (React 19 doesn't set properties on hydration).
-        if (editor) editor.dataset.hydrated = "true";
-      }}
-    />
-  );
+  // A real app sets editor.controller in a ref callback (see docs/frameworks.md).
+  return <molat-editor id="notes" aria-label="Notes" />;
 }

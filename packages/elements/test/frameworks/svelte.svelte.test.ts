@@ -81,6 +81,7 @@ describe("<molat-editor> in Svelte 5", () => {
     });
     render(Editor, props);
     const editor = editors()[0]!;
+    expect(editor.docChangeDelay).toBe(20); // the delay reached the element
     typeInto(editor, "a");
     props.onChange = () => void seen.push("second");
     props.onDocChange = (doc: Doc) => void docs.push(["second", doc]);

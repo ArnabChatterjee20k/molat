@@ -90,6 +90,7 @@ describe("<molat-editor> in Vue 3", () => {
       ),
     );
     const editor = editors()[0]!;
+    expect(editor.docChangeDelay).toBe(20); // the delay reached the element
     typeInto(editor, "a");
     label.value = "second";
     await nextTick();

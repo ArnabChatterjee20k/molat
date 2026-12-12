@@ -143,6 +143,33 @@ describe("<molat-editor>", () => {
     expect(last.activeSubscriptions()).toBe(2);
   });
 
+  it("reports the old controller's document when a molat-change listener swaps the controller", () => {
+    vi.useFakeTimers();
+    const { editor } = editorWith();
+    const next = countedController("next");
+    const docs: Doc[] = [];
+    editor.addEventListener("molat-doc-change", (event) => docs.push(event.detail.doc));
+    editor.addEventListener("molat-change", () => {
+      if (editor.controller !== next.controller) editor.controller = next.controller;
+    });
+    typeInto(editor, "a");
+    vi.advanceTimersByTime(1000);
+    expect(docs.map(docText)).toEqual(["a"]);
+  });
+
+  it("remounts its view when it moves to another document", async () => {
+    const { editor, controller } = editorWith("hi");
+    const view = editor.view!;
+    const other = document.implementation.createHTMLDocument("pop-out");
+    other.body.append(editor);
+    await Promise.resolve();
+    expect(editor.view).not.toBe(view);
+    expect(editor.view?.dom.ownerDocument).toBe(other);
+    expect(editor.textContent).toBe("hi");
+    typeInto(editor, "!");
+    expect(docText(controller.doc)).toBe("hi!");
+  });
+
   it("puts its aria labels on the text box, and keeps them in step", () => {
     const editor = document.createElement("molat-editor");
     editor.setAttribute("aria-label", "Notes");

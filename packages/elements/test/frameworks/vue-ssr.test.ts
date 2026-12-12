@@ -9,7 +9,8 @@ describe("<molat-editor> rendered by Vue on the server", () => {
     expect(typeof window).toBe("undefined");
     const { default: Editor } = await import("./fixtures/Editor.vue");
     const html = await renderToString(createSSRApp(() => h(Editor, { controller: countedController().controller, docChangeDelay: 50 })));
-    // The controller (an object) stays off the HTML; a number bound with .prop renders as its attribute.
-    expect(html).toBe('<molat-editor aria-label="Document" doc-change-delay="50"></molat-editor>');
+    // The controller (an object) stays off the HTML. A number bound with .prop renders as an
+    // attribute the element ignores (HTML lowercases it); hydration sets the property.
+    expect(html).toBe('<molat-editor aria-label="Document" docChangeDelay="50"></molat-editor>');
   });
 });

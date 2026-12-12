@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Builds the smoke app, serves it, and checks the server-rendered HTML. Run from the repo root in CI.
+# Server rendering only: hydration is covered by packages/elements/test/frameworks (react.test.tsx).
 set -euo pipefail
 app=test-support/next-smoke
 npx next build "$app"
-npx next start "$app" -p 3123 > "$app/server.log" 2>&1 &
+# Run the next binary itself (not npx), so $! is the server and the trap stops it.
+./node_modules/.bin/next start "$app" -p 3123 > "$app/server.log" 2>&1 &
 server=$!
 trap 'kill $server' EXIT
 for _ in $(seq 1 60); do

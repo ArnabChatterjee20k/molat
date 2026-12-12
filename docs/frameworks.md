@@ -138,14 +138,14 @@ const emit = defineEmits<{ change: [change: EditorChange]; docChange: [doc: Doc]
   <molat-editor
     aria-label="Document"
     :controller.prop="controller"
-    :doc-change-delay.prop="docChangeDelay"
+    :docChangeDelay.prop="docChangeDelay"
     @molat-change="emit('change', $event.detail)"
     @molat-doc-change="emit('docChange', $event.detail.doc)"
   />
 </template>
 ```
 
-`.prop` sets `controller` as a property even before the element is defined, and keeps it out of the server-rendered HTML. Vue also sets props as properties on hydration, so server rendering (Nuxt) needs nothing more.
+`.prop` sets `controller` as a property even before the element is defined, and keeps it out of the server-rendered HTML. Vue doesn't camelize a `.prop` name, so write it as the property is spelled: `:docChangeDelay.prop`, not `:doc-change-delay.prop`. A plain `doc-change-delay="500"` attribute works too. Vue also sets props as properties on hydration, so server rendering (Nuxt) needs nothing more.
 
 ## Svelte 5
 

@@ -104,6 +104,7 @@ describe("<molat-editor> in React 19", () => {
     }
     await render(<Host />);
     const editor = editors()[0]!;
+    expect(editor.docChangeDelay).toBe(20); // the delay reached the element
     typeInto(editor, "a");
     await act(async () => setLabel("second"));
     typeInto(editor, "b");

@@ -11,7 +11,7 @@ const emit = defineEmits<{ change: [change: EditorChange]; docChange: [doc: Doc]
   <molat-editor
     aria-label="Document"
     :controller.prop="controller"
-    :doc-change-delay.prop="docChangeDelay"
+    :docChangeDelay.prop="docChangeDelay"
     @molat-change="emit('change', $event.detail)"
     @molat-doc-change="emit('docChange', $event.detail.doc)"
   />

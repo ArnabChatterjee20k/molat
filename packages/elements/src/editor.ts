@@ -33,6 +33,8 @@ export class MolatEditor extends ElementBase {
   #controller: EditorController | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
+  /** The document the view was mounted in: its listeners and styles live there. */
+  #mountedIn: Document | null = null;
   #unsubscribe: (() => void) | null = null;
   #docChangeTimer: ReturnType<typeof setTimeout> | undefined;
   #docChangeDelay: number | undefined;
@@ -85,8 +87,10 @@ export class MolatEditor extends ElementBase {
   disconnectedCallback(): void {
     // A move (a keyed reorder, a teleport) disconnects and reconnects in one task: keep the view.
     queueMicrotask(() => {
-      if (this.isConnected) return;
+      if (this.isConnected && this.#mountedIn === this.ownerDocument) return;
+      // Out of the page, or moved to another document (a pop-out window): the view is tied to the old one.
       const pendingDoc = this.#unmount();
+      if (this.isConnected) this.#mount();
       if (pendingDoc) this.#reportDoc(pendingDoc);
     });
   }
@@ -108,6 +112,7 @@ export class MolatEditor extends ElementBase {
       if (value !== null) surface.setAttribute(name, value);
     }
     this.replaceChildren(surface);
+    this.#mountedIn = this.ownerDocument;
     this.#view = mountView(surface, controller, this.#viewOptions);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
   }
@@ -127,13 +132,15 @@ export class MolatEditor extends ElementBase {
   }
 
   #onChange(change: EditorChange): void {
+    // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
+    if (change.docChanged) {
+      clearTimeout(this.#docChangeTimer);
+      this.#docChangeTimer = setTimeout(() => {
+        this.#docChangeTimer = undefined;
+        if (this.#controller) this.#reportDoc(this.#controller.doc);
+      }, this.docChangeDelay);
+    }
     this.dispatchEvent(new CustomEvent("molat-change", { detail: change }));
-    if (!change.docChanged) return;
-    clearTimeout(this.#docChangeTimer);
-    this.#docChangeTimer = setTimeout(() => {
-      this.#docChangeTimer = undefined;
-      if (this.#controller) this.#reportDoc(this.#controller.doc);
-    }, this.docChangeDelay);
   }
 
   #reportDoc(doc: Doc): void {

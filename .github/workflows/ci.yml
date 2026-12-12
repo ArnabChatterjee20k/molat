@@ -37,9 +37,9 @@ jobs:
           path: apps/playground/test-results
           retention-days: 7
   next-smoke:
-    # The bare <molat-editor> in a Next.js App Router app: rendered from a server component, with
-    # @molat/elements imported in a client component, StrictMode on. Next isn't a repo dependency,
-    # so it's installed here only.
+    # The bare <molat-editor> server-rendered by a Next.js App Router app: from a server component,
+    # with @molat/elements imported in a client component. Checks the build and the server HTML;
+    # hydration is tested in packages/elements/test/frameworks. Next is installed here only.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
