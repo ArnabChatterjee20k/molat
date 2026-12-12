@@ -31,9 +31,15 @@ function hasAttrs(attrs: Attrs | undefined): attrs is Attrs {
   return attrs !== undefined && Object.keys(attrs).length > 0;
 }
 
+/** Whether an object has only the given keys (anything else is dropped by normalization). */
+function hasOnlyKeys(value: object, keys: readonly string[]): boolean {
+  for (const key in value) if (!keys.includes(key)) return false;
+  return true;
+}
+
 function canonicalMark(mark: Mark): Mark {
-  if (mark.attrs === undefined || hasAttrs(mark.attrs)) return mark;
-  return { type: mark.type };
+  if ((mark.attrs === undefined || hasAttrs(mark.attrs)) && hasOnlyKeys(mark, ["type", "attrs"])) return mark;
+  return hasAttrs(mark.attrs) ? { type: mark.type, attrs: mark.attrs } : { type: mark.type };
 }
 
 function compareMarks(a: Mark, b: Mark): number {
@@ -46,7 +52,7 @@ function compareMarks(a: Mark, b: Mark): number {
 function isCanonicalMarkList(marks: readonly Mark[]): boolean {
   for (let i = 0; i < marks.length; i++) {
     const mark = marks[i]!;
-    if (mark.attrs !== undefined && !hasAttrs(mark.attrs)) return false;
+    if ((mark.attrs !== undefined && !hasAttrs(mark.attrs)) || !hasOnlyKeys(mark, ["type", "attrs"])) return false;
     if (i > 0 && compareMarks(marks[i - 1]!, mark) >= 0) return false;
   }
   return true;
@@ -75,7 +81,7 @@ export function withMarks(inline: Inline, marks: readonly Mark[] | undefined): I
 function isCanonicalInline(inline: Inline): boolean {
   if (inline.marks !== undefined && (inline.marks.length === 0 || !isCanonicalMarkList(inline.marks))) return false;
   if (!isTextRun(inline) && inline.attrs !== undefined && !hasAttrs(inline.attrs)) return false;
-  return true;
+  return hasOnlyKeys(inline, isTextRun(inline) ? ["text", "marks"] : ["type", "attrs", "marks"]);
 }
 
 /** Canonical content. Returns the same array when it already is canonical. */

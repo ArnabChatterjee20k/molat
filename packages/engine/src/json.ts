@@ -1,3 +1,4 @@
+import { MAX_BLOCK_DEPTH } from "./doc-index.ts";
 import type { Attrs, JsonValue } from "./model.ts";
 
 /** Deep equality of JSON values; object key order does not matter. */
@@ -37,19 +38,29 @@ export function canonicalJson(value: unknown): string {
 }
 
 /** How deeply docs and operations may nest (objects and arrays), so walking them never overflows the stack. */
-export const MAX_NESTING = 256;
+/** How deeply one attr value (of a block, mark or atom) may nest objects and arrays. */
+export const MAX_ATTR_NESTING = 64;
 
-/** Whether a value nests objects and arrays deeper than MAX_NESTING. Iterative, linear in the value's size. */
-export function isTooDeep(value: unknown): boolean {
+/**
+ * How deeply a document or operation may nest objects and arrays in all: the most a valid document
+ * reaches. Each block level adds two (the block and its children list), and the deepest attr
+ * value sits six levels below its block (content, inline, marks, mark, attrs, value). Blocks
+ * nest at most MAX_BLOCK_DEPTH deep and attr values MAX_ATTR_NESTING, and both are checked the
+ * same way on load and on every transaction, so a document that operations build always loads.
+ */
+export const MAX_NESTING = 1 + 2 * MAX_BLOCK_DEPTH + 5 + MAX_ATTR_NESTING;
+
+/** Whether a value nests objects and arrays deeper than `limit` (default MAX_NESTING). Iterative, linear in the value's size. */
+export function isTooDeep(value: unknown, limit: number = MAX_NESTING): boolean {
   const stack: [unknown, number][] = [[value, 1]];
   // An object reached again (only possible for in-process callers: JSON has no shared
   // references) is walked again only when reached deeper, so each is walked at most
-  // MAX_NESTING times and the deepest path is always found.
+  // `limit` times and the deepest path is always found.
   const deepest = new Map<object, number>();
   while (stack.length > 0) {
     const [item, depth] = stack.pop()!;
     if (item === null || typeof item !== "object" || (deepest.get(item) ?? 0) >= depth) continue;
-    if (depth > MAX_NESTING) return true;
+    if (depth > limit) return true;
     deepest.set(item, depth);
     for (const child of Array.isArray(item) ? item : Object.values(item)) {
       if (child !== null && typeof child === "object") stack.push([child, depth + 1]);

@@ -6,7 +6,7 @@ import type { DocView } from "./doc-index.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
 import type { MolatError, Result } from "./operation.ts";
-import { isTooDeep, MAX_NESTING, ownValue } from "./json.ts";
+import { isTooDeep, MAX_ATTR_NESTING, MAX_NESTING, ownValue } from "./json.ts";
 import { fail, ok } from "./result.ts";
 import type { AttrSpec } from "./schema.ts";
 
@@ -16,6 +16,10 @@ function violation(message: string, fix: string, details: Record<string, unknown
 
 function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | undefined, attrs: Attrs | undefined, details: Record<string, unknown>): MolatError | null {
   for (const [name, value] of Object.entries(attrs ?? {})) {
+    // Checked here, on load and on every transaction alike, so a document operations build always loads.
+    if (isTooDeep(value, MAX_ATTR_NESTING)) {
+      return { code: "too_deep", message: `${where} has attr "${name}" nested deeper than ${MAX_ATTR_NESTING} levels.`, fix: "Use a flatter attr value.", details: { ...details, attr: name } };
+    }
     const spec = ownValue(specs, name);
     if (!spec) {
       const known = Object.keys(specs ?? {});
