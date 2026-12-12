@@ -35,6 +35,10 @@ describe("readConfig", () => {
         cacheSeconds: 86_400,
       },
       trustedProxies: 0,
+      acceptQueryToken: true,
+      reauthorizeIntervalMs: 60_000,
+      reauthorizeMaxStaleMs: 900_000,
+      adminToken: undefined,
     });
   });
 
@@ -82,6 +86,17 @@ describe("readConfig", () => {
     expect(() => readConfig({ ...minimal, MOLAT_UNFURL_CACHE_ENTRIES: "1000000" })).toThrowError(/MOLAT_UNFURL_CACHE_ENTRIES/);
     expect(() => readConfig({ ...minimal, MOLAT_UNFURL_CACHE_BYTES: "1000" })).toThrowError(/MOLAT_UNFURL_CACHE_BYTES/);
     expect(() => readConfig({ ...minimal, MOLAT_UNFURL_QUEUE_SECONDS: "0" })).toThrowError(/MOLAT_UNFURL_QUEUE_SECONDS/);
+  });
+
+  it("reads the token settings", () => {
+    expect(
+      readConfig({ ...minimal, MOLAT_ACCEPT_QUERY_TOKEN: "false", MOLAT_REAUTHORIZE_INTERVAL_MS: "0", MOLAT_ADMIN_TOKEN: "a".repeat(32) }),
+    ).toMatchObject({ acceptQueryToken: false, reauthorizeIntervalMs: 0, adminToken: "a".repeat(32) });
+    expect(() => readConfig({ ...minimal, MOLAT_ACCEPT_QUERY_TOKEN: "no" })).toThrowError(/MOLAT_ACCEPT_QUERY_TOKEN must be "true" or "false"/);
+    expect(() => readConfig({ ...minimal, MOLAT_ADMIN_TOKEN: "short" })).toThrowError(/MOLAT_ADMIN_TOKEN must be at least 32/);
+    expect(() => readConfig({ ...minimal, MOLAT_REAUTHORIZE_INTERVAL_MS: "500" })).toThrowError(/MOLAT_REAUTHORIZE_INTERVAL_MS must be 0 or at least 1000/);
+    expect(readConfig({ ...minimal, MOLAT_REAUTHORIZE_MAX_STALE_MS: "0" }).reauthorizeMaxStaleMs).toBe(0);
+    expect(() => readConfig({ ...minimal, MOLAT_REAUTHORIZE_MAX_STALE_MS: "30000" })).toThrowError(/MOLAT_REAUTHORIZE_MAX_STALE_MS must be 0 or at least/);
   });
 
   it("uses path-style S3 addressing when a custom endpoint is set, unless told otherwise", () => {

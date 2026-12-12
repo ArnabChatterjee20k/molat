@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type { Block, Doc, Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
-import { blocksOf, field } from "../src/layout.ts";
+import { blocksOf, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { applyOperations, canonicalDoc } from "./support/reference-applier.ts";
 import { schemaProblems, testSchema } from "./support/schema.ts";
@@ -182,7 +182,7 @@ describe("remote changes", () => {
     otherBinding.destroy();
   });
 
-  it("a block stores type, attrs, kind, parent, order and content as LAYOUT.md says", () => {
+  it("a block stores type, attrs, kind, parent, order and its boundary as LAYOUT.md says", () => {
     const { a } = seeded([quote("q", [{ id: "h", type: "heading", attrs: { level: 1 }, content: [{ text: "x" }] }])]);
     const entry = blocksOf(a.ydoc).get("h")!;
     expect(entry.get(field.type)).toBe("heading");
@@ -190,8 +190,16 @@ describe("remote changes", () => {
     expect(entry.get(field.kind)).toBe("text");
     expect(entry.get(field.parent)).toBe("q");
     expect(typeof entry.get(field.order)).toBe("string");
-    expect(entry.get(field.content)).toBeInstanceOf(Y.Text);
+    const token = entry.get(field.boundary);
+    expect(typeof token).toBe("string");
     expect(blocksOf(a.ydoc).get("q")!.get(field.parent)).toBe(null);
+    expect(blocksOf(a.ydoc).get("q")!.has(field.boundary)).toBe(false);
+    // The shared text: the block's boundary, its content, an end marker.
+    expect(textsOf(a.ydoc).get(entry.get(field.text) as string)!.toDelta()).toEqual([
+      { insert: { block: "h", boundary: token } },
+      { insert: "x" },
+      { insert: { end: true } },
+    ]);
   });
 });
 
@@ -221,7 +229,14 @@ describe("re-keying next to a block shown at the top level after a cycle", () =>
       map.set(field.kind, kind);
       map.set(field.parent, parent);
       map.set(field.order, order);
-      if (text !== undefined) map.set(field.content, new Y.Text(text));
+      if (text !== undefined) {
+        const token = `t-${type}-${order}`;
+        map.set(field.text, "t0");
+        map.set(field.boundary, token);
+        const content = new Y.Text();
+        textsOf(ydoc).set("t0", content);
+        content.applyDelta([{ insert: { block: "b0", boundary: token } }, { insert: text }, { insert: { end: true } }]);
+      }
       return map;
     };
     ydoc.transact(() => {
