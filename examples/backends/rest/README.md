@@ -19,6 +19,7 @@ Every request carries `Authorization: Bearer <token>`. The server refuses with:
 
 - `401` when the token is missing or unknown;
 - `403` when the user has no access, or only read access;
+- `400` when the body is malformed or isn't valid UTF-8;
 - `413` when the document is too large;
 - `429` or `5xx`, with an optional `Retry-After`.
 
@@ -28,7 +29,7 @@ Whatever language your server is written in, it must get these right:
 
 - **The version check and the write are one step.** Here that step is a single `UPDATE ... WHERE id = ? AND version = ?`. In another database, use a conditional write or a row lock. Two saves on the same version must never both succeed.
 - **Saved means on disk.** Answer only after the write is durable. Here, SQLite runs in WAL mode with `synchronous = FULL`.
-- **The document is untrusted.** Cap its size before reading all of it, and cap its nesting depth before parsing it.
+- **The document is untrusted.** Cap its size before reading all of it, refuse a body that isn't valid UTF-8 (a lenient decoder replaces each bad byte with a 3-byte U+FFFD, so the stored text can outgrow the cap), and cap its nesting depth before parsing it.
 
 ## Use it
 
