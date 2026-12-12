@@ -192,7 +192,7 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 | code | when |
 |---|---|
 | `too_large` | the input is longer than the `maxLength` read option (default 2 MiB of UTF-16 code units) |
-| `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line opens more than 100 containers (`- - - …`, `> > > …`) |
+| `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included) |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |
 

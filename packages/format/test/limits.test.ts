@@ -46,6 +46,17 @@ describe("readers stay linear and never throw on hostile input", () => {
     expect(result).toMatchObject({ ok: false, error: { code: "too_deep" } });
   });
 
+  test("validateDoc reports deeply nested or cyclic attr values instead of overflowing", () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 20_000; i++) deep = [deep];
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    const result = validateDoc({ blocks: [{ id: "a", type: "embed", attrs: { url: "https://x", deep } }, { id: "b", type: "paragraph", content: [{ text: "x", marks: [{ type: "comment", attrs: { id: cyclic } }] }] }] }, schema);
+    const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
+    expect(codes).toContain("blocks[1].content[0].marks[0].attrs.id invalid_attr");
+    expect(codes.some((c) => c.startsWith("blocks[0].attrs.deep"))).toBe(true);
+  });
+
   test("validateDoc reports a too-deep document instead of overflowing", () => {
     let block: Record<string, unknown> = { id: "p", type: "paragraph", content: [] };
     for (let i = 0; i < 20_000; i++) block = { id: `q${i}`, type: "blockquote", children: [block] };

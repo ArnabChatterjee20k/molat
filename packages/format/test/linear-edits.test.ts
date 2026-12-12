@@ -4,11 +4,13 @@ import { fromMarkdown as parseMdast } from "mdast-util-from-markdown";
 import { EditMap } from "micromark-util-edit-map";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { consumeInPlace, micromarkConsume } from "../src/markdown/linear-edits.ts";
-import { toMarkdown } from "../src/index.ts";
+import { fromMarkdown, toMarkdown } from "../src/index.ts";
+import { schema } from "./schema.ts";
 import { randomDoc, seeded } from "./random.ts";
 
 describe("EditMap.consume in place", () => {
-  test("is installed on micromark's EditMap", () => {
+  test("is installed on micromark's EditMap when a reader runs", () => {
+    fromMarkdown("a", schema);
     expect(EditMap.prototype.consume).toBe(consumeInPlace);
   });
 

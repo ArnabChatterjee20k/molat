@@ -13,7 +13,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import type { Nodes } from "mdast";
 import { maxDepth, tooDeep } from "../draft.ts";
-import "./linear-edits.ts";
+import { useLinearEdits } from "./linear-edits.ts";
 
 /** The most emphasis delimiters (`*`, `_`, `~`) one paragraph, heading or table row may hold. */
 export const maxDelimiters = 1000;
@@ -84,6 +84,7 @@ function mayBeDense(text: string): boolean {
 
 /** Parses block structure and links with emphasis and strikethrough turned off: linear. */
 function parseWithoutEmphasis(text: string) {
+  useLinearEdits();
   return parseMdast(text, {
     extensions: [gfmTable(), gfmTaskListItem(), { disable: { null: ["attention"] } }],
     mdastExtensions: [gfmTableFromMarkdown(), gfmTaskListItemFromMarkdown()],

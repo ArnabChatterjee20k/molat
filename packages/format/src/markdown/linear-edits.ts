@@ -5,7 +5,8 @@
 // This replaces consume with one that splices each edit in place, from the last edit back. Edits
 // sit near the end of the list, so each call costs the size of its edits and the short tail after
 // them, not the whole list. The result is the same list (checked against the original in
-// test/linear-edits.test.ts). Installed on import; micromark-util-edit-map is a single shared module.
+// test/linear-edits.test.ts). The readers call useLinearEdits() before each parse rather than
+// patching on import, so a bundler that drops side-effect imports (sideEffects: false) can't skip it.
 import { EditMap } from "micromark-util-edit-map";
 import { splice } from "micromark-util-chunked";
 
@@ -31,4 +32,7 @@ export function consumeInPlace(this: EditMap, events: unknown[]): void {
   state.index.clear();
 }
 
-EditMap.prototype.consume = consumeInPlace as never;
+/** Installs consumeInPlace on micromark's EditMap (a single module shared by all of micromark). */
+export function useLinearEdits(): void {
+  if (EditMap.prototype.consume !== (consumeInPlace as never)) EditMap.prototype.consume = consumeInPlace as never;
+}

@@ -10,7 +10,7 @@ import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/en
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readIdComment } from "../ids.ts";
 import { checkLineNesting, escapeDenseDelimiters } from "./dense.ts";
-import "./linear-edits.ts";
+import { useLinearEdits } from "./linear-edits.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
@@ -27,6 +27,7 @@ export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOpti
 }
 
 function parse(text: string) {
+  useLinearEdits();
   return parseMdast(text, {
     extensions: [gfmStrikethrough(), gfmTable(), gfmTaskListItem()],
     mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown(), gfmTaskListItemFromMarkdown()],

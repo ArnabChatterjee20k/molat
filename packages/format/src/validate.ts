@@ -41,7 +41,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
       }
       const spec = own(specs, key);
       if (!spec) report(`${path}.${key}`, "unknown_attr", `${what} has no attr "${key}".`, blockId);
-      else if (!isJson(attr)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value.`, blockId);
+      else if (!isJson(attr)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value, or nests more than ${maxDepth} levels.`, blockId);
       else if (spec.validate && !spec.validate(attr as never)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${JSON.stringify(attr)}.`, blockId);
     }
     for (const [key, spec] of Object.entries(specs ?? {})) {
@@ -123,7 +123,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
       }
       if (spec.marks && !spec.marks.includes(m.type)) report(`${markPath}.type`, "mark_not_allowed", `"${blockType}" does not allow "${m.type}" marks.`, blockId);
       checkAttrs(m.attrs, markSpec.attrs, `${markPath}.attrs`, `Mark "${m.type}"`, blockId);
-      const key = `${m.type as string} ${stableJson(m.attrs ?? {})}`;
+      const key = `${m.type as string} ${isJson(m.attrs ?? {}) ? stableJson(m.attrs ?? {}) : "?"}`;
       if (kept.some((k) => k.key === key)) report(markPath, "duplicate_mark", `The same "${m.type}" mark is on this run twice.`, blockId);
       else if (!markSpec.allowsOverlap && kept.some((k) => k.type === m.type)) report(markPath, "overlapping_mark", `Only one "${m.type}" mark can be on a run.`, blockId);
       const markType = m.type;
@@ -152,9 +152,20 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Whether `value` is plain JSON nested at most maxDepth levels, checked without recursion. */
 function isJson(value: unknown): boolean {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
-  if (typeof value === "number") return Number.isFinite(value);
-  if (Array.isArray(value)) return value.every(isJson);
-  return isObject(value) && Object.values(value).every(isJson);
+  const stack: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
+  const seen = new Set<object>();
+  while (stack.length) {
+    const { value: item, depth } = stack.pop()!;
+    if (item === null || typeof item === "string" || typeof item === "boolean") continue;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) return false;
+      continue;
+    }
+    if (depth >= maxDepth || !(Array.isArray(item) || isObject(item)) || seen.has(item)) return false;
+    seen.add(item);
+    for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push({ value: child, depth: depth + 1 });
+  }
+  return true;
 }
