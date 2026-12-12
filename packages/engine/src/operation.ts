@@ -32,11 +32,18 @@ export type Operation =
     }
   | {
       /**
-       * Puts `mark` on [from, to). A mark of the same type with different attrs on that
-       * range is replaced, unless the mark's spec has `allowsOverlap` (e.g. comments).
+       * Puts `mark` on [from, to). On that range it removes (1) marks of the same type with
+       * different attrs, unless the spec has `allowsOverlap` (e.g. comments), and (2) marks that
+       * conflict with it in either direction: types the new mark `excludes` (code removes bold)
+       * and types whose spec excludes the new mark's type. The new mark always wins.
        */
       readonly type: "add_mark"; readonly blockId: BlockId; readonly from: number; readonly to: number; readonly mark: Mark;
-      /** Filled in by apply: same-type marks on [from, to) before the change, so undo restores them exactly. */
+      /**
+       * Filled in by apply: every span on [from, to), as it was **before** the change, of marks
+       * with the new mark's type (any attrs, including identical ones) and of conflicting types.
+       * Undo removes the new mark from [from, to) and puts these spans back, so text that
+       * already had the mark keeps it.
+       */
       readonly previous?: readonly MarkSpan[];
     }
   | {
@@ -83,6 +90,9 @@ export type Operation =
       readonly removed?: BlockPlace & { readonly blockType: string; readonly attrs?: Attrs };
     };
 
+/** Key in `Transaction.expectedBlocks` that guards the order of top-level blocks. Block ids never start with "$". */
+export const ROOT_KEY = "$root";
+
 /** A group of operations applied together, undone together, and attributed to one actor. */
 export interface Transaction {
   readonly ops: readonly Operation[];
@@ -91,11 +101,14 @@ export interface Transaction {
    * Content hashes (see the engine's `blockHash`) of blocks the ops were computed against.
    * Applying fails with `version_conflict` if any of them changed. This works across
    * replicas, unlike `EditorController.version`, which is local to one copy.
+   * A container's hash covers its own type and attrs plus the ordered ids of its children,
+   * so index-based ops (insert_block, move_block) can be guarded through their parent.
+   * The key `ROOT_KEY` ("$root") guards the ordered ids of the top-level blocks.
    */
   readonly expectedBlocks?: Readonly<Record<BlockId, string>>;
   readonly selectionBefore?: Selection;
   readonly selectionAfter?: Selection;
-  /** Excluded from undo history (e.g. remote changes, normalization). Default true. */
+  /** Whether undo can revert this transaction. Default true. Remote changes and normalization set false. */
   readonly addToHistory?: boolean;
 }
 
