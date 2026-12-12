@@ -157,13 +157,12 @@ export function attachEditContext(host: InputHost): EditContextInput {
   const onCompositionEnd = () => {
     const ending = composition;
     composition = null;
-    host.isComposing = false;
-    if (!ending) return;
+    if (!ending) {
+      host.isComposing = false;
+      return;
+    }
     // The window is one block (the selection was collapsed at compositionstart), starting at 0.
-    const change = diffText(ending.before, editContext.text, editContext.selectionEnd);
-    if (change) host.replaceInBlock(ending.blockId, change);
-    host.flushDeferredRender(new Set([ending.blockId]));
-    host.syncDOMSelection();
+    host.commitComposed(ending.blockId, ending.before, diffText(ending.before, editContext.text, editContext.selectionEnd));
     sync();
   };
 
@@ -189,6 +188,9 @@ export function attachEditContext(host: InputHost): EditContextInput {
 
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.defaultPrevented || composition) return;
+    // selectionchange can land after the next key (e.g. right after a click), and textupdate edits
+    // whatever the EditContext was last told: bring the model and the window up to date first.
+    host.readDOMSelection();
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     let command: string | null = null;
     if (event.key === "Enter") command = event.shiftKey ? "insertHardBreak" : "splitBlock";
@@ -196,7 +198,6 @@ export function attachEditContext(host: InputHost): EditContextInput {
     else if (event.key === "Delete" && plain) command = "deleteForward";
     if (!command) return;
     event.preventDefault();
-    host.readDOMSelection();
     host.run(command);
   };
 

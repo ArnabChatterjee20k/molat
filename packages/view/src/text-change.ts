@@ -33,3 +33,15 @@ function isHighSurrogate(code: number): boolean {
 function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff;
 }
+
+/**
+ * Moves `change` (made against some text) past `other` (made against the same text), or null when
+ * they overlap. Used when the document changed under an IME composition.
+ */
+export function rebaseChange(change: TextChange, other: TextChange | null): TextChange | null {
+  if (!other) return change;
+  const shift = other.text.length - (other.to - other.from);
+  if (other.to <= change.from) return { ...change, from: change.from + shift, to: change.to + shift };
+  if (other.from >= change.to) return change;
+  return null;
+}

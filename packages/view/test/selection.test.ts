@@ -105,6 +105,7 @@ describe("selection mapping", () => {
     expect(view.pointFromDOM(quote, 1)).toEqual({ blockId: "qp", offset: 6 });
     const pre = el.querySelector('[data-block-id="code"]')!;
     expect(view.pointFromDOM(pre, 0)).toEqual({ blockId: "code", offset: 0 });
+    expect(view.pointFromDOM(pre, 1)).toEqual({ blockId: "code", offset: 5 });
   });
 
   it("returns null outside the view", () => {
@@ -134,6 +135,16 @@ describe("selection mapping", () => {
     expect(el.querySelector('[data-block-id="hr"]')?.classList.contains("molat-selected")).toBe(true);
     controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: { kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 0 } } });
     expect(el.querySelector(".molat-selected")).toBeNull();
+  });
+
+  it("keeps a block selection across different parents when the DOM is read back", () => {
+    const { view, controller, el } = mount(doc);
+    el.focus();
+    const selection: Selection = { kind: "blocks", blockIds: ["hr", "qp"] };
+    controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: selection });
+    expect(view.selectionFromDOM()).toEqual(selection);
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
+    expect(controller.selection).toEqual(selection);
   });
 
   it("selects an atom block on mousedown", () => {

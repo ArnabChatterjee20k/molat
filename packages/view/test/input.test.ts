@@ -3,7 +3,7 @@ import type { Doc, Selection } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { normalizeKeyName } from "../src/keymap.ts";
-import { diffText } from "../src/text-change.ts";
+import { diffText, rebaseChange } from "../src/text-change.ts";
 import { docText, FakeController, paragraphs } from "./fake-controller.ts";
 
 let view: EditorView | undefined;
@@ -200,6 +200,47 @@ describe("composition (contenteditable)", () => {
     expect(docText(controller.doc)).toBe("aXef");
   });
 
+  it("keeps marks toggled on the caret for composed text", () => {
+    vi.useFakeTimers();
+    const { el, controller } = mount(paragraphs("ab"), at("p1", 2));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const p = el.firstElementChild!;
+    (p.firstChild as Text).data = "ab日";
+    document.getSelection()!.collapse(p.firstChild!, 3);
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "日", bubbles: true }));
+    vi.runAllTimers();
+    expect(controller.doc.blocks[0]!.content).toEqual([{ text: "ab" }, { text: "日", marks: [{ type: "bold" }] }]);
+  });
+
+  it("commits after a remote insert earlier in the block (review probe: abc + RR@0 while composing X at the end)", () => {
+    vi.useFakeTimers();
+    const { el, controller } = mount(paragraphs("abc"), at("p1", 3));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const p = el.firstElementChild!;
+    (p.firstChild as Text).data = "abcX";
+    document.getSelection()!.collapse(p.firstChild!, 4);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "RR" }] }], actor: { kind: "agent", id: "a" }, addToHistory: false });
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("RRabcX");
+  });
+
+  it("commits at the right place when the block changed during composition", () => {
+    vi.useFakeTimers();
+    const { el, controller } = mount(paragraphs("ab"), at("p1", 2));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const p = el.firstElementChild!;
+    (p.firstChild as Text).data = "abX";
+    document.getSelection()!.collapse(p.firstChild!, 3);
+    // A collaborator inserts at the start meanwhile.
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Z" }] }], actor: { kind: "user", id: "remote" }, addToHistory: false });
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("ZabX");
+    expect(el.textContent).toBe("ZabX");
+  });
+
   it("ignores keys sent to the input method", () => {
     const { el, controller } = mount(paragraphs("a"), at("p1", 1));
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, keyCode: 229, bubbles: true, cancelable: true }));
@@ -213,6 +254,31 @@ describe("input rules", () => {
     beforeInput(el, "insertText", { data: " " });
     expect(controller.doc.blocks[0]).toMatchObject({ type: "heading", attrs: { level: 1 }, content: [] });
     expect(el.firstElementChild?.tagName).toBe("H1");
+  });
+
+  it("doesn't run in a code block or in code-marked text", () => {
+    const { el, controller } = mount({ blocks: [{ id: "c", type: "code_block", content: [{ text: "#" }] }] }, at("c", 1));
+    beforeInput(el, "insertText", { data: " " });
+    expect(controller.doc.blocks[0]).toMatchObject({ type: "code_block", content: [{ text: "# " }] });
+    view!.destroy();
+    document.body.replaceChildren();
+    const second = mount({ blocks: [{ id: "p", type: "paragraph", content: [{ text: "#", marks: [{ type: "code" }] }] }] }, at("p", 1));
+    beforeInput(second.el, "insertText", { data: " " });
+    expect(second.controller.doc.blocks[0]!.type).toBe("paragraph");
+  });
+
+  it("doesn't run in a block whose schema allows no marks", () => {
+    const el = document.createElement("div");
+    document.body.append(el);
+    const controller = new FakeController(paragraphs("#"), at("p1", 1));
+    view = mountView(el, controller, {
+      input: "contenteditable",
+      schema: { blocks: { paragraph: { kind: "text", marks: [] } }, marks: {}, atoms: {}, topLevel: ["paragraph"], defaultBlock: "paragraph" },
+    });
+    el.focus();
+    view.focus();
+    beforeInput(el, "insertText", { data: " " });
+    expect(controller.doc.blocks[0]!.type).toBe("paragraph");
   });
 
   it("does nothing when the controller can't run the rule's command", () => {
@@ -232,6 +298,14 @@ describe("diffText", () => {
 
   it("uses the caret to place an insert next to equal text", () => {
     expect(diffText("aa", "aaa", 1)).toEqual({ from: 0, to: 0, text: "a" });
+  });
+
+  it("moves a change past an earlier one and gives up on overlap", () => {
+    const change = { from: 2, to: 2, text: "X" };
+    expect(rebaseChange(change, null)).toBe(change);
+    expect(rebaseChange(change, { from: 0, to: 0, text: "ZZ" })).toEqual({ from: 4, to: 4, text: "X" });
+    expect(rebaseChange(change, { from: 3, to: 4, text: "" })).toBe(change);
+    expect(rebaseChange({ from: 1, to: 3, text: "X" }, { from: 2, to: 2, text: "Q" })).toBeNull();
   });
 
   it("never splits a surrogate pair", () => {

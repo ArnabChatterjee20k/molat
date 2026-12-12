@@ -23,7 +23,7 @@ import {
 } from "./render.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import { installStyles } from "./style.ts";
-import { diffText, type TextChange } from "./text-change.ts";
+import { diffText, rebaseChange, type TextChange } from "./text-change.ts";
 
 export type InputMode = "editcontext" | "contenteditable";
 
@@ -109,8 +109,11 @@ export interface InputHost {
   hasFocus(): boolean;
   /** Set while an input method composes; the view then leaves the DOM and the model alone. */
   isComposing: boolean;
-  /** Renders what changed during a composition, rebuilding `force` blocks. */
-  flushDeferredRender(force?: ReadonlySet<BlockId>): void;
+  /**
+   * Ends a composition: catches up with changes that arrived meanwhile, commits `change` (made
+   * against `before`, the block's text when composition started) as one edit, and rebuilds the block.
+   */
+  commitComposed(blockId: BlockId, before: string, change: TextChange | null): void;
   /** Viewport box of the current selection, for placing IME windows. */
   rectOfSelection(): DOMRect | null;
 }
@@ -127,11 +130,10 @@ class View implements EditorView, InputHost {
   readonly #actor: Actor;
   readonly #keymap: Map<string, KeyBinding>;
   readonly #inputRules: readonly InputRule[];
+  readonly #schema: SchemaSpec | undefined;
   readonly #isApple: boolean;
   readonly #cleanup: (() => void)[] = [];
   readonly #editContext: EditContextInput | undefined;
-  /** A model change arrived during composition; render when it ends. */
-  #hasDeferredRender = false;
   /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
   #compositionBlock: BlockId | null = null;
   #commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -147,6 +149,7 @@ class View implements EditorView, InputHost {
     this.#isApple = isApplePlatform(win?.navigator);
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
     this.#inputRules = options.inputRules ?? markdownInputRules;
+    this.#schema = options.schema;
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
@@ -209,10 +212,8 @@ class View implements EditorView, InputHost {
   }
 
   #onChange(): void {
-    if (this.isComposing) {
-      this.#hasDeferredRender = true;
-      return;
-    }
+    // While an IME composes, the DOM is the IME's; the commit catches up with the model.
+    if (this.isComposing) return;
     this.render();
     this.syncDOMSelection();
     this.#editContext?.sync();
@@ -346,7 +347,7 @@ class View implements EditorView, InputHost {
     const sel = this.controller.selection;
     if (!this.#inputRules.length || sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset) return;
     const entry = this.tree.get(sel.head.blockId);
-    if (!entry || entry.kind !== "text") return;
+    if (!entry || entry.kind !== "text" || this.#isCode(entry.block.type)) return;
     const before = blockText(entry.block).slice(0, sel.head.offset);
     for (const rule of this.#inputRules) {
       const match = rule.match.exec(before);
@@ -356,12 +357,17 @@ class View implements EditorView, InputHost {
     }
   }
 
+  /** Text typed here is literal (code): Markdown shortcuts must not fire. */
+  #isCode(blockType: string): boolean {
+    if (blockType === "code_block" || this.#schema?.blocks[blockType]?.marks?.length === 0) return true;
+    return this.controller.activeMarks().some((m) => m.type === "code");
+  }
+
   replaceInBlock(blockId: BlockId, change: TextChange): void {
-    this.setSelection({
-      kind: "text",
-      anchor: { blockId, offset: change.from },
-      head: { blockId, offset: change.to },
-    });
+    const target: Selection = { kind: "text", anchor: { blockId, offset: change.from }, head: { blockId, offset: change.to } };
+    const current = this.controller.selection;
+    // Re-applying an equal selection would drop marks toggled on the caret (Mod-b, then compose).
+    if (current.kind !== "text" || !sameRange(current, target)) this.setSelection(target);
     if (change.text) this.run("insertText", { text: change.text });
     else if (change.from < change.to) this.run("deleteSelection");
   }
@@ -525,26 +531,27 @@ class View implements EditorView, InputHost {
     clearTimeout(this.#commitTimer);
     this.#compositionBlock = null;
     const entry = this.tree.get(blockId);
-    if (entry && entry.kind === "text") {
-      const domText = textFromDOM(entry.contentDOM);
-      const domSel = this.root.ownerDocument.getSelection();
-      const caret =
-        domSel?.focusNode && entry.contentDOM.contains(domSel.focusNode)
-          ? offsetInBlock(entry.contentDOM, domSel.focusNode, domSel.focusOffset)
-          : undefined;
-      const change = diffText(blockText(entry.block), domText, caret);
-      if (change) this.replaceInBlock(blockId, change);
-    }
-    this.#hasDeferredRender = false;
-    this.render(new Set([blockId]));
-    this.syncDOMSelection();
+    if (!entry || entry.kind !== "text") return this.commitComposed(blockId, "", null);
+    const domSel = this.root.ownerDocument.getSelection();
+    const caret =
+      domSel?.focusNode && entry.contentDOM.contains(domSel.focusNode)
+        ? offsetInBlock(entry.contentDOM, domSel.focusNode, domSel.focusOffset)
+        : undefined;
+    // Rendering is held back while composing, so the rendered block is still the one composed against.
+    const before = blockText(entry.block);
+    this.commitComposed(blockId, before, diffText(before, textFromDOM(entry.contentDOM), caret));
   }
 
-  flushDeferredRender(force?: ReadonlySet<BlockId>): void {
-    if (this.#hasDeferredRender || force) {
-      this.#hasDeferredRender = false;
-      this.render(force);
+  commitComposed(blockId: BlockId, before: string, change: TextChange | null): void {
+    this.isComposing = false;
+    this.render();
+    const entry = this.tree.get(blockId);
+    if (change && entry?.kind === "text") {
+      const rebased = rebaseChange(change, diffText(before, blockText(entry.block)));
+      if (rebased) this.replaceInBlock(blockId, rebased);
     }
+    this.render(new Set([blockId]));
+    this.syncDOMSelection();
   }
 
   rectOfSelection(): DOMRect | null {

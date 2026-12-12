@@ -119,6 +119,11 @@ function indexOf(node: Node): number {
 export class SelectionMapping {
   readonly #root: HTMLElement;
   readonly #tree: BlockTree;
+  /**
+   * The DOM range last set for a block selection. Blocks under different parents can't be told
+   * apart from a text range by shape, so this range reads back as that selection.
+   */
+  #blockRange: { selection: Selection; start: DOMPosition; end: DOMPosition } | null = null;
 
   constructor(root: HTMLElement, tree: BlockTree) {
     this.#root = root;
@@ -193,7 +198,14 @@ export class SelectionMapping {
       const { contentDOM } = block;
       if (contentDOM.contains(node)) return { blockId: block.block.id, offset: offsetInBlock(contentDOM, node, offset) };
       // In the block's own decoration (e.g. <pre> around <code>): snap to the nearer edge.
-      const isBefore = contentDOM.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING;
+      let isBefore: boolean;
+      if (node.contains(contentDOM)) {
+        // An ancestor counts as "preceding"; the boundary sits just before child `offset` instead.
+        const child = node.childNodes[offset];
+        isBefore = !!child && (child.contains(contentDOM) || !!(contentDOM.compareDocumentPosition(child) & Node.DOCUMENT_POSITION_PRECEDING));
+      } else {
+        isBefore = !!(contentDOM.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_PRECEDING);
+      }
       return { blockId: block.block.id, offset: isBefore ? 0 : totalUnits(contentDOM) };
     }
     let target = node;
@@ -265,6 +277,12 @@ export class SelectionMapping {
     if (!sel || sel.rangeCount === 0 || !sel.anchorNode || !sel.focusNode) return null;
     if (!this.#root.contains(sel.anchorNode) || !this.#root.contains(sel.focusNode)) return null;
     const range = sel.getRangeAt(0);
+    const set = this.#blockRange;
+    if (
+      set &&
+      range.startContainer === set.start.node && range.startOffset === set.start.offset &&
+      range.endContainer === set.end.node && range.endOffset === set.end.offset
+    ) return set.selection;
     const blockIds = this.#blocksFromRange(range);
     if (blockIds) return { kind: "blocks", blockIds };
     if (sel.isCollapsed) {
@@ -287,14 +305,17 @@ export class SelectionMapping {
       const anchor = this.domFromPoint(selection.anchor);
       const head = this.domFromPoint(selection.head);
       if (!anchor || !head) return;
+      this.#blockRange = null;
       sel.setBaseAndExtent(anchor.node, anchor.offset, head.node, head.offset);
       return;
     }
     const first = this.#tree.get(selection.blockIds[0]!);
     const last = this.#tree.get(selection.blockIds[selection.blockIds.length - 1]!);
-    if (!first || !last || first.dom.parentNode !== last.dom.parentNode || !first.dom.parentNode) return;
-    const parent = first.dom.parentNode;
-    sel.setBaseAndExtent(parent, indexOf(first.dom), parent, indexOf(last.dom) + 1);
+    if (!first?.dom.parentNode || !last?.dom.parentNode) return;
+    const start = { node: first.dom.parentNode, offset: indexOf(first.dom) };
+    const end = { node: last.dom.parentNode, offset: indexOf(last.dom) + 1 };
+    sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    this.#blockRange = { selection, start, end };
   }
 }
 

@@ -103,7 +103,10 @@ test("pastes plain text with line breaks as blocks", async ({ page }) => {
   await page.evaluate(() => {
     const data = new DataTransfer();
     data.setData("text/plain", "A\nB");
-    document.getElementById("editor")!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    // Firefox drops clipboardData passed to a synthetic ClipboardEvent, so attach it directly.
+    const event = new ClipboardEvent("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: data });
+    document.getElementById("editor")!.dispatchEvent(event);
   });
   expect(await docText(page)).toBe("oA\nBne\ntwo");
   expect(await domBlocks(page)).toEqual(["oA", "Bne", "two"]);

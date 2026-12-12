@@ -1,5 +1,6 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isTextRun } from "@molat/engine";
+import { isSafeHref } from "./safe-url.ts";
 
 /** The DOM of one rendered block. `contentDOM` holds the inlines (text block) or the children (container). */
 export interface BlockView {
@@ -120,7 +121,8 @@ export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {
   code: (_m, d) => element(d, "code"),
   link: (m, d) => {
     const a = element(d, "a");
-    if (typeof m.attrs?.href === "string") a.href = m.attrs.href;
+    // A link from a collaborator, an agent or a paste must not run script when activated.
+    if (typeof m.attrs?.href === "string" && isSafeHref(m.attrs.href)) a.setAttribute("href", m.attrs.href);
     return a;
   },
   highlight: (m, d) => {
@@ -337,7 +339,9 @@ export class BlockTree {
   ): RenderedBlock {
     let entry = this.#rendered.get(block.id);
     const isForced = force.has(block.id) || preview?.blockId === block.id;
-    if (entry && entry.block === block && !isForced && !(entry.kind === "container" && force.size > 0)) return entry;
+    // A container must be walked when anything inside it may be forced or previewed.
+    const mustWalk = entry?.kind === "container" && (force.size > 0 || preview !== undefined);
+    if (entry && entry.block === block && !isForced && !mustWalk) return entry;
     const kind = blockKind(block, this.#schema);
     if (!entry || entry.kind !== kind || entry.block.type !== block.type || !sameAttrs(entry.block.attrs, block.attrs)) {
       if (entry) dropped.push(entry);

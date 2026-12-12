@@ -2,6 +2,7 @@
 import type { Block, Doc } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
+import { BlockTree, defaultAtomRenderers, defaultBlockRenderers, defaultMarkRenderers } from "../src/render.ts";
 import { FakeController, paragraphs } from "./fake-controller.ts";
 
 let view: EditorView | undefined;
@@ -115,11 +116,30 @@ describe("rendering", () => {
     expect(el.querySelector('[data-block-id="lp"]')?.textContent).toBe("items");
   });
 
+  it("shows a composition preview in a nested block", () => {
+    const el = document.createElement("div");
+    const tree = new BlockTree(el, { blocks: defaultBlockRenderers, marks: defaultMarkRenderers, atoms: defaultAtomRenderers }, undefined);
+    tree.update(richDoc.blocks);
+    tree.update(richDoc.blocks, undefined, { blockId: "lp", composition: { from: 4, to: 4, text: "にほ", marks: [] } });
+    expect(el.querySelector('[data-block-id="lp"]')?.innerHTML).toBe('item<span class="molat-composition">にほ</span>');
+  });
+
   it("removes stray DOM the browser inserted", () => {
     const { el, controller } = mount(paragraphs("a"));
     el.append(document.createElement("div"));
     controller.run("insertText", { text: "x" });
     expect(el.children.length).toBe(1);
+  });
+
+  it("renders only safe link targets", () => {
+    const link = (href: string) => ({ text: "x", marks: [{ type: "link", attrs: { href } }] });
+    const { el } = mount({
+      blocks: ["javascript:alert(1)", " JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "\u0001javascript:alert(1)", "data:text/html,<b>", "vbscript:x", "https://example.com/a", "mailto:a@b.c", "tel:+1", "/relative", "#top"].map(
+        (href, i) => ({ id: `l${i}`, type: "paragraph", content: [link(href)] }),
+      ),
+    });
+    const hrefs = [...el.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+    expect(hrefs).toEqual([null, null, null, null, null, null, "https://example.com/a", "mailto:a@b.c", "tel:+1", "/relative", "#top"]);
   });
 
   it("uses custom renderers", () => {
