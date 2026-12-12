@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // <molat-editor> with no controller: its own editor, from `doc`, `value` or nothing at all.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { Doc, EditorChange } from "@molat/engine";
+import { createEditor, createSchema, defaultSchemaSpec, type Doc, type Editor, type EditorChange } from "@molat/engine";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { countedController, docText, typeInto } from "../../../test-support/typing.ts";
 import { MAX_VALUE_LENGTH, type MolatEditor } from "../src/editor.ts";
@@ -173,14 +173,94 @@ describe("<molat-editor> with no controller", () => {
     const element = editor();
     const errors: string[] = [];
     element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
-    const depth = 100_000;
+    const depth = 50_000; // about 2.1M characters, under MAX_VALUE_LENGTH
     const deep = `{"blocks":[${'{"id":"q","type":"blockquote","children":['.repeat(depth)}${"]}".repeat(depth)}]}`;
     element.value = deep; // warm-up
     const start = performance.now();
     element.value = deep.replace('"q"', '"r"');
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
     expect(errors).toHaveLength(2);
-    expect(errors.every((code) => code === "too_deep" || code === "invalid_value")).toBe(true);
+    expect(errors).toEqual(["too_deep", "too_deep"]);
+  });
+
+  it("loads a value attribute again with a schema set after it, while the document is unedited", () => {
+    const schema = createSchema({
+      ...defaultSchemaSpec,
+      blocks: { ...defaultSchemaSpec.blocks, callout: defaultSchemaSpec.blocks.paragraph! },
+      topLevel: [...defaultSchemaSpec.topLevel, "callout"],
+    });
+    const callout: Doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "note" }] }] };
+    document.body.innerHTML = `<molat-editor value='${JSON.stringify(callout)}'></molat-editor><molat-editor value='${JSON.stringify(paragraphs("plain"))}'></molat-editor>`;
+    const [failed, loaded] = document.querySelectorAll("molat-editor");
+    expect(failed!.controller).toBeNull(); // the default schema has no callout
+    failed!.schema = schema;
+    expect(shown(failed!)).toBe("note");
+    loaded!.schema = schema;
+    expect((loaded!.controller as Editor).schema).toBe(schema);
+    expect(shown(loaded!)).toBe("plain");
+    typeInto(loaded!, "!");
+    loaded!.schema = createSchema(defaultSchemaSpec); // edited: the schema waits for the next document
+    expect((loaded!.controller as Editor).schema).toBe(schema);
+    expect(shown(loaded!)).toBe("!plain");
+  });
+
+  it("loads a document an explicit controller reported, once that controller is cleared", () => {
+    vi.useFakeTimers();
+    const element = editor((element) => {
+      element.doc = paragraphs("own");
+      element.docChangeDelay = 0;
+    });
+    element.controller = createEditor({ doc: paragraphs("") });
+    let reported: Doc | undefined;
+    element.addEventListener("molat-doc-change", (event) => (reported = event.detail.doc));
+    typeInto(element, "theirs");
+    vi.advanceTimersByTime(0);
+    element.controller = null;
+    element.doc = reported!;
+    expect(shown(element)).toBe("theirs");
+  });
+
+  it("loads a value again after a doc replaced it", () => {
+    const element = editor((element) => (element.value = JSON.stringify(paragraphs("A"))));
+    element.doc = paragraphs("X");
+    element.value = JSON.stringify(paragraphs("A"));
+    expect(shown(element)).toBe("A");
+  });
+
+  it("keeps edits when the same doc object is set again, as a re-rendering host does", () => {
+    const doc = paragraphs("hi");
+    const element = editor((element) => (element.doc = doc));
+    typeInto(element, "!!");
+    element.doc = doc;
+    expect(shown(element)).toBe("!!hi");
+  });
+
+  it("reports a doc that throws when read with molat-error, instead of throwing", () => {
+    const element = editor((element) => (element.doc = paragraphs("kept")));
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    const hostile = new Proxy({}, { ownKeys: () => { throw new Error("boom"); } }) as Doc;
+    expect(() => (element.doc = hostile)).not.toThrow();
+    expect(errors).toEqual(["invalid_value"]);
+    expect(shown(element)).toBe("kept");
+  });
+
+  it("parses and loads a flat value near MAX_VALUE_LENGTH within the time budget (outside the page: no view)", () => {
+    const block = (i: number) => `{"id":"b${i}","type":"paragraph","content":[{"text":"x"}]}`;
+    const count = Math.floor(MAX_VALUE_LENGTH / (block(999_999).length + 1)) - 1;
+    const value = (first: string) => `{"blocks":[${Array.from({ length: count }, (_, i) => block(i)).join(",")}]}`.replace('"x"', `"${first}"`);
+    const element = document.createElement("molat-editor");
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    element.value = value("warm-up");
+    const next = value("timed");
+    const start = performance.now();
+    element.value = next;
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(next.length).toBeGreaterThan(MAX_VALUE_LENGTH * 0.9);
+    expect(next.length).toBeLessThanOrEqual(MAX_VALUE_LENGTH);
+    expect(errors).toEqual([]);
+    expect(element.doc!.blocks).toHaveLength(count);
   });
 
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
