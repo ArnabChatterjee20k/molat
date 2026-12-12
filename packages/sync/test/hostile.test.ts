@@ -86,6 +86,45 @@ describe("hostile shared texts", () => {
     expect(editorDoc(late)).toEqual(editorDoc(a));
   });
 
+  it("a duplicate boundary edited together with the real one: remote ops stay in range", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    const entry = blocksOf(b.ydoc).get("x")!;
+    const key = entry.get(field.text) as string;
+    const token = entry.get(field.boundary) as string;
+    const shared = (): Y.Text => textsOf(b.ydoc).get(key)!;
+    tamper(net, b, () => {
+      shared().insertEmbed(shared().length, { block: "x", boundary: token }, {});
+      shared().insert(shared().length, "WORLDWIDE", {});
+      shared().insertEmbed(shared().length, { end: true }, {});
+    });
+    tamper(net, b, () => {
+      shared().delete(8, 1);
+      shared().delete(1, 1);
+    });
+    expectInStep(a, b);
+  });
+
+  it("a boundary with a block's token in another shared text does not touch that block", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    const token = blocksOf(b.ydoc).get("x")!.get(field.boundary) as string;
+    tamper(net, b, (ydoc) => {
+      const other = new Y.Text();
+      textsOf(ydoc).set("other", other);
+      other.insertEmbed(0, { block: "x", boundary: token }, {});
+      other.insert(1, "zzz", {});
+    });
+    tamper(net, b, (ydoc) => textsOf(ydoc).get("other")!.insert(4, "q", {}));
+    expectInStep(a, b);
+    expect(text(a.doc.blocks[0])).toBe("hello");
+  });
+
+  it("presence states without a selection, or with a root-named position, are safe", () => {
+    const { a } = pair([p("x", "hello")]);
+    const roots = a.ydoc.share.size;
+    expect(a.binding.resolveAnchor({ blockId: "x", offset: 1, position: { tname: "planted", item: null, assoc: 0 } })).toEqual({ blockId: "x", offset: 1 });
+    expect(a.ydoc.share.size).toBe(roots);
+  });
+
   it("a presence anchor with a malformed position or offset resolves safely", () => {
     const { a } = pair([p("x", "hello")]);
     expect(a.binding.resolveAnchor({ blockId: "x", offset: 0, position: 5 })).toEqual({ blockId: "x", offset: 0 });
@@ -111,6 +150,26 @@ describe("end markers", () => {
     r1.edit([{ type: "insert_inline", blockId: "A", offset: 1, inlines: [{ text: "z" }] }]);
     net.settle();
     expect(storedDoc(r0).blocks.map(text)).toEqual(["az", ""]);
+    expectInStep(r0, r1);
+  });
+});
+
+describe("merge against a split at the end of the merge target", () => {
+  it("the result keeps its end marker, so later typing at its end stays in it", () => {
+    const net = new Network();
+    const [r0, r1] = [net.add("r0", 1), net.add("r1", 2)];
+    r0.edit([
+      { type: "insert_block", parentId: null, index: 0, block: p("A", "a") },
+      { type: "insert_block", parentId: null, index: 1, block: p("B", "b") },
+    ]);
+    net.settle();
+    r0.edit([{ type: "merge_block", blockId: "B", intoBlockId: "A" }]);
+    r1.edit([{ type: "split_block", blockId: "A", offset: 1, newBlockId: "C" }]);
+    net.settle();
+    r0.edit([{ type: "split_block", blockId: "A", offset: 1, newBlockId: "D" }]);
+    r1.edit([{ type: "insert_inline", blockId: "A", offset: 1, inlines: [{ text: "z" }] }]);
+    net.settle();
+    expect(text(storedDoc(r0).blocks[0])).toBe("az");
     expectInStep(r0, r1);
   });
 });

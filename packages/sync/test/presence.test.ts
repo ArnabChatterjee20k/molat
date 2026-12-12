@@ -116,3 +116,11 @@ describe("presence and hidden blocks", () => {
     bindingOffline.destroy();
   });
 });
+
+describe("presence states from peers", () => {
+  it("a state without a selection field is a peer with no selection", () => {
+    const [a, b] = room([alice, agent]);
+    b!.awareness.setLocalStateField("molat", { actor: { id: "e", kind: "user" }, color: "#d9480f" });
+    expect(a!.presence.peers()[0]).toMatchObject({ actor: { id: "e" }, selection: null });
+  });
+});

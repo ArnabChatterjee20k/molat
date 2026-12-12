@@ -44,6 +44,8 @@ export interface TextChange {
   readonly rebuilt: ReadonlyMap<Segment, readonly Piece[]>;
   /** Segments the change took apart. A segment not in here is unchanged. */
   readonly consumed: ReadonlySet<Segment>;
+  /** Each boundary token's segment before the change. */
+  readonly before: ReadonlyMap<string, Segment>;
 }
 
 export type DeltaOp =
@@ -164,7 +166,7 @@ export function piecesOf(segment: Segment): Piece[] {
 
 export class SegmentedText {
   private segments: Segment[] = [emptyLead];
-  private readonly byToken = new Map<string, Segment>();
+  private byToken = new Map<string, Segment>();
 
   /** Reads a whole Y.Text delta (from `toDelta()`). */
   static from(delta: readonly DeltaOp[]): SegmentedText {
@@ -176,6 +178,11 @@ export class SegmentedText {
   /** The current segment of a boundary token. */
   segmentOf(token: string): Segment | undefined {
     return this.byToken.get(token);
+  }
+
+  /** Each boundary token's segment. */
+  segmentsByToken(): ReadonlyMap<string, Segment> {
+    return this.byToken;
   }
 
   /** All segments in Y.Text order. */
@@ -342,11 +349,12 @@ export class SegmentedText {
 
     // A token seen twice (only a hostile or broken peer writes that) belongs to its first
     // segment in text order, whatever order the boundaries arrived in, as `from` reads it.
-    this.byToken.clear();
+    const before = this.byToken;
+    this.byToken = new Map();
     for (const segment of out) if (segment.boundary !== null && !this.byToken.has(segment.boundary.token)) this.byToken.set(segment.boundary.token, segment);
     const rebuilt = new Map<Segment, readonly Piece[]>();
     for (const [segment, items] of built) rebuilt.set(segment, items.filter((item): item is Piece => item.kind === "text" || item.kind === "atom"));
-    return { rebuilt, consumed };
+    return { rebuilt, consumed, before };
   }
 }
 

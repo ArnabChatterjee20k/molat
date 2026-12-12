@@ -65,7 +65,7 @@ no text moves, so concurrent typing ends up where its author put it.
 |---|---|
 | `split_block` in the middle | `{end}` and the new block's boundary at the split offset |
 | `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
-| `merge_block` of the next block | deletes the end marker(s) between the two contents, hidden leftovers between them, and the merged block's boundary |
+| `merge_block` of the next block | deletes hidden leftovers between the two segments and the merged block's boundary; the original's end marker stays (inside the result), so a concurrent split at its end still leaves it one |
 | `merge_block` of blocks in different texts, or with a shown block between their segments | copies the text (as before) and clears the merged block's content |
 | `remove_block` | deletes the content, **keeps the boundary and end markers**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it, and a concurrent merge of it still leaves the result an end marker |
 | `insert_block` | a new segment right after the nearest text block before it in reading order (across containers), or before the nearest one after it, so merging them later is a boundary deletion |

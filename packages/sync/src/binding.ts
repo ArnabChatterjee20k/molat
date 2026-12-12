@@ -644,13 +644,15 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const into = textSegment(op.intoBlockId);
         const merged = textSegment(op.blockId);
         const { segments } = into.shared;
-        const end = segments.indexIn(into.segment, into.segment.length);
         if (isRightAfter(into, merged)) {
-          // Delete what separates the two texts (end markers, hidden leftovers, the boundary), so
-          // text a peer types into the merged block at the same time ends up in the result.
-          edit(into.shared, [{ retain: end }, { delete: segments.startOf(merged.segment) + 1 - end }]);
+          // Delete what separates the two texts (hidden leftovers, the boundary), so text a peer
+          // types into the merged block at the same time ends up in the result. The original's
+          // end markers stay: a peer's concurrent split at its end goes after them and must
+          // leave the original with one.
+          const from = segments.startOf(into.segment) + into.segment.size;
+          edit(into.shared, [{ retain: from }, { delete: segments.startOf(merged.segment) + 1 - from }]);
         } else {
-          edit(into.shared, [{ retain: end }, ...inlinesToDelta(segmentInlines(merged.segment, encoding), encoding)]);
+          edit(into.shared, [{ retain: segments.indexIn(into.segment, into.segment.length) }, ...inlinesToDelta(segmentInlines(merged.segment, encoding), encoding)]);
         }
         return removeBlock(op.blockId);
       }
@@ -708,6 +710,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // 1. Text: update the segments of every shared text that changed, and note whose text changed.
     // A shared text created in this transaction has no event of its own; it is read whole.
     const changes: TextChange[] = [];
+    // Each changed shared text's segments by token before this transaction.
+    const textsBefore = new Map<string, ReadonlyMap<string, Segment>>();
+    const record = (key: string, change: TextChange): void => {
+      changes.push(change);
+      if (!textsBefore.has(key)) textsBefore.set(key, change.before);
+    };
     const created = new Set<string>();
     for (const event of textEvents) {
       if (event.target !== textsMap || !(event instanceof Y.YMapEvent)) continue;
@@ -720,25 +728,20 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           // Replaced or deleted (only a hostile or broken peer does that): its segments are gone.
           sharedTexts.delete(key);
           byYText.delete(known.text);
-          changes.push({ consumed: new Set(known.segments.all()), rebuilt: new Map() });
+          record(key, { consumed: new Set(known.segments.all()), rebuilt: new Map(), before: known.segments.segmentsByToken() });
         }
-        if (value instanceof Y.Text) changes.push(register(key, value, new SegmentedText()).segments.apply(value.toDelta() as DeltaOp[]));
+        if (value instanceof Y.Text) record(key, register(key, value, new SegmentedText()).segments.apply(value.toDelta() as DeltaOp[]));
       }
     }
     for (const event of textEvents) {
       const key = event.path[0];
       if (!(event instanceof Y.YTextEvent) || typeof key !== "string" || created.has(key)) continue;
       const shared = sharedTexts.get(key);
-      if (shared !== undefined && shared.text === event.target) changes.push(shared.segments.apply(event.delta as DeltaOp[]));
+      if (shared !== undefined && shared.text === event.target) record(key, shared.segments.apply(event.delta as DeltaOp[]));
     }
-    const consumedByToken = new Map<string, Segment>();
     const rebuilt = new Map<Segment, readonly Piece[]>();
     for (const change of changes) {
-      for (const segment of change.consumed) {
-        if (segment.boundary === null) continue;
-        consumedByToken.set(segment.boundary.token, segment);
-        touched.add(segment.boundary.block);
-      }
+      for (const segment of change.consumed) if (segment.boundary !== null) touched.add(segment.boundary.block);
       for (const [segment, pieces] of change.rebuilt) {
         rebuilt.set(segment, pieces);
         if (segment.boundary !== null) touched.add(segment.boundary.block);
@@ -747,8 +750,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     /** A block's segment before this change, from where its entry said its text was. */
     const segmentBefore = (id: BlockId, place: TextPlace | undefined): Segment | undefined => {
       if (place === undefined) return undefined;
-      const now = sharedTexts.get(place.text)?.segments.segmentOf(place.token);
-      const before = consumedByToken.get(place.token) ?? (now !== undefined && !rebuilt.has(now) ? now : undefined);
+      const changed = textsBefore.get(place.text);
+      const before = changed !== undefined ? changed.get(place.token) : sharedTexts.get(place.text)?.segments.segmentOf(place.token);
       return before?.boundary?.block === id ? before : undefined;
     };
 
@@ -951,10 +954,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (anchor === null || typeof anchor !== "object" || typeof anchor.blockId !== "string") return null;
     if (anchor.position !== null && anchor.position !== undefined) {
       let absolute: Y.AbsolutePosition | null = null;
-      try {
-        absolute = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(anchor.position), ydoc);
-      } catch {
-        absolute = null;
+      // Shared texts are not root types; a position naming a root would make Yjs create that root.
+      const position = anchor.position as { tname?: unknown };
+      if (typeof position === "object" && (position.tname === undefined || position.tname === null)) {
+        try {
+          absolute = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(anchor.position), ydoc);
+        } catch {
+          absolute = null;
+        }
       }
       const shared = absolute === null ? undefined : byYText.get(absolute.type as Y.Text);
       if (absolute !== null && shared !== undefined) {

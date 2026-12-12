@@ -84,7 +84,7 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
           actor: shared.actor,
           isAgent: shared.actor.kind === "agent",
           color: typeof shared.color === "string" ? shared.color : colorFor(shared.actor.id),
-          selection: shared.selection === null ? null : resolve(binding, shared.selection),
+          selection: typeof shared.selection === "object" && shared.selection !== null ? resolve(binding, shared.selection) : null,
         });
       }
       return peers;
