@@ -92,7 +92,7 @@ Keep the description true to the current head. After a rename or a design change
 A PR is not done until all of these are true on the current head:
 
 - CI is green, or every failure is proven to be infra and has been re-run.
-- A review has been run with the **`agent-reviewer` skill** on the current head, every finding is fixed or answered with evidence, and the verdict is posted on the PR as a comment. UI changes also get a review against `emil-design-eng` (Before / After / Why table).
+- A review has been run with the **`agent-reviewer` skill** on the current head and graded **S-tier** (only info-level findings left open). Every finding is fixed or answered with evidence, and the verdict is posted on the PR as a comment. Anything below S means another fix-and-review round. UI changes also get a review against `emil-design-eng` (Before / After / Why table).
 - Every "out of scope" item has a board issue file, named in the PR.
 - The issue file's `status` is `in-review` and it links the PR.
 
