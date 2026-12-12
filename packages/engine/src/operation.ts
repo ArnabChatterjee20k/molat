@@ -33,11 +33,17 @@ export type Operation =
   | {
       /**
        * Puts `mark` on [from, to). On that range it removes (1) marks of the same type with
-       * different attrs, unless the spec has `allowsOverlap` (e.g. comments), and (2) marks the
-       * new mark's spec `excludes` (e.g. code removes bold).
+       * different attrs, unless the spec has `allowsOverlap` (e.g. comments), and (2) marks that
+       * conflict with it in either direction: types the new mark `excludes` (code removes bold)
+       * and types whose spec excludes the new mark's type. The new mark always wins.
        */
       readonly type: "add_mark"; readonly blockId: BlockId; readonly from: number; readonly to: number; readonly mark: Mark;
-      /** Filled in by apply: every mark span the change removed (same-type and excluded), so undo restores them exactly. */
+      /**
+       * Filled in by apply: every span on [from, to), as it was **before** the change, of marks
+       * with the new mark's type (any attrs, including identical ones) and of conflicting types.
+       * Undo removes the new mark from [from, to) and puts these spans back, so text that
+       * already had the mark keeps it.
+       */
       readonly previous?: readonly MarkSpan[];
     }
   | {
@@ -84,7 +90,7 @@ export type Operation =
       readonly removed?: BlockPlace & { readonly blockType: string; readonly attrs?: Attrs };
     };
 
-/** Key in `Transaction.expectedBlocks` that guards the order of top-level blocks. */
+/** Key in `Transaction.expectedBlocks` that guards the order of top-level blocks. Block ids never start with "$". */
 export const ROOT_KEY = "$root";
 
 /** A group of operations applied together, undone together, and attributed to one actor. */
