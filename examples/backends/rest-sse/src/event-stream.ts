@@ -21,7 +21,13 @@ export interface StreamHandlers {
 }
 
 /** Follows the stream at `path` until the returned function is called. */
-export function followEventStream(connection: Connection, path: string, handlers: StreamHandlers, maxEventBytes: number): () => void {
+export function followEventStream(
+  connection: Connection,
+  path: string,
+  handlers: StreamHandlers,
+  maxEventBytes: number,
+  silenceLimitMs = defaultSilenceLimitMs,
+): () => void {
   const stop = new AbortController();
   void (async () => {
     for (let attempt = 0; !stop.signal.aborted; attempt++) {
@@ -38,6 +44,7 @@ export function followEventStream(connection: Connection, path: string, handlers
             handlers.onHello(hello);
           },
           maxEventBytes,
+          silenceLimitMs,
         );
         error = new BackendError("offline", "the event stream ended");
       } catch (cause) {
@@ -61,11 +68,14 @@ function helloFrom(data: string): Hello | undefined {
   return { peerId: value.peerId, isReadOnly: value.isReadOnly, maxUpdateBytes: value.maxUpdateBytes };
 }
 
-/** Reads `event:` / `data:` blocks until the stream ends. Linear in its input; a line over `maxEventBytes` is refused. */
 /** The server sends at least a ping every 15 s; a stream silent for this long is dead, even if no error says so. */
-export const silenceLimitMs = 45_000;
+export const defaultSilenceLimitMs = 45_000;
 
-async function readEvents(response: Response, onEvent: (name: string, data: string) => void, maxEventBytes: number): Promise<void> {
+/**
+ * Reads `event:` / `data:` blocks until the stream ends, or stays silent for `silenceLimitMs`. Linear in its input; a
+ * line over `maxEventBytes` is refused.
+ */
+async function readEvents(response: Response, onEvent: (name: string, data: string) => void, maxEventBytes: number, silenceLimitMs: number): Promise<void> {
   const reader = response.body?.getReader();
   if (!reader) return;
   let watchdog: ReturnType<typeof setTimeout> | undefined;
