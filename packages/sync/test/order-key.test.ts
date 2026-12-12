@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { isOrderKey, keyBetween, keysBetween } from "../src/order-key.ts";
 
 /** Keys the module can produce: built by random inserts into a list. */
@@ -19,7 +20,7 @@ describe("order keys", () => {
         for (let i = 1; i < keys.length; i++) expect(keys[i - 1]! < keys[i]!).toBe(true);
         for (const key of keys) expect(isOrderKey(key)).toBe(true);
       }),
-      { numRuns: 500 },
+      { numRuns: propertyRuns() },
     );
   });
 

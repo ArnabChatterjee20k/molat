@@ -2,12 +2,11 @@
 // to one Molat Doc that is valid for the schema, and every editor's Doc matches its Y.Doc.
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { Network, editorDoc, storedDoc } from "./support/replicas.ts";
 import { IdSource, editRandomly } from "./support/random-edits.ts";
 import { schemaProblems } from "./support/schema.ts";
 
-// 200 runs locally (shared machine); CI runs more. SYNC_PROPERTY_RUNS overrides both.
-const propertyRuns = Number(process.env.SYNC_PROPERTY_RUNS ?? (process.env.CI ? 1000 : 200));
 
 type Step = { kind: "edit"; replica: number; seed: number } | { kind: "deliver"; pick: number };
 
@@ -43,7 +42,7 @@ describe("convergence", () => {
         }
         expect(schemaProblems(expected)).toEqual([]);
       }),
-      { numRuns: propertyRuns },
+      { numRuns: propertyRuns() },
     );
   }, 300_000);
 });
