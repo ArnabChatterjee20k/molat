@@ -472,6 +472,33 @@ describe("nested Y types from a peer", () => {
     expect(() => room.getMap("x").delete("o")).not.toThrow();
   });
 
+  it("without the document, a Y type placed through a neighbour is refused: the receiver may already hold that neighbour", () => {
+    const attacker = new Y.Doc();
+    attacker.clientID = 1;
+    const top = new Y.Map<unknown>();
+    attacker.getMap("x").set("o", top);
+    attacker.clientID = 2;
+    top.set("o", 1);
+    const before = Y.encodeStateVector(attacker);
+    attacker.clientID = 7;
+    top.set("o", new Y.Map());
+    // The room holds (2, 0) inside a Y.Map; the update claims it sits under a root.
+    expect(isSafePeerUpdate(withDecoyBlock(2, Y.encodeStateAsUpdate(attacker, before)))).toBe(false);
+  });
+
+  it("placing thousands of Y types through long neighbour chains stays linear, within budget", () => {
+    const sender = new Y.Doc();
+    const list = sender.getArray<unknown>("a");
+    // Each insert at the front has the previous item as its right neighbour and no parent written.
+    for (let i = 0; i < 40_000; i++) list.insert(0, [i % 2 === 0 ? i : new Y.Map()]);
+    const update = Y.encodeStateAsUpdate(sender);
+    const check = () => isSafePeerUpdate(update, { doc: new Y.Doc(), maxBytes: Infinity });
+    check();
+    const start = performance.now();
+    expect(check()).toBe(true);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+
   it("an update that lists a client twice is refused: Yjs keeps only the last block", () => {
     const room = new Y.Doc();
     const attacker = new Y.Doc();
