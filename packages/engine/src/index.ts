@@ -25,7 +25,7 @@ export type { AppliedOperation } from "./apply-operation.ts";
 // State, transactions, history.
 export { applyTransaction, createDoc, createState, normalizeDoc } from "./state.ts";
 export type { AppliedTransaction, ApplyOptions, EditorState, StateOptions } from "./state.ts";
-export { HISTORY_DEPTH, TYPING_GROUP_DELAY } from "./history.ts";
+export { HISTORY_DEPTH, LOG_LIMIT, TYPING_GROUP_DELAY } from "./history.ts";
 export type { History, HistoryStep } from "./history.ts";
 
 // Commands and the headless editor.

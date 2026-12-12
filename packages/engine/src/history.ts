@@ -81,16 +81,29 @@ function append(history: History, applied: readonly AppliedOperation[], mirrors:
   return log;
 }
 
-/** Drops log entries no step can reach any more, once there are many of them. */
-function trim(log: OperationLog, actors: ReadonlyMap<string, ActorHistory>, length: number): OperationLog {
+/**
+ * Most log entries a step may reach back over. Steps that started further back are dropped from
+ * every actor, so an idle actor's old steps can't keep the log growing in a long-lived room.
+ */
+export const LOG_LIMIT = 100_000;
+
+/** Drops steps older than LOG_LIMIT, then log entries no step can reach any more, once there are many of them. */
+function trim(log: OperationLog, actors: ReadonlyMap<string, ActorHistory>, length: number): { log: OperationLog; actors: ReadonlyMap<string, ActorHistory> } {
+  // Both stacks only ever gain steps that start at the end of the log, so their first step is their oldest.
+  const horizon = length - LOG_LIMIT;
+  if ([...actors.values()].some((stacks) => (stacks.undo[0]?.start ?? length) < horizon || (stacks.redo[0]?.start ?? length) < horizon)) {
+    const kept = new Map<string, ActorHistory>();
+    for (const [key, stacks] of actors) kept.set(key, { undo: stacks.undo.filter((step) => step.start >= horizon), redo: stacks.redo.filter((step) => step.start >= horizon) });
+    actors = kept;
+  }
   let oldest = length;
   for (const stacks of actors.values()) {
     if (stacks.undo[0]) oldest = Math.min(oldest, stacks.undo[0].start);
     if (stacks.redo[0]) oldest = Math.min(oldest, stacks.redo[0].start);
   }
   const unused = oldest - log.base;
-  if (unused < 1024 || unused < log.entries.length / 2) return log;
-  return { entries: log.entries.slice(unused), base: oldest };
+  if (unused < 1024 || unused < log.entries.length / 2) return { log, actors };
+  return { log: { entries: log.entries.slice(unused), base: oldest }, actors };
 }
 
 function typingOf(applied: readonly AppliedOperation[]): Typing | undefined {
@@ -129,7 +142,7 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   const start = history.length;
   const length = start + applied.length;
   const log = applied.length > 0 ? append(history, applied, mirrors) : history.log;
-  if (mode === "skip") return { actors: history.actors, log: trim(log, history.actors, length), length };
+  if (mode === "skip") return { ...trim(log, history.actors, length), length };
 
   const key = actorKey(actor);
   const own = history.actors.get(key) ?? { undo: [], redo: [] };
@@ -154,7 +167,7 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   }
   const actors = new Map(history.actors);
   actors.set(key, { undo, redo });
-  return { actors, log: trim(log, actors, length), length };
+  return { ...trim(log, actors, length), length };
 }
 
 /** The history with an actor's top undo (or redo) step dropped, e.g. after it no longer applies. */

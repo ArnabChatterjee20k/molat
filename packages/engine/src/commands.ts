@@ -2,8 +2,9 @@ import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
+import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
-import { followTogether, PointRebase, Rebase } from "./rebase.ts";
+import { followTogether, isAffectedByLater, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
@@ -821,6 +822,45 @@ export function redo(state: EditorState, actor: Actor, options: ApplyOptions = {
   return replay(state, actor, "redo", options);
 }
 
+/**
+ * Most position updates one undo or redo may spend restoring a step that later changes touched
+ * (about a tenth of a second). Past it, the step is reported as a conflict instead of freezing
+ * the editor.
+ */
+export const REPLAY_WORK_LIMIT = 4_000_000;
+
+/**
+ * Undo or redo when nothing logged after the step touches its blocks (the usual case: undo right
+ * after an edit, redo right after undo, others editing elsewhere). The inverses apply as they are,
+ * last op first, in time linear in the step.
+ */
+function replayUnmapped(
+  state: EditorState,
+  actor: Actor,
+  mode: "undo" | "redo",
+  options: ApplyOptions,
+  step: HistoryStep,
+  own: readonly ChainLink[],
+  later: readonly ChainLink[],
+  conflict: (cause: MolatError) => Result<never>,
+): Result<AppliedTransaction> {
+  const draft = startDraft(state, actor);
+  const mirrors: number[] = [];
+  for (let i = own.length - 1; i >= 0; i--) {
+    const inverse = invertOperation(own[i]!.applied.op);
+    if (!inverse.ok) return conflict(inverse.error);
+    for (const op of inverse.value) {
+      const applied = addOperation(draft, op);
+      if (!applied.ok) return conflict(applied.error);
+      mirrors.push(own[i]!.id);
+    }
+  }
+  // The step and its inverses cancel out, so the selection before the step only needs to follow the later edits.
+  const [anchor, head] = step.selection.kind === "text" ? [step.selection.anchor, step.selection.head].map((point) => new PointRebase(point).through(later).result()) : [];
+  const selection: Selection | null = step.selection.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : step.selection;
+  return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
+}
+
 function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions): Result<AppliedTransaction> {
   const history = state.history;
   const stacks = historyOf(history, actor);
@@ -829,6 +869,27 @@ function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", options
   const conflict = (cause: MolatError) =>
     fail(`${mode}_conflict`, `The last ${mode} step no longer applies: later changes replaced what it would restore.`, `Drop the step with discardHistoryStep and ${mode} again.`, { cause });
 
+  const own = logRange(history, step.start, step.end);
+  const later = logRange(history, step.end);
+  if (!isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+
+  // Only the step's own ops and those that later links revert get undone in the chains below.
+  const willReturn = new Set<number>();
+  for (const link of own) willReturn.add(link.id);
+  for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
+  const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict));
+  return (
+    replayed ??
+    conflict({
+      code: "too_complex",
+      message: `Restoring this step around the changes made since would take more than ${REPLAY_WORK_LIMIT} position updates.`,
+      fix: "Discard the step, or make the change again by hand.",
+    })
+  );
+}
+
+function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
+  const history = state.history;
   // The inverse of the step's k-th op applies right after that op. It is mapped through
   // everything since: the step's later ops, the log after the step (one pass shared by all of
   // the step's inverses), then the inverses already applied here. Those mirror the step's later

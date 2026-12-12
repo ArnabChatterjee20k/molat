@@ -46,6 +46,42 @@ interface PlacePos {
   recoveries: Recovery[];
 }
 
+// Recoveries are kept only for links whose mirror can still come later in the chain being
+// followed; any other recovery could never be used, and keeping them makes long chains slow.
+let mirrored: ReadonlySet<number> | null = null;
+
+function canKeep(link: ChainLink): boolean {
+  return mirrored === null || mirrored.has(link.id);
+}
+
+// Work left before a replay gives up: each position mapped through a link costs one, plus one
+// per recovery it carries. Positions
+// that removals collapse together carry recoveries for each other, so a long step that later
+// edits touch can cost far more than its length.
+let workLeft = Infinity;
+
+/** Thrown, and caught by `withReplayLimits`, when a replay runs out of work. */
+class WorkExhausted extends Error {}
+
+/**
+ * Runs a replay knowing that only links with these ids get a mirror later in its chains, and
+ * stops it after `budget` units of work. Returns null when the budget ran out.
+ */
+export function withReplayLimits<T>(ids: ReadonlySet<number>, budget: number, replay: () => T): T | null {
+  const outer = { mirrored, workLeft };
+  mirrored = ids;
+  workLeft = budget;
+  try {
+    return replay();
+  } catch (error) {
+    if (error instanceof WorkExhausted) return null;
+    throw error;
+  } finally {
+    mirrored = outer.mirrored;
+    workLeft = outer.workLeft;
+  }
+}
+
 function textPos(blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
   return { blockId, offset, bias, gone: false, recoveries: [] };
 }
@@ -66,6 +102,7 @@ function isPinned(pos: TextPos, blockId: BlockId, offset: number): boolean {
 }
 
 function mapText(pos: TextPos, link: ChainLink): void {
+  if ((workLeft -= 1 + pos.recoveries.length) < 0) throw new WorkExhausted();
   const op = link.applied.op;
   for (const r of pos.recoveries) if (r.kind === "inline" && r.at) mapText(r.at, link);
   if (pos.gone) {
@@ -98,7 +135,7 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (op.blockId !== pos.blockId || pos.offset < op.offset) return;
       // Positions at either edge of the removed text, or inside it, return exactly when it does.
       if (pos.offset <= op.offset + op.length) {
-        pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...textPos(op.blockId, op.offset, -1), isAnchor: true } });
+        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...textPos(op.blockId, op.offset, -1), isAnchor: true } });
         pos.offset = op.offset;
       } else pos.offset -= op.length;
       return;
@@ -118,14 +155,14 @@ function mapText(pos: TextPos, link: ChainLink): void {
     }
     case "merge_block":
       if (op.blockId !== pos.blockId) return;
-      pos.recoveries.push({ link: link.id, kind: "merge", blockId: op.blockId });
+      if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "merge", blockId: op.blockId });
       pos.blockId = op.intoBlockId;
       pos.offset += op.joinOffset ?? 0;
       return;
     case "remove_block":
       if (!link.applied.removedIds?.has(pos.blockId)) return;
       pos.gone = true;
-      pos.recoveries.push({ link: link.id, kind: "block" });
+      if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "block" });
       return;
     default:
       return;
@@ -133,6 +170,7 @@ function mapText(pos: TextPos, link: ChainLink): void {
 }
 
 function mapBlock(pos: BlockPos, link: ChainLink): void {
+  if (--workLeft < 0) throw new WorkExhausted();
   const op = link.applied.op;
   if (pos.gone) {
     const back = op.type === "insert_block" || (op.type === "split_block" && op.newBlockId === pos.id);
@@ -141,7 +179,7 @@ function mapBlock(pos: BlockPos, link: ChainLink): void {
   }
   if ((op.type === "remove_block" && link.applied.removedIds?.has(pos.id)) || (op.type === "merge_block" && op.blockId === pos.id)) {
     pos.gone = true;
-    pos.recoveries.push({ link: link.id, kind: "block" });
+    if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "block" });
   }
 }
 
@@ -149,9 +187,11 @@ function mapBlock(pos: BlockPos, link: ChainLink): void {
 // gaps into one; the removal's undo splits them apart again on the side each one was.
 function afterRemoval(pos: PlacePos, place: BlockPlace, parentId: BlockId | null, link: ChainLink): void {
   if (place.parentId !== parentId) return;
-  if (pos.index === place.index) pos.recoveries.push({ link: link.id, kind: "place", after: false });
+  if (pos.index === place.index) {
+    if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "place", after: false });
+  }
   else if (pos.index === place.index + 1) {
-    pos.recoveries.push({ link: link.id, kind: "place", after: true });
+    if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "place", after: true });
     pos.index--;
   } else if (pos.index > place.index) pos.index--;
 }
@@ -164,6 +204,7 @@ function afterInsertion(pos: PlacePos, place: BlockPlace, parentId: BlockId | nu
 }
 
 function mapPlace(pos: PlacePos, link: ChainLink): void {
+  if (--workLeft < 0) throw new WorkExhausted();
   const parentId = pos.parent ? pos.parent.id : null;
   const op = link.applied.op;
   switch (op.type) {
@@ -244,6 +285,28 @@ function joinRanges(ranges: Range[], undone: number): Range[] {
 
 const ROOT = "\u0000root";
 const touchedIds = new WeakMap<AppliedOperation, readonly string[]>();
+
+/**
+ * Whether any link in `later` can affect where the ops of `step` apply: it touches one of their
+ * blocks or parents, removes one, or reverts one of them. When none can, the step's inverses
+ * apply unmapped, in reverse order.
+ */
+export function isAffectedByLater(step: readonly ChainLink[], later: readonly ChainLink[]): boolean {
+  if (later.length === 0 || step.length === 0) return false;
+  const ids = new Set<string>();
+  for (const link of step) {
+    for (const id of touchedBy(link.applied)) ids.add(id);
+    for (const id of link.applied.removedIds ?? []) ids.add(id);
+  }
+  const first = step[0]!.id;
+  const last = step[step.length - 1]!.id;
+  for (const link of later) {
+    if (link.mirror !== undefined && link.mirror >= first && link.mirror <= last) return true;
+    if (touchedBy(link.applied).some((id) => ids.has(id))) return true;
+    for (const id of link.applied.removedIds ?? []) if (ids.has(id)) return true;
+  }
+  return false;
+}
 
 /** Blocks and parents (ROOT for the top level) an applied operation touches. */
 function touchedBy(applied: AppliedOperation): readonly string[] {
@@ -414,6 +477,12 @@ function watchText(pos: TextPos, ids: Set<string>, mirrors: Set<number>): void {
   }
 }
 
+function removesAny(removed: ReadonlySet<string>, watched: ReadonlySet<string>): boolean {
+  const [small, large] = removed.size < watched.size ? [removed, watched] : [watched, removed];
+  for (const id of small) if (large.has(id)) return true;
+  return false;
+}
+
 function follow(items: readonly Tracked[], extra: readonly TextPos[], chain: Iterable<ChainLink>): void {
   let ids: Set<string> | null = null;
   let mirrors: Set<number> | null = null;
@@ -428,10 +497,13 @@ function follow(items: readonly Tracked[], extra: readonly TextPos[], chain: Ite
     const watched = ids;
     const touches = touchedBy(link.applied).some((id) => watched.has(id)) || (link.mirror !== undefined && mirrors.has(link.mirror));
     const removed = link.applied.removedIds;
-    if (!touches && !(removed && [...watched].some((id) => removed.has(id)))) continue;
+    if (!touches && !(removed && removesAny(removed, watched))) continue;
     for (const item of items) item.map(link);
     for (const pos of extra) mapText(pos, link);
-    ids = null;
+    // Mapping through a link only moves positions into blocks it touches and only adds recoveries
+    // for it, so growing the sets keeps them a superset without walking every position again.
+    for (const id of touchedBy(link.applied)) ids.add(id);
+    mirrors.add(link.id);
   }
 }
 

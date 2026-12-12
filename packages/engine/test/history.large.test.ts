@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { applyTransaction, createState, LOG_LIMIT, redo, runCommand, undo } from "../src/index.ts";
+import type { Actor, EditorState, Operation, Result } from "../src/index.ts";
+
+const ann: Actor = { kind: "user", id: "ann" };
+const agent: Actor = { kind: "agent", id: "writer", model: "m", runId: "r1" };
+
+function must<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value;
+}
+
+function lines(n: number): string[] {
+  return Array.from({ length: n }, (_, i) => `line ${i}`);
+}
+
+/** "start" in p0 with the caret at its end, a "far" block after it, then a paste of n lines. */
+function pasted(n: number): EditorState {
+  const state = createState({
+    doc: {
+      blocks: [
+        { id: "p0", type: "paragraph", content: [{ text: "start" }] },
+        { id: "far", type: "paragraph", content: [{ text: "far" }] },
+      ],
+    },
+    selection: { kind: "text", anchor: { blockId: "p0", offset: 5 }, head: { blockId: "p0", offset: 5 } },
+  });
+  return must(runCommand(state, "insertText", { text: lines(n).join("\n") }, ann, { time: 0 })).state;
+}
+
+function agentTypes(state: EditorState, blockId: string): EditorState {
+  return must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId, offset: 0, inlines: [{ text: "A" }] }], actor: agent })).state;
+}
+
+function texts(state: EditorState): string[] {
+  return state.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+}
+
+/** Runs `run` once to warm up, then returns its result and how long a second run took. */
+function timed<T>(run: () => T): { value: T; ms: number } {
+  run();
+  const start = performance.now();
+  const value = run();
+  return { value, ms: performance.now() - start };
+}
+
+describe("undo and redo of large steps", () => {
+  it("redoes a 500-line paste in time when nothing touched it since", () => {
+    let state = pasted(500);
+    state = must(undo(state, ann, { time: 10_000 })).state;
+    const undone = state;
+    const { value, ms } = timed(() => must(redo(undone, ann, { time: 20_000 })).state);
+    expect(texts(value)).toEqual([`start${"line 0"}`, ...lines(500).slice(1), "far"]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("undoes and redoes a 1,000-line paste in time while an agent edits another block", () => {
+    let state = agentTypes(pasted(1000), "far");
+    const { value: undone, ms: undoMs } = timed(() => must(undo(state, ann, { time: 10_000 })).state);
+    expect(texts(undone)).toEqual(["start", "Afar"]);
+    state = agentTypes(undone, "far");
+    const { value: redone, ms: redoMs } = timed(() => must(redo(state, ann, { time: 20_000 })).state);
+    expect(texts(redone)).toEqual(["startline 0", ...lines(1000).slice(1), "AAfar"]);
+    expect(undoMs + redoMs).toBeLessThan(timeBudgetMs());
+  });
+
+  it("redoes a 40-line paste exactly around an agent edit inside it", () => {
+    let state = agentTypes(pasted(40), "p0");
+    state = must(undo(state, ann, { time: 10_000 })).state;
+    expect(texts(state)).toEqual(["Astart", "far"]);
+    state = agentTypes(state, "p0");
+    state = must(redo(state, ann, { time: 20_000 })).state;
+    expect(texts(state)).toEqual(["AAstartline 0", ...lines(40).slice(1), "far"]);
+  });
+
+  it("reports a conflict in time, rather than freezing, when a huge step was edited inside since", () => {
+    let state = agentTypes(pasted(300), "p0");
+    state = must(undo(state, ann, { time: 10_000 })).state;
+    state = agentTypes(state, "p0");
+    const before = state;
+    const { value, ms } = timed(() => redo(before, ann, { time: 20_000 }));
+    expect(value.ok).toBe(false);
+    if (!value.ok) {
+      expect(value.error.code).toBe("redo_conflict");
+      expect((value.error.details?.cause as { code: string }).code).toBe("too_complex");
+    }
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(texts(before)).toEqual(["AAstart", "far"]);
+  });
+});
+
+describe("the shared log", () => {
+  it("stays bounded while an idle actor's old step would pin it", () => {
+    // Ann makes one step, then goes idle while an agent logs far more than LOG_LIMIT operations.
+    let state = pasted(1);
+    const annStepStart = state.history.length - 1;
+    const ops: Operation[] = [
+      { type: "insert_inline", blockId: "far", offset: 0, inlines: [{ text: "x" }] },
+      { type: "remove_inline", blockId: "far", offset: 0, length: 1 },
+    ];
+    for (let i = 0; i < (LOG_LIMIT + 2048) / 2; i++) state = must(applyTransaction(state, { ops, actor: agent, addToHistory: false })).state;
+    expect(state.history.length - state.history.log.base).toBeLessThanOrEqual(LOG_LIMIT + 1024);
+    expect(state.history.log.base).toBeGreaterThan(annStepStart);
+    const result = undo(state, ann);
+    expect(result.ok ? "undone" : result.error.code).toBe("nothing_to_undo");
+  });
+});
