@@ -31,7 +31,11 @@ export function encodePresenterMessage(message: PresenterMessage): Record<string
  */
 export function readPresenterMessage(data: unknown): PresenterMessage | null {
   if (typeof data !== "object" || data === null || Array.isArray(data)) return null;
-  const message = data as Record<string, unknown>;
+  // Only the message's own fields count, never ones inherited through its prototype.
+  const message: Record<string, unknown> = Object.create(null);
+  for (const key of ["v", "type", "id", "index", "isOpen"]) {
+    if (Object.hasOwn(data, key)) message[key] = (data as Record<string, unknown>)[key];
+  }
   if (message.v !== VERSION) return null;
   switch (message.type) {
     case "hello":
