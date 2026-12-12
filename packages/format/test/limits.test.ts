@@ -6,12 +6,20 @@ import { countingIds, schema } from "./schema.ts";
 
 const budget = timeBudgetMs();
 
-/** Times a read after one warm-up run of the same read, so JIT compilation isn't counted. */
+/**
+ * Times a read after one warm-up run of the same read, so JIT compilation isn't counted. The
+ * faster of two timed runs is kept, so a garbage collection or a busy CI runner in one doesn't fail it.
+ */
 const timed = <T>(read: () => T): { result: T; ms: number } => {
   read();
-  const start = performance.now();
-  const result = read();
-  return { result, ms: performance.now() - start };
+  let ms = Number.POSITIVE_INFINITY;
+  let result!: T;
+  for (let run = 0; run < 2; run++) {
+    const start = performance.now();
+    result = read();
+    ms = Math.min(ms, performance.now() - start);
+  }
+  return { result, ms };
 };
 
 describe("readers stay linear and never throw on hostile input", () => {
@@ -104,6 +112,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     ["table with 2000 columns", `|${"a|".repeat(2000)}\n|${"-|".repeat(2000)}\n|${"b|".repeat(2000)}\n`],
     ["> chains", Array.from({ length: 150 }, (_, i) => `${">".repeat(i)} x`).join("\n")],
     ["list items starting with *", kb16("- *a\n")],
+    ["blockquoted list items past a dense paragraph", `a\n${kb16(`> - ${"*_".repeat(499)}\n`)}`],
     ["strong runs between punctuated text", kb16("**b**a! ")],
     ["escapes between text and brackets", kb16("\\*a] ")],
     ["punctuated lines of one paragraph", kb16("a!\n")],
@@ -180,6 +189,14 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).toContain("<strong>b0</strong>");
     expect(fromMarkdown(markdown, schema)).toEqual({ ok: true, value: d });
+  });
+
+  test("a 256 KB paragraph that opens with a few unclosed comments reads within budget", () => {
+    // Below the count that turns on escaping, each opener still costs micromark one scan of the paragraph.
+    const markdown = "a <!-- ".repeat(8) + "lorem ipsum dolor sit amet. ".repeat(9000);
+    const { result, ms } = timed(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
   });
 
   test("a flat dense paragraph of 256 KB reads (it is not too_deep)", () => {

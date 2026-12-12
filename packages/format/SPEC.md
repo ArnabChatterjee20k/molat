@@ -208,7 +208,7 @@ exactly.
 
 **Unclosed HTML.** In a paragraph, heading or table row, an inline `<!--`, `<?`, `<![CDATA[`,
 `<!X` or `<tag` that has no closer after it is text whatever the reader does, but finding that out
-means scanning to the end of the paragraph for each one. When a run of lines holds more than 64
+means scanning to the end of the paragraph for each one. When a run of lines holds more than 8
 `<`, the reader escapes those openers first, which reads the same and takes linear time. A `<` that
-may start a `<…>` link destination is left alone up to 64 times per paragraph; past that it is
+may start a `<…>` link destination is left alone up to 8 times per paragraph; past that it is
 escaped too, so such a link reads as text. Molat's writer escapes literal `<` itself.

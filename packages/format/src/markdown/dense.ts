@@ -69,13 +69,18 @@ export function checkLineNesting(text: string): void {
 }
 
 /** Below this many `<` in a run of lines, rescanning HTML openers costs little. */
-const cheapOpeners = 64;
+const cheapOpeners = 8;
 
 /**
  * Whether some paragraph might hold more than maxDelimiters delimiters or cheapOpeners openers:
- * a cheap over-estimate by runs of lines between blank lines (a paragraph never crosses a blank
- * line), so most documents skip the exact check.
+ * a cheap over-estimate by runs of lines that no paragraph crosses, so most documents skip the
+ * exact check.
  */
+// A line that is blank (inside any blockquotes), or that starts a list item or heading at most three
+// spaces in (inside any blockquotes), ends the paragraph before it: such a line can never continue
+// one. Further-indented look-alikes can (they are lazy continuation lines), so they don't reset.
+const endsParagraph = /^(?: {0,3}> ?)*(?:[ \t]*$| {0,3}(?:(?:[-+*]|1[.)])[ \t]+\S|#{1,6}(?:[ \t]|$)))/;
+
 function mayBeDense(text: string): boolean {
   let delimiters = 0;
   let openers = 0;
@@ -83,7 +88,7 @@ function mayBeDense(text: string): boolean {
   while (lineStart <= text.length) {
     let lineEnd = text.indexOf("\n", lineStart);
     if (lineEnd === -1) lineEnd = text.length;
-    if (/^[\s>]*$/.test(text.slice(lineStart, lineEnd))) {
+    if (endsParagraph.test(text.slice(lineStart, lineEnd))) {
       delimiters = 0;
       openers = 0;
     }
