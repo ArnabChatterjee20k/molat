@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { LocalStoreError } from "../src/local-store.ts";
 import { batchUnderLimit } from "../src/update-batches.ts";
 
 /** The updates of `count` small edits by two clients, as a local copy stores them. */
@@ -78,12 +79,47 @@ describe("batchUnderLimit", () => {
   it("keeps a lone update that fits as it is, and handles an empty input", () => {
     const lone = storedEdits(1).updates.slice(0, 1);
     expect(batchUnderLimit(lone, 10_000).batches).toEqual(lone);
-    expect(batchUnderLimit([], 10_000)).toEqual({ batches: [], tooLarge: null, coveredCount: 0 });
+    expect(batchUnderLimit([], 10_000)).toEqual({ batches: [], tooLarge: null, unreadable: null, coveredCount: 0 });
   });
 
   it("refuses a limit that isn't a positive integer", () => {
     expect(() => batchUnderLimit([], 0)).toThrow(RangeError);
     expect(() => batchUnderLimit([], Number.NaN)).toThrow(RangeError);
+  });
+
+  it("batches an unsent tail of history within the time budget", () => {
+    // What a catch-up sends: the updates after the ones the server already has, so every one depends on
+    // something the input lacks.
+    const { updates } = storedEdits(12_000, 1);
+    const tail = updates.slice(6_000);
+    batchUnderLimit(tail.slice(0, 500), 512 * 1024); // warm-up
+    const started = performance.now();
+    const { batches } = batchUnderLimit(tail, 512 * 1024);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    for (const batch of batches) expect(batch.byteLength).toBeLessThanOrEqual(512 * 1024);
+    expect(textOf([...updates.slice(0, 6_000), ...batches])).toBe(textOf(updates));
+  });
+
+  it("batches updates out of order within the time budget", () => {
+    const { updates, text } = storedEdits(6_000, 1);
+    const reversed = [...updates].reverse();
+    batchUnderLimit(reversed.slice(0, 500), 512 * 1024); // warm-up
+    const started = performance.now();
+    const { batches } = batchUnderLimit(reversed, 512 * 1024);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    expect(textOf(batches)).toBe(text);
+  });
+
+  it("stops at an unreadable stored update with the package's own error, keeping the batches before it", () => {
+    const { updates } = storedEdits(10);
+    const corrupt = updates[6]!.slice(0, updates[6]!.byteLength - 3);
+    const input = [...updates.slice(0, 6), corrupt, ...updates.slice(7)];
+    const result = batchUnderLimit(input, 300);
+    expect(result.unreadable).toBeInstanceOf(LocalStoreError);
+    expect(result.unreadable?.code).toBe("unreadable");
+    expect(result.coveredCount).toBe(6);
+    expect(result.tooLarge).toBeNull();
+    expect(textOf(result.batches)).toBe(textOf(updates.slice(0, 6)));
   });
 
   it("runs in time linear in the bytes, for thousands of tiny stored edits", () => {

@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { clearLocalCopy, LocalStore, LocalStoreError } from "../src/local-store.ts";
+import { clearLocalCopy, defaultMaxRecordBytes, LocalStore, LocalStoreError } from "../src/local-store.ts";
 
 let databaseCount = 0;
 const restorers: (() => void)[] = [];
@@ -172,6 +172,26 @@ describe("LocalStore", () => {
     });
     expect((await store.load()).updates).toHaveLength(0);
     store.close();
+  });
+
+  it("compacts into records no larger than the record limit, without losing anything", async () => {
+    const databaseName = newDatabaseName();
+    const maxRecordBytes = 2_000;
+    const store = await LocalStore.open("doc", { indexedDB, databaseName, maxRecordBytes });
+    const texts = Array.from({ length: 300 }, (_, i) => `edit ${i} `);
+    for (const update of textUpdates(texts)) await store.append(update);
+    await store.compact();
+    const raw = await readAllRecords(databaseName);
+    expect(raw.length).toBeGreaterThan(1);
+    const { updates } = await store.load();
+    for (const update of updates) expect(update.byteLength).toBeLessThanOrEqual(maxRecordBytes);
+    expect(textOf(updates)).toBe(texts.join(""));
+    store.close();
+  });
+
+  it("keeps the default record limit equal to the backend's default update limit", async () => {
+    const { defaultMaxUpdateBytes } = await import("@molat/backend");
+    expect(defaultMaxRecordBytes).toBe(defaultMaxUpdateBytes);
   });
 
   it("saves sync progress", async () => {
