@@ -24,6 +24,8 @@ export interface CollabServerOptions extends RoomOptions {
   messageRate?: Rate;
   /** Message bytes one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.byteRate`. */
   byteRate?: Rate;
+  /** Sync step 1 requests needing a computed reply, per connection. Past it the connection is closed with 4429. */
+  syncRequestRate?: Rate;
   /** Open connections one actor may hold on this server. Past it a new one is closed with 4429. */
   maxConnectionsPerActor?: number;
   /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
@@ -69,6 +71,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const messageRate = options.messageRate ?? defaultLimits.messageRate;
   const byteRate = options.byteRate ?? defaultLimits.byteRate;
   const maxConnectionsPerActor = options.maxConnectionsPerActor ?? defaultLimits.maxConnectionsPerActor;
+  const syncRequestRate = options.syncRequestRate ?? defaultLimits.syncRequestRate;
   if (byteRate.burst < maxMessageBytes) {
     throw new Error(`byteRate.burst (${byteRate.burst}) must be at least maxMessageBytes (${maxMessageBytes}), or the largest messages are always refused`);
   }
@@ -166,6 +169,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     actorConnections.set(actor, held + 1);
     const messages = new TokenBucket(messageRate);
     const bytes = new TokenBucket(byteRate);
+    const syncRequests = new TokenBucket(syncRequestRate);
     connections.add(ws);
     answeredPing.set(ws, true);
     ws.on("pong", () => answeredPing.set(ws, true));
@@ -180,6 +184,9 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       close(code, reason) {
         ws.close(code, reason);
       },
+      takeSyncComputation: () => syncRequests.take(1),
+      // Capped at the burst, so a full bucket always lets one reply through, however large the document.
+      takeReplyBytes: (size) => bytes.take(Math.min(size, byteRate.burst)),
     };
     const stopExpiryTimer = onExpiry(authorization, () => ws.close(closeCode.authorizationExpired, "authorization expired"));
     const entry = enterRoom(documentId);

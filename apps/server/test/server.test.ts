@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
-import { closeCode } from "../src/room.ts";
+import { closeCode, messageType } from "../src/room.ts";
 import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
@@ -187,6 +190,50 @@ describe("createCollabServer", () => {
         compactAfterUpdates: 1000,
       }),
     ).toThrowError(/byteRate.burst .* must be at least maxMessageBytes/);
+  });
+
+  it("doesn't let a viewer's 4-byte sync requests make the server encode the document over and over", async () => {
+    // A document whose full encode takes real work: 30,000 scattered inserts.
+    const source = new Y.Doc();
+    const body = source.getText("body");
+    let seed = 1;
+    const random = (below: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % below;
+    source.transact(() => {
+      for (let i = 0; i < 30_000; i++) body.insert(random(body.length + 1), "abcd".slice(0, 1 + random(4)));
+    });
+    const store = createMemoryStore();
+    store.documents.set("doc-1", { snapshot: Y.encodeStateAsUpdate(source), snapshotVersion: 1, updates: [] });
+    const { base, server } = await start(store, 64 * 1024, { byteRate: { perSecond: 64 * 1024, burst: 4 * 1024 * 1024 } });
+    const stepOne = (stateVector: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, stateVector);
+      return encoding.toUint8Array(encoder);
+    };
+    const flood = async (stateVector: Uint8Array) => {
+      const ws = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "mallory")}`);
+      const closed = new Promise<{ code: number; reason: string }>((resolve) => ws.on("close", (code, reason) => resolve({ code, reason: reason.toString() })));
+      await new Promise((resolve) => ws.on("open", resolve));
+      const started = performance.now();
+      for (let i = 0; i < 100; i++) ws.send(stepOne(stateVector));
+      const result = await closed;
+      return { ...result, elapsed: performance.now() - started };
+    };
+    // Empty state vectors: answered from one cached encode, then closed for bytes.
+    const empty = await flood(Y.encodeStateVector(new Y.Doc()));
+    expect(empty).toMatchObject({ code: closeCode.rateLimited, reason: "too many bytes" });
+    expect(empty.elapsed).toBeLessThan(timeBudgetMs());
+    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(2);
+    // Stale state vectors can't be cached: a few computed replies, then closed.
+    const staleVector = encoding.createEncoder();
+    encoding.writeVarUint(staleVector, 1);
+    encoding.writeVarUint(staleVector, source.clientID);
+    encoding.writeVarUint(staleVector, 5);
+    const stale = await flood(encoding.toUint8Array(staleVector));
+    expect(stale).toMatchObject({ code: closeCode.rateLimited, reason: "too many sync requests" });
+    expect(stale.elapsed).toBeLessThan(timeBudgetMs());
+    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(2 + 4);
   });
 
   it("closes a connection when its authorization expires", async () => {

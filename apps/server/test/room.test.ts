@@ -1,3 +1,4 @@
+import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
@@ -243,6 +244,70 @@ describe("Room", () => {
       room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
     }
     expect(metrics.documentMeasures).toBeLessThanOrEqual(3);
+  });
+
+  it("answers sync step 1 from a cache until the document changes, and charges computed replies to the peer", async () => {
+    const metrics = createMetrics();
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "hello world");
+    const state = Y.encodeStateAsUpdate(source);
+    const store = { ...createMemoryStore(), load: async () => ({ snapshot: state, snapshotVersion: 1, updates: [] }) };
+    const room = await Room.load("doc", store, options, metrics);
+    let computations = 0;
+    const charged: number[] = [];
+    const viewer = Object.assign(fakePeer("read", "bob"), {
+      takeSyncComputation: () => ++computations <= 1,
+      takeReplyBytes: (bytes: number) => (charged.push(bytes), true),
+    });
+    room.join(viewer);
+    const stepOne = (stateVector: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, stateVector);
+      return encoding.toUint8Array(encoder);
+    };
+    const encodesBefore = metrics.syncReplyEncodes;
+    // A new client (empty state vector), many times: one encode, every reply charged by its bytes.
+    for (let i = 0; i < 5; i++) room.receive(viewer, stepOne(Y.encodeStateVector(new Y.Doc())));
+    expect(metrics.syncReplyEncodes - encodesBefore).toBe(1);
+    expect(charged).toHaveLength(5);
+    expect(computations).toBe(0);
+
+    // A client in sync, or behind only by recent edits, is answered from the cache plus the recent edits.
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    Y.applyUpdate(local, state);
+    const inSync = Y.encodeStateVector(local);
+    const before = Y.encodeStateVector(local);
+    local.getText("body").insert(0, "1 ");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    viewer.sent.length = 0;
+    room.receive(viewer, stepOne(inSync));
+    room.receive(viewer, stepOne(inSync));
+    expect(computations).toBe(0);
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, state);
+    const decoder = decoding.createDecoder(viewer.sent.at(-1)!);
+    decoding.readVarUint(decoder);
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    expect(replica.getText("body").toString()).toBe("1 hello world");
+
+    // A client older than the recent edits needs a computed reply: the first is allowed, the second refused.
+    room.receive(viewer, stepOne(Y.encodeStateVector(new Y.Doc())));
+    const stale = new Map([[source.clientID, 3]]);
+    const staleVector = encoding.createEncoder();
+    encoding.writeVarUint(staleVector, stale.size);
+    for (const [client, clock] of stale) {
+      encoding.writeVarUint(staleVector, client);
+      encoding.writeVarUint(staleVector, clock);
+    }
+    room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
+    expect(viewer.closedWith).toBeNull();
+    room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
+    expect(viewer.closedWith).toEqual({ code: closeCode.rateLimited, reason: "too many sync requests" });
+    expect(metrics.limitsHit.get("sync-requests")).toBe(1);
   });
 
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {

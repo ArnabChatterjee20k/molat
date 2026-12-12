@@ -37,6 +37,9 @@ const maxCompactRetryDelayMs = 60_000;
  * clock, up to 8 bytes each as varuints), and a content length. Each item split adds at most one of these.
  */
 const maxStructBytes = 48;
+/** How many recent updates a room keeps to answer clients just behind without an encode. */
+const maxRecentUpdates = 256;
+const maxRecentBytes = 1024 * 1024;
 /** Shortest time between two measures of a document near its size limit. */
 const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
@@ -47,6 +50,10 @@ export interface Peer {
   readonly authorization: Authorization;
   send(message: Uint8Array): void;
   close(code: number, reason: string): void;
+  /** Takes one sync reply that must be computed from the document. False refuses it. Unlimited when absent. */
+  takeSyncComputation?(): boolean;
+  /** Takes the bytes of a reply to this peer's request. False refuses it. Unlimited when absent. */
+  takeReplyBytes?(bytes: number): boolean;
 }
 
 export interface RoomOptions {
@@ -93,6 +100,13 @@ export class Room {
   private documentBytesMeasuredAt = Number.NEGATIVE_INFINITY;
   /** When each connection last had a measure taken before a refusal; one per second per connection. */
   private readonly refusalMeasuredAt = new WeakMap<Peer, number>();
+  /** Sync replies that only change when the document does: to a new client, and to an up-to-date one. */
+  private replyCache: { full?: Uint8Array; inSync?: Uint8Array; recent?: Uint8Array } = {};
+  /** Updates applied since `recentFrom`, so clients just behind can be answered without an encode. */
+  private recentUpdates: Uint8Array[] = [];
+  private recentBytes = 0;
+  /** The document's state vector when `recentUpdates` started. */
+  private recentFrom: Map<number, number>;
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
@@ -118,6 +132,7 @@ export class Room {
     this.updatesSinceSnapshot = stored.updates.length;
     this.snapshotVersion = stored.snapshotVersion;
     this.documentBytes = options.maxDocumentBytes === undefined ? 0 : Y.encodeStateAsUpdate(doc).byteLength;
+    this.recentFrom = Y.decodeStateVector(Y.encodeStateVector(doc));
     this.awareness = new awarenessProtocol.Awareness(doc);
     this.awareness.setLocalState(null);
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
@@ -162,7 +177,7 @@ export class Room {
       const type = decoding.readVarUint(decoder);
       if (type === messageType.sync) this.receiveSync(peer, decoder);
       else if (type === messageType.awareness) this.receiveAwareness(peer, decoding.readVarUint8Array(decoder));
-      else if (type === messageType.queryAwareness) peer.send(this.awarenessMessage([...this.awareness.getStates().keys()]));
+      else if (type === messageType.queryAwareness) this.reply(peer, this.awarenessMessage([...this.awareness.getStates().keys()]));
       else this.refuse(peer, "unknown-message-type", closeCode.malformedMessage);
     } catch {
       this.refuse(peer, "malformed-message", closeCode.malformedMessage);
@@ -240,10 +255,13 @@ export class Room {
   private receiveSync(peer: Peer, decoder: decoding.Decoder): void {
     const syncType = decoding.readVarUint(decoder);
     if (syncType === syncProtocol.messageYjsSyncStep1) {
+      const update = this.syncReply(peer, decoding.readVarUint8Array(decoder));
+      if (!update) return;
       const reply = encoding.createEncoder();
       encoding.writeVarUint(reply, messageType.sync);
-      syncProtocol.writeSyncStep2(reply, this.doc, decoding.readVarUint8Array(decoder));
-      peer.send(encoding.toUint8Array(reply));
+      encoding.writeVarUint(reply, syncProtocol.messageYjsSyncStep2);
+      encoding.writeVarUint8Array(reply, update);
+      this.reply(peer, encoding.toUint8Array(reply));
       return;
     }
     if (syncType !== syncProtocol.messageYjsSyncStep2 && syncType !== syncProtocol.messageYjsUpdate) {
@@ -373,7 +391,54 @@ export class Room {
     this.documentBytesMeasuredAt = now;
   }
 
+  /**
+   * The update that answers a sync step 1 carrying `stateVector`. Encoding the document is O(document), so: a new
+   * client gets the cached full state; a client that is up to date, or behind only by recent updates, gets the cached
+   * up-to-date reply plus those updates; only an older client needs an encode, which the peer pays for.
+   */
+  private syncReply(peer: Peer, stateVector: Uint8Array): Uint8Array | null {
+    const target = Y.decodeStateVector(stateVector);
+    if (target.size === 0) return (this.replyCache.full ??= this.encodeReply());
+    if (isAtLeast(target, this.recentFrom)) {
+      // A step 2 always carries the whole delete set; the recent updates add the structs this client lacks.
+      const inSync = (this.replyCache.inSync ??= this.encodeReply(Y.encodeStateVector(this.doc)));
+      if (this.recentUpdates.length === 0) return inSync;
+      const recent = (this.replyCache.recent ??= Y.mergeUpdates(this.recentUpdates));
+      return Y.mergeUpdates([inSync, Y.diffUpdate(recent, stateVector)]);
+    }
+    if (peer.takeSyncComputation && !peer.takeSyncComputation()) {
+      countLimitHit(this.metrics, "sync-requests");
+      this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many sync requests");
+      return null;
+    }
+    return this.encodeReply(stateVector);
+  }
+
+  private encodeReply(stateVector?: Uint8Array): Uint8Array {
+    this.metrics.syncReplyEncodes += 1;
+    return Y.encodeStateAsUpdate(this.doc, stateVector);
+  }
+
+  /** Sends the answer to a peer's request, charged to the peer: a small request can ask for a large reply. */
+  private reply(peer: Peer, message: Uint8Array): void {
+    if (peer.takeReplyBytes && !peer.takeReplyBytes(message.byteLength)) {
+      countLimitHit(this.metrics, "bytes");
+      this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many bytes");
+      return;
+    }
+    peer.send(message);
+  }
+
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
+    this.replyCache = {};
+    this.recentUpdates.push(update);
+    this.recentBytes += update.byteLength;
+    if (this.recentUpdates.length > maxRecentUpdates || this.recentBytes > maxRecentBytes) {
+      // Start over from the current state; clients behind that get a computed reply.
+      this.recentUpdates = [];
+      this.recentBytes = 0;
+      this.recentFrom = Y.decodeStateVector(Y.encodeStateVector(this.doc));
+    }
     if (this.options.maxDocumentBytes !== undefined) {
       this.documentBytes += growthBound(update, Y.decodeUpdate(update));
       this.isDocumentBytesExact = false;
@@ -472,6 +537,12 @@ function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
     if (!isAlreadyDeleted(doc, client, ranges)) return true;
   }
   return false;
+}
+
+/** True when `stateVector` has every client at least at its clock in `floor`. O(clients). */
+function isAtLeast(stateVector: Map<number, number>, floor: Map<number, number>): boolean {
+  for (const [client, clock] of floor) if ((stateVector.get(client) ?? 0) < clock) return false;
+  return true;
 }
 
 type DecodedUpdate = ReturnType<typeof Y.decodeUpdate>;

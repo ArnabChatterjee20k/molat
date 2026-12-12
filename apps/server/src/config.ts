@@ -21,6 +21,7 @@ export interface Config {
   messageRate: Rate;
   byteRate: Rate;
   maxConnectionsPerActor: number;
+  syncRequestRate: Rate;
   /** When set, /metrics asks for it as a bearer token. */
   metricsToken: string | undefined;
 }
@@ -96,6 +97,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     },
     byteRate: { perSecond: integer("MOLAT_BYTES_PER_SECOND", defaultLimits.byteRate.perSecond, 1024), burst: byteBurst },
     maxConnectionsPerActor: integer("MOLAT_MAX_CONNECTIONS_PER_ACTOR", defaultLimits.maxConnectionsPerActor, 1),
+    syncRequestRate: {
+      perSecond: integer("MOLAT_SYNC_REQUESTS_PER_MINUTE", defaultLimits.syncRequestRate.perSecond * 60, 1) / 60,
+      burst: integer("MOLAT_SYNC_REQUEST_BURST", defaultLimits.syncRequestRate.burst, 1),
+    },
     metricsToken,
   };
   if (problems.length > 0) throw new Error(`Invalid configuration:\n- ${problems.join("\n- ")}`);

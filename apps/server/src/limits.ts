@@ -48,4 +48,9 @@ export const defaultLimits = {
   byteRate: { perSecond: 2 * 1024 * 1024, burst: 32 * 1024 * 1024 },
   /** Tabs, devices and agent runs of one actor, across all documents. */
   maxConnectionsPerActor: 500,
+  /**
+   * Sync step 1 requests that need a reply computed from the document (O(document) work): 4 at once, then one every
+   * 10 s. A client asks for one when it connects; replies to new or up-to-date clients come from a cache and don't count.
+   */
+  syncRequestRate: { perSecond: 0.1, burst: 4 },
 } as const;

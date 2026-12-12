@@ -37,6 +37,7 @@ const server = createCollabServer({
   messageRate: config.messageRate,
   byteRate: config.byteRate,
   maxConnectionsPerActor: config.maxConnectionsPerActor,
+  syncRequestRate: config.syncRequestRate,
   ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
 });
 const address = await server.listen(config.port, config.host);
