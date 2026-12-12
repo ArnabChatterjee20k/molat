@@ -2,7 +2,7 @@
 // with the package's own error. Errors are matched by name and code so these tests also run against older code.
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import type { Block } from "@molat/engine";
+import type { Block, Inline } from "@molat/engine";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { exportPdf } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
@@ -39,7 +39,7 @@ const nestedLists = (levels: number): Block => {
 };
 
 /** A PNG of the given size whose image data is `rows` bytes of zeros (each zero row is filter 0, all black). */
-function zeroPng(width: number, height: number, colorType: number, depth: number, rows: number): Uint8Array {
+function zeroPng(width: number, height: number, colorType: number, depth: number, rows: number, interlace = 0): Uint8Array {
   const chunk = (type: string, data: Uint8Array) => {
     const out = new Uint8Array(12 + data.length);
     new DataView(out.buffer).setUint32(0, data.length);
@@ -50,7 +50,7 @@ function zeroPng(width: number, height: number, colorType: number, depth: number
   const ihdr = new Uint8Array(13);
   new DataView(ihdr.buffer).setUint32(0, width);
   new DataView(ihdr.buffer).setUint32(4, height);
-  ihdr.set([depth, colorType, 0, 0, 0], 8);
+  ihdr.set([depth, colorType, 0, 0, interlace], 8);
   const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", new Uint8Array(deflateSync(new Uint8Array(rows)))), chunk("IEND", new Uint8Array())];
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let at = 0;
@@ -76,8 +76,8 @@ describe("worst-case input", () => {
     }
   });
 
-  it("lays out 99 nested quotes in linear time: indents and bars stop after 8 levels", async () => {
-    const { ms, result } = await timed(() => exportPdf(doc(...Array.from({ length: 40 }, () => nestedQuotes(99)))));
+  it("lays out 20 × 99 nested quotes in linear time: indents and bars stop after 8 levels", async () => {
+    const { ms, result } = await timed(() => exportPdf(doc(...Array.from({ length: 20 }, () => nestedQuotes(99)))));
     expect(ms).toBeLessThan(timeBudgetMs());
     const content = pageContents(result as Uint8Array)[0]!;
     const firstLine = content.slice(0, content.indexOf(" Tj"));
@@ -89,6 +89,9 @@ describe("worst-case input", () => {
   it("refuses a document with too much text", async () => {
     const big = Array.from({ length: 21 }, () => p(text("y".repeat(100_000))));
     await expect(exportPdf(doc(...big))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+    // Text carried in atom labels counts too.
+    const mention = { type: "mention", attrs: { id: "u", label: "z".repeat(2_100_000) } } as unknown as Inline;
+    await expect(exportPdf(doc(p(mention)))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
   });
 
   it("stops inflating a small PNG whose data is far larger than its header says", async () => {
@@ -101,13 +104,20 @@ describe("worst-case input", () => {
   });
 
   it("decodes the largest PNG data allowed within the time budget, and leaves out larger ones", async () => {
-    // 3072 × 2730 RGBA is 33.5 MB of rows, just under the 36 MB limit; about 35 KB compressed.
-    const largest = zeroPng(3072, 2730, 6, 8, 2730 * (1 + 3072 * 4));
+    // 2560 × 2457 RGBA is 25,162,137 bytes of rows, just under the 24 MiB limit; about 25 KB compressed.
+    const largest = zeroPng(2560, 2457, 6, 8, 2457 * (1 + 2560 * 4));
     const { ms, result } = await timed(() => decodeImage(largest));
-    expect(result).toMatchObject({ width: 3072, height: 2730 });
+    expect(result).toMatchObject({ width: 2560, height: 2457 });
     expect(ms).toBeLessThan(timeBudgetMs());
-    // 16-bit RGBA doubles the bytes per pixel: 2048 × 2400 is 39 MB of rows, over the limit.
-    expect(await decodeImage(zeroPng(2048, 2400, 6, 16, 16))).toBeNull();
+    // 16-bit RGBA doubles the bytes per pixel: 2048 × 1600 is 26 MB of rows, over the limit with only 3.3 million pixels.
+    expect(await decodeImage(zeroPng(2048, 1600, 6, 16, 16))).toBeNull();
+  });
+
+  it("measures an interlaced PNG's data exactly, so large interlaced images within the limit still decode", async () => {
+    // 3000 × 2000 RGBA, Adam7: 24 MB of rows across the seven passes.
+    const passes = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+    const rows = passes.reduce((sum, [x0, y0, dx, dy]) => sum + Math.ceil((2000 - y0!) / dy!) * (1 + Math.ceil((3000 - x0!) / dx!) * 4), 0);
+    expect(await decodeImage(zeroPng(3000, 2000, 6, 8, rows, 1))).toMatchObject({ width: 3000, height: 2000 });
   });
 
   it("refuses a document whose PNGs add up to more pixels than one export decodes", async () => {

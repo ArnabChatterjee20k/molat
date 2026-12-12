@@ -93,7 +93,8 @@ export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x
       continue;
     }
     lineWidth += glyph.width;
-    if (glyph.breaksAfter) lastBreak = i + 1;
+    // A soft hyphen is a place to break only while the hyphen it then shows still fits.
+    if (glyph.breaksAfter && (glyph.hyphenWidth === undefined || lineWidth + glyph.hyphenWidth <= width + 0.001)) lastBreak = i + 1;
     i++;
   }
   // The last line, or the only one of an empty block; a block ending in a hard break ends with an empty line.

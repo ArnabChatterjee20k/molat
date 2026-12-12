@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { Block } from "@molat/engine";
 import { exportPdf } from "../src/index.ts";
+import { createFontSet } from "../src/fonts/faces.ts";
+import { layoutLines } from "../src/layout/lines.ts";
+import { colors } from "../src/layout/paint.ts";
 import { encodePng, jpegBytes } from "./images.ts";
 import {
   bold,
@@ -126,6 +129,15 @@ describe("paragraphs and marks", () => {
     expect(lines.length).toBeGreaterThan(2);
     expect(lines.slice(0, -1).every((line) => line.endsWith("-"))).toBe(true);
     expect(lines.join("").replace(/-/g, "")).toBe("extraordinary".repeat(12));
+  });
+
+  it("breaks at a soft hyphen only where the hyphen it shows still fits", () => {
+    const fonts = createFontSet();
+    const style = { size: 11, lineHeight: 1.4, bold: false, italic: false, mono: false, color: colors.text, wrap: "words" } as const;
+    const content = [text("ex\u00ADtra\u00ADor\u00ADdi\u00ADnary".repeat(6))];
+    for (let width = 40; width <= 200; width += 0.25) {
+      for (const line of layoutLines(content, style, 0, width, fonts)) expect(line.width).toBeLessThanOrEqual(width + 0.001);
+    }
   });
 
   it("writes mentions and other labelled atoms as text", async () => {

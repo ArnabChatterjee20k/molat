@@ -49,8 +49,11 @@ export function fromDataUrl(src: string): ImageBytes | null {
 
 /** The largest PNG decoded, in pixels: 2^23, enough for a 4K screenshot. Larger PNGs are left out; JPEGs aren't decoded. */
 export const maxPixels = 8_388_608;
-/** The most bytes a PNG's image data may inflate to (a 4K RGBA screenshot is 33 MB). Larger PNGs are left out. */
-export const maxInflatedBytes = 36 * 1024 * 1024;
+/**
+ * The most bytes a PNG's image data may inflate to: 24 MiB, enough for a 4K RGB or a 2880 × 1800 RGBA screenshot.
+ * Larger PNGs are left out. It keeps the worst case, a small file that inflates to the limit, within the CI time budget.
+ */
+export const maxInflatedBytes = 24 * 1024 * 1024;
 
 /** Reads a PNG or JPEG by its signature (the MIME type is not trusted). Null for other formats or a broken file. */
 export async function decodeImage(bytes: Uint8Array): Promise<PdfImage | null> {
@@ -120,8 +123,15 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
   if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth) || (colorType === 3 && !palette)) return null;
   if (width * height > maxPixels) return null;
 
-  // Each row is one filter byte plus the packed samples; Adam7's seven passes have fewer than 2 × height + 7 rows.
-  const expected = (interlace === 1 ? 2 * height + 7 : height) * (1 + Math.ceil((width * channels * depth) / 8));
+  // Exactly what the image data inflates to: each row is one filter byte plus the packed samples.
+  const bitsPerPixel = channels * depth;
+  const expected =
+    interlace === 1
+      ? adam7Passes.reduce((sum, pass) => {
+          const { width: passWidth, height: passHeight } = passSize(pass, width, height);
+          return passWidth > 0 && passHeight > 0 ? sum + passHeight * (1 + Math.ceil((passWidth * bitsPerPixel) / 8)) : sum;
+        }, 0)
+      : height * (1 + Math.ceil((width * bitsPerPixel) / 8));
   if (expected > maxInflatedBytes) return null;
   const raw = await inflate(concat(data), expected);
   if (!raw) return null;
@@ -156,7 +166,18 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
         samples.set(row, base * colorChannels);
         continue;
       }
-      for (let x = 0, from = 0, to = base * colorChannels; x < width; x++) {
+      let to = base * colorChannels;
+      if (colorChannels === 3 && hasAlpha && step === 1) {
+        // RGBA, the usual screenshot: unrolled.
+        for (let x = 0, from = 0; x < width; x++, from += 4, to += 3) {
+          samples[to] = row[from]!;
+          samples[to + 1] = row[from + 1]!;
+          samples[to + 2] = row[from + 2]!;
+          alpha![base + x] = row[from + 3]!;
+        }
+        continue;
+      }
+      for (let x = 0, from = 0; x < width; x++) {
         for (let c = 0; c < colorChannels; c++, from += step) samples[to++] = row[from]!;
         if (hasAlpha) {
           alpha![base + x] = row[from]!;
@@ -244,23 +265,29 @@ function unfilter(raw: Uint8Array, width: number, height: number, channels: numb
 }
 
 /** Adam7: seven passes, each a smaller filtered image; their pixels are scattered back into place. */
+/** Adam7's seven passes: first column and row, then column and row steps. */
+const adam7Passes = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+] as const;
+
+function passSize([x0, y0, dx, dy]: (typeof adam7Passes)[number], width: number, height: number): { width: number; height: number } {
+  return { width: Math.ceil((width - x0) / dx), height: Math.ceil((height - y0) / dy) };
+}
+
 function deinterlace(raw: Uint8Array, width: number, height: number, channels: number, depth: number): Uint8Array[] | null {
-  const passes = [
-    [0, 0, 8, 8],
-    [4, 0, 8, 8],
-    [0, 4, 4, 8],
-    [2, 0, 4, 4],
-    [0, 2, 2, 4],
-    [1, 0, 2, 2],
-    [0, 1, 1, 2],
-  ] as const;
   const bitsPerPixel = channels * depth;
   const stride = Math.ceil((width * bitsPerPixel) / 8);
   const rows = Array.from({ length: height }, () => new Uint8Array(stride));
   let at = 0;
-  for (const [x0, y0, dx, dy] of passes) {
-    const passWidth = Math.ceil((width - x0) / dx);
-    const passHeight = Math.ceil((height - y0) / dy);
+  for (const pass of adam7Passes) {
+    const [x0, y0, dx, dy] = pass;
+    const { width: passWidth, height: passHeight } = passSize(pass, width, height);
     if (passWidth <= 0 || passHeight <= 0) continue;
     const passRows = unfilter(raw, passWidth, passHeight, channels, depth, at);
     if (!passRows) return null;

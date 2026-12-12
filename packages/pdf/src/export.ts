@@ -1,10 +1,10 @@
 // Molat Doc → PDF: load images, lay out blocks, split into pages, add header and footer, write the file.
-import type { Block, Doc, Inline } from "@molat/engine";
-import { isSafeImageUrl, isTextRun } from "@molat/engine";
+import type { Block, Doc } from "@molat/engine";
+import { isSafeImageUrl } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
 import { decodeImage, fromDataUrl, maxPixels, type ImageBytes, type PdfImage } from "./image.ts";
 import { layoutBlocks, type Fragment, type PlacedImageSource } from "./layout/blocks.ts";
-import { layoutLines, plainText } from "./layout/lines.ts";
+import { inlineText, layoutLines, plainText } from "./layout/lines.ts";
 import { colors } from "./layout/paint.ts";
 import { paginate } from "./layout/pages.ts";
 import { writeDocument, type PageItem } from "./pdf/document.ts";
@@ -162,7 +162,8 @@ function checkSize(doc: Doc): void {
     }
     for (const block of blocks) {
       for (const inline of block.content ?? []) {
-        length += isTextRun(inline) ? inline.text.length : 1;
+        // Atoms count by the label they draw, so a mention can't carry unbounded text past this check.
+        length += inlineText(inline).length;
       }
       if (block.children) stack.push({ blocks: block.children, depth: depth + 1 });
     }
