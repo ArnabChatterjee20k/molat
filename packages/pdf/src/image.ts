@@ -8,8 +8,22 @@ export interface ImageBytes {
   readonly mime: string;
 }
 
-/** An image ready to write: JPEG bytes as they are, or decoded 8-bit samples with an optional alpha channel. */
+/**
+ * An image ready to write: JPEG bytes as they are; an opaque, non-interlaced PNG's compressed data as it is (PDF
+ * reads PNG row filters itself); or decoded samples with an optional alpha channel.
+ */
 export type PdfImage =
+  | {
+      readonly kind: "png-data";
+      readonly width: number;
+      readonly height: number;
+      /** 1 for gray or palette indices, 3 for RGB. */
+      readonly colors: 1 | 3;
+      readonly bitsPerComponent: 1 | 2 | 4 | 8 | 16;
+      /** The PNG's IDAT data joined: a zlib stream of filtered rows. */
+      readonly data: Uint8Array;
+      readonly palette: Uint8Array | null;
+    }
   | {
       readonly kind: "jpeg";
       readonly width: number;
@@ -96,16 +110,37 @@ export const imageWorkPerImage = 262_144;
  * - each byte written (samples and alpha) counts 4, since deflating it is the slowest step and slowest of all on
  *   low-entropy data such as expanded 1-bit images;
  * - plus `imageWorkPerImage` for the fixed cost of any image.
+ * Opaque, non-interlaced PNGs are only inflated, to check their data is whole, and their compressed data is copied:
+ * they cost their rows plus one unit per compressed byte.
  */
-export function imageWork(png: { width: number; height: number; depth: number; colorType: number; interlace: number; hasTransparency: boolean }): number {
-  const { width, height, depth, colorType, interlace, hasTransparency } = png;
+export function imageWork(png: { width: number; height: number; depth: number; colorType: number; interlace: number; hasTransparency: boolean; dataBytes: number }): number {
+  const { width, height, depth, colorType, interlace, hasTransparency, dataBytes } = png;
   const channels = pngChannels.get(colorType) ?? 4;
   const rows = pngRowBytes(width, height, channels * depth, interlace);
+  // Opaque, non-interlaced PNGs are inflated only to check them, then their compressed data is copied.
+  if (isCopiedAsIs(png)) return rows + dataBytes + imageWorkPerImage;
   const pixels = width * height;
   const isPacked = colorType === 3 || (colorType === 0 && depth < 8 && !hasTransparency);
   const hasAlpha = colorType === 4 || colorType === 6 || hasTransparency;
   const written = (isPacked ? height * Math.ceil((width * depth) / 8) : pixels * (colorType === 0 || colorType === 4 ? 1 : 3)) + (hasAlpha ? pixels : 0);
   return rows * (interlace === 1 ? 2 : 1) + written * 4 + imageWorkPerImage;
+}
+
+/** Whether each row's filter byte (each pass's rows for Adam7) is one of the five PNG filters. */
+function hasValidFilters(raw: Uint8Array, width: number, height: number, bitsPerPixel: number, interlace: number): boolean {
+  const passes = interlace === 1 ? adam7Passes.map((pass) => passSize(pass, width, height)) : [{ width, height }];
+  let at = 0;
+  for (const pass of passes) {
+    if (pass.width <= 0 || pass.height <= 0) continue;
+    const stride = 1 + Math.ceil((pass.width * bitsPerPixel) / 8);
+    for (let row = 0; row < pass.height; row++, at += stride) if (raw[at]! > 4) return false;
+  }
+  return true;
+}
+
+/** Whether a PNG is written as its own compressed data: no alpha to split off and no interlacing to undo. */
+function isCopiedAsIs(png: { colorType: number; interlace: number; hasTransparency: boolean }): boolean {
+  return png.interlace === 0 && !png.hasTransparency && (png.colorType === 0 || png.colorType === 2 || png.colorType === 3);
 }
 
 /** Bytes a PNG's image data inflates to: per row, one filter byte plus the packed samples, pass by pass for Adam7. */
@@ -135,7 +170,7 @@ export function readImageHeader(bytes: Uint8Array): ImageHeader | null {
         width: png.width,
         height: png.height,
         inflatedBytes: pngRowBytes(png.width, png.height, png.channels * png.depth, png.interlace),
-        work: imageWork({ ...png, hasTransparency }),
+        work: imageWork({ ...png, hasTransparency, dataBytes: png.data.reduce((sum, part) => sum + part.length, 0) }),
       };
     }
     if (isJpeg(bytes)) {
@@ -159,10 +194,13 @@ const pngChannels = new Map([
   [6, 4],
 ]);
 
-/** Reads a PNG or JPEG by its signature (the MIME type is not trusted). Null for other formats or a broken file. */
-export async function decodeImage(bytes: Uint8Array): Promise<PdfImage | null> {
+/**
+ * Reads a PNG or JPEG by its signature (the MIME type is not trusted). Null for other formats or a broken file.
+ * Opaque, non-interlaced PNGs come back as their own compressed data unless `isDecodedAlways` (for tests) is set.
+ */
+export async function decodeImage(bytes: Uint8Array, isDecodedAlways = false): Promise<PdfImage | null> {
   try {
-    if (isPng(bytes)) return await decodePng(bytes);
+    if (isPng(bytes)) return await decodePng(bytes, isDecodedAlways);
     if (isJpeg(bytes)) return readJpeg(bytes);
   } catch {
     return null;
@@ -263,15 +301,28 @@ function readPng(bytes: Uint8Array): PngChunks | null {
   return { width, height, depth, colorType, interlace, channels, palette, transparency, data };
 }
 
-async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
+async function decodePng(bytes: Uint8Array, isDecodedAlways: boolean): Promise<PdfImage | null> {
   const png = readPng(bytes);
   if (!png) return null;
   const { width, height, depth, colorType, interlace, channels, transparency, data } = png;
   if (width * height > maxPixels) return null;
   const expected = pngRowBytes(width, height, channels * depth, interlace);
   if (expected > maxPngExpansion * bytes.length) return null;
-  const raw = await inflate(concat(data), expected);
-  if (!raw) return null;
+  const compressed = concat(data);
+  const raw = await inflate(compressed, expected);
+  // The data must hold every row, and every row a known filter, whether it's decoded here or by the PDF reader.
+  if (!raw || raw.length !== expected || !hasValidFilters(raw, width, height, channels * depth, interlace)) return null;
+  if (!isDecodedAlways && isCopiedAsIs({ colorType, interlace, hasTransparency: transparency !== null })) {
+    return {
+      kind: "png-data",
+      width,
+      height,
+      colors: colorType === 2 ? 3 : 1,
+      bitsPerComponent: depth as 1 | 2 | 4 | 8 | 16,
+      data: compressed,
+      palette: colorType === 3 ? paletteEntries(png.palette!, depth) : null,
+    };
+  }
   const pixels = interlace === 1 ? deinterlace(raw, width, height, channels, depth) : unfilter(raw, width, height, channels, depth);
   if (!pixels) return null;
 
@@ -365,6 +416,13 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
  * Indexed images and sub-byte gray without a color key, written packed as the PNG has them: no expansion to 8 bits,
  * so far less to deflate. Only a palette's transparency is spread out, to one alpha byte per pixel.
  */
+/** RGB triples for every index a sample of `depth` bits can hold, black past the end of the PNG's palette. */
+function paletteEntries(palette: Uint8Array, depth: number): Uint8Array {
+  const colors = new Uint8Array(3 << depth);
+  colors.set(palette.subarray(0, Math.min(palette.length - (palette.length % 3), colors.length)));
+  return colors;
+}
+
 function packedImage(png: PngChunks, rows: readonly Uint8Array[]): PdfImage {
   const { width, height, depth, palette, transparency } = png;
   const stride = Math.ceil((width * depth) / 8);
@@ -374,8 +432,7 @@ function packedImage(png: PngChunks, rows: readonly Uint8Array[]): PdfImage {
   let alpha: Uint8Array | null = null;
   if (palette) {
     // Every index the samples can hold gets an entry, black when the palette is shorter.
-    colors = new Uint8Array(3 << depth);
-    colors.set(palette.subarray(0, Math.min(palette.length - (palette.length % 3), colors.length)));
+    colors = paletteEntries(palette, depth);
     if (transparency) {
       const table = new Uint8Array(256).fill(255);
       table.set(transparency.subarray(0, 256));

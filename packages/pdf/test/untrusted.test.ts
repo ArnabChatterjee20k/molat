@@ -213,13 +213,17 @@ describe("worst-case input", () => {
     expect(await decodeImage(small)).toMatchObject({ width: 1, height: 1 });
   });
 
-  it("charges each PNG its inflated rows (twice for Adam7), the bytes it writes (four times) and a fixed cost", () => {
+  it("charges each PNG its inflated rows (twice for Adam7), the bytes it writes (four times) or copies, and a fixed cost", () => {
     // The re-review's costliest formats, scaled down: 16-bit RGBA with and without Adam7, 1-bit palette, a 1 × 1.
     const written = 512 * 512 * (3 + 1);
     expect(readImageHeader(screenshotPng(512, 512, 6, 16))?.work).toBe(rowBytes(512, 512, 64, 0) + written * 4 + imageWorkPerImage);
     expect(readImageHeader(screenshotPng(512, 512, 6, 16, 1))?.work).toBe(rowBytes(512, 512, 64, 1) * 2 + written * 4 + imageWorkPerImage);
-    // A palette image is written packed, as 1-bit indices: 64 bytes a row.
-    expect(readImageHeader(screenshotPng(512, 512, 3, 1))?.work).toBe(rowBytes(512, 512, 1, 0) + 512 * 64 * 4 + imageWorkPerImage);
+    // An interlaced palette image is decoded and written packed, as 1-bit indices: 64 bytes a row.
+    expect(readImageHeader(screenshotPng(512, 512, 3, 1, 1))?.work).toBe(rowBytes(512, 512, 1, 1) * 2 + 512 * 64 * 4 + imageWorkPerImage);
+    // An opaque, non-interlaced one is only inflated to check it, and its compressed data copied.
+    const copied = screenshotPng(512, 512, 2, 8);
+    const idat = copied.length - 33 - 12 - 12; // signature and IHDR, the IDAT chunk's framing, IEND
+    expect(readImageHeader(copied)?.work).toBe(rowBytes(512, 512, 24, 0) + idat + imageWorkPerImage);
     expect(readImageHeader(screenshotPng(1, 1, 6, 8))?.work).toBe(5 + 4 * 4 + imageWorkPerImage);
   });
 

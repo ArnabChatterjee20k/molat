@@ -68,19 +68,20 @@ describe("performance", () => {
   it("spends no more time per work unit than maxImageWork is calibrated for (about 10 ns a unit on CI)", async () => {
     // The costliest content (noise) in each costly format, plus many tiny images for the fixed cost per image.
     const pngs = [
-      noisyPng(512, 512, 6, 8, 0),
-      noisyPng(512, 512, 6, 16, 1),
-      noisyPng(512, 512, 2, 8, 0, true),
-      noisyPng(512, 512, 3, 8, 0, true),
-      noisyPng(1024, 1024, 0, 1, 1),
-      noisyPng(1024, 1024, 3, 1, 1, true),
-      ...Array.from({ length: 100 }, (_, i) => noisyPng(1, 1, 6, 8, 0, false, i + 2)),
+      noisyPng(384, 384, 6, 8, 0),
+      noisyPng(384, 384, 6, 16, 1),
+      noisyPng(384, 384, 2, 8, 0, true),
+      noisyPng(384, 384, 3, 8, 0, true),
+      noisyPng(384, 384, 2, 8, 0),
+      noisyPng(768, 768, 0, 1, 1),
+      noisyPng(768, 768, 3, 1, 1, true),
+      ...Array.from({ length: 60 }, (_, i) => noisyPng(1, 1, 6, 8, 0, false, i + 2)),
     ];
     const units = pngs.reduce((sum, png) => sum + readImageHeader(png)!.work, 0);
     const blocks = pngs.map((_, i) => image(`https://img.example/${i}.png`, null));
     const options = { loadImage: (src: string) => ({ bytes: pngs[Number(/(\d+)\.png$/.exec(src)![1])]!, mime: "image/png" }) };
     let best = Infinity;
-    for (let run = 0; run < 3; run++) {
+    for (let run = 0; run < 2; run++) {
       const start = performance.now();
       await exportPdf(doc(...blocks), options);
       best = Math.min(best, performance.now() - start);

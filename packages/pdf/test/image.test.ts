@@ -3,7 +3,8 @@ import { type PdfImage, decodeImage, fromDataUrl } from "../src/image.ts";
 import { encodePng, jpegBytes } from "./images.ts";
 
 const pixels = async (bytes: Uint8Array) => {
-  const image = await decodeImage(bytes);
+  // Decoded even when the export would copy the PNG's data as it is, so the decoder itself is tested.
+  const image = await decodeImage(bytes, true);
   if (!image || image.kind !== "pixels") throw new Error("expected decoded pixels");
   return image;
 };

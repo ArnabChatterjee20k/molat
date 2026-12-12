@@ -224,6 +224,11 @@ function paintOps(paint: Paint, top: number, pageHeight: number): string {
 /** A one-pixel image in the placeholder fill color, drawn where an image's data couldn't be read. */
 const unreadableImage: PdfImage = { kind: "pixels", width: 1, height: 1, components: 1, bitsPerComponent: 8, samples: Uint8Array.of(0xf3), palette: null, alpha: null };
 
+/** An indexed color space over RGB, with the palette written inline. */
+function indexedSpace(palette: Uint8Array): string {
+  return `[/Indexed /DeviceRGB ${palette.length / 3 - 1} <${[...palette].map((byte) => byte.toString(16).padStart(2, "0")).join("")}>]`;
+}
+
 /** Decodes and writes each image in turn, so only one decoded image is in memory at a time. */
 async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnreadable: DocumentInput["onImageUnreadable"]): Promise<number[]> {
   const ids: number[] = [];
@@ -234,28 +239,27 @@ async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnr
       onUnreadable?.(index);
     }
     const id = file.allocate();
-    const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${image.kind === "pixels" ? image.bitsPerComponent : 8}`;
-    if (image.kind === "jpeg") {
+    const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${image.kind === "jpeg" ? 8 : image.bitsPerComponent}`;
+    if (image.kind === "png-data") {
+      // The PNG's zlib data as it is; the predictor tells the reader to undo PNG row filters.
+      const space = image.palette ? indexedSpace(image.palette) : image.colors === 1 ? "/DeviceGray" : "/DeviceRGB";
+      const parms = `<</Predictor 15 /Colors ${image.colors} /BitsPerComponent ${image.bitsPerComponent} /Columns ${image.width}>>`;
+      file.setStream(id, `${size} /ColorSpace ${space} /Filter /FlateDecode /DecodeParms ${parms}`, image.data);
+    } else if (image.kind === "jpeg") {
       const space = image.components === 1 ? "/DeviceGray" : image.components === 3 ? "/DeviceRGB" : "/DeviceCMYK";
       const decode = image.isInverted ? " /Decode [1 0 1 0 1 0 1 0]" : "";
       file.setStream(id, `${size} /ColorSpace ${space}${decode} /Filter /DCTDecode`, image.bytes);
     } else {
+      // Samples and alpha are deflated at the same time, on separate threads where the platform has them.
+      const [samples, alpha] = await Promise.all([deflate(image.samples), image.alpha ? deflate(image.alpha) : null]);
       let mask = "";
-      if (image.alpha) {
+      if (alpha) {
         const maskId = file.allocate();
-        file.setStream(
-          maskId,
-          ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode`,
-          await deflate(image.alpha),
-        );
+        file.setStream(maskId, ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode`, alpha);
         mask = ` /SMask ${ref(maskId)}`;
       }
-      const space = image.palette
-        ? `[/Indexed /DeviceRGB ${image.palette.length / 3 - 1} <${[...image.palette].map((byte) => byte.toString(16).padStart(2, "0")).join("")}>]`
-        : image.components === 1
-          ? "/DeviceGray"
-          : "/DeviceRGB";
-      file.setStream(id, `${size} /ColorSpace ${space}${mask} /Filter /FlateDecode`, await deflate(image.samples));
+      const space = image.palette ? indexedSpace(image.palette) : image.components === 1 ? "/DeviceGray" : "/DeviceRGB";
+      file.setStream(id, `${size} /ColorSpace ${space}${mask} /Filter /FlateDecode`, samples);
     }
     ids.push(id);
   }
