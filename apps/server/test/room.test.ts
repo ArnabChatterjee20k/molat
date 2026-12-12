@@ -342,7 +342,7 @@ describe("Room", () => {
     expect(replica.getText("body").length).toBe(301);
   });
 
-  it("answers an up-to-date client without reprocessing recent updates, and charges a client behind them for that work", async () => {
+  it("answers up-to-date clients and clients just behind without reprocessing every recent update", async () => {
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const editor = fakePeer("edit");
     room.join(editor);
@@ -361,6 +361,7 @@ describe("Room", () => {
     }
     // A client missing only the last, one-character update.
     const behind = Y.encodeStateVector(local);
+    const behindState = Y.encodeStateAsUpdate(local);
     const lastBefore = Y.encodeStateVector(local);
     local.getText("body").insert(0, "z");
     room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, lastBefore)));
@@ -381,10 +382,20 @@ describe("Room", () => {
     expect(performance.now() - started).toBeLessThan(timeBudgetMs());
     expect(Math.max(...charged)).toBeLessThan(1000);
 
-    // Its reply is small, but finding what it lacks means reading every recent update: that is charged.
+    // A client missing only the last small update (an honest one confirming while someone else types) is charged
+    // for that update, not for every recent one, and gets it.
     charged.length = 0;
-    room.receive(viewer, stepOne(behind));
-    expect(charged.reduce((sum, bytes) => sum + bytes, 0)).toBeGreaterThan(50_000);
+    const timer = performance.now();
+    for (let i = 0; i < 200; i++) room.receive(viewer, stepOne(behind));
+    expect(performance.now() - timer).toBeLessThan(timeBudgetMs());
+    expect(Math.max(...charged)).toBeLessThan(5000);
+    expect(viewer.closedWith).toBeNull();
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, behindState);
+    const decoder = decoding.createDecoder(viewer.sent.at(-1)!);
+    decoding.readVarUint(decoder);
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    expect(replica.getText("body").toString()).toBe(local.getText("body").toString());
   });
 
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {

@@ -40,6 +40,10 @@ const maxStructBytes = 48;
 /** How many recent updates a room keeps to answer clients just behind without an encode. */
 const maxRecentUpdates = 256;
 const maxRecentBytes = 1024 * 1024;
+/** Clients named across one generation's updates, which every sync request scans. */
+const maxRecentClients = 1024;
+/** What one client's entry in a state vector is charged as: a client id and a clock, each up to 8 bytes. */
+const stateVectorEntryBytes = 16;
 /** Shortest time between two measures of a document near its size limit. */
 const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
@@ -101,15 +105,16 @@ export class Room {
   /** When each connection last had a measure taken before a refusal; one per second per connection. */
   private readonly refusalMeasuredAt = new WeakMap<Peer, number>();
   /** Sync replies that only change when the document does: to a new client, and to an up-to-date one. */
-  private replyCache: { full?: Uint8Array; inSync?: Uint8Array; recent?: Uint8Array; stateVector?: Map<number, number> } = {};
+  private replyCache: { full?: Uint8Array; inSync?: Uint8Array } = {};
   /**
    * Updates applied since `recentFrom`, so clients just behind can be answered without an encode. Kept as two
    * generations: when the newer one fills, the older is dropped, so a client just covered stays covered.
    */
-  private olderUpdates: Uint8Array[] = [];
-  private recentUpdates: Uint8Array[] = [];
+  private olderUpdates: RecentUpdate[] = [];
+  private recentUpdates: RecentUpdate[] = [];
+  /** What the newer generation holds, against `maxRecentUpdates`, `maxRecentBytes` and `maxRecentClients`. */
   private recentBytes = 0;
-  private olderBytes = 0;
+  private recentClients = 0;
   /** The document's state vector when `olderUpdates` started, and when `recentUpdates` started. */
   private recentFrom: Map<number, number>;
   private newerFrom: Map<number, number>;
@@ -406,19 +411,17 @@ export class Room {
   private syncReply(peer: Peer, stateVector: Uint8Array): Uint8Array | null {
     const target = Y.decodeStateVector(stateVector);
     if (target.size === 0) return (this.replyCache.full ??= this.encodeReply());
+    // Comparing against the document's state vector is O(clients): the peer pays for it like a reply of that size.
+    if (!this.charge(peer, this.recentFrom.size * stateVectorEntryBytes)) return null;
     if (isAtLeast(target, this.recentFrom)) {
-      // A step 2 always carries the whole delete set; the recent updates add the structs this client lacks.
+      // A step 2 always carries the whole delete set; the recent updates this client lacks add its missing structs.
       const inSync = (this.replyCache.inSync ??= this.encodeReply(Y.encodeStateVector(this.doc)));
-      const current = (this.replyCache.stateVector ??= Y.decodeStateVector(Y.encodeStateVector(this.doc)));
-      if (isAtLeast(target, current)) return inSync;
-      // Finding what this client lacks reads every recent update, however small the reply: the peer pays for that.
-      if (peer.takeReplyBytes && !peer.takeReplyBytes(this.olderBytes + this.recentBytes)) {
-        countLimitHit(this.metrics, "bytes");
-        this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many bytes");
-        return null;
-      }
-      const recent = (this.replyCache.recent ??= Y.mergeUpdates([...this.olderUpdates, ...this.recentUpdates]));
-      return Y.mergeUpdates([inSync, Y.diffUpdate(recent, stateVector)]);
+      const lacking = [...this.olderUpdates, ...this.recentUpdates].filter((recent) => !isAtLeast(target, recent.ends));
+      if (lacking.length === 0) return inSync;
+      // Diffing reads all of each lacking update, however little of it the client lacks.
+      if (!this.charge(peer, lacking.reduce((sum, recent) => sum + recent.update.byteLength, 0))) return null;
+      const missing = Y.diffUpdate(Y.mergeUpdates(lacking.map((recent) => recent.update)), stateVector);
+      return Y.mergeUpdates([inSync, missing]);
     }
     if (peer.takeSyncComputation && !peer.takeSyncComputation()) {
       countLimitHit(this.metrics, "sync-requests");
@@ -435,25 +438,30 @@ export class Room {
 
   /** Sends the answer to a peer's request, charged to the peer: a small request can ask for a large reply. */
   private reply(peer: Peer, message: Uint8Array): void {
-    if (peer.takeReplyBytes && !peer.takeReplyBytes(message.byteLength)) {
-      countLimitHit(this.metrics, "bytes");
-      this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many bytes");
-      return;
-    }
-    peer.send(message);
+    if (this.charge(peer, message.byteLength)) peer.send(message);
+  }
+
+  /** Charges work done for a peer's request to its byte allowance; closes the peer with 4429 when it runs out. */
+  private charge(peer: Peer, bytes: number): boolean {
+    if (!peer.takeReplyBytes || peer.takeReplyBytes(bytes)) return true;
+    countLimitHit(this.metrics, "bytes");
+    this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many bytes");
+    return false;
   }
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
     this.replyCache = {};
-    this.recentUpdates.push(update);
+    const ends = Y.parseUpdateMeta(update).to;
+    this.recentUpdates.push({ update, ends });
     this.recentBytes += update.byteLength;
-    if (this.recentUpdates.length > maxRecentUpdates || this.recentBytes > maxRecentBytes) {
+    this.recentClients += ends.size;
+    if (this.recentUpdates.length > maxRecentUpdates || this.recentBytes > maxRecentBytes || this.recentClients > maxRecentClients) {
       // Drop the older generation; clients behind what remains get a computed reply.
       this.olderUpdates = this.recentUpdates;
-      this.olderBytes = this.recentBytes;
       this.recentFrom = this.newerFrom;
       this.recentUpdates = [];
       this.recentBytes = 0;
+      this.recentClients = 0;
       this.newerFrom = Y.decodeStateVector(Y.encodeStateVector(this.doc));
     }
     if (this.options.maxDocumentBytes !== undefined) {
@@ -554,6 +562,12 @@ function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
     if (!isAlreadyDeleted(doc, client, ranges)) return true;
   }
   return false;
+}
+
+/** An update a room applied, with the clock each client reaches in it. */
+interface RecentUpdate {
+  readonly update: Uint8Array;
+  readonly ends: Map<number, number>;
 }
 
 /** True when `stateVector` has every client at least at its clock in `floor`. O(clients). */
