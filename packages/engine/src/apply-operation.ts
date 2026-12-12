@@ -68,11 +68,12 @@ function offsetOutOfRange(id: BlockId, value: unknown, length: number) {
 }
 
 function isMark(value: unknown): value is Mark {
-  return isObject(value) && typeof value.type === "string" && (value.attrs === undefined || isObject(value.attrs));
+  return isObject(value) && typeof value.type === "string" && (value.attrs === undefined || isObject(value.attrs)) && (value.extra === undefined || isObject(value.extra));
 }
 
 function isInline(value: unknown): value is Inline {
   if (!isObject(value)) return false;
+  if (value.extra !== undefined && !isObject(value.extra)) return false;
   if (value.marks !== undefined && !(Array.isArray(value.marks) && value.marks.every(isMark))) return false;
   if (typeof value.text === "string") return true;
   return typeof value.type === "string" && (value.attrs === undefined || isObject(value.attrs));
@@ -85,15 +86,17 @@ export function isValidBlockId(id: unknown): id is BlockId {
 /** Checks a block tree's shape and returns it in canonical form, or an error. */
 function canonicalTree(block: unknown, view: DocView, seen: Set<string>): Result<Block> {
   if (!isObject(block)) return invalidOp("A block must be an object.", "Pass { id, type, content | children }.");
-  const { id, type, attrs, content, children } = block;
+  const { id, type, attrs, content, children, extra } = block;
   if (!isValidBlockId(id)) return invalidOp(`Block id ${JSON.stringify(id)} is not valid.`, 'Use a non-empty string that does not start with "$" (see createBlockId).');
   if (seen.has(id) || entryOf(view, id)) return fail("duplicate_block_id", `Block id "${id}" is already in use.`, "Generate a new id with createBlockId.", { blockId: id });
   seen.add(id);
   if (typeof type !== "string") return invalidOp(`Block "${id}" has no type.`, "Set a block type from the schema.", { blockId: id });
   if (attrs !== undefined && !isObject(attrs)) return invalidOp(`Block "${id}" attrs must be an object.`, "Pass attrs as a JSON object.", { blockId: id });
+  if (extra !== undefined && !isObject(extra)) return invalidOp(`Block "${id}" extra must be an object.`, "Pass extra as a JSON object, or leave it out.", { blockId: id });
   if (content !== undefined && children !== undefined) return invalidOp(`Block "${id}" has both content and children.`, "Text blocks have content; container blocks have children.", { blockId: id });
-  const out: { id: BlockId; type: string; attrs?: Attrs; content?: readonly Inline[]; children?: readonly Block[] } = { id, type };
+  const out: { id: BlockId; type: string; attrs?: Attrs; content?: readonly Inline[]; children?: readonly Block[]; extra?: Attrs } = { id, type };
   if (attrs !== undefined && Object.keys(attrs).length > 0) out.attrs = attrs as Attrs;
+  if (extra !== undefined && Object.keys(extra).length > 0) out.extra = extra as Attrs;
   if (content !== undefined) {
     if (!Array.isArray(content) || !content.every(isInline)) return invalidOp(`Block "${id}" content is not a list of inlines.`, "Use { text, marks? } runs and { type, attrs? } atoms.", { blockId: id });
     out.content = normalizeContent(content);
@@ -304,11 +307,13 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       if (entryOf(view, op.newBlockId)) return fail("duplicate_block_id", `Block id "${op.newBlockId}" is already in use.`, "Generate a new id with createBlockId.", { blockId: op.newBlockId });
       if (op.newBlockType !== undefined && typeof op.newBlockType !== "string") return invalidOp("split_block newBlockType must be a string.", "Pass a text block type from the schema.");
       if (op.newBlockAttrs !== undefined && !isObject(op.newBlockAttrs)) return invalidOp("split_block newBlockAttrs must be an object.", "Pass attrs as a JSON object.");
+      if (op.newBlockExtra !== undefined && !isObject(op.newBlockExtra)) return invalidOp("split_block newBlockExtra must be an object.", "Pass extra as a JSON object, or leave it out.");
       const type = op.newBlockType ?? block.type;
       const attrs = op.newBlockAttrs !== undefined ? op.newBlockAttrs : type === block.type ? block.attrs : undefined;
       const place = placeOf(view, block.id)!;
       replaceBlock(view, withContent(block, normalizeContent(sliceContent(block.content!, 0, op.offset))));
-      const newBlock = setAttrs({ id: op.newBlockId, type, content: normalizeContent(sliceContent(block.content!, op.offset, length)) }, type, attrs);
+      const extra = op.newBlockExtra !== undefined && Object.keys(op.newBlockExtra).length > 0 ? { extra: op.newBlockExtra } : {};
+      const newBlock = setAttrs({ id: op.newBlockId, type, content: normalizeContent(sliceContent(block.content!, op.offset, length)), ...extra }, type, attrs);
       const siblings = siblingsOf(view, place.parentId).slice();
       siblings.splice(place.index + 1, 0, newBlock);
       replaceChildren(view, place.parentId, siblings);
@@ -322,6 +327,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
         newBlockId: op.newBlockId,
         ...(op.newBlockType !== undefined ? { newBlockType: op.newBlockType } : {}),
         ...(op.newBlockAttrs !== undefined ? { newBlockAttrs: op.newBlockAttrs } : {}),
+        ...(op.newBlockExtra !== undefined ? { newBlockExtra: op.newBlockExtra } : {}),
       };
       applied = ({ op: filled, insertedAt: { parentId: place.parentId, index: place.index + 1 } });
       break;
@@ -343,7 +349,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const removedIds = removeFromIndex(view, block);
       touched.blocks.add(into.id);
       touched.parents.add(place.parentId);
-      const removed = { parentId: place.parentId, index: place.index, blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}) };
+      const removed = { parentId: place.parentId, index: place.index, blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}), ...(block.extra !== undefined ? { extra: block.extra } : {}) };
       applied = ({ op: { type: "merge_block", blockId: block.id, intoBlockId: into.id, joinOffset, removed }, removedIds });
       break;
     }
@@ -412,7 +418,7 @@ export function invertOperation(op: Operation): Result<readonly Operation[]> {
       if (op.joinOffset === undefined) return notFilled("joinOffset", op.type);
       if (!op.removed) return notFilled("removed", op.type);
       return ok([
-        { type: "split_block", blockId: op.intoBlockId, offset: op.joinOffset, newBlockId: op.blockId, newBlockType: op.removed.blockType, newBlockAttrs: op.removed.attrs ?? {} },
+        { type: "split_block", blockId: op.intoBlockId, offset: op.joinOffset, newBlockId: op.blockId, newBlockType: op.removed.blockType, newBlockAttrs: op.removed.attrs ?? {}, ...(op.removed.extra !== undefined ? { newBlockExtra: op.removed.extra } : {}) },
         { type: "move_block", blockId: op.blockId, parentId: op.removed.parentId, index: op.removed.index },
       ]);
     }

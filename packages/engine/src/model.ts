@@ -11,12 +11,16 @@ export type JsonValue = string | number | boolean | null | JsonValue[] | { [key:
 export interface Mark {
   readonly type: string;
   readonly attrs?: Attrs;
+  /** Fields from a newer client or a plugin this one doesn't have. Kept and passed on unchanged; never interpreted. */
+  readonly extra?: { readonly [key: string]: JsonValue };
 }
 
 /** A run of text that shares one set of marks. */
 export interface TextRun {
   readonly text: string;
   readonly marks?: readonly Mark[];
+  /** Fields from a newer client or a plugin this one doesn't have. Kept and passed on unchanged; never interpreted. */
+  readonly extra?: { readonly [key: string]: JsonValue };
 }
 
 /** A non-text item inside a line, e.g. mention, emoji, hard break, inline math. Counts as length 1. */
@@ -24,6 +28,8 @@ export interface InlineAtom {
   readonly type: string;
   readonly attrs?: Attrs;
   readonly marks?: readonly Mark[];
+  /** Fields from a newer client or a plugin this one doesn't have. Kept and passed on unchanged; never interpreted. */
+  readonly extra?: { readonly [key: string]: JsonValue };
 }
 
 export type Inline = TextRun | InlineAtom;
@@ -33,7 +39,9 @@ export type Inline = TextRun | InlineAtom;
  * - A text block (paragraph, heading, code block) has `content` and no `children`.
  * - A container block (list, list item, blockquote, table, table cell) has `children`.
  * - An atom block (image, horizontal rule, embed) has neither.
- * The schema says which kind each type is.
+ * The schema says which kind each type is. A block, mark, atom or attr name the schema doesn't
+ * know (from a newer client or a missing plugin) is kept as it is, never removed: the editor shows
+ * such blocks read-only.
  */
 export interface Block {
   readonly id: BlockId;
@@ -41,6 +49,8 @@ export interface Block {
   readonly attrs?: Attrs;
   readonly content?: readonly Inline[];
   readonly children?: readonly Block[];
+  /** Fields from a newer client or a plugin this one doesn't have. Kept and passed on unchanged; never interpreted. */
+  readonly extra?: { readonly [key: string]: JsonValue };
 }
 
 export interface Doc {
