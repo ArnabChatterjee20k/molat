@@ -1,0 +1,148 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, test } from "vitest";
+import "../src/index.ts";
+import { normalizeHref, type MolatLinkPopover } from "../src/index.ts";
+import { button, cleanup, mount, settle } from "./dom.ts";
+import { createFakeController, paragraph, range } from "./fake-controller.ts";
+
+afterEach(cleanup);
+
+describe("normalizeHref", () => {
+  test.each([
+    ["example.com", "https://example.com"],
+    ["  https://example.com/a?b=1 ", "https://example.com/a?b=1"],
+    ["http://localhost:3000", "http://localhost:3000"],
+    ["localhost:3000/docs", "https://localhost:3000/docs"],
+    ["ada@example.com", "mailto:ada@example.com"],
+    ["mailto:ada@example.com", "mailto:ada@example.com"],
+    ["tel:+15551234", "tel:+15551234"],
+    ["/docs/intro", "/docs/intro"],
+    ["#section-2", "#section-2"],
+    ["", ""],
+  ])("%j becomes %j", (typed, href) => {
+    expect(normalizeHref(typed)).toBe(href);
+  });
+
+  test.each(["javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,hi", "vbscript:x", "two words"])("refuses %j", (typed) => {
+    expect(normalizeHref(typed)).toBeNull();
+  });
+});
+
+function setup(marks?: Parameters<typeof paragraph>[1]) {
+  const controller = createFakeController({
+    doc: { blocks: [paragraph("Molat", marks, "p1"), paragraph(" docs", undefined, "p2")] },
+    selection: range("p1", 0, 5),
+  });
+  return { controller };
+}
+
+async function mountPopover(controller: ReturnType<typeof setup>["controller"]) {
+  const root = await mount(`<molat-link-popover></molat-link-popover>`, controller);
+  const element = root.querySelector("molat-link-popover") as MolatLinkPopover;
+  const content = document.querySelector(".molat-link-popover-content") as HTMLElement;
+  const input = content.querySelector("input")!;
+  const submit = () => content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  return { element, content, input, submit };
+}
+
+describe("<molat-link-popover>", () => {
+  test("edit() opens it empty for a selection without a link, with only Apply on offer", async () => {
+    const { controller } = setup();
+    const { element, content, input } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    expect(element.isEditing).toBe(true);
+    expect(input.value).toBe("");
+    expect(content.hasAttribute("data-has-link")).toBe(false);
+    expect(content.querySelector<HTMLAnchorElement>('a[data-action="open"]')!.hidden).toBe(true);
+  });
+
+  test("applying a typed address sets the link mark with the full href", async () => {
+    const { controller } = setup();
+    const { element, input, submit } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = "molat.dev";
+    submit();
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "setMark", args: { type: "link", attrs: { href: "https://molat.dev" } } });
+    expect(element.isEditing).toBe(false);
+    expect(controller.focusCount).toBe(1);
+  });
+
+  test("an address it can't use shows an error and changes nothing", async () => {
+    const { controller } = setup();
+    const { element, input, submit, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = "javascript:alert(1)";
+    submit();
+    await settle();
+    expect(controller.runs).toEqual([]);
+    expect(element.isEditing).toBe(true);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    const error = content.querySelector<HTMLElement>(".molat-link-error")!;
+    expect(error.hidden).toBe(false);
+    expect(input.getAttribute("aria-describedby")).toBe(error.id);
+
+    input.value = "molat.dev";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(error.hidden).toBe(true);
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  test("opens on an existing link with its href, and Open points at it", async () => {
+    const { controller } = setup([{ type: "link", attrs: { href: "https://molat.dev/docs" } }]);
+    const { element, input, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    expect(input.value).toBe("https://molat.dev/docs");
+    expect(content.hasAttribute("data-has-link")).toBe(true);
+    const open = content.querySelector<HTMLAnchorElement>('a[data-action="open"]')!;
+    expect(open.hidden).toBe(false);
+    expect(open.getAttribute("href")).toBe("https://molat.dev/docs");
+    expect(open.rel).toContain("noopener");
+  });
+
+  test("never offers to open a script link already in the document", async () => {
+    const { controller } = setup([{ type: "link", attrs: { href: "javascript:alert(1)" } }]);
+    const { element, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    const open = content.querySelector<HTMLAnchorElement>('a[data-action="open"]')!;
+    expect(open.hidden).toBe(true);
+    expect(open.hasAttribute("href")).toBe(false);
+  });
+
+  test("Remove takes the link off", async () => {
+    const { controller } = setup([{ type: "link", attrs: { href: "https://molat.dev" } }]);
+    const { element, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    button(content, "Remove link").click();
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "removeMark", args: { type: "link" } });
+    expect(controller.isActive("link")).toBe(false);
+    expect(element.isEditing).toBe(false);
+  });
+
+  test("clearing the address of an existing link removes it", async () => {
+    const { controller } = setup([{ type: "link", attrs: { href: "https://molat.dev" } }]);
+    const { element, input, submit } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = "  ";
+    submit();
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "removeMark", args: { type: "link" } });
+  });
+
+  test("opened from the keyboard, it appears without animation", async () => {
+    const { controller } = setup();
+    const { element, content } = await mountPopover(controller);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    element.edit();
+    await settle();
+    expect(content.hasAttribute("data-instant")).toBe(true);
+  });
+});

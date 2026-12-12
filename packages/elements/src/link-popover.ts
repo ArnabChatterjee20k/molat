@@ -1,0 +1,166 @@
+import type { EditorController } from "@molat/engine";
+import "@ui-sdk/web/popover";
+import { markAt, selectionStart } from "./doc-reading.ts";
+import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
+import { icons } from "./icons.ts";
+import { lastInputWasKeyboard } from "./input-modality.ts";
+import { selectionAnchor } from "./selection-anchor.ts";
+
+type PopoverElement = HTMLElement & {
+  open: boolean;
+  api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
+};
+
+const allowedSchemes = new Set(["http", "https", "mailto", "tel"]);
+
+/**
+ * What a typed link becomes: "example.com" gets https://, an email address gets mailto:.
+ * Returns "" for empty text and null for text that isn't a link we allow, like a script URL.
+ */
+export function normalizeHref(text: string): string | null {
+  const href = text.trim();
+  if (!href) return "";
+  const scheme = /^([a-z][a-z0-9+.-]*):(?!\d)/i.exec(href)?.[1];
+  if (scheme) return allowedSchemes.has(scheme.toLowerCase()) ? href : null;
+  if (/^(\/|#|\.\.?\/)/.test(href)) return href;
+  if (/\s/.test(href)) return null;
+  if (/^[^@/]+@[^@/]+\.[^@/]+$/.test(href)) return `mailto:${href}`;
+  return `https://${href}`;
+}
+
+/**
+ * `<molat-link-popover>`: adds, edits, opens or removes the link on the selection.
+ * The toolbar and the bubble menu call `edit()`; it opens beside the selection.
+ */
+export class MolatLinkPopover extends EditorElement {
+  #hadLink = false;
+  readonly #errorId = uniqueId("molat-link-error");
+
+  readonly #anchor = selectionAnchor(() => this.controller);
+  // Held from the start: without top-layer support ui-sdk moves open content to <body>.
+  #parts!: {
+    popover: PopoverElement;
+    content: HTMLElement;
+    input: HTMLInputElement;
+    open: HTMLAnchorElement;
+    error: HTMLElement;
+  };
+
+  /** Whether the popover is open. */
+  get isEditing(): boolean {
+    return this.#parts?.popover.open ?? false;
+  }
+
+  /** Opens the popover for the selection's link, or for a new one. */
+  edit(): void {
+    const controller = this.controller;
+    if (!controller || !this.#parts) return;
+    const { popover, content, input, open } = this.#parts;
+    const href = currentHref(controller);
+    this.#hadLink = href !== null;
+    input.value = href ?? "";
+    this.#showError(false);
+    content.toggleAttribute("data-has-link", this.#hadLink);
+    // A link someone pasted or an agent wrote may not be safe to open.
+    const safeHref = href === null ? null : normalizeHref(href);
+    if (safeHref) open.href = safeHref;
+    else open.removeAttribute("href");
+    open.hidden = !safeHref;
+    content.toggleAttribute("data-instant", lastInputWasKeyboard());
+    void popover.api.open({ anchor: this.#anchor });
+  }
+
+  protected build(): void {
+    setMarkup(this, `
+      <ui-popover class="molat-link-popover">
+        <ui-popover-content class="molat-popup molat-link-popover-content" aria-label="Link"
+          side="bottom" side-offset="8" collision-padding="8" final-focus="none">
+          <form class="molat-link-form" novalidate>
+            <input name="href" type="text" inputmode="url" class="molat-link-input" aria-label="Link address"
+              placeholder="Paste or type a link" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <button type="submit" class="molat-button" aria-label="Apply link">${icons.check}</button>
+            <a class="molat-button" data-action="open" target="_blank" rel="noopener noreferrer" aria-label="Open link">${icons.openLink}</a>
+            <button type="button" class="molat-button" data-action="remove" aria-label="Remove link">${icons.removeLink}</button>
+          </form>
+          <p class="molat-link-error" id="${this.#errorId}" hidden>Enter a web address, like example.com</p>
+        </ui-popover-content>
+      </ui-popover>
+    `);
+    this.#parts = {
+      popover: this.querySelector("ui-popover")!,
+      content: this.querySelector("ui-popover-content")!,
+      input: this.querySelector("input")!,
+      open: this.querySelector('a[data-action="open"]')!,
+      error: this.querySelector(".molat-link-error")!,
+    };
+    this.querySelector("form")!.addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.#apply();
+    });
+    this.#parts.input.addEventListener("input", () => this.#showError(false));
+    this.querySelector('button[data-action="remove"]')!.addEventListener("click", () => this.#remove());
+    this.#parts.popover.addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (!value && reason === "escape-key") this.controller?.focus();
+    });
+  }
+
+  protected update(_controller: EditorController): void {}
+
+  #apply(): void {
+    const controller = this.controller;
+    if (!controller) return;
+    const href = normalizeHref(this.#parts.input.value);
+    if (href === null) {
+      this.#showError(true);
+      return;
+    }
+    if (href === "") {
+      if (this.#hadLink) controller.run("removeMark", { type: "link" });
+    } else {
+      controller.run("setMark", { type: "link", attrs: { href } });
+    }
+    this.#finish(controller);
+  }
+
+  #remove(): void {
+    const controller = this.controller;
+    if (!controller) return;
+    controller.run("removeMark", { type: "link" });
+    this.#finish(controller);
+  }
+
+  #finish(controller: EditorController): void {
+    this.#parts.popover.api.close();
+    controller.focus();
+  }
+
+  #showError(shows: boolean): void {
+    const { input, error } = this.#parts;
+    error.hidden = !shows;
+    if (shows) {
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", this.#errorId);
+    } else {
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    }
+  }
+}
+
+/** The href of the link at the selection's start, or null when there's none. */
+function currentHref(controller: EditorController): string | null {
+  const start = selectionStart(controller.selection);
+  if (!start) return null;
+  const mark = markAt(controller.doc, start, "link");
+  const href = mark?.attrs?.["href"];
+  return typeof href === "string" ? href : null;
+}
+
+define("molat-link-popover", MolatLinkPopover);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-link-popover": MolatLinkPopover;
+  }
+}
