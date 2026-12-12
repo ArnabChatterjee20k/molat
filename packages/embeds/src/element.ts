@@ -123,7 +123,17 @@ export class MolatEmbed extends ElementBase {
     if (previous === next) return;
     if (name === "src") {
       const url = next ?? "";
-      this.embed = matchEmbed(url, this.providers) ?? linkEmbed(url);
+      let failure: { error: unknown } | null = null;
+      let embed: EmbedAttrs | null;
+      try {
+        embed = matchEmbed(url, this.providers) ?? linkEmbed(url);
+      } catch (error) {
+        // A custom provider's match() threw; the URL still gets a link card.
+        failure = { error };
+        embed = linkEmbed(url);
+      }
+      this.embed = embed;
+      if (failure !== null) this.#report(failure.error, url);
       void this.#unfurl();
       return;
     }
@@ -165,14 +175,29 @@ export class MolatEmbed extends ElementBase {
 
   /**
    * Draws the embed. A provider or a stored block that makes drawing throw gets the link card
-   * instead, so no error escapes the setter or the lifecycle callbacks.
+   * instead, so no error escapes the setter or the lifecycle callbacks. The error is reported.
    */
   #render(): void {
     try {
       this.#draw();
-    } catch {
+    } catch (error) {
       this.#drawFallback();
+      this.#report(error, this.#embed?.url ?? "");
     }
+  }
+
+  /**
+   * Reports a caught error without interrupting the caller: to `reportError` (the console and
+   * `window.onerror`), or rethrown in a microtask where that is missing, and as a bubbling
+   * `molat-embed-error` event with `{ error, src }`.
+   */
+  #report(error: unknown, src: string): void {
+    if (typeof (globalThis as { reportError?: unknown }).reportError === "function") globalThis.reportError(error);
+    else
+      queueMicrotask(() => {
+        throw error;
+      });
+    this.dispatchEvent(new CustomEvent("molat-embed-error", { bubbles: true, composed: true, detail: { error, src } }));
   }
 
   #drawFallback(): void {
@@ -186,6 +211,7 @@ export class MolatEmbed extends ElementBase {
       root.append(this.#card(embed, new URL(embed.url).hostname));
     } catch {
       // Only a custom imageSource can still throw here; a bare link needs nothing from it.
+      // This is the same failure #render reports, so it isn't reported again.
       root.replaceChildren(style);
       const link = document.createElement("a");
       link.className = "card";

@@ -53,6 +53,8 @@ export const peertube: EmbedProvider = {
 
 `frame` must re-check `embed.id`: stored attrs are untrusted.
 
+If `match`, `frame`, a widget or `imageSource` throws, `<molat-embed>` shows the link card instead. It reports the error through `reportError` (or rethrows it in a microtask where that is missing) and dispatches a bubbling `molat-embed-error` event with `detail: { error, src }`.
+
 ## Privacy and safety defaults
 
 - **Click to load.** Players show a thumbnail and a play button. No provider script, frame or cookie loads until the reader activates it. The thumbnail itself is an image from the provider (for YouTube, `i.ytimg.com`) unless you proxy or turn off images. YouTube uses `youtube-nocookie.com`; Vimeo gets `dnt=1`.

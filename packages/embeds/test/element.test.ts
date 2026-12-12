@@ -209,6 +209,7 @@ describe("widgetDocument", () => {
 
 describe("<molat-embed> with a block it can't render", () => {
   it("shows the link card for a stored id that is half an emoji", () => {
+    vi.stubGlobal("reportError", vi.fn());
     const element = document.createElement("molat-embed") as MolatEmbed;
     element.context = { googleMapsKey: "AIzaSyA-abcdefghijklmnopqrstuvwxyz" };
     document.body.append(element);
@@ -218,7 +219,66 @@ describe("<molat-embed> with a block it can't render", () => {
     expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://www.google.com/maps/place/x");
   });
 
+  const throwingMatch = { name: "broken-match", label: "Broken", hosts: ["broken.test"], match: () => { throw new TypeError("bad match"); }, csp: { frame: [], img: [] }, docs: [] };
+
+  it("shows the link card when a provider's match() throws from setAttribute(\"src\")", () => {
+    vi.stubGlobal("reportError", vi.fn());
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.providers = [throwingMatch];
+    document.body.append(element);
+    expect(() => element.setAttribute("src", "https://broken.test/1")).not.toThrow();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://broken.test/1");
+  });
+
+  it("reports each caught error once, through reportError and a bubbling molat-embed-error event", () => {
+    const reportError = vi.fn();
+    vi.stubGlobal("reportError", reportError);
+    const events: CustomEvent[] = [];
+    const listener = (event: Event) => events.push(event as CustomEvent);
+    document.body.addEventListener("molat-embed-error", listener);
+    try {
+      const element = document.createElement("molat-embed") as MolatEmbed;
+      element.providers = [throwingMatch];
+      document.body.append(element);
+      element.setAttribute("src", "https://broken.test/1");
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect((reportError.mock.calls[0]![0] as Error).message).toBe("bad match");
+      expect(events).toHaveLength(1);
+      expect(events[0]!.bubbles).toBe(true);
+      expect(events[0]!.detail).toEqual({ error: reportError.mock.calls[0]![0], src: "https://broken.test/1" });
+
+      // A frame() that throws, and an imageSource that throws inside the fallback card too, is one failure per render.
+      const drawing = document.createElement("molat-embed") as MolatEmbed;
+      drawing.providers = [{ name: "broken", label: "Broken", hosts: ["broken.test"], match: () => ({ id: "1" }), frame: () => { throw new TypeError("bad frame"); }, csp: { frame: [], img: [] }, docs: [] }];
+      drawing.imageSource = () => { throw new TypeError("bad image"); };
+      document.body.append(drawing);
+      reportError.mockClear();
+      events.length = 0;
+      drawing.embed = { provider: "broken", id: "1", url: "https://broken.test/1", thumbnail: "https://broken.test/1.png" };
+      expect(reportError).toHaveBeenCalledTimes(1);
+      expect((reportError.mock.calls[0]![0] as Error).message).toBe("bad frame");
+      expect(events.map((event) => (event.detail as { src: string }).src)).toEqual(["https://broken.test/1"]);
+      expect(shadow(drawing).querySelector("a.card")?.textContent).toBe("https://broken.test/1");
+    } finally {
+      document.body.removeEventListener("molat-embed-error", listener);
+    }
+  });
+
+  it("rethrows in a microtask when reportError is missing", async () => {
+    vi.stubGlobal("reportError", undefined);
+    const thrown: unknown[] = [];
+    const original = globalThis.queueMicrotask;
+    vi.stubGlobal("queueMicrotask", (task: () => void) => original(() => { try { task(); } catch (error) { thrown.push(error); } }));
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.providers = [throwingMatch];
+    expect(() => element.setAttribute("src", "https://broken.test/1")).not.toThrow();
+    await Promise.resolve();
+    expect(thrown).toHaveLength(1);
+    expect((thrown[0] as Error).message).toBe("bad match");
+  });
+
   it("shows the link card when a provider throws, from the setter and both callbacks", () => {
+    vi.stubGlobal("reportError", vi.fn());
     const throwing = { name: "broken", label: "Broken", hosts: ["broken.test"], match: () => ({ id: "1" }), frame: () => { throw new TypeError("bad"); }, csp: { frame: [], img: [] }, docs: [] };
     const element = document.createElement("molat-embed") as MolatEmbed;
     element.providers = [throwing];

@@ -26,6 +26,11 @@ function route(path: string, origin: string): { status?: number; type?: string; 
       };
     case "/oembed":
       return { type: "application/json", body: JSON.stringify({ type: "rich", title: "<b>Rich</b>‮ title", author_name: "Someone", thumbnail_url: "javascript:alert(1)", html: "<script>alert(1)</script>" }) };
+    case "/half-emoji":
+      return { body: page(`<link rel="alternate" type="application/json+oembed" href="${origin.replace("127.0.0.1", "oembed.test")}/oembed-half-emoji">`) };
+    case "/oembed-half-emoji":
+      // JSON escapes can carry half of a surrogate pair.
+      return { type: "application/json", body: JSON.stringify({ type: "rich", title: "Title \uD83D", author_name: "Some\uD83Done", provider_name: "Site \uDE00" }) };
     case "/plain":
       return { body: page('<meta name="twitter:title" content="Plain">') };
     case "/to-metadata":
@@ -140,6 +145,10 @@ describe("unfurl", () => {
     expect(data.thumbnail).toBe(at("/cover.png"));
     expect(data.html).toBeUndefined();
     expect(hits.get("/oembed")).toBe(1);
+  });
+
+  it("repairs half of a surrogate pair in oEmbed text instead of dropping the field", async () => {
+    expect(await unfurl(at("/half-emoji"), options())).toMatchObject({ title: "Title \uFFFD", author: "Some\uFFFDone", siteName: "Site \uFFFD" });
   });
 
   it("makes a link card from a page without oEmbed", async () => {

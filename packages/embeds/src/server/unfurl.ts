@@ -106,7 +106,8 @@ function merge(embed: EmbedAttrs, provider: EmbedProvider | undefined, fetched: 
     data.width = oembed?.width;
     data.height = oembed?.height;
   }
-  if (typeof data.title === "string") data.title = cleanText(data.title, 300);
+  // Repair rather than drop: cleanText turns half of a surrogate pair into U+FFFD, which readEmbedData accepts.
+  for (const field of ["title", "siteName", "author"] as const) if (typeof data[field] === "string") data[field] = cleanText(data[field], 300);
   return readEmbedData(data) ?? { ...embed };
 }
 
