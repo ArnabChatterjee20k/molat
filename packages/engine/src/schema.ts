@@ -26,6 +26,8 @@ export interface MarkSpec {
   readonly attrs?: Readonly<Record<string, AttrSpec>>;
   /** Whether typing at the edge of the mark extends it. Links: false. Bold: true. */
   readonly inclusive?: boolean;
+  /** Whether several marks of this type with different attrs may cover the same text (comments: true; links: false). */
+  readonly allowsOverlap?: boolean;
   /** Mark types that cannot be on the same text, e.g. code excludes everything. */
   readonly excludes?: readonly string[];
 }
