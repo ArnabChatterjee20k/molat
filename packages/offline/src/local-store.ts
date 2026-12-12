@@ -1,0 +1,296 @@
+import * as Y from "yjs";
+import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
+
+/** Bump when the stores change, and add the step to `upgrade`. */
+export const databaseVersion = 1;
+export const defaultDatabaseName = "molat-offline";
+
+const documentsStore = "documents";
+const updatesStore = "updates";
+const byDocument = "byDocument";
+
+/** How far the server has confirmed this document's edits, kept across reloads. */
+export interface SyncProgress {
+  /** Edits counted by the tab that owns the connection, since the document was first stored. */
+  editCount: number;
+  /** The `editCount` the server last confirmed. */
+  confirmedCount: number;
+  /** Epoch ms of the last confirmation that left nothing pending, or null. */
+  lastSyncedAt: number | null;
+}
+
+interface DocumentRecord extends SyncProgress {
+  documentId: string;
+  keyCheck: StoredBytes | null;
+}
+
+interface UpdateRecord extends StoredBytes {
+  documentId: string;
+}
+
+export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable";
+
+export class LocalStoreError extends Error {
+  readonly code: LocalStoreErrorCode;
+  constructor(code: LocalStoreErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "LocalStoreError";
+    this.code = code;
+  }
+}
+
+export interface LocalStoreOptions {
+  indexedDB: IDBFactory;
+  databaseName?: string;
+  /** AES-GCM key. When given, every update is encrypted; data written without it (or with another key) is refused. */
+  encryptionKey?: CryptoKey | null;
+}
+
+export interface LoadedDocument {
+  updates: Uint8Array[];
+  progress: SyncProgress;
+}
+
+/** One document's updates in IndexedDB: appended as they happen and merged into one snapshot now and then. */
+export class LocalStore {
+  readonly documentId: string;
+  private readonly db: IDBDatabase;
+  private readonly key: CryptoKey | null;
+
+  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null) {
+    this.documentId = documentId;
+    this.db = db;
+    this.key = key;
+  }
+
+  /** Opens the database and checks the key. Throws `LocalStoreError` ("unreadable") on a key mismatch. */
+  static async open(documentId: string, options: LocalStoreOptions): Promise<LocalStore> {
+    const db = await openDatabase(options.indexedDB, options.databaseName ?? defaultDatabaseName);
+    const key = options.encryptionKey ?? null;
+    try {
+      const [record, updateCount] = await transact(db, [documentsStore, updatesStore], "readonly", (tx) => {
+        const record = tx.objectStore(documentsStore).get(documentId);
+        const count = tx.objectStore(updatesStore).index(byDocument).count(documentId);
+        return () => [record.result as DocumentRecord | undefined, count.result] as const;
+      });
+      if (record?.keyCheck) {
+        if (!key || !(await isKeyCheckValid(record.keyCheck, key, documentId))) {
+          throw new LocalStoreError("unreadable", "the local copy was encrypted with a different key");
+        }
+      } else if (key) {
+        if (updateCount > 0) throw new LocalStoreError("unreadable", "the local copy is not encrypted");
+        const keyCheck = await sealKeyCheck(key, documentId);
+        await transact(db, [documentsStore], "readwrite", (tx) => {
+          tx.objectStore(documentsStore).put({ ...emptyRecord(documentId), ...record, keyCheck });
+        });
+      }
+      return new LocalStore(documentId, db, key);
+    } catch (error) {
+      db.close();
+      throw asStoreError(error);
+    }
+  }
+
+  /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
+  async load(): Promise<LoadedDocument> {
+    const { records, record } = await this.readAll();
+    try {
+      const updates = await Promise.all(records.map((stored) => open(stored, this.key, this.documentId)));
+      return { updates, progress: progressOf(record) };
+    } catch (error) {
+      throw new LocalStoreError("unreadable", "a stored update could not be decrypted", { cause: error });
+    }
+  }
+
+  async append(update: Uint8Array): Promise<void> {
+    const stored = await seal(update, this.key, this.documentId);
+    await this.write([updatesStore], (tx) => {
+      tx.objectStore(updatesStore).add({ documentId: this.documentId, ...stored } satisfies UpdateRecord);
+    });
+  }
+
+  /**
+   * Merges every stored update, plus `extra` when given, into one record.
+   * The swap is one transaction, so a crash leaves either the old records or the snapshot, never neither.
+   */
+  async compact(extra?: Uint8Array): Promise<void> {
+    const { keys, records } = await this.readAll();
+    if (records.length === 0 && !extra) return;
+    if (records.length === 1 && !extra) return;
+    let updates: Uint8Array[];
+    try {
+      updates = await Promise.all(records.map((stored) => open(stored, this.key, this.documentId)));
+    } catch (error) {
+      throw new LocalStoreError("unreadable", "a stored update could not be decrypted", { cause: error });
+    }
+    if (extra) updates.push(extra);
+    const snapshot = await seal(Y.mergeUpdates(updates), this.key, this.documentId);
+    const lastKey = keys.at(-1);
+    await this.write([updatesStore], (tx) => {
+      const store = tx.objectStore(updatesStore);
+      const record: UpdateRecord = { documentId: this.documentId, ...snapshot };
+      // The snapshot replaces the newest record it covers; updates appended meanwhile have larger keys and stay.
+      if (lastKey === undefined) store.add(record);
+      else store.put(record, lastKey);
+      for (const key of keys.slice(0, -1)) store.delete(key);
+    });
+  }
+
+  /** How many update records the document has. */
+  async recordCount(): Promise<number> {
+    return transact(this.db, [updatesStore], "readonly", (tx) => {
+      const count = tx.objectStore(updatesStore).index(byDocument).count(this.documentId);
+      return () => count.result;
+    });
+  }
+
+  async saveProgress(progress: SyncProgress): Promise<void> {
+    await this.write([documentsStore], (tx) => {
+      const store = tx.objectStore(documentsStore);
+      const request = store.get(this.documentId);
+      request.onsuccess = () => {
+        const record = (request.result as DocumentRecord | undefined) ?? emptyRecord(this.documentId);
+        store.put({ ...record, ...progress } satisfies DocumentRecord);
+      };
+    });
+  }
+
+  close(): void {
+    this.db.close();
+  }
+
+  private async readAll(): Promise<{ keys: IDBValidKey[]; records: UpdateRecord[]; record: DocumentRecord | undefined }> {
+    try {
+      return await transact(this.db, [documentsStore, updatesStore], "readonly", (tx) => {
+        const index = tx.objectStore(updatesStore).index(byDocument);
+        const keys = index.getAllKeys(this.documentId);
+        const records = index.getAll(this.documentId);
+        const record = tx.objectStore(documentsStore).get(this.documentId);
+        return () => ({
+          keys: keys.result,
+          records: records.result as UpdateRecord[],
+          record: record.result as DocumentRecord | undefined,
+        });
+      });
+    } catch (error) {
+      throw asStoreError(error);
+    }
+  }
+
+  private async write(stores: string[], work: (tx: IDBTransaction) => void): Promise<void> {
+    try {
+      await transact(this.db, stores, "readwrite", work);
+    } catch (error) {
+      throw asStoreError(error);
+    }
+  }
+}
+
+/** Deletes the local copy of one document, or of every document when no id is given (for sign-out). */
+export async function clearLocalData(
+  documentId: string | null,
+  options: { indexedDB: IDBFactory; databaseName?: string },
+): Promise<void> {
+  const db = await openDatabase(options.indexedDB, options.databaseName ?? defaultDatabaseName);
+  try {
+    await transact(db, [documentsStore, updatesStore], "readwrite", (tx) => {
+      const documents = tx.objectStore(documentsStore);
+      const updates = tx.objectStore(updatesStore);
+      if (documentId === null) {
+        documents.clear();
+        updates.clear();
+        return;
+      }
+      documents.delete(documentId);
+      const keys = updates.index(byDocument).getAllKeys(documentId);
+      keys.onsuccess = () => {
+        for (const key of keys.result) updates.delete(key);
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
+
+function openDatabase(factory: IDBFactory, name: string): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    let request: IDBOpenDBRequest;
+    try {
+      request = factory.open(name, databaseVersion);
+    } catch (error) {
+      reject(new LocalStoreError("unavailable", "IndexedDB could not be opened", { cause: error }));
+      return;
+    }
+    request.onupgradeneeded = (event) => upgrade(request.result, event.oldVersion);
+    request.onsuccess = () => {
+      const db = request.result;
+      // Let a newer version of the app upgrade the database; this connection stops working.
+      db.onversionchange = () => db.close();
+      resolve(db);
+    };
+    request.onerror = () => reject(new LocalStoreError("unavailable", "IndexedDB could not be opened", { cause: request.error }));
+    request.onblocked = () => {};
+  });
+}
+
+/** Runs each schema step the database hasn't had yet. Steps only add, so running them on any older version is safe. */
+function upgrade(db: IDBDatabase, oldVersion: number): void {
+  if (oldVersion < 1) {
+    db.createObjectStore(documentsStore, { keyPath: "documentId" });
+    db.createObjectStore(updatesStore, { autoIncrement: true }).createIndex(byDocument, "documentId");
+  }
+}
+
+/**
+ * Runs `work` in one transaction and resolves when it commits, with whatever the function `work` returns
+ * reads (requests only have results once the transaction is done). Rejects if it aborts.
+ */
+function transact<T = void>(
+  db: IDBDatabase,
+  stores: string[],
+  mode: IDBTransactionMode,
+  work: (tx: IDBTransaction) => (() => T) | void,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    let tx: IDBTransaction | undefined;
+    let read: (() => T) | void;
+    try {
+      tx = db.transaction(stores, mode);
+      read = work(tx);
+    } catch (error) {
+      try {
+        tx?.abort();
+      } catch {
+        // already finished
+      }
+      reject(error);
+      return;
+    }
+    const transaction = tx;
+    transaction.oncomplete = () => resolve(read ? read() : (undefined as T));
+    transaction.onabort = () => reject(transaction.error ?? new DOMException("transaction aborted", "AbortError"));
+  });
+}
+
+function asStoreError(error: unknown): unknown {
+  if (error instanceof LocalStoreError) return error;
+  if (isQuotaError(error)) return new LocalStoreError("storage-full", "the browser's storage quota is used up", { cause: error });
+  return error;
+}
+
+function isQuotaError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const name = (error as { name?: unknown }).name;
+  if (name === "QuotaExceededError") return true;
+  // Firefox reports a full disk as an unknown error with this result code in older versions.
+  return name === "NS_ERROR_DOM_QUOTA_REACHED";
+}
+
+function emptyRecord(documentId: string): DocumentRecord {
+  return { documentId, keyCheck: null, editCount: 0, confirmedCount: 0, lastSyncedAt: null };
+}
+
+function progressOf(record: DocumentRecord | undefined): SyncProgress {
+  const { editCount, confirmedCount, lastSyncedAt } = record ?? emptyRecord("");
+  return { editCount, confirmedCount, lastSyncedAt };
+}
