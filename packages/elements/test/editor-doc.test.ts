@@ -364,6 +364,60 @@ describe("<molat-editor> with no controller", () => {
     expect((element.controller as Editor).schema).toBe(schema);
   });
 
+  it("keeps edits when the doc or value a schema change loaded is set again", () => {
+    const next = { blocks: [{ id: "c1", type: "callout", content: [{ text: "next" }] }] } as Doc;
+    const byDoc = editor((element) => (element.doc = paragraphs("old")));
+    byDoc.doc = next; // fails until the schema arrives
+    byDoc.schema = calloutSchema();
+    typeInto(byDoc, "!");
+    byDoc.doc = next; // a host re-setting the same object
+    expect(shown(byDoc)).toBe("!next");
+
+    const byValue = editor((element) => (element.value = JSON.stringify(paragraphs("old"))));
+    byValue.setAttribute("value", JSON.stringify(next));
+    byValue.schema = calloutSchema();
+    typeInto(byValue, "!");
+    byValue.setAttribute("value", JSON.stringify(next));
+    expect(shown(byValue)).toBe("!next");
+  });
+
+  it("keeps edits when a copy it took as an echo is set again", () => {
+    const doc = paragraphs("hi");
+    const element = editor((element) => (element.doc = doc));
+    const copy = JSON.parse(JSON.stringify(doc)) as Doc;
+    element.doc = copy;
+    typeInto(element, "!");
+    element.doc = copy;
+    expect(shown(element)).toBe("!hi");
+  });
+
+  it("reports a schema that rejects the shown, unedited document once", () => {
+    const element = editor((element) => (element.schema = calloutSchema()));
+    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "note" }] }] } as Doc;
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    element.schema = createSchema(defaultSchemaSpec);
+    expect(errors).toEqual(["schema_violation"]);
+    expect(shown(element)).toBe("note");
+  });
+
+  it("reports a doc whose error can't be read with molat-error, instead of throwing", () => {
+    const element = editor();
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    const hostile = {
+      get blocks() {
+        throw {
+          get code() {
+            throw new Error("inner");
+          },
+        };
+      },
+    } as unknown as Doc;
+    expect(() => (element.doc = hostile)).not.toThrow();
+    expect(errors).toEqual(["invalid_value"]);
+  });
+
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
     const element = editor((element) => (element.doc = paragraphs("hi")));
     element.controller!.focus();

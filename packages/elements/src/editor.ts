@@ -36,6 +36,15 @@ function hasSameContent(a: unknown, b: unknown): boolean {
   return true;
 }
 
+/** A document the own editor was asked to show: from `doc` (value null) or from `value`. */
+interface LoadRequest {
+  readonly doc: Doc | undefined;
+  readonly value: string | null;
+  isLoaded: boolean;
+  /** The document shown when it failed: a retry is safe while that's still shown. */
+  readonly failedOver: Doc | null;
+}
+
 export interface MolatEditorEventMap {
   /** After every applied transaction: typing, commands, remote and agent edits. */
   "molat-change": CustomEvent<EditorChange>;
@@ -71,9 +80,9 @@ export class MolatEditor extends ElementBase {
    * What the own editor was last asked to show, so a new schema can load it again: whether it loaded,
    * and if not, the document shown when it failed (a retry is safe while that's still shown).
    */
-  #source: { readonly doc: Doc | undefined; isLoaded: boolean; readonly failedOver: Doc | null } | null = null;
+  #source: LoadRequest | null = null;
   /** The last document the own editor loaded, to move it to a new schema when a failed one still fails. */
-  #loadedSource: { readonly doc: Doc | undefined } | null = null;
+  #loadedSource: LoadRequest | null = null;
   /** The own editor's document when it was made: while it's unchanged, a new schema reloads the source. */
   #ownInitialDoc: Doc | null = null;
   /** Whether the element has joined a page: until then, `doc` and `value` wait for `schema`. */
@@ -91,7 +100,7 @@ export class MolatEditor extends ElementBase {
   /**
    * The controller in use: the one you set, or else the element's own editor (once it has a `doc` or
    * `value`), or null. Set one to show it; set null to go back to the element's own editor, which keeps
-   * its document meanwhile.
+   * its document meanwhile. The own editor is a new object after each new `doc`, `value` or `schema`.
    */
   get controller(): EditorController | null {
     return this.#explicitController ?? this.#ownController;
@@ -130,15 +139,15 @@ export class MolatEditor extends ElementBase {
     // Vue's ref() and Svelte's $state hand back a proxied copy: the same content is nothing to load.
     const own = this.#ownController?.doc;
     try {
-      if (own && (hasSameContent(doc, own) || (this.#lastReportedDoc && hasSameContent(doc, this.#lastReportedDoc)))) return;
+      if (own && (hasSameContent(doc, own) || (this.#lastReportedDoc && hasSameContent(doc, this.#lastReportedDoc)))) {
+        this.#lastDocSet = doc;
+        return;
+      }
     } catch {
       this.#fail("invalid_value", "A doc is a Molat document: { blocks: [...] }.");
       return;
     }
-    if (this.#loadOwnDoc(doc)) {
-      this.#lastDocSet = doc;
-      this.#lastValue = null;
-    }
+    this.#loadOwnDoc({ doc, value: null });
   }
 
   /**
@@ -179,10 +188,7 @@ export class MolatEditor extends ElementBase {
       this.#fail("invalid_value", "A value is a Molat JSON document: { \"blocks\": [...] }.");
       return;
     }
-    if (this.#loadOwnDoc(doc as Doc | undefined)) {
-      this.#lastValue = value;
-      this.#lastDocSet = null;
-    }
+    this.#loadOwnDoc({ doc: doc as Doc | undefined, value });
   }
 
   /**
@@ -204,9 +210,10 @@ export class MolatEditor extends ElementBase {
     // A failed document, with no edits since it failed (a host sets doc, then the schema it needs).
     const isRetryable = !source.isLoaded && shown === source.failedOver;
     if (!isUnedited && !isRetryable) return; // the user's edits win; the schema waits for the next document
-    if (this.#loadOwnDoc(source.doc) || !isUnedited || this.#loadedSource === null) return;
+    const loaded = this.#loadedSource;
+    if (this.#loadOwnDoc(source) || !isUnedited || loaded === null || loaded.doc === source.doc) return;
     // Still failing: move what is shown to the new schema, and keep the failed document for the next one.
-    if (this.#loadOwnDoc(this.#loadedSource.doc)) this.#source = { ...source, failedOver: this.#ownController!.doc };
+    if (this.#loadOwnDoc(loaded)) this.#source = { ...source, failedOver: this.#ownController!.doc };
   }
 
   /** Read when the view mounts (a new controller, or joining the page); later changes wait for the next mount. */
@@ -284,12 +291,16 @@ export class MolatEditor extends ElementBase {
   }
 
   /** Gives the own editor `doc` (or an empty one). Returns false (after `molat-error`) when the engine refuses it. */
-  #loadOwnDoc(doc: Doc | undefined): boolean {
-    const source = { doc, isLoaded: false, failedOver: this.#ownController?.doc ?? null };
+  #loadOwnDoc(request: { readonly doc: Doc | undefined; readonly value: string | null }): boolean {
+    const { doc, value } = request;
+    const source: LoadRequest = { doc, value, isLoaded: false, failedOver: this.#ownController?.doc ?? null };
     this.#source = source;
     if (!this.#makeOwnEditor(doc)) return false;
     source.isLoaded = true;
-    this.#loadedSource = { doc };
+    this.#loadedSource = source;
+    // Whichever the host set (doc or value), setting it again is ignored, so a re-render keeps the edits.
+    this.#lastDocSet = value === null ? (doc ?? null) : null;
+    this.#lastValue = value;
     this.#ownInitialDoc = this.#ownController!.doc;
     this.#lastReportedDoc = null;
     // The host replaced the content, so a change it hasn't been told about no longer matters.
@@ -302,7 +313,13 @@ export class MolatEditor extends ElementBase {
     try {
       editor = createEditor({ ...(doc !== undefined ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
     } catch (error) {
-      const { code, message } = (typeof error === "object" && error !== null ? error : {}) as { code?: unknown; message?: unknown };
+      let code: unknown;
+      let message: unknown;
+      try {
+        ({ code, message } = (typeof error === "object" && error !== null ? error : {}) as { code?: unknown; message?: unknown });
+      } catch {
+        // An error that can't be read is still an invalid document.
+      }
       this.#fail(typeof code === "string" ? code : "invalid_value", typeof message === "string" ? message : "The document can't be loaded.");
       return false;
     }
