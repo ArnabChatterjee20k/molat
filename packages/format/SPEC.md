@@ -191,7 +191,7 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 
 | code | when |
 |---|---|
-| `too_large` | the input is longer than the `maxLength` read option (default 2 MiB of UTF-16 code units) |
+| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread) |
 | `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included) |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |
@@ -200,7 +200,15 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 
 **Dense emphasis.** A paragraph, heading or table row whose text holds more than 1000 `*`, `_`
 and `~` characters reads them all as literal text: the reader backslash-escapes them before
-parsing, because pairing that many delimiters takes quadratic time. Code spans, HTML, autolinks and
-link destinations in it are unchanged; a shortcut reference such as `[a_b]` in such a block no longer matches its definition. `toMarkdown` never writes such a block: past the same count
+parsing, because pairing that many delimiters takes quadratic time. Code spans, HTML and autolinks
+in it are unchanged, and link destinations read the same; a shortcut reference such as `[a_b]` in
+such a block no longer matches its definition. `toMarkdown` never writes such a block: past the same count
 it writes emphasis as `<strong>`, `<em>` and `<s>` and escapes every `_`, so its output reads back
 exactly.
+
+**Unclosed HTML.** In a paragraph, heading or table row, an inline `<!--`, `<?`, `<![CDATA[`,
+`<!X` or `<tag` that has no closer after it is text whatever the reader does, but finding that out
+means scanning to the end of the paragraph for each one. When a run of lines holds more than 64
+`<`, the reader escapes those openers first, which reads the same and takes linear time. A `<` that
+may start a `<…>` link destination is left alone up to 64 times per paragraph; past that it is
+escaped too, so such a link reads as text. Molat's writer escapes literal `<` itself.
