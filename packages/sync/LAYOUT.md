@@ -45,7 +45,8 @@ and each inline atom is one embed, length 1.
   text at once, and both are stored. The text then shows only one, the same on every replica: the
   mark whose spec excludes the other, or on a tie the smaller type name. Remote changes that
   touch such marks are sent as `remove_mark` + `add_mark` for the range, from what the text shows,
-  and a local `remove_mark` also clears hidden marks on its range so they never reappear.
+  and a local `remove_mark`, or an `add_mark` that clears a conflicting mark, also clears hidden
+  marks on its range so they never reappear.
   Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
 
 ## Order keys
