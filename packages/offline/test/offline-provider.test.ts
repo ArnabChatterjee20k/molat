@@ -782,6 +782,34 @@ describe("OfflineProvider", () => {
     expect(serverText(server, setup.documentId)).toBe("123");
   });
 
+  it("compacts again only after that many new records, when compaction can't go below the limit", async () => {
+    const setup = newSetup();
+    const { LocalStore } = await import("../src/local-store.ts");
+    const prototype = LocalStore.prototype;
+    const originalCount = prototype.recordCount;
+    const originalCompact = prototype.compact;
+    let compactions = 0;
+    // A document so large that compaction leaves more records (chunks under the limit) than the threshold.
+    prototype.recordCount = async () => 30;
+    prototype.compact = async function (this: typeof prototype, extra?: Uint8Array) {
+      compactions += 1;
+      return originalCompact.call(this, extra);
+    };
+    restorers.push(() => {
+      prototype.recordCount = originalCount;
+      prototype.compact = originalCompact;
+    });
+    const provider = open({ ...setup, compactAfterUpdates: 10 });
+    await provider.whenLoaded;
+    for (let i = 0; i < 25; i++) {
+      type(provider, String(i % 10));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // 25 writes after a compaction left 30 records: one compaction per 10 new records, not one per write.
+    expect(compactions).toBeLessThanOrEqual(3);
+  });
+
   it("compacts after the configured number of updates without losing any", async () => {
     const setup = newSetup();
     const provider = open({ ...setup, compactAfterUpdates: 5 });

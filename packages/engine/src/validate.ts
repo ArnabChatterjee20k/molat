@@ -6,21 +6,27 @@ import type { DocView } from "./doc-index.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
 import type { MolatError, Result } from "./operation.ts";
-import { isTooDeep, MAX_ATTR_NESTING, MAX_NESTING, ownValue } from "./json.ts";
+import { findAttrsProblem, isPlainObject, isTooDeep, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, ownValue } from "./json.ts";
+import type { AttrsProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
 import type { AttrSpec } from "./schema.ts";
+
+/** A value as JSON for an error message; never throws (BigInt, cycles). */
+function shown(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return "(not JSON)";
+  }
+}
 
 function violation(message: string, fix: string, details: Record<string, unknown>): MolatError {
   return { code: "schema_violation", message, fix, details };
 }
 
-function isPlainObject(value: unknown): boolean {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /**
  * `extra` (fields from a newer client) is kept as it is, but must be a JSON object when present,
- * and each value nests at most MAX_ATTR_NESTING deep, like an attr.
+ * with the same limits as attrs (findAttrsProblem).
  */
 function checkExtra(where: string, extra: unknown, details: Record<string, unknown>): MolatError | null {
   if (extra === undefined) return null;
@@ -30,7 +36,7 @@ function checkExtra(where: string, extra: unknown, details: Record<string, unkno
 
 /**
  * Inside a block of unknown type only the shape is checked: inlines are { text } runs or { type }
- * atoms, marks are { type }, and attrs and extra are objects whose values nest at most MAX_ATTR_NESTING.
+ * atoms, marks are { type }, and attrs and extra are objects within the attr limits.
  */
 function checkOpaqueContent(block: Block, content: readonly unknown[]): MolatError | null {
   for (const [index, inline] of content.entries()) {
@@ -42,28 +48,39 @@ function checkOpaqueContent(block: Block, content: readonly unknown[]): MolatErr
     if (error) return error;
     if (item.marks === undefined) continue;
     if (!Array.isArray(item.marks)) return violation(`Block "${block.id}" content has marks that are not a list.`, "Pass marks as an array.", details);
-    for (const mark of item.marks as unknown[]) {
-      if (!isPlainObject(mark) || typeof (mark as Mark).type !== "string") return violation(`Block "${block.id}" content has a mark without a type.`, "Use { type, attrs? } marks.", details);
-      const markError = checkExtra(`Mark "${(mark as Mark).type}"`, (mark as Mark).extra, details) ?? checkAttrs(`Mark "${(mark as Mark).type}"`, undefined, (mark as Mark).attrs, details);
+    for (const value of item.marks as unknown[]) {
+      if (!isPlainObject(value) || typeof value.type !== "string") return violation(`Block "${block.id}" content has a mark without a type.`, "Use { type, attrs? } marks.", details);
+      const mark = value as unknown as Mark;
+      const markError = checkExtra(`Mark "${mark.type}"`, mark.extra, details) ?? checkAttrs(`Mark "${mark.type}"`, undefined, mark.attrs, details);
       if (markError) return markError;
     }
   }
   return null;
 }
 
+function attrsError(where: string, problem: AttrsProblem, details: Record<string, unknown>): MolatError {
+  const name = problem.attr;
+  const at = { ...details, attr: name };
+  if (problem.reason === "too_deep") return { code: "too_deep", message: `${where} has attr "${name}" nested deeper than ${MAX_ATTR_NESTING} levels.`, fix: "Use a flatter attr value.", details: at };
+  if (problem.reason === "too_large") return { code: "too_large", message: `${where} has attrs holding more than ${MAX_ATTR_VALUES} values in all (found in "${name}").`, fix: "Use smaller attr values.", details: at };
+  return violation(`${where} has attr "${name}" that is not plain JSON (a non-finite number, undefined, or a class instance).`, "Use only strings, finite numbers, booleans, null, plain objects and arrays.", at);
+}
+
 // Names the schema doesn't know (block, mark and atom types, attrs) are not errors: such content
 // is kept as it is (see findUnknownContent). Only values of known names are checked.
 function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | undefined, attrs: Attrs | undefined, details: Record<string, unknown>): MolatError | null {
-  if (attrs !== undefined && !isPlainObject(attrs)) return violation(`${where} has attrs that are not an object.`, "Pass attrs as a JSON object.", details);
+  if (attrs !== undefined) {
+    if (!isPlainObject(attrs)) return violation(`${where} has attrs that are not a plain object.`, "Pass attrs as a JSON object.", details);
+    // Checked here, on load and on every transaction alike, so a document operations build always
+    // loads, and with the limits @molat/sync applies to peers, so every replica keeps the same attrs.
+    const problem = findAttrsProblem(attrs);
+    if (problem) return attrsError(where, problem, details);
+  }
   for (const [name, value] of Object.entries(attrs ?? {})) {
-    // Checked here, on load and on every transaction alike, so a document operations build always loads.
-    if (isTooDeep(value, MAX_ATTR_NESTING)) {
-      return { code: "too_deep", message: `${where} has attr "${name}" nested deeper than ${MAX_ATTR_NESTING} levels.`, fix: "Use a flatter attr value.", details: { ...details, attr: name } };
-    }
     const spec = ownValue(specs, name);
     if (!spec) continue;
     if (spec.validate && !spec.validate(value as JsonValue)) {
-      return violation(`${where} has an invalid value for "${name}": ${JSON.stringify(value)}.`, `Pass a valid "${name}" (default: ${JSON.stringify(spec.default ?? null)}).`, { ...details, attr: name, value });
+      return violation(`${where} has an invalid value for "${name}": ${shown(value)}.`, `Pass a valid "${name}" (default: ${shown(spec.default ?? null)}).`, { ...details, attr: name, value });
     }
   }
   for (const [name, spec] of Object.entries(specs ?? {})) {
@@ -144,7 +161,7 @@ function checkContent(schema: Schema, block: Block, content: readonly Inline[]):
 /** Checks one block's own type, shape, attrs and content (not its children). */
 export function checkBlock(schema: Schema, block: Block): MolatError | null {
   const details = { blockId: block.id };
-  if (!isValidBlockId(block.id)) return violation(`Block id ${JSON.stringify(block.id)} is not valid.`, 'Use a non-empty string that does not start with "$".', details);
+  if (!isValidBlockId(block.id)) return violation(`Block id ${shown(block.id)} is not valid.`, 'Use a non-empty string that does not start with "$".', details);
   if (typeof block.type !== "string") return violation(`Block "${block.id}" has no type.`, "Set a block type.", details);
   const extraError = checkExtra(`Block "${block.id}"`, block.extra, details);
   if (extraError) return extraError;

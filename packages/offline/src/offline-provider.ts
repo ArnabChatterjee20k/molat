@@ -62,7 +62,7 @@ export interface OfflineProviderOptions {
   /** AES-GCM key (e.g. derived from the session) to encrypt the local copy with. */
   encryptionKey?: CryptoKey | null;
   databaseName?: string;
-  /** Merge the stored updates into one snapshot after this many. Default 200. */
+  /** Compact the stored updates after this many new ones since the last compaction. Default 200. */
   compactAfterUpdates?: number;
   /** Also merge them after this long without a write. Default 10 s. */
   compactWhenIdleMs?: number;
@@ -113,6 +113,8 @@ export class OfflineProvider {
   /** Writes to the store, one at a time. */
   private writes: Promise<void>;
   private recordCount = 0;
+  /** Records left by the last compaction: a large document compacts into several, each under the record limit. */
+  private recordsAfterCompaction = 0;
   /** A write failed, so the store lacks something `doc` has; the next write stores the whole state. */
   private isLocalCopyBehind = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -300,7 +302,7 @@ export class OfflineProvider {
       this.isLoadedFromStore = true;
       // Content the app put in the doc before attaching never passed through an update event.
       if (hadContent) this.persist(Y.encodeStateAsUpdate(this.doc));
-      if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+      if (this.isCompactionDue) await this.compact();
     } catch (error) {
       this.closeStore();
       if (error instanceof LocalStoreError && error.code === "unreadable") {
@@ -586,7 +588,7 @@ export class OfflineProvider {
       await this.recoverFromWriteFailure(store, error);
       return;
     }
-    if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+    if (this.isCompactionDue) await this.compact();
     else this.scheduleIdleCompaction();
   }
 
@@ -617,6 +619,7 @@ export class OfflineProvider {
       return false;
     }
     this.recordCount = 1;
+    this.recordsAfterCompaction = 1;
     this.isLocalCopyBehind = false;
     this.wholeStateFailures = 0;
     this.clearStorageError();
@@ -645,6 +648,7 @@ export class OfflineProvider {
     try {
       await this.store.compact();
       this.recordCount = await this.store.recordCount();
+      this.recordsAfterCompaction = this.recordCount;
     } catch (error) {
       if (error instanceof LocalStoreError && error.code === "cleared") this.onLocalCopyCleared();
       // Otherwise the records are untouched; the next compaction tries again.
@@ -684,10 +688,15 @@ export class OfflineProvider {
   private scheduleIdleCompaction(): void {
     clearTimeout(this.idleTimer);
     if (this.isDestroyed) return;
-    if (this.recordCount <= 1) return;
+    if (this.recordCount <= Math.max(1, this.recordsAfterCompaction)) return;
     this.idleTimer = setTimeout(() => {
       this.writes = this.writes.then(() => this.compact());
     }, this.options.compactWhenIdleMs ?? 10_000);
+  }
+
+  /** `compactAfterUpdates` records were added since the last compaction (or since loading). */
+  private get isCompactionDue(): boolean {
+    return this.recordCount - this.recordsAfterCompaction >= this.compactAfterUpdates;
   }
 
   private get compactAfterUpdates(): number {
