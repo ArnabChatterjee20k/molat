@@ -13,7 +13,7 @@ Buy these **today**: <!-- b:p1 -->
 - [x] Eggs <!-- b:i2/p3 -->
 ```
 
-`toMarkdown(doc, { ids: true })` writes this; `fromMarkdown(text, schema)` reads it back to the same
+`toMarkdown(doc, { ids: true })` writes this; `fromMarkdown(text, schema)` reads it back (as a `Result`) to the same
 document, ids included. Without `ids`, the output is plain Markdown.
 
 ## 1. Block ids
@@ -127,6 +127,10 @@ The opening comment holds the type (`A-Z a-z 0-9 _ . : -`), the id path and the 
 content is plain multi-line text (code, math) puts it in a fence between the comments, so its
 newlines stay newlines. Atom blocks use the self-closing form.
 
+An opener pairs with the nearest following close of the same type that no inner opener has
+claimed, as brackets do. An opener with no close reads as the self-closing form: it never takes
+in the blocks after it.
+
 JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
 plus `&#32;` for a leading or trailing space.
 
@@ -155,6 +159,33 @@ shading, so it is dropped), monospace font → code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
 the document, and comments, `<style>` and Office tags are dropped.
 
-Both readers drop any link, image or other `href`/`src` with a `javascript:` or `vbscript:` URL (or a
-`data:` URL that is not an image), whether it came from a tag, `data-attrs` or fallback JSON. Whitespace collapses as in a browser unless the HTML came from `toHTML` (it has
-`data-block-id`), in which case it is kept exactly.
+A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
+from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
+as lower-case `#rrggbb` (or `#rrggbbaa`). White and fully transparent backgrounds are no highlight.
+
+Whitespace collapses as in a browser unless the HTML came from `toHTML` (it has `data-block-id`), in
+which case it is kept exactly.
+
+## 7. URLs
+
+URLs are checked against an allowlist, the same one as `isSafeLinkUrl` / `isSafeImageUrl` in
+`@molat/engine`. Links (`href`, `url`): http, https, mailto, tel or relative. Images (`src`): http,
+https, blob, relative, or a base64 `data:image/` URL of a raster type (png, jpeg, gif, webp, avif;
+never SVG). Control characters and whitespace are ignored when reading the scheme. The schema can't
+mark an attr as a URL yet, so the attrs checked are those named `href`, `url` and `src` on any block,
+mark or atom.
+
+- Readers drop what fails, wherever it came from (a tag, `data-attrs` or fallback JSON): a mark
+  (its text stays), an atom, or a block.
+- Writers (`toMarkdown`, `toHTML`) drop the same things first, so their output is safe for a
+  document that never went through a reader.
+- `validateDoc` reports each one as `unsafe_url`.
+
+So `ftp:`, `file:` and `blob:` links come out as plain text.
+
+## 8. Limits
+
+Readers return `Result<Doc>` and never throw. Input that nests more than 200 levels (Markdown
+blocks, fallback blocks or HTML elements) fails with `too_deep`; `validateDoc` reports a
+`too_deep` problem at the block where it stops checking. Reading takes time linear in the input
+apart from the Markdown parser itself.
