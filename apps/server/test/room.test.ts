@@ -1,0 +1,205 @@
+import * as encoding from "lib0/encoding";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import type { Access } from "../src/auth.ts";
+import { createMetrics } from "../src/metrics.ts";
+import { closeCode, messageType, Room, type Peer } from "../src/room.ts";
+import { createMemoryStore } from "./collab-client.ts";
+
+const options = { flushIntervalMs: 0, compactAfterUpdates: 1000 };
+
+function fakePeer(access: Access, actor = "alice") {
+  const peer = {
+    authorization: { actor, access },
+    sent: [] as Uint8Array[],
+    closedWith: null as { code: number; reason: string } | null,
+    send(message: Uint8Array) {
+      peer.sent.push(message);
+    },
+    close(code: number, reason: string) {
+      peer.closedWith = { code, reason };
+    },
+  } satisfies Peer & Record<string, unknown>;
+  return peer;
+}
+
+function updateMessage(update: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.sync);
+  syncProtocol.writeUpdate(encoder, update);
+  return encoding.toUint8Array(encoder);
+}
+
+function textEdit(text: string): Uint8Array {
+  const doc = new Y.Doc();
+  doc.getText("body").insert(0, text);
+  return Y.encodeStateAsUpdate(doc);
+}
+
+function presenceMessage(clientId: number, state: object): Uint8Array {
+  const doc = new Y.Doc();
+  doc.clientID = clientId;
+  const awareness = new awarenessProtocol.Awareness(doc);
+  awareness.setLocalState(state);
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.awareness);
+  encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(awareness, [clientId]));
+  awareness.destroy();
+  return encoding.toUint8Array(encoder);
+}
+
+describe("Room", () => {
+  it("applies an editor's update, relays it to the other peers and persists it", async () => {
+    const store = createMemoryStore();
+    const room = await Room.load("doc", store, options, createMetrics());
+    const editor = fakePeer("edit");
+    const viewer = fakePeer("read", "bob");
+    room.join(editor);
+    room.join(viewer);
+    const sentBefore = editor.sent.length;
+
+    room.receive(editor, updateMessage(textEdit("hello")));
+
+    expect(room.doc.getText("body").toString()).toBe("hello");
+    expect(viewer.sent.length).toBe(2);
+    expect(editor.sent.length).toBe(sentBefore);
+    await room.flush();
+    expect(store.documents.get("doc")?.updates).toHaveLength(1);
+  });
+
+  it("closes a read-only peer that sends a change and leaves the document untouched", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    for (const access of ["read", "comment", "suggest"] as const) {
+      const peer = fakePeer(access);
+      room.join(peer);
+      room.receive(peer, updateMessage(textEdit("sneaky")));
+      expect(peer.closedWith?.code).toBe(closeCode.readOnly);
+    }
+    expect(room.doc.getText("body").toString()).toBe("");
+    expect(metrics.messagesRejected.get("read-only")).toBe(3);
+  });
+
+  it("lets a read-only peer complete the sync handshake with an empty update", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const viewer = fakePeer("read");
+    room.join(viewer);
+    room.receive(viewer, updateMessage(Y.encodeStateAsUpdate(new Y.Doc())));
+    expect(viewer.closedWith).toBeNull();
+  });
+
+  it("closes a peer that sends a malformed message", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const peer = fakePeer("edit");
+    room.join(peer);
+    room.receive(peer, new Uint8Array([messageType.sync, syncProtocol.messageYjsUpdate, 200, 1]));
+    expect(peer.closedWith?.code).toBe(closeCode.malformedMessage);
+    const other = fakePeer("edit");
+    room.join(other);
+    room.receive(other, new Uint8Array([42]));
+    expect(other.closedWith?.code).toBe(closeCode.malformedMessage);
+  });
+
+  it("keeps presence client ids with the actor that claimed them, and clears them when the peer leaves", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer("read", "alice");
+    const mallory = fakePeer("edit", "mallory");
+    room.join(alice);
+    room.join(mallory);
+    room.receive(alice, presenceMessage(7, { name: "Alice" }));
+    room.receive(mallory, presenceMessage(7, { name: "Not Alice" }));
+    expect(room.awareness.getStates().get(7)).toEqual({ name: "Alice" });
+
+    room.leave(alice);
+    expect(room.awareness.getStates().has(7)).toBe(false);
+  });
+
+  it("refuses a presence update with a malformed state before applying any of it", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const peer = fakePeer("edit");
+    room.join(peer);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.awareness);
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, 2);
+    for (const [id, state] of [[1, "{}"], [2, "{not json"]] as const) {
+      encoding.writeVarUint(update, id);
+      encoding.writeVarUint(update, 1);
+      encoding.writeVarString(update, state);
+    }
+    encoding.writeVarUint8Array(encoder, encoding.toUint8Array(update));
+    room.receive(peer, encoding.toUint8Array(encoder));
+    expect(peer.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(room.awareness.getStates().size).toBe(0);
+  });
+
+  it("batches updates into one row, snapshots on close, and reloads to the same state", async () => {
+    const store = createMemoryStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(textEdit("one ")));
+    room.receive(editor, updateMessage(textEdit("two")));
+    await room.flush();
+    expect(store.documents.get("doc")?.updates).toHaveLength(1);
+    const expected = room.doc.getText("body").toString();
+
+    room.leave(editor);
+    await room.close();
+    expect(store.snapshotsWritten).toBe(1);
+    expect(store.documents.get("doc")?.updates).toHaveLength(0);
+
+    const reloaded = await Room.load("doc", store, options, createMetrics());
+    expect(reloaded.doc.getText("body").toString()).toBe(expected);
+    await reloaded.close();
+    expect(store.snapshotsWritten).toBe(1);
+  });
+
+  it("compacts once enough update rows pile up, and loads snapshot plus later updates", async () => {
+    const store = createMemoryStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 2 }, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    for (const word of ["a", "b", "c"]) {
+      room.receive(editor, updateMessage(textEdit(word)));
+      await room.flush();
+    }
+    const stored = store.documents.get("doc")!;
+    expect(store.snapshotsWritten).toBe(1);
+    expect(stored.snapshot).not.toBeNull();
+    expect(stored.updates).toHaveLength(1);
+
+    const reloaded = await Room.load("doc", store, options, createMetrics());
+    expect(Y.encodeStateVector(reloaded.doc)).toEqual(Y.encodeStateVector(room.doc));
+    expect(reloaded.doc.getText("body").toString()).toBe(room.doc.getText("body").toString());
+  });
+
+  it("keeps a batch that failed to persist and writes it on the next flush", async () => {
+    const store = createMemoryStore();
+    const metrics = createMetrics();
+    let failNext = true;
+    const flaky = {
+      ...store,
+      async appendUpdate(documentId: string, update: Uint8Array) {
+        if (failNext) {
+          failNext = false;
+          throw new Error("database unavailable");
+        }
+        return store.appendUpdate(documentId, update);
+      },
+    };
+    const room = await Room.load("doc", flaky, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(textEdit("kept")));
+    await expect(room.flush()).rejects.toThrow("database unavailable");
+    await room.flush();
+    expect(metrics.persistFailures).toBe(1);
+    const reloaded = await Room.load("doc", store, options, createMetrics());
+    expect(reloaded.doc.getText("body").toString()).toBe("kept");
+    room.leave(editor);
+    await room.close();
+  });
+});

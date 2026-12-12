@@ -1,0 +1,285 @@
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import * as awarenessProtocol from "y-protocols/awareness";
+import * as syncProtocol from "y-protocols/sync";
+import * as Y from "yjs";
+import { canEdit, type Authorization } from "./auth.ts";
+import type { DocumentStore } from "./document-store.ts";
+import { logEvent } from "./log.ts";
+import { countRejection, type Metrics } from "./metrics.ts";
+
+/** Message types on the wire: a varUint tag, then the y-protocols payload. */
+export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
+
+/** WebSocket close codes the server uses, besides the standard ones. */
+export const closeCode = {
+  malformedMessage: 4400,
+  authorizationExpired: 4401,
+  readOnly: 4403,
+} as const;
+
+/** One connected client, as a room sees it. The server adapts a WebSocket to this. */
+export interface Peer {
+  readonly authorization: Authorization;
+  send(message: Uint8Array): void;
+  close(code: number, reason: string): void;
+}
+
+export interface RoomOptions {
+  /** How long updates are batched before one row is written. 0 writes on the next tick. */
+  flushIntervalMs: number;
+  /** Write a snapshot once this many update rows have piled up since the last one. */
+  compactAfterUpdates: number;
+}
+
+/** The live, in-memory copy of one document, shared by every client connected to it. */
+export class Room {
+  readonly documentId: string;
+  readonly doc: Y.Doc;
+  readonly awareness: awarenessProtocol.Awareness;
+  private readonly store: DocumentStore;
+  private readonly options: RoomOptions;
+  private readonly metrics: Metrics;
+  /** Each peer and the awareness client ids it controls. */
+  private readonly peers = new Map<Peer, Set<number>>();
+  private readonly awarenessOwners = new Map<number, Peer>();
+  private pendingUpdates: Uint8Array[] = [];
+  private flushTimer: NodeJS.Timeout | undefined;
+  /** Store writes for this document, run one at a time. */
+  private storeQueue: Promise<void> = Promise.resolve();
+  private updatesSinceSnapshot: number;
+  private isClosed = false;
+
+  static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
+    const stored = await store.load(documentId);
+    const doc = new Y.Doc();
+    if (stored.snapshot) Y.applyUpdate(doc, stored.snapshot);
+    for (const update of stored.updates) Y.applyUpdate(doc, update);
+    return new Room(documentId, doc, store, options, metrics, stored.updates.length);
+  }
+
+  private constructor(
+    documentId: string,
+    doc: Y.Doc,
+    store: DocumentStore,
+    options: RoomOptions,
+    metrics: Metrics,
+    updatesSinceSnapshot: number,
+  ) {
+    this.documentId = documentId;
+    this.doc = doc;
+    this.store = store;
+    this.options = options;
+    this.metrics = metrics;
+    this.updatesSinceSnapshot = updatesSinceSnapshot;
+    this.awareness = new awarenessProtocol.Awareness(doc);
+    this.awareness.setLocalState(null);
+    doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
+    this.awareness.on("update", (change: AwarenessChange) => this.onAwarenessUpdate(change));
+  }
+
+  get peerCount(): number {
+    return this.peers.size;
+  }
+
+  /** Adds a peer and starts the sync handshake: our state vector, then everyone's presence. */
+  join(peer: Peer): void {
+    if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
+    this.peers.set(peer, new Set());
+    const sync = encoding.createEncoder();
+    encoding.writeVarUint(sync, messageType.sync);
+    syncProtocol.writeSyncStep1(sync, this.doc);
+    peer.send(encoding.toUint8Array(sync));
+    const present = [...this.awareness.getStates().keys()];
+    if (present.length > 0) peer.send(this.awarenessMessage(present));
+  }
+
+  /** Removes a peer and its presence. Safe to call twice. */
+  leave(peer: Peer): void {
+    const clientIds = this.peers.get(peer);
+    if (!clientIds) return;
+    this.peers.delete(peer);
+    for (const id of clientIds) this.awarenessOwners.delete(id);
+    if (clientIds.size > 0) awarenessProtocol.removeAwarenessStates(this.awareness, [...clientIds], null);
+  }
+
+  /** Handles one binary message from a peer. Refused messages close the peer's connection. */
+  receive(peer: Peer, message: Uint8Array): void {
+    if (this.isClosed || !this.peers.has(peer)) return;
+    try {
+      const decoder = decoding.createDecoder(message);
+      const type = decoding.readVarUint(decoder);
+      if (type === messageType.sync) this.receiveSync(peer, decoder);
+      else if (type === messageType.awareness) this.receiveAwareness(peer, decoding.readVarUint8Array(decoder));
+      else if (type === messageType.queryAwareness) peer.send(this.awarenessMessage([...this.awareness.getStates().keys()]));
+      else this.refuse(peer, "unknown-message-type", closeCode.malformedMessage);
+    } catch {
+      this.refuse(peer, "malformed-message", closeCode.malformedMessage);
+    }
+  }
+
+  /** Writes pending updates to the store, and a snapshot when enough have piled up. */
+  async flush(): Promise<void> {
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    if (this.pendingUpdates.length === 0) return this.storeQueue;
+    const updates = this.pendingUpdates;
+    this.pendingUpdates = [];
+    const batch = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    try {
+      await this.enqueue(() => this.store.appendUpdate(this.documentId, batch));
+    } catch (error) {
+      // Keep the batch so the next flush retries it; clients still hold the edits too.
+      this.pendingUpdates.unshift(batch);
+      this.metrics.persistFailures += 1;
+      logEvent("error", "update.persist_failed", { documentId: this.documentId, error });
+      if (!this.isClosed) this.scheduleFlush();
+      throw error;
+    }
+    this.metrics.updatesPersisted += 1;
+    this.updatesSinceSnapshot += 1;
+    if (this.updatesSinceSnapshot >= this.options.compactAfterUpdates) await this.compact();
+  }
+
+  /** Flushes, writes a final snapshot if anything changed since the last one, and frees the document. */
+  async close(): Promise<void> {
+    if (this.isClosed) return;
+    this.isClosed = true;
+    try {
+      await this.flush();
+      if (this.updatesSinceSnapshot > 0) await this.compact();
+    } finally {
+      clearTimeout(this.flushTimer);
+      this.awareness.destroy();
+      this.doc.destroy();
+    }
+  }
+
+  private receiveSync(peer: Peer, decoder: decoding.Decoder): void {
+    const syncType = decoding.readVarUint(decoder);
+    if (syncType === syncProtocol.messageYjsSyncStep1) {
+      const reply = encoding.createEncoder();
+      encoding.writeVarUint(reply, messageType.sync);
+      syncProtocol.writeSyncStep2(reply, this.doc, decoding.readVarUint8Array(decoder));
+      peer.send(encoding.toUint8Array(reply));
+      return;
+    }
+    if (syncType !== syncProtocol.messageYjsSyncStep2 && syncType !== syncProtocol.messageYjsUpdate) {
+      this.refuse(peer, "unknown-sync-type", closeCode.malformedMessage);
+      return;
+    }
+    const update = decoding.readVarUint8Array(decoder);
+    if (!canEdit(peer.authorization.access)) {
+      // Read-only clients answer our sync step 1 with an empty update; anything else is a write.
+      if (!isEmptyUpdate(update)) this.refuse(peer, "read-only", closeCode.readOnly);
+      return;
+    }
+    Y.applyUpdate(this.doc, update, peer);
+  }
+
+  private receiveAwareness(peer: Peer, update: Uint8Array): void {
+    const clientIds = awarenessClientIds(update);
+    for (const id of clientIds) {
+      const owner = this.awarenessOwners.get(id);
+      // A client id belongs to the first peer that sends it; another connection of the same actor may take it over.
+      if (owner && owner !== peer && owner.authorization.actor !== peer.authorization.actor) {
+        countRejection(this.metrics, "awareness-not-owned");
+        return;
+      }
+    }
+    const owned = this.peers.get(peer)!;
+    for (const id of clientIds) {
+      const owner = this.awarenessOwners.get(id);
+      if (owner && owner !== peer) this.peers.get(owner)?.delete(id);
+      this.awarenessOwners.set(id, peer);
+      owned.add(id);
+    }
+    awarenessProtocol.applyAwarenessUpdate(this.awareness, update, peer);
+  }
+
+  private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
+    this.metrics.updatesReceived += 1;
+    this.metrics.updateBytesReceived += update.byteLength;
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    syncProtocol.writeUpdate(encoder, update);
+    const message = encoding.toUint8Array(encoder);
+    for (const peer of this.peers.keys()) if (peer !== origin) peer.send(message);
+    this.pendingUpdates.push(update);
+    this.scheduleFlush();
+  }
+
+  private onAwarenessUpdate({ added, updated, removed }: AwarenessChange): void {
+    const changed = added.concat(updated, removed);
+    if (changed.length === 0) return;
+    const message = this.awarenessMessage(changed);
+    for (const peer of this.peers.keys()) peer.send(message);
+  }
+
+  private awarenessMessage(clientIds: number[]): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.awareness);
+    encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(this.awareness, clientIds));
+    return encoding.toUint8Array(encoder);
+  }
+
+  private refuse(peer: Peer, reason: string, code: number): void {
+    countRejection(this.metrics, reason);
+    this.leave(peer);
+    peer.close(code, reason);
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer || this.isClosed) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined;
+      this.flush().catch(() => {});
+    }, this.options.flushIntervalMs);
+  }
+
+  private async compact(): Promise<void> {
+    try {
+      await this.enqueue(async () => {
+        await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc));
+        this.updatesSinceSnapshot = 0;
+      });
+      this.metrics.snapshotsWritten += 1;
+    } catch (error) {
+      // Not fatal: the updates stay in Postgres and the next compaction covers them.
+      this.metrics.persistFailures += 1;
+      logEvent("error", "snapshot.write_failed", { documentId: this.documentId, error });
+    }
+  }
+
+  private enqueue(task: () => Promise<void>): Promise<void> {
+    const run = this.storeQueue.then(task);
+    this.storeQueue = run.catch(() => {});
+    return run;
+  }
+}
+
+interface AwarenessChange {
+  added: number[];
+  updated: number[];
+  removed: number[];
+}
+
+/** True when a Yjs update inserts nothing and deletes nothing. */
+function isEmptyUpdate(update: Uint8Array): boolean {
+  const { structs, ds } = Y.decodeUpdate(update);
+  return structs.length === 0 && ds.clients.size === 0;
+}
+
+/** The client ids an awareness update touches. Throws on malformed input, before anything is applied. */
+function awarenessClientIds(update: Uint8Array): number[] {
+  const decoder = decoding.createDecoder(update);
+  const count = decoding.readVarUint(decoder);
+  const ids: number[] = [];
+  for (let i = 0; i < count; i++) {
+    ids.push(decoding.readVarUint(decoder));
+    decoding.readVarUint(decoder); // clock
+    JSON.parse(decoding.readVarString(decoder)); // the state; parsed here so a bad entry refuses the whole message
+  }
+  if (decoding.hasContent(decoder)) throw new Error("trailing bytes in awareness update");
+  return ids;
+}
