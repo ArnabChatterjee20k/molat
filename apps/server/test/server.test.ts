@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
@@ -272,7 +274,7 @@ describe("createCollabServer", () => {
     expect((await alice.closed).code).toBe(closeCode.authorizationExpired);
   });
 
-  it("closes a connection with 4401 once its authorization can't be confirmed for longer than the maximum", async () => {
+  it("closes with 4503 (retry later) once an authorization can't be confirmed for longer than the maximum, and answers a reconnect 503 while the backend is down", async () => {
     let isBackendDown = false;
     const verify = createTokenAuthorizer(secret);
     const authorize: Authorize = async (given, documentId) => {
@@ -286,7 +288,44 @@ describe("createCollabServer", () => {
     expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 0 });
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 1 });
-    expect(await alice.closed).toEqual({ code: closeCode.authorizationExpired, reason: "authorization unconfirmed" });
+    expect(await alice.closed).toEqual({ code: 4503, reason: "authorization unconfirmed" });
+    // Not a refusal: the client should come back later, so the upgrade says "unavailable", not "server error".
+    expect(await upgradeStatus(`ws://${base}/collab/doc-1`, {}, ["molat", `molat.token.${token("doc-1")}`])).toBe(503);
+    isBackendDown = false;
+    expect(await upgradeStatus(`ws://${base}/collab/doc-1`, {}, ["molat", `molat.token.${token("doc-1")}`])).toBe(101);
+  });
+
+  it("uses 4400–4499 for closes a client shouldn't retry unchanged, and 4500–4599 for those it should retry later", () => {
+    // y-websocket never reconnects after 4400–4499, and treats 4500–4599 as "try again later".
+    const final = [closeCode.malformedMessage, closeCode.authorizationExpired, closeCode.readOnly, closeCode.documentTooLarge];
+    const retryLater = [closeCode.rateLimited, closeCode.unavailable];
+    expect(final.every((code) => code >= 4400 && code < 4500)).toBe(true);
+    expect(retryLater.every((code) => code >= 4500 && code < 4600)).toBe(true);
+    expect({ rateLimited: closeCode.rateLimited, unavailable: closeCode.unavailable }).toEqual({ rateLimited: 4529, unavailable: 4503 });
+    // docs/backend/errors.md lists every code, by name, in its close code table.
+    const docs = readFileSync(fileURLToPath(new URL("../../../docs/backend/errors.md", import.meta.url)), "utf8");
+    const documented = Object.fromEntries(
+      [...docs.matchAll(/^\| `(\d{4})` \| `(\w+)` \|/gm)].map(([, code, name]) => [name!, Number(code)]),
+    );
+    expect(documented).toEqual({ ...closeCode });
+  });
+
+  it("closes with 4529 a client that sends too many messages before its document loads", async () => {
+    const store = createMemoryStore();
+    let finishLoad!: () => void;
+    const loaded = new Promise<void>((resolve) => (finishLoad = resolve));
+    const slow = { ...store, load: async (documentId: string) => (await loaded, store.load(documentId)) };
+    const { base } = await start(slow);
+    const ws = new WebSocket(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    const closed = new Promise<{ code: number; reason: string }>((resolve) => ws.on("close", (code, reason) => resolve({ code, reason: reason.toString() })));
+    await new Promise((resolve) => ws.on("open", resolve));
+    const awareness = new Uint8Array([messageType.awareness, 1, 0]);
+    try {
+      for (let i = 0; i <= 100; i++) ws.send(awareness);
+      expect(await closed).toEqual({ code: 4529, reason: "too many messages before sync" });
+    } finally {
+      finishLoad();
+    }
   });
 
   it("re-checks connections a few at a time, and refuses an empty admin filter unless it says all", async () => {
@@ -371,7 +410,7 @@ describe("createCollabServer", () => {
     expect((await client.closed).code).toBe(1009);
   });
 
-  it("closes a connection that sends messages faster than its rate limit with 4429, and counts it", async () => {
+  it("closes a connection that sends messages faster than its rate limit with 4529, and counts it", async () => {
     const { base } = await start(createMemoryStore(), 64 * 1024, { messageRate: { perSecond: 1, burst: 10 } });
     const client = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
     await client.synced;
@@ -380,7 +419,7 @@ describe("createCollabServer", () => {
     expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="messages"} 1');
   });
 
-  it("closes a connection that sends more bytes than its rate limit with 4429", async () => {
+  it("closes a connection that sends more bytes than its rate limit with 4529", async () => {
     const { base } = await start(createMemoryStore(), 8 * 1024, { byteRate: { perSecond: 1024, burst: 8 * 1024 } });
     const client = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
     await client.synced;
@@ -389,7 +428,7 @@ describe("createCollabServer", () => {
     expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="bytes"} 1');
   });
 
-  it("closes an actor's connections past the per-actor cap with 4429, and lets others connect", async () => {
+  it("closes an actor's connections past the per-actor cap with 4529, and lets others connect", async () => {
     const { base } = await start(createMemoryStore(), 64 * 1024, { maxConnectionsPerActor: 2 });
     const first = new TestClient(`ws://${base}/collab/doc-1?token=${token("*")}`);
     const second = new TestClient(`ws://${base}/collab/doc-2?token=${token("*")}`);

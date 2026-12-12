@@ -12,15 +12,22 @@ import { countLimitHit, countRejection, type Metrics } from "./metrics.ts";
 /** Message types on the wire: a varUint tag, then the y-protocols payload. */
 export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
 
-/** WebSocket close codes the server uses, besides the standard ones. */
+/**
+ * WebSocket close codes the server uses, besides the standard ones. 4400–4499: don't retry without a change (a new
+ * token, other access, a smaller edit); y-websocket never reconnects after these. 4500–4599: retry later, with backoff.
+ */
 export const closeCode = {
   malformedMessage: 4400,
+  /** The token expired or was revoked: reconnect once with a fresh token, then stop. */
   authorizationExpired: 4401,
+  /** Read access only: reconnect read-only. */
   readOnly: 4403,
   /** The change would grow the document past its size limit. Retrying it won't help. */
   documentTooLarge: 4413,
+  /** The server can't serve the connection now (it can't reach its auth backend): reconnect later. */
+  unavailable: 4503,
   /** Too many messages, bytes or connections: back off before reconnecting. */
-  rateLimited: 4429,
+  rateLimited: 4529,
 } as const;
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
@@ -546,7 +553,7 @@ export class Room {
     return true;
   }
 
-  /** Charges work done for a peer's request to its byte allowance; closes the peer with 4429 when it runs out. */
+  /** Charges work done for a peer's request to its byte allowance; closes the peer with 4529 when it runs out. */
   private charge(peer: Peer, bytes: number): boolean {
     if (!peer.takeReplyBytes || peer.takeReplyBytes(bytes)) return true;
     countLimitHit(this.metrics, "bytes");

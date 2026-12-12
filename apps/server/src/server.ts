@@ -21,9 +21,9 @@ export interface CollabServerOptions extends RoomOptions {
   maxMessageBytes: number;
   /** How often idle connections are pinged; a connection that misses one pong is dropped. */
   heartbeatIntervalMs?: number;
-  /** Messages one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.messageRate`. */
+  /** Messages one connection may send. Past it the connection is closed with 4529. Default `defaultLimits.messageRate`. */
   messageRate?: Rate;
-  /** Message bytes one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.byteRate`. */
+  /** Message bytes one connection may send. Past it the connection is closed with 4529. Default `defaultLimits.byteRate`. */
   byteRate?: Rate;
   /**
    * Sync replies computed from the document, per actor across its connections. Past it the actor's clients get the
@@ -41,7 +41,7 @@ export interface CollabServerOptions extends RoomOptions {
   roomIdleMs?: number;
   /** Most documents kept loaded with no connection, across the server; past it the longest idle closes. Default 1000. */
   maxIdleRooms?: number;
-  /** Open connections one actor may hold on this server. Past it a new one is closed with 4429. */
+  /** Open connections one actor may hold on this server. Past it a new one is closed with 4529. */
   maxConnectionsPerActor?: number;
   /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
   metricsToken?: string;
@@ -57,7 +57,7 @@ export interface CollabServerOptions extends RoomOptions {
   reauthorizeTimeoutMs?: number;
   /**
    * How long a connection stays open while its re-authorization keeps failing (the auth backend is down), counted
-   * from its last successful check; past it the connection is closed with 4401. 0 keeps it open. Default 15 min.
+   * from its last successful check; past it the connection is closed with 4503. 0 keeps it open. Default 15 min.
    */
   reauthorizeMaxStaleMs?: number;
   /** When set, `POST /admin/reauthorize` is served to requests with `Authorization: Bearer <adminToken>`. */
@@ -266,7 +266,14 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     const token = headerToken ?? queryToken;
     const isQueryToken = (headerToken ?? null) === null && queryToken !== null;
     if (!token) return refuseUpgrade(socket, 401);
-    const authorization = await authorize(token, documentId);
+    let authorization: Authorization | null;
+    try {
+      authorization = await authorize(token, documentId);
+    } catch (error) {
+      // The auth backend is unreachable: not a refusal, so the client retries later.
+      logEvent("warn", "connection.authorize_failed", { documentId, error });
+      return refuseUpgrade(socket, 503);
+    }
     if (!authorization || isExpired(authorization)) return refuseUpgrade(socket, 401);
     if (isShuttingDown) return refuseUpgrade(socket, 503);
     if (socket.destroyed) return;
@@ -367,7 +374,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         if (!isOpen || isClosing) return "failed";
         if (reauthorizeMaxStaleMs > 0 && performance.now() - confirmedAt > reauthorizeMaxStaleMs) {
           metrics.authorizationsRevoked += 1;
-          closeConnection(closeCode.authorizationExpired, "authorization unconfirmed");
+          closeConnection(closeCode.unavailable, "authorization unconfirmed");
           return "revoked";
         }
         return "failed";
@@ -415,7 +422,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       if (room) return room.receive(peer, message);
       if (waiting.length >= maxMessagesWhileLoading) {
         countRejection(metrics, "too-many-messages");
-        return closeConnection(1008, "too many messages before sync");
+        return closeConnection(closeCode.rateLimited, "too many messages before sync");
       }
       waiting.push(message);
     });
