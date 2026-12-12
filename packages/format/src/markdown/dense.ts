@@ -141,8 +141,24 @@ const notText = new Set(["linePrefix", "blockQuotePrefix", "listItemIndent", "ta
 /** One paragraph, heading or table cell's text, as micromark's inline reader sees it. */
 interface InlineText {
   body: string;
-  /** For each character of `body`, its offset in the document. */
-  sourceOf: number[];
+  /**
+   * Where each piece of `body` came from: piece `i` starts at `bodyStarts[i]` in `body` and at
+   * `sourceStarts[i]` in the document, and runs on unbroken to the next piece.
+   */
+  bodyStarts: number[];
+  sourceStarts: number[];
+}
+
+/** The document offset of `body[at]`. */
+function sourceOf({ bodyStarts, sourceStarts }: InlineText, at: number): number {
+  let low = 0;
+  let high = bodyStarts.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (bodyStarts[mid]! <= at) low = mid;
+    else high = mid - 1;
+  }
+  return sourceStarts[low]! + at - bodyStarts[low]!;
 }
 
 /**
@@ -161,6 +177,10 @@ function readBlockText(text: string): { units: InlineText[][]; hasDefinitions: b
   // of a paragraph stays one `data` token instead of one per character a construct could start at.
   const { text: inline } = parser.constructs;
   parser.constructs.text = { [-5]: inline[-5], [-4]: inline[-4], [-3]: inline[-3] };
+  // Nor is the text of a paragraph, heading or table cell read at all: each line of it stays the one
+  // `chunkText` token the flow and content readers made, instead of going through the text reader
+  // character by character. Its line prefixes are dropped below, as the text reader would.
+  for (const kind of ["flow", "content"] as const) parser[kind] = withoutText(parser[kind]);
   const events = withLinearEdits(() => postprocess(parser.document().write(preprocess()(text, undefined, true))));
   const units: InlineText[][] = [];
   let row: InlineText[] | undefined;
@@ -179,22 +199,48 @@ function readBlockText(text: string): { units: InlineText[][]; hasDefinitions: b
     if (token.type === "definition") hasDefinitions = true;
     if (collecting) {
       if (depth === collecting.depth && !notText.has(token.type)) {
-        collecting.into.body += text.slice(start, end);
-        for (let i = start; i < end; i++) collecting.into.sourceOf.push(i);
+        const { into } = collecting;
+        let from = start;
+        // After a line ending, the text reader reads spaces and tabs as a line prefix, not text.
+        if (/[\n\r]$/.test(into.body)) while (from < end && (text[from] === " " || text[from] === "\t")) from++;
+        if (from < end) {
+          into.bodyStarts.push(into.body.length);
+          into.sourceStarts.push(from);
+          into.body += text.slice(from, end);
+        }
       }
     } else if (token.type === "paragraph" || token.type === "atxHeadingText" || token.type === "setextHeadingText") {
-      const into: InlineText = { body: "", sourceOf: [] };
+      const into: InlineText = { body: "", bodyStarts: [], sourceStarts: [] };
       units.push([into]);
       collecting = { depth: depth + 1, into };
     } else if (token.type === "tableRow") units.push((row = []));
     else if (token.type === "tableContent" && row) {
-      const into: InlineText = { body: "", sourceOf: [] };
+      const into: InlineText = { body: "", bodyStarts: [], sourceStarts: [] };
       row.push(into);
       collecting = { depth: depth + 1, into };
     }
     depth++;
   }
   return { units, hasDefinitions };
+}
+
+type Creator = ReturnType<typeof parse>["flow"];
+
+/**
+ * `create`, with the tokenizers it makes leaving the text of what they read untokenized: once one
+ * has read to the end, its tokens lose their `text` content type, so postprocess passes them by.
+ */
+function withoutText(create: Creator): Creator {
+  return (from) => {
+    const tokenizer = create(from);
+    const write = tokenizer.write;
+    tokenizer.write = (slice) => {
+      const events = write(slice);
+      for (const [kind, token] of events) if (kind === "enter" && token.contentType === "text") token.contentType = undefined;
+      return events;
+    };
+    return tokenizer;
+  };
 }
 
 // CommonMark's open and closing tag and autolink grammar, used to find where HTML a paragraph holds
@@ -325,11 +371,14 @@ export const tagMark = "\u2E2E";
  * Look-alikes the input wrote are text; one may share its last character with a real stand-in.
  */
 export function* setAsideTagsIn(text: string, tags: ReadonlyMap<string, string>): Generator<{ start: number; end: number; tag: string }> {
-  const standIn = /\u2E2E[\u{F0000}-\u{10FFFF}]\u2E2E/gu;
-  for (let match = standIn.exec(text); match; match = standIn.exec(text)) {
-    const tag = tags.get(match[0]);
-    if (tag === undefined) standIn.lastIndex = match.index + 1;
-    else yield { start: match.index, end: standIn.lastIndex, tag };
+  // A stand-in is tagMark, one private-use character (a surrogate pair) and tagMark: 4 code units.
+  for (let at = text.indexOf(tagMark); at !== -1; ) {
+    const tag = text[at + 3] === tagMark ? tags.get(text.slice(at, at + 4)) : undefined;
+    if (tag === undefined) at = text.indexOf(tagMark, at + 1);
+    else {
+      yield { start: at, end: at + 4, tag };
+      at = text.indexOf(tagMark, at + 4);
+    }
   }
 }
 
@@ -355,32 +404,43 @@ export function escapeDenseMarkdown(text: string, always = false, setAsideTags =
   if (!always && !mayBeDense(text)) return { text, tags };
   const { units, hasDefinitions } = readBlockText(text);
   const edits: { at: number; end: number; insert: string }[] = [];
+  const standInOf = new Map<string, string>();
   const standIns = setAsideTags && !hasDefinitions ? unusedCodePoints(text) : undefined;
   for (const unit of units) {
     const delimiters: number[] = [];
-    for (const { body, sourceOf } of unit) {
+    for (const piece of unit) {
+      const { body } = piece;
       const found: number[] = [];
       const unitDelimiters: number[] = [];
       const unitTags: { start: number; end: number }[] = [];
       scanText(body, found, unitDelimiters, standIns ? unitTags : undefined);
-      for (const at of found) edits.push({ at: sourceOf[at]!, end: sourceOf[at]!, insert: "\\" });
-      for (const at of unitDelimiters) delimiters.push(sourceOf[at]!);
+      for (const at of found) {
+        const offset = sourceOf(piece, at);
+        edits.push({ at: offset, end: offset, insert: "\\" });
+      }
+      for (const at of unitDelimiters) delimiters.push(sourceOf(piece, at));
       if (unitTags.length <= cheapOpeners) continue;
       for (const { start, end } of unitTags) {
-        const from = sourceOf[start]!;
+        const from = sourceOf(piece, start);
         // A tag split by a container prefix (`> ` in a blockquote) stays.
-        if (sourceOf[end - 1]! - from !== end - 1 - start) continue;
-        const codePoint = standIns!();
-        if (codePoint === undefined) break;
-        const standIn = tagMark + String.fromCodePoint(codePoint) + tagMark;
-        tags.set(standIn, text.slice(from, from + end - start));
+        if (sourceOf(piece, end - 1) - from !== end - 1 - start) continue;
+        const tag = text.slice(from, from + end - start);
+        // The same tag written again shares its stand-in.
+        let standIn = standInOf.get(tag);
+        if (standIn === undefined) {
+          const codePoint = standIns!();
+          if (codePoint === undefined) break;
+          standIn = tagMark + String.fromCodePoint(codePoint) + tagMark;
+          standInOf.set(tag, standIn);
+          tags.set(standIn, tag);
+        }
         edits.push({ at: from, end: from + end - start, insert: standIn });
       }
     }
     if (delimiters.length > maxDelimiters) for (const offset of delimiters) edits.push({ at: offset, end: offset, insert: "\\" });
   }
   if (!edits.length) return { text, tags };
-  edits.sort((a, b) => a.at - b.at);
+  if (edits.some((edit, i) => i > 0 && edit.at < edits[i - 1]!.at)) edits.sort((a, b) => a.at - b.at);
   let out = "";
   let from = 0;
   for (const { at, end, insert } of edits) {
