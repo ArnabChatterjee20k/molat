@@ -61,8 +61,23 @@ export function wellFormed(text: string): string {
 }
 
 /**
- * `op` with every block id, type, mark type and text well-formed (see `wellFormed`), as Yjs
- * stores them. Lengths don't change, so offsets still hold. Attrs are left to `readPeerAttrs`.
+ * `text` well-formed except for a low surrogate that starts it or a high surrogate that ends it:
+ * those may pair with a neighbouring insert in the same batch, so the binding settles them once
+ * the batch is written (see `isLoneInStore`).
+ */
+export function wellFormedInside(text: string): string {
+  return text.replace(loneSurrogate, (half: string, at: number) =>
+    (at === 0 && isLowSurrogate(half.charCodeAt(0))) || (at === text.length - 1 && isHighSurrogate(half.charCodeAt(0))) ? half : "\uFFFD",
+  );
+}
+
+export const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
+export const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
+
+/**
+ * `op` with every block id, type and mark type well-formed (see `wellFormed`), as Yjs stores
+ * them, and its text well-formed inside each inline (see `wellFormedInside`). Lengths don't
+ * change, so offsets still hold. Attrs are left to `readPeerAttrs`.
  */
 export function wellFormedOperation(op: Operation): Operation {
   switch (op.type) {
@@ -99,7 +114,7 @@ function wellFormedMark(mark: Mark): Mark {
 
 function wellFormedInline(inline: Inline): Inline {
   const marks = inline.marks === undefined ? {} : { marks: inline.marks.map(wellFormedMark) };
-  return "text" in inline ? { ...inline, text: wellFormed(inline.text), ...marks } : { ...inline, type: wellFormed(inline.type), ...marks };
+  return "text" in inline ? { ...inline, text: wellFormedInside(inline.text), ...marks } : { ...inline, type: wellFormed(inline.type), ...marks };
 }
 
 /** Written with an explicit stack, so any nesting depth works. */
