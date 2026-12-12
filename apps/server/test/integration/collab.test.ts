@@ -1,0 +1,145 @@
+// Runs against real Postgres and MinIO. Start them with deploy/compose, then set MOLAT_TEST_DATABASE_URL
+// (and MOLAT_TEST_S3_* if not using the compose defaults). Skipped when MOLAT_TEST_DATABASE_URL is unset.
+import { randomUUID } from "node:crypto";
+import { HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import postgres, { type Sql } from "postgres";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { createTokenAuthorizer, signToken, type Access } from "../../src/auth.ts";
+import { createPersistentStore, migrate, snapshotKey } from "../../src/persistent-store.ts";
+import { createCollabServer, type CollabServer } from "../../src/server.ts";
+import { TestClient, waitFor } from "../collab-client.ts";
+
+const env = process.env;
+const databaseUrl = env.MOLAT_TEST_DATABASE_URL;
+const bucket = env.MOLAT_TEST_S3_BUCKET ?? "molat";
+const secret = "integration-secret-integration-secret";
+
+describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => {
+  let sql: Sql;
+  let s3: S3Client;
+  const servers: CollabServer[] = [];
+
+  beforeAll(async () => {
+    sql = postgres(databaseUrl!, { onnotice: () => {} });
+    s3 = new S3Client({
+      endpoint: env.MOLAT_TEST_S3_ENDPOINT ?? "http://127.0.0.1:9000",
+      region: "us-east-1",
+      forcePathStyle: true,
+      credentials: {
+        accessKeyId: env.MOLAT_TEST_S3_ACCESS_KEY_ID ?? "molat",
+        secretAccessKey: env.MOLAT_TEST_S3_SECRET_ACCESS_KEY ?? "molat-dev-password",
+      },
+    });
+    await migrate(sql);
+  });
+
+  afterAll(async () => {
+    await Promise.all(servers.map((server) => server.close()));
+    await sql?.end();
+    s3?.destroy();
+  });
+
+  async function startServer(): Promise<{ server: CollabServer; base: string }> {
+    const server = createCollabServer({
+      store: createPersistentStore(sql, s3, bucket),
+      authorize: createTokenAuthorizer(secret),
+      maxMessageBytes: 1024 * 1024,
+      flushIntervalMs: 20,
+      compactAfterUpdates: 3,
+    });
+    servers.push(server);
+    const { port } = await server.listen(0, "127.0.0.1");
+    return { server, base: `ws://127.0.0.1:${port}` };
+  }
+
+  function connect(base: string, documentId: string, actor: string, access: Access = "edit"): TestClient {
+    const token = signToken(secret, { sub: actor, doc: documentId, access, exp: Math.floor(Date.now() / 1000) + 300 });
+    return new TestClient(`${base}/collab/${documentId}?token=${token}`);
+  }
+
+  async function snapshotVersion(documentId: string): Promise<number | null> {
+    const [row] = await sql<{ snapshot_version: number | null }[]>`select snapshot_version from documents where id = ${documentId}`;
+    return row?.snapshot_version ?? null;
+  }
+
+  /** Polls an async check for up to 5 s. */
+  async function eventually(check: () => Promise<boolean>): Promise<boolean> {
+    for (const deadline = Date.now() + 5000; Date.now() < deadline; ) {
+      if (await check()) return true;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    return false;
+  }
+
+  function contentOf(doc: Y.Doc) {
+    return { body: doc.getText("body").toString(), meta: doc.getMap("meta").toJSON() };
+  }
+
+  it("runs migrations again without changing anything", async () => {
+    expect(await migrate(sql)).toEqual([]);
+  });
+
+  it("converges two editors, then reloads the identical document after a restart", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const first = await startServer();
+    const alice = connect(first.base, documentId, "alice");
+    const bob = connect(first.base, documentId, "bob");
+    await Promise.all([alice.synced, bob.synced]);
+
+    // Concurrent edits from both sides, spread out so several update rows and a snapshot get written.
+    for (let i = 0; i < 6; i++) {
+      alice.doc.getText("body").insert(0, `a${i} `);
+      bob.doc.getText("body").insert(bob.doc.getText("body").length, `b${i} `);
+      bob.doc.getMap("meta").set(`edit-${i}`, "bob");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    await waitFor(() => Buffer.compare(Y.encodeStateVector(alice.doc), Y.encodeStateVector(bob.doc)) === 0);
+    expect(contentOf(alice.doc)).toEqual(contentOf(bob.doc));
+    expect(alice.doc.getText("body").toString()).toMatch(/a5 .*b5 $/);
+    const expected = contentOf(alice.doc);
+    const expectedStateVector = Y.encodeStateVector(alice.doc);
+
+    // compactAfterUpdates is 3, so a snapshot is written while the session is still open.
+    expect(await eventually(async () => (await snapshotVersion(documentId)) !== null)).toBe(true);
+
+    await first.server.close();
+    expect((await alice.closed).code).toBe(1012);
+    expect((await bob.closed).code).toBe(1012);
+
+    const version = await snapshotVersion(documentId);
+    await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, version!) }));
+
+    const second = await startServer();
+    const carol = connect(second.base, documentId, "carol", "read");
+    await carol.synced;
+    expect(contentOf(carol.doc)).toEqual(expected);
+    expect(Y.encodeStateVector(carol.doc)).toEqual(expectedStateVector);
+    await carol.close();
+  });
+
+  it("loads the latest snapshot plus the updates written after it", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const source = new Y.Doc();
+    const captured: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => captured.push(update));
+    source.getText("body").insert(0, "in the snapshot");
+    await store.appendUpdate(documentId, captured.shift()!);
+    await store.compact(documentId, Y.encodeStateAsUpdate(source));
+    source.getText("body").insert(0, "after it, ");
+    source.getMap("meta").set("title", "Loaded");
+    for (const update of captured.splice(0)) await store.appendUpdate(documentId, update);
+
+    const stored = await store.load(documentId);
+    expect(stored.snapshot).not.toBeNull();
+    expect(stored.updates).toHaveLength(2);
+
+    const { base } = await startServer();
+    const reader = connect(base, documentId, "reader", "read");
+    await reader.synced;
+    expect(contentOf(reader.doc)).toEqual({ body: "after it, in the snapshot", meta: { title: "Loaded" } });
+    expect(Y.encodeStateVector(reader.doc)).toEqual(Y.encodeStateVector(source));
+    await reader.close();
+  });
+});

@@ -49,7 +49,8 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
       if (!row) throw new Error(`cannot compact unknown document ${documentId}`);
       const previous = row.snapshot_version;
       const version = (previous ?? 0) + 1;
-      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, version), Body: state }));
+      // IfNoneMatch: never overwrite a snapshot another writer already stored under this version.
+      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, version), Body: state, IfNoneMatch: "*" }));
       await sql.begin(async (tx) => {
         const updated = await tx`
           update documents
