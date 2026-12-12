@@ -8,6 +8,7 @@ import {
   type ModelEvent,
   type ModelProvider,
   type ModelRequest,
+  ModelProviderError,
 } from "../src/index.ts";
 import { collect, fakeFetch, fixture } from "./fake-fetch.ts";
 
@@ -102,6 +103,51 @@ describe("meterProvider", () => {
     await ledger.record("ws_1", { inputTokens: 7000, outputTokens: 0, provider: "groq", model: "m" });
     await collect(metered.stream(request)); // 4964 left: lowered
     expect(fake.calls.map((call) => call.body.max_completion_tokens)).toEqual([undefined, undefined, 12_000 - 36 - 7000]);
+  });
+
+  it("does not lower the limit from the default model's maximum for another model", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 940_000, outputTokens: 0, provider: "openai", model: "m" });
+    // A model whose output maximum (32K) is below what is left (60K) and below the default model's (128K).
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 32_000 });
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 1_000_000 },
+    });
+    const events = await collect(metered.stream({ ...request, model: "gpt-small" }));
+    expect(events.at(-1)).toMatchObject({ type: "stop", reason: "end" });
+    expect(fake.calls[0]?.body).not.toHaveProperty("max_completion_tokens");
+  });
+
+  it("lowers another model's limit only below a value every model accepts", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 995_000, outputTokens: 0, provider: "openai", model: "m" });
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 32_000 });
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 1_000_000 },
+    });
+    await collect(metered.stream({ ...request, model: "gpt-small" }));
+    expect(fake.calls[0]?.body.max_completion_tokens).toBe(5000);
+  });
+
+  it("says when a provider rejects an output limit the budget set", async () => {
+    const ledger = new MemoryUsageLedger();
+    await ledger.record("ws_1", { inputTokens: 95_000, outputTokens: 0, provider: "openai", model: "m" });
+    // A server whose real maximum is smaller than the configured default.
+    const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 1000 });
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger,
+      budget: { maxTokens: 100_000 },
+    });
+    const error = await collect(metered.stream(request)).catch((e) => e);
+    expect(error).toBeInstanceOf(ModelProviderError);
+    expect(error.code).toBe("bad_request");
+    expect(error.message).toContain("the workspace budget set the output limit to 5000");
+    expect(error.fix).toContain("maxOutputTokens");
   });
 
   it("caps output to a small remaining budget even when the caller set no limit", async () => {

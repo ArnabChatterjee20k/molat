@@ -25,12 +25,12 @@ export class ModelProviderError extends Error {
   readonly status: number | undefined;
   readonly fix: string;
 
-  constructor(options: { code: ModelProviderErrorCode; provider: string; message: string; status?: number }) {
+  constructor(options: { code: ModelProviderErrorCode; provider: string; message: string; status?: number; fix?: string }) {
     super(`${options.provider}: ${options.message}`);
     this.code = options.code;
     this.provider = options.provider;
     this.status = options.status;
-    this.fix = fixes[options.code];
+    this.fix = options.fix ?? fixes[options.code];
   }
 }
 
