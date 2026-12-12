@@ -1,5 +1,6 @@
 import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
-import { readEmbedData, type EmbedAttrs, type EmbedData } from "./embed.ts";
+import type { Attrs } from "@molat/engine";
+import { readEmbedData, toBlockAttrs, type EmbedAttrs, type EmbedData } from "./embed.ts";
 import { embedFrame, findProvider, linkEmbed, matchEmbed } from "./match.ts";
 import type { EmbedFrame, EmbedProvider, FrameContext } from "./provider.ts";
 import { defaultProviders } from "./providers/index.ts";
@@ -103,6 +104,25 @@ export class MolatEmbed extends ElementBase {
   constructor() {
     super();
     this.#root = this.attachShadow({ mode: "open" });
+    // Values set before the element was defined are own properties hiding the setters: re-set them.
+    for (const name of ["embed", "attrs"] as const) {
+      if (!Object.hasOwn(this, name)) continue;
+      const value = (this as Record<string, unknown>)[name];
+      delete (this as Record<string, unknown>)[name];
+      (this as Record<string, unknown>)[name] = value;
+    }
+  }
+
+  /** The embed as block attrs. Set by the editor view for an embed block; same as setting `embed`. */
+  get attrs(): Attrs | null {
+    return this.#embed === null ? null : toBlockAttrs(this.#embed);
+  }
+
+  set attrs(value: Attrs | null) {
+    const next = value === null ? null : readEmbedData(value);
+    // The same embed again (an unrelated re-render) keeps a playing frame playing.
+    if (JSON.stringify(next === null ? null : toBlockAttrs(next)) === JSON.stringify(this.attrs)) return;
+    this.embed = next;
   }
 
   get embed(): EmbedData | null {
