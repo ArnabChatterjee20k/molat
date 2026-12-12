@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { DocxImportError, importDocx } from "../src/index.ts";
-import { buildDocx, pngBytes, sharedEntries, withoutIds, withZip64End } from "./kit.ts";
+import { buildDocx, entryCount, expandingDeflateBlock, pngBytes, sharedEntries, withoutIds, withZip64End, zipWithDeflatedEntry } from "./kit.ts";
 
 // Styles the way Word 365 writes them: built-in ids, localized names, outline levels, and a numbered heading style.
 const wordStyles = `
@@ -298,13 +298,12 @@ describe("DOCX import of untrusted or damaged files", () => {
     await expect(importDocx(sharedEntries(base, 1024, 2), { maxUnpackedBytes: 1024 * 1024 })).rejects.toMatchObject({ code: "too_large" });
   });
 
-  it("refuses a package whose central directory it cannot read in full", async () => {
-    const file = sharedEntries(buildDocx({ body: `<w:p/>` }), 1024, 2);
+  it("refuses a package whose central directory runs past the end of the file", async () => {
+    const file = buildDocx({ body: `<w:p/>` });
     const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
     let end = file.length - 22;
     while (view.getUint32(end, true) !== 0x06054b50) end--;
-    // Break the first directory record's signature: fflate does not check it, so it would still unzip every entry.
-    view.setUint32(view.getUint32(end + 16, true), 0, true);
+    view.setUint32(end + 16, file.length - 10, true);
     await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
   });
 
@@ -322,6 +321,33 @@ describe("DOCX import of untrusted or damaged files", () => {
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
     expect(performance.now() - started).toBeLessThan(1000);
     await expect(importDocx(base)).resolves.toBeDefined();
+  });
+
+  it("reads the directory a Zip64 locator points at, even behind a plain end record listing fewer entries", async () => {
+    const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
+    const shared = sharedEntries(base, 8 * 1024 * 1024, 300, 9);
+    const file = withZip64End(shared, entryCount(base) + 1);
+    const started = performance.now();
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("finds the end record with 65 536 bytes after it, as far back as any zip reader looks", async () => {
+    const shared = sharedEntries(buildDocx({ body: `<w:p/>` }), 8 * 1024 * 1024, 300, 9);
+    const file = new Uint8Array(shared.length + 65536);
+    file.set(shared);
+    const started = performance.now();
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
+    expect(performance.now() - started).toBeLessThan(1000);
+  });
+
+  it("stops inflating an entry as soon as it passes its declared size", async () => {
+    // About 1 MB of deflate data that decodes to about 1 GB, declaring 1 byte.
+    const file = zipWithDeflatedEntry(buildDocx({ body: `<w:p/>` }), "word/big.xml", expandingDeflateBlock(4 * 1024 * 1024), 1);
+    expect(file.length).toBeGreaterThan(1_000_000);
+    const started = performance.now();
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it("refuses a package with too many entries", async () => {

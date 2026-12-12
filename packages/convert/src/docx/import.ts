@@ -1,9 +1,9 @@
 // .docx (WordprocessingML) → Molat Doc.
-import { unzipSync } from "fflate";
 import type { BlockId, Doc, Inline, JsonValue, Mark, TextRun } from "@molat/engine";
 import { isTextRun } from "@molat/engine";
 import { childElements, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { mimeOfExtension, toDataUrl } from "../image.ts";
+import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
 import { blockquoteTag, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames } from "./conventions.ts";
 
@@ -73,120 +73,23 @@ interface Relationship {
 /** Parts we read: XML, relationships and pictures. Everything else in the package stays compressed. */
 const neededPart = /\.(xml|rels|png|jpe?g|gif|bmp|tiff?|webp|svg|emf|wmf)$/i;
 
-/** More entries than any real document has; a package past this is refused before anything is unpacked. */
+/** More entries than any real document has. */
 const maxEntries = 10_000;
 
-/**
- * Reads the zip's central directory before anything is inflated. Entries are refused when they are too many, when two
- * share one local header, or when their compressed sizes add up to more than the file: entries that do not overlap
- * cannot, and overlapping ones would make the unzip repeat the same work. A directory we cannot read in full is refused
- * too, so the unzip never sees entries these checks skipped. With no end record at all, fflate reports "not a zip".
- */
-function directoryProblem(bytes: Uint8Array): "over_limits" | "malformed" | undefined {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let end = -1;
-  for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 22 - 0xffff); at--) {
-    if (view.getUint32(at, true) === 0x06054b50) {
-      end = at;
-      break;
-    }
-  }
-  if (end === -1) return undefined;
-  if (end + 22 > bytes.length) return "malformed";
-  let count = view.getUint16(end + 10, true);
-  let offset = view.getUint32(end + 16, true);
-  // Zip64: the end record points at a larger one that holds the real count and offset.
-  if ((count === 0xffff || offset === 0xffffffff) && end >= 20 && view.getUint32(end - 20, true) === 0x07064b50) {
-    const zip64End = uint64(view, end - 12);
-    if (zip64End + 56 > bytes.length || view.getUint32(zip64End, true) !== 0x06064b50) return "malformed";
-    count = uint64(view, zip64End + 32);
-    offset = uint64(view, zip64End + 48);
-  }
-  if (count > maxEntries) return "over_limits";
-  const localHeaders = new Set<number>();
-  let compressed = 0;
-  for (let i = 0; i < count; i++) {
-    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) return "malformed";
-    const nameLength = view.getUint16(offset + 28, true);
-    const extraLength = view.getUint16(offset + 30, true);
-    const commentLength = view.getUint16(offset + 32, true);
-    let size = view.getUint32(offset + 20, true);
-    let localHeader = view.getUint32(offset + 42, true);
-    if (size === 0xffffffff || localHeader === 0xffffffff) {
-      // Zip64 extra field: the 64-bit values, in order, for each 32-bit field set to 0xffffffff.
-      let extra = offset + 46 + nameLength;
-      const extraEnd = Math.min(extra + extraLength, bytes.length);
-      while (extra + 4 <= extraEnd) {
-        const id = view.getUint16(extra, true);
-        const length = view.getUint16(extra + 2, true);
-        if (id === 0x0001) {
-          let field = extra + 4;
-          if (view.getUint32(offset + 24, true) === 0xffffffff) field += 8;
-          if (size === 0xffffffff && field + 8 <= extraEnd) {
-            size = uint64(view, field);
-            field += 8;
-          }
-          if (localHeader === 0xffffffff && field + 8 <= extraEnd) localHeader = uint64(view, field);
-          break;
-        }
-        extra += 4 + length;
-      }
-    }
-    if (localHeaders.has(localHeader)) return "over_limits";
-    localHeaders.add(localHeader);
-    compressed += size;
-    if (compressed > bytes.length) return "over_limits";
-    offset += 46 + nameLength + extraLength + commentLength;
-  }
-  return undefined;
-}
-
-function uint64(view: DataView, at: number): number {
-  return view.getUint32(at, true) + view.getUint32(at + 4, true) * 2 ** 32;
-}
-
 function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
-  const problem = directoryProblem(bytes);
-  if (problem === "malformed") {
-    throw new DocxImportError("not_a_docx", "The zip's central directory is damaged.", "Open and re-save the file in Word or LibreOffice to repair it.");
-  }
-  if (problem === "over_limits") {
-    throw new DocxImportError(
-      "too_large",
-      `The file has more than ${maxEntries} entries, or entries that overlap.`,
-      "Open and re-save the file in Word or LibreOffice; a package written by an office app has neither.",
-    );
-  }
-  let unpacked = 0;
-  let entries = 0;
-  let isTooLarge = false;
-  const refuse = () => {
-    isTooLarge = true;
-    throw new Error("package too large");
-  };
   try {
-    return unzipSync(bytes, {
-      filter(entry) {
-        if (++entries > maxEntries) refuse();
-        if (!neededPart.test(entry.name)) return false;
-        // fflate copies a stored entry's data as is and inflates into a buffer of the declared size, so count what it
-        // will really allocate. Entries that share one stretch of data are each counted in full.
-        unpacked += entry.compression === 0 ? entry.size : Math.max(entry.originalSize, entry.size);
-        if (unpacked > maxUnpackedBytes) refuse();
-        return true;
-      },
-    });
+    return readZip(bytes, { maxEntries, maxUnpackedBytes, isNeeded: (name) => neededPart.test(name) });
   } catch (error) {
-    if (isTooLarge) {
+    if (error instanceof ZipError && error.reason === "too_large") {
       throw new DocxImportError(
         "too_large",
-        `The file has more than ${maxEntries} entries or unpacks to more than ${maxUnpackedBytes} bytes.`,
-        "Remove large embedded media, or raise maxUnpackedBytes if the file is trusted.",
+        `The package is refused: ${error.message}`,
+        "Remove large embedded media, or raise maxUnpackedBytes if the file is trusted. A package written by an office app never has overlapping entries.",
       );
     }
     throw new DocxImportError(
       "not_a_docx",
-      `The file is not a zip package: ${error instanceof Error ? error.message : String(error)}.`,
+      `The file is not a readable zip package: ${error instanceof Error ? error.message : String(error)}`,
       "Pass the bytes of a .docx file. Legacy binary .doc files are not supported; save them as .docx first.",
     );
   }

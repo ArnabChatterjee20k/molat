@@ -185,8 +185,12 @@ export function sharedEntries(base: Uint8Array, size: number, copies: number, le
   return out;
 }
 
-/** The same package with a Zip64 end of central directory, the way writers that always use Zip64 lay it out. */
-export function withZip64End(zip: Uint8Array): Uint8Array {
+/**
+ * The same package with a Zip64 end of central directory, the way writers that always use Zip64 lay it out.
+ * With `decoyCount`, the 32-bit end record stays plain and lists only that many entries, while the Zip64 record lists
+ * them all.
+ */
+export function withZip64End(zip: Uint8Array, decoyCount?: number): Uint8Array {
   const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   let end = zip.length - 22;
   while (view.getUint32(end, true) !== 0x06054b50) end--;
@@ -211,9 +215,101 @@ export function withZip64End(zip: Uint8Array): Uint8Array {
   o.setUint32(locator + 16, 1, true);
   const eocd = locator + 20;
   o.setUint32(eocd, 0x06054b50, true);
-  o.setUint16(eocd + 8, 0xffff, true);
-  o.setUint16(eocd + 10, 0xffff, true);
-  o.setUint32(eocd + 12, 0xffffffff, true);
-  o.setUint32(eocd + 16, 0xffffffff, true);
+  if (decoyCount === undefined) {
+    o.setUint16(eocd + 8, 0xffff, true);
+    o.setUint16(eocd + 10, 0xffff, true);
+    o.setUint32(eocd + 12, 0xffffffff, true);
+    o.setUint32(eocd + 16, 0xffffffff, true);
+  } else {
+    o.setUint16(eocd + 8, decoyCount, true);
+    o.setUint16(eocd + 10, decoyCount, true);
+    o.setUint32(eocd + 12, cdSize, true);
+    o.setUint32(eocd + 16, cdOffset, true);
+  }
   return out;
+}
+
+/** Number of entries in a zip's central directory, from its end record. */
+export function entryCount(zip: Uint8Array): number {
+  const view = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  let end = zip.length - 22;
+  while (view.getUint32(end, true) !== 0x06054b50) end--;
+  return view.getUint16(end + 10, true);
+}
+
+/**
+ * One dynamic-Huffman deflate block that expands about 1032×: a literal, then `copies` copies of length 258 at
+ * distance 1, each coded in 2 bits.
+ */
+export function expandingDeflateBlock(copies: number): Uint8Array {
+  const bytes: number[] = [];
+  let bit = 0;
+  let current = 0;
+  const put = (value: number, count: number) => {
+    for (let i = 0; i < count; i++) {
+      current |= ((value >> i) & 1) << bit;
+      if (++bit === 8) {
+        bytes.push(current);
+        bit = 0;
+        current = 0;
+      }
+    }
+  };
+  // Huffman codes go most significant bit first.
+  const code = (value: number, count: number) => {
+    for (let i = count - 1; i >= 0; i--) put((value >> i) & 1, 1);
+  };
+  put(1, 1); // last block
+  put(2, 2); // dynamic Huffman
+  put(286 - 257, 5); // HLIT: symbols up to 285
+  put(0, 5); // HDIST: one distance code
+  put(18 - 4, 4); // HCLEN: code length codes up to symbol 1 in the permuted order
+  const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1];
+  const codeLengthLengths: Record<number, number> = { 18: 1, 1: 2, 2: 2 };
+  for (const symbol of order) put(codeLengthLengths[symbol] ?? 0, 3);
+  // Code-length codes: 18 → 0, 1 → 10, 2 → 11.
+  const zeros = (count: number) => {
+    code(0, 1);
+    put(count - 11, 7);
+  };
+  const length = (value: 1 | 2) => code(value === 1 ? 0b10 : 0b11, 2);
+  zeros(65); // literals 0-64
+  length(2); // 'A'
+  zeros(138); // 66-203
+  zeros(52); // 204-255
+  length(2); // end of block
+  zeros(28); // 257-284
+  length(1); // 285: length 258
+  length(1); // distance code 0: distance 1
+  // Literal/length codes: 285 → 0, 'A' → 10, end → 11. Distance 0 → 0.
+  code(0b10, 2);
+  for (let i = 0; i < copies; i++) {
+    code(0, 1);
+    code(0, 1);
+  }
+  code(0b11, 2);
+  if (bit > 0) bytes.push(current);
+  return Uint8Array.from(bytes);
+}
+
+/** A zip with one deflated entry, written byte by byte, that declares `declaredSize` unpacked bytes. */
+export function zipWithDeflatedEntry(base: Uint8Array, name: string, deflated: Uint8Array, declaredSize: number): Uint8Array {
+  const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = { ...unzipSync(base) };
+  // Store a placeholder of the right length, then patch its method and sizes in both headers.
+  files[name] = [deflated, { level: 0 }];
+  const zip = zipSync(files);
+  const view = new DataView(zip.buffer);
+  for (let at = 0; at + 4 <= zip.length; at++) {
+    const signature = view.getUint32(at, true);
+    const isLocal = signature === 0x04034b50;
+    const isCentral = signature === 0x02014b50;
+    if (!isLocal && !isCentral) continue;
+    const nameAt = at + (isLocal ? 30 : 46);
+    const nameLength = view.getUint16(at + (isLocal ? 26 : 28), true);
+    if (new TextDecoder().decode(zip.subarray(nameAt, nameAt + nameLength)) !== name) continue;
+    const fields = at + (isLocal ? 0 : 2);
+    view.setUint16(fields + 8, 8, true); // deflate
+    view.setUint32(fields + 22, declaredSize, true);
+  }
+  return zip;
 }
