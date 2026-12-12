@@ -51,6 +51,20 @@ function presenceMessage(clientId: number, state: object, clock = 1): Uint8Array
   return encoding.toUint8Array(encoder);
 }
 
+function presenceEntries(entries: readonly { id: number; clock: number; state: object | null }[]): Uint8Array {
+  const update = encoding.createEncoder();
+  encoding.writeVarUint(update, entries.length);
+  for (const { id, clock, state } of entries) {
+    encoding.writeVarUint(update, id);
+    encoding.writeVarUint(update, clock);
+    encoding.writeVarString(update, JSON.stringify(state));
+  }
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.awareness);
+  encoding.writeVarUint8Array(encoder, encoding.toUint8Array(update));
+  return encoding.toUint8Array(encoder);
+}
+
 describe("Room", () => {
   it("applies an editor's update, relays it to the other peers and persists it", async () => {
     const store = createMemoryStore();
@@ -309,7 +323,7 @@ describe("Room", () => {
     expect(room.awareness.getStates().has(3)).toBe(false);
   });
 
-  it("closes a connection that lists more presence ids in one message than a connection may hold, without slowing down", async () => {
+  it("closes a connection that lists more presence entries in one message than the room could hold, without slowing down", async () => {
     const flood = async () => {
       const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
       const flooder = fakePeer("read", "mallory");
@@ -405,6 +419,52 @@ describe("Room", () => {
     room.join(mallory);
     room.receive(mallory, presenceMessage(7, { name: "Alice" }, 5));
     expect(room.awareness.getStates().has(7)).toBe(false);
+  });
+
+  it("keeps a client that echoes every presence entry it receives, as y-websocket's provider does, in a room of 6", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const people = ["ann", "ben", "cat", "dan", "eve", "fay"].map((actor, index) => ({ actor, id: index + 1, peer: fakePeer("read", actor) }));
+    for (const { actor, id, peer } of people) {
+      room.join(peer);
+      room.receive(peer, presenceMessage(id, { name: actor }));
+    }
+    const secondTab = fakePeer("read", "ann");
+    room.join(secondTab);
+    room.receive(secondTab, presenceMessage(70, { name: "ann, tab 2" }));
+    const before = new Map(room.awareness.getStates());
+
+    // Ann's provider sends her own entry (clock 2) along with everyone else's, unchanged, and a removal of Ben's
+    // entry that her copy timed out.
+    const ann = people[0]!;
+    const echo = [
+      ...people.map(({ actor, id }) => (id === 1 ? { id, clock: 2, state: { name: "ann, moved" } } : { id, clock: 1, state: { name: actor } })),
+      { id: 2, clock: 2, state: null },
+      { id: 70, clock: 1, state: { name: "ann, tab 2" } },
+    ];
+    room.receive(ann.peer, presenceEntries(echo));
+    expect(ann.peer.closedWith).toBeNull();
+    expect(room.awareness.getStates().get(1)).toEqual({ name: "ann, moved", actor: { id: "ann", kind: "user" } });
+    for (const id of [2, 3, 4, 5, 6, 70]) expect(room.awareness.getStates().get(id)).toEqual(before.get(id));
+
+    // The echoed entries didn't move to Ann's connection: Ben still owns 2, the second tab still owns 70.
+    room.receive(people[1]!.peer, presenceMessage(2, { name: "ben, moved" }, 3));
+    expect(room.awareness.getStates().get(2)).toMatchObject({ name: "ben, moved" });
+    room.leave(ann.peer);
+    expect(room.awareness.getStates().has(70)).toBe(true);
+  });
+
+  it("still closes a connection that newly claims a fifth id, even inside an echo", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const ben = fakePeer("read", "ben");
+    room.join(ben);
+    room.receive(ben, presenceMessage(2, { name: "ben" }));
+    const ann = fakePeer("read", "ann");
+    room.join(ann);
+    room.receive(ann, presenceEntries([{ id: 2, clock: 1, state: { name: "ben" } }, ...[10, 11, 12, 13].map((id) => ({ id, clock: 1, state: {} }))]));
+    expect(ann.closedWith).toBeNull();
+    room.receive(ann, presenceEntries([{ id: 2, clock: 1, state: { name: "ben" } }, { id: 14, clock: 1, state: {} }]));
+    expect(ann.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(room.awareness.getStates().has(14)).toBe(false);
   });
 
   it("stamps the server's actor into the molat presence field that @molat/sync reads", async () => {

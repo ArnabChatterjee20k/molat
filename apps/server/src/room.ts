@@ -235,39 +235,60 @@ export class Room {
   }
 
   private receiveAwareness(peer: Peer, update: Uint8Array): void {
-    const clientIds = new Set(awarenessClientIds(update));
+    // Each connection holds at most a few ids, so an honest message (even one echoing every entry the client
+    // received) lists at most that many per connection in the room.
+    const entries = awarenessEntries(update, maxPresenceIdsPerConnection * (this.peers.size + 1));
     const { actor } = peer.authorization;
-    for (const id of clientIds) {
-      // A client id belongs to the first actor that sends it, for as long as the room remembers it.
-      const owner = this.presenceActors.get(id) ?? this.presencePeers.get(id)?.authorization.actor;
-      if (owner !== undefined && owner !== actor) {
-        countRejection(this.metrics, "awareness-not-owned");
-        return;
-      }
-    }
     const owned = this.peers.get(peer)!;
-    let added = 0;
-    for (const id of clientIds) if (!owned.has(id)) added += 1;
-    if (owned.size + added > maxPresenceIdsPerConnection) {
+    const kept: AwarenessEntry[] = [];
+    const claimed: number[] = [];
+    let skipped = 0;
+    for (const entry of entries.values()) {
+      const { id } = entry;
+      if (owned.has(id)) {
+        kept.push(entry);
+        continue;
+      }
+      // Entries for ids this connection doesn't hold are skipped, not refused: y-websocket's provider echoes
+      // every entry it receives. An id moves here only from a connection of the same actor, and only with a
+      // newer clock than the room's (a reconnect whose old socket hasn't closed yet), never on an echo.
+      const holder = this.presencePeers.get(id);
+      const owner = holder?.authorization.actor ?? this.presenceActors.get(id);
+      const isNewer = entry.clock > (this.awareness.meta.get(id)?.clock ?? 0);
+      if ((owner !== undefined && owner !== actor) || (holder !== undefined && !isNewer) || entry.state === null) {
+        skipped += 1;
+        continue;
+      }
+      kept.push(entry);
+      claimed.push(id);
+    }
+    if (skipped > 0) countRejection(this.metrics, "awareness-entries-skipped");
+    if (owned.size + claimed.length > maxPresenceIdsPerConnection) {
       this.refuse(peer, "too-many-presence-ids", closeCode.malformedMessage);
       return;
     }
-    for (const id of clientIds) {
+    for (const id of claimed) {
       const previous = this.presencePeers.get(id);
       if (previous && previous !== peer) this.peers.get(previous)?.delete(id);
       this.presencePeers.set(id, peer);
       this.rememberPresenceActor(id, actor);
       owned.add(id);
     }
+    if (kept.length === 0) return;
     // Clients show the server's word for who this is, not what the client sent: at the top level and in
     // the `molat` field that @molat/sync's presence reads.
     const identity = { id: actor, kind: peer.authorization.kind ?? "user" };
-    const stamped = awarenessProtocol.modifyAwarenessUpdate(update, (state: Record<string, unknown> | null) => {
-      if (state === null) return null;
-      const { molat } = state;
-      return isRecord(molat) ? { ...state, actor: identity, molat: { ...molat, actor: identity } } : { ...state, actor: identity };
-    });
-    awarenessProtocol.applyAwarenessUpdate(this.awareness, stamped, peer);
+    const stamped = encoding.createEncoder();
+    encoding.writeVarUint(stamped, kept.length);
+    for (const { id, clock, state } of kept) {
+      encoding.writeVarUint(stamped, id);
+      encoding.writeVarUint(stamped, clock);
+      const { molat } = state ?? {};
+      const withActor =
+        state === null ? null : isRecord(molat) ? { ...state, actor: identity, molat: { ...molat, actor: identity } } : { ...state, actor: identity };
+      encoding.writeVarString(stamped, JSON.stringify(withActor));
+    }
+    awarenessProtocol.applyAwarenessUpdate(this.awareness, encoding.toUint8Array(stamped), peer);
   }
 
   private rememberPresenceActor(id: number, actor: string): void {
@@ -410,23 +431,31 @@ function isAlreadyDeleted(doc: Y.Doc, client: number, ranges: readonly { clock: 
   return true;
 }
 
-/** The client ids an awareness update touches. Throws on malformed input, before anything is applied. */
-function awarenessClientIds(update: Uint8Array): number[] {
+interface AwarenessEntry {
+  id: number;
+  clock: number;
+  state: Record<string, unknown> | null;
+}
+
+/** The entries of an awareness update, the last one per id. Throws on malformed input, before anything is applied. */
+function awarenessEntries(update: Uint8Array, maxEntries: number): Map<number, AwarenessEntry> {
   const decoder = decoding.createDecoder(update);
   const count = decoding.readVarUint(decoder);
-  if (count > maxPresenceIdsPerConnection) throw new Error("too many presence entries in one message");
-  const ids: number[] = [];
+  if (count > maxEntries) throw new Error("too many presence entries in one message");
+  const entries = new Map<number, AwarenessEntry>();
   for (let i = 0; i < count; i++) {
-    ids.push(decoding.readVarUint(decoder));
-    decoding.readVarUint(decoder); // clock
+    const id = decoding.readVarUint(decoder);
+    const clock = decoding.readVarUint(decoder);
     // The state, parsed here so a bad entry refuses the whole message; it must be an object (or null to clear).
     const text = decoding.readVarString(decoder);
     if (!isNestingWithin(text, maxPresenceStateDepth)) throw new Error("presence state nested too deeply");
     const state: unknown = JSON.parse(text);
-    if (state !== null && (typeof state !== "object" || Array.isArray(state))) throw new Error("presence state must be an object");
+    if (state !== null && !isRecord(state)) throw new Error("presence state must be an object");
+    entries.delete(id);
+    entries.set(id, { id, clock, state });
   }
   if (decoding.hasContent(decoder)) throw new Error("trailing bytes in awareness update");
-  return ids;
+  return entries;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
