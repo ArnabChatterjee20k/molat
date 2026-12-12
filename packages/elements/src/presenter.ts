@@ -193,8 +193,11 @@ export class MolatPresenter extends EditorElement {
     // The presenter view is the speaker's whole window, so it takes the page's slide keys.
     this.ownerDocument.addEventListener("keydown", this.#onKeyDown);
     if (this.#parts) {
-      this.#resize?.observe(this.#parts.current.slide);
-      this.#resize?.observe(this.#parts.next.slide);
+      // The frames, and the content in them, which can grow late (an image that loads afterwards).
+      for (const frame of [this.#parts.current, this.#parts.next]) {
+        this.#resize?.observe(frame.slide);
+        this.#resize?.observe(frame.body);
+      }
     }
     this.#connectChannel();
     this.#syncTick();

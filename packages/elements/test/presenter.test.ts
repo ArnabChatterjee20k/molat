@@ -263,4 +263,23 @@ describe("<molat-presenter>", () => {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
     expect(element.index).toBe(0);
   });
+  test("watches the slides' content for size changes, so late images are fitted again", async () => {
+    const observed: Element[] = [];
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      observe(target: Element) {
+        observed.push(target);
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      const { element } = await mountElement<MolatPresenter>('<molat-presenter channel="talk"></molat-presenter>');
+      for (const frame of ["current-slide", "next-slide"]) {
+        expect(observed).toContain(presenterPart(element, `.molat-presenter-${frame} .molat-slide-body`));
+      }
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
 });
