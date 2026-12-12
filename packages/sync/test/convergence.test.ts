@@ -35,9 +35,15 @@ describe("convergence", () => {
 
         for (const s of steps) {
           if (s.kind === "deliver") net.deliver(s.pick);
-          else editRandomly(replicas[s.replica % count]!, s.seed, ids);
+          else {
+            const replica = replicas[s.replica % count]!;
+            editRandomly(replica, s.seed, ids);
+            // A local edit leaves the editor's Doc equal to what its own Y.Doc reads as.
+            expect(editorDoc(replica), `${replica.name} after a local edit`).toEqual(storedDoc(replica));
+          }
         }
         net.settle(finalPicks);
+        for (const replica of replicas) expect(editorDoc(replica), `${replica.name} after settling`).toEqual(storedDoc(replica));
 
         const expected = storedDoc(replicas[0]!);
         for (const replica of replicas) {
