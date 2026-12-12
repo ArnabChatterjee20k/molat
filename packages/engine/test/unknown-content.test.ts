@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyTransaction, createState, defaultSchema, findUnknownContent, MAX_ATTR_NESTING, redo, runCommand, undo, validateDoc } from "../src/index.ts";
+import { applyTransaction, createState, defaultSchema, findUnknownContent, MAX_ATTR_NESTING, MAX_ATTR_VALUES, redo, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc, EditorState, JsonValue, Operation, Result } from "../src/index.ts";
 
 const ann: Actor = { kind: "user", id: "ann" };
@@ -276,5 +276,17 @@ describe("content the schema doesn't know", () => {
       { kind: "extra", name: "cid", blockId: "p1", owner: "text" },
       { kind: "extra", name: "k", blockId: "p1", owner: "bold" },
     ]);
+  });
+  it("applies the attr size and plain-JSON limits to extra and to unknown attrs", () => {
+    const wide: JsonValue = Array.from({ length: MAX_ATTR_VALUES + 1 }, () => 1);
+    const where = (value: JsonValue): Doc[] => [
+      { blocks: [{ id: "a", type: "paragraph", extra: { d: value }, content: [] }] },
+      { blocks: [{ id: "a", type: "future", attrs: { d: value } }] },
+      { blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", extra: { d: value }, marks: [{ type: "glow", attrs: { d: value } }] }] }] },
+      { blocks: [{ id: "a", type: "future", content: [{ type: "poll", extra: { d: value } }] }] },
+    ];
+    const codeFor = (doc: Doc) => codeOf(validateDoc(doc, defaultSchema));
+    for (const doc of where(wide)) expect(codeFor(doc)).toBe("too_large");
+    for (const doc of where(Number.NaN)) expect(codeFor(doc)).toBe("schema_violation");
   });
 });
