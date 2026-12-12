@@ -464,3 +464,40 @@ describe("a split delivered before the merge it was made after", () => {
     expect(setup(false)).toBe("DCabcdefghiXqrstuvwxjklmnop");
   });
 });
+
+describe.each(["forward", "backward"] as const)("split-off blocks sort by their text, delivered %s", (order) => {
+  it("a merge on one side and a split after the join on the other keep reading order (#145)", () => {
+    const { doc } = concurrently(
+      [p("p1", "ijkl"), p("p2", "qrst")],
+      [
+        [
+          { type: "merge_block", blockId: "p2", intoBlockId: "p1" },
+          { type: "split_block", blockId: "p1", offset: 5, newBlockId: "n0" },
+        ],
+        [{ type: "split_block", blockId: "p2", offset: 0, newBlockId: "n1" }],
+      ],
+      order,
+    );
+    expect(doc.blocks.map(text).join("|")).toBe("ijkl|q|rst");
+  });
+
+  it("moving the block a split-off block took its key from leaves the split-off block where it was", () => {
+    const { doc, replicas } = concurrently(
+      [p("a", "a"), p("b", "bc"), p("z", "z")],
+      [[{ type: "split_block", blockId: "b", offset: 1, newBlockId: "c" }, { type: "move_block", blockId: "b", parentId: null, index: 3 }], []],
+      order,
+    );
+    expect(ids(doc.blocks)).toEqual(["a", "c", "z", "b"]);
+    // It keeps its key as its own, so it no longer follows the moved block.
+    expect(replicas[0]!.ydoc.getMap<Map<string, unknown>>("blocks").get("c")!.get("sortsByText")).toBeUndefined();
+  });
+
+  it("merging the block a split-off block took its key from keeps the split-off block in place", () => {
+    const { doc } = concurrently(
+      [p("a", "a"), p("b", "bc"), p("z", "z")],
+      [[{ type: "split_block", blockId: "b", offset: 1, newBlockId: "c" }, { type: "move_block", blockId: "z", parentId: null, index: 2 }, { type: "merge_block", blockId: "b", intoBlockId: "a" }], []],
+      order,
+    );
+    expect(ids(doc.blocks)).toEqual(["a", "z", "c"]);
+  });
+});

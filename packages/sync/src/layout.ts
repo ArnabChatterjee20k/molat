@@ -22,6 +22,8 @@ export const field = {
   text: "text",
   /** Text blocks only: the token of the boundary that starts the block's segment in that text. */
   boundary: "boundary",
+  /** `true` on a block split off another: it sorts by its text among its siblings (see placement.ts `textSortKeys`). */
+  sortsByText: "sortsByText",
 } as const;
 
 export function blocksOf(ydoc: Y.Doc): Y.Map<Y.Map<unknown>> {
@@ -58,6 +60,10 @@ export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
   const parent = entry.get(field.parent);
   return typeof parent === "string" ? parent : null;
+}
+
+export function readSortsByText(entry: Y.Map<unknown>): boolean {
+  return entry.get(field.sortsByText) === true;
 }
 
 export function readOrder(entry: Y.Map<unknown>): string {

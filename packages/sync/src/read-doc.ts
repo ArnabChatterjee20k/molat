@@ -1,7 +1,7 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
-import { comesBefore, placementOf, type StoredPosition } from "./placement.ts";
+import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
+import { comesBefore, placementOf, textSortKeys, type Placement, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
 
 /**
@@ -30,12 +30,26 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     return found === undefined ? undefined : { text: found.text, ordinal: texts.get(found.text)!.ordinal(found.segment) };
   };
 
+  const placements = new Map<BlockId, Placement>();
+  for (const id of positions.keys()) placements.set(id, placementOf(id, (other) => positions.get(other)));
+  const sortKeys = new Map<BlockId, string>();
+  for (const [key, text] of texts) {
+    const shown: TextBlockPosition[] = [];
+    for (const segment of text.all()) {
+      const id = segment.boundary?.block;
+      const placement = id === undefined ? undefined : placements.get(id);
+      if (id === undefined || placement?.isShown !== true || segments.get(id)?.segment !== segment || segments.get(id)?.text !== key) continue;
+      shown.push({ id, parent: placement.parent, order: positions.get(id)!.order, sortsByText: readSortsByText(entries.get(id)!) });
+    }
+    for (const [id, sortKey] of textSortKeys(shown)) sortKeys.set(id, sortKey);
+  }
+
   const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
   for (const [id, position] of positions) {
-    const placement = placementOf(id, (other) => positions.get(other));
+    const placement = placements.get(id)!;
     if (!placement.isShown) continue;
     const siblings = childrenOf.get(placement.parent) ?? [];
-    siblings.push({ id, order: position.order });
+    siblings.push({ id, order: sortKeys.get(id) ?? position.order });
     childrenOf.set(placement.parent, siblings);
   }
 
