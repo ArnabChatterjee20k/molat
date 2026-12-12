@@ -1,8 +1,8 @@
 // The PresenceChannel rules from docs/backend/presence-channel.md, as checks.
-import { maxPresenceStateBytes, presenceTiming, type PresenceChannel, type PresencePeer } from "@molat/backend";
+import { maxPresenceStateBytes, presenceTiming, type PresenceChannel, type PresencePeer, type PresenceState } from "@molat/backend";
 import type { Actor } from "@molat/engine";
 import type { PresenceChannelSubject, Rule, RuleContext } from "./subject.ts";
-import { eventually, expectThat, settles, sleep, stays } from "./support.ts";
+import { eventually, expectBackendError, expectThat, sleep, stays, succeeds } from "./support.ts";
 
 type PresenceRule = Rule<PresenceChannelSubject>;
 
@@ -19,13 +19,17 @@ let participantCount = 0;
 
 async function join(subject: PresenceChannelSubject, documentId: string, context: RuleContext, name = "user"): Promise<Participant> {
   const actor: Actor = { kind: "user", id: `${name}-${++participantCount}` };
-  const channel = await settles(subject.open(documentId, actor), "open", context.timeoutMs);
+  const channel = await succeeds(subject.open(documentId, actor), "open", context.timeoutMs);
   const participant: Participant = { actor, channel, peers: [], reports: [] };
   channel.subscribe((peers) => {
     participant.peers = peers;
     participant.reports.push(peers);
   });
   return participant;
+}
+
+function publish(participant: Participant, state: PresenceState | null, context: RuleContext): Promise<void> {
+  return succeeds(participant.channel.publish(state), "publish", context.timeoutMs);
 }
 
 function peerOf(watcher: Participant, actor: Actor): PresencePeer | undefined {
@@ -39,8 +43,8 @@ const seesOthers: PresenceRule = {
     const documentId = context.documentId();
     const alice = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    alice.channel.publish({ cursor: 1 });
-    bob.channel.publish({ cursor: 2 });
+    await publish(alice, { cursor: 1 }, context);
+    await publish(bob, { cursor: 2 }, context);
     await eventually(() => peerOf(bob, alice.actor)?.state.cursor === 1, "bob should see alice's state", context.timeoutMs);
     await eventually(() => peerOf(alice, bob.actor)?.state.cursor === 2, "alice should see bob's state", context.timeoutMs);
     for (const participant of [alice, bob]) {
@@ -62,7 +66,7 @@ const latestWins: PresenceRule = {
     const documentId = context.documentId();
     const alice = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    for (let i = 1; i <= 20; i++) alice.channel.publish({ step: i });
+    await Promise.all(Array.from({ length: 20 }, (_, i) => publish(alice, { step: i + 1 }, context)));
     await eventually(() => peerOf(bob, alice.actor)?.state.step === 20, "bob should end with alice's latest state", context.timeoutMs);
     await stays(() => peerOf(bob, alice.actor)?.state.step === 20, "an older state replaced alice's latest one", 100);
     alice.channel.close();
@@ -77,11 +81,14 @@ const identity: PresenceRule = {
     const documentId = context.documentId();
     const alice = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    alice.channel.publish({ actor: { kind: "agent", id: "someone-else" }, cursor: 1 });
+    await publish(alice, { actor: { kind: "agent", id: "someone-else" }, name: "Someone Else", displayName: "Someone Else", cursor: 1 }, context);
     await eventually(() => bob.peers.length > 0, "bob should see a peer", context.timeoutMs);
     expectThat(!bob.peers.some((peer) => peer.actor.id === "someone-else"), "a peer's actor was taken from the state it published");
     const peer = peerOf(bob, alice.actor);
     expectThat(peer !== undefined, "alice's peer doesn't carry alice's actor");
+    if (peer.isVerified) {
+      expectThat(peer.displayName !== "Someone Else", "a verified peer's displayName was taken from the state it published");
+    }
     expectThat(
       peer.isVerified === subject.isIdentityVerified,
       `isVerified is ${peer.isVerified}, but the subject says identities are ${subject.isIdentityVerified ? "" : "not "}verified`,
@@ -99,10 +106,10 @@ const leaves: PresenceRule = {
     const alice = await join(subject, documentId, context);
     const carol = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    alice.channel.publish({ here: true });
-    carol.channel.publish({ here: true });
+    await publish(alice, { here: true }, context);
+    await publish(carol, { here: true }, context);
     await eventually(() => peerOf(bob, alice.actor) !== undefined && peerOf(bob, carol.actor) !== undefined, "bob should see alice and carol", context.timeoutMs);
-    alice.channel.publish(null);
+    await publish(alice, null, context);
     await eventually(() => peerOf(bob, alice.actor) === undefined, "publish(null) should remove alice", context.timeoutMs);
     carol.channel.close();
     await eventually(() => peerOf(bob, carol.actor) === undefined, "close() should remove carol", context.timeoutMs);
@@ -119,7 +126,7 @@ const staleDropped: PresenceRule = {
     const documentId = context.documentId();
     const alice = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    alice.channel.publish({ here: true });
+    await publish(alice, { here: true }, context);
     await eventually(() => peerOf(bob, alice.actor) !== undefined, "bob should see alice", context.timeoutMs);
     subject.drop!(alice.channel);
     for (let elapsed = 0; elapsed < presenceTiming.staleAfterMs + presenceTiming.republishMs; elapsed += 1000) {
@@ -138,7 +145,7 @@ const republishes: PresenceRule = {
     const documentId = context.documentId();
     const alice = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    alice.channel.publish({ here: true });
+    await publish(alice, { here: true }, context);
     await eventually(() => peerOf(bob, alice.actor) !== undefined, "bob should see alice", context.timeoutMs);
     for (let elapsed = 0; elapsed < 3 * presenceTiming.staleAfterMs; elapsed += 1000) {
       await subject.advanceTime!(1000);
@@ -152,14 +159,19 @@ const republishes: PresenceRule = {
 
 const sizeCapped: PresenceRule = {
   id: "size-capped",
-  title: `a state over ${maxPresenceStateBytes} bytes never reaches the others`,
+  title: `publishing a state over ${maxPresenceStateBytes} bytes rejects with too-large, and it never reaches the others`,
   async check(subject, context) {
     const documentId = context.documentId();
     const alice = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    alice.channel.publish({ step: 1 });
+    await publish(alice, { step: 1 }, context);
     await eventually(() => peerOf(bob, alice.actor)?.state.step === 1, "bob should see alice", context.timeoutMs);
-    alice.channel.publish({ step: 2, padding: "x".repeat(maxPresenceStateBytes) });
+    await expectBackendError(
+      alice.channel.publish({ step: 2, padding: "x".repeat(maxPresenceStateBytes) }),
+      "too-large",
+      "publishing a state over the cap",
+      context.timeoutMs,
+    );
     await stays(() => peerOf(bob, alice.actor)?.state.step !== 2, "an oversized presence state was relayed", 150);
     alice.channel.close();
     bob.channel.close();

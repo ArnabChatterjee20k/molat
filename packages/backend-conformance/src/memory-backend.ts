@@ -40,6 +40,8 @@ export interface MemoryBackendOptions {
   maxDocumentBytes?: number;
   /** Whether the backend vouches for identities (it does when it is the one that checked them). Default true. */
   isIdentityVerified?: boolean;
+  /** The name the backend's own records give an actor, shown for verified peers. Default: the actor id. */
+  nameFor?(actor: Actor): string;
   /** Default: every live batch once, on the next tick. */
   liveDelivery?: LiveDelivery;
 }
@@ -49,6 +51,8 @@ export interface MemoryBackend {
   backend(identity: Identity): Backend;
   /** Restarts as a deploy would: stored documents and updates stay, connections drop and come back, presence resets. */
   restart(): Promise<void>;
+  /** Deletes a document's updates and starts it again as a new incarnation, as a restore from a backup would. */
+  recreate(documentId: string): Promise<void>;
   /** Ends a presence channel the way a crash would: no leave, no more re-publishing. */
   drop(channel: PresenceChannel): void;
 }
@@ -61,7 +65,10 @@ export type Flaw =
   | "ack-before-store"
   | "lost-on-restart"
   | "cursor-skips"
-  | "live-cursor-too-far"
+  | "cursor-in-subscribe"
+  | "cursor-without-incarnation"
+  | "compact-unchecked"
+  | "limit-unstated"
   | "compaction-drops-later"
   | "compaction-not-atomic"
   | "duplicate-refused"
@@ -78,7 +85,10 @@ export type Flaw =
   | "never-stale"
   | "no-republish"
   | "oversize-relayed"
+  | "oversize-silently-dropped"
+  | "name-from-state"
   | "missing-as-empty"
+  | "load-hides-read-only"
   | "create-overwrites"
   | "ignores-version"
   | "save-not-atomic"
@@ -93,8 +103,12 @@ interface StoredUpdate {
   readonly bytes: Uint8Array;
 }
 
-/** One document's updates. Cursors are decimal `seq` numbers; a cursor covers every update with `seq` up to it. */
+/**
+ * One document's updates. A cursor is `<incarnation>:<seq>` and covers every update with `seq` up to it. A new
+ * incarnation (after `recreate`) makes every older cursor invalid.
+ */
 interface UpdateLog {
+  readonly incarnation: string;
   entries: StoredUpdate[];
   /** The highest `seq` handed out. Every update up to it is in `entries` (or in a compaction at or below it). */
   counter: number;
@@ -106,7 +120,7 @@ interface UpdateLog {
 
 interface PresenceRoom {
   readonly peers: Map<string, PresencePeer>;
-  readonly channels: Set<MemoryPresenceChannel>;
+  readonly channels: Set<{ report(): void }>;
 }
 
 interface StoredDocument {
@@ -124,6 +138,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   const maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
   const maxDocumentBytes = options.maxDocumentBytes ?? 8 * 1024 * 1024;
   const isIdentityVerified = options.isIdentityVerified ?? true;
+  const nameFor = options.nameFor ?? ((actor: Actor) => actor.id);
   const random = seededRandom(options.liveDelivery?.seed ?? 1);
   const logs = new Map<string, UpdateLog>();
   const updateChannels = new Map<string, Set<MemoryUpdateChannel>>();
@@ -132,6 +147,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   /** For the "document-lost-on-restart" flaw: saved but not yet written. */
   const unwrittenDocuments = new Map<string, StoredDocument>();
   let versionCount = 0;
+  let incarnationCount = 0;
   let peerCount = 0;
   let stopSweep: (() => void) | undefined;
 
@@ -140,7 +156,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   function logOf(documentId: string): UpdateLog {
     let log = logs.get(documentId);
     if (!log) {
-      log = { entries: [], counter: 0, unwritten: [], seen: new Set() };
+      log = { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set() };
       logs.set(documentId, log);
     }
     return log;
@@ -157,10 +173,26 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     return has("plain-errors") ? new Error("channel closed") : new BackendError("offline", "channel closed");
   }
 
-  function parseCursor(cursor: string | null): number {
+  function newIncarnation(): string {
+    return `i${(++incarnationCount).toString(36)}${Math.floor(random() * 1e9).toString(36)}`;
+  }
+
+  function cursorFor(log: UpdateLog, seq: number): string {
+    return has("cursor-without-incarnation") ? String(seq) : `${log.incarnation}:${seq}`;
+  }
+
+  /** The `seq` a cursor covers up to, after checking this backend issued it for this incarnation. */
+  function parseCursor(log: UpdateLog, cursor: string | null): number {
     if (cursor === null) return 0;
-    if (!/^\d{1,15}$/.test(cursor)) throw new BackendError("invalid", "not a cursor from this backend");
-    return Number(cursor);
+    if (has("cursor-without-incarnation")) {
+      if (!/^\d{1,15}$/.test(cursor)) throw new BackendError("invalid", "not a cursor from this backend");
+      return Number(cursor);
+    }
+    const match = /^([a-z0-9]{1,40}):(\d{1,15})$/.exec(cursor);
+    if (!match || match[1] !== log.incarnation || Number(match[2]) > log.counter) {
+      throw new BackendError("invalid", "not a cursor this backend issued for this document");
+    }
+    return Number(match[2]);
   }
 
   function store(documentId: string, log: UpdateLog, entry: StoredUpdate): void {
@@ -188,8 +220,10 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
 
   class MemoryUpdateChannel implements UpdateChannel {
     status: ChannelStatus = { state: "connecting" };
+    readonly limits = has("limit-unstated") ? undefined : { maxUpdateBytes };
     private readonly statusListeners = new Set<(status: ChannelStatus) => void>();
     private readonly subscribers = new Set<(updates: readonly Uint8Array[], cursor?: string) => void>();
+    private readonly log = () => logOf(this.documentId);
     /** Updates this channel sent: the memory backend doesn't echo them back. */
     private readonly sent = new Set<StoredUpdate>();
     private isClosed = false;
@@ -253,7 +287,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       }
     }
 
-    subscribe(listener: (updates: readonly Uint8Array[], cursor?: string) => void): () => void {
+    subscribe(listener: (updates: readonly Uint8Array[]) => void): () => void {
       this.subscribers.add(listener);
       return () => void this.subscribers.delete(listener);
     }
@@ -264,9 +298,12 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       for (let i = 0; i < copies; i++) {
         setTimeout(() => {
           if (this.isClosed) return;
-          // A live cursor would have to cover only what this subscriber has; this backend doesn't track that, so it sends none.
-          const cursor = has("live-cursor-too-far") ? String(entry.seq) : undefined;
-          for (const listener of this.subscribers) listener([entry.bytes], cursor);
+          // Live updates carry no cursor; the "cursor-in-subscribe" flaw adds one.
+          const log = this.log();
+          for (const listener of this.subscribers) {
+            if (has("cursor-in-subscribe")) listener([entry.bytes], cursorFor(log, entry.seq));
+            else listener([entry.bytes]);
+          }
         }, liveDelay());
       }
     }
@@ -277,22 +314,27 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       if (this.isClosed) return this.afterClose();
       const refused = refusal(this.actor, this.documentId, "read");
       if (refused) throw refused;
-      const after = parseCursor(cursor);
       const log = logOf(this.documentId);
+      const after = parseCursor(log, cursor);
       const stored = has("lost-on-restart") ? [...log.entries, ...log.unwritten].sort((left, right) => left.seq - right.seq) : log.entries;
       const updates = stored.filter((entry) => entry.seq > after).map((entry) => entry.bytes);
       const covered = has("cursor-skips") ? Math.max(after, ...stored.map((entry) => entry.seq)) : Math.max(after, log.counter);
-      return { updates, cursor: String(covered) };
+      return { updates, cursor: cursorFor(log, covered) };
     }
 
     async compact(merged: Uint8Array, upTo: string): Promise<void> {
       if (this.isClosed) return this.afterClose();
       await tick();
-      const refused = refusal(this.actor, this.documentId, "edit");
-      if (refused) throw refused;
+      if (this.isClosed) return this.afterClose();
       const log = logOf(this.documentId);
-      const seq = parseCursor(upTo);
-      if (seq > log.counter) throw new BackendError("invalid", "compaction cursor from the future");
+      let seq: number;
+      if (has("compact-unchecked")) {
+        seq = Number(/(\d+)$/.exec(upTo)?.[1] ?? log.counter);
+      } else {
+        const refused = refusal(this.actor, this.documentId, "edit");
+        if (refused) throw refused;
+        seq = parseCursor(log, upTo);
+      }
       const entry = { seq, bytes: merged.slice() };
       if (has("compaction-drops-later")) {
         log.entries = [entry];
@@ -371,8 +413,12 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       if (!has("no-republish")) this.stopRepublish = clock.every(presenceTiming.republishMs, () => this.republish());
     }
 
-    publish(state: PresenceState | null): void {
-      if (this.isClosed) return;
+    async publish(state: PresenceState | null): Promise<void> {
+      if (this.isClosed) throw new BackendError("offline", "channel closed");
+      if (state !== null && new TextEncoder().encode(JSON.stringify(state)).byteLength > maxPresenceStateBytes) {
+        if (!has("oversize-relayed") && !has("oversize-silently-dropped")) throw new BackendError("too-large", "presence state over the cap");
+        if (has("oversize-silently-dropped")) return;
+      }
       this.latest = state;
       const arrive = () => this.arrive(state);
       if (has("publishes-out-of-order")) setTimeout(arrive, Math.floor(random() * 20));
@@ -415,8 +461,10 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         if (has("leave-ignored")) return;
         room.peers.delete(this.peerId);
       } else {
-        if (new TextEncoder().encode(JSON.stringify(state)).byteLength > maxPresenceStateBytes && !has("oversize-relayed")) return;
-        room.peers.set(this.peerId, { peerId: this.peerId, actor: presenceActor(this.actor, state), isVerified: isIdentityVerified, state, updatedAt: clock.now() });
+        const actor = presenceActor(this.actor, state);
+        const claimedName = typeof state.displayName === "string" ? state.displayName : undefined;
+        const displayName = has("name-from-state") && claimedName ? claimedName : nameFor(actor);
+        room.peers.set(this.peerId, { peerId: this.peerId, actor, isVerified: isIdentityVerified, displayName, state, updatedAt: clock.now() });
       }
       notify(room);
     }
@@ -431,7 +479,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         if (refused) throw refused;
         const stored = current(documentId);
         if (!stored) return has("missing-as-empty") ? { doc: { blocks: [] }, version: "" } : null;
-        const isReadOnly = accessFor(actor, documentId) === "read";
+        const isReadOnly = accessFor(actor, documentId) === "read" && !has("load-hides-read-only");
         return { doc: JSON.parse(stored.json) as Doc, version: stored.version, ...(isReadOnly ? { isReadOnly } : {}) };
       },
       async save(documentId, doc, baseVersion) {
@@ -467,6 +515,10 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       for (const room of rooms.values()) room.peers.clear();
       await tick();
       for (const channels of updateChannels.values()) for (const channel of channels) channel.reconnect();
+    },
+    async recreate(documentId) {
+      await tick();
+      logs.set(documentId, { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set() });
     },
     drop(channel) {
       if (channel instanceof MemoryPresenceChannel) channel.stop();

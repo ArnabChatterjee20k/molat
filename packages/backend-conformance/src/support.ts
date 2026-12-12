@@ -24,6 +24,16 @@ export async function settles<T>(promise: Promise<T> | T, what: string, ms: numb
   }
 }
 
+/** Like `settles`, but a rejection is a failure too: for calls the rule expects to succeed. */
+export async function succeeds<T>(promise: Promise<T> | T, what: string, ms: number): Promise<T> {
+  try {
+    return await settles(promise, what, ms);
+  } catch (error) {
+    if (error instanceof ConformanceFailure) throw error;
+    throw new ConformanceFailure(`${what} should succeed here, but rejected with ${describe(error)}`);
+  }
+}
+
 /** Waits until `check` holds, polling, or fails with `what` after `ms`. */
 export async function eventually(check: () => boolean, what: string, ms: number): Promise<void> {
   const deadline = Date.now() + ms;
@@ -90,8 +100,8 @@ export class Replica {
   /** Every update this replica made, in order. */
   readonly made: Uint8Array[] = [];
   cursor: string | null = null;
-  /** Every batch the subscription delivered, with the cursor it came with (if any). */
-  readonly live: { updates: readonly Uint8Array[]; cursor: string | undefined }[] = [];
+  /** How many live batches arrived with more than the updates (a cursor, which the contract forbids). */
+  extraLiveArguments = 0;
   private unsubscribe: (() => void) | undefined;
 
   constructor(readonly channel: UpdateChannel) {
@@ -107,14 +117,14 @@ export class Replica {
   }
 
   subscribe(): void {
-    this.unsubscribe ??= this.channel.subscribe((updates, cursor) => {
-      this.live.push({ updates, cursor });
-      this.apply(updates);
+    this.unsubscribe ??= this.channel.subscribe((...args: unknown[]) => {
+      if (args.length > 1 && args[1] !== undefined) this.extraLiveArguments += 1;
+      this.apply(args[0] as readonly Uint8Array[]);
     });
   }
 
   async catchUp(ms: number): Promise<void> {
-    const { updates, cursor } = await settles(this.channel.loadSince(this.cursor), "loadSince", ms);
+    const { updates, cursor } = await succeeds(this.channel.loadSince(this.cursor), "loadSince", ms);
     expectThat(typeof cursor === "string", `loadSince must return a string cursor, got ${describe(cursor)}`);
     this.apply(updates);
     this.cursor = cursor;

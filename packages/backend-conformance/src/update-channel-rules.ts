@@ -2,12 +2,12 @@
 import { isBackendError, type ChannelStatus, type UpdateChannel } from "@molat/backend";
 import * as Y from "yjs";
 import { canOpen, type Rule, type RuleContext, type UpdateChannelSubject } from "./subject.ts";
-import { ConformanceFailure, describe, eventually, expectBackendError, expectThat, holdsExactly, Replica, settles, sleep } from "./support.ts";
+import { ConformanceFailure, describe, eventually, expectBackendError, expectThat, holdsExactly, Replica, settles, sleep, succeeds } from "./support.ts";
 
 type UpdateRule = Rule<UpdateChannelSubject>;
 
 async function replica(subject: UpdateChannelSubject, documentId: string, context: RuleContext, role: "editor" | "reader" = "editor"): Promise<Replica> {
-  const channel = await settles(subject.open(documentId, role), "open", context.timeoutMs);
+  const channel = await succeeds(subject.open(documentId, role), "open", context.timeoutMs);
   const client = new Replica(channel);
   await client.connect(context.timeoutMs);
   return client;
@@ -15,14 +15,20 @@ async function replica(subject: UpdateChannelSubject, documentId: string, contex
 
 /** A fresh client's view of everything stored: it loads from scratch. */
 async function freshLoad(subject: UpdateChannelSubject, documentId: string, context: RuleContext): Promise<Replica> {
-  const channel = await settles(subject.open(documentId, "editor"), "open", context.timeoutMs);
+  const channel = await succeeds(subject.open(documentId, "editor"), "open", context.timeoutMs);
   const client = new Replica(channel);
   await client.catchUp(context.timeoutMs);
   return client;
 }
 
+/** Compacts the way the rules say an editor must: `merged` from one loadSince(null), and the cursor it returned. */
+async function compactAll(channel: UpdateChannel, context: RuleContext): Promise<void> {
+  const { updates, cursor } = await succeeds(channel.loadSince(null), "loadSince", context.timeoutMs);
+  await succeeds(channel.compact!(Y.mergeUpdates([...updates]), cursor), "compact", context.timeoutMs);
+}
+
 function send(client: Replica, update: Uint8Array, context: RuleContext): Promise<void> {
-  return settles(client.channel.send(update), "send", context.timeoutMs);
+  return succeeds(client.channel.send(update), "send", context.timeoutMs);
 }
 
 function waitForStatus(channel: UpdateChannel, check: (status: ChannelStatus) => boolean, what: string, ms: number): Promise<void> {
@@ -56,14 +62,14 @@ const survivesRestart: UpdateRule = {
     const documentId = context.documentId();
     const writer = await replica(subject, documentId, context);
     for (let i = 0; i < 5; i++) await send(writer, writer.edit(context.random), context);
-    await settles(subject.restart!(), "restart", context.timeoutMs * 2);
+    await succeeds(subject.restart!(), "restart", context.timeoutMs * 2);
     const reader = await freshLoad(subject, documentId, context);
     expectThat(holdsExactly(reader.doc, writer.made), `after a restart, acknowledged updates are missing ("${reader.text}" instead of "${writer.text}")`);
     // The old channel either sends again (and then stores) or rejects with a BackendError.
     const late = writer.edit(context.random);
     let isStored = false;
     try {
-      await send(writer, late, context);
+      await settles(writer.channel.send(late), "send after a restart", context.timeoutMs);
       isStored = true;
     } catch (error) {
       if (error instanceof ConformanceFailure) throw error;
@@ -136,7 +142,7 @@ const cursorNeverSkips: UpdateRule = {
   async check(subject, context) {
     const documentId = context.documentId();
     const writers = await Promise.all([0, 1, 2].map(() => replica(subject, documentId, context)));
-    const follower = new Replica(await settles(subject.open(documentId, "editor"), "open", context.timeoutMs));
+    const follower = new Replica(await succeeds(subject.open(documentId, "editor"), "open", context.timeoutMs));
     let isWriting = true;
     const following = (async () => {
       while (isWriting) {
@@ -166,29 +172,43 @@ const cursorNeverSkips: UpdateRule = {
   },
 };
 
-const liveCursors: UpdateRule = {
-  id: "live-cursors",
-  title: "a cursor passed with a live batch covers only updates the subscriber has",
+const noLiveCursor: UpdateRule = {
+  id: "no-live-cursor",
+  title: "live updates carry no cursor: only loadSince moves it",
   async check(subject, context) {
     const documentId = context.documentId();
     const writer = await replica(subject, documentId, context);
-    await send(writer, writer.edit(context.random), context); // stored before the subscriber exists
-    const subscriber = new Replica(await settles(subject.open(documentId, "editor"), "open", context.timeoutMs));
-    subscriber.subscribe();
-    await sleep(20);
+    const subscriber = await replica(subject, documentId, context);
     for (let i = 0; i < 3; i++) await send(writer, writer.edit(context.random), context);
-    await sleep(100);
-    const liveCursor = subscriber.live.findLast((batch) => batch.cursor !== undefined)?.cursor;
-    if (liveCursor !== undefined) {
-      subscriber.cursor = liveCursor;
-      await subscriber.catchUp(context.timeoutMs);
-      expectThat(
-        holdsExactly(subscriber.doc, writer.made),
-        "loadSince(a cursor passed with a live batch) didn't return updates stored before the subscription, so that cursor covered updates the subscriber never had",
-      );
-    }
+    await eventually(() => holdsExactly(subscriber.doc, writer.made), "the subscriber should receive the live updates", context.timeoutMs);
+    expectThat(subscriber.extraLiveArguments === 0, "subscribe passed a cursor with live updates; a live cursor can cover updates the subscriber never had");
     subscriber.close();
     writer.close();
+  },
+};
+
+const cursorsChecked: UpdateRule = {
+  id: "cursors-checked",
+  title: "loadSince refuses with invalid a cursor it didn't issue for this document's current incarnation",
+  async check(subject, context) {
+    const first = context.documentId();
+    const second = context.documentId();
+    const writer = await replica(subject, first, context);
+    const other = await replica(subject, second, context);
+    for (let i = 0; i < 3; i++) await send(writer, writer.edit(context.random), context);
+    await send(other, other.edit(context.random), context);
+    await writer.catchUp(context.timeoutMs);
+    await expectBackendError(other.channel.loadSince(writer.cursor), "invalid", "loadSince with a cursor from another document", context.timeoutMs);
+    await expectBackendError(other.channel.loadSince("not a cursor"), "invalid", "loadSince with a malformed cursor", context.timeoutMs);
+    if (subject.recreate) {
+      const old = writer.cursor;
+      await succeeds(subject.recreate(first), "recreate", context.timeoutMs);
+      const reader = await freshLoad(subject, first, context);
+      await expectBackendError(reader.channel.loadSince(old), "invalid", "loadSince with a cursor from before the document was recreated", context.timeoutMs);
+      reader.close();
+    }
+    writer.close();
+    other.close();
   },
 };
 
@@ -203,9 +223,9 @@ const compactionKeepsLaterUpdates: UpdateRule = {
     for (let i = 0; i < 2; i++) await send(compactor, compactor.edit(context.random), context);
     const behind = await freshLoad(subject, documentId, context); // its cursor is older than the compaction's
     for (let i = 0; i < 2; i++) await send(compactor, compactor.edit(context.random), context);
-    await compactor.catchUp(context.timeoutMs);
+    const { updates, cursor } = await succeeds(compactor.channel.loadSince(null), "loadSince", context.timeoutMs);
     await send(other, other.edit(context.random), context); // stored after the compaction's cursor
-    await settles(compactor.channel.compact(Y.encodeStateAsUpdate(compactor.doc), compactor.cursor!), "compact", context.timeoutMs);
+    await succeeds(compactor.channel.compact(Y.mergeUpdates([...updates]), cursor), "compact", context.timeoutMs);
     const everything = [...compactor.made, ...other.made];
     const fresh = await freshLoad(subject, documentId, context);
     expectThat(holdsExactly(fresh.doc, everything), `after compaction a fresh client has "${fresh.text}": an update stored after the compaction's cursor was lost`);
@@ -224,9 +244,8 @@ const compactionDuringLoad: UpdateRule = {
     if (!compactor.channel.compact) return compactor.close();
     for (let round = 0; round < 5; round++) {
       for (let i = 0; i < 3; i++) await send(compactor, compactor.edit(context.random), context);
-      await compactor.catchUp(context.timeoutMs);
-      const racer = new Replica(await settles(subject.open(documentId, "editor"), "open", context.timeoutMs));
-      const compaction = settles(compactor.channel.compact(Y.encodeStateAsUpdate(compactor.doc), compactor.cursor!), "compact", context.timeoutMs);
+      const racer = new Replica(await succeeds(subject.open(documentId, "editor"), "open", context.timeoutMs));
+      const compaction = compactAll(compactor.channel, context);
       await sleep(round); // land the load at different points of the compaction
       await racer.catchUp(context.timeoutMs);
       await compaction;
@@ -246,7 +265,7 @@ const status: UpdateRule = {
   id: "status",
   title: "a channel comes online, reports status changes, and errors in status are BackendErrors",
   async check(subject, context) {
-    const channel = await settles(subject.open(context.documentId(), "editor"), "open", context.timeoutMs);
+    const channel = await succeeds(subject.open(context.documentId(), "editor"), "open", context.timeoutMs);
     const seen: ChannelStatus[] = [];
     const stop = channel.onStatus((next) => seen.push(next));
     await waitForStatus(channel, (s) => s.state === "online", "the channel should come online", context.timeoutMs);
@@ -296,7 +315,7 @@ const unauthorized: UpdateRule = {
   title: "a client without access gets unauthorized from loadSince and send",
   appliesTo: (subject) => canOpen(subject, "stranger"),
   async check(subject, context) {
-    const channel = await settles(subject.open(context.documentId(), "stranger"), "open", context.timeoutMs);
+    const channel = await succeeds(subject.open(context.documentId(), "stranger"), "open", context.timeoutMs);
     await expectBackendError(channel.loadSince(null), "unauthorized", "a stranger's loadSince", context.timeoutMs);
     const update = new Replica(channel).edit(context.random);
     await expectBackendError(channel.send(update), "unauthorized", "a stranger's send", context.timeoutMs);
@@ -304,21 +323,54 @@ const unauthorized: UpdateRule = {
   },
 };
 
-const tooLarge: UpdateRule = {
-  id: "too-large",
-  title: "an update over the backend's limit is refused with too-large and not stored",
+const statedLimit: UpdateRule = {
+  id: "stated-limit",
+  title: "a backend with an update limit states it, takes updates under it, and refuses one over it with too-large",
   appliesTo: (subject) => subject.maxUpdateBytes !== undefined,
   async check(subject, context) {
     const documentId = context.documentId();
     const writer = await replica(subject, documentId, context);
-    await send(writer, writer.edit(context.random), context);
+    await waitForStatus(writer.channel, (s) => s.state === "online", "the channel should come online", context.timeoutMs);
+    const stated = writer.channel.status.limits?.maxUpdateBytes ?? writer.channel.limits?.maxUpdateBytes;
+    expectThat(stated !== undefined, "the backend refuses large updates but states no limits.maxUpdateBytes, so the editor can't refuse an edit before it enters the document");
+    expectThat(stated <= subject.maxUpdateBytes!, `the stated limit (${stated}) is above the one the backend enforces (${subject.maxUpdateBytes})`);
+    writer.text.insert(0, "x".repeat(Math.max(0, stated - 64)));
+    const under = writer.made.at(-1)!;
+    expectThat(under.byteLength <= stated, "the kit's under-limit update came out too big");
+    await send(writer, under, context);
     const kept = [...writer.made];
-    writer.text.insert(0, "x".repeat(subject.maxUpdateBytes! + 1));
-    await expectBackendError(writer.channel.send(writer.made.at(-1)!), "too-large", "an update over maxUpdateBytes", context.timeoutMs);
+    writer.text.insert(0, "y".repeat(stated + 1));
+    await expectBackendError(writer.channel.send(writer.made.at(-1)!), "too-large", "an update over the stated limit", context.timeoutMs);
     const fresh = await freshLoad(subject, documentId, context);
     expectThat(holdsExactly(fresh.doc, kept), "an update refused as too large was stored anyway");
     writer.close();
     fresh.close();
+  },
+};
+
+const compactionChecked: UpdateRule = {
+  id: "compaction-checked",
+  title: "compact needs edit access and a cursor issued for this document, and changes nothing when refused",
+  async check(subject, context) {
+    const documentId = context.documentId();
+    const writer = await replica(subject, documentId, context);
+    if (!writer.channel.compact) return writer.close();
+    for (let i = 0; i < 3; i++) await send(writer, writer.edit(context.random), context);
+    await writer.catchUp(context.timeoutMs);
+    const empty = new Uint8Array([0, 0]);
+    if (canOpen(subject, "reader")) {
+      const reader = await replica(subject, documentId, context, "reader");
+      await expectBackendError(reader.channel.compact!(empty, reader.cursor!), "forbidden", "a reader's compact", context.timeoutMs);
+      reader.close();
+    }
+    const elsewhere = await replica(subject, context.documentId(), context);
+    await send(elsewhere, elsewhere.edit(context.random), context);
+    await elsewhere.catchUp(context.timeoutMs);
+    await expectBackendError(writer.channel.compact(empty, elsewhere.cursor!), "invalid", "compact with a cursor from another document", context.timeoutMs);
+    await expectBackendError(writer.channel.compact(empty, "not a cursor"), "invalid", "compact with a malformed cursor", context.timeoutMs);
+    const fresh = await freshLoad(subject, documentId, context);
+    expectThat(holdsExactly(fresh.doc, writer.made), `a refused compaction changed the document (now "${fresh.text}")`);
+    for (const client of [writer, elsewhere, fresh]) client.close();
   },
 };
 
@@ -329,12 +381,14 @@ export const updateChannelRules: readonly UpdateRule[] = [
   duplicatesAndOrder,
   converges,
   cursorNeverSkips,
-  liveCursors,
+  noLiveCursor,
+  cursorsChecked,
   compactionKeepsLaterUpdates,
   compactionDuringLoad,
+  compactionChecked,
   status,
   closed,
   readOnly,
   unauthorized,
-  tooLarge,
+  statedLimit,
 ];
