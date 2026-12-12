@@ -236,7 +236,7 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
   test("past 200 open inline tags, further opens are ignored instead of failing the read", () => {
     const opens = Array.from({ length: 201 }, (_, i) => `<span data-mark="comment" data-attrs='{"id":"c${i}"}'>`).join("");
     const result = unwrap(fromMarkdown(`${opens}a`, schema));
-    const marks = (result.blocks[0]!.content as { marks?: { attrs?: { id?: string } }[] }[])[0]!.marks ?? [];
+    const marks = result.blocks[0]!.content![0]!.marks ?? [];
     expect(marks).toHaveLength(200);
     expect(marks.some((m) => m.attrs?.id === "c200")).toBe(false);
   });
@@ -263,7 +263,7 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
     const runs = Math.floor((262_144 - opens.length) / 5);
     const { result, ms } = timed(() => fromMarkdown(opens + "a</i>".repeat(runs), schema));
     expect(ms).toBeLessThan(budget);
-    expect(result.ok && result.value.blocks[0]!.content.length).toBe(1);
+    expect(result.ok && result.value.blocks[0]!.content?.length).toBe(1);
   });
 
   test("256 KB of pasted HTML: short runs under 190 distinct nested marks read within budget", () => {
@@ -271,7 +271,7 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
     const runs = Math.floor((262_144 - 7 - opens.length) / 8);
     const { result, ms } = timed(() => fromHTML(`<p>${opens}${"a<!---->".repeat(runs)}</p>`, schema));
     expect(ms).toBeLessThan(budget);
-    expect(result.ok && result.value.blocks[0]!.content.length).toBe(1);
+    expect(result.ok && result.value.blocks[0]!.content?.length).toBe(1);
   });
 
   test.each(["rgb", "rgba", "hsl", "hsla"])("a pasted %s() color with a 256 KB number reads within budget", (fn) => {
