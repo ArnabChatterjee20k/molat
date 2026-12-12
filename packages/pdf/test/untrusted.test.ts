@@ -264,7 +264,7 @@ describe("worst-case input", () => {
   });
 
   it("draws placeholders for PNGs past the work budget, and for images past the image count, without failing", async () => {
-    // Four PNGs claiming 4096 × 4096 RGBA (369.4 million units each); the 1,000-million-unit budget takes two.
+    // Four PNGs claiming 4096 × 4096 RGBA (369.4 million units each); the 800-million-unit budget takes two.
     // Their data is bytes that fail to inflate at once, so the two taken are found unreadable while writing.
     const junk = new Uint8Array(70_000).map((_, i) => (Math.imul(i, 2654435761) >>> 24) | 1);
     const png = pngFile(4096, 4096, 6, 8, junk);

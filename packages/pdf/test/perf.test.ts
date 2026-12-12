@@ -80,35 +80,34 @@ describe("performance", () => {
     const units = pngs.reduce((sum, png) => sum + readImageHeader(png)!.work, 0);
     const blocks = pngs.map((_, i) => image(`https://img.example/${i}.png`, null));
     const options = { loadImage: (src: string) => ({ bytes: pngs[Number(/(\d+)\.png$/.exec(src)![1])]!, mime: "image/png" }) };
-    let best = Infinity;
-    // Best of three on CI; one run on a shared local machine, which only reports the numbers.
-    for (let run = 0; run < (process.env.CI ? 3 : 1); run++) {
-      const start = performance.now();
-      await exportPdf(doc(...blocks), options);
-      best = Math.min(best, performance.now() - start);
-    }
-    const nsPerUnit = (best * 1e6) / units;
-    // Each format alone too, so the weights in imageWork can be checked against the machine.
+    // Each format alone too, as 4 distinct images (about 50 ms on CI: a single small image is too short to time reliably),
+    // so the weights in imageWork can be checked against the machine.
     const names = ["rgba8", "rgba16 adam7", "rgb8 trns", "pal8 trns", "rgb8 copied", "gray1 adam7", "pal1 trns adam7"];
-    const perFormat: string[] = [];
-    let slowest = nsPerUnit;
-    // Each format as 8 distinct images (about 100 ms), best of 3: a single small image is too short to time reliably.
-    const copies = 8;
-    for (const [index, name] of (process.env.CI ? names : []).entries()) {
-      const same = { loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) };
-      const sameBlocks = Array.from({ length: copies }, (_, i) => image(`https://img.example/same-${i}.png`, null));
-      let fastest = Infinity;
-      for (let run = 0; run < 3; run++) {
+    const copies = 4;
+    const sameBlocks = Array.from({ length: copies }, (_, i) => image(`https://img.example/same-${i}.png`, null));
+    const runs = [
+      { units, run: () => exportPdf(doc(...blocks), options) },
+      ...(process.env.CI ? names : []).map((_, index) => ({
+        units: copies * readImageHeader(pngs[index]!)!.work,
+        run: () => exportPdf(doc(...sameBlocks), { loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) }),
+      })),
+    ];
+    // One untimed pass over everything first, so no format is timed while the code it runs is still being compiled.
+    // Then the best of several rounds, each timing every run once: a burst of load on a shared CI runner (another
+    // test file on the other worker) then slows one sample of each format, not every sample of one.
+    const fastest = runs.map(() => Infinity);
+    for (let round = 0; round <= (process.env.CI ? 5 : 1); round++) {
+      for (const [index, { run }] of runs.entries()) {
         const start = performance.now();
-        await exportPdf(doc(...sameBlocks), same);
-        fastest = Math.min(fastest, performance.now() - start);
+        await run();
+        if (round > 0) fastest[index] = Math.min(fastest[index]!, performance.now() - start);
       }
-      const ns = (fastest * 1e6) / (copies * readImageHeader(pngs[index]!)!.work);
-      slowest = Math.max(slowest, ns);
-      perFormat.push(`${name} ${ns.toFixed(1)}`);
     }
+    const [nsPerUnit = Infinity, ...formats] = runs.map((run, index) => (fastest[index]! * 1e6) / run.units);
+    const slowest = Math.max(nsPerUnit, ...formats);
+    const perFormat = formats.map((ns, index) => `${names[index]} ${ns.toFixed(1)}`);
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
-    console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${best.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
+    console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${fastest[0]!.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
     // Checked on CI, where maxImageWork is calibrated; a shared local machine only reports the numbers.
     if (process.env.CI) expect((maxImageWork * slowest) / 1e9).toBeLessThan(10);
   });
