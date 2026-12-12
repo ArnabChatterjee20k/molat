@@ -626,7 +626,6 @@ function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
   // Field instructions never cross a paragraph; a field still in its instruction here was never separated.
   for (const field of ctx.fields) field.isShowingResult = true;
   if (result.segments.length > 0) result.segments.push(current);
-  if (result.checked !== undefined) result.inlines = dropLeadingSpace(result.inlines);
   result.inlines = normalizeInlines(result.inlines);
   return result;
 }

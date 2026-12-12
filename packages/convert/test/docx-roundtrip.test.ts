@@ -42,6 +42,11 @@ describe("DOCX round trip (doc → docx → doc)", () => {
     expect(back[1]!.children[0]!.children.map((block) => block.type)).toEqual(["paragraph", "code_block", "paragraph"]);
   });
 
+  it("keeps leading spaces in task item text", async () => {
+    const input = doc(tasks(task(true, p(text("  two spaces"))), task(false, p(text(" one")))));
+    expect(withoutIds(await importDocx(await exportDocx(input)))).toEqual(withoutIds(input));
+  });
+
   it("keeps lists nested in quotes nested in quotes", async () => {
     const input = doc(quote(quote(ol(li(p(text("deep")), p(text("continued")))), p(text("after")))));
     expect(withoutIds(await importDocx(await exportDocx(input)))).toEqual(withoutIds(input));
