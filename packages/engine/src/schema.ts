@@ -20,6 +20,10 @@ export interface BlockSpec {
   readonly atoms?: readonly string[];
   /** Block type Enter creates after this one, e.g. heading → paragraph. Defaults to the same type. */
   readonly next?: string;
+  /** Text blocks: the text is code, so Enter and pasted line breaks insert "\n" instead of splitting the block. */
+  readonly code?: boolean;
+  /** Container blocks: this is a list. Its first `children` type is the item type (e.g. bullet_list → list_item). */
+  readonly list?: boolean;
 }
 
 export interface MarkSpec {
