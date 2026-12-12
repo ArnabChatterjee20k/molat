@@ -1,0 +1,350 @@
+/* Molat's default look for its elements. Import once: @import "@molat/elements/styles.css";
+   Motion follows the design rules in AGENTS.md: only transform and opacity animate,
+   ease-out on a custom curve, nothing animates when opened from the keyboard,
+   and reduced motion keeps fades but drops movement. */
+@import "@ui-sdk/core/layer.css";
+
+:root {
+  --molat-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --molat-font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --molat-text: #1c1c1e;
+  --molat-text-muted: #6b6b72;
+  --molat-surface: #ffffff;
+  --molat-border: rgb(0 0 0 / 0.09);
+  --molat-hover: rgb(0 0 0 / 0.05);
+  --molat-pressed: rgb(0 0 0 / 0.09);
+  --molat-accent: #2f6fed;
+  --molat-danger: #c4321b;
+  --molat-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 6px 20px -4px rgb(0 0 0 / 0.14);
+  --molat-tooltip-bg: #1c1c1e;
+  --molat-tooltip-text: #f5f5f7;
+  --molat-radius: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --molat-text: #ececf0;
+    --molat-text-muted: #9a9aa3;
+    --molat-surface: #1f1f23;
+    --molat-border: rgb(255 255 255 / 0.1);
+    --molat-hover: rgb(255 255 255 / 0.07);
+    --molat-pressed: rgb(255 255 255 / 0.13);
+    --molat-accent: #6b9bff;
+    --molat-danger: #ff7a66;
+    --molat-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -4px rgb(0 0 0 / 0.5);
+    --molat-tooltip-bg: #f5f5f7;
+    --molat-tooltip-text: #1c1c1e;
+  }
+}
+
+molat-toolbar,
+molat-bubble-menu,
+molat-link-popover,
+molat-slash-menu {
+  display: contents;
+}
+
+.molat-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Bars: the toolbar and the bubble menu's row */
+
+.molat-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  font: 500 13px/1 var(--molat-font);
+  color: var(--molat-text);
+}
+
+molat-toolbar .molat-bar {
+  border-bottom: 1px solid var(--molat-border);
+  flex-wrap: wrap;
+}
+
+.molat-bar [data-slot="toolbar-separator"] {
+  align-self: stretch;
+  width: 1px;
+  margin: 4px 4px;
+  background: var(--molat-border);
+}
+
+.molat-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: none;
+  cursor: default;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  /* Press feedback, the only thing that moves. */
+  transition: transform 160ms var(--molat-ease-out);
+}
+
+.molat-button:active:not([aria-disabled="true"], :disabled) {
+  transform: scale(0.97);
+}
+
+.molat-button:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -1px;
+}
+
+.molat-button[data-pressed],
+[data-action="link"][data-active] .molat-button {
+  background: var(--molat-pressed);
+  color: var(--molat-accent);
+}
+
+.molat-button[aria-disabled="true"],
+.molat-button:disabled {
+  opacity: 0.4;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .molat-button:hover:not([aria-disabled="true"], :disabled) {
+    background: var(--molat-hover);
+  }
+  .molat-button[data-pressed]:hover {
+    background: var(--molat-pressed);
+  }
+}
+
+.molat-icon {
+  flex: none;
+}
+
+.molat-block-select-trigger {
+  min-width: 112px;
+  justify-content: space-between;
+  padding: 0 6px 0 8px;
+}
+
+.molat-block-select-trigger [data-placeholder] {
+  color: var(--molat-text-muted);
+}
+
+/* Popups share a surface. ui-sdk keeps the browser's popover box on menus, so set it here. */
+
+.molat-popup,
+.molat-menu {
+  margin: 0;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  color: var(--molat-text);
+  box-shadow: var(--molat-shadow);
+  font: 500 13px/1.3 var(--molat-font);
+}
+
+/* Bubble menu and link popover: grow out of the selection, leave faster than they came. */
+
+.molat-bubble-menu-content,
+.molat-link-popover-content {
+  padding: 0;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms var(--molat-ease-out),
+    transform 150ms var(--molat-ease-out);
+}
+
+.molat-bubble-menu-content[data-starting-style],
+.molat-link-popover-content[data-starting-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.molat-bubble-menu-content[data-ending-style],
+.molat-link-popover-content[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+  transition-duration: 100ms;
+}
+
+/* Opened from the keyboard: there at once. */
+.molat-bubble-menu-content[data-instant],
+.molat-link-popover-content[data-instant] {
+  transition: none;
+}
+
+/* Link popover */
+
+.molat-link-form {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+}
+
+.molat-link-input {
+  width: 240px;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 400 13px/1 var(--molat-font);
+}
+
+.molat-link-input:focus-visible {
+  outline: none;
+  background: var(--molat-hover);
+}
+
+.molat-link-input[aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1px var(--molat-danger);
+}
+
+.molat-link-popover-content:not([data-has-link]) [data-action="remove"] {
+  display: none;
+}
+
+.molat-link-error {
+  margin: 0;
+  padding: 0 12px 8px;
+  color: var(--molat-danger);
+  font-weight: 400;
+  font-size: 12px;
+}
+
+/* Tooltips: a short wait before the first, then the rest appear at once. */
+
+[data-slot="tooltip-content"][data-tooltip-for] {
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--molat-tooltip-bg);
+  color: var(--molat-tooltip-text);
+  font: 500 12px/1.2 var(--molat-font);
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 125ms var(--molat-ease-out),
+    transform 125ms var(--molat-ease-out);
+}
+
+[data-slot="tooltip-content"][data-tooltip-for]:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+[data-slot="tooltip-content"][data-tooltip-for][data-instant] {
+  transition: none;
+}
+
+[data-slot="tooltip-content"][data-tooltip-for] kbd {
+  margin-inline-start: 6px;
+  font: inherit;
+  opacity: 0.6;
+}
+
+/* Block type select */
+
+.molat-menu {
+  min-width: 168px;
+  padding: 4px;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms var(--molat-ease-out),
+    transform 150ms var(--molat-ease-out);
+}
+
+.molat-menu:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.molat-menu[data-ending-style] {
+  transition-duration: 100ms;
+}
+
+/* Opened with the keyboard: no animation. */
+.molat-menu[data-modality="keyboard"] {
+  transition: none;
+}
+
+.molat-menu [data-slot="select-item"],
+.molat-slash-menu-content [data-slot="trigger-menu-item"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: default;
+  outline: none;
+}
+
+.molat-menu [data-slot="select-item"][data-highlighted],
+.molat-slash-menu-content [data-slot="trigger-menu-item"][data-highlighted] {
+  background: var(--molat-hover);
+}
+
+.molat-menu [data-slot="select-item"][data-disabled],
+.molat-slash-menu-content [data-slot="trigger-menu-item"][data-disabled] {
+  opacity: 0.4;
+}
+
+.molat-menu [data-slot="select-item-indicator"] {
+  margin-inline-start: auto;
+  color: var(--molat-accent);
+}
+
+/* Slash menu: opened from the keyboard all day, so it never animates. */
+
+.molat-slash-menu-content {
+  width: 248px;
+  max-height: min(320px, var(--available-height, 320px));
+  overflow-y: auto;
+  padding: 4px;
+  transition: none;
+  animation: none;
+}
+
+.molat-slash-menu-content [data-slot="trigger-menu-item-icon"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--molat-border);
+  border-radius: 6px;
+  background: var(--molat-surface);
+  color: var(--molat-text-muted);
+  font: 600 12px/1 var(--molat-font);
+}
+
+.molat-slash-menu-empty {
+  display: block;
+  padding: 8px;
+  color: var(--molat-text-muted);
+}
+
+/* Reduced motion: keep the fades, drop the movement. */
+@media (prefers-reduced-motion: reduce) {
+  .molat-button:active:not([aria-disabled="true"], :disabled) {
+    transform: none;
+  }
+  .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
+  .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
+  .molat-menu:is([data-starting-style], [data-ending-style]),
+  [data-slot="tooltip-content"][data-tooltip-for]:is([data-starting-style], [data-ending-style]) {
+    transform: none;
+  }
+}
