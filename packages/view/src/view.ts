@@ -212,8 +212,8 @@ class View implements EditorView, InputHost {
   }
 
   #onChange(): void {
-    // While an IME composes, the DOM is the IME's; the commit catches up with the model.
-    if (this.isComposing) return;
+    // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
+    if (this.isComposing || this.#compositionBlock) return;
     this.render();
     this.syncDOMSelection();
     this.#editContext?.sync();

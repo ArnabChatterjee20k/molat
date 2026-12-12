@@ -226,6 +226,19 @@ describe("composition (contenteditable)", () => {
     expect(docText(controller.doc)).toBe("RRabcX");
   });
 
+  it("keeps the composed text when a change lands between compositionend and the commit", () => {
+    vi.useFakeTimers();
+    const { el, controller } = mount(paragraphs("ab"), at("p1", 2));
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const p = el.firstElementChild!;
+    (p.firstChild as Text).data = "abX";
+    document.getSelection()!.collapse(p.firstChild!, 3);
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "X", bubbles: true }));
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Z" }] }], actor: { kind: "user", id: "remote" }, addToHistory: false });
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("ZabX");
+  });
+
   it("commits at the right place when the block changed during composition", () => {
     vi.useFakeTimers();
     const { el, controller } = mount(paragraphs("ab"), at("p1", 2));
