@@ -69,7 +69,7 @@ export function checkLineNesting(text: string): void {
 }
 
 /** Below this many `<` in a run of lines, rescanning HTML openers costs little. */
-const cheapOpeners = 8;
+export const cheapOpeners = 8;
 
 /**
  * Whether some paragraph might hold more than maxDelimiters delimiters or cheapOpeners openers:
@@ -81,14 +81,27 @@ const cheapOpeners = 8;
 // one. Further-indented look-alikes can (they are lazy continuation lines), so they don't reset.
 const endsParagraph = /^(?: {0,3}> ?)*(?:[ \t]*$| {0,3}(?:(?:[-+*]|1[.)])[ \t]+\S|#{1,6}(?:[ \t]|$)))/;
 
-function mayBeDense(text: string): boolean {
+// A line that is one whole HTML comment (`<!-- … -->` at most three spaces in, inside any
+// blockquotes) is an HTML block: it interrupts any paragraph and ends on that line, so it holds no
+// paragraph text. Fallback blocks are written as such lines.
+const commentLine = /^(?: {0,3}> ?)* {0,3}<!--/;
+
+export function mayBeDense(text: string): boolean {
   let delimiters = 0;
   let openers = 0;
   let lineStart = 0;
   while (lineStart <= text.length) {
     let lineEnd = text.indexOf("\n", lineStart);
     if (lineEnd === -1) lineEnd = text.length;
-    if (endsParagraph.test(text.slice(lineStart, lineEnd))) {
+    const line = text.slice(lineStart, lineEnd);
+    const comment = commentLine.exec(line);
+    if (comment && line.includes("-->", comment[0].length)) {
+      delimiters = 0;
+      openers = 0;
+      lineStart = lineEnd + 1;
+      continue;
+    }
+    if (endsParagraph.test(line)) {
       delimiters = 0;
       openers = 0;
     }
@@ -119,7 +132,7 @@ interface InlineText {
  * returns the text of every paragraph, heading and table row.
  * A table row is one unit made of its cells.
  */
-function readBlocks(text: string): InlineText[][] {
+export function readBlocks(text: string): InlineText[][] {
   const events = withLinearEdits(() =>
     postprocess(
       parse({
