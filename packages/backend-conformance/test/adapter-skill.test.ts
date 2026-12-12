@@ -18,6 +18,22 @@ const subjectFieldNames = new Set([
   ...Object.keys({ open: true, roles: true, isIdentityVerified: true, displayNameOf: true, drop: true, advanceTime: true, settleMs: true } satisfies Record<keyof kit.PresenceChannelSubject, true>),
   ...Object.keys({ open: true, roles: true, restart: true, settleMs: true } satisfies Record<keyof kit.DocumentStoreSubject, true>),
 ]);
+/**
+ * The keys of the object literal whose `{` ends just before `start`, leaving out keys of objects nested in it
+ * (`knownGaps: { "rule-id": ... }`). One pass that stops at the object's closing brace.
+ */
+function topLevelKeys(source: string, start: number): string[] {
+  let depth = 1;
+  let topLevel = "";
+  for (let i = start; i < source.length && depth > 0; i++) {
+    const char = source[i]!;
+    if ("{[(".includes(char)) depth++;
+    else if ("}])".includes(char)) depth--;
+    else if (depth === 1) topLevel += char;
+  }
+  return [...topLevel.matchAll(/(?:^|,)\s*(\w+)\s*:/g)].map((match) => match[1]!);
+}
+
 /** The skill's prose, without its code samples. */
 const prose = skill.replace(/^```[\s\S]*?^```$/gm, "");
 
@@ -50,7 +66,7 @@ describe("the backend adapter skill", () => {
 
   it("passes only kit options as the kit's options", () => {
     // The options object a sample passes after the subject: `}, { name: ...` or `subject, {` then `name: ...` on the next line.
-    const passed = [...skill.matchAll(/(?:\}|subject),\s*\{\s*(\w+):/g)].map((match) => match[1]!);
+    const passed = [...skill.matchAll(/(?:\}|subject),\s*\{/g)].flatMap((match) => topLevelKeys(skill, match.index + match[0].length));
     expect(passed.length).toBeGreaterThan(1);
     for (const name of passed) expect(kitOptionNames, name).toContain(name);
   });
