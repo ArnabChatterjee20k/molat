@@ -79,8 +79,10 @@ export interface ImageRouteOptions {
   limits?: ImageLimits;
   /** How long an image from an /unfurl answer stays allowed and cached. Default one day. */
   cacheSeconds?: number;
-  /** Most image URLs allowed at once; the oldest are forgotten first. */
+  /** Most image URLs allowed at once; the oldest are forgotten first. Default 50,000. */
   maxAllowed?: number;
+  /** Most memory the allowed URLs may take, counted as UTF-16; the oldest are forgotten first. Default 8 MiB. */
+  maxAllowedBytes?: number;
   /** Address checks and timeouts for `fetchPublic`. `maxBytes` comes from `limits`. */
   policy?: Omit<FetchPolicy, "maxBytes">;
   providers?: readonly EmbedProvider[];
@@ -114,7 +116,7 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
   const providers = options.providers ?? defaultProviders;
   const policy: FetchPolicy = { ...options.policy, maxBytes: limits.maxBytes };
   const read = options.fetchImage ?? fetchImage;
-  const allowed = new ExpiringKeys(options.maxAllowed ?? 50_000, now);
+  const allowed = new ExpiringKeys(options.maxAllowed ?? 50_000, options.maxAllowedBytes ?? 8 * 1024 * 1024, now);
   const cache = new ImageCache(limits.cacheBytes, now);
   const addresses = new KeyedBuckets(limits.addressRate, 100_000, now);
   const slots = new FairSlots(limits.maxConcurrent, limits.maxRunningPerAddress, limits.maxQueued);
@@ -241,29 +243,37 @@ export function renderImageMetrics(results: ReadonlyMap<ImageResult, number>): s
   return lines.join("\n") + "\n";
 }
 
-/** Keys that expire, at most `maxKeys` of them; past that, the least recently added go first. */
+/** Keys that expire, at most `maxKeys` of them taking at most `maxBytes`; past that, the least recently added go first. */
 class ExpiringKeys {
   readonly #maxKeys: number;
+  readonly #maxBytes: number;
   readonly #now: () => number;
   readonly #expiries = new Map<string, number>();
+  #bytes = 0;
 
-  constructor(maxKeys: number, now: () => number) {
+  constructor(maxKeys: number, maxBytes: number, now: () => number) {
     this.#maxKeys = maxKeys;
+    this.#maxBytes = maxBytes;
     this.#now = now;
   }
 
   add(key: string, lifetimeMs: number): void {
-    this.#expiries.delete(key);
+    this.#remove(key);
     this.#expiries.set(key, this.#now() + lifetimeMs);
-    while (this.#expiries.size > this.#maxKeys) this.#expiries.delete(this.#expiries.keys().next().value!);
+    this.#bytes += key.length * 2;
+    while (this.#expiries.size > this.#maxKeys || this.#bytes > this.#maxBytes) this.#remove(this.#expiries.keys().next().value!);
   }
 
   has(key: string): boolean {
     const expires = this.#expiries.get(key);
     if (expires === undefined) return false;
     if (expires > this.#now()) return true;
-    this.#expiries.delete(key);
+    this.#remove(key);
     return false;
+  }
+
+  #remove(key: string): void {
+    if (this.#expiries.delete(key)) this.#bytes -= key.length * 2;
   }
 }
 

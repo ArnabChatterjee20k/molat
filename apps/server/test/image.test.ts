@@ -80,6 +80,15 @@ describe("GET /image", () => {
     expect((await ask("https://news.example/3.png")).status).toBe(200);
   });
 
+  it("forgets the oldest allowed images past maxAllowedBytes", async () => {
+    // Each URL is 1,000 characters, 2,000 bytes as UTF-16: three fit in 6,000 bytes, four don't.
+    const long = (n: number) => `https://news.example/${n}/${"x".repeat(1000 - 23)}`;
+    const { route, ask } = setup({ maxAllowedBytes: 6000 });
+    for (const n of [1, 2, 3, 4]) route.allow({ provider: "link", id: "", url: "https://news.example/", image: long(n) });
+    expect((await ask(long(1))).status).toBe(404);
+    for (const n of [2, 3, 4]) expect((await ask(long(n))).status).toBe(200);
+  });
+
   it("needs GET and an http(s) URL", async () => {
     const { ask } = setup();
     expect((await ask(thumbnail, { method: "POST" })).status).toBe(405);
