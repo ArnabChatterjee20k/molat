@@ -211,6 +211,52 @@ describe("undo per actor", () => {
     expect(undone).toEqual(["<p>789bYd</p>", "<p>789Yd</p>", "<p>789cYd</p>", "<p>789Y</p>"]);
   });
 
+  it("undoing typing still works after two separate backspaces inside it and an agent insert between them (hijkl: i and j deleted, agent V@2)", () => {
+    const caretAt = (state: EditorState, blockId: string, offset: number) =>
+      must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId, offset }, head: { blockId, offset } } })).state;
+    let state = stateOf("<p>|M</p>");
+    state = type(state, "hijkl", 0);
+    state = must(runCommand(caretAt(state, "b1", 2), "deleteBackward", undefined, ann, { time: 2000 })).state;
+    state = must(runCommand(caretAt(state, "b1", 2), "deleteBackward", undefined, ann, { time: 5000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "V" }] }], actor: agent }, { time: 6000 })).state;
+    expect(render(state.doc)).toBe("<p>hkVlM</p>");
+    const undone: string[] = [];
+    for (let time = 8000; ; time += 1000) {
+      const result = undo(state, ann, { time });
+      if (!result.ok) {
+        expect(result.error.code).toBe("nothing_to_undo");
+        break;
+      }
+      state = result.value.state;
+      undone.push(render(state.doc));
+    }
+    expect(undone).toEqual(["<p>hjkVlM</p>", "<p>hijkVlM</p>", "<p>VM</p>"]);
+  });
+
+  it("undoing typing still works after two backspaces inside it with an agent block split at its start and an agent insert (hijkl: i and j deleted, agent split@0, I, V)", () => {
+    const caretAt = (state: EditorState, blockId: string, offset: number) =>
+      must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId, offset }, head: { blockId, offset } } })).state;
+    let state = stateOf("<p>|M</p>");
+    state = type(state, "hijkl", 0);
+    state = must(runCommand(caretAt(state, "b1", 2), "deleteBackward", undefined, ann, { time: 2000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "split_block", blockId: "b1", offset: 0, newBlockId: "b2" }, { type: "insert_inline", blockId: "b2", offset: 0, inlines: [{ text: "I" }] }], actor: agent }, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p></p><p>IhjklM</p>");
+    state = must(runCommand(caretAt(state, "b2", 3), "deleteBackward", undefined, ann, { time: 5000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b2", offset: 3, inlines: [{ text: "V" }] }], actor: agent }, { time: 6000 })).state;
+    expect(render(state.doc)).toBe("<p></p><p>IhkVlM</p>");
+    const undone: string[] = [];
+    for (let time = 8000; ; time += 1000) {
+      const result = undo(state, ann, { time });
+      if (!result.ok) {
+        expect(result.error.code).toBe("nothing_to_undo");
+        break;
+      }
+      state = result.value.state;
+      undone.push(render(state.doc));
+    }
+    expect(undone).toEqual(["<p></p><p>IhjkVlM</p>", "<p></p><p>IhijkVlM</p>", "<p></p><p>IVM</p>"]);
+  });
+
   it("redo maps past the agent's edit made after the undo", () => {
     let state = stateOf("<p>abc|</p>");
     state = type(state, "x", 0);
