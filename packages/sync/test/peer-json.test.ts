@@ -247,7 +247,7 @@ describe("local values past the limits", () => {
     ]);
     net.settle();
     expect(storedDoc(b)).toEqual(storedDoc(a));
-    expect(storedDoc(a).blocks[1]).toEqual({ id: "h", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }, { type: "mention", attrs: { id: "u1" } }] });
+    expect(storedDoc(a).blocks[1]).toStrictEqual({ id: "h", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }, { type: "mention", attrs: { id: "u1" } }] });
     expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc))).toBe(true);
     // Removing the mark by the attrs the editor holds still finds the stored one.
     a.edit([{ type: "remove_mark", blockId: "x", from: 0, to: 5, markType: "link", attrs: { href: "https://example.com", n: Number.NaN } }]);
@@ -259,10 +259,39 @@ describe("local values past the limits", () => {
     const { net, a, b } = pair([p("x", "hello")]);
     a.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 2, extra: undefined } as never }]);
     net.settle();
-    expect(storedDoc(b).blocks[0]!.attrs).toEqual({ level: 2 });
+    expect(Object.keys(storedDoc(b).blocks[0]!.attrs!)).toEqual(["level"]);
+    expect(Object.keys(storedDoc(a).blocks[0]!.attrs!)).toEqual(["level"]);
     const older = new Y.Doc();
     older.getMap("blocks").set("x", { level: 2, extra: undefined });
     expect(isSafePeerUpdate(Y.encodeStateAsUpdate(older))).toBe(true);
+  });
+
+  it("an undefined value nested inside an attribute refuses that attribute, the same on every replica", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    a.edit([
+      { type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type: "comment", attrs: { id: "c", o: { u: undefined } } as never } },
+      { type: "add_mark", blockId: "x", from: 2, to: 4, mark: { type: "comment", attrs: { id: "d", list: [1, undefined] } as never } },
+      { type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 2, o: { u: undefined } } as never },
+    ]);
+    net.settle();
+    b.edit([{ type: "remove_mark", blockId: "x", from: 0, to: 5, markType: "italic" }]);
+    net.settle();
+    const json = (replica: Replica) => JSON.stringify(storedDoc(replica));
+    expect(json(b)).toBe(json(a));
+    expect(storedDoc(a).blocks[0]).toStrictEqual({
+      id: "x",
+      type: "heading",
+      attrs: { level: 2 },
+      content: [{ text: "he", marks: [{ type: "comment", attrs: { id: "c" } }] }, { text: "ll", marks: [{ type: "comment", attrs: { id: "d" } }] }, { text: "o" }],
+    });
+  });
+
+  it("an undefined value nested in a peer's block attrs refuses that attribute and the update", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.attrs, { level: 2, list: [undefined], deep: { k: undefined } }));
+    net.settle();
+    expect(readDoc(a.ydoc, testSchema).blocks[0]!.attrs).toStrictEqual({ level: 2 });
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(b.ydoc))).toBe(false);
   });
 
   it("isSafePeerUpdate accepts atom attrs and block attrs at exactly the value limit", () => {
