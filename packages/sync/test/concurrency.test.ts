@@ -326,3 +326,28 @@ describe("independent review follow-ups", () => {
     }
   });
 });
+
+describe("text lengths after a block is created and edited in one local transaction", () => {
+  it.each([[1, 2], [2, 1]])("a peer's concurrent re-insert of the same id replaces the right length (client ids %i/%i)", (first, second) => {
+    const net = new Network();
+    const a = net.add("a", first);
+    const b = net.add("b", second);
+    a.edit([{ type: "insert_block", parentId: null, index: 0, block: p("x", "abc") }, { type: "insert_block", parentId: null, index: 1, block: p("y") }]);
+    net.settle();
+    a.edit([{ type: "remove_block", blockId: "x" }]);
+    b.edit([{ type: "remove_block", blockId: "x" }]);
+    net.settle();
+    // Undo batch on A: re-insert x and edit it in the same transaction.
+    a.edit([
+      { type: "insert_block", parentId: null, index: 0, block: p("x", "abchello") },
+      { type: "remove_inline", blockId: "x", offset: 0, length: 3 },
+    ]);
+    b.edit([{ type: "insert_block", parentId: null, index: 0, block: p("x", "zz") }]);
+    net.settle();
+    const doc = storedDoc(a);
+    for (const replica of [a, b]) {
+      expect(storedDoc(replica)).toEqual(doc);
+      expect(editorDoc(replica)).toEqual(doc);
+    }
+  });
+});

@@ -194,7 +194,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return entry;
   };
 
+  // Text blocks the current local transaction created or edited. Yjs fires no event for a Y.Text
+  // created in the same transaction, so their lengths are refreshed when the transaction ends.
+  const touchedTexts = new Set<BlockId>();
+
   const textOf = (id: BlockId): Y.Text => {
+    touchedTexts.add(id);
     const text = contentOf(entryOf(id));
     if (text === undefined) throw new Error(`sync: block "${id}" is not a text block`);
     return text;
@@ -245,8 +250,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     entries.set(block.id, createEntry(block, parent, order, encoding));
     setStored(block.id, { parent, order });
     typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
-    const text = contentOf(entries.get(block.id)!);
-    if (text !== undefined) textLengths.set(block.id, text.length);
+    if (block.content !== undefined) touchedTexts.add(block.id);
     place(block.id, parent, order);
     const children = block.children ?? [];
     // Blocks a peer put under this id while it was removed are hidden; the inserted block
@@ -377,7 +381,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (ops.length === 0) return;
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
+      touchedTexts.clear();
       for (const op of ops) applyOne(op);
+      for (const id of touchedTexts) {
+        const text = positions.has(id) ? contentOf(entries.get(id)!) : undefined;
+        if (text !== undefined) textLengths.set(id, text.length);
+      }
+      touchedTexts.clear();
     }, origin ?? null);
   };
 
