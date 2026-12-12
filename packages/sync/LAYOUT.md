@@ -184,8 +184,11 @@ gets `set_block` plus a full text replace for that block.
   The same holds once a local move or merge has written a split-off block's key as its own.
 - Replicas running a version from before `sortsByText` ignore it and sort split-off blocks by
   their stored key, so they can show a different block order than newer replicas after
-  concurrent splits and merges. Documents stored by that version read the same as before (no
-  block has the flag).
+  concurrent splits and merges. They also never clear the flag: when such a replica moves a
+  split-off block (it writes only `parent` and `order`), the flag stays, newer replicas keep
+  deriving the block's key from its text and ignore the move, and the two versions show a
+  different order from then on, after one ordinary edit. Deploy server and clients together.
+  Documents stored by that version read the same as before (no block has the flag).
 - Concurrent inserts at one spot from two replicas interleave by block id, not by author.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
