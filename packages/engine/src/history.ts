@@ -104,7 +104,8 @@ export function recordHistory(
   selectionBefore: Selection,
   time: number,
 ): History {
-  if (ops.length === 0) return history;
+  // Undo and redo always pop their step, even when it holds no ops, so a step can never get stuck on top.
+  if (ops.length === 0 && (mode === "record" || mode === "skip")) return history;
   const key = actorKey(actor);
   const actors = new Map<string, ActorHistory>();
   for (const [otherKey, stacks] of history.actors) {
@@ -120,9 +121,12 @@ export function recordHistory(
 
   const own = history.actors.get(key) ?? { undo: [], redo: [] };
   const entry: HistoryEntry = { ops: inverse, selection: selectionBefore, time };
+  const isEmpty = inverse.length === 0;
   let undo = own.undo;
   let redo = own.redo;
   if (mode === "record") {
+    // A transaction whose ops changed nothing (e.g. removing a mark that was not there) leaves no undo step.
+    if (isEmpty) return { actors: actors.set(key, own) };
     const top = undo[undo.length - 1];
     const joined = top ? joinTyping(top, ops, inverse, time) : null;
     if (joined) undo = [...undo.slice(0, -1), joined];
@@ -133,10 +137,10 @@ export function recordHistory(
     redo = [];
   } else if (mode === "undo") {
     undo = undo.slice(0, -1);
-    redo = [...redo, entry];
+    if (!isEmpty) redo = [...redo, entry];
   } else {
     redo = redo.slice(0, -1);
-    undo = [...undo, entry];
+    if (!isEmpty) undo = [...undo, entry];
   }
   actors.set(key, { undo, redo });
   return { actors };

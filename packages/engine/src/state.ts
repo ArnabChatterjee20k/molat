@@ -152,7 +152,7 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const addToHistory = base?.addToHistory !== false;
   const mode: HistoryMode = options.mode ?? (addToHistory ? "record" : "skip");
   let history = state.history;
-  if (ops.length > 0) {
+  if (ops.length > 0 || mode === "undo" || mode === "redo") {
     let inverse: readonly Operation[] = [];
     if (mode !== "skip") {
       const inverted = invertOperations(ops);
