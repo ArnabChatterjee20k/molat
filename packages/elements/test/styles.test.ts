@@ -54,6 +54,13 @@ describe("styles.css", () => {
     expect(instant.body).toMatch(/transition:\s*none/);
   });
 
+  test("the presenter window never animates, and shares the slide theme variables", () => {
+    for (const { selector, body } of rules().filter(({ selector }) => selector.includes("molat-presenter"))) {
+      expect(body, selector).not.toMatch(/\b(transition|animation)\s*:/);
+    }
+    expect(rules().some(({ selector, body }) => /\.molat-presentation,\s*\.molat-presenter$/.test(selector) && body.includes("--molat-slide-background"))).toBe(true);
+  });
+
   test("tooltips opened right after another skip their animation", () => {
     expect(rules().some(({ selector, body }) => selector.includes("[data-instant]") && selector.includes("tooltip") && /transition:\s*none/.test(body))).toBe(true);
   });

@@ -514,7 +514,7 @@ molat-toolbar .molat-bar {
   min-height: 100vh;
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
   grid-template-areas:
     "bar bar"
     "current next"
@@ -577,6 +577,7 @@ molat-toolbar .molat-bar {
 
 .molat-presenter-nav {
   grid-area: nav;
+  align-self: start;
   display: flex;
   gap: 8px;
 }
@@ -589,8 +590,10 @@ molat-toolbar .molat-bar {
   letter-spacing: 0.04em;
 }
 
+/* A size container, so the slide inside measures its padding and type against the frame. */
 .molat-presenter-frame {
   position: relative;
+  container-type: size;
   width: 100%;
   aspect-ratio: 16 / 9;
 }
