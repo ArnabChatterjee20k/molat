@@ -329,9 +329,10 @@ export class Room {
 
 
   /**
-   * True when `update` adds content and could take the document past its size limit. O(1) while the document
-   * is well under the limit. Near it, the tracked size (an upper bound: deletions add to it too) is replaced by a
-   * measure, at most once a second, so editors pushing at the limit can't make every message cost a full encode.
+   * True when `update`'s new content would take the document past its size limit. O(1) while the document is
+   * well under the limit. Near it, the tracked size (an upper bound: deletions add to it too) is replaced by a
+   * measure, at most once a second, so editors pushing at the limit can't make every message cost a full encode;
+   * then only the update's new structs count, not the delete set a step 2 repeats.
    */
   private wouldExceedSizeLimit(update: Uint8Array): boolean {
     const max = this.options.maxDocumentBytes;
@@ -341,7 +342,7 @@ export class Room {
       this.measureDocument(Y.encodeStateAsUpdate(this.doc), now);
       if (this.documentBytes + update.byteLength <= max) return false;
     }
-    return addsContent(this.doc, Y.decodeUpdate(update).structs);
+    return this.documentBytes + addedBytes(this.doc, update) > max;
   }
 
   private measureDocument(state: Uint8Array, now = performance.now()): void {
@@ -447,6 +448,23 @@ function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
     if (!isAlreadyDeleted(doc, client, ranges)) return true;
   }
   return false;
+}
+
+/** About how many bytes `update` would add to `doc`: the encoded size of the structs `doc` lacks. O(update). */
+function addedBytes(doc: Y.Doc, update: Uint8Array): number {
+  const { structs } = Y.decodeUpdate(update);
+  if (!addsContent(doc, structs)) return 0;
+  // Both diffs carry the same delete set; the first also carries the structs `doc` lacks.
+  const everything = encoding.createEncoder();
+  const clients = new Set(structs.map((struct) => struct.id.client));
+  encoding.writeVarUint(everything, clients.size);
+  for (const client of clients) {
+    encoding.writeVarUint(everything, client);
+    encoding.writeVarUint(everything, Number.MAX_SAFE_INTEGER);
+  }
+  const withNewStructs = Y.diffUpdate(update, Y.encodeStateVector(doc)).byteLength;
+  const deletesOnly = Y.diffUpdate(update, encoding.toUint8Array(everything)).byteLength;
+  return Math.max(1, withNewStructs - deletesOnly);
 }
 
 /** True when any of `structs` is content `doc` doesn't hold yet. */

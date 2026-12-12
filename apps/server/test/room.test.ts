@@ -116,6 +116,37 @@ describe("Room", () => {
     expect(room.doc.getText("body").length).toBe(500);
   });
 
+  it("near the size limit, counts only an edit's new content, not the delete set its step 2 repeats", async () => {
+    // Every other character deleted: the delete set alone is tens of KB.
+    const source = new Y.Doc();
+    const body = source.getText("body");
+    body.insert(0, "ab".repeat(20_000));
+    source.transact(() => {
+      for (let index = 20_000 - 1; index >= 0; index--) body.delete(index * 2 + 1, 1);
+    });
+    const state = Y.encodeStateAsUpdate(source);
+    const store = { ...createMemoryStore(), load: async () => ({ snapshot: state, snapshotVersion: 1, updates: [] }) };
+    const room = await Room.load("doc", store, { ...options, maxDocumentBytes: state.byteLength + 500 }, createMetrics());
+
+    // A reconnecting editor with one small offline edit: its step 2 is that edit plus the whole delete set.
+    const local = new Y.Doc();
+    Y.applyUpdate(local, state);
+    local.getText("body").insert(0, "hello");
+    const stepTwo = Y.encodeStateAsUpdate(local, Y.encodeStateVector(room.doc));
+    expect(stepTwo.byteLength).toBeGreaterThan(10_000);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(stepTwo));
+    expect(editor.closedWith).toBeNull();
+    expect(room.doc.getText("body").toString().startsWith("hello")).toBe(true);
+
+    // New content that really is too big is still refused.
+    const big = new Y.Doc();
+    big.getText("t").insert(0, "x".repeat(1000));
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(big)));
+    expect(editor.closedWith?.code).toBe(closeCode.documentTooLarge);
+  });
+
   it("measures a document near its size limit at most about once a second, however often editors push at it", async () => {
     // 100,000 map entries: each is its own struct, so measuring the document costs real work.
     const source = new Y.Doc();
