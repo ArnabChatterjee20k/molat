@@ -182,6 +182,23 @@ describe("SCIM /Users", () => {
     expect(user).toMatchObject({ active: false, displayName: "Ana S.", name: { givenName: "Ana", familyName: "Silva" }, emails: [{ value: "ana@example.test", type: "work" }] });
   });
 
+  it("refuses an empty or whitespace-led path instead of ignoring it", async () => {
+    const { id } = await createUser("ana@example.test", { active: false });
+    const before = await json(await call("GET", `/Users/${id}`));
+    for (const [operation, scimType] of [
+      [{ op: "replace", path: "", value: { active: true } }, "invalidPath"],
+      [{ op: "replace", path: " active", value: true }, "invalidPath"],
+      [{ op: "add", path: "[type eq \"work\"]", value: true }, "invalidPath"],
+      [{ op: "remove", path: "" }, "noTarget"],
+      [{ op: "remove", path: " active" }, "noTarget"],
+    ] as const) {
+      const response = await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [operation] });
+      expect(response.status, JSON.stringify(operation)).toBe(400);
+      expect(await json(response)).toMatchObject({ scimType });
+    }
+    expect(await json(await call("GET", `/Users/${id}`))).toEqual(before);
+  });
+
   it("removes emails by value", async () => {
     const { id } = await createUser("ana@example.test", { emails: [{ value: "ana@example.test" }, { value: "old@example.test" }] });
     const user = await json(await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "remove", path: 'emails[value eq "OLD@example.test"]' }] }));
@@ -383,6 +400,21 @@ describe("SCIM /Groups", () => {
       const response = await patch(operation);
       expect(response.status).toBe(400);
       expect(await json(response)).toMatchObject({ scimType: "invalidPath" });
+    }
+    expect(await json(await call("GET", `/Groups/${id}`))).toMatchObject({ displayName: "Writers", members: [{ value: "u1" }] });
+  });
+
+  it("refuses an empty or whitespace-led group path instead of ignoring it", async () => {
+    const { id } = await createGroup("Writers", [{ value: "u1" }]);
+    for (const [operation, scimType] of [
+      [{ op: "replace", path: "", value: { displayName: "Editors" } }, "invalidPath"],
+      [{ op: "replace", path: " displayName", value: "Editors" }, "invalidPath"],
+      [{ op: "remove", path: "" }, "noTarget"],
+      [{ op: "remove", path: " members" }, "noTarget"],
+    ] as const) {
+      const response = await call("PATCH", `/Groups/${id}`, { schemas: [PATCH_OP], Operations: [operation] });
+      expect(response.status, JSON.stringify(operation)).toBe(400);
+      expect(await json(response)).toMatchObject({ scimType });
     }
     expect(await json(await call("GET", `/Groups/${id}`))).toMatchObject({ displayName: "Writers", members: [{ value: "u1" }] });
   });

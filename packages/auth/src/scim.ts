@@ -239,14 +239,22 @@ interface PatchPath {
 /**
  * Parses `attribute`, `attribute.sub`, `attribute[sub eq "value"]` and `attribute[sub eq "value"].sub`,
  * with or without the resource's core schema URN in front. Paths in other schemas (extensions) come back
- * as the attribute `urn:`. Other shapes come back with only their top-level attribute and `isUnreadable`, so
- * a caller can still ignore them when it does not keep that attribute.
+ * as the attribute `urn:`. Other shapes that start with an attribute name come back with only that
+ * attribute and `isUnreadable`, so a caller can still ignore them when it does not keep it. A path that does
+ * not start with an attribute name (ATTRNAME, RFC 7644 section 3.10) or a URN is refused.
  */
-function parsePath(raw: string, coreSchema: string): PatchPath {
+function parsePath(raw: string, coreSchema: string, op: PatchOperation["op"]): PatchPath {
   const path = raw.toLowerCase().startsWith(coreSchema.toLowerCase() + ":") ? raw.slice(coreSchema.length + 1) : raw;
   if (/^urn:/i.test(path)) return { attribute: "urn:" };
   const match = /^(\w+)(?:\[\s*(\w+)\s+eq\s+"((?:[^"\\]|\\.)*)"\s*\])?(?:\.(\w+))?$/i.exec(path);
-  if (!match) return { attribute: (/^[^[.\s]+/.exec(path)?.[0] ?? path).toLowerCase(), isUnreadable: true };
+  if (!match) {
+    const attribute = /^[A-Za-z][\w$-]*/.exec(path)?.[0];
+    if (!attribute) {
+      if (op === "remove") throw new ScimError(400, `the path ${JSON.stringify(raw)} names no attribute to remove`, "noTarget");
+      throw new ScimError(400, `the path ${JSON.stringify(raw)} does not start with an attribute name`, "invalidPath");
+    }
+    return { attribute: attribute.toLowerCase(), isUnreadable: true };
+  }
   return {
     attribute: match[1]!.toLowerCase(),
     ...(match[2] ? { filter: { attribute: match[2].toLowerCase(), value: match[3]!.replace(/\\(.)/g, "$1") } } : {}),
@@ -300,7 +308,7 @@ const users: ResourceKind<ScimUser> = {
   },
   applyPatch(attributes, { op, path: raw, value }) {
     if (raw === undefined) return applyEachKey(users.applyPatch, attributes, op, value);
-    const path = parsePath(raw, SCHEMA.user);
+    const path = parsePath(raw, SCHEMA.user, op);
     const attribute = USER_ATTRIBUTES[path.attribute];
     // Attributes Molat does not keep (title, phoneNumbers, the enterprise extension...) are ignored, so a
     // batch that also changes `active` still applies.
@@ -351,7 +359,7 @@ const groups: ResourceKind<ScimGroup> = {
   },
   applyPatch(attributes, { op, path: raw, value }) {
     if (raw === undefined) return applyEachKey(groups.applyPatch, attributes, op, value);
-    const path = parsePath(raw, SCHEMA.group);
+    const path = parsePath(raw, SCHEMA.group, op);
     if (path.isUnreadable && ["members", "displayname", "externalid"].includes(path.attribute)) throw unsupportedPath(raw);
     if (path.attribute === "members") {
       attributes["members"] = patchedMembers(membersOf(attributes["members"] ?? []), op, value, path, raw);
