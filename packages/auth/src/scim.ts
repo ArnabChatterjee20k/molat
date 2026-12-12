@@ -151,7 +151,7 @@ export function createScimHandler(options: ScimHandlerOptions): RequestHandler {
       const [collectionName, id, ...rest] = url.pathname.slice(base.pathname.length + 1).split("/");
       if (rest.length > 0 || (collectionName !== "Users" && collectionName !== "Groups")) throw new ScimError(404, "not found");
       const context: Context = { options, base, clock, requestId: request.headers.get("x-request-id") ?? crypto.randomUUID() };
-      const resourceId = id ? decodeURIComponent(id) : undefined;
+      const resourceId = id ? decodedId(id) : undefined;
       return collectionName === "Users" ? await route(users, resourceId, request, context) : await route(groups, resourceId, request, context);
     } catch (error) {
       if (error instanceof ScimError) return scimError(error);
@@ -223,6 +223,12 @@ const users: ResourceKind<ScimUser> = {
       if (op === "remove") throw new ScimError(400, "remove needs a path", "noTarget");
       // Keys may be paths such as "name.givenName", as Microsoft Entra sends them.
       for (const [key, change] of Object.entries(objectOf(value, "value"))) users.applyPatch(attributes, { op, path: key, value: change });
+      return;
+    }
+    if (op === "remove" && path === "active") throw invalidValue("active cannot be removed; set it to false");
+    const emailOfType = /^emails\[type eq "([^"]*)"\](\.value)?$/.exec(path);
+    if (emailOfType || path === "emails") {
+      attributes["emails"] = patchedEmails(emailsOf(attributes["emails"] ?? []), op, value, emailOfType?.[1], Boolean(emailOfType?.[2]));
       return;
     }
     const [head, sub, ...more] = path.split(".");
@@ -350,6 +356,14 @@ async function record(context: Context, action: string, id: string, before: obje
   });
 }
 
+function decodedId(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new ScimError(404, "not found");
+  }
+}
+
 async function found<T extends { readonly id: string }>(collection: ScimCollection<T>, id: string): Promise<T> {
   const resource = await collection.get(id);
   if (!resource) throw new ScimError(404, `${id} not found`);
@@ -428,7 +442,7 @@ function nameOf(value: unknown): NonNullable<ScimUser["name"]> {
   return parts;
 }
 
-function emailsOf(value: unknown): ScimUser["emails"] {
+function emailsOf(value: unknown): NonNullable<ScimUser["emails"]> {
   if (!Array.isArray(value)) throw invalidValue("emails must be a list");
   return value.map((entry) => {
     const email = objectOf(entry, "email");
@@ -439,6 +453,21 @@ function emailsOf(value: unknown): ScimUser["emails"] {
       ...(email["primary"] !== undefined ? { primary: booleanOf(email["primary"], "primary") } : {}),
     };
   });
+}
+
+/** Applies a PATCH to `emails`, or to the email of one `type` (`emails[type eq "work"].value`). */
+function patchedEmails(emails: NonNullable<ScimUser["emails"]>, op: PatchOperation["op"], value: unknown, type: string | undefined, isValuePath: boolean): ScimUser["emails"] {
+  if (type === undefined) {
+    if (op === "remove") return [];
+    const given = emailsOf(value);
+    if (op === "replace") return given;
+    return [...emails, ...given.filter((email) => !emails.some((existing) => existing.value === email.value))];
+  }
+  if (op === "remove") return emails.filter((email) => email.type !== type);
+  if (!isValuePath) throw new ScimError(400, `use emails[type eq "${type}"].value to set an email`, "invalidPath");
+  if (typeof value !== "string") throw invalidValue("an email value must be a string");
+  if (!emails.some((email) => email.type === type)) return [...emails, { value, type }];
+  return emails.map((email) => (email.type === type ? { ...email, value } : email));
 }
 
 function membersOf(value: unknown): ScimGroup["members"] {

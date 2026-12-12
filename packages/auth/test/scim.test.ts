@@ -139,6 +139,32 @@ describe("SCIM /Users", () => {
     expect(await json(await call("GET", `/Users/${id}`))).toEqual(user);
   });
 
+  it("updates emails by type, as Microsoft Entra sends them, and adds to the list with add", async () => {
+    const { id } = await createUser("ana@example.test", { emails: [{ value: "ana@old.example.test", type: "work", primary: true }] });
+    const patch = (Operations: unknown[]) => call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations });
+    const emails = async (response: Response) => (await json(response))["emails"];
+
+    expect(await emails(await patch([{ op: "Replace", path: 'emails[type eq "work"].value', value: "ana@example.test" }]))).toEqual([
+      { value: "ana@example.test", type: "work", primary: true },
+    ]);
+    expect(await emails(await patch([{ op: "Add", path: 'emails[type eq "home"].value', value: "ana@home.example.test" }]))).toEqual([
+      { value: "ana@example.test", type: "work", primary: true },
+      { value: "ana@home.example.test", type: "home" },
+    ]);
+    expect(await emails(await patch([{ op: "add", path: "emails", value: [{ value: "ana@other.example.test", type: "other" }] }]))).toHaveLength(3);
+    expect(await emails(await patch([{ op: "remove", path: 'emails[type eq "home"]' }]))).toEqual([
+      { value: "ana@example.test", type: "work", primary: true },
+      { value: "ana@other.example.test", type: "other" },
+    ]);
+  });
+
+  it("refuses to remove active, so a deactivated user stays off", async () => {
+    const { id } = await createUser("ana@example.test", { active: false });
+    const response = await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "remove", path: "active" }] });
+    expect(response.status).toBe(400);
+    expect((await json(await call("GET", `/Users/${id}`)))["active"]).toBe(false);
+  });
+
   it("removes an attribute by path", async () => {
     const { id } = await createUser("ana@example.test", { displayName: "Ana" });
     const user = await json(await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "remove", path: "displayName" }] }));
@@ -176,6 +202,7 @@ describe("SCIM /Users", () => {
   });
 
   it("answers 404 outside /Users and /Groups and 405 for unsupported methods", async () => {
+    expect((await call("GET", "/Users/%E0")).status).toBe(404);
     expect((await call("GET", "/Schemas")).status).toBe(404);
     expect((await call("GET", "/Users/a/b")).status).toBe(404);
     expect((await call("PUT", "/Users/a", {})).status).toBe(405);

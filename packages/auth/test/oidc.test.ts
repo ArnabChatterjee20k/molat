@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { exportJWK, generateKeyPair, SignJWT, type CryptoKey, type JWK, type JWTPayload } from "jose";
-import { createOidcSignIn, type OidcSignIn, type SignInIdentity } from "../src/index.ts";
+import { createOidcSignIn, InMemoryPendingSignInStore, type OidcSignIn, type SignInIdentity } from "../src/index.ts";
 
 interface SigningKey {
   readonly kid: string;
@@ -271,5 +271,19 @@ describe("OIDC sign-in", () => {
     expect((await h.signIn.start(new Request("https://app.example.test/auth/oidc/start"))).status).toBe(400);
     isDown = false;
     expect((await signInOnce(h)).response.status).toBe(303);
+  });
+});
+
+describe("InMemoryPendingSignInStore", () => {
+  it("clears expired sign-ins when a new one is saved, not only when one is taken", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const store = new InMemoryPendingSignInStore();
+    const started = Date.now();
+    await store.save("old", { codeVerifier: "v", nonce: "n" }, started + 1000);
+    vi.setSystemTime(started + 2000);
+    await store.save("new", { codeVerifier: "v", nonce: "n" }, Date.now() + 1000);
+    // Asked as of a time before it expired, an entry still held would be returned.
+    expect(await store.take("old", started)).toBeUndefined();
+    expect(await store.take("new", Date.now())).toEqual({ codeVerifier: "v", nonce: "n" });
   });
 });

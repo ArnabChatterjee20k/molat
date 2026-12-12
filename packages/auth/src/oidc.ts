@@ -32,14 +32,19 @@ export class InMemoryPendingSignInStore implements PendingSignInStore {
   readonly #pending = new Map<string, { pending: PendingOidcSignIn; expiresAt: number }>();
 
   async save(state: string, pending: PendingOidcSignIn, expiresAt: number): Promise<void> {
+    this.#clearExpired(Date.now());
     this.#pending.set(state, { pending, expiresAt });
   }
 
   async take(state: string, now: number): Promise<PendingOidcSignIn | undefined> {
     const entry = this.#pending.get(state);
     this.#pending.delete(state);
-    for (const [key, { expiresAt }] of this.#pending) if (expiresAt <= now) this.#pending.delete(key);
+    this.#clearExpired(now);
     return entry && entry.expiresAt > now ? entry.pending : undefined;
+  }
+
+  #clearExpired(now: number): void {
+    for (const [key, { expiresAt }] of this.#pending) if (expiresAt <= now) this.#pending.delete(key);
   }
 }
 

@@ -53,9 +53,12 @@ export class InMemoryAuditLog implements AuditLog {
   }
 
   async *list(query: AuditQuery = {}): AsyncIterable<AuditEvent> {
+    const since = query.since === undefined ? undefined : timeOf(query.since);
+    const until = query.until === undefined ? undefined : timeOf(query.until);
     for (const event of this.#events) {
-      if (query.since !== undefined && event.time < query.since) continue;
-      if (query.until !== undefined && event.time >= query.until) continue;
+      const time = Date.parse(event.time);
+      if (since !== undefined && time < since) continue;
+      if (until !== undefined && time >= until) continue;
       if (query.actorId !== undefined && event.actor.id !== query.actorId) continue;
       if (query.resourceId !== undefined && event.resource.id !== query.resourceId) continue;
       yield event;
@@ -73,6 +76,12 @@ export async function contentHash(value: JsonValue): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalJson(value));
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return "sha256:" + Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function timeOf(bound: string): number {
+  const time = Date.parse(bound);
+  if (Number.isNaN(time)) throw new RangeError(`${bound} is not an ISO 8601 time`);
+  return time;
 }
 
 function canonicalJson(value: JsonValue): string {

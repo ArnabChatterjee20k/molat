@@ -57,6 +57,14 @@ describe("InMemoryAuditLog", () => {
     expect(ids(await collect(log.list({ resourceId: "d1" })))).toEqual(["ana/d1", "ben/d1"]);
     expect(ids(await collect(log.list({ since: "2026-12-12T09:00:02.000Z", until: "2026-12-12T09:00:03.000Z" })))).toEqual(["ben/d1"]);
   });
+
+  it("compares bounds as times, so a bound without milliseconds still matches", async () => {
+    const log = new InMemoryAuditLog(ticking());
+    await log.append({ actor: { kind: "user", id: "ana" }, action: "sign-in", resource: { kind: "session", id: "s1" }, requestId: "r" }); // 09:00:01.000
+    expect(await collect(log.list({ since: "2026-12-12T09:00:01Z" }))).toHaveLength(1);
+    expect(await collect(log.list({ until: "2026-12-12T09:00:01Z" }))).toHaveLength(0);
+    expect(await collect(log.list({ since: "2026-12-12T10:00:01+01:00" }))).toHaveLength(1);
+  });
 });
 
 describe("auditJsonLines", () => {
