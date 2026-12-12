@@ -7,6 +7,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { Network, editorDoc, storedDoc } from "./support/replicas.ts";
 import { IdSource, editRandomly } from "./support/random-edits.ts";
 import { schemaProblems } from "./support/schema.ts";
+import { blocksOf, field } from "../src/layout.ts";
 
 
 type Step = { kind: "edit"; replica: number; seed: number } | { kind: "deliver"; pick: number };
@@ -54,9 +55,10 @@ describe("convergence", () => {
 });
 
 describe("recorded cases", () => {
-  // #132 (seed -1837868728): a move's update arrives before an earlier update from the same
-  // replica. Yjs holds the move's new parent and order back but applies its deletions, so the
-  // moved block is stored for a while with no order. Inserting next to it must still work.
+  // #132 (seed -1837868728): a move's update arrives before the block's insert, and an update
+  // in between is still missing. Yjs holds the move's new parent and order back but applies its
+  // deletions once the insert lands, so the block is stored for a while with no order.
+  // Inserting next to it must still work.
   it("a block whose order is briefly missing, because an update arrived out of order", () => {
     const net = new Network();
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
@@ -65,9 +67,10 @@ describe("recorded cases", () => {
     a.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "n0", type: "quote", children: [{ id: "n1", type: "paragraph", content: [{ text: "x" }] }] } }]);
     a.edit([{ type: "insert_inline", blockId: "n1", offset: 0, inlines: [{ text: "hello" }] }]);
     a.edit([{ type: "move_block", blockId: "n0", parentId: "q0", index: 0 }]);
-    // Deliver the insert and the move, but not the typing in between.
+    // The move first, then the insert; the typing in between comes last.
     const [inserted, typed, moved] = net.inFlight.splice(0, 3);
-    for (const message of [inserted!, moved!]) Y.applyUpdate(message.to.ydoc, message.update);
+    for (const message of [moved!, inserted!]) Y.applyUpdate(message.to.ydoc, message.update);
+    expect(blocksOf(b.ydoc).get("n0")?.has(field.order)).toBe(false);
     expect(b.doc.blocks.map((block) => block.id)).toEqual(["n0", "q0"]);
     b.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "n2", type: "paragraph", content: [{ text: "xy" }] } }]);
     Y.applyUpdate(typed!.to.ydoc, typed!.update);
