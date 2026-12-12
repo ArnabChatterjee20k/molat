@@ -4,11 +4,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
-import type { Block, Doc } from "@molat/engine";
-import { bindYDoc, createPresence, readDoc } from "../src/index.ts";
+import type { Block, Doc, JsonValue, Operation } from "@molat/engine";
+import { bindYDoc, createPresence, isSafePeerUpdate, readDoc } from "../src/index.ts";
 import { jsonLimits } from "../src/peer-json.ts";
 import { blocksOf, canonicalJson, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
+import { applyOperations, canonicalDoc } from "./support/reference-applier.ts";
 import { testSchema } from "./support/schema.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
@@ -46,19 +47,41 @@ function pair(blocks: Block[]): { net: Network; a: Replica; b: Replica } {
   return { net, a, b };
 }
 
-/** B writes `change` to its Y.Doc; in its update to A, the JSON `written` gets the deep JSON. */
-function deliverDeep(net: Network, a: Replica, b: Replica, written: unknown, change: (ydoc: Y.Doc) => void): number {
-  b.ydoc.transact(() => change(b.ydoc));
-  const index = net.inFlight.findIndex((message) => message.from === b && message.to === a);
-  const message = net.inFlight[index]!;
-  net.inFlight[index] = { ...message, update: splice(message.update, written) };
+/**
+ * A reader of the document (no update listener, as a server-side reader or a passive client) bound
+ * to its own Y.Doc. A writer seeded with `x` = "hello" changes its shared text; the update it sends
+ * has the deep JSON spliced in where `written` was.
+ */
+function receiveDeep(written: unknown, change: (text: Y.Text) => void) {
+  const writer = new Y.Doc();
+  writer.clientID = 2;
+  bindYDoc(writer, { schema: testSchema, onRemoteTransaction: () => {} }).applyOperations([{ type: "insert_block", parentId: null, index: 0, block: p("x", "hello") }]);
+  const ydoc = new Y.Doc();
+  ydoc.clientID = 3;
+  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(writer));
+  let doc = readDoc(ydoc, testSchema);
+  const binding = bindYDoc(ydoc, { schema: testSchema, onRemoteTransaction: (transaction) => (doc = applyOperations(doc, transaction.ops, testSchema)) });
+  const before = Y.encodeStateVector(writer);
+  writer.transact(() => change(textsOf(writer).get(blocksOf(writer).get("x")!.get(field.text) as string)!));
+  const update = splice(Y.encodeStateAsUpdate(writer, before), written);
   const start = performance.now();
-  net.settle();
-  return performance.now() - start;
+  Y.applyUpdate(ydoc, update);
+  const elapsed = performance.now() - start;
+  return {
+    ydoc,
+    update,
+    elapsed,
+    doc: () => doc,
+    edit(ops: readonly Operation[]) {
+      doc = applyOperations(doc, ops, testSchema);
+      binding.applyOperations(ops);
+    },
+    inStep: () => expect(canonicalDoc(doc)).toEqual(canonicalDoc(readDoc(ydoc, testSchema))),
+  };
 }
 
-function nested(levels: number): unknown {
-  let value: unknown = 1;
+function nested(levels: number): JsonValue {
+  let value: JsonValue = 1;
   for (let i = 0; i < levels; i++) value = { a: value };
   return value;
 }
@@ -68,44 +91,74 @@ const plain = (doc: Doc): string => (doc.blocks[0]?.content ?? []).map((inline) 
 describe("deep JSON from a peer, through a real Y update", () => {
   // Warm up once, so the timed runs measure the reader, not module loading.
   beforeAll(() => {
-    const { net, a, b } = pair([p("w", "warm")]);
-    const key = blocksOf(b.ydoc).get("w")!.get(field.text) as string;
     try {
-      deliverDeep(net, a, b, { a: placeholder }, (ydoc) => textsOf(ydoc).get(key)!.format(1, 4, { link: { a: placeholder } }));
+      receiveDeep({ a: placeholder }, (text) => text.format(1, 4, { link: { a: placeholder } }));
     } catch {
       // Red before the fix; the tests below report it.
     }
   });
 
   it(`mark attrs ${depth.toLocaleString("en")} levels deep: the attribute is dropped, the text stays`, () => {
-    const { net, a, b } = pair([p("x", "hello")]);
-    const key = blocksOf(b.ydoc).get("x")!.get(field.text) as string;
     const link = { href: "https://example.com", a: placeholder };
-    const elapsed = deliverDeep(net, a, b, link, (ydoc) => textsOf(ydoc).get(key)!.format(1, 5, { link }));
-    expect(elapsed).toBeLessThan(timeBudgetMs());
-    expect(plain(a.doc)).toBe("hello");
-    expect(editorDoc(a)).toEqual(storedDoc(a));
-    expect(a.doc.blocks[0]!.content).toEqual([{ text: "hello", marks: [{ type: "link", attrs: { href: "https://example.com" } }] }]);
-    expect(plain(readDoc(a.ydoc, testSchema))).toBe("hello");
+    const reader = receiveDeep(link, (text) => text.format(1, 5, { link }));
+    expect(reader.elapsed).toBeLessThan(timeBudgetMs());
+    expect(reader.doc().blocks[0]!.content).toEqual([{ text: "hello", marks: [{ type: "link", attrs: { href: "https://example.com" } }] }]);
+    reader.inStep();
   });
 
   it(`atom attrs ${depth.toLocaleString("en")} levels deep: the attribute is dropped, the atom stays`, () => {
-    const { net, a, b } = pair([p("x", "hello")]);
-    const key = blocksOf(b.ydoc).get("x")!.get(field.text) as string;
     const embed = { type: "mention", attrs: { id: "u1", a: placeholder } };
-    const elapsed = deliverDeep(net, a, b, embed, (ydoc) => textsOf(ydoc).get(key)!.insertEmbed(3, embed, {}));
-    expect(elapsed).toBeLessThan(timeBudgetMs());
-    expect(a.doc.blocks[0]!.content).toEqual([{ text: "he" }, { type: "mention", attrs: { id: "u1" } }, { text: "llo" }]);
-    expect(editorDoc(a)).toEqual(storedDoc(a));
+    const reader = receiveDeep(embed, (text) => text.insertEmbed(3, embed, {}));
+    expect(reader.elapsed).toBeLessThan(timeBudgetMs());
+    expect(reader.doc().blocks[0]!.content).toEqual([{ text: "he" }, { type: "mention", attrs: { id: "u1" } }, { text: "llo" }]);
+    reader.inStep();
   });
 
-  it("a peer's later local edit next to the refused attribute still works", () => {
-    const { net, a, b } = pair([p("x", "hello")]);
-    const key = blocksOf(b.ydoc).get("x")!.get(field.text) as string;
-    deliverDeep(net, a, b, { a: placeholder }, (ydoc) => textsOf(ydoc).get(key)!.format(1, 5, { bold: { a: placeholder } }));
-    a.edit([{ type: "insert_inline", blockId: "x", offset: 5, inlines: [{ text: "!" }] }]);
-    a.edit([{ type: "remove_mark", blockId: "x", from: 0, to: 6, markType: "bold" }]);
-    expect(editorDoc(a)).toEqual(storedDoc(a));
+  it("local edits next to the refused attribute still work", () => {
+    const reader = receiveDeep({ a: placeholder }, (text) => text.format(1, 5, { bold: { a: placeholder } }));
+    reader.edit([{ type: "insert_inline", blockId: "x", offset: 5, inlines: [{ text: "!" }] }]);
+    reader.edit([{ type: "remove_mark", blockId: "x", from: 0, to: 6, markType: "bold" }]);
+    reader.inStep();
+    expect(plain(reader.doc())).toBe("hello!");
+  });
+
+  it("isSafePeerUpdate refuses such an update within budget, and accepts ordinary ones", () => {
+    const reader = receiveDeep({ a: placeholder }, (text) => text.format(1, 5, { bold: { a: placeholder } }));
+    isSafePeerUpdate(reader.update);
+    const start = performance.now();
+    expect(isSafePeerUpdate(reader.update)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    // Yjs itself cannot encode this document any more: that is why a relay must refuse the update.
+    expect(() => Y.encodeStateAsUpdate(reader.ydoc)).toThrow(RangeError);
+    const embed = { type: "mention", attrs: { id: "u1", a: placeholder } };
+    expect(isSafePeerUpdate(receiveDeep(embed, (text) => text.insertEmbed(3, embed, {})).update)).toBe(false);
+    const ordinary = new Y.Doc();
+    bindYDoc(ordinary, { schema: testSchema, onRemoteTransaction: () => {} }).applyOperations([
+      { type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "heading", attrs: { level: 2, deep: nested(jsonLimits.depth - 1) }, content: [{ text: "hi", marks: [{ type: "link", attrs: { href: "https://example.com" } }] }, { type: "mention", attrs: { id: "u1" } }] } },
+    ]);
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(ordinary))).toBe(true);
+    expect(isSafePeerUpdate(new Uint8Array([1, 2, 3]))).toBe(false);
+  });
+
+  it("isSafePeerUpdate refuses block attrs nested deeper than Yjs can decode, without a stack overflow", () => {
+    const writer = new Y.Doc();
+    blocksOf(writer).set("x", new Y.Map());
+    const entry = blocksOf(writer).get("x")!;
+    entry.set(field.attrs, { a: placeholder });
+    const update = Y.encodeStateAsUpdate(writer);
+    // lib0's binary form of the placeholder string (119, length, bytes) becomes 100,000 levels of
+    // { a: ... } (118 = object, 1 key, "a") around an empty string. Values carry no byte lengths.
+    const needle = Buffer.from([119, placeholder.length, ...Buffer.from(placeholder)]);
+    const at = Buffer.from(update).indexOf(needle);
+    expect(at).toBeGreaterThan(0);
+    const deepAny = new Uint8Array(depth * 4 + 2);
+    for (let i = 0; i < depth; i++) deepAny.set([118, 1, 1, 97], i * 4);
+    deepAny.set([119, 0], depth * 4);
+    const spliced = new Uint8Array([...update.subarray(0, at), ...deepAny, ...update.subarray(at + needle.length)]);
+    expect(() => Y.applyUpdate(new Y.Doc(), spliced)).toThrow(RangeError);
+    const start = performance.now();
+    expect(isSafePeerUpdate(spliced)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 });
 
@@ -139,15 +192,12 @@ describe("block attrs from a peer", () => {
     expect(a.doc.blocks[0]!.attrs).toEqual({ level: 2 });
   });
 
-  it("a __proto__ key does not change the attrs' prototype", () => {
+  it("a __proto__ key: Yjs decodes it as the object's prototype, so the attrs are not plain and are refused", () => {
     const { net, a, b } = pair([p("x", "hello")]);
-    const attrs = JSON.parse('{"__proto__": {"polluted": true}, "level": 2, "deep": ' + JSON.stringify(nested(jsonLimits.depth + 1)) + "}");
-    b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.attrs, attrs));
+    b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.attrs, JSON.parse('{"__proto__": {"polluted": true}, "level": 2}')));
     net.settle();
-    const read = a.doc.blocks[0]!.attrs as Record<string, unknown>;
-    expect(Object.getPrototypeOf(read)).toBe(Object.prototype);
-    expect((read as { polluted?: unknown }).polluted).toBeUndefined();
-    expect(read.level).toBe(2);
+    expect(a.doc.blocks[0]).toEqual({ id: "x", type: "paragraph", content: [{ text: "hello" }] });
+    expect(({} as { polluted?: unknown }).polluted).toBeUndefined();
   });
 });
 
@@ -184,5 +234,19 @@ describe("presence states from a peer", () => {
     expect(peer!.color).not.toContain(";");
     presence.destroy();
     binding.destroy();
+  });
+});
+
+describe("order keys from a peer", () => {
+  it.each([["not a key", "!!"], ["huge", "a" + "1".repeat(200_000)], ["empty", ""], ["a number", 7]])("a %s order key: local inserts around the block still work", (_, order) => {
+    const { net, a, b } = pair([p("x", "one"), p("y", "two")]);
+    b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.order, order));
+    net.settle();
+    for (const index of [0, 1, 2]) {
+      a.edit([{ type: "insert_block", parentId: null, index, block: p(`n${index}`) }]);
+      net.settle();
+    }
+    expect(editorDoc(a)).toEqual(storedDoc(a));
+    expect(storedDoc(b)).toEqual(storedDoc(a));
   });
 });

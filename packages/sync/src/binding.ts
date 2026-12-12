@@ -29,7 +29,7 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { keyBetween, keysBetween } from "./order-key.ts";
+import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 
@@ -332,28 +332,32 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return segmentOf(id)!;
   };
 
-  /** Order key for a new block at `index` among `parent`'s children. Re-keys siblings whose keys collide. */
+  /**
+   * Order key for a new block at `index` among `parent`'s children. Re-keys siblings when nothing
+   * fits: keys that collide, and keys a peer wrote that are not order keys (they read as "", so
+   * they sort first; see `readOrder`).
+   */
   const keyAt = (parent: BlockId | null, index: number): string => {
     const list = siblingsOf(parent);
     const before = list[index - 1];
-    const after = list[index];
-    if (before === undefined || after === undefined || before.order !== after.order) {
-      return keyBetween(before?.order ?? null, after?.order ?? null);
-    }
-    // `before` and `after` share a key: nothing fits between them, so give the run new keys.
+    // Invalid keys sort first, so a block before an invalid one is invalid too: re-key from the start.
+    const start = before !== undefined && !isOrderKey(before.order) ? 0 : index;
     let end = index;
-    while (list[end]?.order === before.order) end++;
-    const keys = keysBetween(before.order, list[end]?.order ?? null, end - index + 1);
-    for (let i = index; i < end; i++) {
+    while (list[end] !== undefined && (!isOrderKey(list[end]!.order) || (before !== undefined && list[end]!.order === before.order))) end++;
+    const lower = start === 0 ? null : list[start - 1]!.order;
+    const upper = list[end]?.order ?? null;
+    if (start === index && end === index) return keyBetween(lower, upper);
+    const keys = keysBetween(lower, upper, end - start + 1);
+    for (let i = start; i < end; i++) {
       const sibling = list[i]!;
-      const order = keys[i - index + 1]!;
+      const order = keys[i < index ? i - start : i - start + 1]!;
       // Only the key: the block stays where it is, so a concurrent move of it still wins.
       entries.get(sibling.id)!.set(field.order, order);
       // The stored parent is unchanged; it differs from `parent` for a block shown at the top level after a cycle.
       setStored(sibling.id, { parent: positions.get(sibling.id)?.parent ?? parent, order });
       sibling.order = order;
     }
-    return keys[0]!;
+    return keys[index - start]!;
   };
 
   /** The last (or first) shown text block with a segment in a block's subtree, in reading order. */

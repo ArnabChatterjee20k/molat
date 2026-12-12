@@ -150,6 +150,28 @@ gets `set_block` plus a full text replace for that block.
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
   the last value it saw until the new one arrives.
 
+## Values from peers
+
+Anyone in a room can write any Yjs value anywhere, so every value is read defensively
+(`src/peer-json.ts`). Every replica refuses the same values, so they still converge.
+
+- **Attrs** (block attrs, mark values, atom attrs) are walked with an explicit stack. An attribute
+  is dropped when its value nests deeper than 64 levels, when the attrs hold more than 10,000 values
+  in all, or when it is not plain JSON (a Y type, a class instance, BigInt, binary, NaN). The block,
+  mark or atom keeps its other attributes. Yjs decodes a `__proto__` key as the object's prototype,
+  so such attrs are not plain and are refused whole.
+- **`canonicalJson`** uses an explicit stack, so it handles any depth, and writes non-JSON values as `null`.
+- **Order keys** that are not order keys read as `""` and sort first. A local insert next to them
+  gives them valid keys.
+- **Presence** passes on only the actor's `kind`, `id`, `model` and `runId` (strings of at most 256
+  characters), and a colour only if it is a hex colour, a name, or an `rgb()`/`hsl()`/`oklch()` call.
+- **Relays must check updates.** Yjs writes format values and embeds with a recursive
+  `JSON.stringify` and decodes other values with a recursive reader. A few thousand levels of
+  nesting therefore make any Y.Doc holding them throw a stack overflow whenever it encodes an
+  update or a snapshot, before this package sees anything. `isSafePeerUpdate(update)` decodes an
+  update and returns false if any JSON in it is deeper or bigger than the attrs limits allow. A
+  server should call it before applying or forwarding each update.
+
 ## Known limits of this layout
 
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
