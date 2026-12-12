@@ -8,7 +8,7 @@ export interface SignInIdentity {
   /** Stable id of the person at that provider (OIDC `sub`, SAML NameID). */
   readonly subject: string;
   /**
-   * An email address the provider vouches for: with OIDC only when `email_verified` is true; with SAML the
+   * An email address the provider vouches for: with OIDC only when `email_verified` is true (or "true"); with SAML the
    * address the identity provider asserted. Map users by `issuer` + `subject`; matching an existing user
    * by email is safe only with an identity provider the workspace trusts for that domain.
    */

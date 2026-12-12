@@ -160,6 +160,15 @@ describe("OIDC sign-in", () => {
     expect(response.headers.getSetCookie().some((c) => c.startsWith("__Host-molat-oidc-state=;") && c.includes("Max-Age=0"))).toBe(true);
   });
 
+  it("reads email_verified sent as a string, as some providers send it", async () => {
+    const h = await harness();
+    h.issuer.next = { claims: { email_verified: "true" } };
+    expect((await signInOnce(h)).response.status).toBe(303);
+    h.issuer.next = { claims: { email_verified: "false" } };
+    expect((await signInOnce(h)).response.status).toBe(303);
+    expect(h.identities.map((identity) => identity.email)).toEqual(["ana@example.test", undefined]);
+  });
+
   it("leaves out an email the provider has not verified, keeping it in the raw claims", async () => {
     const h = await harness();
     h.issuer.next = { claims: { email_verified: false } };

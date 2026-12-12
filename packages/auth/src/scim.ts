@@ -57,7 +57,11 @@ export interface ScimStore {
   readonly groups: ScimCollection<ScimGroup>;
 }
 
-/** Users and groups held in memory, for tests and development. Changes are recorded in `audit` when given. */
+/**
+ * Users and groups held in memory, for tests and a single process. Changes are recorded in `audit` when
+ * given. A change whose audit append fails is undone, but not in isolation: a request running meanwhile
+ * can read the change before the undo, and the undo can overwrite a write that landed in between.
+ */
 export class InMemoryScimStore implements ScimStore {
   readonly users: ScimCollection<ScimUser>;
   readonly groups: ScimCollection<ScimGroup>;
@@ -221,8 +225,57 @@ interface PatchOperation {
   readonly value?: unknown;
 }
 
-const USER_PATHS = ["userName", "externalId", "displayName", "active", "name", "emails"];
-const NAME_PARTS = ["givenName", "familyName", "formatted"];
+/** A PATCH path, split into its parts with attribute names lower-cased (they are case-insensitive). */
+interface PatchPath {
+  /** Top-level attribute, e.g. `emails`; `urn:` for an extension schema. */
+  readonly attribute: string;
+  /** A `[attribute eq "value"]` filter on a multi-valued attribute. */
+  readonly filter?: { readonly attribute: string; readonly value: string };
+  readonly subAttribute?: string;
+}
+
+/**
+ * Parses `attribute`, `attribute.sub`, `attribute[sub eq "value"]` and `attribute[sub eq "value"].sub`,
+ * with or without the resource's core schema URN in front. Paths in other schemas (extensions) come back
+ * as the attribute `urn:`. Other shapes are refused.
+ */
+function parsePath(raw: string, coreSchema: string): PatchPath {
+  const path = raw.toLowerCase().startsWith(coreSchema.toLowerCase() + ":") ? raw.slice(coreSchema.length + 1) : raw;
+  if (/^urn:/i.test(path)) return { attribute: "urn:" };
+  const match = /^(\w+)(?:\[\s*(\w+)\s+eq\s+"((?:[^"\\]|\\.)*)"\s*\])?(?:\.(\w+))?$/i.exec(path);
+  if (!match) throw new ScimError(400, `cannot read the path ${raw}`, "invalidPath");
+  return {
+    attribute: match[1]!.toLowerCase(),
+    ...(match[2] ? { filter: { attribute: match[2].toLowerCase(), value: match[3]!.replace(/\\(.)/g, "$1") } } : {}),
+    ...(match[4] ? { subAttribute: match[4].toLowerCase() } : {}),
+  };
+}
+
+function unsupportedPath(raw: string): ScimError {
+  return new ScimError(400, `the path ${raw} is not supported for this attribute`, "invalidPath");
+}
+
+function requiredAttribute(name: string): ScimError {
+  return new ScimError(400, `${name} is required and cannot be removed`, "mutability");
+}
+
+/** Applies a PATCH with no path: each key of the value object is applied as a path of its own. */
+function applyEachKey(applyPatch: ResourceKind<never>["applyPatch"], attributes: Record<string, unknown>, op: PatchOperation["op"], value: unknown): void {
+  if (op === "remove") throw new ScimError(400, "remove needs a path", "noTarget");
+  // Keys may be paths such as "name.givenName", as Microsoft Entra sends them.
+  for (const [key, change] of Object.entries(objectOf(value, "value"))) applyPatch(attributes, { op, path: key, value: change });
+}
+
+/** The user attributes Molat keeps, by lower-cased name. PATCH paths to any other attribute are ignored. */
+const USER_ATTRIBUTES: Readonly<Record<string, string>> = {
+  username: "userName",
+  externalid: "externalId",
+  displayname: "displayName",
+  active: "active",
+  name: "name",
+  emails: "emails",
+};
+const NAME_PARTS: Readonly<Record<string, string>> = { givenname: "givenName", familyname: "familyName", formatted: "formatted" };
 
 const users: ResourceKind<ScimUser> = {
   resourceType: "User",
@@ -242,33 +295,40 @@ const users: ResourceKind<ScimUser> = {
       meta,
     };
   },
-  applyPatch(attributes, { op, path, value }) {
-    if (path === undefined) {
-      if (op === "remove") throw new ScimError(400, "remove needs a path", "noTarget");
-      // Keys may be paths such as "name.givenName", as Microsoft Entra sends them.
-      for (const [key, change] of Object.entries(objectOf(value, "value"))) users.applyPatch(attributes, { op, path: key, value: change });
-      return;
-    }
-    path = path.startsWith(SCHEMA.user + ":") ? path.slice(SCHEMA.user.length + 1) : path;
-    if (op === "remove" && path === "active") throw invalidValue("active cannot be removed; set it to false");
-    const emailOfType = /^emails\[type eq "([^"]*)"\](\.value)?$/.exec(path);
-    if (emailOfType || path === "emails") {
-      attributes["emails"] = patchedEmails(emailsOf(attributes["emails"] ?? []), op, value, emailOfType?.[1], Boolean(emailOfType?.[2]));
-      return;
-    }
-    const [head, sub, ...more] = path.split(".");
+  applyPatch(attributes, { op, path: raw, value }) {
+    if (raw === undefined) return applyEachKey(users.applyPatch, attributes, op, value);
+    const path = parsePath(raw, SCHEMA.user);
+    const attribute = USER_ATTRIBUTES[path.attribute];
     // Attributes Molat does not keep (title, phoneNumbers, the enterprise extension...) are ignored, so a
     // batch that also changes `active` still applies.
-    if (!head || more.length > 0 || !USER_PATHS.includes(head) || (sub && (head !== "name" || !NAME_PARTS.includes(sub)))) return;
-    if (sub) {
+    if (!attribute) return;
+    if (attribute === "emails") {
+      attributes["emails"] = patchedEmails(emailsOf(attributes["emails"] ?? []), op, value, path, raw);
+      return;
+    }
+    if (path.filter) throw unsupportedPath(raw);
+    if (attribute === "name") {
       const name = { ...(attributes["name"] as Record<string, unknown> | undefined) };
-      if (op === "remove") delete name[sub];
-      else name[sub] = value;
-      attributes["name"] = name;
-    } else if (op === "remove") {
-      delete attributes[head];
+      if (path.subAttribute) {
+        const part = NAME_PARTS[path.subAttribute];
+        if (!part) throw unsupportedPath(raw);
+        if (op === "remove") delete name[part];
+        else name[part] = value;
+        attributes["name"] = name;
+      } else if (op === "remove") {
+        delete attributes["name"];
+      } else {
+        // Sub-attributes not given are left as they are (RFC 7644 section 3.5.2.3).
+        attributes["name"] = { ...name, ...objectOf(value, "name") };
+      }
+      return;
+    }
+    if (path.subAttribute) throw unsupportedPath(raw);
+    if (op === "remove") {
+      if (attribute === "userName" || attribute === "active") throw requiredAttribute(attribute);
+      delete attributes[attribute];
     } else {
-      attributes[head] = value;
+      attributes[attribute] = value;
     }
   },
   present(user, base) {
@@ -285,34 +345,20 @@ const groups: ResourceKind<ScimGroup> = {
     if (typeof displayName !== "string" || displayName.trim() === "") throw invalidValue("displayName is required");
     return { id, displayName, ...optionalString(body, "externalId"), members: membersOf(body["members"] ?? []), meta };
   },
-  applyPatch(attributes, { op, path, value }) {
-    const members = membersOf(attributes["members"] ?? []);
-    if (path === undefined) {
-      if (op === "remove") throw new ScimError(400, "remove needs a path", "noTarget");
-      const changes = objectOf(value, "value");
-      for (const [key, change] of Object.entries(changes)) {
-        if (key === "members") attributes["members"] = op === "add" ? union(members, membersOf(change)) : membersOf(change);
-        else attributes[key] = change;
-      }
+  applyPatch(attributes, { op, path: raw, value }) {
+    if (raw === undefined) return applyEachKey(groups.applyPatch, attributes, op, value);
+    const path = parsePath(raw, SCHEMA.group);
+    if (path.attribute === "members") {
+      attributes["members"] = patchedMembers(membersOf(attributes["members"] ?? []), op, value, path, raw);
       return;
     }
-    const memberFilter = /^members\[value eq "([^"]*)"\]$/.exec(path);
-    if (memberFilter && op === "remove") {
-      attributes["members"] = members.filter((member) => member.value !== memberFilter[1]);
-    } else if (path === "members") {
-      if (op === "add") attributes["members"] = union(members, membersOf(value));
-      else if (op === "replace") attributes["members"] = membersOf(value);
-      else {
-        // Without a value every member goes; with one (as Microsoft Entra sends), only those listed.
-        const leaving = value === undefined ? undefined : new Set(membersOf(value).map((member) => member.value));
-        attributes["members"] = leaving ? members.filter((member) => !leaving.has(member.value)) : [];
-      }
-    } else if ((path === "displayName" || path === "externalId") && op !== "remove") {
-      attributes[path] = value;
-    } else if (path === "externalId") {
-      delete attributes[path];
-    }
+    const attribute = path.attribute === "displayname" ? "displayName" : path.attribute === "externalid" ? "externalId" : undefined;
     // Other attributes are not kept, and are ignored like the user attributes above.
+    if (!attribute) return;
+    if (path.filter || path.subAttribute) throw unsupportedPath(raw);
+    if (op !== "remove") attributes[attribute] = value;
+    else if (attribute === "displayName") throw requiredAttribute(attribute);
+    else delete attributes[attribute];
   },
   present(group, base) {
     return { schemas: [SCHEMA.group], ...group, meta: { ...group.meta, location: `${base.href}/Groups/${encodeURIComponent(group.id)}` } };
@@ -455,12 +501,12 @@ function booleanOf(value: unknown, what: string): boolean {
 }
 
 function nameOf(value: unknown): NonNullable<ScimUser["name"]> {
-  const name = objectOf(value, "name");
   const parts: Record<string, string> = {};
-  for (const key of NAME_PARTS) {
-    if (name[key] === undefined || name[key] === null) continue;
-    if (typeof name[key] !== "string") throw invalidValue(`name.${key} must be a string`);
-    parts[key] = name[key];
+  for (const [key, part] of Object.entries(objectOf(value, "name"))) {
+    const name = NAME_PARTS[key.toLowerCase()];
+    if (!name || part === undefined || part === null) continue;
+    if (typeof part !== "string") throw invalidValue(`name.${name} must be a string`);
+    parts[name] = part;
   }
   return parts;
 }
@@ -478,19 +524,42 @@ function emailsOf(value: unknown): NonNullable<ScimUser["emails"]> {
   });
 }
 
-/** Applies a PATCH to `emails`, or to the email of one `type` (`emails[type eq "work"].value`). */
-function patchedEmails(emails: NonNullable<ScimUser["emails"]>, op: PatchOperation["op"], value: unknown, type: string | undefined, isValuePath: boolean): ScimUser["emails"] {
-  if (type === undefined) {
+/** Applies a PATCH to `emails`, to the emails of one type (`emails[type eq "work"].value`) or of one value. */
+function patchedEmails(emails: NonNullable<ScimUser["emails"]>, op: PatchOperation["op"], value: unknown, path: PatchPath, raw: string): ScimUser["emails"] {
+  const { filter, subAttribute } = path;
+  if (!filter) {
+    if (subAttribute) throw unsupportedPath(raw);
     if (op === "remove") return [];
     const given = emailsOf(value);
     if (op === "replace") return given;
     return [...emails, ...given.filter((email) => !emails.some((existing) => existing.value === email.value))];
   }
-  if (op === "remove") return emails.filter((email) => email.type !== type);
-  if (!isValuePath) throw new ScimError(400, `use emails[type eq "${type}"].value to set an email`, "invalidPath");
+  if (filter.attribute !== "type" && filter.attribute !== "value") throw unsupportedPath(raw);
+  const isMatch = (email: NonNullable<ScimUser["emails"]>[number]) => (filter.attribute === "type" ? email.type === filter.value : email.value.toLowerCase() === filter.value.toLowerCase());
+  if (op === "remove") {
+    if (subAttribute) throw unsupportedPath(raw);
+    return emails.filter((email) => !isMatch(email));
+  }
+  // Setting is supported for the address of one type, the form identity providers send.
+  if (filter.attribute !== "type" || subAttribute !== "value") throw unsupportedPath(raw);
   if (typeof value !== "string") throw invalidValue("an email value must be a string");
-  if (!emails.some((email) => email.type === type)) return [...emails, { value, type }];
-  return emails.map((email) => (email.type === type ? { ...email, value } : email));
+  if (!emails.some(isMatch)) return [...emails, { value, type: filter.value }];
+  return emails.map((email) => (isMatch(email) ? { ...email, value } : email));
+}
+
+/** Applies a PATCH to `members`, or removes the members named by `members[value eq "id"]`. */
+function patchedMembers(members: ScimGroup["members"], op: PatchOperation["op"], value: unknown, path: PatchPath, raw: string): ScimGroup["members"] {
+  if (path.subAttribute) throw unsupportedPath(raw);
+  if (path.filter) {
+    if (op !== "remove" || path.filter.attribute !== "value") throw unsupportedPath(raw);
+    return members.filter((member) => member.value !== path.filter!.value);
+  }
+  if (op === "add") return union(members, membersOf(value));
+  if (op === "replace") return membersOf(value);
+  // Without a value every member goes; with one (as Microsoft Entra sends), only those listed.
+  if (value === undefined) return [];
+  const leaving = new Set(membersOf(value).map((member) => member.value));
+  return members.filter((member) => !leaving.has(member.value));
 }
 
 function membersOf(value: unknown): ScimGroup["members"] {

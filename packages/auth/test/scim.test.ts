@@ -162,7 +162,56 @@ describe("SCIM /Users", () => {
     const { id } = await createUser("ana@example.test", { active: false });
     const response = await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "remove", path: "active" }] });
     expect(response.status).toBe(400);
+    expect(await json(response)).toMatchObject({ scimType: "mutability" });
     expect((await json(await call("GET", `/Users/${id}`)))["active"]).toBe(false);
+  });
+
+  it("reads attribute names in any case, as RFC 7643 section 2.1 requires", async () => {
+    const { id } = await createUser("ana@example.test", { emails: [{ value: "ana@old.example.test", type: "work" }] });
+    const user = await json(
+      await call("PATCH", `/Users/${id}`, {
+        schemas: [PATCH_OP],
+        Operations: [
+          { op: "replace", path: "Active", value: false },
+          { op: "add", path: "name.GivenName", value: "Ana" },
+          { op: "replace", path: 'EMAILS[TYPE eq "work"].VALUE', value: "ana@example.test" },
+          { op: "replace", value: { DisplayName: "Ana S.", name: { FamilyName: "Silva" } } },
+        ],
+      }),
+    );
+    expect(user).toMatchObject({ active: false, displayName: "Ana S.", name: { givenName: "Ana", familyName: "Silva" }, emails: [{ value: "ana@example.test", type: "work" }] });
+  });
+
+  it("removes emails by value", async () => {
+    const { id } = await createUser("ana@example.test", { emails: [{ value: "ana@example.test" }, { value: "old@example.test" }] });
+    const user = await json(await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "remove", path: 'emails[value eq "OLD@example.test"]' }] }));
+    expect(user["emails"]).toEqual([{ value: "ana@example.test" }]);
+  });
+
+  it("keeps the name parts a no-path replace leaves out", async () => {
+    const { id } = await createUser("ana@example.test", { name: { givenName: "Ana", familyName: "Souza" } });
+    const user = await json(await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "replace", value: { name: { familyName: "Silva" } } }] }));
+    expect(user["name"]).toEqual({ givenName: "Ana", familyName: "Silva" });
+  });
+
+  it("refuses unsupported path forms of attributes Molat keeps, changing nothing", async () => {
+    const { id } = await createUser("ana@example.test", { emails: [{ value: "ana@example.test", type: "work" }] });
+    const before = await json(await call("GET", `/Users/${id}`));
+    for (const operation of [
+      { op: "replace", path: "emails.value", value: "x@example.test" },
+      { op: "replace", path: 'emails[primary eq "true"].value', value: "x@example.test" },
+      { op: "replace", path: 'emails[value eq "ana@example.test"].type', value: "home" },
+      { op: "replace", path: 'emails[type eq "work"].primary', value: true },
+      { op: "replace", path: "name.middleName", value: "B" },
+      { op: "replace", path: "active.value", value: false },
+      { op: "replace", path: 'userName[value eq "x"]', value: "y" },
+      { op: "replace", path: 'emails[type eq "work"', value: "x@example.test" },
+    ]) {
+      const response = await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "replace", path: "active", value: false }, operation] });
+      expect(response.status, operation.path).toBe(400);
+      expect(await json(response)).toMatchObject({ scimType: "invalidPath" });
+    }
+    expect(await json(await call("GET", `/Users/${id}`))).toEqual(before);
   });
 
   it("removes an attribute by path", async () => {
@@ -194,7 +243,7 @@ describe("SCIM /Users", () => {
   it("refuses a patch that would leave the user invalid", async () => {
     const { id } = await createUser("ana@example.test");
     const cases = [
-      { body: { schemas: [PATCH_OP], Operations: [{ op: "remove", path: "userName" }] }, scimType: "invalidValue" },
+      { body: { schemas: [PATCH_OP], Operations: [{ op: "remove", path: "userName" }] }, scimType: "mutability" },
       { body: { schemas: [PATCH_OP], Operations: [{ op: "move", path: "active" }] }, scimType: "invalidValue" },
       { body: { Operations: [{ op: "replace", path: "active", value: false }] }, scimType: "invalidValue" },
     ];
@@ -300,6 +349,39 @@ describe("SCIM /Groups", () => {
     expect(await members(await patch([{ op: "replace", path: "members", value: [{ value: "u9" }] }]))).toEqual(["u9"]);
     expect(await members(await patch([{ op: "add", value: { members: [{ value: "u8" }] } }]))).toEqual(["u9", "u8"]);
     expect(await members(await patch([{ op: "remove", path: "members" }]))).toEqual([]);
+  });
+
+  it("reads core-schema-prefixed and differently cased group paths", async () => {
+    const { id } = await createGroup("Writers", [{ value: "u1" }, { value: "u2" }]);
+    const group = await json(
+      await call("PATCH", `/Groups/${id}`, {
+        schemas: [PATCH_OP],
+        Operations: [
+          { op: "replace", path: "urn:ietf:params:scim:schemas:core:2.0:Group:displayName", value: "Editors" },
+          { op: "remove", path: 'Members[Value eq "u1"]' },
+          { op: "replace", path: "urn:ietf:params:scim:schemas:extension:example:2.0:Group:costCenter", value: "42" },
+        ],
+      }),
+    );
+    expect(group).toMatchObject({ displayName: "Editors", members: [{ value: "u2" }] });
+  });
+
+  it("refuses to remove a group's displayName, and unsupported member paths", async () => {
+    const { id } = await createGroup("Writers", [{ value: "u1" }]);
+    const patch = (operation: unknown) => call("PATCH", `/Groups/${id}`, { schemas: [PATCH_OP], Operations: [operation] });
+    const removed = await patch({ op: "remove", path: "displayName" });
+    expect(removed.status).toBe(400);
+    expect(await json(removed)).toMatchObject({ scimType: "mutability" });
+    for (const operation of [
+      { op: "remove", path: 'members[display eq "Ana"]' },
+      { op: "replace", path: 'members[value eq "u1"]', value: { value: "u2" } },
+      { op: "replace", path: "members.value", value: "u2" },
+    ]) {
+      const response = await patch(operation);
+      expect(response.status).toBe(400);
+      expect(await json(response)).toMatchObject({ scimType: "invalidPath" });
+    }
+    expect(await json(await call("GET", `/Groups/${id}`))).toMatchObject({ displayName: "Writers", members: [{ value: "u1" }] });
   });
 
   it("renames a group", async () => {

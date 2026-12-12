@@ -128,7 +128,7 @@ export function createOidcSignIn(settings: OidcSettings, options: OidcSignInOpti
         issuer: claims.iss,
         subject: claims.sub,
         // Only an address the provider has verified; the raw claims keep the rest.
-        ...(typeof claims.email === "string" && claims.email_verified === true ? { email: claims.email } : {}),
+        ...(typeof claims.email === "string" && isVerified(claims.email_verified) ? { email: claims.email } : {}),
         ...(typeof claims.name === "string" ? { name: claims.name } : {}),
         claims,
       };
@@ -140,6 +140,14 @@ export function createOidcSignIn(settings: OidcSettings, options: OidcSignInOpti
   };
 
   return { start, callback };
+}
+
+/**
+ * Whether an `email_verified` claim says yes. The spec makes it a boolean, but some providers (Amazon
+ * Cognito user pools, some Azure AD B2C policies) send the strings "true" and "false".
+ */
+function isVerified(claim: unknown): boolean {
+  return claim === true || (typeof claim === "string" && claim.toLowerCase() === "true");
 }
 
 async function discover(settings: OidcSettings, customFetch: typeof fetch | undefined): Promise<client.Configuration> {
