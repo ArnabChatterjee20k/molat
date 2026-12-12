@@ -44,5 +44,5 @@ describe("convergence", () => {
       }),
       { numRuns: propertyRuns() },
     );
-  }, 300_000);
+  });
 });
