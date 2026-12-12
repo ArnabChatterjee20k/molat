@@ -201,6 +201,6 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 **Dense emphasis.** A paragraph, heading or table row whose text holds more than 1000 `*`, `_`
 and `~` characters reads them all as literal text: the reader backslash-escapes them before
 parsing, because pairing that many delimiters takes quadratic time. Code spans, HTML, autolinks and
-link destinations in it are unchanged. `toMarkdown` never writes such a block: past the same count
+link destinations in it are unchanged; a shortcut reference such as `[a_b]` in such a block no longer matches its definition. `toMarkdown` never writes such a block: past the same count
 it writes emphasis as `<strong>`, `<em>` and `<s>` and escapes every `_`, so its output reads back
 exactly.
