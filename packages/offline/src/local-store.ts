@@ -150,6 +150,15 @@ export class LocalStore {
     return { updates, progress: progressOf(record), uncountedEdits: uncountedOf(record) };
   }
 
+  /**
+   * Every stored update, decrypted, without the counts: the counts this store knows stay the ones it last
+   * loaded or saved, so another leader's save meanwhile still shows up at the next save.
+   */
+  async loadUpdates(): Promise<Uint8Array[]> {
+    const { records } = await this.readAll();
+    return this.openAll(records);
+  }
+
   /** Decrypts and checks every record. Throws "unreadable" for one that is malformed, tampered with or under another key. */
   private async openAll(records: UpdateRecord[]): Promise<Uint8Array[]> {
     try {

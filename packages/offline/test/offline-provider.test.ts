@@ -735,15 +735,15 @@ describe("OfflineProvider", () => {
     store.close();
     // Hold the read that follows the fold.
     const prototype = LocalStore.prototype;
-    const original = prototype.load;
+    const original = prototype.loadUpdates;
     let release = () => {};
     const gate = new Promise<void>((resolve) => (release = resolve));
-    prototype.load = async function (this: typeof prototype) {
+    prototype.loadUpdates = async function (this: typeof prototype) {
       await gate;
       return original.call(this);
     };
     restorers.push(() => {
-      prototype.load = original;
+      prototype.loadUpdates = original;
       release();
     });
     type(leader, "!");
@@ -754,6 +754,50 @@ describe("OfflineProvider", () => {
     release();
     await waitFor(() => leader.status === "synced", "synced");
     expect(serverText(server, setup.documentId)).toContain("stored only");
+  });
+
+  it("still keeps another leader's pending edits when that leader saved during a fold's read", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const leader = open({ ...setup, url: `ws://127.0.0.1:${port}`, platform: { isOnline: () => false } });
+    await waitFor(() => leader.isLeader && leader.status === "offline", "leads");
+    type(leader, "1");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const { LocalStore } = await import("../src/local-store.ts");
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "stored only");
+    const store = await LocalStore.open(setup.documentId, { indexedDB, databaseName: setup.databaseName, encryptionKey: null });
+    await store.append(Y.encodeStateAsUpdate(other));
+    await store.addUncountedEdits(1);
+    // A second leader (the heartbeat fallback allows a moment of two) saves 10 unconfirmed edits just before
+    // the first one reads the stored updates for its fold.
+    const prototype = LocalStore.prototype;
+    const original = prototype.loadUpdates;
+    let isFirstCall = true;
+    prototype.loadUpdates = async function (this: typeof prototype) {
+      if (isFirstCall) {
+        isFirstCall = false;
+        await store.readProgress();
+        await store.saveProgress({ editCount: 100, confirmedCount: 90, lastSyncedAt: null });
+      }
+      return original.call(this);
+    };
+    restorers.push(() => {
+      prototype.loadUpdates = original;
+    });
+    type(leader, "2");
+    await waitFor(async () => (await storedUncounted(setup)) === 0 && !isFirstCall, "the fold");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    type(leader, "3");
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    store.close();
+    const db = await openDatabase(setup.databaseName);
+    const record = await new Promise<{ editCount: number; confirmedCount: number }>((resolve) => {
+      const get = db.transaction("documents").objectStore("documents").get(setup.documentId);
+      get.onsuccess = () => resolve(get.result);
+    });
+    db.close();
+    expect(record.editCount - record.confirmedCount).toBeGreaterThanOrEqual(10);
   });
 
   it("reads tab messages of older and newer builds, and ignores what it can't read", async () => {
