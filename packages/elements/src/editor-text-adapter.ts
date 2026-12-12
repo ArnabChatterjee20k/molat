@@ -4,7 +4,7 @@ import type { Actor, EditorController, Operation, Selection } from "@molat/engin
 import type { EditorChange as TextChange, TextEditorAdapter } from "@ui-sdk/web/trigger-menu";
 import { blockText, findBlock } from "./doc-reading.ts";
 
-/** Who edits when the adapter changes text itself. The contract has no local actor yet (board issue 24). */
+/** Who edits when the adapter changes text itself. The contract has no local actor yet (#40). */
 export const localUser: Actor = { kind: "user", id: "local" };
 
 /** The text block the caret is in, when the selection is a caret or a range inside one block. */
