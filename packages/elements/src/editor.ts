@@ -214,8 +214,10 @@ export class MolatEditor extends ElementBase {
     // A molat-error listener that set a new document or schema wins; edits are never replaced.
     const isSettled = this.#wanted === wanted && this.#loaded === loaded && this.#schema === schema;
     if (!isSettled || !isUnedited || !loaded || loaded === wanted) return;
-    // Still failing: move what's shown to the new schema, quietly (the host didn't just ask for it).
-    this.#tryLoad(loaded, false);
+    // Still failing: move what's shown to the new schema, quietly (the host didn't just ask for it),
+    // and keep the failed input as the last one set, so setting it again stays ignored.
+    const lastInput = this.#lastInput;
+    if (this.#tryLoad(loaded, false)) this.#lastInput = lastInput;
   }
 
   /** Read when the view mounts (a new controller, or joining the page); later changes wait for the next mount. */

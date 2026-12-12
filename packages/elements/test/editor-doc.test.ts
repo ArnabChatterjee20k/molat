@@ -501,6 +501,19 @@ describe("<molat-editor> with no controller", () => {
     expect(shown(element)).toBe("C");
   });
 
+  it("still ignores a failed doc set again after a schema change that fit nothing", () => {
+    const element = editor((element) => (element.doc = paragraphs("D1")));
+    const errors: string[] = [];
+    element.addEventListener("molat-error", (event) => errors.push(event.detail.code));
+    const failing = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    element.doc = failing;
+    element.schema = createSchema({ ...defaultSchemaSpec }); // still no callout: the shown doc reloads quietly
+    element.doc = failing; // a ref callback re-running
+    element.doc = failing;
+    expect(errors).toEqual(["schema_violation", "schema_violation"]);
+    expect(shown(element)).toBe("D1");
+  });
+
   it("keeps unreported edits when the host restores the shown doc after a failed one", () => {
     const a = paragraphs("a");
     const element = editor((element) => (element.doc = a));
