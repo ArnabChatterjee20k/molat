@@ -1,4 +1,6 @@
 import * as Y from "yjs";
+import type { RateLimit } from "./connection.ts";
+import { batchUnderLimit } from "./update-batches.ts";
 import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
 
 /** Bump when the stores change, and add the step to `upgrade`. */
@@ -29,6 +31,8 @@ interface DocumentRecord extends SyncProgress {
    * leader overwrites, and folded into it by the leader's next save. Absent in records written before.
    */
   uncountedEdits?: number;
+  /** The server's last rate limit on this document, so the next connection (any tab, after a reload) honours it. */
+  rateLimit?: RateLimit;
 }
 
 interface UpdateRecord extends StoredBytes {
@@ -51,6 +55,12 @@ export class LocalStoreError extends Error {
   }
 }
 
+/**
+ * The largest record compaction writes, so a stored update can always be sent as it is: the backend contract's
+ * `defaultMaxUpdateBytes` (512 KiB), the limit an editor assumes before it has learned the backend's.
+ */
+export const defaultMaxRecordBytes = 512 * 1024;
+
 /** The most document ids a `pending-changes` refusal lists. */
 export const maxReportedDocuments = 1000;
 
@@ -59,6 +69,8 @@ export interface LocalStoreOptions {
   databaseName?: string;
   /** AES-GCM key. When given, every update is encrypted; data written without it (or with another key) is refused. */
   encryptionKey?: CryptoKey | null;
+  /** Compaction writes no record larger than this, unless one stored update already is. Default `defaultMaxRecordBytes`. */
+  maxRecordBytes?: number;
 }
 
 export interface LoadedDocument {
@@ -66,6 +78,7 @@ export interface LoadedDocument {
   progress: SyncProgress;
   /** Edits closing tabs stored as uncounted, not yet folded into `progress.editCount`. */
   uncountedEdits: number;
+  rateLimit: RateLimit | null;
 }
 
 /** One document's updates in IndexedDB: appended as they happen and merged into one snapshot now and then. */
@@ -74,12 +87,16 @@ export class LocalStore {
   private readonly db: IDBDatabase;
   private readonly key: CryptoKey | null;
   private readonly copyId: string;
+  private readonly maxRecordBytes: number;
+  /** The counts as this store last read or saved them; another leader's save shows up as a difference. */
+  private knownProgress: SyncProgress | null = null;
 
-  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string) {
+  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string, maxRecordBytes: number) {
     this.documentId = documentId;
     this.db = db;
     this.key = key;
     this.copyId = copyId;
+    this.maxRecordBytes = maxRecordBytes;
   }
 
   /** Opens the database and checks the key. Throws `LocalStoreError` ("unreadable") on a key mismatch. */
@@ -116,17 +133,45 @@ export class LocalStore {
       } else if (key && updateCount > 0) {
         throw new LocalStoreError("unreadable", "the local copy is not encrypted");
       }
-      return new LocalStore(documentId, db, key, record.copyId);
+      return new LocalStore(documentId, db, key, record.copyId, options.maxRecordBytes ?? defaultMaxRecordBytes);
     } catch (error) {
       db.close();
       throw asStoreError(error);
     }
   }
 
+  /** Only the stored counts, without reading any update (for when reading the updates failed). */
+  async readProgress(): Promise<Omit<LoadedDocument, "updates">> {
+    let record: DocumentRecord | undefined;
+    try {
+      await transact(this.db, [documentsStore], "readonly", (tx) => {
+        const get = tx.objectStore(documentsStore).get(this.documentId);
+        get.onsuccess = () => {
+          record = get.result as DocumentRecord | undefined;
+        };
+      });
+    } catch (error) {
+      throw asStoreError(error);
+    }
+    this.knownProgress = progressOf(record);
+    return { progress: progressOf(record), uncountedEdits: uncountedOf(record), rateLimit: rateLimitOf(record) };
+  }
+
   /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
   async load(): Promise<LoadedDocument> {
     const { records, record } = await this.readAll();
-    return { updates: await this.openAll(records), progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+    const updates = await this.openAll(records);
+    this.knownProgress = progressOf(record);
+    return { updates, progress: progressOf(record), uncountedEdits: uncountedOf(record), rateLimit: rateLimitOf(record) };
+  }
+
+  /**
+   * Every stored update, decrypted, without the counts: the counts this store knows stay the ones it last
+   * loaded or saved, so another leader's save meanwhile still shows up at the next save.
+   */
+  async loadUpdates(): Promise<Uint8Array[]> {
+    const { records } = await this.readAll();
+    return this.openAll(records);
   }
 
   /** Decrypts and checks every record. Throws "unreadable" for one that is malformed, tampered with or under another key. */
@@ -154,23 +199,48 @@ export class LocalStore {
   }
 
   /**
-   * Merges every stored update, plus `extra` when given, into one record.
-   * The swap is one transaction, so a crash leaves either the old records or the snapshot, never neither.
+   * Merges the stored updates into as few records as fit under `maxRecordBytes` each (a stored update already
+   * over it stays as it is). With `extra` (the whole document, when a write failed), everything is merged into
+   * one record, whatever its size: that path is about making room, and splitting the whole document isn't
+   * possible yet.
+   * The swap is one transaction, so a crash leaves either the old records or the new ones, never neither.
    */
   async compact(extra?: Uint8Array): Promise<void> {
     const { keys, records } = await this.readAll();
     if (records.length === 0 && !extra) return;
     if (records.length === 1 && !extra) return;
     const updates = await this.openAll(records);
-    if (extra) updates.push(extra);
-    const snapshot = await seal(Y.mergeUpdates(updates), this.key, this.documentId);
+    let merged: Uint8Array[];
+    if (extra) {
+      updates.push(extra);
+      merged = [Y.mergeUpdates(updates)];
+    } else {
+      merged = this.chunksUnderLimit(updates);
+      if (merged.length >= records.length) return;
+    }
+    const sealed = await Promise.all(merged.map((update) => seal(update, this.key, this.documentId)));
     await this.write([updatesStore], (tx) => {
       const store = tx.objectStore(updatesStore);
-      // Only the records this snapshot covers are deleted (first, so quota recovery never needs room for both),
-      // and it goes under a new key, never over another tab's snapshot. Records appended meanwhile stay.
+      // Only the records this compaction covers are deleted (first, so quota recovery never needs room for both),
+      // and the new ones go under new keys, never over another tab's. Records appended meanwhile stay.
       for (const key of keys) store.delete(key);
-      store.add({ documentId: this.documentId, ...snapshot } satisfies UpdateRecord);
+      for (const record of sealed) store.add({ documentId: this.documentId, ...record } satisfies UpdateRecord);
     });
+  }
+
+  /** The updates merged in order into chunks under `maxRecordBytes`, each one already over it kept on its own. */
+  private chunksUnderLimit(updates: Uint8Array[]): Uint8Array[] {
+    const chunks: Uint8Array[] = [];
+    let rest: readonly Uint8Array[] = updates;
+    while (rest.length > 0) {
+      const { batches, tooLarge, unreadable, coveredCount } = batchUnderLimit(rest, this.maxRecordBytes);
+      if (unreadable) throw unreadable;
+      chunks.push(...batches);
+      if (!tooLarge) break;
+      chunks.push(tooLarge);
+      rest = rest.slice(coveredCount + 1);
+    }
+    return chunks;
   }
 
   /** How many update records the document has. */
@@ -189,18 +259,43 @@ export class LocalStore {
     });
   }
 
+  /** Keeps the server's last rate limit for the next connection. */
+  async saveRateLimit(rateLimit: RateLimit): Promise<void> {
+    await this.write([], (tx, record) => {
+      tx.objectStore(documentsStore).put({ ...record, rateLimit: { ...rateLimit } } satisfies DocumentRecord);
+    });
+  }
+
   /**
    * Saves the leader's counts, folding in any uncounted edits other tabs recorded, in one transaction.
    * Returns how many were folded in, for the leader to add to its own count.
    */
   async saveProgress(progress: SyncProgress): Promise<number> {
     let folded = 0;
+    let saved: SyncProgress | null = null;
     await this.write([], (tx, record) => {
-      folded = uncountedOf(record);
+      folded = Math.min(Number.MAX_SAFE_INTEGER, uncountedOf(record) + this.othersUnconfirmed(record));
       const editCount = Math.min(Number.MAX_SAFE_INTEGER, progress.editCount + folded);
+      saved = { ...progress, editCount };
       tx.objectStore(documentsStore).put({ ...record, ...progress, editCount, uncountedEdits: 0 } satisfies DocumentRecord);
     });
+    this.knownProgress = saved;
     return folded;
+  }
+
+  /**
+   * Another leader saved its counts since this store last read or wrote them (two tabs leading at once,
+   * which the heartbeat fallback allows for a moment): how far its unconfirmed edits grew past the ones
+   * this store last saw, which this save would otherwise overwrite. Only the growth: the rest is already
+   * in this leader's count, and folding it again on every save would compound. Counting some twice is the safe side.
+   */
+  private othersUnconfirmed(record: DocumentRecord): number {
+    const known = this.knownProgress;
+    if (!known) return 0;
+    const stored = progressOf(record);
+    const storedUnconfirmed = Math.max(0, stored.editCount - stored.confirmedCount);
+    const knownUnconfirmed = Math.max(0, known.editCount - known.confirmedCount);
+    return Math.max(0, storedUnconfirmed - knownUnconfirmed);
   }
 
   close(): void {
@@ -446,6 +541,15 @@ function progressOf(record: DocumentRecord | undefined): SyncProgress {
   const { editCount, confirmedCount, lastSyncedAt } = record ?? emptyRecord("");
   if (!isCount(editCount) || !isCount(confirmedCount)) return { editCount: 0, confirmedCount: 0, lastSyncedAt: null };
   return { editCount, confirmedCount, lastSyncedAt: isCount(lastSyncedAt) ? lastSyncedAt : null };
+}
+
+/** The stored rate limit, or null if there is none or it is malformed. */
+function rateLimitOf(record: DocumentRecord | undefined): RateLimit | null {
+  const rateLimit = record?.rateLimit as Partial<RateLimit> | undefined;
+  if (typeof rateLimit !== "object" || rateLimit === null) return null;
+  const { until, strikes, at } = rateLimit;
+  if (!isCount(until) || !isCount(strikes) || !isCount(at)) return null;
+  return { until, strikes, at };
 }
 
 function uncountedOf(record: DocumentRecord | undefined): number {

@@ -10,6 +10,8 @@ export { createSchema } from "./create-schema.ts";
 export type { Schema } from "./create-schema.ts";
 export { defaultSchema, defaultSchemaSpec } from "./default-schema.ts";
 export { validateDoc } from "./validate.ts";
+export { findUnknownContent } from "./unknown.ts";
+export type { UnknownContent } from "./unknown.ts";
 
 // Documents and blocks.
 export { createBlockId } from "./block-id.ts";
@@ -33,5 +35,10 @@ export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive,
 export type { CommandArgs, CommandName } from "./commands.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
-export { MAX_ATTR_NESTING, MAX_NESTING } from "./json.ts";
+// Custom blocks.
+export { ATTRS_CHANGE_EVENT, defineBlock, isCustomElementName, isJsonValue, schemaWithBlocks, textFormOf } from "./custom-block.ts";
+export { fail, ok } from "./result.ts";
+export type { BlockCommand, BlockCommandContext, BlockMenuEntry, BlockDefinition, BlockDefinitionInput, BlockEdit } from "./custom-block.ts";
+export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING } from "./json.ts";
+export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
