@@ -4,7 +4,7 @@
 
 import { commandNames } from "./commands.ts";
 import { defaultSchemaSpec } from "./default-schema.ts";
-import { isTooDeep, MAX_ATTR_NESTING } from "./json.ts";
+import { MAX_ATTR_NESTING } from "./json.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Selection } from "./model.ts";
 import type { Operation, Result } from "./operation.ts";
 import type { AttrSpec, BlockSpec, SchemaSpec } from "./schema.ts";
@@ -214,15 +214,16 @@ function checkMenu(type: string, menu: BlockMenuEntry, commands: ReadonlyMap<str
   if (typeof menu !== "object" || menu === null) invalid(`The menu entry of block "${type}" is not an object.`, "Pass menu: { label, command }.");
   if (!isShortText(menu.label, 80)) invalid(`The menu label of block "${type}" is not 1 to 80 characters of text.`, 'Pass a short label, e.g. "Poll".');
   const keywords = menu.keywords ?? [];
-  if (!Array.isArray(keywords) || keywords.length > 20 || !keywords.every((keyword) => isShortText(keyword, 40))) {
-    invalid(`The menu keywords of block "${type}" are not a list of up to 20 short words.`, 'Pass e.g. keywords: ["survey", "vote"].');
+  // No commas: the slash menu passes keywords as one comma-separated attribute.
+  if (!Array.isArray(keywords) || keywords.length > 20 || !keywords.every((keyword) => isShortText(keyword, 40) && !keyword.includes(","))) {
+    invalid(`The menu keywords of block "${type}" are not a list of up to 20 short words without commas.`, 'Pass e.g. keywords: ["survey", "vote"].');
   }
   if (menu.icon !== undefined && !isShortText(menu.icon, 4)) invalid(`The menu icon of block "${type}" is not 1 to 4 characters.`, 'Pass a short glyph, e.g. "?".');
   if (typeof menu.command !== "string" || (!commands.has(menu.command) && !(commandNames as readonly string[]).includes(menu.command))) {
     invalid(`The menu command ${JSON.stringify(menu.command)} of block "${type}" is not one of its commands or a built-in one.`, "Name a command from the block's commands.");
   }
   const args = menu.args ?? {};
-  if (typeof args !== "object" || args === null || Array.isArray(args) || isTooDeep(args, MAX_ATTR_NESTING)) invalid(`The menu args of block "${type}" are not a JSON object.`, "Pass args as a plain JSON object.");
+  if (typeof args !== "object" || args === null || Array.isArray(args) || !isJsonValue(args)) invalid(`The menu args of block "${type}" are not a JSON object.`, "Pass args as a plain JSON object.");
   let copied: Record<string, JsonValue>;
   try {
     copied = JSON.parse(JSON.stringify(args)) as Record<string, JsonValue>;

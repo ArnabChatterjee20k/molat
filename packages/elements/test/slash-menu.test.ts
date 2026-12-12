@@ -238,7 +238,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
     expect(visibleItems()).toEqual(["block:poll"]);
   });
 
-  test("choosing it removes /query and runs its command as one undo step", async () => {
+  test("choosing it removes /query and runs its command; one undo removes the block", async () => {
     const { editor, menu, type } = await mountWithBlocks();
     await type("/surv");
     expect(menu.api.choose("block:poll")).toBe(true);

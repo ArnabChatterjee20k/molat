@@ -106,6 +106,10 @@ describe("defineBlock", () => {
       { label: "C", command: "insertCounter", icon: "toolong" },
       { label: "C", command: "insertCounter", args: [1] },
       { label: "C", command: "insertCounter", args: cyclic },
+      { label: "C", command: "insertCounter", args: { count: Number.NaN } },
+      { label: "C", command: "insertCounter", args: { when: new Date(0) } },
+      { label: "C", command: "insertCounter", args: { lookup: new Map() } },
+      { label: "C", command: "insertCounter", keywords: ["count,tally"] },
     ];
     bad.forEach((menu, index) => {
       expect(codeOf(() => defineBlock({ ...counterInput, menu: menu as never })), `bad menu #${index}`).toBe("invalid_block_definition");
