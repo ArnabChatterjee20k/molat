@@ -1,9 +1,13 @@
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
-import { closeCode } from "../src/room.ts";
+import { closeCode, messageType } from "../src/room.ts";
 import { createCollabServer, onExpiry, type CollabServer } from "../src/server.ts";
+import type { DocumentStore } from "../src/document-store.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
@@ -22,6 +26,13 @@ async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024) {
   return { server, store, base: `127.0.0.1:${port}` };
 }
 
+async function startWith(store: DocumentStore, flushIntervalMs = 5) {
+  const server = createCollabServer({ store, authorize: createTokenAuthorizer(secret), maxMessageBytes: 64 * 1024, flushIntervalMs, compactAfterUpdates: 1000 });
+  servers.push(server);
+  const { port } = await server.listen(0, "127.0.0.1");
+  return { server, base: `127.0.0.1:${port}` };
+}
+
 function token(doc: string, access: Access = "edit", sub = "alice", ttlSeconds = 60): string {
   return signToken(secret, { sub, doc, access, exp: Math.floor(Date.now() / 1000) + ttlSeconds });
 }
@@ -36,6 +47,55 @@ function upgradeStatus(url: string, headers: Record<string, string> = {}): Promi
     });
     ws.on("error", () => {});
   });
+}
+
+/** Asks the server to confirm everything sent so far, as @molat/offline does: a sync step 1, answered by a step 2. */
+function confirm(client: TestClient): Promise<void> {
+  return new Promise((resolve) => {
+    const onMessage = (data: Buffer) => {
+      const decoder = decoding.createDecoder(new Uint8Array(data));
+      if (decoding.readVarUint(decoder) !== messageType.sync) return;
+      if (decoding.readVarUint(decoder) !== syncProtocol.messageYjsSyncStep2) return;
+      client.ws.off("message", onMessage);
+      resolve();
+    };
+    client.ws.on("message", onMessage);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    syncProtocol.writeSyncStep1(encoder, client.doc);
+    client.send(encoding.toUint8Array(encoder));
+  });
+}
+
+/** The counts in every `saved` message a client receives. */
+function savedCounts(client: TestClient): number[] {
+  const counts: number[] = [];
+  client.ws.on("message", (data: Buffer) => {
+    const decoder = decoding.createDecoder(new Uint8Array(data));
+    if (decoding.readVarUint(decoder) === messageType.saved) counts.push(decoding.readVarUint(decoder));
+  });
+  return counts;
+}
+
+/**
+ * A store that a crash cuts off: after `crash()`, writes are lost as if the process had died before making
+ * them. The documents written before the crash stay, for a new server to load.
+ */
+function crashableStore() {
+  const durable = createMemoryStore();
+  let isCrashed = false;
+  const store: DocumentStore = {
+    load: (documentId) => durable.load(documentId),
+    appendUpdate: async (documentId, update) => {
+      if (!isCrashed) await durable.appendUpdate(documentId, update);
+    },
+    compact: async (documentId, state, basedOnVersion) => {
+      if (isCrashed) throw new Error("crashed");
+      return durable.compact(documentId, state, basedOnVersion);
+    },
+    isReady: async () => !isCrashed,
+  };
+  return { store, durable, crash: () => (isCrashed = true) };
 }
 
 afterEach(async () => {
@@ -61,6 +121,74 @@ describe("createCollabServer", () => {
   it("accepts the token in an Authorization header", async () => {
     const { base } = await start();
     expect(await upgradeStatus(`ws://${base}/collab/doc-1`, { authorization: `Bearer ${token("doc-1")}` })).toBe(101);
+  });
+
+  it("confirms an edit only once it is stored, so a crash right after the confirmation keeps it", async () => {
+    const { store, durable, crash } = crashableStore();
+    // A long flush interval: before the fix, edits sat in memory this long after being confirmed.
+    const first = createCollabServer({ store, authorize: createTokenAuthorizer(secret), maxMessageBytes: 64 * 1024, flushIntervalMs: 10_000, compactAfterUpdates: 1000 });
+    const { port } = await first.listen(0, "127.0.0.1");
+    const alice = new TestClient(`ws://127.0.0.1:${port}/collab/doc-1?token=${token("doc-1")}`);
+    await alice.synced;
+    alice.doc.getText("body").insert(0, "confirmed edit");
+    await confirm(alice);
+    crash();
+    alice.ws.terminate();
+    await first.close();
+
+    const { base } = await start(durable);
+    const reader = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "bob")}`);
+    await reader.synced;
+    expect(reader.doc.getText("body").toString()).toBe("confirmed edit");
+    await reader.close();
+  });
+
+  it("answers a new client at once while an editor's confirmation waits for the store", async () => {
+    const durable = createMemoryStore();
+    let isStoreDown = false;
+    const store: DocumentStore = {
+      ...durable,
+      appendUpdate: async (documentId, update) => {
+        if (isStoreDown) throw new Error("database down");
+        await durable.appendUpdate(documentId, update);
+      },
+    };
+    const { base, server } = await startWith(store);
+    const alice = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    await alice.synced;
+    isStoreDown = true;
+    alice.doc.getText("body").insert(0, "not stored yet");
+    let isConfirmed = false;
+    const confirmed = confirm(alice).then(() => (isConfirmed = true));
+    const bob = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "bob")}`);
+    await bob.synced;
+    await waitFor(() => bob.doc.getText("body").toString() === "not stored yet");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(isConfirmed).toBe(false);
+    isStoreDown = false;
+    await confirmed;
+    expect(server.metrics.persistFailures).toBeGreaterThan(0);
+    await Promise.all([alice.close(), bob.close()]);
+  });
+
+  it("sends clients that ask for it a saved count of their update messages once those are stored", async () => {
+    const { base } = await startWith(createMemoryStore());
+    const alice = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`, ["molat.saved"]);
+    const counts = savedCounts(alice);
+    const bob = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "edit", "bob")}`);
+    const bobCounts = savedCounts(bob);
+    await Promise.all([alice.synced, bob.synced]);
+    // Alice's handshake step 2 is update message 1; three edits follow, one of them a deletion only.
+    alice.doc.getText("body").insert(0, "abc");
+    alice.doc.getText("body").insert(3, "def");
+    alice.doc.getText("body").delete(0, 1);
+    await waitFor(() => counts.at(-1) === 4);
+    bob.doc.getText("body").insert(0, "x");
+    await waitFor(() => bob.doc.getText("body").toString() === "xbcdef" || bob.doc.getText("body").toString() === "bcdefx");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(bobCounts).toEqual([]);
+    expect(counts.every((count, i) => i === 0 || count > counts[i - 1]!)).toBe(true);
+    await Promise.all([alice.close(), bob.close()]);
   });
 
   it("refuses upgrades without a valid token for the document, or with a bad path", async () => {
