@@ -26,7 +26,16 @@ describe("normalizeHref", () => {
     expect(normalizeHref(typed)).toBe(href);
   });
 
-  test.each(["javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,hi", "vbscript:x", "two words"])("refuses %j", (typed) => {
+  test.each([
+    "javascript:alert(1)",
+    "JavaScript:alert(1)",
+    "java\tscript:alert(1)",
+    "java\u0000script:alert(1)",
+    "data:text/html,hi",
+    "vbscript:x",
+    "ftp://example.com/file",
+    "two words",
+  ])("refuses %j", (typed) => {
     expect(normalizeHref(typed)).toBeNull();
   });
 });
