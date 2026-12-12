@@ -84,10 +84,11 @@ async function referenceWork(bytes: Uint8Array): Promise<number> {
 }
 
 /**
- * The reference's ns a byte on the slowest CI runner on record. The check scales the slowest format to it, so it
- * holds the budget to 10 seconds on that runner whatever runner the test lands on.
+ * The reference's ns a byte on the slowest CI runner on record: the slowest format read 15.6 ns a unit there (#213),
+ * and reads 0.28 references a unit, so 56. The check scales the slowest format to it, so it holds the budget to
+ * 10 seconds on that runner whatever runner the test lands on.
  */
-const slowRunnerReferenceNs = 30;
+const slowRunnerReferenceNs = 56;
 
 describe("performance", () => {
   it("spends no more than 10 seconds on CI on maxImageWork units of the slowest format, or of a mix", async () => {

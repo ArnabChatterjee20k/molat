@@ -229,14 +229,17 @@ const imageLoadConcurrency = 4;
 /** Image file bytes one export loads, in total; past it the export fails with `too_large`. */
 export const maxImageBytes = 128 * 1024 * 1024;
 /**
- * Work one export spends on images, in the units of `imageWork`. Calibrated on the CI machine with the costliest
- * content (noise) in each format: the slowest format takes 6 to 9 ns a unit, and up to 10.9 on a busy runner, so
- * the whole budget takes at most about 8.7 seconds there (a 13% margin under 10 even at 10.9 ns). perf.test.ts fails
- * on CI if any format would take 10 seconds. It still fits three 4000 × 3000 RGBA photos (264 million units each)
- * or eleven opaque RGB ones (about 70 million). PNGs past it are drawn as placeholders and reported with
- * `over_budget`. JPEGs are copied as they are, so they cost nothing here.
+ * Work one export spends on images, in the units of `imageWork`. CI runners differ in speed by more than 2x: the
+ * slowest format has read from 6.4 to 15.6 ns a unit there (#213, #218), the worst being 9.4 seconds at this budget.
+ * So perf.test.ts times the slowest format against a reference workload in the same rounds (0.27 to 0.28 references
+ * a unit locally and on CI) and scales it to the reference's speed on the slowest runner on record (56 ns a byte, the
+ * speed at which that ratio reads 15.6 ns a unit): about 9.4 seconds, a 6% margin under the 10 seconds it fails at,
+ * whatever runner it lands on. It is above every single PNG `maxPixels` allows (at most about 570 million units, for
+ * 16-bit RGBA Adam7), and fits two 4000 × 3000 RGBA photos (264 million units each) or eight opaque RGB ones (about
+ * 70 million). PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are copied as they are,
+ * so they cost nothing here.
  */
-export const maxImageWork = 800_000_000;
+export const maxImageWork = 600_000_000;
 /** Images embedded in one export, PNG and JPEG together; the rest are placeholders reported with `over_budget`. */
 export const maxImages = 2000;
 

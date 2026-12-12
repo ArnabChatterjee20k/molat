@@ -264,8 +264,8 @@ describe("worst-case input", () => {
   });
 
   it("draws placeholders for PNGs past the work budget, and for images past the image count, without failing", async () => {
-    // Four PNGs claiming 4096 × 4096 RGBA (369.4 million units each); the 800-million-unit budget takes two.
-    // Their data is bytes that fail to inflate at once, so the two taken are found unreadable while writing.
+    // Four PNGs claiming 4096 × 4096 RGBA (369.4 million units each); the 600-million-unit budget takes one.
+    // Their data is bytes that fail to inflate at once, so the one taken is found unreadable while writing.
     const junk = new Uint8Array(70_000).map((_, i) => (Math.imul(i, 2654435761) >>> 24) | 1);
     const png = pngFile(4096, 4096, 6, 8, junk);
     expect(readImageHeader(png)?.work).toBe(4096 * (1 + 4096 * 4) + 4096 * 4096 * 4 * 4 + 4096 * 4096 * 2 + imageWorkPerImage);
@@ -277,8 +277,8 @@ describe("worst-case input", () => {
     expect(result).toBeInstanceOf(Uint8Array);
     expect(ms).toBeLessThan(timeBudgetMs());
     const second = skipped.slice(skipped.length / 2);
-    expect(second.filter((image) => image.reason === "over_budget").map((image) => image.src)).toEqual(sources.slice(2));
-    expect(second.filter((image) => image.reason === "unreadable")).toHaveLength(2);
+    expect(second.filter((image) => image.reason === "over_budget").map((image) => image.src)).toEqual(sources.slice(1));
+    expect(second.filter((image) => image.reason === "unreadable")).toHaveLength(1);
 
     // 2,001 images: the last is over the 2,000-image cap. JPEGs keep this quick; tiny PNGs count the same.
     skipped.length = 0;
