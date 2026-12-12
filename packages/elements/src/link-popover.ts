@@ -26,8 +26,10 @@ const allowedSchemes = new Set(["http", "https", "mailto", "tel"]);
 export function normalizeHref(text: string): string | null {
   const href = text.trim();
   if (!href) return "";
-  const scheme = /^([a-z][a-z0-9+.-]*):(?!\d)/i.exec(href)?.[1];
-  if (scheme) return allowedSchemes.has(scheme.toLowerCase()) ? href : null;
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(href)?.[1];
+  if (scheme && allowedSchemes.has(scheme.toLowerCase())) return href;
+  // Any other scheme is refused, unless it's a host and port like "localhost:3000".
+  if (scheme && !/^[a-z][a-z0-9+.-]*:\d/i.test(href)) return null;
   if (/^(\/|#|\.\.?\/)/.test(href)) return href;
   if (/\s/.test(href)) return null;
   if (/^[^@/]+@[^@/]+\.[^@/]+$/.test(href)) return `mailto:${href}`;
@@ -142,14 +144,18 @@ export class MolatLinkPopover extends EditorElement {
   #change(controller: EditorController, command: string, args: Readonly<Record<string, unknown>>): void {
     const selection = controller.selection;
     const target = this.#target;
-    if (target && !isRangeSelection(selection)) {
-      const selected = controller.apply({ ops: [], actor: localUser, selectionBefore: selection, selectionAfter: target, addToHistory: false });
-      if (!selected.ok) {
-        this.#showError(messages.refused);
-        return;
-      }
+    const select = (to: Selection) =>
+      controller.apply({ ops: [], actor: localUser, selectionBefore: controller.selection, selectionAfter: to, addToHistory: false }).ok;
+    // With a caret inside a link, the command runs on the whole link, then the caret goes back
+    // where it was: a selected link would be replaced by the next keystroke.
+    const widens = target !== null && !isRangeSelection(selection);
+    if (widens && !select(target)) {
+      this.#showError(messages.refused);
+      return;
     }
-    if (!controller.run(command, args).ok) {
+    const isDone = controller.run(command, args).ok;
+    if (widens) select(selection);
+    if (!isDone) {
       this.#showError(messages.refused);
       return;
     }

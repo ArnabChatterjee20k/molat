@@ -17,6 +17,8 @@ describe("normalizeHref", () => {
     ["ada@example.com", "mailto:ada@example.com"],
     ["mailto:ada@example.com", "mailto:ada@example.com"],
     ["tel:+15551234", "tel:+15551234"],
+    ["tel:5551234", "tel:5551234"],
+    ["TEL:5551234", "TEL:5551234"],
     ["/docs/intro", "/docs/intro"],
     ["#section-2", "#section-2"],
     ["", ""],
@@ -138,6 +140,7 @@ describe("<molat-link-popover>", () => {
       submit();
       await settle();
       expect([linkOn(5), linkOn(12)]).toEqual(["https://molat.dev/guide", "https://molat.dev/guide"]);
+      expect(controller.selection).toEqual(caret("p1", 7));
       expect(linkOn(14)).toBeUndefined();
       expect(element.isEditing).toBe(false);
     });
@@ -163,6 +166,7 @@ describe("<molat-link-popover>", () => {
       await settle();
       button(content, "Remove link").click();
       await settle();
+      expect(controller.selection).toEqual(caret("p1", 7));
       expect([linkOn(5), linkOn(12)]).toEqual([undefined, undefined]);
       expect(element.isEditing).toBe(false);
     });
@@ -178,6 +182,7 @@ describe("<molat-link-popover>", () => {
       await settle();
       expect(element.isEditing).toBe(true);
       expect(input.value).toBe("molat.dev/guide");
+      expect(controller.selection).toEqual(caret("p1", 7));
       expect(input.getAttribute("aria-invalid")).toBe("true");
       expect(content.querySelector<HTMLElement>(".molat-link-error")!.hidden).toBe(false);
     });
