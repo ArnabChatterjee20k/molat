@@ -384,6 +384,30 @@ function deleteOnly(id: Y.ID): Uint8Array {
   return encoding.toUint8Array(encoder);
 }
 
+/**
+ * `update` with a client block for `client` from clock 0 put before its own blocks: `items` plain
+ * values under a root map "decoy". Assumes `update` lists fewer than 127 clients.
+ */
+function withDecoyBlock(client: number, update: Uint8Array, items = 1): Uint8Array {
+  const decoy = new Y.Doc();
+  decoy.clientID = client;
+  for (let i = 0; i < items; i++) decoy.getMap("decoy").set(`d${i}`, i);
+  const single = Y.encodeStateAsUpdate(decoy); // [1 client] [block] [empty delete set: 0]
+  const block = single.slice(1, -1);
+  const out = new Uint8Array(block.length + update.length);
+  out[0] = update[0]! + 1;
+  out.set(block, 1);
+  out.set(update.slice(1), 1 + block.length);
+  return out;
+}
+
+/** How many Y.Maps are nested under key "o", starting from `root`'s. */
+function mapDepth(root: Y.Map<unknown>): number {
+  let levels = 0;
+  for (let current = root.get("o"); current instanceof Y.Map; current = current.get("o")) levels++;
+  return levels;
+}
+
 describe("nested Y types from a peer", () => {
   it("a 20,000-deep chain of Y.Maps and a delete of its top, in one update, is refused", () => {
     const { update, top } = chainUpdate(20_000);
@@ -409,6 +433,66 @@ describe("nested Y types from a peer", () => {
     expect(isSafePeerUpdate(update, { doc: a.ydoc })).toBe(false);
     // Without the document the neighbour can't be placed, so the update is refused too.
     expect(isSafePeerUpdate(update)).toBe(false);
+  });
+
+  it("a decoy for an id the document already has does not place an item under a root: the chain can't grow", () => {
+    // Each level: client C_k writes a plain value O_k into T_(k-1) (accepted: not a type); then D
+    // overwrites it with a Y.Map T_k (origin O_k, no parent written), prefixed with a block for
+    // (C_k, 0) that sits under a root. Yjs skips that block, since the room already has (C_k, 0).
+    const room = new Y.Doc();
+    const attacker = new Y.Doc();
+    const send = (update: Uint8Array): boolean => {
+      const isSafe = isSafePeerUpdate(update, { doc: room });
+      if (isSafe) Y.applyUpdate(room, update);
+      return isSafe;
+    };
+    const diff = (from: Uint8Array) => Y.encodeStateAsUpdate(attacker, from);
+    const levels = 300;
+    let before = Y.encodeStateVector(attacker);
+    attacker.clientID = 1;
+    let parent = new Y.Map<unknown>();
+    attacker.getMap("x").set("o", parent);
+    expect(send(diff(before))).toBe(true);
+    let accepted = 0;
+    for (let level = 2; level <= levels; level++) {
+      const ck = 1_000 + level;
+      before = Y.encodeStateVector(attacker);
+      attacker.clientID = ck;
+      parent.set("o", 1);
+      send(diff(before));
+      before = Y.encodeStateVector(attacker);
+      attacker.clientID = 7;
+      const child = new Y.Map<unknown>();
+      parent.set("o", child);
+      if (send(withDecoyBlock(ck, diff(before)))) accepted++;
+      parent = child;
+    }
+    expect(accepted).toBe(0);
+    expect(mapDepth(room.getMap("x"))).toBe(1);
+    expect(() => room.getMap("x").delete("o")).not.toThrow();
+  });
+
+  it("an update that lists a client twice is refused: Yjs keeps only the last block", () => {
+    const room = new Y.Doc();
+    const attacker = new Y.Doc();
+    attacker.clientID = 1;
+    attacker.getMap("x").set("o", new Y.Map());
+    Y.applyUpdate(room, Y.encodeStateAsUpdate(attacker));
+    const before = Y.encodeStateVector(attacker);
+    attacker.clientID = 5;
+    attacker.transact(() => {
+      const top = attacker.getMap("x").get("o") as Y.Map<unknown>;
+      top.set("o", 1);
+      top.set("o", new Y.Map());
+    });
+    const real = Y.encodeStateAsUpdate(attacker, before);
+    expect(isSafePeerUpdate(real, { doc: room })).toBe(false);
+    // Two decoy items, so a binary search over both blocks lands on a decoy for (5, 0).
+    const doubled = withDecoyBlock(5, real, 2);
+    expect(isSafePeerUpdate(doubled, { doc: room })).toBe(false);
+    // Yjs takes the second block for client 5, which nests a Y.Map in a Y.Map.
+    Y.applyUpdate(room, doubled);
+    expect(mapDepth(room.getMap("x"))).toBe(2);
   });
 
   it("re-creating a block's entry under an existing key (an origin, no parent written) passes with the document", () => {
