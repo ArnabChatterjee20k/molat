@@ -40,6 +40,7 @@ npx vitest run packages/engine   # one package
 - Never leave a dev server, watcher or browser running. Stop every process you start before you hand back.
 - Browser tests (once Playwright is added): Chromium only locally, one worker. Firefox and WebKit run in CI.
 - A test that hangs is a bug: fix it, don't relaunch it.
+- Worktrees and scratch clones often link `node_modules` to the main checkout's with a junction, and that install links `@molat/*` back into the main checkout's `packages/`. A recursive delete (`rm -rf`, `Remove-Item -Recurse`, `rmdir /s`) follows the junction and wipes both. Unlink it first with `cmd /c rmdir <link>` (no `/s`), check with `ls` that it's gone, then delete the folder.
 
 TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development.
 
