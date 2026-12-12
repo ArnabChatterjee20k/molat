@@ -1,7 +1,7 @@
 import type { Schema } from "./create-schema.ts";
 import { addToIndex, blockOf, commitView, depthOf, entryOf, MAX_BLOCK_DEPTH, treeHeight, isWithin, nextTextBlock, placeOf, previousTextBlock, removeFromIndex, replaceBlock, replaceChildren, setParent, siblingsOf, viewOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
-import { contentLength, insertContent, mapMarks, markEqual, markSpans, normalizeContent, removeContent, sliceContent } from "./inline.ts";
+import { contentLength, insertContent, mapMarks, markSpans, normalizeContent, removeContent, sliceContent } from "./inline.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark, Point } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
@@ -184,10 +184,11 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const conflicts = conflictsWith(schema, mark.type);
       const overlaps = schema.marks.get(mark.type)?.allowsOverlap === true;
       const previous = markSpans(block.content!, op.from, op.to, (m) => m.type === mark.type || conflicts.has(m.type));
-      const content = mapMarks(block.content!, op.from, op.to, (marks) => [
-        ...marks.filter((m) => !conflicts.has(m.type) && (m.type !== mark.type || (overlaps && !markEqual(m, mark)))),
-        mark,
-      ]);
+      // A run that already has this mark (same type and attrs) keeps it, with its extra.
+      const content = mapMarks(block.content!, op.from, op.to, (marks) => {
+        const same = marks.find((m) => m.type === mark.type && attrsEqual(m.attrs, mark.attrs));
+        return [...marks.filter((m) => !conflicts.has(m.type) && m !== same && (m.type !== mark.type || (overlaps && !attrsEqual(m.attrs, mark.attrs)))), same ?? mark];
+      });
       replaceBlock(view, withContent(block, content));
       touched.blocks.add(block.id);
       applied = ({ op: { type: "add_mark", blockId: block.id, from: op.from, to: op.to, mark, previous } });

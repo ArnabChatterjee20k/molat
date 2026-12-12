@@ -6,7 +6,7 @@ import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, isAffectedByLater, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
-import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
+import { contentLength, contentText, inlineAt, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
@@ -260,6 +260,26 @@ function rangeHasMark(d: Draft, segments: readonly Segment[], type: string, attr
   return covered > 0;
 }
 
+/** Known attrs only: the part of a mark's attrs this schema can read. */
+function knownAttrs(d: Draft, mark: Mark): Attrs {
+  const specs = d.state.schema.marks.get(mark.type)?.attrs;
+  return Object.fromEntries(Object.entries(mark.attrs ?? {}).filter(([name]) => ownValue(specs, name) !== undefined));
+}
+
+/**
+ * `mark`, or, when the range already has the same mark with attrs this schema doesn't know
+ * (and the same known attrs), `mark` with those attrs, so applying it doesn't drop them.
+ */
+function keepingUnknownAttrs(d: Draft, segment: Segment, mark: Mark): Mark {
+  if (!attrsEqual(knownAttrs(d, mark), mark.attrs ?? {})) return mark;
+  for (const inline of sliceContent(block(d, segment.blockId).content ?? [], segment.from, segment.to)) {
+    for (const existing of inline.marks ?? []) {
+      if (existing.type === mark.type && !attrsEqual(existing.attrs, mark.attrs) && attrsEqual(knownAttrs(d, existing), mark.attrs ?? {})) return { ...mark, attrs: existing.attrs! };
+    }
+  }
+  return mark;
+}
+
 function setMark(d: Draft, mark: Mark): void {
   const point = caretOf(d);
   if (point) {
@@ -273,7 +293,7 @@ function setMark(d: Draft, mark: Mark): void {
     if (segment.to <= segment.from) continue;
     const allowed = marksAllowed(d, block(d, segment.blockId).type);
     if (allowed && !allowed.has(mark.type)) continue;
-    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark });
+    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark: keepingUnknownAttrs(d, segment, mark) });
     changed = true;
   }
   if (!changed) notApplicable(`Mark "${mark.type}" cannot be applied to the selection.`);
