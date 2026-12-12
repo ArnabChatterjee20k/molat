@@ -4,7 +4,7 @@ import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-read
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
 import { localUser } from "./editor-text-adapter.ts";
 import { icons } from "./icons.ts";
-import { lastInputWasKeyboard } from "./input-modality.ts";
+import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 
 type PopoverElement = HTMLElement & {
@@ -75,7 +75,7 @@ export class MolatLinkPopover extends EditorElement {
     if (safeHref) open.href = safeHref;
     else open.removeAttribute("href");
     open.hidden = !safeHref;
-    content.toggleAttribute("data-instant", lastInputWasKeyboard());
+    markInstant(content);
     void popover.api.open({ anchor: this.#anchor });
   }
 
@@ -110,7 +110,9 @@ export class MolatLinkPopover extends EditorElement {
     this.querySelector('button[data-action="remove"]')!.addEventListener("click", () => this.#remove());
     this.#parts.popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
-      if (!value && reason === "escape-key") this.controller?.focus();
+      if (value || reason === "imperative") return;
+      markInstant(this.#parts.content);
+      if (reason === "escape-key") this.controller?.focus();
     });
   }
 
@@ -155,6 +157,7 @@ export class MolatLinkPopover extends EditorElement {
   }
 
   #finish(controller: EditorController): void {
+    markInstant(this.#parts.content);
     this.#parts.popover.api.close();
     controller.focus();
   }

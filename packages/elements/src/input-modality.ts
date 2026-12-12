@@ -32,6 +32,14 @@ export function lastInputWasKeyboard(): boolean {
   return lastInput === "keyboard";
 }
 
+/**
+ * Marks a popup to open or close with no animation when the keyboard drove it
+ * (styles.css reads `data-molat-instant`). Call it just before the popup changes.
+ */
+export function markInstant(popup: Element, isInstant: boolean = lastInputWasKeyboard()): void {
+  popup.toggleAttribute("data-molat-instant", isInstant);
+}
+
 /** Whether a pointer is pressed right now, like while dragging out a selection. */
 export function isPointerDown(): boolean {
   listen();

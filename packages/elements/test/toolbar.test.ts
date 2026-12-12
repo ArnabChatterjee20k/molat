@@ -135,6 +135,38 @@ describe("<molat-toolbar>", () => {
     expect(content.querySelector("kbd")?.textContent).toMatch(/B/);
   });
 
+  test("a tooltip reached with Tab appears without animation; one reached by pointer animates", async () => {
+    const { controller } = setup();
+    const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
+    const tooltip = root.querySelector("ui-tooltip") as HTMLElement & {
+      api: { open(options: { payload: string }): Promise<unknown>; close(): boolean };
+    };
+    const content = () => document.querySelector("[data-tooltip-for]")!;
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    void tooltip.api.open({ payload: "bold" });
+    await settle();
+    expect(content().hasAttribute("data-molat-instant")).toBe(true);
+    tooltip.api.close();
+    await settle();
+
+    document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    void tooltip.api.open({ payload: "italic" });
+    await settle();
+    expect(content().hasAttribute("data-molat-instant")).toBe(false);
+  });
+
+  test("the block menu opened from the keyboard appears without animation", async () => {
+    const { controller } = setup();
+    const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
+    const select = root.querySelector("ui-select") as HTMLElement & { api: { setOpen(open: boolean): boolean } };
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    select.api.setOpen(true);
+    await settle();
+    expect(document.querySelector(".molat-menu")!.hasAttribute("data-molat-instant")).toBe(true);
+  });
+
   test("stops following the controller once removed from the page", async () => {
     const { controller } = setup();
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);

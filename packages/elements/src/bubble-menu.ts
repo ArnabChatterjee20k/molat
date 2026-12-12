@@ -16,7 +16,7 @@ import {
   tooltipHtml,
 } from "./formatting.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
-import { isPointerDown, lastInputWasKeyboard, onPointerRelease } from "./input-modality.ts";
+import { isPointerDown, markInstant, onPointerRelease } from "./input-modality.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -78,6 +78,7 @@ export class MolatBubbleMenu extends EditorElement {
         event.preventDefault();
         return;
       }
+      if (!value && reason !== "imperative") markInstant(this.#content);
       if (!value && reason !== "imperative" && this.controller) {
         this.#dismissedOver = selectionKey(this.controller.selection);
       }
@@ -86,7 +87,10 @@ export class MolatBubbleMenu extends EditorElement {
     this.#content.addEventListener(
       "click",
       (event) => {
-        if ((event.target as Element).closest('ui-toolbar-button[data-action="link"]')) popover.api.close();
+        if (!(event.target as Element).closest('ui-toolbar-button[data-action="link"]')) return;
+        // Step aside at once, so only the link popover animates in this spot.
+        markInstant(this.#content, true);
+        popover.api.close();
       },
       { capture: true },
     );
@@ -119,15 +123,16 @@ export class MolatBubbleMenu extends EditorElement {
     const shows =
       isRangeSelection(selection) && controller.rectOf(selection) !== null && this.#dismissedOver === null && !linkPopoverIsOpen(this);
     if (!shows) {
-      if (popover.open) popover.api.close();
+      if (popover.open) {
+        markInstant(this.#content);
+        popover.api.close();
+      }
       return;
     }
     // Wait until a drag that's still making the selection ends.
     if (isPointerDown()) return;
-    if (!popover.open) {
-      // Opened by Shift+Arrow: no entrance animation.
-      this.#content.toggleAttribute("data-instant", lastInputWasKeyboard());
-    }
+    // Opened by Shift+Arrow: no entrance animation.
+    if (!popover.open) markInstant(this.#content);
     // Opening again while open moves the menu to the selection's new place.
     void popover.api.open({ anchor: this.#anchor });
   }

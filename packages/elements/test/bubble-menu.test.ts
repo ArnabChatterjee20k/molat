@@ -69,7 +69,22 @@ describe("<molat-bubble-menu>", () => {
     key();
     controller.select(range("p1", 0, 3));
     await settle();
-    expect(content.hasAttribute("data-instant")).toBe(true);
+    expect(content.hasAttribute("data-molat-instant")).toBe(true);
+  });
+
+  test("Escape closes it without the exit animation", async () => {
+    const { controller } = setup();
+    const { popover, content } = await mountMenu(controller);
+    pointer("pointerdown");
+    pointer("pointerup");
+    controller.select(range("p1", 0, 3));
+    await settle();
+    expect(content.hasAttribute("data-molat-instant")).toBe(false);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    popover.api.setOpen(false, { reason: "escape-key" });
+    await settle();
+    expect(content.hasAttribute("data-molat-instant")).toBe(true);
   });
 
   test("animates in when the selection was made with a pointer", async () => {
@@ -79,7 +94,7 @@ describe("<molat-bubble-menu>", () => {
     pointer("pointerup");
     controller.select(range("p1", 0, 3));
     await settle();
-    expect(content.hasAttribute("data-instant")).toBe(false);
+    expect(content.hasAttribute("data-molat-instant")).toBe(false);
   });
 
   test("stays closed after Escape until the selection changes", async () => {
@@ -155,9 +170,13 @@ describe("<molat-bubble-menu>", () => {
     controller.select(range("p1", 0, 5));
     await settle();
 
+    pointer("pointerdown");
+    pointer("pointerup");
     button(content, "Link").click();
     await settle();
     expect(popover.open).toBe(false);
+    // It steps aside at once, so only the link popover animates in that spot.
+    expect(content.hasAttribute("data-molat-instant")).toBe(true);
     expect((root.querySelector("molat-link-popover") as HTMLElement & { isEditing: boolean }).isEditing).toBe(true);
   });
 

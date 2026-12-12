@@ -20,6 +20,7 @@ import {
   type Hint,
 } from "./formatting.ts";
 import { icons } from "./icons.ts";
+import { markInstant } from "./input-modality.ts";
 
 const listIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
@@ -97,6 +98,9 @@ export class MolatToolbar extends EditorElement {
     connectTooltip(this, tooltipId, hints);
 
     const select = this.querySelector("ui-select")!;
+    // Held from the start: without top-layer support ui-sdk moves open content to <body>.
+    const menu = this.querySelector("ui-select-content")!;
+    select.addEventListener("openchange", () => markInstant(menu));
     select.addEventListener("valuechange", (event) => {
       const controller = this.controller;
       const { value, source } = (event as CustomEvent).detail;

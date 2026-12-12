@@ -178,9 +178,9 @@ molat-toolbar .molat-bar {
   transition-duration: 100ms;
 }
 
-/* Opened from the keyboard: there at once. */
-.molat-bubble-menu-content[data-instant],
-.molat-link-popover-content[data-instant] {
+/* Opened or closed from the keyboard (data-molat-instant, set by the elements): no motion. */
+.molat-bubble-menu-content[data-molat-instant],
+.molat-link-popover-content[data-molat-instant] {
   transition: none;
 }
 
@@ -244,7 +244,8 @@ molat-toolbar .molat-bar {
   transform: scale(0.97);
 }
 
-[data-slot="tooltip-content"][data-tooltip-for][data-instant] {
+/* data-instant: ui-sdk's, for a tooltip right after another. data-molat-instant: reached by keyboard. */
+[data-slot="tooltip-content"][data-tooltip-for]:is([data-instant], [data-molat-instant]) {
   transition: none;
 }
 
@@ -274,8 +275,8 @@ molat-toolbar .molat-bar {
   transition-duration: 100ms;
 }
 
-/* Opened with the keyboard: no animation. */
-.molat-menu[data-modality="keyboard"] {
+/* Opened or closed with the keyboard: no animation. */
+.molat-menu[data-molat-instant] {
   transition: none;
 }
 

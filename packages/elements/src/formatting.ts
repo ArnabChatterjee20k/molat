@@ -4,6 +4,7 @@ import type { EditorController } from "@molat/engine";
 import { formatShortcut } from "@ui-sdk/web";
 import { findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
+import { markInstant } from "./input-modality.ts";
 
 export interface Hint {
   readonly label: string;
@@ -57,12 +58,18 @@ export function linkButtonHtml(tooltipId: string): string {
 /** Shows the hovered control's name and shortcut in the bar's tooltip. */
 export function connectTooltip(root: Element, tooltipId: string, hints: Readonly<Record<string, Hint>>): void {
   const tooltip = root.querySelector(`#${tooltipId}`);
+  // The tooltip moves its content while it's open, so look it up each time.
+  const content = () => (root.getRootNode() as ParentNode).querySelector(`[data-tooltip-for="${tooltipId}"]`);
+  // A tooltip reached with Tab appears and leaves without animation.
+  tooltip?.addEventListener("openchange", () => {
+    const popup = content();
+    if (popup) markInstant(popup);
+  });
   tooltip?.addEventListener("payloadchange", (event) => {
     const hint = hints[String((event as CustomEvent).detail.value)];
-    // The tooltip moves its content while it's open, so look it up each time.
-    const content = (root.getRootNode() as ParentNode).querySelector(`[data-tooltip-for="${tooltipId}"]`);
-    if (!content || !hint) return;
-    content.innerHTML = escapeHtml(hint.label) + (hint.shortcut ? ` <kbd>${escapeHtml(formatShortcut(hint.shortcut))}</kbd>` : "");
+    const popup = content();
+    if (!popup || !hint) return;
+    popup.innerHTML = escapeHtml(hint.label) + (hint.shortcut ? ` <kbd>${escapeHtml(formatShortcut(hint.shortcut))}</kbd>` : "");
   });
 }
 

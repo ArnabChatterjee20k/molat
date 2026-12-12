@@ -216,12 +216,29 @@ describe("<molat-link-popover>", () => {
     expect(controller.runs.at(-1)).toEqual({ command: "removeMark", args: { type: "link" } });
   });
 
+  test("Escape closes it without the exit animation", async () => {
+    const { controller } = setup();
+    const { element, content } = await mountPopover(controller);
+    document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    element.edit();
+    await settle();
+    expect(content.hasAttribute("data-molat-instant")).toBe(false);
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    (element.querySelector("ui-popover") as HTMLElement & { api: { setOpen(open: boolean, options: { reason: string }): boolean } }).api.setOpen(false, {
+      reason: "escape-key",
+    });
+    await settle();
+    expect(content.hasAttribute("data-molat-instant")).toBe(true);
+  });
+
   test("opened from the keyboard, it appears without animation", async () => {
     const { controller } = setup();
     const { element, content } = await mountPopover(controller);
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
     element.edit();
     await settle();
-    expect(content.hasAttribute("data-instant")).toBe(true);
+    expect(content.hasAttribute("data-molat-instant")).toBe(true);
   });
 });

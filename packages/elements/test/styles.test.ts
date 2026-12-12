@@ -50,12 +50,23 @@ describe("styles.css", () => {
     const ending = rules().find(({ selector }) => selector.startsWith(".molat-bubble-menu-content[data-ending-style]"))!;
     expect(ending.body).toMatch(/scale\(0\.97\)/);
     expect(ending.body).toMatch(/transition-duration:\s*100ms/);
-    const instant = rules().find(({ selector }) => selector.startsWith(".molat-bubble-menu-content[data-instant]"))!;
+    const instant = rules().find(({ selector }) => selector.startsWith(".molat-bubble-menu-content[data-molat-instant]"))!;
     expect(instant.body).toMatch(/transition:\s*none/);
   });
 
   test("tooltips opened right after another skip their animation", () => {
     expect(rules().some(({ selector, body }) => selector.includes("[data-instant]") && selector.includes("tooltip") && /transition:\s*none/.test(body))).toBe(true);
+  });
+
+  test("popups opened or closed from the keyboard skip their animation", () => {
+    for (const popup of [".molat-bubble-menu-content", ".molat-link-popover-content", ".molat-menu", "[data-slot=\"tooltip-content\"]"]) {
+      const skips = rules().some(
+        ({ selector, body }) => selector.includes(popup) && selector.includes("[data-molat-instant]") && /transition:\s*none/.test(body),
+      );
+      expect(skips, popup).toBe(true);
+    }
+    // data-modality is ui-sdk's hint for focus styles, not a record of how a popup opened.
+    expect(css).not.toMatch(/data-modality/);
   });
 
   test("buttons answer a press with scale(0.97)", () => {
