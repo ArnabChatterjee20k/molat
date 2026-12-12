@@ -31,7 +31,7 @@ export interface DocxExportOptions {
 }
 
 type ImagePart =
-  | { readonly kind: "embedded"; readonly relId: string; readonly width: number; readonly height: number }
+  | { readonly kind: "embedded"; readonly relId: string }
   | { readonly kind: "linked"; readonly relId: string };
 
 interface ExportContext {
@@ -146,7 +146,7 @@ async function loadImages(
       ctx.relationships.push({ id: relId, type: relTypes.image, target });
       const size = pixelSizeOf(image.bytes);
       ctx.imagePixelSizes.set(src, size);
-      ctx.images.set(src, { kind: "embedded", relId, width: size?.width ?? 0, height: size?.height ?? 0 });
+      ctx.images.set(src, { kind: "embedded", relId });
     } else {
       ctx.relationships.push({ id: relId, type: relTypes.image, target: src, isExternal: true });
       ctx.images.set(src, { kind: "linked", relId });
@@ -214,7 +214,8 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
     const children = item.children ?? [];
     const first = children[0];
     const checked = kind === "task" ? item.attrs?.checked === true : undefined;
-    const firstIsText = first !== undefined && first.content !== undefined;
+    // The item's first paragraph or heading carries the number; anything else follows an empty numbered paragraph.
+    const firstIsText = first !== undefined && (first.type === "paragraph" || first.type === "heading");
     const style = firstIsText && first.type === "heading" ? styleIds.heading(headingLevel(first)) : styleIds.listParagraph;
     xml += paragraphXml(firstIsText ? first.content! : [], { style, place, numbering: { numId, ilvl }, checked }, ctx);
     for (const child of firstIsText ? children.slice(1) : children) {

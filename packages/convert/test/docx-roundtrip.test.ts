@@ -36,6 +36,12 @@ describe("DOCX round trip (doc → docx → doc)", () => {
     expect(withoutIds(await importDocx(await exportDocx(input)))).toEqual(withoutIds(input));
   });
 
+  it("keeps a code block that starts a list item as a code block", async () => {
+    const input = doc(ul(li(p())), ol(li(codeBlock("x = 1", "py"), p(text("explained")))));
+    const back = withoutIds(await importDocx(await exportDocx(input))) as { children: { children: { type: string }[] }[] }[];
+    expect(back[1]!.children[0]!.children.map((block) => block.type)).toEqual(["paragraph", "code_block", "paragraph"]);
+  });
+
   it("keeps lists nested in quotes nested in quotes", async () => {
     const input = doc(quote(quote(ol(li(p(text("deep")), p(text("continued")))), p(text("after")))));
     expect(withoutIds(await importDocx(await exportDocx(input)))).toEqual(withoutIds(input));
