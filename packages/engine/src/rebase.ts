@@ -662,6 +662,9 @@ export class LaterTextEdits {
       // Inline edits in other blocks neither move the op nor are moved by it.
       const blocks = blocksTouchedBy([op]);
       const kept: LaterEdit[] = [];
+      // Positions of the op that a later removal reached: where they now sit, the text around them
+      // decides the order, so an insert there is left to mapping.
+      const collapsed = new WeakSet<TextPos>();
       for (const edit of this.edits) {
         if (!isIn(edit, blocks)) {
           kept.push(edit);
@@ -676,6 +679,8 @@ export class LaterTextEdits {
         // Text inserted where the op waits for another edit to bring removed text back: which side
         // it lands on depends on text that is not there yet, so mapping decides.
         if (edit.inlines && waitsAt(follower, edit.at.blockId, edit.at.offset, edit.mirror)) return false;
+        if (edit.inlines && positionsIn(follower).some((pos) => collapsed.has(pos) && !pos.gone && pos.blockId === edit.at.blockId && pos.offset === edit.at.offset)) return false;
+        if (edit.end) for (const pos of positionsIn(follower)) if (!pos.gone && pos.blockId === edit.at.blockId && pos.offset >= edit.at.offset && pos.offset <= edit.end.offset) collapsed.add(pos);
         const was = edit.inlines ? positionsOf(follower) : null;
         mirrored = this.mirrors;
         follower.map(editLink);
@@ -733,8 +738,12 @@ function reachesInto(item: Tracked, blockId: BlockId, from: number, to: number):
   return item.ranges.some(({ start, end }) => inside(start) || inside(end) || (!start.gone && !end.gone && start.blockId === blockId && end.blockId === blockId && start.offset < to && end.offset > from));
 }
 
+function positionsIn(item: Tracked): TextPos[] {
+  return [...item.texts, ...item.ranges.flatMap((range) => [range.start, range.end])];
+}
+
 function positionsOf(item: Tracked): { blockId: BlockId; offset: number; gone: boolean }[] {
-  return [...item.texts, ...item.ranges.flatMap((range) => [range.start, range.end])].map(({ blockId, offset, gone }) => ({ blockId, offset, gone }));
+  return positionsIn(item).map(({ blockId, offset, gone }) => ({ blockId, offset, gone }));
 }
 
 function movedPlainly(before: ReturnType<typeof positionsOf>, after: ReturnType<typeof positionsOf>, blockId: BlockId, at: number, length: number): boolean {
@@ -768,8 +777,7 @@ function isIn(edit: LaterEdit, blocks: ReadonlySet<BlockId>): boolean {
 
 /** Whether a position of the op waits at a point for removed text that an edit other than `mirror` brings back. */
 function waitsAt(item: Tracked, blockId: BlockId, offset: number, mirror: number | undefined): boolean {
-  const positions = [...item.texts, ...item.ranges.flatMap((range) => [range.start, range.end])];
-  return positions.some((pos) => pos.recoveries.some((r) => {
+  return positionsIn(item).some((pos) => pos.recoveries.some((r) => {
     if (r.kind !== "inline" || r.link === mirror) return false;
     const anchor = r.at ?? pos;
     return !anchor.gone && anchor.blockId === blockId && anchor.offset === offset;
