@@ -4,7 +4,9 @@ import { writeIdComment } from "../ids.ts";
 import { hasAttrs, markKey, normalizeInlines, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, escapeHtmlAttr, markHtml } from "../tags.ts";
 import { readInlineMarkdown } from "./read.ts";
+import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withSafeUrls } from "../url.ts";
+import { own } from "../own.ts";
 
 export interface MarkdownWriteOptions {
   /** Write each block's id as an HTML comment (Molat Markdown). Default false: plain Markdown. */
@@ -132,8 +134,8 @@ class MarkdownWriter {
   }
 
   private table(table: Block, path: readonly BlockId[]): string[] {
-    const rows = table.children!.map((row, r) =>
-      row.children!.map((cell, c) => {
+    const rows = table.children!.map((row, r) => {
+      const cells = row.children!.map((cell, c) => {
         let cellPath = [...(r === 0 && c === 0 ? path : []), ...(c === 0 ? [row.id] : []), cell.id];
         let content = cell.content;
         if (!content) {
@@ -141,10 +143,14 @@ class MarkdownWriter {
           cellPath = [...cellPath, paragraph.id];
           content = paragraph.content!;
         }
-        const text = content.length ? writeInline(content, "cell") : this.withIds ? "<p></p>" : "";
-        return joinSpace(text, this.idComment(cellPath));
-      }),
-    );
+        return { content, idComment: this.idComment(cellPath) };
+      });
+      // The reader caps delimiters per row, so a row over the cap is written in its dense form.
+      const write = (isDense: boolean): string[] =>
+        cells.map(({ content, idComment }) => joinSpace(content.length ? writeInline(content, "cell", isDense) : this.withIds ? "<p></p>" : "", idComment));
+      const written = write(false);
+      return countDelimiters(written.join("")) > maxDelimiters ? write(true) : written;
+    });
     const line = (cells: readonly string[]): string => `| ${cells.join(" | ")} |`;
     return [line(rows[0]!), line(rows[0]!.map(() => "---")), ...rows.slice(1).map(line)];
   }
@@ -182,7 +188,7 @@ function listKind(block: Block): ListKind | undefined {
 
 /** Whether Markdown can express this block exactly, in this parent. */
 function isNative(block: Block, parentType: string | null): boolean {
-  const allowed = nativeAttrs[block.type];
+  const allowed = own(nativeAttrs, block.type);
   if (!allowed || Object.keys(block.attrs ?? {}).some((key) => !allowed.includes(key))) return false;
   const itemOf = Object.entries(listItemType).filter(([, item]) => item === block.type).map(([list]) => list);
   if (itemOf.length && !itemOf.includes(parentType ?? "")) return false;
@@ -210,7 +216,7 @@ function isNative(block: Block, parentType: string | null): boolean {
     case "task_list":
       return (
         hasChildren(block) &&
-        block.children!.every((item) => item.type === listItemType[block.type]) &&
+        block.children!.every((item) => item.type === own(listItemType, block.type)) &&
         (block.type !== "ordered_list" || attrs.start === undefined || (Number.isInteger(attrs.start) && (attrs.start as number) >= 0 && (attrs.start as number) < 1e9)) &&
         (block.type !== "task_list" || block.children!.every((item) => item.children?.[0]?.type === "paragraph" && isNative(item.children[0], item.type)))
       );
@@ -314,14 +320,19 @@ function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean): { open
  * cells and at the end. Falls back to HTML tags for bold, italic and strike when the delimiters
  * would not read back as the same marks.
  */
-export function writeInline(inlines: readonly Inline[], context: InlineContext): string {
+export function writeInline(inlines: readonly Inline[], context: InlineContext, isDense = false): string {
   const isCell = context === "cell";
   const content = splitNewlines(normalizeInlines(inlines));
-  const markdown = writeInlineWith(content, context, false);
+  const dense = (): string => writeInlineWith(content, context, true, true).text;
+  if (isDense) return dense();
+  const markdown = writeInlineWith(content, context, false, false);
+  // Past the reader's delimiter cap, delimiters would read as literal text: write the dense form,
+  // with HTML tags for emphasis and every `_` escaped.
+  if (countDelimiters(markdown.text) > maxDelimiters) return dense();
   if (!markdown.usesDelimiters) return markdown.text;
   const readBack = readInlineMarkdown(isCell ? markdown.text.replace(/\\\|/g, "|") : markdown.text);
   if (sameInlines(readBack, content)) return markdown.text;
-  return writeInlineWith(content, context, true).text;
+  return writeInlineWith(content, context, true, false).text;
 }
 
 function splitNewlines(inlines: readonly Inline[]): Inline[] {
@@ -352,7 +363,7 @@ function sameInlines(a: readonly Inline[], b: readonly Inline[]): boolean {
 /** Where inline content goes: a block's lines, one heading line, or one table cell. */
 type InlineContext = "block" | "heading" | "cell";
 
-function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean): { text: string; usesDelimiters: boolean } {
+function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean, escapesEveryUnderscore: boolean): { text: string; usesDelimiters: boolean } {
   const isCell = context === "cell";
   let out = "";
   let usesDelimiters = false;
@@ -385,16 +396,16 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
     let piece: string;
     if (isTextRun(inline)) {
       const atLineStart = out === "" || out.endsWith("\n");
-      piece = isCode ? writeCodeSpan(inline.text, isCell) : escapeText(inline.text, atLineStart, isCell);
+      piece = isCode ? writeCodeSpan(inline.text, isCell) : escapeText(inline.text, atLineStart, isCell, escapesEveryUnderscore);
     } else {
       const isLast = i === inlines.length - 1;
       if (inline.type === "hard_break" && !hasAttrs(inline.attrs)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
-      else piece = writeAtom(inline.type, inline.attrs);
+      else piece = writeAtom(inline.type, inline.attrs, escapesEveryUnderscore);
       if (isCode) piece = `<code>${piece}</code>`;
     }
     if (codeWithAttrs) {
       const html = markHtml(codeWithAttrs);
-      piece = `${html.open}${isTextRun(inline) ? escapeText(inline.text, false, isCell) : piece}${html.close}`;
+      piece = `${html.open}${isTextRun(inline) ? escapeText(inline.text, false, isCell, escapesEveryUnderscore) : piece}${html.close}`;
     }
     out += piece;
   });
@@ -406,8 +417,8 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
  * An atom as `<span data-atom>`. The label inside is parsed as Markdown, so it is escaped as
  * Markdown text: a backtick in it must not open a code span across `</span>`.
  */
-function writeAtom(type: string, attrs: Attrs | undefined): string {
-  const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), false, true) : "";
+function writeAtom(type: string, attrs: Attrs | undefined, escapesEveryUnderscore: boolean): string {
+  const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), false, true, escapesEveryUnderscore) : "";
   return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}>${label}</span>`;
 }
 
@@ -436,7 +447,7 @@ function writeCodeSpan(text: string, isCell: boolean): string {
 const isWordChar = (char: string | undefined): boolean => !!char && /[\p{L}\p{N}]/u.test(char);
 
 /** Escapes text so Markdown reads it back as the same text. */
-function escapeText(text: string, atLineStart: boolean, isCell: boolean): string {
+function escapeText(text: string, atLineStart: boolean, isCell: boolean, escapesEveryUnderscore = false): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
     const char = text[i]!;
@@ -456,7 +467,7 @@ function escapeText(text: string, atLineStart: boolean, isCell: boolean): string
         out += after === undefined ? "\\!" : "!";
         break;
       case "_":
-        out += isWordChar(text[i - 1]) && isWordChar(after) ? "_" : "\\_";
+        out += !escapesEveryUnderscore && isWordChar(text[i - 1]) && isWordChar(after) ? "_" : "\\_";
         break;
       case "<":
         out += after !== undefined && /[A-Za-z/!?]/.test(after) ? "\\<" : "<";

@@ -1,5 +1,6 @@
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
 import type { Block, Inline } from "@molat/engine";
+import { own } from "./own.ts";
 
 // URL checks for documents, using the engine's allowlist. Readers drop unsafe URLs, writers never
 // output them, validateDoc reports them. Both readers hand these checks URLs whose character
@@ -15,7 +16,7 @@ export const urlAttrs: Readonly<Record<string, (url: string) => boolean>> = { hr
 export function hasUnsafeUrl(attrs: Readonly<Record<string, unknown>> | undefined): boolean {
   if (!attrs) return false;
   return Object.entries(urlAttrs).some(([name, isSafe]) => {
-    const value = attrs[name];
+    const value = own(attrs, name);
     return typeof value === "string" && !isSafe(value);
   });
 }

@@ -6,6 +6,7 @@ import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { markOfElement, readDataAttrs } from "../tags.ts";
 import { highlightColor } from "../color.ts";
 import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
+import { own } from "../own.ts";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
@@ -13,7 +14,7 @@ import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
  * elements nest more than `maxDepth` levels; never throws.
  */
 export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(() => finishDrafts(readHtmlDrafts(html, schema), schema, options));
+  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema), schema, options));
 }
 
 export function readHtmlDrafts(html: string, schema?: SchemaSpec): Draft[] {
@@ -139,7 +140,7 @@ class HtmlReader {
   }
 
   private typedBlock(type: string, element: Element, marks: readonly Mark[]): Draft {
-    const kind = this.schema?.blocks[type]?.kind;
+    const kind = own(this.schema?.blocks, type)?.kind;
     if (kind === "text") return { type, content: this.content(element.children, marks).inlines };
     if (kind === "atom") return { type };
     return { type, children: this.blocks(element.children, marks) };

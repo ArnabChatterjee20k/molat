@@ -4,6 +4,7 @@ import type { AttrSpec, Block, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark,
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withMarks } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
+import { own } from "./own.ts";
 
 export interface Draft {
   type: string;
@@ -18,7 +19,11 @@ export interface Draft {
 export interface ReadOptions {
   /** Makes ids for blocks that have none. Defaults to short random ids. Collisions are retried. */
   readonly createId?: () => BlockId;
+  /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 2 MiB. */
+  readonly maxLength?: number;
 }
+
+const defaultMaxLength = 2 * 1024 * 1024;
 
 /** How deep readers let a document nest (parsed tree levels); deeper input is a `too_deep` error. */
 export const maxDepth = 200;
@@ -41,15 +46,40 @@ export function tooDeep(what: string): ReadFailure {
   });
 }
 
-/** Runs a reader and returns its document, or the error it stopped with. Never throws. */
-export function readDoc(read: () => Block[]): Result<Doc> {
+/**
+ * Runs a reader over `input` and returns its document, or the error it stopped with. Never throws.
+ * Checks `options.maxLength` first.
+ */
+export function readDoc(input: string, options: ReadOptions, read: () => Block[]): Result<Doc> {
+  const maxLength = options.maxLength ?? defaultMaxLength;
+  if (input.length > maxLength) {
+    return {
+      ok: false,
+      error: {
+        code: "too_large",
+        message: `The input is ${input.length} characters long; the limit is ${maxLength}.`,
+        fix: "Send the document in smaller parts, or raise the maxLength read option.",
+        details: { length: input.length, maxLength },
+      },
+    };
+  }
   try {
     return { ok: true, value: { blocks: read() } };
   } catch (error) {
     if (error instanceof ReadFailure) return { ok: false, error: error.failure };
     // Last resort: a stack overflow on input deeper than the checks above anticipated.
-    if (error instanceof RangeError && /call stack/i.test(error.message)) return { ok: false, error: tooDeep("The input").failure };
-    return { ok: false, error: { code: "unreadable", message: error instanceof Error ? error.message : String(error) } };
+    if (error instanceof RangeError && /maximum call stack/i.test(error.message)) {
+      return { ok: false, error: { ...tooDeep("The input").failure, details: { cause: error.message } } };
+    }
+    return {
+      ok: false,
+      error: {
+        code: "unreadable",
+        message: "The reader failed on this input. This is a bug in @molat/format, not a problem with the input.",
+        fix: "Report the input that caused it. Meanwhile, try the other format (HTML or Markdown) or a smaller part of the document.",
+        details: { cause: error instanceof Error ? error.message : String(error) },
+      },
+    };
   }
 }
 
@@ -67,7 +97,11 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
         return id;
       }
     }
-    throw new Error("createId kept returning ids that are already in use");
+    throw new ReadFailure({
+      code: "create_id_failed",
+      message: "The createId read option returned 1000 ids in a row that the document already uses.",
+      fix: "Pass a createId that returns a new unique id on every call, or leave it out to use random ids.",
+    });
   };
   const build = (draft: Draft): Block => {
     const block: { id: BlockId; type: string; attrs?: Draft["attrs"]; content?: Inline[]; children?: Block[] } = {
@@ -118,11 +152,11 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[], schema:
         result.push(fitted);
         continue;
       }
-      const wrapper = allowed.find((type) => schema.blocks[type]?.kind === "container" && schema.blocks[type]?.children?.includes(fitted.type));
+      const wrapper = allowed.find((type) => own(schema.blocks, type)?.kind === "container" && own(schema.blocks, type)?.children?.includes(fitted.type));
       if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, schema));
       else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
-      else if (fitted.content && allowed.includes(schema.defaultBlock) && schema.blocks[schema.defaultBlock]?.kind === "text") {
-        result.push({ ...fitted, type: schema.defaultBlock, attrs: {}, content: fitInlines(fitted.content, schema.blocks[schema.defaultBlock]!, schema) });
+      else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {
+        result.push({ ...fitted, type: schema.defaultBlock, attrs: {}, content: fitInlines(fitted.content, own(schema.blocks, schema.defaultBlock)!, schema) });
       }
     }
   }
@@ -133,9 +167,9 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[], schema:
 function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
   if (hasUnsafeUrl(draft.attrs)) return [];
-  const spec = schema.blocks[draft.type];
+  const spec = own(schema.blocks, draft.type);
   if (!spec) {
-    if (draft.content && schema.blocks[schema.defaultBlock]) return fitBlock({ ...draft, type: schema.defaultBlock, attrs: {} }, schema);
+    if (draft.content && own(schema.blocks, schema.defaultBlock)) return fitBlock({ ...draft, type: schema.defaultBlock, attrs: {} }, schema);
     if (draft.children) return draft.children.flatMap((child) => fitBlock(child, schema));
     return [];
   }
@@ -172,7 +206,7 @@ function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attr
   if (!attrs || !specs) return undefined;
   const result: Record<string, JsonValue> = {};
   for (const [key, value] of Object.entries(attrs)) {
-    const spec: AttrSpec | undefined = specs[key];
+    const spec: AttrSpec | undefined = own(specs, key);
     if (!spec || value === undefined || (spec.validate && !spec.validate(value))) continue;
     if ("default" in spec && stableJson(spec.default) === stableJson(value)) continue;
     result[key] = value;
@@ -188,7 +222,7 @@ function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaS
       fitted.push(withMarks({ text: inline.text }, marks));
       continue;
     }
-    const atomSpec = schema.atoms[inline.type];
+    const atomSpec = own(schema.atoms, inline.type);
     if (!atomSpec || hasUnsafeUrl(inline.attrs) || (spec.atoms && !spec.atoms.includes(inline.type))) continue;
     const attrs = fitAttrs(inline.attrs as Draft["attrs"], atomSpec.attrs);
     fitted.push(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks));
@@ -204,7 +238,7 @@ function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): 
   const order = Object.keys(schema.marks);
   const byType = new Map<string, Mark[]>();
   for (const m of marks) {
-    const markSpec = schema.marks[m.type];
+    const markSpec = own(schema.marks, m.type);
     if (!markSpec || hasUnsafeUrl(m.attrs) || (spec.marks && !spec.marks.includes(m.type))) continue;
     const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec.attrs);
     const fitted: Mark = attrs ? { type: m.type, attrs } : { type: m.type };
@@ -214,7 +248,7 @@ function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): 
   const kept: Mark[] = [];
   for (const type of order) {
     for (const m of byType.get(type) ?? []) {
-      const clashes = kept.some((k) => schema.marks[k.type]?.excludes?.includes(m.type) || schema.marks[m.type]?.excludes?.includes(k.type));
+      const clashes = kept.some((k) => own(schema.marks, k.type)?.excludes?.includes(m.type) || own(schema.marks, m.type)?.excludes?.includes(k.type));
       if (!clashes && !kept.some((k) => markKey(k) === markKey(m))) kept.push(m);
     }
   }

@@ -5,13 +5,15 @@ import type { Element } from "domhandler";
 import type { Attrs, JsonValue, Mark } from "@molat/engine";
 import { hasAttrs, mark } from "./inline.ts";
 import { isSafeLinkUrl } from "@molat/engine";
+import { own } from "./own.ts";
 
 export function escapeHtmlText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 export function escapeHtmlAttr(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  // Newlines too: inside Markdown, a raw newline in an attribute could start a new block.
+  return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/\n/g, "&#10;").replace(/\r/g, "&#13;");
 }
 
 /** ` data-attrs='{"k":"v"}'`, or "" for no attrs. */
@@ -62,7 +64,7 @@ const tagMarks: Readonly<Record<string, string>> = {
 
 /** Opening and closing tags for a mark in HTML (and in Markdown's HTML fallback). */
 export function markHtml(m: Mark): { open: string; close: string } {
-  const tag = markTags[m.type];
+  const tag = own(markTags, m.type);
   if (m.type === "link" && typeof m.attrs?.href === "string") {
     const { href, title, ...rest } = m.attrs;
     const titleAttr = typeof title === "string" ? ` title="${escapeHtmlAttr(title)}"` : "";
@@ -84,7 +86,7 @@ export function markOfElement(name: string, attribs: Readonly<Record<string, str
     if (attribs.title !== undefined) attrs.title = attribs.title;
     return mark("link", attrs);
   }
-  const type = tagMarks[name];
+  const type = own(tagMarks, name);
   return type ? mark(type, extra) : null;
 }
 

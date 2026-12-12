@@ -9,17 +9,21 @@ import type { Definition, List, PhrasingContent, RootContent, Table } from "mdas
 import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readIdComment } from "../ids.ts";
+import { checkLineNesting, escapeDenseDelimiters } from "./dense.ts";
+import "./linear-edits.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
 import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
+import { own } from "../own.ts";
 
 /**
- * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`. Fails with
- * `too_deep` when the input nests more than `maxDepth` levels; never throws.
+ * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
+ * in its length. Never throws. Fails with `too_large` past `options.maxLength` and `too_deep` when
+ * the input nests more than `maxDepth` levels. See SPEC.md §8 for the limits.
  */
 export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(() => finishDrafts(readMarkdownDrafts(text, schema), schema, options));
+  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema), schema, options));
 }
 
 function parse(text: string) {
@@ -29,7 +33,9 @@ function parse(text: string) {
   });
 }
 
-export function readMarkdownDrafts(text: string, schema?: SchemaSpec): Draft[] {
+export function readMarkdownDrafts(input: string, schema?: SchemaSpec): Draft[] {
+  checkLineNesting(input);
+  const text = escapeDenseDelimiters(input);
   const root = parse(text);
   if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
   const definitions = new Map<string, Definition>();
@@ -117,7 +123,7 @@ class MarkdownReader {
         if (close !== undefined && close < end) {
           const children = this.siblings(nodes, i + 1, close, closes);
           i = close;
-          if (this.schema?.blocks[type!]?.kind === "text") draft.content = joinContent(children);
+          if (own(this.schema?.blocks, type!)?.kind === "text") draft.content = joinContent(children);
           else draft.children = children;
         }
         push(draft);

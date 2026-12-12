@@ -2,6 +2,7 @@ import type { AttrSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engin
 import { stableJson } from "./inline.ts";
 import { urlAttrs } from "./url.ts";
 import { maxDepth } from "./draft.ts";
+import { own } from "./own.ts";
 
 /** One way a document breaks its schema. `path` points at the value, e.g. `blocks[2].children[0].attrs.level`. */
 export interface SchemaProblem {
@@ -34,11 +35,11 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     }
     const attrs = (value ?? {}) as Record<string, unknown>;
     for (const [key, attr] of Object.entries(attrs)) {
-      const isSafe = urlAttrs[key];
+      const isSafe = own(urlAttrs, key);
       if (isSafe && typeof attr === "string" && !isSafe(attr)) {
         report(`${path}.${key}`, "unsafe_url", `${what} has a URL whose scheme is not allowed (links: http, https, mailto, tel or relative; images also blob: and base64 raster data:).`, blockId);
       }
-      const spec = specs?.[key];
+      const spec = own(specs, key);
       if (!spec) report(`${path}.${key}`, "unknown_attr", `${what} has no attr "${key}".`, blockId);
       else if (!isJson(attr)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value.`, blockId);
       else if (spec.validate && !spec.validate(attr as never)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${JSON.stringify(attr)}.`, blockId);
@@ -63,7 +64,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     else if (seenIds.has(id)) report(`${path}.id`, "duplicate_id", `Id "${id}" is used by another block.`, id);
     else seenIds.add(id);
     const type = block.type;
-    const spec = typeof type === "string" ? schema.blocks[type] : undefined;
+    const spec = typeof type === "string" ? own(schema.blocks, type) : undefined;
     if (typeof type !== "string" || !spec) {
       report(`${path}.type`, "unknown_block", `Block type ${JSON.stringify(type)} is not in the schema.`, id);
       return;
@@ -86,7 +87,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
   };
 
   const checkInline = (inline: unknown, path: string, blockType: string, blockId: string | undefined): void => {
-    const spec = schema.blocks[blockType]!;
+    const spec = own(schema.blocks, blockType)!;
     if (!isObject(inline)) {
       report(path, "not_an_inline", "An inline is a text run `{ text }` or an atom `{ type }`.", blockId);
       return;
@@ -94,7 +95,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     if (typeof inline.text === "string") {
       if (inline.text === "") report(`${path}.text`, "empty_text", "Text runs are never empty; drop the run.", blockId);
     } else if (typeof inline.type === "string") {
-      const atom = schema.atoms[inline.type];
+      const atom = own(schema.atoms, inline.type);
       if (!atom) report(`${path}.type`, "unknown_atom", `Atom type "${inline.type}" is not in the schema.`, blockId);
       else {
         if (spec.atoms && !spec.atoms.includes(inline.type)) report(`${path}.type`, "atom_not_allowed", `"${blockType}" does not allow "${inline.type}" atoms.`, blockId);
@@ -115,7 +116,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
         report(markPath, "not_a_mark", "A mark is an object with a `type`.", blockId);
         return;
       }
-      const markSpec = schema.marks[m.type];
+      const markSpec = own(schema.marks, m.type);
       if (!markSpec) {
         report(`${markPath}.type`, "unknown_mark", `Mark type "${m.type}" is not in the schema.`, blockId);
         return;
@@ -126,7 +127,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
       if (kept.some((k) => k.key === key)) report(markPath, "duplicate_mark", `The same "${m.type}" mark is on this run twice.`, blockId);
       else if (!markSpec.allowsOverlap && kept.some((k) => k.type === m.type)) report(markPath, "overlapping_mark", `Only one "${m.type}" mark can be on a run.`, blockId);
       const markType = m.type;
-      const clash = kept.find((k) => markSpec.excludes?.includes(k.type) || schema.marks[k.type]?.excludes?.includes(markType));
+      const clash = kept.find((k) => markSpec.excludes?.includes(k.type) || own(schema.marks, k.type)?.excludes?.includes(markType));
       if (clash && clash.type !== m.type) report(markPath, "excluded_mark", `"${m.type}" and "${clash.type}" cannot be on the same text.`, blockId);
       kept.push({ type: m.type, key });
     });

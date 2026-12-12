@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { validateDoc, type SchemaProblem } from "../src/index.ts";
+import { fromHTML, fromMarkdown, validateDoc, type SchemaProblem } from "../src/index.ts";
 import { everything } from "./docs.ts";
-import { schema } from "./schema.ts";
+import { countingIds, schema } from "./schema.ts";
 
 const problems = (doc: unknown): Pick<SchemaProblem, "path" | "code">[] => {
   const result = validateDoc(doc, schema);
@@ -69,5 +69,30 @@ describe("validateDoc", () => {
     const strict = { ...schema, marks: { ...schema.marks, code: { excludes: ["bold"] } } };
     const result = validateDoc({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "bold" }, { type: "code" }] }] }] }, strict);
     expect(result.ok ? [] : (result.error.details!.problems as SchemaProblem[]).map((p) => p.code)).toEqual(["excluded_mark"]);
+  });
+});
+
+describe("names that match Object.prototype", () => {
+  test("validateDoc reports them as unknown", () => {
+    const doc = {
+      blocks: [
+        { id: "a", type: "constructor" },
+        { id: "b", type: "paragraph", attrs: { toString: "x" }, content: [{ text: "t", marks: [{ type: "__proto__" }] }, { type: "hasOwnProperty" }] },
+      ],
+    };
+    expect(problems(doc)).toEqual([
+      { path: "blocks[0].type", code: "unknown_block" },
+      { path: "blocks[1].attrs.toString", code: "unknown_attr" },
+      { path: "blocks[1].content[0].marks[0].type", code: "unknown_mark" },
+      { path: "blocks[1].content[1].type", code: "unknown_atom" },
+    ]);
+  });
+
+  test("readers drop them", () => {
+    const markdown = `<!-- block:constructor {"valueOf":1} /-->\n\n<span data-mark="__proto__">a</span> <span data-atom="toString">b</span> <span data-mark="constructor">c</span>\n`;
+    const read = fromMarkdown(markdown, schema, { createId: countingIds() });
+    expect(read).toEqual({ ok: true, value: { blocks: [{ id: "n1", type: "paragraph", content: [{ text: "a  c" }] }] } });
+    const html = fromHTML(`<div data-type="constructor"></div><p><span data-mark="__proto__">a</span></p>`, schema, { createId: countingIds() });
+    expect(html).toEqual({ ok: true, value: { blocks: [{ id: "n1", type: "paragraph", content: [{ text: "a" }] }] } });
   });
 });

@@ -70,6 +70,18 @@ describe("writers never output an unsafe URL", () => {
     expect(fromMarkdown(markdown, schema)).toEqual({ ok: true, value: d });
   });
 
+  test("newlines in a link href or title or an image src stay inside the attribute", () => {
+    const d = doc(
+      p(t("x", { type: "link", attrs: { href: "http://x/\n# head", title: "a\r\nb" } }), t(" y")),
+      image({ src: "i.png\n# head", alt: "a" }),
+    );
+    for (const markdown of [toMarkdown(d, { ids: true })]) {
+      expect(markdown).not.toMatch(/^# head/m);
+      expect(fromMarkdown(markdown, schema)).toEqual({ ok: true, value: d });
+    }
+    expect(fromHTML(toHTML(d), schema)).toEqual({ ok: true, value: d });
+  });
+
   test("an ftp link keeps its text and loses the link (allowlist)", () => {
     expect(fromMarkdown("[files](ftp://x.y/a)\n", schema, { createId: countingIds() })).toEqual({ ok: true, value: { blocks: [{ id: "n1", type: "paragraph", content: [t("files")] }] } });
   });
