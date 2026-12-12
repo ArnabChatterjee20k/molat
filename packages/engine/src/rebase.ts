@@ -32,6 +32,8 @@ interface TextPos {
   gone: boolean;
   recoveries: Recovery[];
   readonly isAnchor?: boolean;
+  /** For a selection point: removals it was past, whose text goes back before it when undone. */
+  readonly removedBefore?: Set<number>;
 }
 
 interface BlockPos {
@@ -127,6 +129,12 @@ function mapText(pos: TextPos, link: ChainLink): void {
         }
       }
       if (op.blockId !== pos.blockId) return;
+      // Text removed from before the point comes back before it, even where later removals brought the point to it.
+      const isTextBefore = link.mirror !== undefined && pos.removedBefore?.delete(link.mirror) === true;
+      if (isTextBefore && pos.offset === op.offset) {
+        pos.offset += length;
+        return;
+      }
       if (isPinned(pos, op.blockId, op.offset)) return;
       if (pos.offset > op.offset || (pos.offset === op.offset && pos.bias > 0)) pos.offset += length;
       return;
@@ -137,7 +145,10 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (pos.offset <= op.offset + op.length) {
         if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...textPos(op.blockId, op.offset, -1), isAnchor: true } });
         pos.offset = op.offset;
-      } else pos.offset -= op.length;
+      } else {
+        if (canKeep(link)) pos.removedBefore?.add(link.id);
+        pos.offset -= op.length;
+      }
       return;
     case "split_block": {
       if (op.blockId !== pos.blockId) return;
@@ -563,7 +574,7 @@ export class PointRebase {
   private readonly pos: TextPos;
 
   constructor(point: { readonly blockId: BlockId; readonly offset: number }) {
-    this.pos = textPos(point.blockId, point.offset, -1);
+    this.pos = { ...textPos(point.blockId, point.offset, -1), removedBefore: new Set() };
   }
 
   through(chain: Iterable<ChainLink>): this {
