@@ -88,6 +88,8 @@ function withAttributes(attributes: Attributes, changes: Attributes | undefined)
   if (changes === undefined) return attributes;
   const next: Record<string, unknown> = { ...attributes };
   for (const [key, value] of Object.entries(changes)) {
+    // Keys come from peers: never let one set the prototype.
+    if (key === "__proto__") continue;
     if (value === null || value === undefined) delete next[key];
     else next[key] = value;
   }
