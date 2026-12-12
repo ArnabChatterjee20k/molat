@@ -293,19 +293,39 @@ function writeStructTree(
   pageIds: readonly number[],
 ): number {
   const treeRoot = file.allocate();
+  // Explicit stacks throughout, so the tree's depth never touches the call stack.
+  // Preorder list of nodes, then a reverse pass marks which ones hold content (themselves or below).
+  const order: StructNode[] = [];
+  const stack: StructNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    order.push(node);
+    for (let k = node.children.length - 1; k >= 0; k--) stack.push(node.children[k]!);
+  }
+  const hasContent = new Set<StructNode>();
+  for (let k = order.length - 1; k >= 0; k--) {
+    const node = order[k]!;
+    if ((marks.get(node)?.length ?? 0) > 0 || node.children.some((childNode) => hasContent.has(childNode))) hasContent.add(node);
+  }
+  // Ids in preorder, so every element can name its parent and children when written.
   const ids = new Map<StructNode, number>();
-  const hasContent = (node: StructNode): boolean => (marks.get(node)?.length ?? 0) > 0 || node.children.some(hasContent);
-  const write = (node: StructNode, parent: number): number => {
-    const id = file.allocate();
-    ids.set(node, id);
+  for (const node of order) if (node === root || hasContent.has(node)) ids.set(node, file.allocate());
+  const parents = new Map<StructNode, number>([[root, treeRoot]]);
+  for (const node of order) {
+    const id = ids.get(node);
+    if (id === undefined) continue;
     const kids: string[] = [];
     for (const mark of marks.get(node) ?? []) kids.push(`<</Type /MCR /Pg ${ref(pageIds[mark.page]!)} /MCID ${mark.mcid}>>`);
-    for (const childNode of node.children) if (hasContent(childNode)) kids.push(ref(write(childNode, id)));
+    for (const childNode of node.children) {
+      const childId = ids.get(childNode);
+      if (childId === undefined) continue;
+      kids.push(ref(childId));
+      parents.set(childNode, id);
+    }
     const alt = node.alt ? ` /Alt ${textString(node.alt)}` : "";
-    file.set(id, `<</Type /StructElem /S ${name(node.role)} /P ${ref(parent)}${alt} /K [${kids.join(" ")}]>>`);
-    return id;
-  };
-  const document = write(root, treeRoot);
+    file.set(id, `<</Type /StructElem /S ${name(node.role)} /P ${ref(parents.get(node)!)}${alt} /K [${kids.join(" ")}]>>`);
+  }
+  const document = ids.get(root)!;
   const nums = parentTree.map((nodes, page) => `${page} [${nodes.map((node) => ref(ids.get(node)!)).join(" ")}]`).join(" ");
   const parentTreeId = file.add(`<</Nums [${nums}]>>`);
   file.set(treeRoot, `<</Type /StructTreeRoot /K ${ref(document)} /ParentTree ${ref(parentTreeId)} /ParentTreeNextKey ${parentTree.length}>>`);

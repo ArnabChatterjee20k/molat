@@ -115,6 +115,19 @@ describe("paragraphs and marks", () => {
     expect(await lines(bytes)).toEqual(["one", "two", "three"]);
   });
 
+  it("draws nothing for default-ignorable characters, and a soft hyphen only where a line breaks", async () => {
+    const bytes = await exportPdf(doc(p(text("Heart \u2764\uFE0F, zw\u200Dj, \uFEFFbom, soft\u00ADhyphen"))));
+    const shown = shownText(bytes).map((run) => run.text).join("");
+    expect(shown).toBe("Heart \u2764, zwj, bom, softhyphen".replace("\u2764", "?"));
+    // A long run of soft-hyphenated words wraps at the soft hyphens and shows a hyphen at each break.
+    const word = "ex\u00ADtra\u00ADor\u00ADdi\u00ADnary";
+    const wrapped = await exportPdf(doc(p(text(Array.from({ length: 12 }, () => word).join("")))), { margins: 200 });
+    const lines = shownText(wrapped).map((run) => run.text);
+    expect(lines.length).toBeGreaterThan(2);
+    expect(lines.slice(0, -1).every((line) => line.endsWith("-"))).toBe(true);
+    expect(lines.join("").replace(/-/g, "")).toBe("extraordinary".repeat(12));
+  });
+
   it("writes mentions and other labelled atoms as text", async () => {
     const atoms: Block = { id: "a", type: "paragraph", content: [{ type: "mention", attrs: { label: "ana" } }, { text: " " }, { type: "emoji", attrs: { text: "*" } }, { type: "widget" }] };
     expect(await lines(await exportPdf(doc(atoms)))).toEqual(["@ana *"]);

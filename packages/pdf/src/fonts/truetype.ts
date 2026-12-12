@@ -52,6 +52,7 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
   if (version !== 0x00010000 && version !== 0x74727565) throw new PdfFontError(`${label}: not a TrueType font`);
   const tables = new Map<string, TableEntry>();
   const count = view.getUint16(start + 4);
+  if (start + 12 + count * 16 > bytes.length) throw new PdfFontError(`${label}: the table directory runs past the end of the file`);
   for (let i = 0; i < count; i++) {
     const at = start + 12 + i * 16;
     const offset = view.getUint32(at + 8);
@@ -71,6 +72,11 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
   const loca = need("loca");
   const glyf = need("glyf");
   const cmap = need("cmap");
+  // Every fixed-size read below stays inside its table.
+  const minimumLengths: [string, TableEntry, number][] = [["head", head, 54], ["hhea", hhea, 36], ["maxp", maxp, 6], ["cmap", cmap, 4]];
+  for (const [name, entry, length] of minimumLengths) {
+    if (entry.length < length) throw new PdfFontError(`${label}: the '${name}' table is too short`);
+  }
 
   const os2 = tables.get("OS/2");
   if (os2 && os2.length >= 10) {
@@ -100,13 +106,20 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
     descent = view.getInt16(os2.offset + 70);
     if (view.getUint16(os2.offset) >= 2 && os2.length >= 90) capHeight = view.getInt16(os2.offset + 88) || capHeight;
   }
-  const post = tables.get("post");
+  const postEntry = tables.get("post");
+  const post = postEntry && postEntry.length >= 16 ? postEntry : undefined;
   const italicAngle = post ? view.getInt32(post.offset + 4) / 65536 : 0;
   const isFixedPitch = post ? view.getUint32(post.offset + 12) !== 0 : false;
 
   const glyphOffset = (glyph: number): number =>
     isLongLoca ? view.getUint32(loca.offset + glyph * 4) : view.getUint16(loca.offset + glyph * 2) * 2;
   if ((numGlyphs + 1) * (isLongLoca ? 4 : 2) > loca.length) throw new PdfFontError(`${label}: the 'loca' table is too short`);
+  // Glyph offsets must rise and stay inside 'glyf', so subsetting never reads or allocates past it.
+  for (let glyph = 0, previous = 0; glyph <= numGlyphs; glyph++) {
+    const offset = glyphOffset(glyph);
+    if (offset < previous || offset > glyf.length) throw new PdfFontError(`${label}: the 'loca' table points outside 'glyf'`);
+    previous = offset;
+  }
 
   const glyphOf = readCmap(view, cmap, label);
   const lastAdvance = view.getUint16(hmtx.offset + (numberOfHMetrics - 1) * 4);
@@ -128,8 +141,13 @@ function readFont(bytes: Uint8Array, label: string): TrueTypeFont {
       return glyph < numGlyphs ? glyph : 0;
     },
     advanceOf,
-    subset: (glyphs) =>
-      writeSubset(bytes, view, tables, { numGlyphs, glyphOffset, glyf, head, wanted: glyphs }),
+    subset: (glyphs) => {
+      try {
+        return writeSubset(bytes, view, tables, { numGlyphs, glyphOffset, glyf, head, wanted: glyphs });
+      } catch (error) {
+        throw new PdfFontError(`${label}: couldn't write a subset (${(error as Error).message})`);
+      }
+    },
   };
 }
 

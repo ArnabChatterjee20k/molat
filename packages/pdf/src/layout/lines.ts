@@ -1,7 +1,7 @@
 // Breaking a text block's inlines into lines that fit a width, with each mark turned into paint.
 import type { Inline, Mark } from "@molat/engine";
 import { isSafeLinkUrl, isTextRun } from "@molat/engine";
-import { advanceOf, type FaceChoice, type FontSet } from "../fonts/faces.ts";
+import type { FaceChoice, FontSet } from "../fonts/faces.ts";
 import type { LinkTarget, Paint, Rgb } from "./paint.ts";
 import { colors, highlightColor } from "./paint.ts";
 
@@ -25,8 +25,6 @@ export interface TextLine {
   readonly width: number;
   readonly paints: Paint[];
   readonly links: { x: number; y: number; width: number; height: number; target: LinkTarget }[];
-  /** The line's text, for tests and outline titles. */
-  readonly text: string;
 }
 
 interface InlineLook {
@@ -51,12 +49,22 @@ interface Glyph {
   readonly width: number;
   readonly isSpace: boolean;
   readonly isHardBreak: boolean;
+  /** A soft hyphen: invisible, except as a hyphen this wide when a line breaks after it. */
+  readonly hyphenWidth?: number;
   /** A line may break after this glyph. */
-  readonly breaksAfter: boolean;
+  breaksAfter: boolean;
 }
+
+/** Characters with no look of their own (variation selectors, joiners, BOM…): not drawn, no width. */
+const isDefaultIgnorable = (char: string) => /\p{Default_Ignorable_Code_Point}/u.test(char);
 
 /** Tabs show as this many spaces. */
 const tabSpaces = 4;
+
+/** A text block's text on one line, as in an outline entry or the document title. */
+export function plainText(content: readonly Inline[]): string {
+  return content.map(inlineText).join("").replace(/\s+/g, " ").trim();
+}
 
 export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x: number, width: number, fonts: FontSet): TextLine[] {
   const glyphs = shape(content, style, fonts);
@@ -77,7 +85,7 @@ export function layoutLines(content: readonly Inline[], style: TextBlockStyle, x
     }
     if (!glyph.isSpace && i > lineStart && lineWidth + glyph.width > width + 0.001) {
       const end = lastBreak > lineStart ? lastBreak : i;
-      lines.push(buildLine(glyphs, lineStart, end, style, x));
+      lines.push(buildLine(glyphs, lineStart, end, style, x, true));
       lineStart = end;
       lineWidth = 0;
       lastBreak = -1;
@@ -139,7 +147,8 @@ function decodeFragment(fragment: string): string {
   }
 }
 
-function inlineText(inline: Inline): string {
+/** The text an inline stands for: a run's text, "\n" for a hard break, a mention's "@label", other atoms' label. */
+export function inlineText(inline: Inline): string {
   if (isTextRun(inline)) return inline.text;
   if (inline.type === "hard_break") return "\n";
   const attrs = inline.attrs ?? {};
@@ -154,18 +163,25 @@ function shape(content: readonly Inline[], style: TextBlockStyle, fonts: FontSet
   for (const inline of content) {
     const look = looksOf(inline.marks, style);
     const size = style.size * look.scale;
+    const pick = fonts.pickerFor(look);
     const text = inlineText(inline).replace(/\r\n?/g, "\n").replace(/\t/g, " ".repeat(tabSpaces));
     for (const char of text) {
       const codePoint = char.codePointAt(0)!;
       if (char === "\n") {
-        glyphs.push({ char, look, choice: fonts.pick(look, 0x20), width: 0, isSpace: true, isHardBreak: true, breaksAfter: true });
+        glyphs.push({ char, look, choice: pick(0x20).choice, width: 0, isSpace: true, isHardBreak: true, breaksAfter: true });
         continue;
       }
       // Other control characters have no glyph and no width.
       if (codePoint < 0x20 || (codePoint >= 0x7f && codePoint < 0xa0)) continue;
+      if (codePoint === 0xad) {
+        const hyphen = pick(0x2d);
+        glyphs.push({ char, look, choice: hyphen.choice, width: 0, isSpace: false, isHardBreak: false, hyphenWidth: (hyphen.advance * size) / 1000, breaksAfter: true });
+        continue;
+      }
       const isZeroWidthSpace = codePoint === 0x200b;
-      const choice = fonts.pick(look, codePoint);
-      const width = isZeroWidthSpace ? 0 : (advanceOf(choice.face, codePoint) * size) / 1000;
+      if (!isZeroWidthSpace && codePoint > 0x7f && isDefaultIgnorable(char)) continue;
+      const { choice, advance } = pick(codePoint);
+      const width = isZeroWidthSpace ? 0 : (advance * size) / 1000;
       const isSpace = codePoint === 0x20 || codePoint === 0x3000 || isZeroWidthSpace;
       glyphs.push({ char, look, choice, width, isSpace, isHardBreak: false, breaksAfter: isAnywhere || isSpace });
     }
@@ -184,7 +200,7 @@ function markWordBreaks(glyphs: Glyph[]): void {
     const b = next.char.codePointAt(0)!;
     const isHyphenBreak = (a === 0x2d || a === 0x2010 || a === 0x2013 || a === 0x2014) && i > 0 && isLetterLike(glyphs[i - 1]!.char) && isLetterLike(next.char);
     const isCjkBreak = (isIdeographic(a) || isIdeographic(b)) && !isNoBreakBefore(b) && !isNoBreakAfter(a);
-    if (isHyphenBreak || isCjkBreak) glyphs[i] = { ...here, breaksAfter: true };
+    if (isHyphenBreak || isCjkBreak) here.breaksAfter = true;
   }
 }
 
@@ -205,7 +221,8 @@ const noBreakAfter = new Set([..."（「『【〔〈《〘〖〝‘“([{"].map(
 const isNoBreakBefore = (cp: number) => noBreakBefore.has(cp);
 const isNoBreakAfter = (cp: number) => noBreakAfter.has(cp);
 
-function buildLine(glyphs: readonly Glyph[], start: number, end: number, style: TextBlockStyle, x: number): TextLine {
+/** `isWrapped`: the line ends because the next glyph didn't fit, so a soft hyphen at its end shows. */
+function buildLine(glyphs: readonly Glyph[], start: number, end: number, style: TextBlockStyle, x: number, isWrapped = false): TextLine {
   // Trailing spaces and the hard break take no room at the end of a line.
   let last = end;
   while (last > start && (glyphs[last - 1]!.isSpace || glyphs[last - 1]!.isHardBreak)) last--;
@@ -215,7 +232,6 @@ function buildLine(glyphs: readonly Glyph[], start: number, end: number, style: 
   const texts: Paint[] = [];
   const strokes: Paint[] = [];
   const links: TextLine["links"] = [];
-  let text = "";
 
   let cursor = x;
   let i = start;
@@ -226,7 +242,12 @@ function buildLine(glyphs: readonly Glyph[], start: number, end: number, style: 
     let j = i;
     while (j < last && glyphs[j]!.look === first.look && glyphs[j]!.choice === first.choice && !glyphs[j]!.isHardBreak) {
       const glyph = glyphs[j]!;
-      if (glyph.char.codePointAt(0) !== 0x200b) run += glyph.char;
+      if (glyph.hyphenWidth !== undefined) {
+        if (isWrapped && j === last - 1) {
+          run += "-";
+          runWidth += glyph.hyphenWidth;
+        }
+      } else if (glyph.char.codePointAt(0) !== 0x200b) run += glyph.char;
       runWidth += glyph.width;
       j++;
     }
@@ -251,9 +272,8 @@ function buildLine(glyphs: readonly Glyph[], start: number, end: number, style: 
       if (previous && isSameTarget(previous.target, look.link) && Math.abs(previous.x + previous.width - cursor) < 0.01) previous.width += runWidth;
       else links.push({ x: cursor, y: baseline - style.size, width: runWidth, height: style.size * 1.3, target: look.link });
     }
-    text += run;
     cursor += runWidth;
     i = j;
   }
-  return { height, baseline, width: cursor - x, paints: [...backgrounds, ...texts, ...strokes], links, text };
+  return { height, baseline, width: cursor - x, paints: [...backgrounds, ...texts, ...strokes], links };
 }

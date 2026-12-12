@@ -80,7 +80,7 @@ function subsetTag(fontName: string, glyphs: readonly number[]): string {
 
 /** Maps each glyph id back to the text it shows, so text can be copied and searched. */
 function toUnicodeCMap(usedGlyphs: ReadonlyMap<number, string>): string {
-  const entries = [...usedGlyphs].sort(([a], [b]) => a - b);
+  const entries = [...usedGlyphs].filter(([, text]) => text !== "").sort(([a], [b]) => a - b);
   const hex4 = (n: number) => n.toString(16).padStart(4, "0").toUpperCase();
   let body = "";
   // A bfchar section holds at most 100 entries.

@@ -1,7 +1,7 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
-import { layoutLines, type TextBlockStyle, type TextLine } from "./lines.ts";
+import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
 import { colors, type LinkTarget, type Paint, type Rgb } from "./paint.ts";
 
 /** A node of the tagged-PDF structure tree: a heading, paragraph, list, figure… */
@@ -67,7 +67,12 @@ interface Place {
   /** Space after a paragraph: less inside lists. */
   readonly paragraphAfter: number;
   readonly listDepth: number;
+  /** Quotes and lists this place is inside; past `maxVisibleNesting` they stop moving content right. */
+  readonly nesting: number;
 }
+
+/** Nesting levels that indent and draw quote bars; deeper content sits at the last level, so work stays linear. */
+export const maxVisibleNesting = 8;
 
 interface QuoteBar {
   readonly x: number;
@@ -122,6 +127,7 @@ export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput):
     color: colors.text,
     paragraphAfter: spacing.paragraphAfter * input.fontSize,
     listDepth: 0,
+    nesting: 0,
   };
   for (const block of blocks) layoutBlock(block, place, flow, root);
   return { fragments: flow.fragments, root };
@@ -141,7 +147,7 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
       const node = child(parent, `H${level}`);
       const style: TextBlockStyle = { ...bodyStyle(place, size * headingScale[level - 1]!), bold: true, lineHeight: 1.25 };
       const headingLines = lines(block.content ?? [], style, place, flow);
-      const title = headingLines.map((line) => line.text).join(" ").trim();
+      const title = plainText(block.content ?? []);
       pushLines(flow, place, headingLines, node, {
         before: spacing.headingBefore[level - 1]! * size,
         after: spacing.headingAfter * size,
@@ -168,12 +174,13 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
       return;
     case "blockquote": {
       const node = child(parent, "BlockQuote");
-      const indent = spacing.quoteIndent * size;
+      const indent = indentWithin(place, spacing.quoteIndent * size, size);
       const inner: Place = {
         ...place,
         x: place.x + indent,
-        width: Math.max(place.width - indent, size * 4),
-        quoteBars: [...place.quoteBars, { x: place.x + 1.5, quote: ++flow.quoteCount }],
+        width: place.width - indent,
+        nesting: place.nesting + 1,
+        quoteBars: indent > 0 ? [...place.quoteBars, { x: place.x + 1.5, quote: ++flow.quoteCount }] : place.quoteBars,
         color: colors.muted,
       };
       flow.gap = Math.max(flow.gap, spacing.quoteBefore * size);
@@ -194,6 +201,11 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
       else if (block.children) for (const childBlock of block.children) layoutBlock(childBlock, place, flow, parent);
       return;
   }
+}
+
+/** How far nested content moves right: a full step for the first `maxVisibleNesting` levels while the column stays at least 8 ems wide, then nothing. */
+function indentWithin(place: Place, step: number, size: number): number {
+  return place.nesting < maxVisibleNesting && place.width - step >= size * 8 ? step : 0;
 }
 
 function child(parent: StructNode, role: string, alt?: string): StructNode {
@@ -350,14 +362,15 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
 function layoutList(list: Block, place: Place, flow: Flow, parent: StructNode): void {
   const size = flow.input.fontSize;
   const node = child(parent, "L");
-  const indent = spacing.listIndent * size;
+  const indent = indentWithin(place, spacing.listIndent * size, size);
   const start = typeof list.attrs?.start === "number" && Number.isFinite(list.attrs.start) ? Math.floor(list.attrs.start) : 1;
   const body: Place = {
     ...place,
     x: place.x + indent,
-    width: Math.max(place.width - indent, size * 4),
+    width: place.width - indent,
     paragraphAfter: spacing.listParagraphAfter * size,
     listDepth: place.listDepth + 1,
+    nesting: place.nesting + 1,
   };
   (list.children ?? []).forEach((item, index) => {
     const itemNode = child(node, "LI");

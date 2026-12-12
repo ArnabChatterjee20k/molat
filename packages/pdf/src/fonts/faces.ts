@@ -21,7 +21,7 @@ export interface EmbeddedFace {
   readonly kind: "embedded";
   readonly resourceName: string;
   readonly font: TrueTypeFont;
-  /** Glyph id → the text it stands for, for the ToUnicode map. */
+  /** Glyph id → the text it stands for, for the ToUnicode map ("" for .notdef, which is left out of it). */
   readonly usedGlyphs: Map<number, string>;
 }
 
@@ -46,8 +46,11 @@ export interface TextStyle {
 }
 
 export interface FontSet {
-  /** The face that draws `codePoint` in `style`. Always returns one: the last resort draws a missing-glyph box or "?". */
-  pick(style: TextStyle, codePoint: number): FaceChoice;
+  /**
+   * Picks faces for one style: the returned function gives the face that draws a code point and its advance width in
+   * 1/1000 em. Always returns a face: the last resort draws a missing-glyph box or "?".
+   */
+  pickerFor(style: TextStyle): (codePoint: number) => { readonly choice: FaceChoice; readonly advance: number };
   /** Every face, in the order resources are named. */
   readonly faces: readonly Face[];
 }
@@ -73,13 +76,15 @@ export function encodeText(face: Face, text: string): string {
   }
   for (const char of text) {
     const glyph = face.font.glyphOf(char.codePointAt(0)!);
-    if (!face.usedGlyphs.has(glyph)) face.usedGlyphs.set(glyph, char);
+    // .notdef stands for every character no font has, so it maps to no text rather than to the first one seen.
+    if (!face.usedGlyphs.has(glyph)) face.usedGlyphs.set(glyph, glyph === 0 ? "" : char);
     hex += hex2(glyph >> 8) + hex2(glyph & 0xff);
   }
   return hex;
 }
 
-const hex2 = (n: number) => n.toString(16).padStart(2, "0");
+const hexBytes = Array.from({ length: 256 }, (_, n) => n.toString(16).padStart(2, "0"));
+const hex2 = (n: number) => hexBytes[n & 0xff]!;
 
 type Slot = "regular" | "bold" | "italic" | "boldItalic" | "mono";
 
@@ -150,18 +155,27 @@ export function createFontSet(fonts: PdfFonts = {}): FontSet {
     return chain;
   };
 
-  const picks = new Map<string, FaceChoice>();
+  const pickers = new Map<string, (codePoint: number) => { choice: FaceChoice; advance: number }>();
   return {
     faces,
-    pick(style, codePoint) {
-      const key = `${+style.bold}${+style.italic}${+style.mono}:${codePoint}`;
-      let choice = picks.get(key);
-      if (!choice) {
+    pickerFor(style) {
+      const key = `${+style.bold}${+style.italic}${+style.mono}`;
+      let picker = pickers.get(key);
+      if (!picker) {
         const chain = chainFor(style);
-        choice = chain.find((entry) => hasGlyph(entry.face, codePoint)) ?? chain[0]!;
-        picks.set(key, choice);
+        const picks = new Map<number, { choice: FaceChoice; advance: number }>();
+        picker = (codePoint) => {
+          let pick = picks.get(codePoint);
+          if (!pick) {
+            const choice = chain.find((entry) => hasGlyph(entry.face, codePoint)) ?? chain[0]!;
+            pick = { choice, advance: advanceOf(choice.face, codePoint) };
+            picks.set(codePoint, pick);
+          }
+          return pick;
+        };
+        pickers.set(key, picker);
       }
-      return choice;
+      return picker;
     },
   };
 }

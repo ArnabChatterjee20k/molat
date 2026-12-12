@@ -1,0 +1,186 @@
+// Worst-case inputs (AGENTS.md, "Untrusted input"): each finishes within the time budget and fails, if at all,
+// with the package's own error. Errors are matched by name and code so these tests also run against older code.
+import { deflateSync } from "node:zlib";
+import { describe, expect, it } from "vitest";
+import type { Block } from "@molat/engine";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { exportPdf } from "../src/index.ts";
+import { parseTrueType } from "../src/fonts/truetype.ts";
+import { decodeImage, fromDataUrl } from "../src/image.ts";
+import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
+import { doc, image, li, p, quote, text, ul } from "./kit.ts";
+import { pageContents } from "./read-pdf.ts";
+
+/** Runs once to warm up, then times a second run. Errors are returned, not thrown. */
+async function timed<T>(run: () => Promise<T> | T): Promise<{ ms: number; result: T | unknown }> {
+  const attempt = async () => {
+    try {
+      return await run();
+    } catch (error) {
+      return error;
+    }
+  };
+  await attempt();
+  const start = performance.now();
+  const result = await attempt();
+  return { ms: performance.now() - start, result };
+}
+
+const nestedQuotes = (levels: number): Block => {
+  let block: Block = p(text("deep"));
+  for (let i = 0; i < levels; i++) block = quote(block);
+  return block;
+};
+
+const nestedLists = (levels: number): Block => {
+  let block: Block = p(text("deep"));
+  for (let i = 0; i < levels; i++) block = ul(li(block));
+  return block;
+};
+
+/** A PNG of the given size whose image data is `rows` bytes of zeros (each zero row is filter 0, all black). */
+function zeroPng(width: number, height: number, colorType: number, depth: number, rows: number): Uint8Array {
+  const chunk = (type: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length);
+    new DataView(out.buffer).setUint32(0, data.length);
+    for (let i = 0; i < 4; i++) out[4 + i] = type.charCodeAt(i);
+    out.set(data, 8);
+    return out;
+  };
+  const ihdr = new Uint8Array(13);
+  new DataView(ihdr.buffer).setUint32(0, width);
+  new DataView(ihdr.buffer).setUint32(4, height);
+  ihdr.set([depth, colorType, 0, 0, 0], 8);
+  const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", new Uint8Array(deflateSync(new Uint8Array(rows)))), chunk("IEND", new Uint8Array())];
+  const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+describe("worst-case input", () => {
+  it("lays out 300 KB of text with no break opportunity", async () => {
+    const { ms, result } = await timed(() => exportPdf(doc(p(text("x".repeat(300_000))))));
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses 20,000 nested quotes and 1,500 nested lists with a typed error, not a stack overflow", async () => {
+    for (const block of [nestedQuotes(20_000), nestedLists(1_500)]) {
+      const { ms, result } = await timed(() => exportPdf(doc(block)));
+      expect(result).toMatchObject({ name: "PdfExportError", code: "too_deep" });
+      expect(ms).toBeLessThan(timeBudgetMs());
+    }
+  });
+
+  it("lays out 99 nested quotes in linear time: indents and bars stop after 8 levels", async () => {
+    const { ms, result } = await timed(() => exportPdf(doc(...Array.from({ length: 40 }, () => nestedQuotes(99)))));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    const content = pageContents(result as Uint8Array)[0]!;
+    const firstLine = content.slice(0, content.indexOf(" Tj"));
+    expect(firstLine.match(/ 2\.5 w /g)).toHaveLength(8);
+    const [, x] = /1 0 0 1 ([\d.]+) [\d.]+ Tm/.exec(content)!;
+    expect(Number(x)).toBeCloseTo(54 + 8 * 14.3, 1);
+  });
+
+  it("refuses a document with too much text", async () => {
+    const big = Array.from({ length: 21 }, () => p(text("y".repeat(100_000))));
+    await expect(exportPdf(doc(...big))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+  });
+
+  it("stops inflating a small PNG whose data is far larger than its header says", async () => {
+    // 1 × 1 pixel, but about 200 KB of IDAT that inflates to 200 MB.
+    const bomb = zeroPng(1, 1, 2, 8, 200 * 1024 * 1024);
+    expect(bomb.length).toBeLessThan(300_000);
+    const { ms, result } = await timed(() => decodeImage(bomb));
+    expect(result).toBeNull();
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("decodes the largest PNG data allowed within the time budget, and leaves out larger ones", async () => {
+    // 3072 × 2730 RGBA is 33.5 MB of rows, just under the 36 MB limit; about 35 KB compressed.
+    const largest = zeroPng(3072, 2730, 6, 8, 2730 * (1 + 3072 * 4));
+    const { ms, result } = await timed(() => decodeImage(largest));
+    expect(result).toMatchObject({ width: 3072, height: 2730 });
+    expect(ms).toBeLessThan(timeBudgetMs());
+    // 16-bit RGBA doubles the bytes per pixel: 2048 × 2400 is 39 MB of rows, over the limit.
+    expect(await decodeImage(zeroPng(2048, 2400, 6, 16, 16))).toBeNull();
+  });
+
+  it("refuses a document whose PNGs add up to more pixels than one export decodes", async () => {
+    // Nine distinct 2048 × 2048 gray PNGs: 37.7 million pixels, over the 33.5 million budget.
+    const sources = Array.from({ length: 9 }, (_, i) => {
+      const png = zeroPng(2048, 2048, 0, 8, 2048 * 2049);
+      png[png.length - 13] = i; // keep the files distinct without changing what they decode to
+      return `data:image/png;base64,${Buffer.from(png).toString("base64")}`;
+    });
+    await expect(exportPdf(doc(...sources.map((src) => image(src, null))))).rejects.toMatchObject({ name: "PdfExportError", code: "too_large" });
+  });
+
+  it("refuses a document whose image files add up to more bytes than one export loads", async () => {
+    const shared = new Uint8Array(17 * 1024 * 1024);
+    const sources = Array.from({ length: 8 }, (_, i) => `https://img.example/${i}.png`);
+    await expect(exportPdf(doc(...sources.map((src) => image(src, null))), { loadImage: () => ({ bytes: shared, mime: "image/png" }) })).rejects.toMatchObject({
+      name: "PdfExportError",
+      code: "too_large",
+    });
+  });
+
+  it("reads a JPEG made of 300 KB of empty segments", async () => {
+    const segments = new Uint8Array(2 + 75_000 * 4);
+    segments.set([0xff, 0xd8]);
+    for (let i = 0; i < 75_000; i++) segments.set([0xff, 0xe1, 0x00, 0x02], 2 + i * 4);
+    const { ms, result } = await timed(() => decodeImage(segments));
+    expect(result).toBeNull();
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("reads a 300 KB data URL with no comma", async () => {
+    const { ms, result } = await timed(() => fromDataUrl(`data:${";a=b".repeat(75_000)}`));
+    expect(result).toBeNull();
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses a font whose character map overlaps itself, quickly", async () => {
+    const groups = Array.from({ length: 20_000 }, () => [0, 0x10ffff, 1] as const);
+    const font = buildTestFont({ name: "Overlap", glyphs: asciiGlyphs(), cmapGroups: groups });
+    const { ms, result } = await timed(() => parseTrueType(font, "fonts.regular"));
+    expect(result).toMatchObject({ name: "PdfFontError" });
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses a font whose loca points far outside glyf, or whose head is too short, before any allocation", async () => {
+    const font = buildTestFont({ name: "Bogus", glyphs: asciiGlyphs() });
+    const farLoca = patchTable(font, "loca", (view) => view.setUint32(5 * 4, 0xfffffff0));
+    await expect(exportPdf(doc(p(text("abc"))), { fonts: { regular: farLoca } })).rejects.toMatchObject({ name: "PdfFontError" });
+    const shortHead = patchDirectory(font, "head", 40);
+    await expect(exportPdf(doc(p(text("abc"))), { fonts: { regular: shortHead } })).rejects.toMatchObject({ name: "PdfFontError" });
+  });
+});
+
+/** A copy of the font with one table's bytes changed. */
+function patchTable(font: Uint8Array, tag: string, change: (view: DataView) => void): Uint8Array {
+  const copy = font.slice();
+  const { offset, length } = tableEntry(copy, tag);
+  change(new DataView(copy.buffer, offset, length));
+  return copy;
+}
+
+/** A copy of the font whose directory gives a table a different length. */
+function patchDirectory(font: Uint8Array, tag: string, length: number): Uint8Array {
+  const copy = font.slice();
+  new DataView(copy.buffer).setUint32(tableEntry(copy, tag).at + 12, length);
+  return copy;
+}
+
+function tableEntry(font: Uint8Array, tag: string): { at: number; offset: number; length: number } {
+  const view = new DataView(font.buffer);
+  for (let i = 0; i < view.getUint16(4); i++) {
+    const at = 12 + i * 16;
+    if (String.fromCharCode(...font.subarray(at, at + 4)) === tag) return { at, offset: view.getUint32(at + 8), length: view.getUint32(at + 12) };
+  }
+  throw new Error(`no ${tag}`);
+}

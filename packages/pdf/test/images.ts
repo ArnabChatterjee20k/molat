@@ -28,6 +28,8 @@ export function encodePng(spec: PngSpec): Uint8Array {
     : [[0, 0, 1, 1]];
   const raw: number[] = [];
   passes.forEach(([x0, y0, dx, dy], pass) => {
+    // Each pass is its own image: its first row has no row above.
+    let previous: number[] = [];
     for (let y = y0!; y < spec.height; y += dy!) {
       const bits: number[] = [];
       for (let x = x0!; x < spec.width; x += dx!) {
@@ -36,12 +38,30 @@ export function encodePng(spec: PngSpec): Uint8Array {
         }
       }
       if (bits.length === 0) continue;
-      // Each row uses a different filter, so the decoder's unfiltering is exercised too.
+      // Rows cycle through all five filter types, so the decoder's unfiltering is exercised too.
       const row: number[] = [];
       for (let i = 0; i < bits.length; i += 8) row.push(bits.slice(i, i + 8).reduce((byte, bit, k) => byte | (bit << (7 - k)), 0));
-      const filter = (y + pass) % 2 === 0 ? 0 : 1;
-      const bytesPerPixel = Math.max(1, (channels * spec.depth) / 8);
-      raw.push(filter, ...row.map((byte, i) => (filter === 1 ? (byte - (i >= bytesPerPixel ? row[i - bytesPerPixel]! : 0)) & 0xff : byte)));
+      const filter = (y + pass) % 5;
+      const bpp = Math.max(1, (channels * spec.depth) / 8);
+      const up = previous.length === row.length ? previous : row.map(() => 0);
+      const predict = (i: number): number => {
+        const left = i >= bpp ? row[i - bpp]! : 0;
+        const above = up[i]!;
+        const upLeft = i >= bpp ? up[i - bpp]! : 0;
+        if (filter === 1) return left;
+        if (filter === 2) return above;
+        if (filter === 3) return (left + above) >> 1;
+        if (filter === 4) {
+          const p = left + above - upLeft;
+          const pa = Math.abs(p - left);
+          const pb = Math.abs(p - above);
+          const pc = Math.abs(p - upLeft);
+          return pa <= pb && pa <= pc ? left : pb <= pc ? above : upLeft;
+        }
+        return 0;
+      };
+      raw.push(filter, ...row.map((byte, i) => (byte - predict(i)) & 0xff));
+      previous = row;
     }
   });
   const chunks = [chunk("IHDR", ihdr)];

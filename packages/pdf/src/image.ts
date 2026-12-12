@@ -47,6 +47,11 @@ export function fromDataUrl(src: string): ImageBytes | null {
   }
 }
 
+/** The largest PNG decoded, in pixels: 2^23, enough for a 4K screenshot. Larger PNGs are left out; JPEGs aren't decoded. */
+export const maxPixels = 8_388_608;
+/** The most bytes a PNG's image data may inflate to (a 4K RGBA screenshot is 33 MB). Larger PNGs are left out. */
+export const maxInflatedBytes = 36 * 1024 * 1024;
+
 /** Reads a PNG or JPEG by its signature (the MIME type is not trusted). Null for other formats or a broken file. */
 export async function decodeImage(bytes: Uint8Array): Promise<PdfImage | null> {
   try {
@@ -113,10 +118,13 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
   }
   const channels = ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 } as Record<number, number>)[colorType];
   if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth) || (colorType === 3 && !palette)) return null;
-  // Guard against a header that claims more pixels than any page could need.
-  if (width * height > 50_000_000) return null;
+  if (width * height > maxPixels) return null;
 
-  const raw = await inflate(concat(data));
+  // Each row is one filter byte plus the packed samples; Adam7's seven passes have fewer than 2 × height + 7 rows.
+  const expected = (interlace === 1 ? 2 * height + 7 : height) * (1 + Math.ceil((width * channels * depth) / 8));
+  if (expected > maxInflatedBytes) return null;
+  const raw = await inflate(concat(data), expected);
+  if (!raw) return null;
   const pixels = interlace === 1 ? deinterlace(raw, width, height, channels, depth) : unfilter(raw, width, height, channels, depth);
   if (!pixels) return null;
 
@@ -136,7 +144,27 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
   const scale = depth < 8 && colorType !== 3 ? 255 / ((1 << depth) - 1) : 1;
   const keyOf = (i: number) => (transparency && transparency.length >= i * 2 + 2 ? (transparency[i * 2]! << 8) | transparency[i * 2 + 1]! : -1);
   const fullKey = (row: Uint8Array, index: number) => (depth === 16 ? (row[index * 2]! << 8) | row[index * 2 + 1]! : sample(row, index));
-  for (let y = 0; y < height; y++) {
+  // 8- and 16-bit samples without a color key: tight loops, keeping the high byte of 16-bit samples.
+  if ((depth === 8 || depth === 16) && colorType !== 3 && !transparency) {
+    const step = depth / 8;
+    const colorChannels = colorType === 0 || colorType === 4 ? 1 : 3;
+    const hasAlpha = colorType === 4 || colorType === 6;
+    for (let y = 0; y < height; y++) {
+      const row = pixels[y]!;
+      const base = y * width;
+      if (step === 1 && !hasAlpha) {
+        samples.set(row, base * colorChannels);
+        continue;
+      }
+      for (let x = 0, from = 0, to = base * colorChannels; x < width; x++) {
+        for (let c = 0; c < colorChannels; c++, from += step) samples[to++] = row[from]!;
+        if (hasAlpha) {
+          alpha![base + x] = row[from]!;
+          from += step;
+        }
+      }
+    }
+  } else for (let y = 0; y < height; y++) {
     const row = pixels[y]!;
     for (let x = 0; x < width; x++) {
       const pixel = y * width + x;
@@ -159,38 +187,55 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
       }
     }
   }
-  if (alpha && alpha.every((value) => value === 255)) alpha = null;
+  if (alpha && isOpaque(alpha)) alpha = null;
   return { kind: "pixels", width, height, components, samples, alpha };
 }
 
-/** Reverses PNG row filters. Returns one byte array per row, or null when the data is cut short. */
+function isOpaque(alpha: Uint8Array): boolean {
+  for (let i = 0; i < alpha.length; i++) if (alpha[i] !== 255) return false;
+  return true;
+}
+
+/** Reverses PNG row filters in place. Returns one byte array per row, or null when the data is cut short. */
 function unfilter(raw: Uint8Array, width: number, height: number, channels: number, depth: number, start = 0): Uint8Array[] | null {
-  const bytesPerPixel = Math.max(1, (channels * depth) / 8);
+  const bpp = Math.max(1, (channels * depth) / 8);
   const stride = Math.ceil((width * channels * depth) / 8);
   const rows: Uint8Array[] = [];
-  let previous = new Uint8Array(stride);
+  let previous: Uint8Array = new Uint8Array(stride);
   let at = start;
   for (let y = 0; y < height; y++) {
     if (at + 1 + stride > raw.length) return null;
     const filter = raw[at]!;
-    const row = raw.slice(at + 1, at + 1 + stride);
+    const row = raw.subarray(at + 1, at + 1 + stride);
     at += 1 + stride;
-    for (let i = 0; i < stride; i++) {
-      const left = i >= bytesPerPixel ? row[i - bytesPerPixel]! : 0;
-      const up = previous[i]!;
-      const upLeft = i >= bytesPerPixel ? previous[i - bytesPerPixel]! : 0;
-      let add = 0;
-      if (filter === 1) add = left;
-      else if (filter === 2) add = up;
-      else if (filter === 3) add = (left + up) >> 1;
-      else if (filter === 4) {
-        const p = left + up - upLeft;
-        const pa = Math.abs(p - left);
-        const pb = Math.abs(p - up);
-        const pc = Math.abs(p - upLeft);
-        add = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
-      } else if (filter !== 0) return null;
-      row[i] = (row[i]! + add) & 0xff;
+    // One tight loop per filter type; this runs over every byte of the image.
+    switch (filter) {
+      case 0:
+        break;
+      case 1:
+        for (let i = bpp; i < stride; i++) row[i] = (row[i]! + row[i - bpp]!) & 0xff;
+        break;
+      case 2:
+        for (let i = 0; i < stride; i++) row[i] = (row[i]! + previous[i]!) & 0xff;
+        break;
+      case 3:
+        for (let i = 0; i < bpp; i++) row[i] = (row[i]! + (previous[i]! >> 1)) & 0xff;
+        for (let i = bpp; i < stride; i++) row[i] = (row[i]! + ((row[i - bpp]! + previous[i]!) >> 1)) & 0xff;
+        break;
+      case 4:
+        for (let i = 0; i < bpp; i++) row[i] = (row[i]! + previous[i]!) & 0xff;
+        for (let i = bpp; i < stride; i++) {
+          const left = row[i - bpp]!;
+          const up = previous[i]!;
+          const upLeft = previous[i - bpp]!;
+          const pa = Math.abs(up - upLeft);
+          const pb = Math.abs(left - upLeft);
+          const pc = Math.abs(left + up - 2 * upLeft);
+          row[i] = (row[i]! + (pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft)) & 0xff;
+        }
+        break;
+      default:
+        return null;
     }
     rows.push(row);
     previous = row;

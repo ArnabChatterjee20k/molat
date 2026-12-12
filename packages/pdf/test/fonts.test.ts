@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { exportPdf, PdfFontError } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
-import { bold, code, doc, italic, p, text } from "./kit.ts";
+import { bold, code, doc, h, italic, p, text } from "./kit.ts";
 import { latin1, rawObjects, readPdf } from "./read-pdf.ts";
 
 const latin = buildTestFont({
@@ -60,6 +60,20 @@ describe("fonts", () => {
     expect(embeddedFonts(bytes).map((font) => font.baseFont.slice(7)).sort()).toEqual(["TestSans", "TestWorld"]);
     const pdf = await readPdf(bytes);
     expect(pdf.text).toBe("Hi অআক 中文 😀");
+  });
+
+  it("leaves .notdef out of the ToUnicode map, so characters no font has don't all copy as the first one", async () => {
+    const bytes = await exportPdf(doc(p(text("a★b→c"))), { fonts: { regular: latin } });
+    const [font] = embeddedFonts(bytes);
+    expect(font!.toUnicode.split("endcodespacerange")[1]).not.toContain("<0000>");
+    expect((await readPdf(bytes)).text).not.toContain("★★");
+  });
+
+  it("titles an outline entry with the heading's own text, even when the heading wraps", async () => {
+    const title = "中文".repeat(40);
+    const pdf = await readPdf(await exportPdf(doc(h(1, text(title))), { fonts: { regular: latin, fallback: [bengaliAndCjk] } }));
+    expect(pdf.pageTexts[0]!.split("\n").length).toBeGreaterThan(1);
+    expect(pdf.outline[0]!.title).toBe(title);
   });
 
   it("fakes bold and italic from the regular font when those styles have no font", async () => {

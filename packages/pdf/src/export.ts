@@ -2,9 +2,9 @@
 import type { Block, Doc, Inline } from "@molat/engine";
 import { isSafeImageUrl, isTextRun } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
-import { decodeImage, fromDataUrl, type ImageBytes, type PdfImage } from "./image.ts";
+import { decodeImage, fromDataUrl, maxPixels, type ImageBytes, type PdfImage } from "./image.ts";
 import { layoutBlocks, type Fragment, type PlacedImageSource } from "./layout/blocks.ts";
-import { layoutLines } from "./layout/lines.ts";
+import { layoutLines, plainText } from "./layout/lines.ts";
 import { colors } from "./layout/paint.ts";
 import { paginate } from "./layout/pages.ts";
 import { writeDocument, type PageItem } from "./pdf/document.ts";
@@ -51,8 +51,28 @@ export interface PdfExportOptions {
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
 }
 
+/** Thrown for a document the export won't take on: nested too deep, or too much text. */
+export class PdfExportError extends Error {
+  override readonly name = "PdfExportError";
+  readonly code: "too_deep" | "too_large";
+  /** What the caller can do about it. */
+  readonly fix: string;
+
+  constructor(code: PdfExportError["code"], message: string, fix: string) {
+    super(message);
+    this.code = code;
+    this.fix = fix;
+  }
+}
+
+/** Blocks nested deeper than this are refused; layout recurses once per level. */
+export const maxBlockDepth = 100;
+/** Characters of text in one document, about 1,000 full pages. */
+export const maxTextLength = 2_000_000;
+
 /** Writes a Molat document as a PDF file. Runs in Node, Bun, browsers and workers. */
 export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promise<Uint8Array> {
+  checkSize(doc);
   const page = pageSizeOf(options.pageSize);
   const margins = marginsOf(options.margins, page);
   const fontSize = options.fontSize ?? 11;
@@ -131,54 +151,87 @@ function pageText(text: string, middle: number, column: { x: number; width: numb
   return { fragment, top: middle - line.height / 2, space: 0 };
 }
 
-function firstHeadingText(blocks: readonly Block[]): string | undefined {
-  for (const block of blocks) {
-    if (block.type === "heading") {
-      const text = plainText(block.content ?? []).trim();
-      if (text) return text;
+/** Walks the tree with an explicit stack, so a hostile document can't overflow the call stack before it is refused. */
+function checkSize(doc: Doc): void {
+  const stack: { blocks: readonly Block[]; depth: number }[] = [{ blocks: doc.blocks, depth: 1 }];
+  let length = 0;
+  while (stack.length > 0) {
+    const { blocks, depth } = stack.pop()!;
+    if (depth > maxBlockDepth) {
+      throw new PdfExportError("too_deep", `Blocks are nested more than ${maxBlockDepth} levels deep`, "Flatten the nesting before exporting.");
     }
-    if (block.children) {
-      const found = firstHeadingText(block.children);
-      if (found) return found;
+    for (const block of blocks) {
+      for (const inline of block.content ?? []) {
+        length += isTextRun(inline) ? inline.text.length : 1;
+      }
+      if (block.children) stack.push({ blocks: block.children, depth: depth + 1 });
+    }
+    if (length > maxTextLength) {
+      throw new PdfExportError("too_large", `The document has more than ${maxTextLength} characters of text`, "Export it in parts.");
     }
   }
-  return undefined;
 }
 
-function plainText(content: readonly Inline[]): string {
-  return content.map((inline) => (isTextRun(inline) ? inline.text : "")).join("");
+function firstHeadingText(blocks: readonly Block[]): string | undefined {
+  // Depth first, in document order, with an explicit stack.
+  const stack: Block[] = [...blocks].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (block.type === "heading") {
+      const text = plainText(block.content ?? []);
+      if (text) return text;
+    }
+    if (block.children) for (let k = block.children.length - 1; k >= 0; k--) stack.push(block.children[k]!);
+  }
+  return undefined;
 }
 
 /** How many images `loadImage` fetches at once. */
 const imageLoadConcurrency = 4;
 
+/** Image file bytes one export loads, in total. */
+export const maxImageBytes = 128 * 1024 * 1024;
+/** PNG pixels one export decodes, in total: four images at the per-image limit. */
+export const maxImagePixels = 4 * maxPixels;
+
 async function loadImages(
   blocks: readonly Block[],
   loadImage: NonNullable<PdfExportOptions["loadImage"]>,
 ): Promise<{ images: PdfImage[]; sources: Map<string, PlacedImageSource> }> {
+  // Depth first, in document order, with an explicit stack.
   const sources = new Set<string>();
-  const collect = (list: readonly Block[]) => {
-    for (const block of list) {
-      const src = block.type === "image" ? block.attrs?.src : undefined;
-      if (typeof src === "string" && src && isSafeImageUrl(src)) sources.add(src);
-      if (block.children) collect(block.children);
-    }
-  };
-  collect(blocks);
+  const stack: Block[] = [...blocks].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    const src = block.type === "image" ? block.attrs?.src : undefined;
+    if (typeof src === "string" && src && isSafeImageUrl(src)) sources.add(src);
+    if (block.children) for (let k = block.children.length - 1; k >= 0; k--) stack.push(block.children[k]!);
+  }
   const list = [...sources];
-  const decoded = await mapWithLimit(list, imageLoadConcurrency, async (src) => {
-    const bytes = await loadImage(src);
-    return bytes ? decodeImage(bytes.bytes) : null;
+  let loadedBytes = 0;
+  const loaded = await mapWithLimit(list, imageLoadConcurrency, async (src) => {
+    const image = await loadImage(src);
+    loadedBytes += image?.bytes.length ?? 0;
+    if (loadedBytes > maxImageBytes) {
+      throw new PdfExportError("too_large", `The document's images are larger than ${maxImageBytes} bytes in total`, "Use fewer or smaller images.");
+    }
+    return image;
   });
-  // Image numbers follow document order, whatever order the loads finished in.
+  // Decode one at a time, in document order, so only one image is being expanded at once.
   const images: PdfImage[] = [];
   const placed = new Map<string, PlacedImageSource>();
-  list.forEach((src, index) => {
-    const image = decoded[index];
-    if (!image) return;
+  let decodedPixels = 0;
+  for (const [index, src] of list.entries()) {
+    const bytes = loaded[index];
+    const image = bytes ? await decodeImage(bytes.bytes) : null;
+    if (!image) continue;
+    if (image.kind === "pixels") decodedPixels += image.width * image.height;
+    if (decodedPixels > maxImagePixels) {
+      throw new PdfExportError("too_large", `The document's PNG images have more than ${maxImagePixels} pixels in total`, "Use fewer or smaller images.");
+    }
     placed.set(src, { index: images.length, width: image.width, height: image.height });
     images.push(image);
-  });
+  }
   return { images, sources: placed };
 }
 
