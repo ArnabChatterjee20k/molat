@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync } from "fflate";
 import { exportDocx } from "../src/index.ts";
-import { doc, image, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
+import { doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
 
 describe("DOCX export", () => {
@@ -81,6 +81,14 @@ describe("DOCX export", () => {
     expect(peak).toBe(4);
     const media = unzipSync(file);
     sources.forEach((_, i) => expect(media[`word/media/image${i + 1}.png`]).toEqual(Uint8Array.of(i)));
+  });
+
+  it("writes links the engine refuses as plain text, with no relationship", async () => {
+    const parts = unzipText(await exportDocx(doc(p(text("bad", link("javascript:alert(1)")), text(" file", link("file:///etc/passwd")), text(" ok", link("https://example.com"))))));
+    const xml = parts["word/document.xml"]!;
+    expect(xml.match(/<w:hyperlink/g)).toHaveLength(1);
+    expect(xml).toContain('<w:t xml:space="preserve">bad</w:t>');
+    expect(parts["word/_rels/document.xml.rels"]).not.toMatch(/javascript|file:/);
   });
 
   it("scales images wider than the text column down to fit, keeping the aspect ratio", async () => {

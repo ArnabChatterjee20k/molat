@@ -1,6 +1,6 @@
 // .docx (WordprocessingML) → Molat Doc.
 import type { BlockId, Doc, Inline, JsonValue, Mark, TextRun } from "@molat/engine";
-import { isTextRun } from "@molat/engine";
+import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { childElements, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { mimeOfExtension, toDataUrl } from "../image.ts";
 import { readZip, ZipError } from "../zip.ts";
@@ -667,12 +667,9 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
   }
 }
 
-/** Leaves out link targets that run script when followed. */
+/** The link target if documents may link to it (the engine's rule); otherwise the text stays, without a link. */
 function safeHref(href: string | undefined): string | undefined {
-  if (href === undefined) return undefined;
-  // Browsers ignore tabs, newlines and leading control characters inside a scheme.
-  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(href.replace(/[\u0000-\u0020]/g, ""))?.[1]?.toLowerCase();
-  return scheme === "javascript" || scheme === "vbscript" || scheme === "data" ? undefined : href;
+  return href !== undefined && isSafeLinkUrl(href) ? href : undefined;
 }
 
 /** The target of a `HYPERLINK "url" \l "anchor"` field instruction. */

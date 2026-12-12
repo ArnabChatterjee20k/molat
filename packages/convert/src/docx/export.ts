@@ -1,7 +1,7 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun } from "@molat/engine";
+import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import {
@@ -311,9 +311,10 @@ function codeBlockXml(block: Block, place: Placement): string {
   return sdtXml(typeof language === "string" && language ? `${codeBlockTag}:${language}` : codeBlockTag, paragraph);
 }
 
+/** The run's link target, when documents may link to it; a refused link is written as plain text. */
 function linkHref(marks: readonly Mark[] | undefined): string | undefined {
   const href = marks?.find((mark) => mark.type === "link")?.attrs?.href;
-  return typeof href === "string" && href ? href : undefined;
+  return typeof href === "string" && href && isSafeLinkUrl(href) ? href : undefined;
 }
 
 function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {
@@ -366,7 +367,7 @@ function runPropsXml(marks: readonly Mark[]): string {
   const has = (type: string) => marks.some((mark) => mark.type === type);
   let props = "";
   if (has("code")) props += el("w:rStyle", { "w:val": styleIds.inlineCode });
-  else if (has("link")) props += el("w:rStyle", { "w:val": styleIds.hyperlink });
+  else if (linkHref(marks) !== undefined) props += el("w:rStyle", { "w:val": styleIds.hyperlink });
   if (has("bold")) props += el("w:b");
   if (has("italic")) props += el("w:i");
   if (has("strike")) props += el("w:strike");

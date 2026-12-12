@@ -376,12 +376,12 @@ describe("DOCX import of untrusted or damaged files", () => {
     expect(withoutIds(await importDocx(file, { uploadImage: () => "stored" }))).toEqual([{ type: "image", attrs: { src: "stored", alt: null, width: 1, height: 1 } }]);
   });
 
-  it("drops link targets that run script", async () => {
+  it("keeps only link targets the engine allows, and the text of the others", async () => {
     const file = buildDocx({
-      body: `<w:p><w:hyperlink r:id="rJs"><w:r><w:t>a</w:t></w:r></w:hyperlink><w:fldSimple w:instr=' HYPERLINK " java\tscript:alert(1)" '><w:r><w:t>b</w:t></w:r></w:fldSimple><w:hyperlink r:id="rOk"><w:r><w:t>c</w:t></w:r></w:hyperlink></w:p>`,
-      rels: { rJs: ["hyperlink", "JavaScript:alert(1)", true], rOk: ["hyperlink", "mailto:a@example.com", true] },
+      body: `<w:p><w:hyperlink r:id="rJs"><w:r><w:t>a</w:t></w:r></w:hyperlink><w:fldSimple w:instr=' HYPERLINK " java\tscript:alert(1)" '><w:r><w:t>b</w:t></w:r></w:fldSimple><w:hyperlink r:id="rFile"><w:r><w:t>d</w:t></w:r></w:hyperlink><w:hyperlink r:id="rOk"><w:r><w:t>c</w:t></w:r></w:hyperlink></w:p>`,
+      rels: { rJs: ["hyperlink", "JavaScript:alert(1)", true], rFile: ["hyperlink", "file:///C:/secret.docx", true], rOk: ["hyperlink", "mailto:a@example.com", true] },
     });
-    expect(withoutIds(await importDocx(file))).toEqual([{ type: "paragraph", content: [{ text: "ab" }, { text: "c", marks: [{ type: "link", attrs: { href: "mailto:a@example.com" } }] }] }]);
+    expect(withoutIds(await importDocx(file))).toEqual([{ type: "paragraph", content: [{ text: "abd" }, { text: "c", marks: [{ type: "link", attrs: { href: "mailto:a@example.com" } }] }] }]);
   });
 
   it("reads a malformed list level as level 0", async () => {
