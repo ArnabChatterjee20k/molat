@@ -22,7 +22,7 @@ export type TabMessage =
   /** A tab that just opened asks the others for whatever its state vector lacks. */
   | { type: "sync-request"; tabId: string; stateVector: Uint8Array }
   /** The answer: what the requester lacks, and the replier's state vector so the requester can send back what it lacks. */
-  | { type: "sync-reply"; to: string; update: Uint8Array; stateVector: Uint8Array }
+  | { type: "sync-reply"; to: string; update: Uint8Array; stateVector: Uint8Array; appliedEdits?: [string, number][] }
   /** Presence. `isFromTab` is true for a tab's own state, false for presence relayed from the server. */
   | { type: "awareness"; update: Uint8Array; isFromTab: boolean }
   | { type: "sync-state"; state: SharedSyncState }
@@ -41,6 +41,14 @@ function isBytes(value: unknown): value is Uint8Array {
 
 function isTabId(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= 64;
+}
+
+function isAppliedEdits(value: unknown): value is [string, number][] {
+  return (
+    Array.isArray(value) &&
+    value.length <= maxReportedTabs &&
+    value.every((entry: unknown) => Array.isArray(entry) && entry.length === 2 && isTabId(entry[0]) && isCount(entry[1]))
+  );
 }
 
 function isCount(value: unknown): value is number {
@@ -62,7 +70,12 @@ export function isTabMessage(value: unknown): value is TabMessage {
     case "sync-request":
       return typeof message.tabId === "string" && isBytes(message.stateVector);
     case "sync-reply":
-      return typeof message.to === "string" && isBytes(message.update) && isBytes(message.stateVector);
+      return (
+        typeof message.to === "string" &&
+        isBytes(message.update) &&
+        isBytes(message.stateVector) &&
+        (message.appliedEdits === undefined || isAppliedEdits(message.appliedEdits))
+      );
     case "awareness":
       return isBytes(message.update) && typeof message.isFromTab === "boolean";
     case "sync-state": {
@@ -73,11 +86,7 @@ export function isTabMessage(value: unknown): value is TabMessage {
         connectionStates.has(state.connection) &&
         isCount(state.pendingChanges) &&
         (state.lastSyncedAt === null || isCount(state.lastSyncedAt)) &&
-        Array.isArray(state.appliedEdits) &&
-        state.appliedEdits.length <= maxReportedTabs &&
-        state.appliedEdits.every(
-          (entry: unknown) => Array.isArray(entry) && entry.length === 2 && isTabId(entry[0]) && isCount(entry[1]),
-        )
+        isAppliedEdits(state.appliedEdits)
       );
     }
     case "sync-state-request":

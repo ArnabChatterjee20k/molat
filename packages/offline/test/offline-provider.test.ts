@@ -458,6 +458,25 @@ describe("OfflineProvider", () => {
     expect(seen.slice(0, firstSynced).every((entry) => !entry.startsWith("synced"))).toBe(true);
   });
 
+  it("clears a follower's pending count after the leader hands over to a tab that opened later", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const first = open({ ...setup, url: server.url });
+    await waitFor(() => first.isLeader && first.status === "synced", "first tab leads");
+    // This follower never gets the lock, so the connection passes to the third tab.
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url: server.url, platform: { locks: neverGranted } });
+    await waitFor(() => follower.status === "synced", "follower synced");
+    type(follower, "typed before the third tab opened");
+    await waitFor(() => follower.status === "synced" && follower.pendingChanges === 0, "follower synced again");
+    // A third tab gets the follower's edit through the open handshake, then takes over the connection.
+    const third = open({ ...setup, url: server.url });
+    await waitFor(() => text(third.doc) === "typed before the third tab opened", "the third tab to load the edit");
+    await closeProvider(first);
+    await waitFor(() => third.isLeader && third.status === "synced", "the third tab leads");
+    await waitFor(() => follower.status === "synced" && follower.pendingChanges === 0, "the follower to stay synced", 2_000);
+  });
+
   it("refuses to clear a local copy with unconfirmed edits unless forced", async () => {
     const setup = newSetup();
     const port = await unusedPort();

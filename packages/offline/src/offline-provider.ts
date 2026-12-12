@@ -347,12 +347,22 @@ export class OfflineProvider {
           to: message.tabId,
           update: Y.encodeStateAsUpdate(this.doc, readStateVector(message.stateVector)),
           stateVector: Y.encodeStateVector(this.doc),
+          // The update holds every edit this tab applied, so the new tab has applied them too.
+          appliedEdits: this.appliedEditsReport(),
         });
         break;
       case "sync-reply":
         if (message.to !== this.tabId) break;
         applyRemoteUpdate(this.doc, message.update, tabEditOrigin);
-        this.channel?.post({ type: "update", update: Y.encodeStateAsUpdate(this.doc, readStateVector(message.stateVector)), isEdit: true });
+        for (const [tabId, editNumber] of message.appliedEdits ?? []) this.noteAppliedEdit(tabId, editNumber);
+        // What the replier lacks, which includes every edit of this tab so far.
+        this.channel?.post({
+          type: "update",
+          update: Y.encodeStateAsUpdate(this.doc, readStateVector(message.stateVector)),
+          isEdit: true,
+          from: this.tabId,
+          editNumber: this.ownEditCount,
+        });
         break;
       case "awareness":
         // Checked first: a malformed or too deeply nested state throws here, before anything is applied.
@@ -438,7 +448,7 @@ export class OfflineProvider {
 
   /** Every tab notes the last edit it applied from each tab, so whichever leads can report it. */
   private noteAppliedEdit(tabId: string, editNumber: number): void {
-    if (editNumber <= (this.appliedEditsByTab.get(tabId) ?? 0)) return;
+    if (tabId === this.tabId || editNumber <= (this.appliedEditsByTab.get(tabId) ?? 0)) return;
     this.appliedEditsByTab.delete(tabId);
     this.appliedEditsByTab.set(tabId, editNumber);
     // Keep the most recently heard tabs; a dropped tab over-reports its pending edits, never under-reports.
@@ -447,6 +457,11 @@ export class OfflineProvider {
       this.appliedEditsByTab.delete(this.appliedEditsByTab.keys().next().value!);
     }
     this.scheduleStateBroadcast();
+  }
+
+  /** The last edit this tab applied from each tab, its own included. */
+  private appliedEditsReport(): [string, number][] {
+    return [...this.appliedEditsByTab, [this.tabId, this.ownEditCount]];
   }
 
   /** Broadcasts the leader's state once per tick, however many changes happen in it. */
@@ -475,7 +490,7 @@ export class OfflineProvider {
         connection: this.connection?.currentState ?? "closed",
         pendingChanges: this.pendingChanges,
         lastSyncedAt: this.lastSyncedAt,
-        appliedEdits: [...this.appliedEditsByTab, [this.tabId, this.ownEditCount]],
+        appliedEdits: this.appliedEditsReport(),
       },
     });
   }
