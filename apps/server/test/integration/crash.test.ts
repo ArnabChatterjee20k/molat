@@ -133,8 +133,8 @@ describe.skipIf(!databaseUrl)("a confirmed edit survives the server being killed
     const editor = connect(base, documentId, "alice", [subprotocol, savedSubprotocol]);
     await editor.synced;
     for (let i = 0; i < 5; i++) editor.doc.getText("body").insert(editor.doc.getText("body").length, `${i}`);
-    // Each local Yjs update is one sync update message; the saved count covers all five.
-    await saved(editor, 5);
+    // The count covers every sync update message the client sent: its step 2 in the handshake, then one per edit.
+    await saved(editor, 6);
     await kill(child);
     expect(await bodyAfterRestart(documentId)).toBe("01234");
   });
