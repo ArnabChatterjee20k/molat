@@ -47,12 +47,18 @@ TypeScript is strict, and imports use `.ts` extensions. Each package's `exports`
 
 Documents, pastes, uploads, URLs, fetched pages and agent requests can come from anyone. Code that reads them must hold up against hostile input, not only typical input.
 
-- **Bounded work.** Every parser, scanner and decoder runs in time and memory linear in its input, with a size cap. Watch for regexes that rescan from every start (`/<!--[\s\S]*?-->/` on text with no closing tag), parsers that are quadratic on unmatched delimiters, and recursion on nesting depth. Prefer one `indexOf` scan or an explicit stack.
-- **Prove it with a test.** For each reader of untrusted text, add a test that feeds about 1 MB of the worst case you can think of (repeated openers, unmatched delimiters, deep nesting) and asserts it finishes in under a second and returns an error instead of throwing.
-- **Decompression is bounded per entry and in total**, and stops as soon as output passes what was declared.
-- **Links and images go through `isSafeLinkUrl` / `isSafeImageUrl`** from `@molat/engine`, in readers, writers and renderers, with character references decoded first.
+- **Bounded work.** Every parser, scanner and decoder runs in time and memory linear in its input, with a size cap. Common traps:
+  - a lazy regex that runs to a closing tag (`/<!--[\s\S]*?-->/g`) on text with many openers and no closer rescans to the end from every opener;
+  - an `indexOf` loop does the same unless it stops at the first missing closer;
+  - parsers that are quadratic on unmatched delimiters (`*`, `_`, `[`): pre-scan and cap them before parsing;
+  - recursion on nesting depth: use an explicit stack and cap the depth (`too_deep`).
+- **Prove it with a test.** For each reader of untrusted text, feed a few hundred KB of the worst case you can think of (repeated openers, unmatched delimiters, deep nesting). Time it after one warm-up run against `timeBudgetMs()` from `test-support/time-budget.ts` (500 ms in CI, 2000 ms locally). It must finish within budget and fail with the package's own error, never an unexpected throw such as a stack overflow, a stray `TypeError` or running out of memory.
+- **Archives:** cap the number of entries and the total and per-entry output, stop decompressing as soon as output passes what was declared, and read the archive index exactly the way the decompressor does.
+- **XML:** refuse or skip `DOCTYPE`, and never expand custom or external entities.
+- **JSON** that arrives over REST, MCP or sync: cap size and nesting depth before using it.
+- **Links and images** go through `isSafeLinkUrl` / `isSafeImageUrl` from `@molat/engine`, in readers, writers and renderers, with character references decoded first.
 - **Plain objects are not maps.** Look up names that come from input (part names, attribute names, ids) in a `Map` or `Object.create(null)`, so `constructor` or `__proto__` can't resolve to a built-in.
-- **Server-side fetches** of user-supplied URLs resolve DNS themselves, refuse private, loopback, link-local and metadata addresses, connect to the address they checked, and re-check every redirect.
+- **Server-side fetches** of user-supplied URLs use one shared fetcher (`fetchPublic` in `@molat/embeds`, once it lands). It allows only http and https without credentials, on ports 80 and 443; resolves DNS itself and requires every resolved address to be public (no private, loopback, link-local, CGNAT, multicast, reserved, `0.0.0.0/8` or metadata addresses, including IPv4 written in IPv6 form); connects to the address it checked; re-checks every redirect; and enforces a deadline and a body size cap.
 
 ## Naming
 
