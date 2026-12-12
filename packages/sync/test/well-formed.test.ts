@@ -60,3 +60,14 @@ describe("lone surrogates", () => {
     expect(b.doc.blocks).toStrictEqual([{ id: "x�", type: "paragraph", content: [{ text: "kept" }] }]);
   });
 });
+
+describe("lone surrogates in the writer's own ids", () => {
+  it("isShown and anchorPoint find the block the writer named", () => {
+    const { net, a, b } = pair();
+    a.edit([insert({ id: `x${lone}`, type: "paragraph", content: [{ text: "hello" }] })]);
+    net.settle();
+    expect(a.binding.isShown(`x${lone}`)).toBe(true);
+    const anchor = a.binding.anchorPoint({ blockId: `x${lone}`, offset: 3 });
+    expect(b.binding.resolveAnchor(JSON.parse(JSON.stringify(anchor)))).toEqual({ blockId: "x�", offset: 3 });
+  });
+});

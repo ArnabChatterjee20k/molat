@@ -29,7 +29,7 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { readPeerAttrs, wellFormedOperation } from "./peer-json.ts";
+import { readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
@@ -944,13 +944,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Anchors for presence -----------------------------------------------------------------
 
   const anchorPoint = (point: Point): unknown => {
-    const found = shownParent.has(point.blockId) ? segmentOf(point.blockId) : undefined;
+    const blockId = wellFormed(point.blockId);
+    const found = shownParent.has(blockId) ? segmentOf(blockId) : undefined;
     let position: unknown = null;
     if (found !== undefined) {
       const index = found.shared.segments.indexIn(found.segment, Math.min(Math.max(point.offset, 0), found.segment.length));
       position = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(found.shared.text, index));
     }
-    const anchor: Anchor = { blockId: point.blockId, offset: point.offset, position };
+    const anchor: Anchor = { blockId, offset: point.offset, position };
     return anchor;
   };
 
@@ -987,7 +988,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     applyOperations,
     anchorPoint,
     resolveAnchor,
-    isShown: (id) => shownParent.has(id),
+    isShown: (id) => shownParent.has(wellFormed(id)),
     destroy: () => {
       entries.unobserveDeep(entriesObserver);
       textsMap.unobserveDeep(textsObserver);
