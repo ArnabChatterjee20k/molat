@@ -162,7 +162,10 @@ gets `set_block` plus a full text replace for that block.
 - Intent assumes each replica's updates arrive in the order it sent them, as over one connection.
   Yjs deletions carry no dependencies, so a network that reorders one sender's updates can show a
   split made after a merge before that merge; a merge done in that state copies text and can put
-  the split-off text out of reading order. Replicas still converge.
+  the split-off text out of reading order, and like any copying merge it can lose text typed into
+  the merged block at the same time. Replicas still converge. One relay that holds the whole document
+  and forwards each client's updates in order (a star, as apps/server) guarantees the order; peers that
+  forward each other's updates (mesh setups) do not.
 - A split-off block shares the original's key, so a concurrent insert between them makes the next
   local insert re-key that run; if a peer splits one of them at the same time, its new block can
   sort by key rather than by text.

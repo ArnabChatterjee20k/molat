@@ -441,9 +441,11 @@ describe("a split delivered before the merge it was made after", () => {
     r1.edit([{ type: "split_block", blockId: "p0", offset: 9, newBlockId: "n0" }]);
     r0.edit([{ type: "insert_inline", blockId: "p0", offset: 0, inlines: [{ text: "DC" }] }]);
     // r1's split reaches r0 first, or (in order) r1's merge does.
-    net.deliver(net.inFlight.findIndex((m) => m.to === r0 && (inOrder ? m === net.inFlight.find((n) => n.to === r0) : m === net.inFlight.filter((n) => n.to === r0).at(-1))));
-    if (editorDoc(r0).blocks.some((block) => block.id === "p1")) r0.edit([{ type: "merge_block", blockId: "p2", intoBlockId: "p1" }]);
-    else r0.edit([{ type: "merge_block", blockId: "p2", intoBlockId: "p0" }]);
+    const toR0 = net.inFlight.filter((message) => message.to === r0);
+    net.deliver(net.inFlight.indexOf((inOrder ? toR0[0] : toR0.at(-1))!));
+    // In order r0 has the merge, so p1 is gone; out of order it has only the split, so p1 is still shown.
+    expect(editorDoc(r0).blocks.some((block) => block.id === "p1")).toBe(!inOrder);
+    r0.edit([{ type: "merge_block", blockId: "p2", intoBlockId: inOrder ? "p0" : "p1" }]);
     net.settle();
     const doc = storedDoc(r0);
     for (const replica of [r0, r1]) {
@@ -457,7 +459,8 @@ describe("a split delivered before the merge it was made after", () => {
     expect(setup(true)).toBe("DCabcdefghijklmnopXqrstuvwx");
   });
 
-  it("out of order: replicas converge and every character survives once", () => {
-    expect([...setup(false)].sort().join("")).toBe([..."DCabcdefghijklmnopXqrstuvwx"].sort().join(""));
+  it("out of order: replicas converge and every character survives once, out of reading order", () => {
+    // The documented limit: r0's merge of p2 into p1 copies text past n0. If this changes, update LAYOUT.md.
+    expect(setup(false)).toBe("DCabcdefghiXqrstuvwxjklmnop");
   });
 });

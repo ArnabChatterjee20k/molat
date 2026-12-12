@@ -454,7 +454,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /**
    * Deletes a text block's content. Its boundary and end markers stay, so text typed into it
    * concurrently stays hidden, and a concurrent merge of it into the block before still leaves
-   * the result this block's end marker after the merged content.
+   * this block's end marker after the merged content.
    */
   const clearText = (id: BlockId): void => {
     const found = segmentOf(id);
