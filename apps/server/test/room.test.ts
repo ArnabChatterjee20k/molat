@@ -10,7 +10,19 @@ import { closeCode, messageType, Room, type Peer } from "../src/room.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createMemoryStore } from "./collab-client.ts";
 
-const options = { flushIntervalMs: 0, compactAfterUpdates: 1000 };
+const options = { flushIntervalMs: 0, compactAfterUpdates: 1000, encodeIntervalMs: 0 };
+
+/** Lets sync requests waiting for the room's next encode be answered. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+/** Applies every sync message a peer received from index `from` on: a step 2 and the updates sent after it. */
+function applyReplies(peer: { sent: Uint8Array[] }, from: number, doc: Y.Doc): void {
+  for (const message of peer.sent.slice(from)) {
+    const decoder = decoding.createDecoder(message);
+    if (decoding.readVarUint(decoder) !== messageType.sync) continue;
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), doc, null);
+  }
+}
 
 function fakePeer(access: Access, actor = "alice") {
   const peer = {
@@ -270,6 +282,7 @@ describe("Room", () => {
     const encodesBefore = metrics.syncReplyEncodes;
     // A new client (empty state vector), many times: one encode, every reply charged by its bytes.
     for (let i = 0; i < 5; i++) room.receive(viewer, stepOne(Y.encodeStateVector(new Y.Doc())));
+    await settle();
     expect(metrics.syncReplyEncodes - encodesBefore).toBe(1);
     expect(charged).toHaveLength(5);
     expect(computations).toBe(0);
@@ -286,12 +299,11 @@ describe("Room", () => {
     viewer.sent.length = 0;
     room.receive(viewer, stepOne(inSync));
     room.receive(viewer, stepOne(inSync));
+    await settle();
     expect(computations).toBe(0);
     const replica = new Y.Doc();
     Y.applyUpdate(replica, state);
-    const decoder = decoding.createDecoder(viewer.sent.at(-1)!);
-    decoding.readVarUint(decoder);
-    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    applyReplies(viewer, 0, replica);
     expect(replica.getText("body").toString()).toBe("1 hello world");
 
     // A client older than the recent edits needs a computed reply: the first is computed, the second (past the
@@ -305,16 +317,17 @@ describe("Room", () => {
       encoding.writeVarUint(staleVector, clock);
     }
     room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
+    await settle();
     expect(viewer.closedWith).toBeNull();
     const encodes = metrics.syncReplyEncodes;
+    const mark = viewer.sent.length;
     room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
     expect(viewer.closedWith).toBeNull();
     expect(metrics.limitsHit.get("sync-requests")).toBe(1);
-    expect(metrics.syncReplyEncodes).toBe(encodes); // the full state, already cached for the new client above
+    // Past the budget: the full state, kept from the new client's request above, plus the update since it.
+    expect(metrics.syncReplyEncodes).toBe(encodes);
     const fallback = new Y.Doc();
-    const reply = decoding.createDecoder(viewer.sent.at(-1)!);
-    decoding.readVarUint(reply);
-    syncProtocol.readSyncMessage(reply, encoding.createEncoder(), fallback, null);
+    applyReplies(viewer, mark, fallback);
     expect(fallback.getText("body").toString()).toBe("1 hello world");
   });
 
@@ -342,11 +355,11 @@ describe("Room", () => {
     encoding.writeVarUint(encoder, messageType.sync);
     encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
     encoding.writeVarUint8Array(encoder, behind);
+    const mark = viewer.sent.length;
     room.receive(viewer, encoding.toUint8Array(encoder));
+    await settle();
     expect(computations).toBe(0);
-    const decoder = decoding.createDecoder(viewer.sent.at(-1)!);
-    decoding.readVarUint(decoder);
-    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    applyReplies(viewer, mark, replica);
     expect(replica.getText("body").length).toBe(301);
   });
 
@@ -385,6 +398,7 @@ describe("Room", () => {
     };
     const inSync = stepOne(Y.encodeStateVector(local));
     room.receive(viewer, inSync);
+    await settle();
     const started = performance.now();
     for (let i = 0; i < 500; i++) room.receive(viewer, inSync);
     expect(performance.now() - started).toBeLessThan(timeBudgetMs());
@@ -400,9 +414,9 @@ describe("Room", () => {
     expect(viewer.closedWith).toBeNull();
     const replica = new Y.Doc();
     Y.applyUpdate(replica, behindState);
-    const decoder = decoding.createDecoder(viewer.sent.at(-1)!);
-    decoding.readVarUint(decoder);
-    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    const mark = viewer.sent.length;
+    room.receive(viewer, stepOne(behind));
+    applyReplies(viewer, mark, replica);
     expect(replica.getText("body").toString()).toBe(local.getText("body").toString());
   });
 
@@ -431,19 +445,20 @@ describe("Room", () => {
       room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
       room.receive(editor, stepOne());
     }
+    await settle();
     expect(metrics.syncReplyEncodes - encodes).toBe(1);
     // A deletion changes the delete set, so the next reply is encoded again, and still carries it.
     before = Y.encodeStateVector(local);
     const beforeDeletion = Y.encodeStateAsUpdate(local);
     local.getText("body").delete(0, 1);
     room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    const mark = editor.sent.length;
     room.receive(editor, stepOne());
+    await settle();
     expect(metrics.syncReplyEncodes - encodes).toBe(2);
     const replica = new Y.Doc();
     Y.applyUpdate(replica, beforeDeletion);
-    const decoder = decoding.createDecoder(editor.sent.at(-1)!);
-    decoding.readVarUint(decoder);
-    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    applyReplies(editor, mark, replica);
     expect(replica.getText("body").toString()).toBe(local.getText("body").toString());
   });
 

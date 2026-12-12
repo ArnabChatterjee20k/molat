@@ -22,6 +22,8 @@ export interface Config {
   byteRate: Rate;
   maxConnectionsPerActor: number;
   syncRequestRate: Rate;
+  encodeIntervalMs: number;
+  roomIdleMs: number;
   /** When set, /metrics asks for it as a bearer token. */
   metricsToken: string | undefined;
   /** Accept the deprecated `?token=` query parameter. */
@@ -125,6 +127,8 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       perSecond: integer("MOLAT_SYNC_REQUESTS_PER_MINUTE", defaultLimits.syncRequestRate.perSecond * 60, 1) / 60,
       burst: integer("MOLAT_SYNC_REQUEST_BURST", defaultLimits.syncRequestRate.burst, 1),
     },
+    encodeIntervalMs: integer("MOLAT_ENCODE_INTERVAL_MS", 250, 0, 60_000),
+    roomIdleMs: integer("MOLAT_ROOM_IDLE_MS", 5000, 0, 60 * 60 * 1000),
     metricsToken,
     acceptQueryToken: acceptQueryToken !== "false",
     reauthorizeIntervalMs,

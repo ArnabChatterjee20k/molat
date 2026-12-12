@@ -38,6 +38,8 @@ const server = createCollabServer({
   byteRate: config.byteRate,
   maxConnectionsPerActor: config.maxConnectionsPerActor,
   syncRequestRate: config.syncRequestRate,
+  encodeIntervalMs: config.encodeIntervalMs,
+  roomIdleMs: config.roomIdleMs,
   ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
   acceptQueryToken: config.acceptQueryToken,
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,

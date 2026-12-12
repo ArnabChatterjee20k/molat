@@ -31,6 +31,13 @@ export interface CollabServerOptions extends RoomOptions {
   syncRequestRate?: Rate;
   /** The same per document, across actors. Default `defaultLimits.roomSyncRequestRate`. */
   roomSyncRequestRate?: Rate;
+  /** Shortest time between two encodes of a whole document for sync replies, per document. Default 250 ms. */
+  encodeIntervalMs?: number;
+  /**
+   * How long a document stays loaded after its last connection leaves, so reconnecting doesn't reload it (an
+   * O(document) read and decode) each time. 0 closes it at once. Default 5 s.
+   */
+  roomIdleMs?: number;
   /** Open connections one actor may hold on this server. Past it a new one is closed with 4429. */
   maxConnectionsPerActor?: number;
   /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
@@ -92,6 +99,8 @@ interface RoomEntry {
   readonly documentId: string;
   readonly room: Promise<Room>;
   holders: number;
+  /** Set while the room has no connection: it closes when this fires, unless a connection comes back first. */
+  idleTimer?: NodeJS.Timeout;
 }
 
 const serverRestartCode = 1012;
@@ -114,23 +123,26 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     compactAfterUpdates: options.compactAfterUpdates,
     maxDocumentBytes: options.maxDocumentBytes ?? defaultLimits.maxDocumentBytes,
     syncRequestRate: options.roomSyncRequestRate ?? defaultLimits.roomSyncRequestRate,
+    ...(options.encodeIntervalMs === undefined ? {} : { encodeIntervalMs: options.encodeIntervalMs }),
   };
   const messageRate = options.messageRate ?? defaultLimits.messageRate;
   const byteRate = options.byteRate ?? defaultLimits.byteRate;
   const maxConnectionsPerActor = options.maxConnectionsPerActor ?? defaultLimits.maxConnectionsPerActor;
   const syncRequestRate = options.syncRequestRate ?? defaultLimits.syncRequestRate;
+  const roomIdleMs = options.roomIdleMs ?? 5000;
   if (byteRate.burst < maxMessageBytes) {
     throw new Error(`byteRate.burst (${byteRate.burst}) must be at least maxMessageBytes (${maxMessageBytes}), or the largest messages are always refused`);
   }
   const metricsToken = options.metricsToken ? Buffer.from(options.metricsToken) : undefined;
   /**
-   * Per actor, across documents: its open connections, and its budget of computed sync replies, which a reconnect
-   * doesn't refill. An entry goes once the actor has no connection and its budget is full again.
+   * Per actor, across documents: its open connections, its budget of computed sync replies, and the bytes of the
+   * replies it asked for, which a reconnect doesn't refill. An entry goes once the actor has no connection and both
+   * budgets are full again.
    */
-  const actors = new Map<string, { connections: number; syncRequests: TokenBucket }>();
+  const actors = new Map<string, { connections: number; syncRequests: TokenBucket; replyBytes: TokenBucket }>();
   const forgetActor = (actor: string) => {
     const state = actors.get(actor);
-    if (state && state.connections === 0 && state.syncRequests.isFull()) actors.delete(actor);
+    if (state && state.connections === 0 && state.syncRequests.isFull() && state.replyBytes.isFull()) actors.delete(actor);
   };
   const acceptQueryToken = options.acceptQueryToken ?? true;
   const reauthorizeIntervalMs = options.reauthorizeIntervalMs ?? 60_000;
@@ -240,14 +252,17 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     // Counted here, in the same tick the socket opens, so two upgrades can't both slip under the cap.
     const { actor } = authorization;
     let actorState = actors.get(actor);
-    if (!actorState) actors.set(actor, (actorState = { connections: 0, syncRequests: new TokenBucket(syncRequestRate) }));
+    if (!actorState) {
+      actorState = { connections: 0, syncRequests: new TokenBucket(syncRequestRate), replyBytes: new TokenBucket(byteRate) };
+      actors.set(actor, actorState);
+    }
     if (actorState.connections >= maxConnectionsPerActor) {
       countLimitHit(metrics, "connections-per-actor");
       metrics.connectionsRefused += 1;
       return ws.close(closeCode.rateLimited, "too many connections");
     }
     actorState.connections += 1;
-    const { syncRequests } = actorState;
+    const { syncRequests, replyBytes } = actorState;
     const messages = new TokenBucket(messageRate);
     const bytes = new TokenBucket(byteRate);
     connections.add(ws);
@@ -285,7 +300,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       close: closeConnection,
       takeSyncComputation: () => syncRequests.take(1),
       // Capped at the burst, so a full bucket always lets one reply through, however large the document.
-      takeReplyBytes: (size) => bytes.take(Math.min(size, byteRate.burst)),
+      takeReplyBytes: (size) => replyBytes.take(Math.min(size, byteRate.burst)),
     };
     const expire = () => closeConnection(closeCode.authorizationExpired, "authorization expired");
     let stopExpiryTimer = onExpiry(current, expire);
@@ -406,6 +421,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     const existing = rooms.get(documentId);
     if (existing) {
       existing.holders += 1;
+      clearTimeout(existing.idleTimer);
+      existing.idleTimer = undefined;
       return existing;
     }
     const previousClose = closingRooms.get(documentId)?.done ?? Promise.resolve();
@@ -424,8 +441,15 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   function releaseRoom(entry: RoomEntry): void {
     entry.holders -= 1;
     if (entry.holders > 0 || rooms.get(entry.documentId) !== entry) return;
-    rooms.delete(entry.documentId);
-    closeRoom(entry);
+    const close = () => {
+      entry.idleTimer = undefined;
+      if (entry.holders > 0 || rooms.get(entry.documentId) !== entry) return;
+      rooms.delete(entry.documentId);
+      void closeRoom(entry);
+    };
+    if (roomIdleMs === 0) return close();
+    entry.idleTimer = setTimeout(close, roomIdleMs);
+    entry.idleTimer.unref();
   }
 
   function closeRoom(entry: RoomEntry, deadline?: number): Promise<void> {
@@ -492,6 +516,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       for (const ws of connections) ws.close(serverRestartCode, "server restarting");
       // Rooms already closing keep retrying their flush; shutdown gives them all the same deadline.
       const deadline = Date.now() + shutdownSaveMs;
+      for (const entry of rooms.values()) clearTimeout(entry.idleTimer);
       const closing = [...rooms.values(), ...[...closingRooms.values()].map(({ entry }) => entry)];
       rooms.clear();
       await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs)]);

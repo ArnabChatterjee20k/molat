@@ -23,6 +23,8 @@ describe("readConfig", () => {
       byteRate: { perSecond: 2 * 1024 * 1024, burst: 32 * 1024 * 1024 },
       maxConnectionsPerActor: 500,
       syncRequestRate: { perSecond: 0.1, burst: 4 },
+      encodeIntervalMs: 250,
+      roomIdleMs: 5000,
       metricsToken: undefined,
       acceptQueryToken: true,
       reauthorizeIntervalMs: 60_000,
@@ -42,6 +44,8 @@ describe("readConfig", () => {
       MOLAT_MAX_CONNECTIONS_PER_ACTOR: "10",
       MOLAT_SYNC_REQUESTS_PER_MINUTE: "30",
       MOLAT_SYNC_REQUEST_BURST: "8",
+      MOLAT_ENCODE_INTERVAL_MS: "100",
+      MOLAT_ROOM_IDLE_MS: "0",
       MOLAT_METRICS_TOKEN: "m".repeat(16),
     });
     expect(config).toMatchObject({
@@ -50,6 +54,8 @@ describe("readConfig", () => {
       byteRate: { perSecond: 1048576, burst: 2097152 },
       maxConnectionsPerActor: 10,
       syncRequestRate: { perSecond: 0.5, burst: 8 },
+      encodeIntervalMs: 100,
+      roomIdleMs: 0,
       metricsToken: "m".repeat(16),
     });
   });
