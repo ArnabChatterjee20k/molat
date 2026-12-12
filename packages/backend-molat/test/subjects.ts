@@ -1,5 +1,5 @@
 // How the kit opens molat-server channels in each role.
-import type { PresenceChannelSubject, Role, UpdateChannelSubject } from "@molat/backend-conformance";
+import type { KnownGap, PresenceChannelSubject, Role, UpdateChannelSubject } from "@molat/backend-conformance";
 import type { Actor } from "@molat/engine";
 import { createMolatBackend, type Clock } from "../src/index.ts";
 import { decodeCursor, encodeCursor } from "../src/cursor.ts";
@@ -8,12 +8,15 @@ import type { TestServer } from "./molat-server.ts";
 const refusedUpgrade =
   "#139: molat-server refuses the WebSocket upgrade with HTTP 401, which a WebSocket client can't read, so the adapter sees only a dropped connection (offline)";
 
-/** Rules molat-server can't pass yet, and why. */
-export const molatKnownGaps = {
-  "survives-restart":
-    "#106: molat-server acknowledges an update once it is in memory and writes it to Postgres up to MOLAT_FLUSH_INTERVAL_MS later, so a crash in between loses it",
-  "no-access": refusedUpgrade,
-  "signed-out": refusedUpgrade,
+/** Rules molat-server can't pass yet, why, and how each one fails today. */
+export const molatKnownGaps: Readonly<Record<string, KnownGap>> = {
+  "survives-restart": {
+    reason:
+      "#106: molat-server acknowledges an update once it is in memory and writes it to Postgres up to MOLAT_FLUSH_INTERVAL_MS later, so a crash in between loses it",
+    failsWith: "after a crash and restart, acknowledged updates are missing",
+  },
+  "no-access": { reason: refusedUpgrade, failsWith: 'but rejected with "offline"' },
+  "signed-out": { reason: refusedUpgrade, failsWith: 'but rejected with "offline"' },
 };
 
 /** Relays go through a real socket, so the "must not happen" checks watch a little longer than in memory. */
