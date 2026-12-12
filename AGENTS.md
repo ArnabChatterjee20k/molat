@@ -42,6 +42,7 @@ npx vitest run packages/engine   # one package
 - Never leave a dev server, watcher or browser running. Stop every process you start before you hand back.
 - Browser tests (once Playwright is added): Chromium only locally, one worker. Firefox and WebKit run in CI.
 - A test that hangs is a bug: fix it, don't relaunch it.
+- Never use `git stash`: every worktree shares one stash list, so another agent's `pop` can take your work. Commit work in progress to your own branch instead.
 - Worktrees and scratch clones often link `node_modules` to the main checkout's with a junction, and that install links `@molat/*` back into the main checkout's `packages/`. Deleting through the link (a glob like `node_modules/*`, or a tool that follows junctions) wipes both, which has happened here. Before deleting such a folder, remove the link itself: `unlink <link>` in Git Bash, `cmd /c rmdir "<backslash path>"` in PowerShell (not `Remove-Item`, which prompts in PowerShell 5.1). Check with `ls` that it's gone, then delete the folder, then confirm `git -C <main checkout> status --short` shows no deletions.
 
 TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development.

@@ -48,6 +48,8 @@ test("Backspace at a block start and Delete at a block end join blocks", async (
   expect(await modelSelection(page)).toEqual({ kind: "text", anchor: { blockId: "p1", offset: 3 }, head: { blockId: "p1", offset: 3 } });
   await page.keyboard.press("Enter");
   await page.keyboard.press("ArrowLeft");
+  // The browser moves the caret and the model follows; Delete must not race that (once in ~4,900 runs on Firefox, #102).
+  await expect.poll(() => modelSelection(page)).toEqual({ kind: "text", anchor: { blockId: "p1", offset: 3 }, head: { blockId: "p1", offset: 3 } });
   await page.keyboard.press("Delete");
   expect(await docText(page)).toBe("onetwo");
 });

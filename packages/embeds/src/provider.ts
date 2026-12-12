@@ -22,6 +22,18 @@ export interface FrameContext {
   readonly googleMapsKey?: string;
 }
 
+/** The values of an iframe's `referrerpolicy`, declared here so server code can use this file without the DOM types. */
+export type ReferrerPolicy =
+  | ""
+  | "no-referrer"
+  | "no-referrer-when-downgrade"
+  | "origin"
+  | "origin-when-cross-origin"
+  | "same-origin"
+  | "strict-origin"
+  | "strict-origin-when-cross-origin"
+  | "unsafe-url";
+
 /** How to show an embed in an iframe. */
 export interface EmbedFrame {
   readonly src: string;
