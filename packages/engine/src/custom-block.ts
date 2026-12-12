@@ -73,7 +73,10 @@ export interface BlockDefinition extends Omit<BlockDefinitionInput, "commands"> 
   readonly commands: ReadonlyMap<string, BlockCommand>;
 }
 
-/** Event a custom block's element dispatches to change its attrs: `detail.attrs` holds the attrs that change. */
+/**
+ * Event a custom block's element dispatches to change its attrs: `detail.attrs` holds the attrs that change.
+ * Dispatch it on the element itself (it needn't bubble), or from its shadow root with `composed: true`.
+ */
 export const ATTRS_CHANGE_EVENT = "molat-attrs-change";
 
 const TYPE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
@@ -161,8 +164,9 @@ export function defineBlock(input: BlockDefinitionInput): BlockDefinition {
   if (spec.kind !== "text" && spec.kind !== "container" && spec.kind !== "atom") {
     invalid(`Block "${type}" has kind ${JSON.stringify(spec.kind)}.`, 'Use "text", "container" or "atom".');
   }
-  const attrs: Record<string, AttrSpec> = {};
+  const attrs: Record<string, AttrSpec> = Object.create(null);
   for (const [name, attr] of Object.entries(spec.attrs ?? {})) {
+    if (name === "__proto__") invalid(`Block "${type}" has an attr named "__proto__".`, "Pick another attr name.");
     if (typeof attr?.validate !== "function") {
       invalid(`Attr "${name}" of block "${type}" has no validate function.`, "Attrs come from documents, peers and agents: give every attr a validate that checks its type and size.");
     }

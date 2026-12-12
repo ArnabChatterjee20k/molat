@@ -75,12 +75,13 @@ function requestedChanges(event: Event): Map<string, unknown> | null {
     return null;
   }
   if (json === undefined || json.length > MAX_CHANGE_LENGTH) return null;
-  // Read once, from the JSON copy: a getter on the element's object can't answer twice.
+  // Values come from the JSON copy only: a getter on the element's object isn't read a second time.
   const parsed = JSON.parse(json) as Record<string, unknown>;
   const changes = new Map<string, unknown>();
-  for (const [key, value] of Object.entries(raw)) {
-    if (value === undefined) changes.set(key, undefined);
-    else if (Object.hasOwn(parsed, key)) changes.set(key, parsed[key]);
+  for (const key of Object.keys(raw)) {
+    const descriptor = Object.getOwnPropertyDescriptor(raw, key)!;
+    if (Object.hasOwn(parsed, key)) changes.set(key, parsed[key]);
+    else if ("value" in descriptor && descriptor.value === undefined) changes.set(key, undefined);
     else return null;
   }
   return changes;

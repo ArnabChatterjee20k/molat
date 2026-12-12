@@ -63,6 +63,12 @@ describe("defineBlock", () => {
     expect(codeOf(() => defineBlock({ type: "x", spec: { kind: "atom", attrs: { a: { default: "no", validate: (v) => typeof v === "number" } } } }))).toBe("invalid_block_definition");
   });
 
+  it("refuses an attr named __proto__ instead of dropping it", () => {
+    const attrs = JSON.parse('{"__proto__": {}}') as Record<string, { validate?: (value: unknown) => boolean }>;
+    attrs["__proto__"]!.validate = () => true;
+    expect(codeOf(() => defineBlock({ type: "x", spec: { kind: "atom", attrs: attrs as never } }))).toBe("invalid_block_definition");
+  });
+
   it("accepts only valid custom element names", () => {
     for (const name of ["my-chart", "x-y", "a-", "chart-2.0_b"]) expect(isCustomElementName(name), name).toBe(true);
     for (const name of ["chart", "My-chart", "-chart", "1-chart", "div", "font-face", "annotation-xml", "my chart", "my-<b>", "script", "x-é"]) {
