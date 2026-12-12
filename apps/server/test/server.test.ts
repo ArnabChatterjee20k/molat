@@ -462,28 +462,43 @@ describe("createCollabServer", () => {
       encoding.writeVarUint8Array(encoder, stateVector);
       return encoding.toUint8Array(encoder);
     };
+    /** Sends 100 copies of a step 1 on one connection; resolves at 100 step 2s or at the close, whichever comes first. */
     const flood = async (stateVector: Uint8Array) => {
       const ws = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "mallory")}`);
-      const closed = new Promise<{ code: number; reason: string }>((resolve) => ws.on("close", (code, reason) => resolve({ code, reason: reason.toString() })));
+      let stepTwos = 0;
+      let closed: { code: number; reason: string } | undefined;
+      ws.on("message", (data: Buffer) => {
+        if (data[0] === messageType.sync && data[1] === syncProtocol.messageYjsSyncStep2) stepTwos += 1;
+      });
+      ws.on("close", (code, reason) => (closed = { code, reason: reason.toString() }));
       await new Promise((resolve) => ws.on("open", resolve));
       const started = performance.now();
       for (let i = 0; i < 100; i++) ws.send(stepOne(stateVector));
-      const result = await closed;
-      return { ...result, elapsed: performance.now() - started };
+      await waitFor(() => stepTwos === 100 || closed !== undefined);
+      const elapsed = performance.now() - started;
+      ws.close();
+      return { stepTwos, closed, elapsed };
     };
-    // Empty state vectors: answered from one cached encode, then closed for bytes.
-    const empty = await flood(Y.encodeStateVector(new Y.Doc()));
-    expect(empty).toMatchObject({ code: closeCode.rateLimited, reason: "too many bytes" });
+    // An honest joiner's request makes the room encode its full state once, and keeps it. The joiner stays, so the
+    // room stays loaded.
+    const emptyVector = Y.encodeStateVector(new Y.Doc());
+    const joiner = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "bob")}`]);
+    await joiner.synced;
+    expect(server.metrics.syncReplyEncodes).toBe(1);
+    // Empty state vectors are answered from that kept encode, until the actor's reply bytes run out.
+    const empty = await flood(emptyVector);
+    expect(empty.closed).toEqual({ code: closeCode.rateLimited, reason: "too many bytes" });
     expect(empty.elapsed).toBeLessThan(timeBudgetMs());
-    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(2);
-    // Stale state vectors can't be cached: a few computed replies, then the cached full state, until the bytes run out.
+    expect(server.metrics.syncReplyEncodes).toBe(1);
+    // Stale state vectors can't be answered from what is kept. The first waits for the room's next encode and each
+    // later one replaces the one waiting: a computed reply for the last, and an empty step 2 for each replaced
+    // request, so all 100 are answered. Requests that arrive after an encode wait for the next, one interval later,
+    // so the flood costs an encode or two. A fresh actor, since mallory's reply bytes are spent.
     const staleVector = encoding.createEncoder();
     encoding.writeVarUint(staleVector, 1);
     encoding.writeVarUint(staleVector, source.clientID);
     encoding.writeVarUint(staleVector, 5);
-    // Stale state vectors can't be cached. The first waits for the room's next encode, and each later one replaces the
-    // one waiting: one computed reply, and an empty step 2 for each replaced request, so all 100 are answered.
-    const ws = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "mallory")}`);
+    const ws = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "trudy")}`);
     await new Promise((resolve) => ws.on("open", resolve));
     let stepTwos = 0;
     ws.on("message", (data: Buffer) => {
@@ -495,6 +510,7 @@ describe("createCollabServer", () => {
     expect(performance.now() - started).toBeLessThan(timeBudgetMs() + 250);
     expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(3);
     ws.close();
+    await joiner.close();
   });
 
   it("keeps documents loaded a while after their last client leaves, at most maxIdleRooms of them, closing the longest idle first", async () => {
