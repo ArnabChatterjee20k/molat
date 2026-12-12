@@ -1,0 +1,12 @@
+{
+  "name": "@molat/view",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Renders a Molat Doc to the DOM, maps selection, and turns browser input into editor commands.",
+  "exports": { ".": "./src/index.ts" },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/engine": "*"
+  }
+}
