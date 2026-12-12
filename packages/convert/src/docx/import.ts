@@ -12,12 +12,14 @@ export interface DocxImportOptions {
   readonly uploadImage?: (bytes: Uint8Array, mime: string) => string | Promise<string>;
   /** Makes a new block id. The default makes short random ids, unique within the document. */
   readonly createId?: () => BlockId;
+  /** Largest total size of the parts we unpack, in bytes. Bigger files are refused. Default 256 MiB. */
+  readonly maxUnpackedBytes?: number;
 }
 
 /** A .docx file that cannot be read. `code` is stable; `fix` says what to do about it. */
 export class DocxImportError extends Error {
   constructor(
-    readonly code: "not_a_docx" | "invalid_xml",
+    readonly code: "not_a_docx" | "invalid_xml" | "too_large",
     message: string,
     readonly fix: string,
   ) {
@@ -28,7 +30,7 @@ export class DocxImportError extends Error {
 
 /** Reads a .docx file into a Molat document. */
 export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxImportOptions = {}): Promise<Doc> {
-  const files = unzip(file instanceof Uint8Array ? file : new Uint8Array(file));
+  const files = unzip(file instanceof Uint8Array ? file : new Uint8Array(file), options.maxUnpackedBytes ?? 256 * 1024 * 1024);
   const rootRels = readRelationships(files, "_rels/.rels", "");
   const mainPath = [...rootRels.values()].find((rel) => rel.type.endsWith("/officeDocument"))?.target ?? "word/document.xml";
   const documentXml = readXml(files, mainPath);
@@ -68,10 +70,33 @@ interface Relationship {
   readonly isExternal: boolean;
 }
 
-function unzip(bytes: Uint8Array): PackageFiles {
+/** Parts we read: XML, relationships and pictures. Everything else in the package stays compressed. */
+const neededPart = /\.(xml|rels|png|jpe?g|gif|bmp|tiff?|webp|svg|emf|wmf)$/i;
+
+function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
+  let unpacked = 0;
+  let isTooLarge = false;
   try {
-    return unzipSync(bytes);
+    return unzipSync(bytes, {
+      filter(entry) {
+        if (!neededPart.test(entry.name)) return false;
+        // fflate inflates each entry into a buffer of its declared size, so the declared sizes bound memory.
+        unpacked += entry.originalSize;
+        if (unpacked > maxUnpackedBytes) {
+          isTooLarge = true;
+          throw new Error("package too large");
+        }
+        return true;
+      },
+    });
   } catch (error) {
+    if (isTooLarge) {
+      throw new DocxImportError(
+        "too_large",
+        `The file unpacks to more than ${maxUnpackedBytes} bytes.`,
+        "Remove large embedded media, or raise maxUnpackedBytes if the file is trusted.",
+      );
+    }
     throw new DocxImportError(
       "not_a_docx",
       `The file is not a zip package: ${error instanceof Error ? error.message : String(error)}.`,
@@ -112,11 +137,21 @@ function readXml(files: PackageFiles, path: string): XmlElement | undefined {
 function resolveTarget(baseDir: string, target: string): string {
   const segments = (target.startsWith("/") ? target.slice(1) : baseDir + target).split("/");
   const resolved: string[] = [];
-  for (const segment of segments) {
+  for (const raw of segments) {
+    const segment = decodePathSegment(raw);
     if (segment === "..") resolved.pop();
     else if (segment !== "." && segment !== "") resolved.push(segment);
   }
   return resolved.join("/");
+}
+
+/** Relationship targets are URIs: `my%20image.png` names the zip entry `my image.png`. */
+function decodePathSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
 }
 
 function readRelationships(files: PackageFiles, path: string, baseDir: string): Map<string, Relationship> {
@@ -347,7 +382,7 @@ function readNumPr(pPr: XmlElement | undefined): Partial<NumberingRef> | undefin
   const ilvl = val(firstChild(numPr, "w:ilvl"));
   const ref: { numId?: string; ilvl?: number } = {};
   if (numId !== undefined) ref.numId = numId;
-  if (ilvl !== undefined) ref.ilvl = Number(ilvl);
+  if (ilvl !== undefined) ref.ilvl = Number.isInteger(Number(ilvl)) ? Number(ilvl) : 0;
   return ref;
 }
 
@@ -483,9 +518,11 @@ function readParagraph(p: XmlElement, ctx: ReadContext): Line[] {
   const ilvl = own?.ilvl ?? fromStyle?.ilvl ?? 0;
   const numbering = numId !== undefined && numId !== "0" && ctx.numbering.nums.has(numId) ? { numId, ilvl: Math.min(Math.max(ilvl, 0), 8) } : undefined;
 
-  if (isHorizontalRule || (segments.length === 0 && inlines.length === 0 && !numbering && hasBorder(pPr, "w:bottom"))) {
-    return [{ block: { id: ctx.createId(), type: "horizontal_rule" }, role: "block", indent }];
-  }
+  const rule = (): Line => ({ block: { id: ctx.createId(), type: "horizontal_rule" }, role: "block", indent });
+  const isEmpty = segments.length === 0 && inlines.length === 0;
+  if (isEmpty && (isHorizontalRule || (!numbering && hasBorder(pPr, "w:bottom")))) return [rule()];
+  // A rule drawn inside a paragraph that also has text comes after that text.
+  const withRule = (lines: Line[]): Line[] => (isHorizontalRule ? [...lines, rule()] : lines);
 
   // With pictures in the paragraph, its text is split around them; a list paragraph keeps all its text together.
   const textOnly = segments.length === 0 ? inlines : normalizeInlines(segments.flatMap((segment) => (Array.isArray(segment) ? segment : [])));
@@ -511,9 +548,9 @@ function readParagraph(p: XmlElement, ctx: ReadContext): Line[] {
 
   if (numbering) {
     const item: Line = { block: makeText(content), role: "block", numbering, ...(taskState !== undefined ? { checked: taskState } : {}) };
-    return [item, ...images.map((block): Line => ({ block, role: "block", followsItem: true }))];
+    return withRule([item, ...images.map((block): Line => ({ block, role: "block", followsItem: true }))]);
   }
-  if (segments.length === 0) return [{ block: makeText(content), role: lineRole, indent }];
+  if (segments.length === 0) return withRule([{ block: makeText(content), role: lineRole, indent }]);
   const lines: Line[] = [];
   for (const segment of segments) {
     if (!Array.isArray(segment)) lines.push({ block: segment, role: "block", indent });
@@ -522,7 +559,7 @@ function readParagraph(p: XmlElement, ctx: ReadContext): Line[] {
       if (parts.length > 0) lines.push({ block: makeText(parts), role: lineRole, indent });
     }
   }
-  return lines;
+  return withRule(lines);
 }
 
 function leadingCheckbox(content: Inline[]): { checked: boolean; rest: Inline[] } | undefined {
@@ -579,6 +616,8 @@ function readInlines(p: XmlElement, ctx: ReadContext): ParagraphInlines {
     },
   };
   readParagraphChildren(p.children.filter(isElement), ctx, undefined, sink);
+  // Field instructions never cross a paragraph; a field still in its instruction here was never separated.
+  for (const field of ctx.fields) field.isShowingResult = true;
   if (result.segments.length > 0) result.segments.push(current);
   if (result.checked !== undefined) result.inlines = dropLeadingSpace(result.inlines);
   result.inlines = normalizeInlines(result.inlines);
@@ -607,11 +646,11 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
         const rel = element.attrs["r:id"] ? ctx.rels.get(element.attrs["r:id"]) : undefined;
         const anchor = element.attrs["w:anchor"];
         const target = rel ? rel.target + (anchor ? `#${anchor}` : "") : anchor ? `#${anchor}` : undefined;
-        readParagraphChildren(element.children.filter(isElement), ctx, target ?? href, sink);
+        readParagraphChildren(element.children.filter(isElement), ctx, safeHref(target) ?? href, sink);
         break;
       }
       case "w:fldSimple":
-        readParagraphChildren(element.children.filter(isElement), ctx, hyperlinkOf(element.attrs["w:instr"] ?? "") ?? href, sink);
+        readParagraphChildren(element.children.filter(isElement), ctx, safeHref(hyperlinkOf(element.attrs["w:instr"] ?? "")) ?? href, sink);
         break;
       case "w:sdt": {
         const checkbox = firstChild(firstChild(element, "w:sdtPr"), "w14:checkbox");
@@ -637,6 +676,14 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
         break;
     }
   }
+}
+
+/** Leaves out link targets that run script when followed. */
+function safeHref(href: string | undefined): string | undefined {
+  if (href === undefined) return undefined;
+  // Browsers ignore tabs, newlines and leading control characters inside a scheme.
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(href.replace(/[\u0000-\u0020]/g, ""))?.[1]?.toLowerCase();
+  return scheme === "javascript" || scheme === "vbscript" || scheme === "data" ? undefined : href;
 }
 
 /** The target of a `HYPERLINK "url" \l "anchor"` field instruction. */
@@ -689,7 +736,7 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
           const field = ctx.fields[ctx.fields.length - 1];
           if (field) {
             field.isShowingResult = true;
-            field.href = hyperlinkOf(field.instruction);
+            field.href = safeHref(hyperlinkOf(field.instruction));
           }
         } else if (type === "end") ctx.fields.pop();
         break;

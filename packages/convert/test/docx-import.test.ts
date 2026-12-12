@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { strToU8, zipSync } from "fflate";
+import { strToU8, unzipSync, zipSync } from "fflate";
 import { DocxImportError, importDocx } from "../src/index.ts";
 import { buildDocx, pngBytes, withoutIds } from "./kit.ts";
 
@@ -275,5 +275,49 @@ describe("DOCX import errors", () => {
       ),
     };
     expect(withoutIds(await importDocx(zipSync(files)))).toEqual([{ type: "paragraph", content: [{ text: "&b;" }] }]);
+  });
+});
+
+describe("DOCX import of untrusted or damaged files", () => {
+  it("refuses packages that unpack past the size limit, counting only the parts it reads", async () => {
+    const file = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>`, media: { "word/media/big.png": new Uint8Array(4096) } });
+    await expect(importDocx(file, { maxUnpackedBytes: 2048 })).rejects.toMatchObject({ code: "too_large" });
+    const withJunk = zipSync({ ...unzipSync(buildDocx({ body: `<w:p/>` })), "junk.bin": new Uint8Array(4096) });
+    await expect(importDocx(withJunk, { maxUnpackedBytes: 2048 })).resolves.toBeDefined();
+  });
+
+  it("keeps the text of a paragraph that also draws a VML rule", async () => {
+    const file = buildDocx({ body: `<w:p><w:r><w:t>Before the line</w:t></w:r><w:r><w:pict><v:rect o:hr="t"/></w:pict></w:r></w:p>` });
+    expect(withoutIds(await importDocx(file))).toEqual([{ type: "paragraph", content: [{ text: "Before the line" }] }, { type: "horizontal_rule" }]);
+  });
+
+  it("finds pictures whose relationship target is percent-encoded", async () => {
+    const file = buildDocx({
+      body: `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="p"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`,
+      rels: { rIdImg: ["image", "media/my%20image.png"] },
+      media: { "word/media/my image.png": pngBytes },
+    });
+    expect(withoutIds(await importDocx(file, { uploadImage: () => "stored" }))).toEqual([{ type: "image", attrs: { src: "stored", alt: null, width: 1, height: 1 } }]);
+  });
+
+  it("drops link targets that run script", async () => {
+    const file = buildDocx({
+      body: `<w:p><w:hyperlink r:id="rJs"><w:r><w:t>a</w:t></w:r></w:hyperlink><w:fldSimple w:instr=' HYPERLINK " java\tscript:alert(1)" '><w:r><w:t>b</w:t></w:r></w:fldSimple><w:hyperlink r:id="rOk"><w:r><w:t>c</w:t></w:r></w:hyperlink></w:p>`,
+      rels: { rJs: ["hyperlink", "JavaScript:alert(1)", true], rOk: ["hyperlink", "mailto:a@example.com", true] },
+    });
+    expect(withoutIds(await importDocx(file))).toEqual([{ type: "paragraph", content: [{ text: "ab" }, { text: "c", marks: [{ type: "link", attrs: { href: "mailto:a@example.com" } }] }] }]);
+  });
+
+  it("reads a malformed list level as level 0", async () => {
+    const numbering = `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+    const file = buildDocx({ numbering, body: `<w:p><w:pPr><w:numPr><w:ilvl w:val="x"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>item</w:t></w:r></w:p>` });
+    expect(withoutIds(await importDocx(file))).toEqual([{ type: "bullet_list", children: [{ type: "list_item", children: [{ type: "paragraph", content: [{ text: "item" }] }] }] }]);
+  });
+
+  it("does not lose the rest of the document to a field that is never separated", async () => {
+    const file = buildDocx({
+      body: `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r></w:p><w:p><w:r><w:t>still here</w:t></w:r></w:p>`,
+    });
+    expect(withoutIds(await importDocx(file))).toEqual([{ type: "paragraph", content: [] }, { type: "paragraph", content: [{ text: "still here" }] }]);
   });
 });
