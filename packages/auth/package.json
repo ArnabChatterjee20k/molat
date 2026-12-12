@@ -1,0 +1,23 @@
+{
+  "name": "@molat/auth",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Molat enterprise auth: OIDC and SAML sign-in, SCIM provisioning, roles for people and agents, audit log.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/engine": "*",
+    "@node-saml/node-saml": "^5.2.0",
+    "@xmldom/xmldom": "^0.8.15",
+    "openid-client": "^6.9.1"
+  },
+  "devDependencies": {
+    "@peculiar/x509": "^3.1.0",
+    "jose": "^6.3.1",
+    "reflect-metadata": "^0.2.2",
+    "xml-crypto": "^6.4.0"
+  }
+}
