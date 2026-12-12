@@ -73,19 +73,26 @@ interface Relationship {
 /** Parts we read: XML, relationships and pictures. Everything else in the package stays compressed. */
 const neededPart = /\.(xml|rels|png|jpe?g|gif|bmp|tiff?|webp|svg|emf|wmf)$/i;
 
+/** More entries than any real document has; a package past this is refused before anything is unpacked. */
+const maxEntries = 10_000;
+
 function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
   let unpacked = 0;
+  let entries = 0;
   let isTooLarge = false;
+  const refuse = () => {
+    isTooLarge = true;
+    throw new Error("package too large");
+  };
   try {
     return unzipSync(bytes, {
       filter(entry) {
+        if (++entries > maxEntries) refuse();
         if (!neededPart.test(entry.name)) return false;
-        // fflate inflates each entry into a buffer of its declared size, so the declared sizes bound memory.
-        unpacked += entry.originalSize;
-        if (unpacked > maxUnpackedBytes) {
-          isTooLarge = true;
-          throw new Error("package too large");
-        }
+        // fflate copies a stored entry's data as is and inflates into a buffer of the declared size, so count what it
+        // will really allocate. Entries that share one stretch of data are each counted in full.
+        unpacked += entry.compression === 0 ? entry.size : Math.max(entry.originalSize, entry.size);
+        if (unpacked > maxUnpackedBytes) refuse();
         return true;
       },
     });
@@ -93,7 +100,7 @@ function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
     if (isTooLarge) {
       throw new DocxImportError(
         "too_large",
-        `The file unpacks to more than ${maxUnpackedBytes} bytes.`,
+        `The file has more than ${maxEntries} entries or unpacks to more than ${maxUnpackedBytes} bytes.`,
         "Remove large embedded media, or raise maxUnpackedBytes if the file is trusted.",
       );
     }

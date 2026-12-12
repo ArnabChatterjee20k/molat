@@ -54,6 +54,35 @@ describe("DOCX export", () => {
     expect(xml).toContain('<wp:extent cx="9525" cy="9525"/>');
   });
 
+  it("embeds JPEG data URLs labelled image/jpg, and leaves out data URLs Word cannot hold instead of linking them", async () => {
+    const jpegHeader = "/9j/4AAQSkZJRgABAQ=="; // FF D8 FF E0 … JFIF
+    const file = await exportDocx(doc(image(`data:image/jpg;base64,${jpegHeader}`, null, 10, 10), image("data:image/avif;base64,AAAA", null, 10, 10), p(text("after"))));
+    const parts = unzipText(file);
+    expect(Object.keys(unzipSync(file))).toContain("word/media/image1.jpeg");
+    expect(parts["[Content_Types].xml"]).toContain('<Default Extension="jpeg" ContentType="image/jpeg"/>');
+    expect(parts["word/_rels/document.xml.rels"]).not.toContain("data:");
+    expect(parts["word/document.xml"]!.match(/<w:drawing>/g)).toHaveLength(1);
+  });
+
+  it("loads at most 4 images at once and names media in document order", async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const sources = Array.from({ length: 10 }, (_, i) => `https://example.com/${i}.png`);
+    const file = await exportDocx(doc(...sources.map((src) => image(src, null, 1, 1))), {
+      loadImage: async (src) => {
+        inFlight++;
+        peak = Math.max(peak, inFlight);
+        // Later images finish first.
+        await new Promise((resolve) => setTimeout(resolve, 50 - Number(/(\d+)\.png/.exec(src)![1]) * 5));
+        inFlight--;
+        return { bytes: Uint8Array.of(Number(/(\d+)\.png/.exec(src)![1])), mime: "image/png" };
+      },
+    });
+    expect(peak).toBe(4);
+    const media = unzipSync(file);
+    sources.forEach((_, i) => expect(media[`word/media/image${i + 1}.png`]).toEqual(Uint8Array.of(i)));
+  });
+
   it("scales images wider than the text column down to fit, keeping the aspect ratio", async () => {
     const xml = unzipText(await exportDocx(doc(image(pngDataUrl, null, 1248, 200))))["word/document.xml"]!;
     expect(xml).toContain(`<wp:extent cx="${624 * 9525}" cy="${100 * 9525}"/>`);

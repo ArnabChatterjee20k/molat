@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { DocxImportError, importDocx } from "../src/index.ts";
-import { buildDocx, pngBytes, withoutIds } from "./kit.ts";
+import { buildDocx, pngBytes, sharedStoredEntries, withoutIds } from "./kit.ts";
 
 // Styles the way Word 365 writes them: built-in ids, localized names, outline levels, and a numbered heading style.
 const wordStyles = `
@@ -284,6 +284,26 @@ describe("DOCX import of untrusted or damaged files", () => {
     await expect(importDocx(file, { maxUnpackedBytes: 2048 })).rejects.toMatchObject({ code: "too_large" });
     const withJunk = zipSync({ ...unzipSync(buildDocx({ body: `<w:p/>` })), "junk.bin": new Uint8Array(4096) });
     await expect(importDocx(withJunk, { maxUnpackedBytes: 2048 })).resolves.toBeDefined();
+  });
+
+  it("counts stored entries by their real size, so entries sharing one stretch of data cannot pass the limit", async () => {
+    const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
+    // 40 entries × 64 KiB really unpacked, each declaring 0 bytes.
+    const file = sharedStoredEntries(base, 64 * 1024, 40);
+    await expect(importDocx(file, { maxUnpackedBytes: 1024 * 1024 })).rejects.toMatchObject({ code: "too_large" });
+    await expect(importDocx(sharedStoredEntries(base, 1024, 2), { maxUnpackedBytes: 1024 * 1024 })).resolves.toBeDefined();
+  });
+
+  it("refuses a package with too many entries", async () => {
+    const files: Record<string, Uint8Array> = { ...unzipSync(buildDocx({ body: `<w:p/>` })) };
+    for (let i = 0; i <= 10_000; i++) files[`f${i}.bin`] = new Uint8Array(0);
+    await expect(importDocx(zipSync(files))).rejects.toMatchObject({ code: "too_large" });
+  });
+
+  it("reports elements nested past the depth limit as invalid XML instead of overflowing the stack", async () => {
+    const depth = 20_000;
+    const file = buildDocx({ body: "<w:customXml>".repeat(depth) + "<w:p/>" + "</w:customXml>".repeat(depth) });
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "invalid_xml" });
   });
 
   it("keeps the text of a paragraph that also draws a VML rule", async () => {

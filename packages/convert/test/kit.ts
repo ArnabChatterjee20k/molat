@@ -132,3 +132,55 @@ export function buildDocx(parts: FixtureParts): Uint8Array {
   for (const [path, bytes] of Object.entries(parts.media ?? {})) files[path] = bytes;
   return zipSync(files);
 }
+
+/**
+ * A package whose central directory lists `copies` extra entries that all point at one stored (uncompressed) entry
+ * of `size` bytes and declare their unpacked size as 0.
+ */
+export function sharedStoredEntries(base: Uint8Array, size: number, copies: number): Uint8Array {
+  const files: Record<string, Uint8Array | [Uint8Array, { level: 0 }]> = { ...unzipSync(base) };
+  files["big.xml"] = [new Uint8Array(size).fill(0x20), { level: 0 }];
+  const zip = zipSync(files);
+  const view = new DataView(zip.buffer);
+  let end = zip.length - 22;
+  while (view.getUint32(end, true) !== 0x06054b50) end--;
+  const count = view.getUint16(end + 10, true);
+  const cdSize = view.getUint32(end + 12, true);
+  const cdOffset = view.getUint32(end + 16, true);
+  let pos = cdOffset;
+  let bigRecord: Uint8Array | undefined;
+  for (let i = 0; i < count; i++) {
+    const nameLength = view.getUint16(pos + 28, true);
+    const length = 46 + nameLength + view.getUint16(pos + 30, true) + view.getUint16(pos + 32, true);
+    if (new TextDecoder().decode(zip.subarray(pos + 46, pos + 46 + nameLength)) === "big.xml") {
+      view.setUint32(pos + 24, 0, true);
+      bigRecord = zip.slice(pos, pos + 46);
+    }
+    pos += length;
+  }
+  const extra = Array.from({ length: copies }, (_, i) => {
+    const name = strToU8(`d${i}.xml`);
+    const record = new Uint8Array(46 + name.length);
+    record.set(bigRecord!);
+    const recordView = new DataView(record.buffer);
+    recordView.setUint16(28, name.length, true);
+    recordView.setUint16(30, 0, true);
+    recordView.setUint16(32, 0, true);
+    record.set(name, 46);
+    return record;
+  });
+  const extraLength = extra.reduce((sum, record) => sum + record.length, 0);
+  const out = new Uint8Array(cdOffset + cdSize + extraLength + 22);
+  out.set(zip.subarray(0, cdOffset + cdSize));
+  let at = cdOffset + cdSize;
+  for (const record of extra) {
+    out.set(record, at);
+    at += record.length;
+  }
+  out.set(zip.subarray(end, end + 22), at);
+  const outView = new DataView(out.buffer);
+  outView.setUint16(at + 8, count + copies, true);
+  outView.setUint16(at + 10, count + copies, true);
+  outView.setUint32(at + 12, cdSize + extraLength, true);
+  return out;
+}

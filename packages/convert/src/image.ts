@@ -18,8 +18,22 @@ const extensionByMime: Readonly<Record<string, string>> = {
   "image/x-wmf": "wmf",
 };
 
+/** Other names in use for the same formats. */
+const mimeAliases: Readonly<Record<string, string>> = {
+  "image/jpg": "image/jpeg",
+  "image/pjpeg": "image/jpeg",
+  "image/x-png": "image/png",
+  "image/x-ms-bmp": "image/bmp",
+};
+
+/** The standard MIME type for a format, e.g. `image/jpg` → `image/jpeg`. */
+export function canonicalMime(mime: string): string {
+  const lower = mime.toLowerCase();
+  return mimeAliases[lower] ?? lower;
+}
+
 export function extensionOf(mime: string): string | undefined {
-  return extensionByMime[mime.toLowerCase()];
+  return extensionByMime[canonicalMime(mime)];
 }
 
 export function mimeOfExtension(extension: string): string {

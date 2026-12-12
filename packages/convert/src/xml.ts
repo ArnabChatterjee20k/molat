@@ -30,6 +30,9 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
   "http://schemas.openxmlformats.org/package/2006/content-types": "ct",
 };
 
+/** Deeper nesting than any real document part; the walkers that read the tree recurse once per level. */
+export const maxDepth = 256;
+
 export class XmlSyntaxError extends Error {
   constructor(message: string, readonly position: number) {
     super(`${message} at ${position}`);
@@ -86,6 +89,7 @@ export function parseXml(source: string): XmlElement {
       const elementScope = withDeclarations(stack[stack.length - 1]?.scope ?? rootScope, tag.attrs);
       const open: OpenElement = { rawName: tag.name, rawAttrs: tag.attrs, scope: elementScope, children: [] };
       if (tag.selfClosing) pushNode(finishElement(open));
+      else if (stack.length >= maxDepth) throw new XmlSyntaxError(`Elements nested deeper than ${maxDepth}`, lt);
       else stack.push(open);
       pos = tag.end;
     }

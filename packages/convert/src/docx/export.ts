@@ -3,7 +3,7 @@ import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
 import { isTextRun } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
-import { extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
+import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import {
   contentTypesXml,
   indentStep,
@@ -25,7 +25,8 @@ import { blockquoteTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPi
 export interface DocxExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only.
-   * When it returns null, the image is written as a linked picture that points at `src`.
+   * When it returns null, the image is written as a linked picture that points at `src`, unless `src` is a `data:` URL
+   * (Word cannot follow those): then the image is left out. Images whose format Word cannot hold are left out too.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
 }
@@ -135,14 +136,17 @@ async function loadImages(
     }
   };
   collect(blocks);
-  for (const src of sources) {
-    const image = await loadImage(src);
+  const loaded = await mapWithLimit([...sources], imageLoadConcurrency, (src) => loadImage(src));
+  // Rel ids and media names follow document order, whatever order the loads finished in.
+  [...sources].forEach((src, index) => {
+    const image = loaded[index];
     const extension = image ? extensionOf(image.mime) : undefined;
+    if (!(image && extension) && /^data:/i.test(src)) return;
     const relId = nextRelId(ctx);
     if (image && extension) {
       const target = `media/image${ctx.media.size + 1}.${extension}`;
       ctx.media.set(`word/${target}`, image.bytes);
-      ctx.mediaExtensions.set(extension, image.mime.toLowerCase());
+      ctx.mediaExtensions.set(extension, canonicalMime(image.mime));
       ctx.relationships.push({ id: relId, type: relTypes.image, target });
       const size = pixelSizeOf(image.bytes);
       ctx.imagePixelSizes.set(src, size);
@@ -151,7 +155,23 @@ async function loadImages(
       ctx.relationships.push({ id: relId, type: relTypes.image, target: src, isExternal: true });
       ctx.images.set(src, { kind: "linked", relId });
     }
-  }
+  });
+}
+
+/** How many images `loadImage` fetches at once. */
+const imageLoadConcurrency = 4;
+
+async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item: T) => R | Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const index = next++;
+      results[index] = await map(items[index]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 function blocksXml(blocks: readonly Block[], place: Placement, ctx: ExportContext): string {
