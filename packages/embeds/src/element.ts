@@ -96,6 +96,8 @@ export class MolatEmbed extends ElementBase {
   #embed: EmbedData | null = null;
   #isActive = false;
   #request = 0;
+  /** The last failure reported, so a value that keeps failing is reported once in a row. */
+  #lastFailure: string | null = null;
   readonly #root: ShadowRoot;
 
   constructor() {
@@ -133,7 +135,7 @@ export class MolatEmbed extends ElementBase {
         embed = linkEmbed(url);
       }
       this.embed = embed;
-      if (failure !== null) this.#report(failure.error, url);
+      if (failure !== null) this.#report(failure.error, url, `src:${url}`);
       void this.#unfurl();
       return;
     }
@@ -180,24 +182,28 @@ export class MolatEmbed extends ElementBase {
   #render(): void {
     try {
       this.#draw();
+      this.#lastFailure = null;
     } catch (error) {
       this.#drawFallback();
-      this.#report(error, this.#embed?.url ?? "");
+      this.#report(error, this.#embed?.url ?? "", `embed:${JSON.stringify(this.#embed)}`);
     }
   }
 
   /**
-   * Reports a caught error without interrupting the caller: to `reportError` (the console and
-   * `window.onerror`), or rethrown in a microtask where that is missing, and as a bubbling
-   * `molat-embed-error` event with `{ error, src }`.
+   * Reports a caught error to `reportError` (the console and `window.onerror`), or `console.error`
+   * where that is missing, and as a bubbling `molat-embed-error` event with `{ error, src }`.
+   * Both happen in a microtask, after the failing call has returned, so a listener that sets
+   * `embed` again can't recurse. `failure` names the failing value: the same one failing again
+   * in a row is not reported again, so re-applying it from a listener can't loop either.
    */
-  #report(error: unknown, src: string): void {
-    if (typeof (globalThis as { reportError?: unknown }).reportError === "function") globalThis.reportError(error);
-    else
-      queueMicrotask(() => {
-        throw error;
-      });
-    this.dispatchEvent(new CustomEvent("molat-embed-error", { bubbles: true, composed: true, detail: { error, src } }));
+  #report(error: unknown, src: string, failure: string): void {
+    if (failure === this.#lastFailure) return;
+    this.#lastFailure = failure;
+    queueMicrotask(() => {
+      if (typeof (globalThis as { reportError?: unknown }).reportError === "function") globalThis.reportError(error);
+      else console.error(error);
+      this.dispatchEvent(new CustomEvent("molat-embed-error", { bubbles: true, composed: true, detail: { error, src } }));
+    });
   }
 
   #drawFallback(): void {

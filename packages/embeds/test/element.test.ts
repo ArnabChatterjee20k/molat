@@ -230,7 +230,7 @@ describe("<molat-embed> with a block it can't render", () => {
     expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://broken.test/1");
   });
 
-  it("reports each caught error once, through reportError and a bubbling molat-embed-error event", () => {
+  it("reports each caught error once, after the call returns, through reportError and a bubbling molat-embed-error event", async () => {
     const reportError = vi.fn();
     vi.stubGlobal("reportError", reportError);
     const events: CustomEvent[] = [];
@@ -241,6 +241,9 @@ describe("<molat-embed> with a block it can't render", () => {
       element.providers = [throwingMatch];
       document.body.append(element);
       element.setAttribute("src", "https://broken.test/1");
+      expect(reportError).not.toHaveBeenCalled();
+      expect(events).toHaveLength(0);
+      await Promise.resolve();
       expect(reportError).toHaveBeenCalledTimes(1);
       expect((reportError.mock.calls[0]![0] as Error).message).toBe("bad match");
       expect(events).toHaveLength(1);
@@ -255,6 +258,7 @@ describe("<molat-embed> with a block it can't render", () => {
       reportError.mockClear();
       events.length = 0;
       drawing.embed = { provider: "broken", id: "1", url: "https://broken.test/1", thumbnail: "https://broken.test/1.png" };
+      await Promise.resolve();
       expect(reportError).toHaveBeenCalledTimes(1);
       expect((reportError.mock.calls[0]![0] as Error).message).toBe("bad frame");
       expect(events.map((event) => (event.detail as { src: string }).src)).toEqual(["https://broken.test/1"]);
@@ -264,17 +268,45 @@ describe("<molat-embed> with a block it can't render", () => {
     }
   });
 
-  it("rethrows in a microtask when reportError is missing", async () => {
+  it("logs with console.error when reportError is missing, and never throws", async () => {
     vi.stubGlobal("reportError", undefined);
-    const thrown: unknown[] = [];
-    const original = globalThis.queueMicrotask;
-    vi.stubGlobal("queueMicrotask", (task: () => void) => original(() => { try { task(); } catch (error) { thrown.push(error); } }));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const element = document.createElement("molat-embed") as MolatEmbed;
+      element.providers = [throwingMatch];
+      expect(() => element.setAttribute("src", "https://broken.test/1")).not.toThrow();
+      await Promise.resolve();
+      expect(log).toHaveBeenCalledTimes(1);
+      expect((log.mock.calls[0]![0] as Error).message).toBe("bad match");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("reports a failing embed once even when an error listener re-applies it", async () => {
+    const reportError = vi.fn();
+    vi.stubGlobal("reportError", reportError);
     const element = document.createElement("molat-embed") as MolatEmbed;
-    element.providers = [throwingMatch];
-    expect(() => element.setAttribute("src", "https://broken.test/1")).not.toThrow();
-    await Promise.resolve();
-    expect(thrown).toHaveLength(1);
-    expect((thrown[0] as Error).message).toBe("bad match");
+    element.providers = [{ name: "broken", label: "Broken", hosts: ["broken.test"], match: () => ({ id: "1" }), frame: () => { throw new TypeError("bad frame"); }, csp: { frame: [], img: [] }, docs: [] }];
+    document.body.append(element);
+    let events = 0;
+    // An editor re-syncing from its store does this.
+    element.addEventListener("molat-embed-error", () => {
+      events++;
+      element.embed = element.embed;
+    });
+    expect(() => {
+      element.embed = { provider: "broken", id: "1", url: "https://broken.test/1" };
+    }).not.toThrow();
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(events).toBe(1);
+    expect(reportError).toHaveBeenCalledTimes(1);
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://broken.test/1");
+
+    // A different failing value is a new failure.
+    element.embed = { provider: "broken", id: "2", url: "https://broken.test/2" };
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(events).toBe(2);
   });
 
   it("shows the link card when a provider throws, from the setter and both callbacks", () => {

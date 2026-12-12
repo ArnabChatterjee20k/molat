@@ -53,7 +53,7 @@ export const peertube: EmbedProvider = {
 
 `frame` must re-check `embed.id`: stored attrs are untrusted.
 
-If `match`, `frame`, a widget or `imageSource` throws, `<molat-embed>` shows the link card instead. It reports the error through `reportError` (or rethrows it in a microtask where that is missing) and dispatches a bubbling `molat-embed-error` event with `detail: { error, src }`.
+If `match`, `frame`, a widget or `imageSource` throws, `<molat-embed>` shows the link card instead. After the call that failed has returned, it reports the error through `reportError` (or `console.error` where that is missing) and dispatches a bubbling `molat-embed-error` event with `detail: { error, src }`. A value that keeps failing is reported once in a row, so a listener can set `embed` again without looping.
 
 ## Privacy and safety defaults
 
