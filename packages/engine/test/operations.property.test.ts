@@ -113,7 +113,8 @@ function randomOperation(doc: Doc, r: Random): Operation | null {
     const max = siblings.length - (place.parentId === (parent ? parent.id : null) ? 1 : 0);
     return { type: "move_block", blockId: block.id, parentId: parent ? parent.id : null, index: r.int(max) };
   }
-  if (kind === 8) {
+  // applyOperation does not check the schema, so removals can empty the doc; then there is nothing to set.
+  if (kind === 8 && blocks.length) {
     const block = r.pick(blocks);
     if (block.content) return { type: "set_block", blockId: block.id, blockType: r.pick(["paragraph", "heading"]), ...(r.chance(0.5) ? { attrs: r.chance(0.5) ? { level: 1 + r.int(5) } : {} } : {}) };
     return { type: "set_block", blockId: block.id, attrs: r.chance(0.5) ? { x: r.int(3) } : {} };
