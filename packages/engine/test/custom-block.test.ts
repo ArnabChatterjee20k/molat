@@ -28,6 +28,8 @@ const counterInput: BlockDefinitionInput = {
     explode: () => {
       throw new Error("boom");
     },
+    empty: () => ok(undefined as never),
+    notOps: () => ok({ ops: "x" } as never),
   },
 };
 const counter = defineBlock(counterInput);
@@ -119,6 +121,9 @@ describe("a custom block in the editor", () => {
     const editor = editorWith({ blocks: [paragraph("p")] });
     expect(editor.run("insertCounter", { count: 1.5 })).toMatchObject({ ok: false, error: { code: "invalid_arguments" } });
     expect(editor.run("explode")).toMatchObject({ ok: false, error: { code: "command_failed" } });
+    expect(editor.run("empty")).toMatchObject({ ok: false, error: { code: "command_failed" } });
+    expect(editor.can("empty")).toBe(false);
+    expect(editor.run("notOps")).toMatchObject({ ok: false, error: { code: "invalid_transaction" } });
     // The command builds attrs the spec refuses: the engine refuses the transaction.
     expect(editor.run("insertCounter", { count: -1 })).toMatchObject({ ok: false, error: { code: "schema_violation" } });
     expect(editor.run("noSuchCommand")).toMatchObject({ ok: false, error: { code: "unknown_command" } });

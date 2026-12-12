@@ -87,6 +87,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
     }
     if (typeof edit !== "object" || edit === null || typeof edit.ok !== "boolean") return fail("command_failed", `Command "${name}" did not return a Result.`, "Return ok({ ops }) or a failure.", { command: name });
     if (!edit.ok) return edit;
+    if (typeof edit.value !== "object" || edit.value === null) return fail("command_failed", `Command "${name}" returned no edit.`, "Return ok({ ops }), with an empty ops list for no change.", { command: name });
     const transaction: Transaction = { ops: edit.value.ops, actor, ...(edit.value.selectionAfter ? { selectionAfter: edit.value.selectionAfter } : {}) };
     return applyTransaction(current, transaction, { time: now(), dryRun });
   }
