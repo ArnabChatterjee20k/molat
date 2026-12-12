@@ -333,6 +333,24 @@ describe("<molat-slash-menu> with an entry that asks for a value", () => {
     expect(input.hasAttribute("aria-invalid")).toBe(false);
   });
 
+  test("a value the command can't use and a place it can't insert get different messages", async () => {
+    const { editor, error, submit, choose } = await mountAsking();
+    await choose();
+    await submit("nope");
+    expect(error.textContent).toBe("That doesn't work here. Check what you entered and try again.");
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "blocks", blockIds: ["p1"] }, addToHistory: false });
+    await submit("fine");
+    expect(error.textContent).toBe("Couldn't insert that here.");
+  });
+
+  test("closes when its entry is no longer offered", async () => {
+    const { element, choose } = await mountAsking();
+    await choose();
+    element.blocks = [];
+    await settle();
+    expect(element.isAsking).toBe(false);
+  });
+
   test("an empty value closes the field without inserting", async () => {
     const { editor, element, submit, choose } = await mountAsking();
     await choose();
@@ -357,5 +375,42 @@ describe("<molat-slash-menu> with an entry that asks for a value", () => {
     await choose();
     const item = element.querySelector<HTMLElement>('ui-trigger-menu-item[value="block:note"]') ?? document.querySelector<HTMLElement>('ui-trigger-menu-item[value="block:note"]')!;
     expect(item.hasAttribute("disabled")).toBe(false);
+  });
+});
+
+describe("<molat-slash-menu> asking for a URL", () => {
+  const bookmark = defineBlock({
+    type: "bookmark",
+    spec: { kind: "atom", attrs: { url: { default: "", validate: (value) => typeof value === "string" && value.length <= 200 } } },
+    menu: { label: "Bookmark", command: "insertBookmark", input: { name: "url", label: "Paste a link" } },
+    commands: {
+      insertBookmark: (context, args) => {
+        if (typeof args.url !== "string" || !args.url.startsWith("https://")) return fail("invalid_arguments", "insertBookmark: url must be https.");
+        if (context.selection.kind !== "text") return fail("command_not_applicable", "insertBookmark needs a caret.");
+        const place = findPlace(context.doc, context.selection.head.blockId)!;
+        return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "bookmark", attrs: { url: args.url } } }] });
+      },
+    },
+  });
+
+  test("adds https:// to an address typed without it, and uses a URL keyboard", async () => {
+    const editor = createEditor({ blocks: [bookmark], doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] } });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, editor);
+    root.querySelector("molat-slash-menu")!.blocks = [bookmark];
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+    for (const char of "/book") {
+      editor.run("insertText", { text: char });
+      await settle();
+    }
+    expect(menu.api.choose("block:bookmark")).toBe(true);
+    await settle();
+    const content = document.querySelector(".molat-slash-prompt-content") as HTMLElement;
+    const input = content.querySelector("input")!;
+    expect(input.inputMode).toBe("url");
+    input.value = "youtu.be/abc";
+    content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ url: "https://youtu.be/abc" });
   });
 });

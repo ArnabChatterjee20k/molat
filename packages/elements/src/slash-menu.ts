@@ -6,6 +6,7 @@ import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts"
 import { editorTextAdapter, localUser } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
+import { normalizeHref } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 
 type TriggerMenuElement = HTMLElement & {
@@ -19,7 +20,10 @@ type PopoverElement = HTMLElement & {
   api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
 };
 
-const refusedMessage = "Couldn't insert that here. Check it and try again.";
+const messages = {
+  invalid: "That doesn't work here. Check what you entered and try again.",
+  refused: "Couldn't insert that here.",
+};
 
 /**
  * `<molat-slash-menu>`: typing "/" in the editor lists the blocks it can become,
@@ -56,6 +60,11 @@ export class MolatSlashMenu extends EditorElement {
     this.#blocks = blocks;
     this.#choices = [...slashChoices, ...customBlockChoices(blocks)];
     this.#renderItems();
+    // A field asking for an entry that's no longer offered closes.
+    if (this.#asking && !this.#choices.some((choice) => choice.value === this.#asking!.value)) {
+      this.#asking = null;
+      this.#prompt?.popover.api.close();
+    }
   }
 
   /** Who removes the typed "/query" when a block is chosen. */
@@ -175,10 +184,15 @@ export class MolatSlashMenu extends EditorElement {
     const controller = this.controller;
     const choice = this.#asking;
     if (!controller || !choice?.input) return;
-    const value = this.#prompt.input.value.trim();
-    if (value !== "" && !controller.run(choice.command, { ...choice.args, [choice.input.name]: value }).ok) {
-      this.#showError(refusedMessage);
-      return;
+    const typed = this.#prompt.input.value.trim();
+    // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
+    const value = choice.input.name === "url" ? (normalizeHref(typed) ?? typed) : typed;
+    if (value !== "") {
+      const result = controller.run(choice.command, { ...choice.args, [choice.input.name]: value });
+      if (!result.ok) {
+        this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
+        return;
+      }
     }
     this.#asking = null;
     this.#prompt.popover.api.close();
