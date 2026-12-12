@@ -295,6 +295,32 @@ describe("<molat-link-popover>", () => {
     });
   });
 
+  test("changing a link's address keeps its other attrs, like a title", async () => {
+    const { controller } = setup([{ type: "link", attrs: { href: "https://molat.dev", title: "Docs home" } }]);
+    const { element, input, submit } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = "molat.dev/guide";
+    submit();
+    await settle();
+    expect(markAt(controller.doc, { blockId: "p1", offset: 0 }, "link")?.attrs).toEqual({ href: "https://molat.dev/guide", title: "Docs home" });
+  });
+
+  test("from a caret inside a titled link, Apply keeps the title", async () => {
+    const link = { type: "link", attrs: { href: "https://molat.dev", title: "Docs home" } };
+    const controller = createFakeController({
+      doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "Read " }, { text: "the docs", marks: [link] }] }] },
+      selection: caret("p1", 7),
+    });
+    const { element, input, submit } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = "molat.dev/guide";
+    submit();
+    await settle();
+    expect(markAt(controller.doc, { blockId: "p1", offset: 5 }, "link")?.attrs).toEqual({ href: "https://molat.dev/guide", title: "Docs home" });
+  });
+
   test("never offers to open a script link already in the document", async () => {
     const { controller } = setup([{ type: "link", attrs: { href: "javascript:alert(1)" } }]);
     const { element, content } = await mountPopover(controller);

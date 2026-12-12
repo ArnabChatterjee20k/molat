@@ -1,4 +1,4 @@
-import { isSafeLinkUrl, type EditorController, type Mark, type Selection } from "@molat/engine";
+import { isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
@@ -142,16 +142,19 @@ export class MolatLinkPopover extends EditorElement {
       this.#finish(controller);
       return;
     }
-    this.#change(controller, href === "" ? "removeMark" : "setMark", href === "" ? { type: "link" } : { type: "link", attrs: { href } });
+    this.#change(controller, href === "" ? null : href);
   }
 
   #remove(): void {
     const controller = this.controller;
-    if (controller) this.#change(controller, "removeMark", { type: "link" });
+    if (controller) this.#change(controller, null);
   }
 
-  /** Runs a link command on the target, and closes only once the editor has made the change. */
-  #change(controller: EditorController, command: string, args: Readonly<Record<string, unknown>>): void {
+  /**
+   * Sets the link's address (keeping its other attrs, like a title), or removes it when
+   * `href` is null. Closes only once the editor has made the change.
+   */
+  #change(controller: EditorController, href: string | null): void {
     const selection = controller.selection;
     const select = (to: Selection) =>
       controller.apply({ ops: [], actor: localUser, selectionBefore: controller.selection, selectionAfter: to, addToHistory: false }).ok;
@@ -160,7 +163,8 @@ export class MolatLinkPopover extends EditorElement {
     // again now, since others may have edited the block while the popover was open.
     // Only the same link counts: someone may have put another one right at the caret.
     const linkHref = isRangeSelection(selection) ? null : this.#caretLinkHref;
-    const target = linkHref !== null ? currentLink(controller, (mark) => hrefOf(mark.attrs) === linkHref).target : null;
+    const link = currentLink(controller, linkHref === null ? undefined : (mark) => hrefOf(mark.attrs) === linkHref);
+    const target = linkHref !== null ? link.target : null;
     if (linkHref !== null && !target) {
       this.#showError(messages.refused);
       return;
@@ -169,7 +173,11 @@ export class MolatLinkPopover extends EditorElement {
       this.#showError(messages.refused);
       return;
     }
-    const isDone = controller.run(command, args).ok;
+    const isDone = (
+      href === null
+        ? controller.run("removeMark", { type: "link" })
+        : controller.run("setMark", { type: "link", attrs: { ...link.attrs, href } })
+    ).ok;
     if (target && !select(selection) && target.kind === "text") select({ kind: "text", anchor: target.head, head: target.head });
     if (!isDone) {
       this.#showError(messages.refused);
@@ -205,21 +213,22 @@ export class MolatLinkPopover extends EditorElement {
 function currentLink(
   controller: EditorController,
   accepts?: (mark: Mark) => boolean,
-): { href: string | null; target: Selection | null } {
+): { href: string | null; attrs: Attrs | undefined; target: Selection | null } {
   const selection = controller.selection;
   const start = selectionStart(selection);
-  if (!start) return { href: null, target: null };
+  if (!start) return { href: null, attrs: undefined, target: null };
   if (!isRangeSelection(selection)) {
     const span = markAround(controller.doc, start, "link", accepts);
-    if (!span) return { href: null, target: null };
+    if (!span) return { href: null, attrs: undefined, target: null };
     const target: Selection = {
       kind: "text",
       anchor: { blockId: span.blockId, offset: span.from },
       head: { blockId: span.blockId, offset: span.to },
     };
-    return { href: hrefOf(span.mark.attrs), target };
+    return { href: hrefOf(span.mark.attrs), attrs: span.mark.attrs, target };
   }
-  return { href: hrefOf(markAt(controller.doc, start, "link")?.attrs), target: null };
+  const attrs = markAt(controller.doc, start, "link")?.attrs;
+  return { href: hrefOf(attrs), attrs, target: null };
 }
 
 function hrefOf(attrs: Readonly<Record<string, unknown>> | undefined): string | null {
