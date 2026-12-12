@@ -157,6 +157,12 @@ describe("Markdown the parser is slow on reads in linear time", () => {
     },
   );
 
+  test("lines of many nested blockquote markers read in linear time", () => {
+    const { result, ms } = timed(() => fromMarkdown(`${"> ".repeat(28)}x\n`, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
+  });
+
   test("a line opening more than maxDepth / 2 containers is too_deep, found before parsing", () => {
     const { result, ms } = timed(() => fromMarkdown(`${"- ".repeat(8_000)}x`, schema));
     expect(ms).toBeLessThan(budget);

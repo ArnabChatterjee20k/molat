@@ -79,7 +79,9 @@ const cheapOpeners = 8;
 // A line that is blank (inside any blockquotes), or that starts a list item or heading at most three
 // spaces in (inside any blockquotes), ends the paragraph before it: such a line can never continue
 // one. Further-indented look-alikes can (they are lazy continuation lines), so they don't reset.
-const endsParagraph = /^(?: {0,3}> ?)*(?:[ \t]*$| {0,3}(?:(?:[-+*]|1[.)])[ \t]+\S|#{1,6}(?:[ \t]|$)))/;
+// Each `>` takes the space after it when there is one, so a line of `> > > …` matches one way only
+// (an optional space that the next marker's indent could also take backtracks exponentially).
+const endsParagraph = /^(?: {0,3}>(?: |(?! )))*(?:[ \t]*$| {0,3}(?:(?:[-+*]|1[.)])[ \t]+\S|#{1,6}(?:[ \t]|$)))/;
 
 function mayBeDense(text: string): boolean {
   let delimiters = 0;
