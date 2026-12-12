@@ -71,7 +71,7 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
         throw error;
       }
       if (previous !== null) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
-      return version;
+      return { version, state: snapshot };
     },
 
     async isReady() {

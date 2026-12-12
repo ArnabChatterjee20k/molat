@@ -101,7 +101,7 @@ export function createMemoryStore(): DocumentStore & { documents: Map<string, St
       const snapshotVersion = (documents.get(documentId)?.snapshotVersion ?? 0) + 1;
       documents.set(documentId, { snapshot: state, snapshotVersion, updates: [] });
       store.snapshotsWritten += 1;
-      return snapshotVersion;
+      return { version: snapshotVersion, state };
     },
     async isReady() {
       return true;

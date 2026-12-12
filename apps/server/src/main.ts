@@ -13,7 +13,8 @@ try {
   console.error(error instanceof Error ? error.message : error);
   process.exit(1);
 }
-const sql = postgres(config.databaseUrl, { max: 10, onnotice: () => {} });
+// connect_timeout (seconds) keeps one stuck connection attempt from outlasting the 20 s shutdown save deadline.
+const sql = postgres(config.databaseUrl, { max: 10, connect_timeout: 5, onnotice: () => {} });
 const applied = await migrate(sql);
 logEvent("info", "migrations.applied", { applied });
 

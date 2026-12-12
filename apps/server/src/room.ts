@@ -18,6 +18,10 @@ export const closeCode = {
   readOnly: 4403,
 } as const;
 
+/** Origin of edits a room takes in from its store, as opposed to from a peer. */
+const fromStore = Symbol("from store");
+/** Longest wait between compaction attempts after failures. */
+const maxCompactRetryDelayMs = 60_000;
 /** Longest wait between retries of a closing room's flush. */
 const maxCloseRetryDelayMs = 5_000;
 
@@ -55,6 +59,9 @@ export class Room {
   private isClosed = false;
   private closing: Promise<void> | undefined;
   private closeDeadline = Number.POSITIVE_INFINITY;
+  private compactFailures = 0;
+  /** Epoch ms before which a failed compaction isn't retried on flush. */
+  private compactRetryAt = 0;
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
@@ -145,7 +152,7 @@ export class Room {
     }
     this.metrics.updatesPersisted += 1;
     this.updatesSinceSnapshot += 1;
-    if (this.updatesSinceSnapshot >= this.options.compactAfterUpdates) await this.compact();
+    if (this.updatesSinceSnapshot >= this.options.compactAfterUpdates && Date.now() >= this.compactRetryAt) await this.compact();
   }
 
   /**
@@ -236,15 +243,21 @@ export class Room {
   }
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
+    const message = this.syncUpdateMessage(update);
+    for (const peer of this.peers.keys()) if (peer !== origin) peer.send(message);
+    // Edits taken in from a snapshot are already saved.
+    if (origin === fromStore) return;
     this.metrics.updatesReceived += 1;
     this.metrics.updateBytesReceived += update.byteLength;
+    this.pendingUpdates.push(update);
+    this.scheduleFlush();
+  }
+
+  private syncUpdateMessage(update: Uint8Array): Uint8Array {
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageType.sync);
     syncProtocol.writeUpdate(encoder, update);
-    const message = encoding.toUint8Array(encoder);
-    for (const peer of this.peers.keys()) if (peer !== origin) peer.send(message);
-    this.pendingUpdates.push(update);
-    this.scheduleFlush();
+    return encoding.toUint8Array(encoder);
   }
 
   private onAwarenessUpdate({ added, updated, removed }: AwarenessChange): void {
@@ -278,11 +291,19 @@ export class Room {
   private async compact(): Promise<void> {
     try {
       await this.enqueue(async () => {
-        this.snapshotVersion = await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc), this.snapshotVersion);
+        const snapshot = await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc), this.snapshotVersion);
+        this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
+        // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
+        Y.applyUpdate(this.doc, snapshot.state, fromStore);
       });
       this.metrics.snapshotsWritten += 1;
+      this.compactFailures = 0;
+      this.compactRetryAt = 0;
     } catch (error) {
+      // Back off so an object-storage outage doesn't re-read and re-merge every row on every flush.
+      this.compactFailures += 1;
+      this.compactRetryAt = Date.now() + Math.min(1_000 * 2 ** (this.compactFailures - 1), maxCompactRetryDelayMs);
       // Not fatal: the updates stay in Postgres and the next compaction covers them.
       this.metrics.persistFailures += 1;
       logEvent("error", "snapshot.write_failed", { documentId: this.documentId, error });

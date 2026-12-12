@@ -285,4 +285,36 @@ describe("Room", () => {
       vi.useRealTimers();
     }
   });
+
+  it("backs off compaction after a failure while appends keep working", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createMemoryStore();
+      let compactCalls = 0;
+      const noObjectStorage = {
+        ...store,
+        compact: async () => {
+          compactCalls += 1;
+          throw new Error("object storage unavailable");
+        },
+      };
+      const room = await Room.load("doc", noObjectStorage, { flushIntervalMs: 10_000, compactAfterUpdates: 1 }, createMetrics());
+      const editor = fakePeer("edit");
+      room.join(editor);
+      for (const word of ["a", "b", "c", "d"]) {
+        room.receive(editor, updateMessage(textEdit(word)));
+        await room.flush();
+        await vi.advanceTimersByTimeAsync(200);
+      }
+      expect(compactCalls).toBe(1);
+      expect(store.documents.get("doc")?.updates).toHaveLength(4);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      room.receive(editor, updateMessage(textEdit("e")));
+      await room.flush();
+      expect(compactCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

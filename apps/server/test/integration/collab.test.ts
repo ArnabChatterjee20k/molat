@@ -4,9 +4,13 @@ import { randomUUID } from "node:crypto";
 import { HeadObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import postgres, { type Sql } from "postgres";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access } from "../../src/auth.ts";
 import { createPersistentStore, migrate, snapshotKey } from "../../src/persistent-store.ts";
+import { createMetrics } from "../../src/metrics.ts";
+import { messageType, Room, type Peer } from "../../src/room.ts";
 import { createCollabServer, type CollabServer } from "../../src/server.ts";
 import { TestClient, waitFor } from "../collab-client.ts";
 
@@ -172,7 +176,7 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     const source = new Y.Doc();
     source.getText("body").insert(0, "first");
     await store.appendUpdate(documentId, Y.encodeStateAsUpdate(source));
-    const version = await store.compact(documentId, Y.encodeStateAsUpdate(source), null);
+    const { version } = await store.compact(documentId, Y.encodeStateAsUpdate(source), null);
     // What a crash between the upload and the pointer commit leaves behind, under the versions a retry could pick.
     for (const orphan of [version + 1, version + 2]) {
       await s3.send(new PutObjectCommand({ Bucket: bucket, Key: snapshotKey(documentId, orphan), Body: new Uint8Array([0, 0]) }));
@@ -220,4 +224,42 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     for (const update of stored.updates) Y.applyUpdate(loaded, update);
     expect(loaded.getText("body").toString()).toBe("must survive");
   });
+
+  it("keeps another writer's row after this server compacts twice and the other writer never compacts", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const [alice, bob] = [fakeEditor("alice"), fakeEditor("bob")];
+    // Alice's server snapshots after every row; Bob's appends one row and then crashes before any snapshot.
+    const roomA = await Room.load(documentId, store, { flushIntervalMs: 10_000, compactAfterUpdates: 1 }, createMetrics());
+    const roomB = await Room.load(documentId, store, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, createMetrics());
+    roomA.join(alice);
+    roomB.join(bob);
+    roomB.receive(bob, textInsert("from bob "));
+    await roomB.flush();
+
+    roomA.receive(alice, textInsert("first "));
+    await roomA.flush();
+    roomA.receive(alice, textInsert("second "));
+    await roomA.flush();
+
+    const reloaded = await Room.load(documentId, store, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, createMetrics());
+    expect(reloaded.doc.getText("body").toString()).toContain("from bob");
+    expect(reloaded.doc.getText("body").toString()).toContain("second");
+    await reloaded.close();
+    roomA.leave(alice);
+    await roomA.close();
+  });
 });
+
+function fakeEditor(actor: string): Peer {
+  return { authorization: { actor, access: "edit" }, send() {}, close() {} };
+}
+
+function textInsert(text: string): Uint8Array {
+  const doc = new Y.Doc();
+  doc.getText("body").insert(0, text);
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.sync);
+  syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+  return encoding.toUint8Array(encoder);
+}
