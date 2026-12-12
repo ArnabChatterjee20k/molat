@@ -21,7 +21,7 @@ export function blockText(block: Block | undefined): string {
   return (block?.content ?? []).map((inline) => (isTextRun(inline) ? inline.text : ATOM_CHARACTER)).join("");
 }
 
-/** The mark of `type` on the inline unit just after `point`, or just before it at the end of a run. */
+/** The mark of `type` on the inline unit just after `point`, or on the last unit when `point` is at the block's end. */
 export function markAt(doc: Doc, point: Point, type: string): Mark | undefined {
   const block = findBlock(doc, point.blockId);
   let offset = 0;
@@ -29,7 +29,7 @@ export function markAt(doc: Doc, point: Point, type: string): Mark | undefined {
   for (const inline of block?.content ?? []) {
     const length = isTextRun(inline) ? inline.text.length : 1;
     const mark = inline.marks?.find((candidate) => candidate.type === type);
-    if (point.offset >= offset && point.offset < offset + length) return mark ?? before;
+    if (point.offset >= offset && point.offset < offset + length) return mark;
     before = mark;
     offset += length;
   }

@@ -104,6 +104,18 @@ describe("<molat-link-popover>", () => {
     expect(open.rel).toContain("noopener");
   });
 
+  test("opens empty for words after a link in the same paragraph", async () => {
+    const controller = createFakeController({
+      doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "docs", marks: [{ type: "link", attrs: { href: "https://molat.dev" } }] }, { text: " and more" }] }] },
+      selection: range("p1", 5, 8),
+    });
+    const { element, input, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    expect(input.value).toBe("");
+    expect(content.hasAttribute("data-has-link")).toBe(false);
+  });
+
   test("never offers to open a script link already in the document", async () => {
     const { controller } = setup([{ type: "link", attrs: { href: "javascript:alert(1)" } }]);
     const { element, content } = await mountPopover(controller);
