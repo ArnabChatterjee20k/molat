@@ -1,5 +1,5 @@
 /** A WebSocket constructor: the browser's, Node's global one, or any compatible class. */
-export type WebSocketConstructor = new (url: string) => WebSocket;
+export type WebSocketConstructor = new (url: string, protocols?: string | string[]) => WebSocket;
 
 /**
  * The host APIs the provider uses. Every one is optional at runtime: a missing API is `null`

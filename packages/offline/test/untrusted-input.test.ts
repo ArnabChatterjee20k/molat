@@ -7,6 +7,7 @@ import { WebSocketServer } from "ws";
 import * as Y from "yjs";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { OfflineProvider } from "../src/index.ts";
+import { tabMessageVersion } from "../src/tabs.ts";
 
 const hostileSize = 300 * 1024;
 const fastTiming = {
@@ -162,8 +163,11 @@ describe("untrusted input", () => {
     const sentinelUpdate = Y.encodeStateAsUpdate(sentinel);
     const run = async (expected: string) => {
       const startedAt = performance.now();
-      for (const value of hostile) channel.postMessage(value);
-      channel.postMessage({ type: "update", update: sentinelUpdate, isEdit: true });
+      // Hostile messages carry the current version; every one goes through validation.
+      for (const value of hostile) {
+        channel.postMessage(typeof value === "object" && value !== null ? { ...value, version: tabMessageVersion } : value);
+      }
+      channel.postMessage({ type: "update", update: sentinelUpdate, isEdit: true, version: tabMessageVersion });
       await waitFor(() => tabA.doc.getText("body").toString() === expected, "the sentinel edit");
       return performance.now() - startedAt;
     };

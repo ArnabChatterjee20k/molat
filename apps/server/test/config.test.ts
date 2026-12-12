@@ -18,11 +18,126 @@ describe("readConfig", () => {
       maxMessageBytes: 1024 * 1024,
       flushIntervalMs: 200,
       compactAfterUpdates: 500,
+      unfurl: {
+        isEnabled: true,
+        limits: {
+          actorRate: { perSecond: 2, burst: 60 },
+          addressRate: { perSecond: 10, burst: 300 },
+          maxConcurrent: 16,
+          maxRunningPerActor: 4,
+          maxQueued: 1024,
+          maxInProgressPerActor: 64,
+          maxInProgressPerAddress: 64,
+          queueTimeoutMs: 10_000,
+        },
+        cacheEntries: 10_000,
+        cacheBytes: 32 * 1024 * 1024,
+        cacheSeconds: 86_400,
+      },
+      images: {
+        isEnabled: true,
+        limits: {
+          addressRate: { perSecond: 20, burst: 600 },
+          maxConcurrent: 16,
+          maxRunningPerAddress: 4,
+          maxQueued: 512,
+          maxInProgressPerAddress: 64,
+          queueTimeoutMs: 10_000,
+          maxBytes: 5 * 1024 * 1024,
+          maxPixels: 40_000_000,
+          cacheBytes: 64 * 1024 * 1024,
+        },
+        cacheSeconds: 86_400,
+      },
+      trustedProxies: 0,
       acceptQueryToken: true,
       reauthorizeIntervalMs: 60_000,
       reauthorizeMaxStaleMs: 900_000,
       adminToken: undefined,
     });
+  });
+
+  it("reads the image proxy settings, and refuses values that make no sense", () => {
+    const config = readConfig({
+      ...minimal,
+      MOLAT_IMAGES: "off",
+      MOLAT_IMAGE_ADDRESS_PER_SECOND: "5",
+      MOLAT_IMAGE_ADDRESS_BURST: "50",
+      MOLAT_IMAGE_MAX_CONCURRENT: "8",
+      MOLAT_IMAGE_MAX_RUNNING_PER_ADDRESS: "2",
+      MOLAT_IMAGE_MAX_QUEUED: "100",
+      MOLAT_IMAGE_MAX_IN_PROGRESS_PER_ADDRESS: "10",
+      MOLAT_IMAGE_QUEUE_SECONDS: "5",
+      MOLAT_IMAGE_MAX_BYTES: "1048576",
+      MOLAT_IMAGE_MAX_PIXELS: "1000000",
+      MOLAT_IMAGE_CACHE_BYTES: "0",
+      MOLAT_IMAGE_CACHE_SECONDS: "3600",
+    });
+    expect(config.images).toEqual({
+      isEnabled: false,
+      limits: {
+        addressRate: { perSecond: 5, burst: 50 },
+        maxConcurrent: 8,
+        maxRunningPerAddress: 2,
+        maxQueued: 100,
+        maxInProgressPerAddress: 10,
+        queueTimeoutMs: 5000,
+        maxBytes: 1048576,
+        maxPixels: 1_000_000,
+        cacheBytes: 0,
+      },
+      cacheSeconds: 3600,
+    });
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGES: "yes" })).toThrowError(/MOLAT_IMAGES must be "on" or "off"/);
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGE_MAX_BYTES: "100" })).toThrowError(/MOLAT_IMAGE_MAX_BYTES/);
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGE_MAX_PIXELS: "0" })).toThrowError(/MOLAT_IMAGE_MAX_PIXELS/);
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGE_CACHE_SECONDS: "1" })).toThrowError(/MOLAT_IMAGE_CACHE_SECONDS/);
+  });
+
+  it("reads the unfurl limits and trusted proxies, and refuses values that make no sense", () => {
+    const config = readConfig({
+      ...minimal,
+      MOLAT_UNFURL: "off",
+      MOLAT_UNFURL_ACTOR_PER_SECOND: "5",
+      MOLAT_UNFURL_ACTOR_BURST: "20",
+      MOLAT_UNFURL_ADDRESS_PER_SECOND: "50",
+      MOLAT_UNFURL_ADDRESS_BURST: "1000",
+      MOLAT_UNFURL_MAX_CONCURRENT: "4",
+      MOLAT_UNFURL_MAX_QUEUED: "0",
+      MOLAT_UNFURL_MAX_RUNNING_PER_ACTOR: "2",
+      MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ACTOR: "8",
+      MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ADDRESS: "32",
+      MOLAT_UNFURL_QUEUE_SECONDS: "3",
+      MOLAT_UNFURL_CACHE_ENTRIES: "500",
+      MOLAT_UNFURL_CACHE_BYTES: "2097152",
+      MOLAT_UNFURL_CACHE_SECONDS: "0",
+      MOLAT_TRUSTED_PROXIES: "2",
+    });
+    expect(config.unfurl).toEqual({
+      isEnabled: false,
+      limits: {
+        actorRate: { perSecond: 5, burst: 20 },
+        addressRate: { perSecond: 50, burst: 1000 },
+        maxConcurrent: 4,
+        maxRunningPerActor: 2,
+        maxQueued: 0,
+        maxInProgressPerActor: 8,
+        maxInProgressPerAddress: 32,
+        queueTimeoutMs: 3000,
+      },
+      cacheEntries: 500,
+      cacheBytes: 2097152,
+      cacheSeconds: 0,
+    });
+    expect(config.trustedProxies).toBe(2);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL: "yes" })).toThrowError(/MOLAT_UNFURL must be "on" or "off"/);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL_ACTOR_PER_SECOND: "0" })).toThrowError(/MOLAT_UNFURL_ACTOR_PER_SECOND/);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL_MAX_CONCURRENT: "0" })).toThrowError(/MOLAT_UNFURL_MAX_CONCURRENT/);
+    expect(() => readConfig({ ...minimal, MOLAT_TRUSTED_PROXIES: "-1" })).toThrowError(/MOLAT_TRUSTED_PROXIES/);
+    // The cache's entry count is capped low enough that its worst case fits in memory, and its bytes are capped too.
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL_CACHE_ENTRIES: "1000000" })).toThrowError(/MOLAT_UNFURL_CACHE_ENTRIES/);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL_CACHE_BYTES: "1000" })).toThrowError(/MOLAT_UNFURL_CACHE_BYTES/);
+    expect(() => readConfig({ ...minimal, MOLAT_UNFURL_QUEUE_SECONDS: "0" })).toThrowError(/MOLAT_UNFURL_QUEUE_SECONDS/);
   });
 
   it("reads the token settings", () => {

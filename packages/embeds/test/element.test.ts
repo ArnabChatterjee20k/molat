@@ -131,6 +131,19 @@ describe("<molat-embed>", () => {
     expect(shadow(proxied).querySelector("img")!.getAttribute("src")).toBe("/img?u=https%3A%2F%2Fi.ytimg.com%2Fvi%2FdQw4w9WgXcQ%2Fhqdefault.jpg");
   });
 
+  it("takes out an image that fails to load, keeping the rest of the card", () => {
+    const element = mount({ provider: "link", id: "", url: "https://news.example/", title: "A story", image: "https://news.example/cover.png", avatar: "https://news.example/me.png" } as EmbedData);
+    const [cover, avatar] = Array.from(shadow(element).querySelectorAll("img"));
+    cover!.dispatchEvent(new Event("error"));
+    expect(shadow(element).querySelectorAll("img")).toEqual(expect.objectContaining({ length: 1 }));
+    expect(avatar!.isConnected).toBe(true);
+    expect(shadow(element).textContent).toContain("A story");
+    const video = mount(youtube());
+    shadow(video).querySelector("img")!.dispatchEvent(new Event("error"));
+    expect(shadow(video).querySelector("img")).toBeNull();
+    expect(shadow(video).querySelector("button")).not.toBeNull();
+  });
+
   it("keeps a playing frame when unfurl data arrives after the click", async () => {
     let answer: (response: Response) => void = () => undefined;
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
@@ -175,6 +188,36 @@ describe("<molat-embed>", () => {
     const element = mount(null, { unfurl: "/api/unfurl", src: "https://example.com/article" });
     await vi.waitFor(() => expect(shadow(element).querySelector(".card .title")?.textContent).toBe("Fetched title"));
     expect(fetchMock).toHaveBeenCalledWith("/api/unfurl?url=https%3A%2F%2Fexample.com%2Farticle", expect.objectContaining({ credentials: "same-origin" }));
+  });
+
+  it("sends the headers unfurlHeaders gives, such as a bearer token, with each unfurl request", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ provider: "link", id: "", url: "https://example.com/article", title: "Fetched title" })));
+    vi.stubGlobal("fetch", fetchMock);
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.unfurlHeaders = async () => ({ authorization: "Bearer token-1", accept: "text/html" });
+    element.setAttribute("unfurl", "/unfurl?doc=doc-1");
+    element.setAttribute("src", "https://example.com/article");
+    document.body.append(element);
+    await vi.waitFor(() => expect(shadow(element).querySelector(".card .title")?.textContent).toBe("Fetched title"));
+    expect(fetchMock).toHaveBeenCalledWith("/unfurl?doc=doc-1&url=https%3A%2F%2Fexample.com%2Farticle", {
+      credentials: "same-origin",
+      headers: { authorization: "Bearer token-1", accept: "application/json" },
+    });
+  });
+
+  it("keeps the link card when unfurlHeaders throws", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const element = document.createElement("molat-embed") as MolatEmbed;
+    element.unfurlHeaders = () => {
+      throw new Error("signed out");
+    };
+    element.setAttribute("unfurl", "/unfurl?doc=doc-1");
+    element.setAttribute("src", "https://example.com/article");
+    document.body.append(element);
+    await Promise.resolve();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(shadow(element).querySelector("a.card")?.getAttribute("href")).toBe("https://example.com/article");
   });
 
   it("never sends the link fragment to the unfurl endpoint, and keeps it in the card link", async () => {

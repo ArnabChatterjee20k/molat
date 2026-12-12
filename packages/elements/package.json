@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@molat/engine": "*",
+    "@molat/present": "*",
     "@molat/view": "*",
     "@ui-sdk/core": "0.1.0-beta.25",
     "@ui-sdk/web": "0.1.0-beta.25"
