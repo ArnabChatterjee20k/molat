@@ -789,11 +789,13 @@ export class OfflineProvider {
         // uncounted edits into the count since, and an older snapshot would store a count too low.
         const folded = await store.saveProgress({ ...this.progress });
         if (folded === 0) return;
+        // No longer stored as uncounted, not counted here yet: still pending while their bytes are read.
+        this.unfoldedUncounted = Math.max(this.unfoldedUncounted, folded);
+        this.emitChange();
         // The tab that stored them may never have reached this one (it closed mid-broadcast, or ran another
         // build): count them only once their stored bytes are in `doc` and sent, so a confirmation covers them.
         if (!(await this.applyStoredEdits(store))) {
           // Unreadable now: leave them uncounted, so nothing claims them confirmed; a later save tries again.
-          this.unfoldedUncounted = Math.max(this.unfoldedUncounted, folded);
           await store.addUncountedEdits(folded);
           return;
         }

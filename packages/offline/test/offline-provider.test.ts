@@ -721,6 +721,41 @@ describe("OfflineProvider", () => {
     expect(text(leader.doc)).toContain("stored only");
   });
 
+  it("keeps folded edits pending while it reads their stored bytes", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leads, synced");
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "stored only");
+    const { LocalStore } = await import("../src/local-store.ts");
+    const store = await LocalStore.open(setup.documentId, { indexedDB, databaseName: setup.databaseName, encryptionKey: null });
+    await store.append(Y.encodeStateAsUpdate(other));
+    await store.addUncountedEdits(1);
+    store.close();
+    // Hold the read that follows the fold.
+    const prototype = LocalStore.prototype;
+    const original = prototype.load;
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    prototype.load = async function (this: typeof prototype) {
+      await gate;
+      return original.call(this);
+    };
+    restorers.push(() => {
+      prototype.load = original;
+      release();
+    });
+    type(leader, "!");
+    await waitFor(async () => (await storedUncounted(setup)) === 0, "the fold");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(leader.status).toBe("syncing");
+    expect(leader.pendingChanges).toBeGreaterThanOrEqual(1);
+    release();
+    await waitFor(() => leader.status === "synced", "synced");
+    expect(serverText(server, setup.documentId)).toContain("stored only");
+  });
+
   it("reads tab messages of older and newer builds, and ignores what it can't read", async () => {
     const setup = newSetup();
     const provider = open(setup);
