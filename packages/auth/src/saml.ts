@@ -20,9 +20,10 @@ export interface SamlSettings {
 export interface SamlSignInOptions extends SignInHooks {
   /**
    * Where request ids and seen assertion ids are kept, to tie each response to a request and accept it
-   * once. Defaults to memory; use a shared store when several server processes take callbacks.
+   * once. Defaults to memory; use a shared store when several server processes take callbacks. Its
+   * atomic methods are required so that of two concurrent copies of a response only one is accepted.
    */
-  readonly requestIds?: CacheProvider;
+  readonly requestIds?: CacheProvider & Required<Pick<CacheProvider, "consumeAsync" | "saveIfAbsentAsync">>;
   /** Allowed clock difference with the identity provider. Defaults to 0. */
   readonly clockSkewMs?: number;
 }
