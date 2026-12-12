@@ -203,6 +203,15 @@ describe("content the schema doesn't know", () => {
     expect(state.doc.blocks).toEqual([{ id: "a", type: "paragraph", content: [{ text: "Pa" }] }, { id: "b", type: "paragraph", extra: { k: 1 }, content: [{ text: "b" }] }]);
   });
 
+  it("restores removed text with an unknown mark on undo after someone else typed in its block", () => {
+    const glow = { type: "glow", attrs: { size: 2 } };
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }, { text: "cd", marks: [glow] }] }] } });
+    state = must(apply(state, [{ type: "remove_inline", blockId: "p", offset: 2, length: 2 }])).state;
+    state = must(apply(state, [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "P" }] }], { remote: true })).state;
+    state = must(undo(state, ann)).state;
+    expect(state.doc.blocks).toEqual([{ id: "p", type: "paragraph", content: [{ text: "Pab" }, { text: "cd", marks: [glow] }] }]);
+  });
+
   it("removes a mark by its type and attrs whatever extra it carries", () => {
     const state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab", marks: [{ type: "link", attrs: { href: "https://x" }, extra: { k: 1 } }] }] }] } });
     const removed = must(apply(state, [{ type: "remove_mark", blockId: "p", from: 0, to: 2, markType: "link", attrs: { href: "https://x" } }])).state;
