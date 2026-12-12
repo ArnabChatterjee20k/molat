@@ -218,6 +218,48 @@ describe("<molat-link-popover>", () => {
       expect(controller.selection).toEqual(caret("p1", 13));
     });
 
+    test("Apply keeps to the link it opened on when someone inserts another link at the caret", async () => {
+      const { controller } = caretInLink();
+      const { element, input, submit } = await mountPopover(controller);
+      controller.select(caret("p1", 13));
+      element.edit();
+      await settle();
+      controller.apply({
+        ops: [{ type: "insert_inline", blockId: "p1", offset: 13, inlines: [{ text: "BB", marks: [{ type: "link", attrs: { href: "https://b.example" } }] }] }],
+        actor: { kind: "user", id: "remote" },
+        selectionAfter: caret("p1", 13),
+        addToHistory: false,
+      });
+      input.value = "molat.dev/guide";
+      submit();
+      await settle();
+      const hrefOn = (offset: number) => markAt(controller.doc, { blockId: "p1", offset }, "link")?.attrs?.["href"];
+      expect([hrefOn(5), hrefOn(12)]).toEqual(["https://molat.dev/guide", "https://molat.dev/guide"]);
+      expect([hrefOn(13), hrefOn(14)]).toEqual(["https://b.example", "https://b.example"]);
+      expect(controller.selection).toEqual(caret("p1", 13));
+    });
+
+    test("if the link at the caret is replaced by another, Apply says so and stays open", async () => {
+      const { controller } = caretInLink();
+      const { element, input, content, submit } = await mountPopover(controller);
+      element.edit();
+      await settle();
+      controller.apply({
+        ops: [
+          { type: "remove_mark", blockId: "p1", from: 5, to: 13, markType: "link" },
+          { type: "add_mark", blockId: "p1", from: 5, to: 13, mark: { type: "link", attrs: { href: "https://b.example" } } },
+        ],
+        actor: { kind: "agent", id: "helper" },
+        addToHistory: false,
+      });
+      input.value = "molat.dev/guide";
+      submit();
+      await settle();
+      expect(element.isEditing).toBe(true);
+      expect(content.querySelector<HTMLElement>(".molat-link-error")!.hidden).toBe(false);
+      expect(markAt(controller.doc, { blockId: "p1", offset: 7 }, "link")?.attrs?.["href"]).toBe("https://b.example");
+    });
+
     test("if someone else removes the link while the popover is open, Apply says so and stays open", async () => {
       const { controller } = caretInLink();
       const { element, input, content, submit } = await mountPopover(controller);

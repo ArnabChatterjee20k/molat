@@ -47,8 +47,9 @@ export interface MarkedSpan {
 /**
  * The mark of `type` a caret at `point` is in, or right at the end of, with all of
  * the text it covers. Neighbouring text counts when the mark's attrs are the same.
+ * With `accepts`, only a mark it accepts counts, after the caret or before it.
  */
-export function markAround(doc: Doc, point: Point, type: string): MarkedSpan | undefined {
+export function markAround(doc: Doc, point: Point, type: string, accepts: (mark: Mark) => boolean = () => true): MarkedSpan | undefined {
   const units: { from: number; to: number; mark: Mark | undefined }[] = [];
   let offset = 0;
   for (const inline of findBlock(doc, point.blockId)?.content ?? []) {
@@ -58,7 +59,11 @@ export function markAround(doc: Doc, point: Point, type: string): MarkedSpan | u
   }
   const after = units.findIndex((unit) => unit.from <= point.offset && point.offset < unit.to);
   const before = units.findIndex((unit) => unit.to === point.offset);
-  const hit = units[after]?.mark ? after : units[before]?.mark ? before : -1;
+  const counts = (index: number) => {
+    const mark = units[index]?.mark;
+    return mark !== undefined && accepts(mark);
+  };
+  const hit = counts(after) ? after : counts(before) ? before : -1;
   const mark = units[hit]?.mark;
   if (!mark) return undefined;
   const sameMark = (index: number) => {

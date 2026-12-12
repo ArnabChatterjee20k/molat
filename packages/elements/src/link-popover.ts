@@ -1,4 +1,4 @@
-import { isSafeLinkUrl, type EditorController, type Selection } from "@molat/engine";
+import { isSafeLinkUrl, type EditorController, type Mark, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
@@ -52,8 +52,8 @@ function withScheme(href: string): string | null {
  */
 export class MolatLinkPopover extends EditorElement {
   #hadLink = false;
-  /** Whether the popover opened on a caret inside a link, so a change applies to that whole link. */
-  #editsLinkAtCaret = false;
+  /** The href of the link the caret was in when the popover opened; a change applies to that whole link. */
+  #caretLinkHref: string | null = null;
   readonly #errorId = uniqueId("molat-link-error");
 
   readonly #anchor = selectionAnchor(() => this.controller);
@@ -78,7 +78,7 @@ export class MolatLinkPopover extends EditorElement {
     const { popover, content, input, open } = this.#parts;
     const { href, target } = currentLink(controller);
     this.#hadLink = href !== null;
-    this.#editsLinkAtCaret = target !== null;
+    this.#caretLinkHref = target !== null ? href : null;
     input.value = href ?? "";
     this.#showError(null);
     content.toggleAttribute("data-has-link", this.#hadLink);
@@ -158,8 +158,10 @@ export class MolatLinkPopover extends EditorElement {
     // With a caret inside a link, the command runs on the whole link, then the caret goes back
     // where it was: a selected link would be replaced by the next keystroke. The link is read
     // again now, since others may have edited the block while the popover was open.
-    const target = this.#editsLinkAtCaret && !isRangeSelection(selection) ? currentLink(controller).target : null;
-    if (this.#editsLinkAtCaret && !isRangeSelection(selection) && !target) {
+    // Only the same link counts: someone may have put another one right at the caret.
+    const linkHref = isRangeSelection(selection) ? null : this.#caretLinkHref;
+    const target = linkHref !== null ? currentLink(controller, (mark) => hrefOf(mark.attrs) === linkHref).target : null;
+    if (linkHref !== null && !target) {
       this.#showError(messages.refused);
       return;
     }
@@ -200,12 +202,15 @@ export class MolatLinkPopover extends EditorElement {
  * The link the popover edits: the one the caret is in (or at the end of), covering the
  * whole link, or the one on the first character of a selected range.
  */
-function currentLink(controller: EditorController): { href: string | null; target: Selection | null } {
+function currentLink(
+  controller: EditorController,
+  accepts?: (mark: Mark) => boolean,
+): { href: string | null; target: Selection | null } {
   const selection = controller.selection;
   const start = selectionStart(selection);
   if (!start) return { href: null, target: null };
   if (!isRangeSelection(selection)) {
-    const span = markAround(controller.doc, start, "link");
+    const span = markAround(controller.doc, start, "link", accepts);
     if (!span) return { href: null, target: null };
     const target: Selection = {
       kind: "text",
