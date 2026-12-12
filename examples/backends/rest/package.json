@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Example: the @molat/backend DocumentStore over plain REST, with a small Node server on SQLite.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./server": "./src/server-index.ts"
   },
   "sideEffects": false,
   "dependencies": {

@@ -42,7 +42,7 @@ const backend = {
 ```
 
 ```ts
-import { createRestServer } from "@molat/example-backend-rest";
+import { createRestServer } from "@molat/example-backend-rest/server"; // Node only
 
 createRestServer({
   databasePath: "documents.sqlite",
