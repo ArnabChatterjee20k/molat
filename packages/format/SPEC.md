@@ -47,6 +47,8 @@ In the example above, `l1/i1/p2` is list `l1`, item `i1`, paragraph `p2`; the se
   path leaves the outer containers to get fresh ids.
 - An id comment on its own line attaches to the block right after it (used for rules, accepted for
   any block).
+- An id outside the character set (from HTML, say, or one starting with `$`) is not kept. When
+  writing, a path holds only the ids after the last such id, so the others still match.
 
 **Why an HTML comment and not `{#id}`.**
 
@@ -120,8 +122,10 @@ Text of a text block, or the children of a container, in Molat Markdown.
 <!-- block:embed b:e1 {"url":"https://…"} /-->
 ```
 
-The opening comment holds the type, the id path and the attrs as JSON (`data-attrs` JSON escapes
-`&` and `'` as HTML entities). Atom blocks use the self-closing form.
+The opening comment holds the type (`A-Z a-z 0-9 _ . : -`), the id path and the attrs as JSON
+(`>` written as `\u003e`; in `data-attrs`, `&` and `'` are HTML entities). A text block whose
+content is plain multi-line text (code, math) puts it in a fence between the comments, so its
+newlines stay newlines. Atom blocks use the self-closing form.
 
 JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
 plus `&#32;` for a leading or trailing space.
@@ -146,8 +150,11 @@ attribute for, and `data-type` for block types with no element.
 
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
-`text-decoration`, `vertical-align`, background color → highlight, monospace font → code), Word list
+`text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
+shading, so it is dropped), monospace font → code), Word list
 paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
-the document, comments, `<style>` and Office tags are dropped, and `javascript:`/`vbscript:` links are
-dropped. Whitespace collapses as in a browser unless the HTML came from `toHTML` (it has
+the document, and comments, `<style>` and Office tags are dropped.
+
+Both readers drop any link, image or other `href`/`src` with a `javascript:` or `vbscript:` URL (or a
+`data:` URL that is not an image), whether it came from a tag, `data-attrs` or fallback JSON. Whitespace collapses as in a browser unless the HTML came from `toHTML` (it has
 `data-block-id`), in which case it is kept exactly.
