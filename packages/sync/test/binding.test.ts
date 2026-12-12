@@ -4,8 +4,8 @@ import type { Block, Doc, Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, field } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
-import { canonicalDoc } from "./support/reference-applier.ts";
-import { schemaProblems } from "./support/schema.ts";
+import { applyOperations, canonicalDoc } from "./support/reference-applier.ts";
+import { schemaProblems, testSchema } from "./support/schema.ts";
 
 const p = (id: string, text = "", extra: Partial<Block> = {}): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [], ...extra });
 const quote = (id: string, children: Block[]): Block => ({ id, type: "quote", children });
@@ -206,5 +206,39 @@ describe("mark conflicts", () => {
     ]);
     const after = expectInStep(net, a, b, [{ type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type: "italic" } }]);
     expect(after.blocks[0]!.content![1]).toEqual({ text: "b", marks: [{ type: "italic" }, { type: "link", attrs: { href: "h" } }] });
+  });
+});
+
+describe("re-keying next to a block shown at the top level after a cycle", () => {
+  it("keeps that block's stored parent, so a later move in its cycle stays in step", () => {
+    // Stored state left by two concurrent moves: qa and qb point at each other, and b0 shares qa's key.
+    const ydoc = new Y.Doc();
+    const blocks = blocksOf(ydoc);
+    const entry = (type: string, kind: string, parent: string | null, order: string, text?: string): Y.Map<unknown> => {
+      const map = new Y.Map<unknown>();
+      map.set(field.type, type);
+      map.set(field.attrs, {});
+      map.set(field.kind, kind);
+      map.set(field.parent, parent);
+      map.set(field.order, order);
+      if (text !== undefined) map.set(field.content, new Y.Text(text));
+      return map;
+    };
+    ydoc.transact(() => {
+      blocks.set("b0", entry("paragraph", "text", null, "a0", "b"));
+      blocks.set("qa", entry("quote", "container", "qb", "a0"));
+      blocks.set("qb", entry("quote", "container", "qa", "a0"));
+    });
+    let doc = canonicalDoc(readDoc(ydoc, testSchema));
+    expect(doc.blocks.map((block) => block.id)).toEqual(["b0", "qa"]);
+    const binding = bindYDoc(ydoc, { schema: testSchema, onRemoteTransaction: () => {} });
+    const local = (ops: Operation[]): void => {
+      doc = applyOperations(doc, ops, testSchema);
+      binding.applyOperations(ops);
+    };
+    // b0 and qa share key "a0": inserting between them re-keys qa in place.
+    local([{ type: "insert_block", parentId: null, index: 1, block: p("between") }]);
+    local([{ type: "move_block", blockId: "qb", parentId: null, index: 0 }]);
+    expect(canonicalDoc(readDoc(ydoc, testSchema))).toEqual(canonicalDoc(doc));
   });
 });

@@ -217,7 +217,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const order = keys[i - index + 1]!;
       // Only the key: the block stays where it is, so a concurrent move of it still wins.
       entries.get(sibling.id)!.set(field.order, order);
-      setStored(sibling.id, { parent, order });
+      // The stored parent is unchanged; it differs from `parent` for a block shown at the top level after a cycle.
+      setStored(sibling.id, { parent: positions.get(sibling.id)?.parent ?? parent, order });
       sibling.order = order;
     }
     return keys[0]!;
