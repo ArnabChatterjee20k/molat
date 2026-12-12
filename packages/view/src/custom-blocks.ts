@@ -2,7 +2,7 @@
 // block's attrs as its `attrs` property, and asks for changes with an ATTRS_CHANGE_EVENT, which
 // becomes a transaction (so it is undoable and reaches collaborators like any other edit).
 
-import { ATTRS_CHANGE_EVENT, contentLength, createBlockId, findBlock, findPlace } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, contentLength, createBlockId, findBlock, findPlace, textFormOf } from "@molat/engine";
 import type { Actor, Attrs, Block, BlockDefinition, EditorController, Inline, Operation } from "@molat/engine";
 import type { BlockRenderer } from "./render.ts";
 
@@ -17,11 +17,22 @@ export interface CustomBlockElement extends HTMLElement {
   blockId: string;
 }
 
+/** A deep copy of attrs, frozen: the element can't change the document (or its undo history) by mutating them. */
+function frozenCopy(attrs: Attrs): Attrs {
+  const copy = JSON.parse(JSON.stringify(attrs)) as Attrs;
+  const stack: object[] = [copy];
+  while (stack.length > 0) {
+    const item = Object.freeze(stack.pop()!);
+    for (const value of Object.values(item)) if (typeof value === "object" && value !== null) stack.push(value);
+  }
+  return copy;
+}
+
 function show(element: HTMLElement, block: Block): void {
   const target = element as CustomBlockElement;
   try {
     target.blockId = block.id;
-    target.attrs = block.attrs ?? {};
+    target.attrs = frozenCopy(block.attrs ?? {});
   } catch (error) {
     // The element is app code: a failing setter is reported, and the rest of the document still renders.
     if (typeof globalThis.reportError === "function") globalThis.reportError(error);
@@ -87,13 +98,14 @@ export function applyAttrsChange(controller: EditorController, actor: Actor, ele
   if (!block || !customTypes.has(block.type)) return false;
   const changes = requestedChanges(event);
   if (changes === null || changes.size === 0) return false;
-  // No prototype: a "__proto__" key stays an attr name, which the engine then refuses.
-  const attrs: Record<string, unknown> = Object.assign(Object.create(null) as Record<string, unknown>, block.attrs);
+  // Keyed by a Map, then built with fromEntries: a "__proto__" key stays an own attr name (which
+  // the engine refuses), and the attrs stay a plain object like any loaded ones.
+  const next = new Map<string, unknown>(Object.entries(block.attrs ?? {}));
   for (const [key, value] of changes) {
-    if (value === undefined) delete attrs[key];
-    else attrs[key] = value;
+    if (value === undefined) next.delete(key);
+    else next.set(key, value);
   }
-  const op: Operation = { type: "set_block", blockId: block.id, attrs: attrs as Attrs };
+  const op: Operation = { type: "set_block", blockId: block.id, attrs: Object.fromEntries(next) as Attrs };
   return controller.apply({ ops: [op], actor }).ok;
 }
 
@@ -119,17 +131,16 @@ export function pasteCustomBlock(controller: EditorController, actor: Actor, blo
   if (contentLength(target.content) !== 0) return false;
 
   for (const definition of blocks) {
-    if (!definition.fromMarkdown || !definition.toInlines) continue;
+    if (!definition.fromMarkdown) continue;
     let attrs: Attrs | null;
-    let inlines: readonly Inline[];
     try {
       attrs = definition.fromMarkdown(line);
-      if (attrs === null) continue;
-      inlines = definition.toInlines({ id: blockId, type: definition.type, attrs });
-      if (!Array.isArray(inlines) || inlines.length === 0) continue;
     } catch {
       continue;
     }
+    if (attrs === null || typeof attrs !== "object") continue;
+    const inlines = textFormOf(definition, { id: blockId, type: definition.type, attrs });
+    if (inlines === null) continue;
     const length = contentLength(inlines);
     const asText = controller.apply({
       ops: [{ type: "insert_inline", blockId, offset, inlines }],

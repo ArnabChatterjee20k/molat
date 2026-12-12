@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createEditor, defaultSchemaSpec, defineBlock, fail, isCustomElementName, ok, schemaWithBlocks } from "../src/index.ts";
+import * as engine from "../src/index.ts";
+import { createEditor, defaultSchemaSpec, defineBlock, fail, isCustomElementName, ok, schemaWithBlocks, textFormOf } from "../src/index.ts";
 import type { Attrs, Block, BlockDefinitionInput, Doc, Editor } from "../src/index.ts";
 
 // A small custom block: a counter with a label. Every attr checks its own type and size.
@@ -150,9 +151,9 @@ describe("hostile attrs on a custom block", () => {
     { count: [[[[1]]]] as unknown as number },
   ];
 
-  it("refuses them when a document loads", () => {
+  it("refuses them when a document loads, or (unknown attr names, after #136) keeps them unchanged and reports them", () => {
     for (const attrs of hostile) {
-      expect(codeOf(() => editorWith({ blocks: [counterBlock("c", attrs)] })), JSON.stringify(attrs)).toMatch(/schema_violation|too_deep/);
+      expectRefusedOrKeptAsUnknown(() => editorWith({ blocks: [counterBlock("c", attrs)] }), counterBlock("c", attrs), JSON.stringify(attrs));
     }
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
@@ -174,17 +175,84 @@ describe("hostile attrs on a custom block", () => {
   });
 });
 
-describe("a client without the definition", () => {
-  // Until #85 lands (unknown blocks kept as read-only placeholders), the engine refuses such a
-  // document with a coded error that names the type. It never loads it with the block dropped.
-  it("refuses the document instead of dropping the block", () => {
-    let error: { code?: string; details?: { type?: string } } | undefined;
-    try {
-      createEditor({ doc: { blocks: [paragraph("p"), counterBlock("c")] } });
-    } catch (caught) {
-      error = caught as typeof error;
+describe("values that aren't JSON", () => {
+  const loose = defineBlock({ type: "loose", spec: { kind: "atom", attrs: { v: { default: null, validate: () => true } } }, commands: {
+    put: (context, args) => ok({ ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: context.createBlockId(), type: "loose", attrs: { v: args.v as never } } }] }),
+  } });
+
+  it("are refused before the author's validate sees them", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const v of [NaN, Infinity, -Infinity, undefined, new Date(0), new Map(), BigInt(1), Symbol("s"), () => 1, cyclic, [1, , 3], Object.create({ inherited: 1 })]) {
+      expect(codeOf(() => createEditor({ blocks: [loose], doc: { blocks: [{ id: "l", type: "loose", attrs: { v: v as never } }] } })), String(typeof v)).toMatch(/^(schema_violation|too_deep)$/);
     }
-    expect(error?.code).toBe("schema_violation");
-    expect(error?.details?.type).toBe("counter");
+    expect(codeOf(() => createEditor({ blocks: [loose], doc: { blocks: [{ id: "l", type: "loose", attrs: { v: { a: [1, "x", null, true] } } }] } }))).toBeUndefined();
+  });
+
+  it("from a command come back as a failure: nothing escapes run()", () => {
+    const editor = createEditor({ blocks: [loose] });
+    for (const v of [NaN, BigInt(7), new Map()]) {
+      let result: unknown;
+      expect(() => (result = editor.run("put", { v }))).not.toThrow();
+      expect(result).toMatchObject({ ok: false });
+    }
+    expect(editor.doc.blocks.map((b) => b.type)).toEqual(["paragraph"]);
+  });
+
+  it("make a coded error, not a stray TypeError, in a built-in block's attrs", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "h", type: "heading", attrs: { level: 1 }, content: [] }] } });
+    const result = editor.apply({ ops: [{ type: "set_block", blockId: "h", attrs: { level: BigInt(2) as never } }], actor: editor.actor });
+    expect(result).toMatchObject({ ok: false, error: { code: "schema_violation" } });
   });
 });
+
+describe("textFormOf", () => {
+  const withOutput = (output: unknown) => defineBlock({ type: "t", spec: { kind: "atom" }, toInlines: () => output as never });
+  const block: Block = { id: "t", type: "t" };
+
+  it("returns well-formed inline content", () => {
+    const inlines = [{ text: "a", marks: [{ type: "link", attrs: { href: "https://x" } }] }, { type: "hard_break" }];
+    expect(textFormOf(withOutput(inlines), block)).toEqual(inlines);
+  });
+
+  it("treats bad output, a throw, or no toInlines as no text form", () => {
+    const bad = [undefined, null, "text", [], [null], [1], [{}], [{ text: 1 }], [{ text: "x", marks: "bold" }], [{ text: "x", marks: [null] }], [{ text: "x", marks: [{ type: 1 }] }], [{ type: "a", attrs: "x" }], [[{ text: "x" }]]];
+    for (const output of bad) expect(textFormOf(withOutput(output), block), JSON.stringify(output) ?? "undefined").toBeNull();
+    expect(textFormOf(defineBlock({ type: "t", spec: { kind: "atom" }, toInlines: () => { throw new Error("bug"); } }), block)).toBeNull();
+    expect(textFormOf(defineBlock({ type: "t", spec: { kind: "atom" } }), block)).toBeNull();
+  });
+});
+
+describe("a client without the definition", () => {
+  // Before #136 the engine refuses such a document with a coded error naming the type; with #136
+  // it loads it, keeps the block unchanged (read-only) and lists it in findUnknownContent.
+  // Either way the block is never dropped.
+  it("refuses the document, or keeps the block unchanged and reports it", () => {
+    const block = counterBlock("c");
+    expectRefusedOrKeptAsUnknown(() => createEditor({ doc: { blocks: [paragraph("p"), block] } }), block, "unregistered counter", "counter");
+  });
+});
+
+/**
+ * A document holding `block` either fails to load with a coded error, or (once unknown content is
+ * kept, #136) loads with the block exactly as it was and findUnknownContent reporting it.
+ */
+function expectRefusedOrKeptAsUnknown(load: () => Editor, block: Block, label: string, refusedType?: string): void {
+  let editor: Editor | undefined;
+  let error: { code?: string; details?: { type?: string } } | undefined;
+  try {
+    editor = load();
+  } catch (caught) {
+    error = caught as typeof error;
+  }
+  if (error) {
+    expect(error.code, label).toMatch(/^(schema_violation|too_deep)$/);
+    if (refusedType) expect(error.details?.type, label).toBe(refusedType);
+    return;
+  }
+  const findUnknownContent = (engine as unknown as { findUnknownContent?: (doc: Doc, schema: unknown) => unknown[] }).findUnknownContent;
+  expect(findUnknownContent, `${label}: loaded without a way to report unknown content`).toBeTypeOf("function");
+  const kept = editor!.doc.blocks.find((candidate) => candidate.id === block.id);
+  expect(kept, label).toEqual(block);
+  expect(findUnknownContent!(editor!.doc, editor!.schema).length, label).toBeGreaterThan(0);
+}

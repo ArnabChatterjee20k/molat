@@ -333,7 +333,10 @@ class View implements EditorView, InputHost {
     this.mapping.setDOMSelection(this.controller.selection);
   }
 
-  /** Whether an event comes from inside a custom block's element (its own controls), which handles it itself. */
+  /**
+   * Whether an event comes from inside an atom custom block's element (its own controls), which
+   * handles it itself. Text and container custom blocks hold editable content: the view handles those.
+   */
   #isFromCustomElement(event: Event): boolean {
     if (this.#customTypes.size === 0) return false;
     for (const target of event.composedPath()) {
@@ -341,7 +344,7 @@ class View implements EditorView, InputHost {
       if (!(target instanceof Element)) continue;
       const id = target.getAttribute(BLOCK_ATTR);
       const entry = id === null ? undefined : this.tree.get(id);
-      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return true;
+      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom";
     }
     return false;
   }

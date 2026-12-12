@@ -83,13 +83,18 @@ export function createEditor(options: EditorOptions = {}): Editor {
       edit = command(context, args ?? {});
     } catch (error) {
       // A command is app code; a bug in it fails the command instead of the editor.
-      return fail("command_failed", `Command "${name}" threw: ${error instanceof Error ? error.message : String(error)}.`, "Fix the command, or check its args.", { command: name });
+      return fail("command_failed", `Command "${name}" threw: ${error instanceof Error ? error.message : "a value that is not an Error"}.`, "Fix the command, or check its args.", { command: name });
     }
     if (typeof edit !== "object" || edit === null || typeof edit.ok !== "boolean") return fail("command_failed", `Command "${name}" did not return a Result.`, "Return ok({ ops }) or a failure.", { command: name });
     if (!edit.ok) return edit;
     if (typeof edit.value !== "object" || edit.value === null) return fail("command_failed", `Command "${name}" returned no edit.`, "Return ok({ ops }), with an empty ops list for no change.", { command: name });
     const transaction: Transaction = { ops: edit.value.ops, actor, ...(edit.value.selectionAfter ? { selectionAfter: edit.value.selectionAfter } : {}) };
-    return applyTransaction(current, transaction, { time: now(), dryRun });
+    try {
+      return applyTransaction(current, transaction, { time: now(), dryRun });
+    } catch (error) {
+      // Ops built by app code can hold values the engine never meant to see; nothing escapes run().
+      return fail("command_failed", `Command "${name}" produced ops that could not be applied: ${error instanceof Error ? error.message : "unknown error"}.`, "Fix the command's ops.", { command: name });
+    }
   }
 
   function run(name: string, args?: Readonly<Record<string, unknown>>): Result {
