@@ -9,7 +9,9 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { cheapOpeners, escapeDenseDelimiters, mayBeDense, readBlocks } from "../src/markdown/dense.ts";
+import { readMarkdownDrafts } from "../src/markdown/read.ts";
 import { seeded } from "./random.ts";
+import { schema } from "./schema.ts";
 
 /** The mdast tree micromark reads, without positions (escapes shift them). */
 const tree = (markdown: string): unknown =>
@@ -74,5 +76,25 @@ describe("the quick check", () => {
       if (mayBeDense(markdown)) continue;
       for (const unit of readBlocks(markdown)) for (const { body } of unit) expect(openers(body), markdown).toBeLessThanOrEqual(cheapOpeners);
     }
+  });
+});
+
+describe("setting inline tags aside", () => {
+  test("never changes what a document reads as", () => {
+    const tags = ["<b>", "</b>", "<i>", "</i>", "<u >", "</span>", `<span data-mark="comment" data-attrs='{"id":"c"}'>`, "<span data-atom=\"mention\">", "<br>", "<br/>", "<img src=x>", "<a\nb>", "<a b='c\nd'>", "<a\u00a0b>", "<http://x>", "<!-- b:x -->"];
+    const pieces = [
+      ...tags, ...tags, "a", " ", "  ", "\n", "\n\n", "*", "**", "_", "~~", "[", "]", "](u)", "](<u>)", "](x", ")", "![a", "\"t\"", "`", "\\", "&amp;",
+      "&#983040;", "&#xF0001;", "\u2E2E", "\u{F0000}", "\u{F0002}", "- ", "> ", "# ", "=\n", "| a |\n|---|\n| ", " |", "    ",
+    ];
+    const random = seeded(7);
+    for (let run = 0; run < propertyRuns(); run++) {
+      const markdown = Array.from({ length: 20 + Math.floor(random() * 60) }, () => pieces[Math.floor(random() * pieces.length)]).join("");
+      expect(readMarkdownDrafts(markdown, schema), markdown).toEqual(readMarkdownDrafts(markdown, schema, false));
+    }
+  });
+
+  test("leaves tags in place when the document defines a link reference", () => {
+    const markdown = `[a<b>]\n${"x<b>".repeat(20)}\n\n[a<b>]: /u\n`;
+    expect(readMarkdownDrafts(markdown, schema)).toEqual(readMarkdownDrafts(markdown, schema, false));
   });
 });

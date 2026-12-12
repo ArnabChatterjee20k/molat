@@ -19,7 +19,6 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { maxDepth, tooDeep } from "../draft.ts";
 import { withLinearEdits } from "./linear-edits.ts";
-import { mergeData } from "./merge-data.ts";
 
 /** The most emphasis delimiters (`*`, `_`, `~`) one paragraph, heading or table row may hold. */
 export const maxDelimiters = 1000;
@@ -147,24 +146,27 @@ interface InlineText {
 }
 
 /**
- * Reads block structure only (emphasis, HTML, links and autolinks turned off, so linear) and
+ * Reads block structure only (no inline constructs, so linear) and
  * returns the text of every paragraph, heading and table row.
  * A table row is one unit made of its cells.
  */
 export function readBlocks(text: string): InlineText[][] {
-  const events = withLinearEdits(() =>
-    postprocess(
-      parse({
-        extensions: [gfmTable(), gfmTaskListItem(), { disable: { null: ["attention", "htmlText", "labelStartLink", "labelStartImage", "labelEnd", "autolink"] } }, mergeData],
-      })
-        .document()
-        .write(preprocess()(text, undefined, true)),
-    ),
-  );
+  return readBlockText(text).units;
+}
+
+/** readBlocks, and whether the document defines any link reference. */
+function readBlockText(text: string): { units: InlineText[][]; hasDefinitions: boolean } {
+  const parser = parse({ extensions: [gfmTable(), gfmTaskListItem()] });
+  // Block structure never depends on inline constructs, so text keeps only line endings: each line
+  // of a paragraph stays one `data` token instead of one per character a construct could start at.
+  const { text: inline } = parser.constructs;
+  parser.constructs.text = { [-5]: inline[-5], [-4]: inline[-4], [-3]: inline[-3] };
+  const events = withLinearEdits(() => postprocess(parser.document().write(preprocess()(text, undefined, true))));
   const units: InlineText[][] = [];
   let row: InlineText[] | undefined;
   let collecting: { depth: number; into: InlineText } | undefined;
   let depth = 0;
+  let hasDefinitions = false;
   for (const [kind, token] of events) {
     if (kind === "exit") {
       depth--;
@@ -174,6 +176,7 @@ export function readBlocks(text: string): InlineText[][] {
     }
     const start = token.start.offset;
     const end = token.end.offset;
+    if (token.type === "definition") hasDefinitions = true;
     if (collecting) {
       if (depth === collecting.depth && !notText.has(token.type)) {
         collecting.into.body += text.slice(start, end);
@@ -191,7 +194,7 @@ export function readBlocks(text: string): InlineText[][] {
     }
     depth++;
   }
-  return units;
+  return { units, hasDefinitions };
 }
 
 // CommonMark's open and closing tag and autolink grammar, used to find where HTML a paragraph holds
@@ -234,7 +237,7 @@ function backtickRuns(text: string, start: number, end: number): (at: number, le
  * never close, and (into `delimiters`) the `*`, `_` and `~` outside code and HTML. Linear in the
  * length of the text.
  */
-function scanText(text: string, escapes: number[], delimiters: number[]): void {
+function scanText(text: string, escapes: number[], delimiters: number[], tags?: { start: number; end: number }[]): void {
   const end = text.length;
   const lastGt = text.lastIndexOf(">");
   const lastClose = new Map(htmlRuns.map(({ close }) => [close, text.lastIndexOf(close)] as const));
@@ -256,6 +259,7 @@ function scanText(text: string, escapes: number[], delimiters: number[]): void {
     return text[before] === "(" && text[before - 1] === "]";
   };
   const closingRun = backtickRuns(text, 0, end);
+  let linkOpened = false;
   for (let i = 0; i < end; i++) {
     const char = text[i]!;
     if (char === "\\" && isAsciiPunctuation(text[i + 1])) {
@@ -270,6 +274,7 @@ function scanText(text: string, escapes: number[], delimiters: number[]): void {
       i = close === -1 ? to - 1 : close + (to - i) - 1;
       continue;
     }
+    if (char === "(" && text[i - 1] === "]") linkOpened = true;
     if (isDelimiter(char)) delimiters.push(i);
     else if (char === "<") {
       if (i > angleEnd && mayStartDestination(i)) angleEnd = nextStop[i + 1]!;
@@ -295,8 +300,36 @@ function scanText(text: string, escapes: number[], delimiters: number[]): void {
       }
       htmlTag.lastIndex = i;
       const tag = htmlTag.exec(text);
-      if (tag && i + tag[0].length <= end) i += tag[0].length - 1;
+      if (tag && i + tag[0].length <= end) {
+        // After a `](`, a tag's spaces, quotes or parens may decide where a link destination or
+        // title ends, so only tags without them are set aside there.
+        const mayEndLink = linkOpened && /[ \t"'()]/.test(tag[0]);
+        if (tags && i > angleEnd && !mayEndLink && plainTag.test(tag[0]) && !/^<img[ \t/>]/i.test(tag[0])) tags.push({ start: i, end: i + tag[0].length });
+        i += tag[0].length - 1;
+      }
     }
+  }
+}
+
+/**
+ * An open or closing tag on one line, as micromark reads one (spaces and tabs only), not an
+ * autolink. Anchored and run on one htmlTag match at a time.
+ */
+const plainTag = /^<(?:[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t\n"'=<>`]+|'[^'\n]*'|"[^"\n]*"))?)*[ \t]*\/?|\/[A-Za-z][A-Za-z0-9-]*[ \t]*)>$/;
+
+/** What stands in for a set-aside tag: its own private-use character between two of these. */
+export const tagMark = "\u2E2E";
+
+/**
+ * The set-aside tags in `text`, in order: where each stand-in starts and ends, and its tag.
+ * Look-alikes the input wrote are text; one may share its last character with a real stand-in.
+ */
+export function* setAsideTagsIn(text: string, tags: ReadonlyMap<string, string>): Generator<{ start: number; end: number; tag: string }> {
+  const standIn = /\u2E2E[\u{F0000}-\u{10FFFF}]\u2E2E/gu;
+  for (let match = standIn.exec(text); match; match = standIn.exec(text)) {
+    const tag = tags.get(match[0]);
+    if (tag === undefined) standIn.lastIndex = match.index + 1;
+    else yield { start: match.index, end: standIn.lastIndex, tag };
   }
 }
 
@@ -305,27 +338,69 @@ function scanText(text: string, escapes: number[], delimiters: number[]): void {
  * `always` skips the cheap check that lets most documents through untouched (for tests).
  */
 export function escapeDenseDelimiters(text: string, always = false): string {
-  if (!always && !mayBeDense(text)) return text;
-  const units = readBlocks(text);
-  const escapes: number[] = [];
+  return escapeDenseMarkdown(text, always, false).text;
+}
+
+/**
+ * escapeDenseDelimiters, and with `setAsideTags`, each inline tag of a paragraph, heading or table
+ * cell holding more than cheapOpeners of them replaced by a stand-in (see setAsideTagsIn), so micromark
+ * reads that run as one piece of text instead of one token per tag. `tags` maps each stand-in back
+ * to its tag. A stand-in is punctuation at both ends, like a tag's `<` and `>`, so emphasis around
+ * it reads the same. Tags are left in place when the document defines link references (a tag in a
+ * reference label must match its definition), where a link destination may start, and after a
+ * `](` when they hold spaces, quotes or parens.
+ */
+export function escapeDenseMarkdown(text: string, always = false, setAsideTags = true): { text: string; tags: ReadonlyMap<string, string> } {
+  const tags = new Map<string, string>();
+  if (!always && !mayBeDense(text)) return { text, tags };
+  const { units, hasDefinitions } = readBlockText(text);
+  const edits: { at: number; end: number; insert: string }[] = [];
+  const standIns = setAsideTags && !hasDefinitions ? unusedCodePoints(text) : undefined;
   for (const unit of units) {
     const delimiters: number[] = [];
     for (const { body, sourceOf } of unit) {
       const found: number[] = [];
       const unitDelimiters: number[] = [];
-      scanText(body, found, unitDelimiters);
-      for (const at of found) escapes.push(sourceOf[at]!);
+      const unitTags: { start: number; end: number }[] = [];
+      scanText(body, found, unitDelimiters, standIns ? unitTags : undefined);
+      for (const at of found) edits.push({ at: sourceOf[at]!, end: sourceOf[at]!, insert: "\\" });
       for (const at of unitDelimiters) delimiters.push(sourceOf[at]!);
+      if (unitTags.length <= cheapOpeners) continue;
+      for (const { start, end } of unitTags) {
+        const from = sourceOf[start]!;
+        // A tag split by a container prefix (`> ` in a blockquote) stays.
+        if (sourceOf[end - 1]! - from !== end - 1 - start) continue;
+        const codePoint = standIns!();
+        if (codePoint === undefined) break;
+        const standIn = tagMark + String.fromCodePoint(codePoint) + tagMark;
+        tags.set(standIn, text.slice(from, from + end - start));
+        edits.push({ at: from, end: from + end - start, insert: standIn });
+      }
     }
-    if (delimiters.length > maxDelimiters) for (const offset of delimiters) escapes.push(offset);
+    if (delimiters.length > maxDelimiters) for (const offset of delimiters) edits.push({ at: offset, end: offset, insert: "\\" });
   }
-  if (!escapes.length) return text;
-  escapes.sort((a, b) => a - b);
+  if (!edits.length) return { text, tags };
+  edits.sort((a, b) => a.at - b.at);
   let out = "";
   let from = 0;
-  for (const offset of escapes) {
-    out += `${text.slice(from, offset)}\\`;
-    from = offset;
+  for (const { at, end, insert } of edits) {
+    out += text.slice(from, at) + insert;
+    from = end;
   }
-  return out + text.slice(from);
+  return { text: out + text.slice(from), tags };
+}
+
+/**
+ * Hands out private-use code points (planes 15 and 16) that `text` holds neither as characters nor
+ * as numeric character references, so a stand-in never reads back as something the input wrote.
+ */
+function unusedCodePoints(text: string): () => number | undefined {
+  const used = new Set<number>();
+  for (const [char] of text.matchAll(/[\u{F0000}-\u{10FFFF}]/gu)) used.add(char.codePointAt(0)!);
+  for (const [, decimal, hex] of text.matchAll(/&#(?:([0-9]{1,7})|[xX]([0-9a-fA-F]{1,6}));/g)) used.add(decimal ? Number(decimal) : parseInt(hex!, 16));
+  let next = 0xf0000;
+  return () => {
+    while (next <= 0x10ffff && (used.has(next) || (next & 0xfffe) === 0xfffe)) next++;
+    return next <= 0x10ffff ? next++ : undefined;
+  };
 }
