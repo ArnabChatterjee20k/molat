@@ -18,8 +18,8 @@ import type { Actor, Doc } from "@molat/engine";
 import { systemClock, type Clock } from "./clock.ts";
 import { seededRandom } from "./support.ts";
 
-/** What an actor may do with a document. */
-export type Access = "edit" | "read" | "none";
+/** What an actor may do with a document: `none` is signed in without access, `signed-out` has no valid credentials. */
+export type Access = "edit" | "read" | "none" | "signed-out";
 
 /** Imperfect live delivery, which the contract allows: random delays (so reordering) and duplicates. */
 export interface LiveDelivery {
@@ -49,7 +49,10 @@ export interface MemoryBackendOptions {
 export interface MemoryBackend {
   /** The contracts, as `identity` sees them. */
   backend(identity: Identity): Backend;
-  /** Restarts as a deploy would: stored documents and updates stay, connections drop and come back, presence resets. */
+  /**
+   * Crashes and starts again: stored documents and updates stay, anything acknowledged but not yet written is lost,
+   * connections drop and come back, presence resets.
+   */
   restart(): Promise<void>;
   /** Backs up one document's updates. `restore` puts them back as a new incarnation, as the restore procedure says. */
   backup(documentId: string): Promise<{ restore(): Promise<void> }>;
@@ -67,6 +70,12 @@ export type Flaw =
   | "cursor-skips"
   | "cursor-in-subscribe"
   | "cursor-without-incarnation"
+  | "beyond-accepted"
+  | "cursor-backwards"
+  | "cursor-skips-rarely"
+  | "send-not-atomic"
+  | "compaction-overwrites-concurrent"
+  | "offline-after-too-large"
   | "compact-unchecked"
   | "limit-unstated"
   | "limit-counts-total"
@@ -80,7 +89,8 @@ export type Flaw =
   | "read-only-hidden"
   | "oversize-accepted"
   | "too-big-as-offline"
-  | "unauthorized-as-forbidden"
+  | "no-access-as-unauthorized"
+  | "signed-out-as-forbidden"
   | "echoes-self"
   | "publishes-out-of-order"
   | "actor-from-state"
@@ -90,7 +100,13 @@ export type Flaw =
   | "oversize-relayed"
   | "oversize-silently-dropped"
   | "name-from-state"
+  | "display-name-missing"
+  | "size-in-characters"
+  | "cap-too-low"
+  | "reader-presence-refused"
   | "missing-as-empty"
+  | "reader-save-stored"
+  | "save-creates-missing"
   | "create-reuses-id"
   | "create-not-stored"
   | "load-hides-read-only"
@@ -110,7 +126,7 @@ interface StoredUpdate {
 
 /**
  * One document's updates. A cursor is `<incarnation>:<seq>` and covers every update with `seq` up to it. A new
- * incarnation (after `recreate`) makes every older cursor invalid.
+ * incarnation (after a restore) makes every older cursor invalid.
  */
 interface UpdateLog {
   readonly incarnation: string;
@@ -172,7 +188,8 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
 
   function refusal(actor: Actor, documentId: string, needs: "read" | "edit"): BackendError | undefined {
     const access = accessFor(actor, documentId);
-    if (access === "none") return new BackendError(has("unauthorized-as-forbidden") ? "forbidden" : "unauthorized", "no access to this document");
+    if (access === "signed-out") return new BackendError(has("signed-out-as-forbidden") ? "forbidden" : "unauthorized", "no valid credentials");
+    if (access === "none") return new BackendError(has("no-access-as-unauthorized") ? "unauthorized" : "forbidden", "no access to this document");
     if (needs === "edit" && access === "read") return new BackendError("forbidden", "read access only");
     return undefined;
   }
@@ -197,7 +214,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       return Number(cursor);
     }
     const match = /^([a-z0-9]{1,40}):(\d{1,15})$/.exec(cursor);
-    if (!match || match[1] !== log.incarnation || Number(match[2]) > log.counter) {
+    if (!match || match[1] !== log.incarnation || (Number(match[2]) > log.counter && !has("beyond-accepted"))) {
       throw new BackendError("invalid", "not a cursor this backend issued for this document");
     }
     return Number(match[2]);
@@ -251,7 +268,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       queueMicrotask(() => {
         if (this.isClosed) return;
         const access = accessFor(this.actor, this.documentId);
-        if (access === "none") this.setStatus({ state: "offline", error: refusal(this.actor, this.documentId, "read")! });
+        if (access === "none" || access === "signed-out") this.setStatus({ state: "offline", error: refusal(this.actor, this.documentId, "read")! });
         else this.setStatus(access === "read" && !has("read-only-hidden") ? { state: "online", isReadOnly: true } : { state: "online" });
       });
     }
@@ -281,6 +298,12 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         this.connect();
         throw dropped;
       }
+      if (update.byteLength > maxUpdateBytes && has("offline-after-too-large")) {
+        setTimeout(() => {
+          this.setStatus({ state: "offline", error: new BackendError("offline", "connection closed") });
+          this.connect();
+        }, 50);
+      }
       if (update.byteLength > maxUpdateBytes && !has("oversize-accepted")) throw new BackendError("too-large", "update over the size limit");
       const log = logOf(this.documentId);
       if (has("limit-counts-total") && log.totalBytes + update.byteLength > maxUpdateBytes) throw new BackendError("too-large", "document over the size limit");
@@ -297,6 +320,16 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         // Takes its number now and commits later, so numbers commit out of order.
         await sleep(entry.seq % 2 === 1 ? 10 : 0);
         store(this.documentId, log, entry);
+      } else if (has("cursor-skips-rarely")) {
+        // Like "cursor-skips", but on one send in ten.
+        if (random() < 0.1) await sleep(3);
+        store(this.documentId, log, entry);
+      } else if (has("send-not-atomic")) {
+        // Reads the log, waits, and writes it back: a send landing in between is lost.
+        const before = log.entries;
+        await tick();
+        log.entries = [...before, entry].sort((left, right) => left.seq - right.seq);
+        relay(this.documentId, entry);
       } else if (has("ack-before-store")) {
         setTimeout(() => store(this.documentId, log, entry), 20);
       } else {
@@ -335,7 +368,12 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       const after = parseCursor(log, cursor);
       const stored = has("lost-on-restart") ? [...log.entries, ...log.unwritten].sort((left, right) => left.seq - right.seq) : log.entries;
       const updates = stored.filter((entry) => entry.seq > after).map((entry) => entry.bytes);
-      const covered = has("cursor-skips") ? Math.max(after, ...stored.map((entry) => entry.seq)) : Math.max(after, log.counter);
+      const covered =
+        has("cursor-skips") || has("cursor-skips-rarely")
+          ? Math.max(after, ...stored.map((entry) => entry.seq))
+          : has("cursor-backwards")
+            ? Math.max(0, (after > 0 ? after : log.counter) - 1)
+            : Math.max(after, log.counter);
       return { updates, cursor: cursorFor(log, covered) };
     }
 
@@ -355,6 +393,11 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       const entry = { seq, bytes: merged.slice() };
       if (has("compaction-drops-later")) {
         log.entries = [entry];
+      } else if (has("compaction-overwrites-concurrent")) {
+        // Reads the log, waits, then writes back what it read: a send stored in between is dropped.
+        const read = [...log.entries];
+        await sleep(5);
+        log.entries = [entry, ...read.filter((stored) => stored.seq > seq)];
       } else if (has("compaction-not-atomic")) {
         log.entries = log.entries.filter((stored) => stored.seq > seq);
         await sleep(5);
@@ -432,7 +475,12 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
 
     async publish(state: PresenceState | null): Promise<void> {
       if (this.isClosed) throw new BackendError("offline", "channel closed");
-      if (state !== null && new TextEncoder().encode(JSON.stringify(state)).byteLength > maxPresenceStateBytes) {
+      const refused = refusal(this.actor, this.documentId, has("reader-presence-refused") ? "edit" : "read");
+      if (refused) throw refused;
+      const json = state === null ? "" : JSON.stringify(state);
+      const size = has("size-in-characters") ? json.length : new TextEncoder().encode(json).byteLength;
+      const cap = has("cap-too-low") ? 1024 : maxPresenceStateBytes;
+      if (state !== null && size > cap) {
         if (!has("oversize-relayed") && !has("oversize-silently-dropped")) throw new BackendError("too-large", "presence state over the cap");
         if (has("oversize-silently-dropped")) return;
       }
@@ -480,8 +528,15 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       } else {
         const actor = presenceActor(this.actor, state);
         const claimedName = typeof state.displayName === "string" ? state.displayName : undefined;
-        const displayName = has("name-from-state") && claimedName ? claimedName : nameFor(actor);
-        room.peers.set(this.peerId, { peerId: this.peerId, actor, isVerified: isIdentityVerified, displayName, state, updatedAt: clock.now() });
+        const displayName = has("name-from-state") && claimedName ? claimedName : has("display-name-missing") ? undefined : nameFor(actor);
+        room.peers.set(this.peerId, {
+          peerId: this.peerId,
+          actor,
+          isVerified: isIdentityVerified,
+          ...(displayName === undefined ? {} : { displayName }),
+          state,
+          updatedAt: clock.now(),
+        });
       }
       notify(room);
     }
@@ -511,11 +566,19 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       async save(documentId, doc, baseVersion) {
         await tick();
         const refused = refusal(actor, documentId, "edit");
+        if (refused && has("reader-save-stored") && accessFor(actor, documentId) === "read") {
+          documents.set(documentId, { json: JSON.stringify(doc), version: `v${++versionCount}` });
+        }
         if (refused) throw refused;
         const json = JSON.stringify(doc);
         if (json.length > maxDocumentBytes) throw new BackendError("too-large", "document over the size limit");
         const stored = current(documentId);
-        const isCurrent = baseVersion === null ? stored === undefined || has("create-overwrites") : stored?.version === baseVersion;
+        const isCurrent =
+          baseVersion === null
+            ? stored === undefined || has("create-overwrites")
+            : stored === undefined
+              ? has("save-creates-missing")
+              : stored.version === baseVersion;
         if (!isCurrent && !has("ignores-version")) throw new BackendError("conflict", "the document changed since that version");
         if (has("save-not-atomic")) await tick();
         const version = `v${++versionCount}`;

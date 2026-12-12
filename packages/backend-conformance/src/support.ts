@@ -56,19 +56,35 @@ export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-/** Fails unless `promise` rejects with a BackendError of `kind`. */
-export async function expectBackendError(promise: Promise<unknown>, kind: BackendErrorKind, what: string, ms: number): Promise<void> {
+/** Fails unless `promise` rejects with a BackendError of `kind`, or of one of `kind` when it is a list. */
+export async function expectBackendError(
+  promise: Promise<unknown>,
+  kind: BackendErrorKind | readonly BackendErrorKind[],
+  what: string,
+  ms: number,
+): Promise<void> {
+  const kinds: readonly BackendErrorKind[] = typeof kind === "string" ? [kind] : kind;
+  const expected = kinds.map((one) => `"${one}"`).join(" or ");
   let outcome: unknown;
   try {
     await settles(promise, what, ms);
   } catch (error) {
     if (error instanceof ConformanceFailure) throw error;
     outcome = error;
-    expectThat(isBackendError(outcome), `${what} should reject with a BackendError "${kind}", but rejected with ${describe(outcome)}`);
-    expectThat(outcome.kind === kind, `${what} should reject with "${kind}", but rejected with "${outcome.kind}"`);
+    expectThat(isBackendError(outcome), `${what} should reject with a BackendError ${expected}, but rejected with ${describe(outcome)}`);
+    expectThat(kinds.includes(outcome.kind), `${what} should reject with ${expected}, but rejected with "${outcome.kind}"`);
     return;
   }
-  throw new ConformanceFailure(`${what} should reject with "${kind}", but resolved`);
+  throw new ConformanceFailure(`${what} should reject with ${expected}, but resolved`);
+}
+
+/** Thrown by a rule whose optional part turns out to be missing once opened; the kit reports the rule as skipped. */
+export class RuleSkipped extends Error {
+  override readonly name = "RuleSkipped";
+}
+
+export function skipRule(reason: string): never {
+  throw new RuleSkipped(reason);
 }
 
 export function describe(value: unknown): string {

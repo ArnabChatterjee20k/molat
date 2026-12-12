@@ -1,7 +1,7 @@
 // The PresenceChannel rules from docs/backend/presence-channel.md, as checks.
 import { maxPresenceStateBytes, presenceTiming, type PresenceChannel, type PresencePeer, type PresenceState } from "@molat/backend";
 import type { Actor } from "@molat/engine";
-import type { PresenceChannelSubject, Rule, RuleContext } from "./subject.ts";
+import { canOpen, type PresenceChannelSubject, type Rule, type RuleContext } from "./subject.ts";
 import { eventually, expectBackendError, expectThat, sleep, stays, succeeds } from "./support.ts";
 
 type PresenceRule = Rule<PresenceChannelSubject>;
@@ -17,9 +17,9 @@ interface Participant {
 
 let participantCount = 0;
 
-async function join(subject: PresenceChannelSubject, documentId: string, context: RuleContext, name = "user"): Promise<Participant> {
-  const actor: Actor = { kind: "user", id: `${name}-${++participantCount}` };
-  const channel = await succeeds(subject.open(documentId, actor), "open", context.timeoutMs);
+async function join(subject: PresenceChannelSubject, documentId: string, context: RuleContext, role: "editor" | "reader" = "editor"): Promise<Participant> {
+  const actor: Actor = { kind: "user", id: `${role === "reader" ? "reader" : "user"}-${++participantCount}` };
+  const channel = await succeeds(role === "reader" ? subject.open(documentId, actor, "reader") : subject.open(documentId, actor), "open", context.timeoutMs);
   const participant: Participant = { actor, channel, peers: [], reports: [] };
   channel.subscribe((peers) => {
     participant.peers = peers;
@@ -68,7 +68,7 @@ const latestWins: PresenceRule = {
     const bob = await join(subject, documentId, context);
     await Promise.all(Array.from({ length: 20 }, (_, i) => publish(alice, { step: i + 1 }, context)));
     await eventually(() => peerOf(bob, alice.actor)?.state.step === 20, "bob should end with alice's latest state", context.timeoutMs);
-    await stays(() => peerOf(bob, alice.actor)?.state.step === 20, "an older state replaced alice's latest one", 100);
+    await stays(() => peerOf(bob, alice.actor)?.state.step === 20, "an older state replaced alice's latest one", context.settleMs);
     alice.channel.close();
     bob.channel.close();
   },
@@ -88,6 +88,10 @@ const identity: PresenceRule = {
     expectThat(peer !== undefined, "alice's peer doesn't carry alice's actor");
     if (peer.isVerified) {
       expectThat(peer.displayName !== "Someone Else", "a verified peer's displayName was taken from the state it published");
+      if (subject.displayNameOf) {
+        const name = subject.displayNameOf(alice.actor);
+        expectThat(peer.displayName === name, `a verified peer's displayName is ${JSON.stringify(peer.displayName)}, not ${JSON.stringify(name)} from the backend's own record`);
+      }
     }
     expectThat(
       peer.isVerified === subject.isIdentityVerified,
@@ -157,26 +161,64 @@ const republishes: PresenceRule = {
   },
 };
 
+/** A state whose JSON is exactly `bytes` long in UTF-8, padded with `fill` (one or more bytes per character). */
+function stateOfBytes(step: number, bytes: number, fill: string): PresenceState {
+  const empty = new TextEncoder().encode(JSON.stringify({ step, padding: "" })).byteLength;
+  const each = new TextEncoder().encode(fill).byteLength;
+  const count = Math.floor((bytes - empty) / each);
+  const rest = bytes - empty - count * each;
+  return { step, padding: fill.repeat(count) + "x".repeat(rest) };
+}
+
 const sizeCapped: PresenceRule = {
   id: "size-capped",
-  title: `publishing a state over ${maxPresenceStateBytes} bytes rejects with too-large, and it never reaches the others`,
+  title: `a state of up to ${maxPresenceStateBytes} bytes of UTF-8 JSON is relayed; a bigger one rejects with too-large and never reaches the others`,
   async check(subject, context) {
     const documentId = context.documentId();
     const alice = await join(subject, documentId, context);
     const bob = await join(subject, documentId, context);
-    await publish(alice, { step: 1 }, context);
-    await eventually(() => peerOf(bob, alice.actor)?.state.step === 1, "bob should see alice", context.timeoutMs);
+    const atCap = stateOfBytes(1, maxPresenceStateBytes, "x");
+    await publish(alice, atCap, context);
+    await eventually(() => peerOf(bob, alice.actor)?.state.step === 1, `a state of exactly ${maxPresenceStateBytes} bytes should reach bob`, context.timeoutMs);
     await expectBackendError(
-      alice.channel.publish({ step: 2, padding: "x".repeat(maxPresenceStateBytes) }),
+      alice.channel.publish(stateOfBytes(2, maxPresenceStateBytes + 1, "x")),
       "too-large",
-      "publishing a state over the cap",
+      "publishing a state one byte over the cap",
       context.timeoutMs,
     );
-    await stays(() => peerOf(bob, alice.actor)?.state.step !== 2, "an oversized presence state was relayed", 150);
+    // Under the cap in UTF-16 units (string length), over it in UTF-8 bytes: the cap counts bytes.
+    const multiByte = stateOfBytes(3, Math.floor(maxPresenceStateBytes * 1.1), "\u20ac");
+    expectThat(JSON.stringify(multiByte).length < maxPresenceStateBytes, "the kit's multi-byte state came out too long");
+    await expectBackendError(alice.channel.publish(multiByte), "too-large", "publishing a state over the cap in UTF-8 bytes (but not in characters)", context.timeoutMs);
+    await stays(() => (peerOf(bob, alice.actor)?.state.step ?? 1) === 1, "an oversized presence state was relayed", context.settleMs);
     alice.channel.close();
     bob.channel.close();
   },
 };
 
+const readersPublish: PresenceRule = {
+  id: "readers-publish",
+  title: "read access is enough to publish presence",
+  appliesTo: (subject) => canOpen(subject, "reader"),
+  async check(subject, context) {
+    const documentId = context.documentId();
+    const reader = await join(subject, documentId, context, "reader");
+    const bob = await join(subject, documentId, context);
+    await publish(reader, { cursor: 7 }, context);
+    await eventually(() => peerOf(bob, reader.actor)?.state.cursor === 7, "bob should see the reader's state", context.timeoutMs);
+    reader.channel.close();
+    bob.channel.close();
+  },
+};
+
 /** Every PresenceChannel rule, in the order the docs list them. */
-export const presenceChannelRules: readonly PresenceRule[] = [seesOthers, latestWins, identity, leaves, staleDropped, republishes, sizeCapped];
+export const presenceChannelRules: readonly PresenceRule[] = [
+  seesOthers,
+  latestWins,
+  identity,
+  leaves,
+  staleDropped,
+  republishes,
+  sizeCapped,
+  readersPublish,
+];
