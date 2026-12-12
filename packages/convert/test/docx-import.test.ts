@@ -350,6 +350,28 @@ describe("DOCX import of untrusted or damaged files", () => {
     expect(performance.now() - started).toBeLessThan(1000);
   });
 
+  for (const name of ["constructor", "toString", "__proto__"]) {
+    it(`treats a main part named ${name} as missing, not as a built-in`, async () => {
+      const files = {
+        "_rels/.rels": strToU8(
+          `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${name}"/></Relationships>`,
+        ),
+      };
+      await expect(importDocx(zipSync(files))).rejects.toMatchObject({ code: "not_a_docx" });
+    });
+
+    it(`skips a picture whose target is named ${name}`, async () => {
+      const uploads: unknown[] = [];
+      const file = buildDocx({
+        body: `<w:p><w:r><w:t>text</w:t></w:r><w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="p"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`,
+        rels: { rIdImg: ["image", `/${name}`] },
+      });
+      const result = await importDocx(file, { uploadImage: (bytes) => (uploads.push(bytes), "stored") });
+      expect(uploads).toEqual([]);
+      expect(withoutIds(result)).toEqual([{ type: "paragraph", content: [{ text: "text" }] }]);
+    });
+  }
+
   it("refuses a package with too many entries", async () => {
     const files: Record<string, Uint8Array> = { ...unzipSync(buildDocx({ body: `<w:p/>` })) };
     for (let i = 0; i <= 10_000; i++) files[`f${i}.bin`] = new Uint8Array(0);

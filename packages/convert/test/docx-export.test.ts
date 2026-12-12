@@ -64,6 +64,12 @@ describe("DOCX export", () => {
     expect(parts["word/document.xml"]!.match(/<w:drawing>/g)).toHaveLength(1);
   });
 
+  it("does not take a MIME type named after a built-in for a known format", async () => {
+    const file = await exportDocx(doc(image("data:constructor;base64,AAAA", null, 10, 10), image("data:toString;base64,AAAA", null, 10, 10)));
+    expect(Object.keys(unzipSync(file)).filter((name) => name.startsWith("word/media/"))).toEqual([]);
+    expect(unzipText(file)["word/document.xml"]).not.toContain("<w:drawing>");
+  });
+
   it("loads at most 4 images at once and names media in document order", async () => {
     let inFlight = 0;
     let peak = 0;

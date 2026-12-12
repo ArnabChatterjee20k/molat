@@ -18,6 +18,14 @@ describe("XML reader", () => {
     expect(textOf(root)).toBe("<b> & <raw>\u{1F600}");
   });
 
+  it("never resolves entity names, namespaces or attributes to built-in object properties", () => {
+    const root = parseXml(`<r xmlns:p="constructor" constructor="c"><p:x/>&constructor;&toString;</r>`);
+    expect(textOf(root)).toBe("&constructor;&toString;");
+    expect(root.children[0]).toMatchObject({ name: "p:x" });
+    expect(root.attrs.constructor).toBe("c");
+    expect(root.attrs.toString).toBeUndefined();
+  });
+
   it("keeps namespace declarations scoped to their element", () => {
     const root = parseXml(`<r><x:a xmlns:x="http://schemas.openxmlformats.org/drawingml/2006/main"/><x:b/></r>`);
     expect(root.children.map((child) => (typeof child === "string" ? child : child.name))).toEqual(["a:a", "x:b"]);

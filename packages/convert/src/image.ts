@@ -29,11 +29,12 @@ const mimeAliases: Readonly<Record<string, string>> = {
 /** The standard MIME type for a format, e.g. `image/jpg` → `image/jpeg`. */
 export function canonicalMime(mime: string): string {
   const lower = mime.toLowerCase();
-  return mimeAliases[lower] ?? lower;
+  return Object.hasOwn(mimeAliases, lower) ? mimeAliases[lower]! : lower;
 }
 
 export function extensionOf(mime: string): string | undefined {
-  return extensionByMime[canonicalMime(mime)];
+  const canonical = canonicalMime(mime);
+  return Object.hasOwn(extensionByMime, canonical) ? extensionByMime[canonical] : undefined;
 }
 
 export function mimeOfExtension(extension: string): string {

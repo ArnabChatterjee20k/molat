@@ -164,13 +164,14 @@ function canonicalName(rawName: string, scope: Scope, isAttribute: boolean): str
   if (colon === -1 && isAttribute) return local;
   const uri = scope.get(prefix);
   if (uri === undefined) return rawName;
-  const canonical = canonicalPrefixes[uri];
+  const canonical = Object.hasOwn(canonicalPrefixes, uri) ? canonicalPrefixes[uri] : undefined;
   if (canonical === undefined) return rawName;
   return canonical === "" ? local : `${canonical}:${local}`;
 }
 
 function finishElement(open: OpenElement): XmlElement {
-  const attrs: Record<string, string> = {};
+  // No prototype: attribute names come from the file.
+  const attrs: Record<string, string> = Object.create(null);
   for (const [name, value] of open.rawAttrs) {
     if (name === "xmlns" || name.startsWith("xmlns:")) continue;
     attrs[canonicalName(name, open.scope, true)] = value;
@@ -188,7 +189,7 @@ function decodeEntities(text: string, position: number): string {
       if (!Number.isFinite(code) || code > 0x10ffff) throw new XmlSyntaxError(`Bad character reference ${whole}`, position);
       return String.fromCodePoint(code);
     }
-    const named = namedEntities[body];
+    const named = Object.hasOwn(namedEntities, body) ? namedEntities[body] : undefined;
     // Unknown entities are left as written: we never expand DTD-defined entities.
     return named ?? whole;
   });

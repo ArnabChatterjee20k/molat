@@ -62,7 +62,7 @@ export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxIm
 
 // ---- Package ----
 
-type PackageFiles = Readonly<Record<string, Uint8Array>>;
+type PackageFiles = ReadonlyMap<string, Uint8Array>;
 
 interface Relationship {
   readonly type: string;
@@ -96,12 +96,12 @@ function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
 }
 
 function fileAt(files: PackageFiles, path: string): Uint8Array | undefined {
-  const exact = files[path];
+  const exact = files.get(path);
   if (exact) return exact;
   // Zip names are case-sensitive, but some writers disagree with their own relationship targets.
   const lower = path.toLowerCase();
-  const key = Object.keys(files).find((name) => name.toLowerCase() === lower);
-  return key ? files[key] : undefined;
+  for (const [name, bytes] of files) if (name.toLowerCase() === lower) return bytes;
+  return undefined;
 }
 
 function decodeText(bytes: Uint8Array): string {

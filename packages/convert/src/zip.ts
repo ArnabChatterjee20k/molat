@@ -35,7 +35,8 @@ const b2 = (d: Uint8Array, b: number) => (d[b]! | (d[b + 1]! << 8)) >>> 0;
 const b4 = (d: Uint8Array, b: number) => (d[b]! | (d[b + 1]! << 8) | (d[b + 2]! << 16) | (d[b + 3]! << 24)) >>> 0;
 const b8 = (d: Uint8Array, b: number) => b4(d, b) + b4(d, b + 4) * 4294967296;
 
-export function readZip(data: Uint8Array, limits: ZipLimits): Record<string, Uint8Array> {
+/** The needed entries by name. A Map, so names like `constructor` or `__proto__` are only ever entries. */
+export function readZip(data: Uint8Array, limits: ZipLimits): Map<string, Uint8Array> {
   const length = data.length;
   const malformed = (what: string) => new ZipError("malformed", what);
   const tooLarge = (what: string) => new ZipError("too_large", what);
@@ -78,7 +79,7 @@ export function readZip(data: Uint8Array, limits: ZipLimits): Record<string, Uin
     if (limits.isNeeded(name)) entries.push({ name, method, ...sizes });
   }
 
-  const files: Record<string, Uint8Array> = {};
+  const files = new Map<string, Uint8Array>();
   let unpackedTotal = 0;
   for (const entry of entries) {
     const { name, localHeader } = entry;
@@ -89,12 +90,12 @@ export function readZip(data: Uint8Array, limits: ZipLimits): Record<string, Uin
     if (entry.method === 0) {
       unpackedTotal += entry.compressed;
       if (unpackedTotal > limits.maxUnpackedBytes) throw tooLarge(`Unpacks to more than ${limits.maxUnpackedBytes} bytes.`);
-      files[name] = compressed.slice();
+      files.set(name, compressed.slice());
     } else if (entry.method === 8) {
       if (entry.original > entry.compressed * 1032) throw malformed(`${name}: declares more than deflate can produce.`);
       unpackedTotal += entry.original;
       if (unpackedTotal > limits.maxUnpackedBytes) throw tooLarge(`Unpacks to more than ${limits.maxUnpackedBytes} bytes.`);
-      files[name] = inflateWithin(compressed, entry.original, name);
+      files.set(name, inflateWithin(compressed, entry.original, name));
     } else {
       throw malformed(`${name}: unsupported compression method ${entry.method}.`);
     }
