@@ -18,6 +18,24 @@ function validDelay(delay: number | null | undefined): number | undefined {
   return typeof delay === "number" && Number.isFinite(delay) && delay >= 0 ? delay : undefined;
 }
 
+/** Whether two JSON-like values hold the same content. Iterative, and stops at the first difference. */
+function hasSameContent(a: unknown, b: unknown): boolean {
+  const pending: [unknown, unknown][] = [[a, b]];
+  while (pending.length > 0) {
+    const [x, y] = pending.pop()!;
+    if (x === y) continue;
+    if (typeof x !== "object" || typeof y !== "object" || x === null || y === null) return false;
+    if (Array.isArray(x) !== Array.isArray(y)) return false;
+    const keys = Object.keys(x);
+    if (keys.length !== Object.keys(y).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(y, key)) return false;
+      pending.push([(x as Record<string, unknown>)[key], (y as Record<string, unknown>)[key]]);
+    }
+  }
+  return true;
+}
+
 export interface MolatEditorEventMap {
   /** After every applied transaction: typing, commands, remote and agent edits. */
   "molat-change": CustomEvent<EditorChange>;
@@ -71,7 +89,7 @@ export class MolatEditor extends ElementBase {
   /**
    * The document shown. Setting one gives the element's own editor that document, with a new
    * history; it shows once no explicit `controller` is set. The document this element last
-   * reported in `molat-doc-change` is ignored, so feeding reports back doesn't reset the caret.
+   * reported in `molat-doc-change`, or a copy of it, is ignored, so feeding reports back doesn't reset the caret.
    * null and undefined are ignored. A document that isn't valid fires `molat-error`.
    */
   get doc(): Doc | null {
@@ -80,6 +98,9 @@ export class MolatEditor extends ElementBase {
 
   set doc(doc: Doc | null | undefined) {
     if (doc == null || doc === this.#ownController?.doc || doc === this.#lastReportedDoc) return;
+    // Vue's ref() and Svelte's $state hand back a proxied copy: the same content is nothing to load.
+    const own = this.#ownController?.doc;
+    if (own && (hasSameContent(doc, own) || (this.#lastReportedDoc && hasSameContent(doc, this.#lastReportedDoc)))) return;
     this.#loadOwnDoc(doc);
   }
 
@@ -94,7 +115,10 @@ export class MolatEditor extends ElementBase {
 
   set value(value: string | null | undefined) {
     if (value == null || value === this.#lastValue) return;
-    if (value.length > MAX_VALUE_LENGTH) return this.#fail("too_large", `A value is at most ${MAX_VALUE_LENGTH} characters.`);
+    if (value.length > MAX_VALUE_LENGTH) {
+      this.#fail("too_large", `A value is at most ${MAX_VALUE_LENGTH} characters.`);
+      return;
+    }
     // Its own document, or the last one it reported, coming back: nothing to load.
     if (this.#ownController && value === JSON.stringify(this.#ownController.doc)) return;
     if (this.#lastReportedDoc && value === JSON.stringify(this.#lastReportedDoc)) return;
@@ -102,7 +126,8 @@ export class MolatEditor extends ElementBase {
     try {
       doc = value === "" ? undefined : (JSON.parse(value) as Doc);
     } catch {
-      return this.#fail("invalid_value", "A value is a Molat JSON document: { \"blocks\": [...] }.");
+      this.#fail("invalid_value", "A value is a Molat JSON document: { \"blocks\": [...] }.");
+      return;
     }
     if (this.#loadOwnDoc(doc)) this.#lastValue = value;
   }

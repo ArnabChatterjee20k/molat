@@ -24,6 +24,12 @@ function editor(setup: (element: MolatEditor) => void = () => {}): MolatEditor {
 
 const shown = (element: MolatEditor) => element.view?.dom.textContent ?? null;
 
+/** A read-through proxy over every object in `value`, like a framework's reactive state. */
+function deepProxy<T>(value: T): T {
+  if (typeof value !== "object" || value === null) return value;
+  return new Proxy(value as object, { get: (target, key) => deepProxy(Reflect.get(target, key)) }) as T;
+}
+
 describe("<molat-editor> with no controller", () => {
   it("stays empty with nothing to show, so a server-rendered tag has no children before a framework hydrates it", () => {
     const element = editor();
@@ -114,6 +120,30 @@ describe("<molat-editor> with no controller", () => {
     element.value = reported; // a host binding value={JSON.stringify(doc)} catching up late
     expect(element.controller).toBe(controller);
     expect(shown(element)).toBe("abc");
+  });
+
+  it("ignores a copy of its reported document, as Vue's ref() and Svelte's $state hand back", () => {
+    vi.useFakeTimers();
+    const element = editor((element) => {
+      element.doc = paragraphs("");
+      element.docChangeDelay = 10;
+    });
+    const copies: Doc[] = [];
+    element.addEventListener("molat-doc-change", (event) => {
+      const copy = deepProxy(event.detail.doc);
+      copies.push(copy);
+      element.doc = copy;
+    });
+    const controller = element.controller;
+    typeInto(element, "ab");
+    vi.advanceTimersByTime(10);
+    expect(copies).toHaveLength(1);
+    typeInto(element, "c");
+    element.doc = JSON.parse(JSON.stringify(copies[0])) as Doc; // a late echo of an older report, copied
+    expect(element.controller).toBe(controller);
+    expect(shown(element)).toBe("abc");
+    element.doc = paragraphs("abd"); // different content still replaces it
+    expect(shown(element)).toBe("abd");
   });
 
   it("drops an unreported change when the host replaces the document", () => {
