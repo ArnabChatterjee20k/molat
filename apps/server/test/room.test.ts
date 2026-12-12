@@ -322,6 +322,7 @@ describe("Room", () => {
     const encodes = metrics.syncReplyEncodes;
     const mark = viewer.sent.length;
     room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
+    await settle();
     expect(viewer.closedWith).toBeNull();
     expect(metrics.limitsHit.get("sync-requests")).toBe(1);
     // Past the budget: the full state, kept from the new client's request above, plus the update since it.
@@ -418,6 +419,88 @@ describe("Room", () => {
     room.receive(viewer, stepOne(behind));
     applyReplies(viewer, mark, replica);
     expect(replica.getText("body").toString()).toBe(local.getText("body").toString());
+  });
+
+  /** A sync step 1 carrying `stateVector`. */
+  function stepOneWith(stateVector: Uint8Array): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+    encoding.writeVarUint8Array(encoder, stateVector);
+    return encoding.toUint8Array(encoder);
+  }
+
+  it("refuses a state vector naming far more clients than the document has, before decoding it (reviewer's probe)", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(textEdit("hello")));
+    const viewer = fakePeer("read", "mallory");
+    room.join(viewer);
+    // A stale vector (one unknown client) queues for a computed reply.
+    room.receive(viewer, stepOneWith(new Uint8Array([1, 57, 1])));
+    // Then 31 vectors of 200,000 made-up clients each, about 843 KB, as the server's inbound burst allows.
+    const huge = encoding.createEncoder();
+    encoding.writeVarUint(huge, 200_000);
+    for (let client = 1; client <= 200_000; client++) {
+      encoding.writeVarUint(huge, 1_000_000 + client);
+      encoding.writeVarUint(huge, 1);
+    }
+    const message = stepOneWith(encoding.toUint8Array(huge));
+    room.receive(viewer, message); // warm-up
+    const fresh = fakePeer("read", "mallory");
+    room.join(fresh);
+    room.receive(fresh, stepOneWith(new Uint8Array([1, 57, 1])));
+    const heapBefore = process.memoryUsage().heapUsed;
+    const started = performance.now();
+    let sent = 0;
+    // The server stops reading a connection once it closes it; so does this loop.
+    for (; sent < 31 && fresh.closedWith === null; sent++) room.receive(fresh, message);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    expect(fresh.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(sent).toBe(1);
+    expect(room.waitingRequests).toBeLessThanOrEqual(2);
+    expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(16 * 1024 * 1024);
+    expect(metrics.messagesRejected.get("state-vector-too-long")).toBe(2);
+    // A vector within the document's clients plus the slack is still answered.
+    const honest = fakePeer("read", "bob");
+    room.join(honest);
+    const vector = encoding.createEncoder();
+    encoding.writeVarUint(vector, 60);
+    for (let client = 1; client <= 60; client++) {
+      encoding.writeVarUint(vector, 5_000_000 + client);
+      encoding.writeVarUint(vector, 1);
+    }
+    room.receive(honest, stepOneWith(encoding.toUint8Array(vector)));
+    await settle();
+    expect(honest.closedWith).toBeNull();
+    expect(honest.sent.some((sentMessage) => sentMessage[0] === messageType.sync && sentMessage[1] === syncProtocol.messageYjsSyncStep2)).toBe(true);
+  });
+
+  it("keeps one waiting request per peer, its latest, and still answers every request in order", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "hello");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    const viewer = fakePeer("read", "bob");
+    room.join(viewer);
+    const stale = stepOneWith(new Uint8Array([1, 57, 1]));
+    for (let i = 0; i < 1000; i++) room.receive(viewer, stale);
+    expect(room.waitingRequests).toBe(1);
+    // A request that the kept state could answer at once still waits behind the earlier one, keeping replies in order.
+    room.receive(viewer, stepOneWith(Y.encodeStateVector(new Y.Doc())));
+    expect(room.waitingRequests).toBe(1);
+    await settle();
+    const stepTwos = viewer.sent.filter((sentMessage) => sentMessage[0] === messageType.sync && sentMessage[1] === syncProtocol.messageYjsSyncStep2);
+    expect(stepTwos).toHaveLength(1001);
+    // The last reply answers the latest request (an empty vector): the whole document.
+    const replica = new Y.Doc();
+    applyReplies(viewer, 0, replica);
+    expect(replica.getText("body").toString()).toBe("hello");
+    expect(viewer.closedWith).toBeNull();
   });
 
   it("keeps the up-to-date reply across typing, so an editor alternating edits and step 1 doesn't force an encode each time", async () => {

@@ -25,6 +25,7 @@ export interface Config {
   syncRequestRate: Rate;
   encodeIntervalMs: number;
   roomIdleMs: number;
+  maxIdleRooms: number;
   /** When set, /metrics asks for it as a bearer token. */
   metricsToken: string | undefined;
   /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
@@ -138,6 +139,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     },
     encodeIntervalMs: integer("MOLAT_ENCODE_INTERVAL_MS", 250, 0, 60_000),
     roomIdleMs: integer("MOLAT_ROOM_IDLE_MS", 5000, 0, 60 * 60 * 1000),
+    maxIdleRooms: integer("MOLAT_MAX_IDLE_ROOMS", 1000, 0, 1_000_000),
     metricsToken,
     unfurl: {
       isEnabled: unfurlSwitch !== "off",

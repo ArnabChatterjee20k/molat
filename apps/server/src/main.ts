@@ -41,6 +41,7 @@ const server = createCollabServer({
   syncRequestRate: config.syncRequestRate,
   encodeIntervalMs: config.encodeIntervalMs,
   roomIdleMs: config.roomIdleMs,
+  maxIdleRooms: config.maxIdleRooms,
   ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
   trustedProxies: config.trustedProxies,
   ...(config.unfurl.isEnabled

@@ -39,6 +39,8 @@ export interface CollabServerOptions extends RoomOptions {
    * O(document) read and decode) each time. 0 closes it at once. Default 5 s.
    */
   roomIdleMs?: number;
+  /** Most documents kept loaded with no connection, across the server; past it the longest idle closes. Default 1000. */
+  maxIdleRooms?: number;
   /** Open connections one actor may hold on this server. Past it a new one is closed with 4429. */
   maxConnectionsPerActor?: number;
   /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
@@ -136,6 +138,9 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const maxConnectionsPerActor = options.maxConnectionsPerActor ?? defaultLimits.maxConnectionsPerActor;
   const syncRequestRate = options.syncRequestRate ?? defaultLimits.syncRequestRate;
   const roomIdleMs = options.roomIdleMs ?? 5000;
+  const maxIdleRooms = options.maxIdleRooms ?? 1000;
+  /** Rooms with no connection, waiting out roomIdleMs, longest idle first. */
+  const idleRooms = new Set<RoomEntry>();
   if (byteRate.burst < maxMessageBytes) {
     throw new Error(`byteRate.burst (${byteRate.burst}) must be at least maxMessageBytes (${maxMessageBytes}), or the largest messages are always refused`);
   }
@@ -450,6 +455,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       existing.holders += 1;
       clearTimeout(existing.idleTimer);
       existing.idleTimer = undefined;
+      idleRooms.delete(existing);
       return existing;
     }
     const previousClose = closingRooms.get(documentId)?.done ?? Promise.resolve();
@@ -468,15 +474,21 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   function releaseRoom(entry: RoomEntry): void {
     entry.holders -= 1;
     if (entry.holders > 0 || rooms.get(entry.documentId) !== entry) return;
-    const close = () => {
-      entry.idleTimer = undefined;
-      if (entry.holders > 0 || rooms.get(entry.documentId) !== entry) return;
-      rooms.delete(entry.documentId);
-      void closeRoom(entry);
-    };
-    if (roomIdleMs === 0) return close();
-    entry.idleTimer = setTimeout(close, roomIdleMs);
+    if (roomIdleMs === 0 || maxIdleRooms === 0) return closeIdleRoom(entry);
+    entry.idleTimer = setTimeout(() => closeIdleRoom(entry), roomIdleMs);
     entry.idleTimer.unref();
+    idleRooms.add(entry);
+    // Bounded by construction: past the cap, the room idle longest closes now.
+    if (idleRooms.size > maxIdleRooms) closeIdleRoom(idleRooms.values().next().value!);
+  }
+
+  function closeIdleRoom(entry: RoomEntry): void {
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+    idleRooms.delete(entry);
+    if (entry.holders > 0 || rooms.get(entry.documentId) !== entry) return;
+    rooms.delete(entry.documentId);
+    void closeRoom(entry);
   }
 
   function closeRoom(entry: RoomEntry, deadline?: number): Promise<void> {
@@ -544,6 +556,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       // Rooms already closing keep retrying their flush; shutdown gives them all the same deadline.
       const deadline = Date.now() + shutdownSaveMs;
       for (const entry of rooms.values()) clearTimeout(entry.idleTimer);
+      idleRooms.clear();
       const closing = [...rooms.values(), ...[...closingRooms.values()].map(({ entry }) => entry)];
       rooms.clear();
       await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs)]);

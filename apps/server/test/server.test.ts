@@ -481,10 +481,42 @@ describe("createCollabServer", () => {
     encoding.writeVarUint(staleVector, 1);
     encoding.writeVarUint(staleVector, source.clientID);
     encoding.writeVarUint(staleVector, 5);
-    const stale = await flood(encoding.toUint8Array(staleVector));
-    expect(stale).toMatchObject({ code: closeCode.rateLimited, reason: "too many bytes" });
-    expect(stale.elapsed).toBeLessThan(timeBudgetMs());
-    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(2 + 4);
+    // Stale state vectors can't be cached. The first waits for the room's next encode, and each later one replaces the
+    // one waiting: one computed reply, and an empty step 2 for each replaced request, so all 100 are answered.
+    const ws = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "mallory")}`);
+    await new Promise((resolve) => ws.on("open", resolve));
+    let stepTwos = 0;
+    ws.on("message", (data: Buffer) => {
+      if (data[0] === messageType.sync && data[1] === syncProtocol.messageYjsSyncStep2) stepTwos += 1;
+    });
+    const started = performance.now();
+    for (let i = 0; i < 100; i++) ws.send(stepOne(encoding.toUint8Array(staleVector)));
+    await waitFor(() => stepTwos === 100);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs() + 250);
+    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(3);
+    ws.close();
+  });
+
+  it("keeps documents loaded a while after their last client leaves, at most maxIdleRooms of them, closing the longest idle first", async () => {
+    const store = createMemoryStore();
+    const loads: string[] = [];
+    const counting = { ...store, load: (documentId: string) => (loads.push(documentId), store.load(documentId)) };
+    const { base } = await start(counting, 64 * 1024, { roomIdleMs: 60_000, maxIdleRooms: 2 });
+    const visit = async (documentId: string) => {
+      const client = new TestClient(`ws://${base}/collab/${documentId}`, ["molat", `molat.token.${token(documentId, "read", "bob")}`]);
+      await client.synced;
+      await client.close();
+    };
+    for (const documentId of ["doc-a", "doc-b"]) await visit(documentId);
+    // Both idle rooms stay loaded: coming back doesn't load them again.
+    await visit("doc-a");
+    await visit("doc-b");
+    expect(loads).toEqual(["doc-a", "doc-b"]);
+    // A third idle room passes the cap: doc-a, idle longest, closes, and loads again when visited.
+    await visit("doc-c");
+    await visit("doc-b");
+    await visit("doc-a");
+    expect(loads).toEqual(["doc-a", "doc-b", "doc-c", "doc-a"]);
   });
 
   describe("encodes of a whole document", () => {

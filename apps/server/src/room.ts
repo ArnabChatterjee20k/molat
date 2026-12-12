@@ -132,9 +132,11 @@ export class Room {
   private inSyncFrame: Uint8Array | undefined;
   /** The room's budget of computed sync replies, across peers. */
   private readonly computedReplies: TokenBucket | undefined;
-  /** Sync requests waiting for the room's next encode, in arrival order; and how many each peer has waiting. */
-  private waiters: SyncWaiter[] = [];
-  private readonly waitingPeers = new Map<Peer, number>();
+  /**
+   * Sync requests waiting for the room's next encode, in arrival order: at most one per peer, its latest, kept as raw
+   * bytes and decoded when served. A newer request from the same peer replaces the older one.
+   */
+  private readonly waiters = new Map<Peer, SyncWaiter>();
   private encodeTimer: NodeJS.Timeout | undefined;
   /** When the room last finished an encode of the whole document for a sync reply. */
   private encodedAt = Number.NEGATIVE_INFINITY;
@@ -434,16 +436,44 @@ export class Room {
    * `encodeIntervalMs`, and every waiting request is answered from it. A peer's replies keep their order.
    */
   private receiveStepOne(peer: Peer, stateVector: Uint8Array): void {
-    const target = Y.decodeStateVector(stateVector);
-    let want: SyncWant = target.size === 0 ? "full" : isAtLeast(target, this.recentFrom) ? "in-sync" : "computed";
-    if (want === "computed" && ((peer.takeSyncComputation && !peer.takeSyncComputation()) || (this.computedReplies && !this.computedReplies.take(1)))) {
-      countLimitHit(this.metrics, "sync-requests");
-      want = "full";
+    // A client knows at most the document's clients and a few of its own, so a longer vector is refused before it is
+    // decoded: decoding and keeping it is the only cost a request has that its size doesn't already pay for.
+    if (decoding.readVarUint(decoding.createDecoder(stateVector)) > this.doc.store.clients.size + stateVectorSlack) {
+      this.refuse(peer, "state-vector-too-long", closeCode.malformedMessage, "state vector too long");
+      return;
     }
-    if (!this.waitingPeers.has(peer) && this.isKept(want)) return void this.answer(peer, want, target);
-    this.waiters.push({ peer, want, target, stateVector });
-    this.waitingPeers.set(peer, (this.waitingPeers.get(peer) ?? 0) + 1);
+    const waiting = this.waiters.get(peer);
+    if (waiting) {
+      // The client needs only the answer to its latest request; the one it replaces gets an empty reply, sent first.
+      waiting.stateVector = stateVector.slice();
+      waiting.replaced += 1;
+      return;
+    }
+    const target = Y.decodeStateVector(stateVector);
+    const want = this.wantOf(target);
+    if (this.isKept(want)) return void this.answer(peer, want, target);
+    this.waiters.set(peer, { peer, stateVector: stateVector.slice(), replaced: 0 });
     this.scheduleEncode();
+  }
+
+  /** What a reply to `target` needs, before budgets. */
+  private wantOf(target: Map<number, number>): SyncWant {
+    return target.size === 0 ? "full" : isAtLeast(target, this.recentFrom) ? "in-sync" : "computed";
+  }
+
+  /** A computed reply within the peer's actor's and the room's budgets; otherwise the full state (correct, only larger). */
+  private withinBudget(peer: Peer, want: SyncWant): SyncWant {
+    if (want !== "computed") return want;
+    if ((peer.takeSyncComputation && !peer.takeSyncComputation()) || (this.computedReplies && !this.computedReplies.take(1))) {
+      countLimitHit(this.metrics, "sync-requests");
+      return "full";
+    }
+    return want;
+  }
+
+  /** How many sync requests wait for the room's next encode: at most one per peer. */
+  get waitingRequests(): number {
+    return this.waiters.size;
   }
 
   private isKept(want: SyncWant): boolean {
@@ -475,26 +505,30 @@ export class Room {
 
   /** Does the one encode the waiting requests need, and answers them all from it, in order. */
   private serveWaiters(): void {
-    const waiters = this.waiters.filter((waiter) => this.peers.has(waiter.peer));
-    this.waiters = [];
-    this.waitingPeers.clear();
+    const waiters = [...this.waiters.values()]
+      .filter((waiter) => this.peers.has(waiter.peer))
+      .map((waiter) => {
+        const target = Y.decodeStateVector(waiter.stateVector);
+        return { ...waiter, target, want: this.withinBudget(waiter.peer, this.wantOf(target)) };
+      });
+    this.waiters.clear();
     const needing = waiters.filter((waiter) => !this.isKept(waiter.want));
-    let computed: { waiter: SyncWaiter; frame: Uint8Array } | undefined;
+    let computed: { peer: Peer; frame: Uint8Array } | undefined;
     if (needing.length === 1 && needing[0]!.want === "computed") {
       const waiter = needing[0]!;
-      computed = { waiter, frame: syncMessage(syncProtocol.messageYjsSyncStep2, this.encode(waiter.stateVector)) };
+      computed = { peer: waiter.peer, frame: syncMessage(syncProtocol.messageYjsSyncStep2, this.encode(waiter.stateVector)) };
     } else if (needing.length > 0 && needing.every((waiter) => waiter.want === "in-sync")) {
       this.inSyncFrame = syncMessage(syncProtocol.messageYjsSyncStep2, this.encode(Y.encodeStateVector(this.doc)));
     } else if (needing.length > 0) {
       this.tookFullState(this.encode());
     }
     if (needing.length > 0) this.encodedAt = performance.now();
-    const closed = new Set<Peer>();
     for (const waiter of waiters) {
-      if (closed.has(waiter.peer)) continue;
-      const isAnswered =
-        computed?.waiter === waiter ? this.reply(waiter.peer, computed.frame) : this.answer(waiter.peer, this.isKept(waiter.want) ? waiter.want : "full", waiter.target);
-      if (!isAnswered) closed.add(waiter.peer);
+      let isOpen = true;
+      for (let i = 0; i < waiter.replaced && isOpen; i++) isOpen = this.reply(waiter.peer, emptyStepTwo);
+      if (!isOpen) continue;
+      if (computed?.peer === waiter.peer) this.reply(waiter.peer, computed.frame);
+      else this.answer(waiter.peer, this.isKept(waiter.want) ? waiter.want : "full", waiter.target);
     }
   }
 
@@ -653,10 +687,17 @@ type SyncWant = "full" | "in-sync" | "computed";
 
 interface SyncWaiter {
   readonly peer: Peer;
-  readonly want: SyncWant;
-  readonly target: Map<number, number>;
-  readonly stateVector: Uint8Array;
+  /** The latest request's state vector, undecoded. */
+  stateVector: Uint8Array;
+  /** Earlier requests it replaced; each gets an empty step 2, so a client counting replies gets one per request. */
+  replaced: number;
 }
+
+/** A sync step 2 carrying an empty update: the answer to a request a newer one replaced. */
+const emptyStepTwo = syncMessage(syncProtocol.messageYjsSyncStep2, new Uint8Array([0, 0]));
+
+/** How many clients a state vector may name beyond the document's own: the client itself, and a few it hasn't sent yet. */
+const stateVectorSlack = 64;
 
 /** A sync message of `syncType` (step 2 or update) carrying `update`, framed once. */
 function syncMessage(syncType: number, update: Uint8Array): Uint8Array {

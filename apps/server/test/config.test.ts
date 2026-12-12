@@ -25,6 +25,7 @@ describe("readConfig", () => {
       syncRequestRate: { perSecond: 0.1, burst: 4 },
       encodeIntervalMs: 250,
       roomIdleMs: 5000,
+      maxIdleRooms: 1000,
       metricsToken: undefined,
       unfurl: {
         isEnabled: true,
@@ -63,6 +64,7 @@ describe("readConfig", () => {
       MOLAT_SYNC_REQUEST_BURST: "8",
       MOLAT_ENCODE_INTERVAL_MS: "100",
       MOLAT_ROOM_IDLE_MS: "0",
+      MOLAT_MAX_IDLE_ROOMS: "10",
       MOLAT_METRICS_TOKEN: "m".repeat(16),
     });
     expect(config).toMatchObject({
@@ -73,6 +75,7 @@ describe("readConfig", () => {
       syncRequestRate: { perSecond: 0.5, burst: 8 },
       encodeIntervalMs: 100,
       roomIdleMs: 0,
+      maxIdleRooms: 10,
       metricsToken: "m".repeat(16),
     });
   });
