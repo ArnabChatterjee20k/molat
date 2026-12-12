@@ -229,13 +229,24 @@ const imageLoadConcurrency = 4;
 /** Image file bytes one export loads, in total; past it the export fails with `too_large`. */
 export const maxImageBytes = 128 * 1024 * 1024;
 /**
- * Work one export spends on images, in the units of `imageWork`. Calibrated on the CI machine with the costliest
- * content (noise) in each format: the slowest format takes about 8 ns a unit (8.0 and 8.1 on two runs), so the
- * whole budget takes about 8 seconds there, and a mix with many tiny images 6 to 7 ns. perf.test.ts fails on CI if
- * any format would take 10 seconds. PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are copied
- * as they are, so they cost nothing here.
+ * Work one export spends on images, in the units of `imageWork`. CI runners differ in speed by more than 2x: the
+ * slowest format has read from 5.0 to 15.6 ns a unit there (#213, #218), the worst being 9.4 seconds at this budget.
+ * So perf.test.ts times every format against a reference workload in the same rounds, takes the median over rounds of
+ * the ratio within each round, and scales the slowest format's ratio to the reference's speed on the slowest runner
+ * on record. That speed, 56 ns a byte, is derived, not measured: no reference ran on that runner, so it is 15.6 ns a
+ * unit (#213) divided by 0.28, the highest ratio read on CI under the earlier fastest-of-rounds method (#218 read
+ * 0.28, 0.27, 0.22 and 0.24). With these two constants the check fails at a ratio of 0.298
+ * (10 s ÷ (600 million × 56 ns)). The per-round median read 0.220, 0.182 and 0.223 on CI (#218, three runs) and
+ * 0.182 to 0.192 locally, so the worst reading has 25% headroom under it. That headroom guards against flaky runs,
+ * not the 10 s bound itself: the per-round median reads lower than the fastest-of-rounds ratio 56 ns was fitted to.
+ * Fitted the same way as the check (15.6 ÷ 0.22, about 71 ns), the worst median gives 600 million × 0.223 × 71 ns,
+ * about 9.5 s on the slowest runner on record: under 10 s, with about 5% to spare. Re-fit both if the method changes.
+ * Any one PNG `maxPixels` allows fits in it (4096 × 4096 16-bit RGBA Adam7 is about 570 million units), except a strip
+ * one pixel wide (604 million at most). It fits two 4000 × 3000 RGBA photos (264 million units each) or eight opaque
+ * RGB ones (about 70 million). PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are
+ * copied as they are, so they cost nothing here.
  */
-export const maxImageWork = 1_000_000_000;
+export const maxImageWork = 600_000_000;
 /** Images embedded in one export, PNG and JPEG together; the rest are placeholders reported with `over_budget`. */
 export const maxImages = 2000;
 
