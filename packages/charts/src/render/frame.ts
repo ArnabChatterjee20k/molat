@@ -5,7 +5,7 @@ import { isSafeLinkUrl } from "@molat/engine";
 import { formatDate, formatNumber, type NumberTextOptions, type ValueKind } from "../format.ts";
 import { OTHER_SLOT } from "../prepare.ts";
 import type { ChartSpec, LegendPosition } from "../spec.ts";
-import { el, escapeText, fitText, num, textEl, textWidth } from "../svg.ts";
+import { el, escapeText, fitText, isolate, num, textEl, textWidth } from "../svg.ts";
 import type { ChartTheme } from "../theme.ts";
 
 export const FONT_FAMILY = "system-ui, -apple-system, 'Segoe UI', sans-serif";
@@ -234,7 +234,7 @@ export function frameChart({ plan, context, id, background }: FrameInput): { svg
   }
   plot.height = Math.max(20, bottom - plot.y);
 
-  const alt = spec.alt ?? [spec.title, plan.summary].filter(Boolean).join(". ");
+  const alt = spec.alt ?? [spec.title === undefined ? undefined : isolate(spec.title), plan.summary].filter(Boolean).join(". ");
   const titleText = spec.title ?? "Chart";
   const svg = el(
     "svg",
@@ -257,20 +257,22 @@ export function frameChart({ plan, context, id, background }: FrameInput): { svg
 /** The values as an HTML table, with the title as caption and a link to the source when it is safe. */
 export function tableHtml(view: TableView, spec: ChartSpec): string {
   const captionParts: string[] = [];
-  if (spec.title) captionParts.push(escapeText(spec.title));
+  // Title and source share the caption line, so each is isolated from the other; each cell takes
+  // its direction from its own text.
+  if (spec.title) captionParts.push(`<bdi>${escapeText(spec.title)}</bdi>`);
   const source = spec.source;
   if (source?.url || source?.name) {
-    const label = escapeText(source.name || source.url || "");
+    const label = `<bdi>${escapeText(source.name || source.url || "")}</bdi>`;
     // A data source links out only to an absolute web address.
     const link = source.url && isSafeLinkUrl(source.url) && /^https?:\/\//i.test(source.url) ? el("a", { href: source.url, rel: "noopener noreferrer" }, label) : label;
     captionParts.push(`Source: ${link}`);
   }
   const caption = captionParts.length > 0 ? `<caption>${captionParts.join(". ")}</caption>` : "";
-  const head = `<thead><tr>${view.columns.map((column) => `<th scope="col">${escapeText(column)}</th>`).join("")}</tr></thead>`;
+  const head = `<thead><tr>${view.columns.map((column) => `<th scope="col" dir="auto">${escapeText(column)}</th>`).join("")}</tr></thead>`;
   const shown = view.rows.slice(0, MAX_TABLE_ROWS);
   const more = Math.max(0, view.totalRows - shown.length);
   const body = shown.map(
-    (row) => `<tr>${row.map((cell, i) => (i === 0 ? `<th scope="row">${escapeText(cell)}</th>` : `<td${view.numeric[i] ? ' class="number"' : ""}>${escapeText(cell)}</td>`)).join("")}</tr>`,
+    (row) => `<tr>${row.map((cell, i) => (i === 0 ? `<th scope="row" dir="auto">${escapeText(cell)}</th>` : `<td${view.numeric[i] ? ' class="number"' : ' dir="auto"'}>${escapeText(cell)}</td>`)).join("")}</tr>`,
   );
   if (more > 0) {
     body.push(`<tr><td colspan="${view.columns.length}">${escapeText(`and ${more} more ${more === 1 ? "row" : "rows"}`)}</td></tr>`);

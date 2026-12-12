@@ -6,7 +6,9 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { largestTriangleThreeBuckets } from "../src/downsample.ts";
 import { compactNumber, formatDate, formatNumber, plainNumber } from "../src/format.ts";
 import { linearTicks, logTicks, timeTicks } from "../src/scale.ts";
+import { histogramBins } from "../src/render/bars.ts";
 import { escapeText, fitText, num } from "../src/svg.ts";
+import { DARK_THEME, inkOn, LIGHT_THEME } from "../src/theme.ts";
 
 describe("ticks", () => {
   it("picks 1, 2 or 5 times a power of ten and covers the data", () => {
@@ -74,6 +76,60 @@ describe("ticks near the limits of numbers", () => {
     expect(compactNumber(999.96)).toBe("1K");
     expect(compactNumber(999.94)).toBe("999.9");
   });
+});
+
+describe("histogram bins", () => {
+  it("puts every value in a bin whose range holds it, in at most 200 bins", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.double({ min: -1e6, max: 1e6, noNaN: true }), { minLength: 1, maxLength: 300 }),
+        fc.integer({ min: 1, max: 200 }),
+        (values, wanted) => {
+          const bins = histogramBins(values, wanted);
+          expect(bins.counts.length).toBeLessThanOrEqual(200);
+          const counts = bins.counts.map(() => 0);
+          for (const value of values) {
+            const i = bins.indexOf(value);
+            const tolerance = bins.step * 1e-9;
+            expect(bins.start + i * bins.step).toBeLessThanOrEqual(value + tolerance);
+            expect(bins.start + (i + 1) * bins.step).toBeGreaterThanOrEqual(value - tolerance);
+            counts[i]!++;
+          }
+          expect(counts).toEqual(bins.counts);
+        },
+      ),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+describe("theme contrast", () => {
+  const luminance = (hex: string) => {
+    const channel = (offset: number) => {
+      const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+      return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+  };
+  const contrast = (a: string, b: string) => {
+    const [high, low] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+    return (high! + 0.05) / (low! + 0.05);
+  };
+
+  for (const theme of [LIGHT_THEME, DARK_THEME]) {
+    const name = theme === LIGHT_THEME ? "light" : "dark";
+    it(`labels every fill with at least 4.5:1 contrast (${name})`, () => {
+      for (const fill of [...theme.series, theme.muted, ...theme.sequential, ...theme.ordinal]) {
+        expect(contrast(inkOn(fill), fill), fill).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it(`draws series, muted and ordinal marks at 3:1 or more against the surface (${name})`, () => {
+      for (const fill of [...theme.series, theme.muted, ...theme.ordinal]) {
+        expect(contrast(fill, theme.surface), fill).toBeGreaterThanOrEqual(3);
+      }
+    });
+  }
 });
 
 describe("number and date text", () => {

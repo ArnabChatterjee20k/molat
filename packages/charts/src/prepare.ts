@@ -25,6 +25,8 @@ export interface Series {
   values: (number | null)[];
   /** For series split from a column: 1 where the series has a row at that category, even one without a value. */
   hasRowAt?: Uint8Array;
+  /** 1 where the aggregate was too large for a number (a sum past about 1.8e308); the value there is null. */
+  tooLargeAt?: Uint8Array;
 }
 
 /** Values grouped by x: what bars, lines, areas, slices and heatmap cells draw. */
@@ -40,6 +42,8 @@ export interface GroupedData {
   omittedCategories: number;
   /** With foldCategories: categories at or below zero, left out of "Other" since they are no part of a whole. */
   nonPositiveFolded: number;
+  /** Values too large for a number, left out of the drawing. */
+  tooLarge: number;
 }
 
 export interface PlotPoint {
@@ -377,9 +381,22 @@ export function groupRows(table: Table, spec: ChartSpec, options: GroupOptions):
       if (slot >= 0) hasRowAt[rowSeries[i]!]![slot] = 1;
     }
   }
-  const finalSeries: Series[] = sources.map((source, s) =>
-    hasRowAt ? { name: source.name, slot: source.slot, values: keptValues[s]!, hasRowAt: hasRowAt[s]! } : { name: source.name, slot: source.slot, values: keptValues[s]! },
-  );
+  // A sum can pass the largest number: such values become null, marked so the table can say so.
+  let tooLarge = 0;
+  const finalSeries: Series[] = sources.map((source, s) => {
+    const values = keptValues[s]!;
+    let tooLargeAt: Uint8Array | null = null;
+    values.forEach((value, c) => {
+      if (value == null || Number.isFinite(value)) return;
+      (tooLargeAt ??= new Uint8Array(values.length))[c] = 1;
+      values[c] = null;
+      tooLarge++;
+    });
+    const series: Series = { name: source.name, slot: source.slot, values };
+    if (hasRowAt) series.hasRowAt = hasRowAt[s]!;
+    if (tooLargeAt) series.tooLargeAt = tooLargeAt;
+    return series;
+  });
 
   const first = yColumns[0];
   return {
@@ -391,6 +408,7 @@ export function groupRows(table: Table, spec: ChartSpec, options: GroupOptions):
     series: finalSeries,
     omittedCategories,
     nonPositiveFolded,
+    tooLarge,
   };
 }
 

@@ -48,6 +48,13 @@ describe("performance", () => {
     { name: "a histogram of 100k values in 200 bins", table: hundredK, spec: { version: 1, type: "histogram", x: "Value", bins: 200 } },
     { name: "a table view of 100k rows", table: hundredK, spec: { version: 1, type: "table", sort: { by: "y", order: "desc" }, y: ["Value", "Date"] } },
   ];
+  it("renders a 100k-row stacked area split into series in under 200 ms", () => {
+    const spec: ChartSpec = { version: 1, type: "area", x: "Date", y: ["Value"], series: "Group", stack: "stacked" };
+    const ms = best(() => renderChart(hundredK, spec));
+    console.log(`100k-row stacked area in 5 series: best of 3 ${ms.toFixed(1)} ms`);
+    expect(ms).toBeLessThan(process.env.CI ? 200 : Math.max(200, timeBudgetMs()));
+  });
+
   for (const { name, table, spec } of worst) {
     it(`renders ${name} within budget and bounded size`, () => {
       let size = 0;

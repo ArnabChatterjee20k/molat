@@ -7,7 +7,7 @@ import { ChartError } from "../error.ts";
 import type { ValueKind } from "../format.ts";
 import { kindOf, type PlotPoint, pointRows } from "../prepare.ts";
 import type { ChartSpec } from "../spec.ts";
-import { el } from "../svg.ts";
+import { el, isolate } from "../svg.ts";
 import type { Table } from "../table.ts";
 import { axisTitles, dot, horizontalGrid, scaleFor, valueTicks, verticalGrid } from "./axes.ts";
 import { type Box, type ChartContext, type ChartPlan, emptyPlot, type LegendItem, MAX_TABLE_ROWS } from "./frame.ts";
@@ -44,7 +44,7 @@ export function pointPlan(table: Table, spec: ChartSpec, context: ChartContext, 
   return {
     legend,
     legendDefault: "top",
-    summary: `${name} of ${data.y.name} against ${data.x.name}${data.size ? `, sized by ${data.size.name}` : ""}: ${total} ${total === 1 ? "point" : "points"}${count > 1 ? ` in ${count} series` : ""}.`,
+    summary: `${name} of ${isolate(data.y.name)} against ${isolate(data.x.name)}${data.size ? `, sized by ${isolate(data.size.name)}` : ""}: ${total} ${total === 1 ? "point" : "points"}${count > 1 ? ` in ${count} series` : ""}.`,
     table: { columns, numeric: columns.map((_, i) => i < (data.size ? 3 : 2)), rows, totalRows: total },
     notes: total > DENSE ? [`${total} points; where points overlap, one is drawn.`] : [],
     draw(box) {

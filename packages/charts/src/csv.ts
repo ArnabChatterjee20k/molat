@@ -20,7 +20,20 @@ export interface CsvLimits {
   maxCellLength: number;
 }
 
+/**
+ * Caps for reading on a page's main thread: a pasted or dropped file stays under a second or so.
+ * Reading in a worker or on a server can opt into LARGE_CSV_LIMITS.
+ */
 export const DEFAULT_CSV_LIMITS: Readonly<CsvLimits> = Object.freeze({
+  maxLength: 5_000_000,
+  maxRows: 500_000,
+  maxColumns: 1_000,
+  maxCells: 2_000_000,
+  maxCellLength: 32_767,
+});
+
+/** Higher caps for reading off the main thread, where a large file can take several seconds. */
+export const LARGE_CSV_LIMITS: Readonly<CsvLimits> = Object.freeze({
   maxLength: 20_000_000,
   maxRows: 1_000_000,
   maxColumns: 1_000,
@@ -198,7 +211,8 @@ export function sniffDelimiter(text: string): CsvDelimiter {
 }
 
 // A spreadsheet runs a cell as a formula when it starts with one of these.
-const FORMULA_START = /^'*[=+\-@\t\r]/;
+// Fullwidth = + - @ count too: some spreadsheets fold them to their ASCII forms.
+const FORMULA_START = /^'*[=+\-@\t\r\uFF1D\uFF0B\uFF0D\uFF20]/;
 const PLAIN_NUMBER = /^[+-]?(?:\d+(?:[.,]\d+)*|[.,]\d+)(?:[eE][+-]?\d+)?%?$/;
 
 /** Whether the writer puts a quote mark before the cell so a spreadsheet shows it as text. */

@@ -5,6 +5,7 @@ export {
   type CsvReadOptions,
   type CsvWriteOptions,
   DEFAULT_CSV_LIMITS,
+  LARGE_CSV_LIMITS,
   readCsv,
   readCsvRows,
   sniffDelimiter,

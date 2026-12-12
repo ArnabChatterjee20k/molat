@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ChartError, type NumericColumn, readCsv, readCsvRows, sniffDelimiter, tableFromCells, writeCsv, writeCsvRows } from "../src/index.ts";
+import { ChartError, DEFAULT_CSV_LIMITS, LARGE_CSV_LIMITS, type NumericColumn, readCsv, readCsvRows, sniffDelimiter, tableFromCells, writeCsv, writeCsvRows } from "../src/index.ts";
 
 function codeOf(run: () => unknown): string {
   try {
@@ -69,6 +69,11 @@ describe("CSV reader", () => {
     // A year above a column of years is data.
     expect(readCsv("Toyota,1937\nHonda,1948\nNissan,1933\n").rowCount).toBe(3);
     expect(readCsv("Paris,2010,1950\nLyon,2005,1960\n").rowCount).toBe(2);
+    // Duplicate names stay within the name limit once suffixed.
+    const long = "n".repeat(200);
+    const names = readCsv(`${long},${long},${long}\n1,2,3\n`).columns.map((column) => column.name);
+    expect(new Set(names).size).toBe(3);
+    for (const name of names) expect(name.length).toBeLessThanOrEqual(200);
     expect(readCsv("Country,2022,2023\nFR,1950,12\nDE,1999,30\n").columns.map((column) => column.name)).toEqual(["Country", "2022", "2023"]);
   });
 
@@ -138,6 +143,17 @@ describe("CSV writer", () => {
     const text = writeCsvRows([cells]);
     expect(text).toBe("'=1+1,'+cmd,'-2+3,'@SUM(A1),\"'\tx\",''=x,-5,+3.5,1e5,'plain,'-\r\n");
     expect(readCsvRows(text)).toEqual([cells]);
+    // Fullwidth formula signs, which some spreadsheets fold to their ASCII forms.
+    const wide = ["\uFF1D1+1", "\uFF0Bcmd", "\uFF0D2", "\uFF20x"];
+    expect(writeCsvRows([wide])).toBe(`${wide.map((cell) => `'${cell}`).join(",")}\r\n`);
+    expect(readCsvRows(writeCsvRows([wide]))).toEqual([wide]);
+  });
+
+  it("keeps interactive caps by default and raises them on request", () => {
+    expect(DEFAULT_CSV_LIMITS).toMatchObject({ maxLength: 5_000_000, maxCells: 2_000_000 });
+    const big = `v\n${`${"x".repeat(1_000)}\n`.repeat(5_100)}`;
+    expect(codeOf(() => readCsv(big))).toBe("input_too_large");
+    expect(readCsv(big, { limits: LARGE_CSV_LIMITS }).rowCount).toBe(5_100);
   });
 
   it("round-trips a semicolon file with decimal commas", () => {

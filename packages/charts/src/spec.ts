@@ -2,6 +2,7 @@
 // and says how to draw them; the data stays in the table. Versioned so stored charts keep working.
 
 import { ChartError } from "./error.ts";
+import { MAX_COLUMN_NAME_LENGTH } from "./table.ts";
 
 export const CHART_SPEC_VERSION = 1;
 
@@ -100,7 +101,7 @@ export interface ChartSpec {
 }
 
 const MAX_SPEC_LENGTH = 65_536;
-const MAX_NAME = 200;
+const MAX_NAME = MAX_COLUMN_NAME_LENGTH;
 const MAX_TEXT = 2_000;
 const MAX_LIST = 32;
 const MAX_FILTER_VALUES = 256;
@@ -112,8 +113,10 @@ const KEYS = new Set([
 ]);
 
 /**
- * A chart spec from JSON text or a parsed value, checked field by field. Returns a fresh object
- * holding only known fields. Throws ChartError("invalid_spec" | "unsupported_version").
+ * A chart spec from JSON text or a parsed value, checked field by field. Returns a fresh object.
+ * Fields this version doesn't know, written by a newer client, are kept as they are (when they are
+ * plain JSON within the size limits) so the spec round-trips, and are not used for drawing.
+ * Throws ChartError("invalid_spec" | "unsupported_version").
  */
 export function parseChartSpec(input: unknown): ChartSpec {
   let value = input;
@@ -130,9 +133,7 @@ export function parseChartSpec(input: unknown): ChartSpec {
     if (typeof raw.version === "number") throw new ChartError("unsupported_version", `Chart spec version ${raw.version} is not supported; this reader knows version ${CHART_SPEC_VERSION}.`);
     throw invalid(`spec.version must be ${CHART_SPEC_VERSION}.`);
   }
-  const unknown = Object.keys(raw).filter((key) => !KEYS.has(key));
-  if (unknown.length > 0) throw invalid(`Unknown spec field${unknown.length > 1 ? "s" : ""}: ${unknown.slice(0, 5).map((key) => key.slice(0, 40)).join(", ")}.`);
-
+  const budget = { nodes: MAX_KEPT_NODES };
   const spec: ChartSpec = { version: CHART_SPEC_VERSION, type: oneOf(raw.type, CHART_TYPES, "spec.type") };
   if (raw.x !== undefined) spec.x = text(raw.x, "spec.x", MAX_NAME);
   if (raw.y !== undefined) spec.y = list(raw.y, "spec.y", MAX_LIST).map((item, i) => text(item, `spec.y[${i}]`, MAX_NAME));
@@ -141,23 +142,29 @@ export function parseChartSpec(input: unknown): ChartSpec {
   if (raw.lines !== undefined) spec.lines = list(raw.lines, "spec.lines", MAX_LIST).map((item, i) => text(item, `spec.lines[${i}]`, MAX_NAME));
   if (raw.lineScale !== undefined) spec.lineScale = oneOf(raw.lineScale, ["auto", "shared", "separate"] as const, "spec.lineScale");
   if (raw.aggregate !== undefined) spec.aggregate = oneOf(raw.aggregate, ["none", "sum", "mean", "count", "min", "max"] as const, "spec.aggregate");
-  if (raw.filter !== undefined) spec.filter = list(raw.filter, "spec.filter", MAX_LIST).map((item, i) => filter(item, `spec.filter[${i}]`));
+  if (raw.filter !== undefined) spec.filter = list(raw.filter, "spec.filter", MAX_LIST).map((item, i) => filter(item, `spec.filter[${i}]`, budget));
   if (raw.sort !== undefined) {
     const sort = record(raw.sort, "spec.sort");
-    spec.sort = { by: oneOf(sort.by, ["x", "y"] as const, "spec.sort.by"), order: oneOf(sort.order ?? "asc", ["asc", "desc"] as const, "spec.sort.order") };
+    spec.sort = { by: oneOf(own(sort, "by"), ["x", "y"] as const, "spec.sort.by"), order: oneOf(own(sort, "order") ?? "asc", ["asc", "desc"] as const, "spec.sort.order") };
+    keepUnknown(sort, ["by", "order"], spec.sort, "spec.sort", budget);
   }
   if (raw.stack !== undefined) spec.stack = oneOf(raw.stack, ["none", "stacked", "percent"] as const, "spec.stack");
   if (raw.bins !== undefined) spec.bins = integer(raw.bins, "spec.bins", 1, 200);
   if (raw.axes !== undefined) {
     const axes = record(raw.axes, "spec.axes");
     spec.axes = {};
-    for (const name of ["x", "y"] as const) if (axes[name] !== undefined) spec.axes[name] = axis(axes[name], `spec.axes.${name}`);
+    for (const name of ["x", "y"] as const) {
+      const value = own(axes, name);
+      if (value !== undefined) spec.axes[name] = axis(value, `spec.axes.${name}`, budget);
+    }
+    keepUnknown(axes, ["x", "y"], spec.axes, "spec.axes", budget);
   }
   if (raw.format !== undefined) {
     const format = record(raw.format, "spec.format");
     spec.format = {};
-    if (format.number !== undefined) spec.format.number = numberFormat(format.number);
-    if (format.date !== undefined) {
+    if (own(format, "number") !== undefined) spec.format.number = numberFormat(format.number, budget);
+    keepUnknown(format, ["number", "date"], spec.format, "spec.format", budget);
+    if (own(format, "date") !== undefined) {
       spec.format.date = oneOf(format.date, ["auto", "YYYY-MM-DD", "YYYY-MM", "YYYY", "MMM YYYY", "MMM D", "D MMM YYYY", "YYYY-MM-DD HH:mm", "HH:mm", "HH:mm:ss"] as const, "spec.format.date");
     }
   }
@@ -172,8 +179,58 @@ export function parseChartSpec(input: unknown): ChartSpec {
     spec.source = {};
     if (source.name !== undefined) spec.source.name = text(source.name, "spec.source.name", MAX_NAME);
     if (source.url !== undefined) spec.source.url = text(source.url, "spec.source.url", MAX_TEXT);
+    keepUnknown(source, ["name", "url"], spec.source, "spec.source", budget);
   }
+  keepUnknown(raw, KEYS, spec, "spec", budget);
   return spec;
+}
+
+/** How many JSON values the unknown fields of one spec may hold in all. */
+const MAX_KEPT_NODES = 4_096;
+const MAX_KEPT_DEPTH = 16;
+
+interface KeptBudget {
+  nodes: number;
+}
+
+/**
+ * Copies the fields of `raw` not in `known` onto `target`, as plain JSON. Keys are defined, not
+ * assigned, so "__proto__" stays an ordinary field.
+ */
+function keepUnknown(raw: Record<string, unknown>, known: ReadonlySet<string> | readonly string[], target: object, path: string, budget: KeptBudget): void {
+  const isKnown = (key: string) => ("has" in known ? known.has(key) : known.includes(key));
+  for (const key of Object.keys(raw)) {
+    if (isKnown(key)) continue;
+    const label = `${path}.${key.slice(0, 40)}`;
+    if (key.length > MAX_NAME) throw invalid(`${path} has a field name longer than ${MAX_NAME} characters.`);
+    Object.defineProperty(target, key, { value: plainJson(raw[key], label, budget, 0), enumerable: true, writable: true, configurable: true });
+  }
+}
+
+/** A copy of a JSON value, refusing anything else (functions, cycles, non-finite numbers) and oversized values. */
+function plainJson(value: unknown, path: string, budget: KeptBudget, depth: number): unknown {
+  if (--budget.nodes < 0) throw invalid(`The spec's unknown fields hold more than ${MAX_KEPT_NODES} values.`);
+  if (depth > MAX_KEPT_DEPTH) throw invalid(`${path} is nested more than ${MAX_KEPT_DEPTH} levels deep.`);
+  if (value === null || typeof value === "boolean") return value;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw invalid(`${path} must be a finite number.`);
+    return value;
+  }
+  if (typeof value === "string") {
+    if (value.length > MAX_TEXT) throw invalid(`${path} is longer than ${MAX_TEXT} characters.`);
+    return value;
+  }
+  if (Array.isArray(value)) return value.map((item, i) => plainJson(item, `${path}[${i}]`, budget, depth + 1));
+  const prototype = typeof value === "object" ? Object.getPrototypeOf(value) : undefined;
+  if (prototype === Object.prototype || prototype === null) {
+    const copy: Record<string, unknown> = {};
+    for (const key of Object.keys(value as object)) {
+      if (key.length > MAX_NAME) throw invalid(`${path} has a field name longer than ${MAX_NAME} characters.`);
+      Object.defineProperty(copy, key, { value: plainJson((value as Record<string, unknown>)[key], `${path}.${key.slice(0, 40)}`, budget, depth + 1), enumerable: true, writable: true, configurable: true });
+    }
+    return copy;
+  }
+  throw invalid(`${path} must be plain JSON.`);
 }
 
 function invalid(message: string): ChartError {
@@ -216,7 +273,7 @@ function oneOf<const T extends string>(value: unknown, options: readonly T[], pa
   throw invalid(`${path} must be one of ${options.map((option) => `"${option}"`).join(", ")}.`);
 }
 
-function axis(value: unknown, path: string): AxisSpec {
+function axis(value: unknown, path: string, budget: KeptBudget): AxisSpec {
   const raw = record(value, path);
   const result: AxisSpec = {};
   const title = own(raw, "title");
@@ -225,16 +282,18 @@ function axis(value: unknown, path: string): AxisSpec {
   if (title !== undefined) result.title = text(title, `${path}.title`, MAX_NAME);
   if (scale !== undefined) result.scale = oneOf(scale, ["linear", "log"] as const, `${path}.scale`);
   if (zero !== undefined) result.zero = bool(zero, `${path}.zero`);
+  keepUnknown(raw, ["title", "scale", "zero"], result, path, budget);
   return result;
 }
 
-function filter(value: unknown, path: string): FilterSpec {
+function filter(value: unknown, path: string, budget: KeptBudget): FilterSpec {
   const raw = record(value, path);
   const result: FilterSpec = {
     column: text(own(raw, "column"), `${path}.column`, MAX_NAME),
     op: oneOf(own(raw, "op"), ["eq", "ne", "lt", "lte", "gt", "gte", "in", "contains", "present"] as const, `${path}.op`),
   };
   const operand = own(raw, "value");
+  keepUnknown(raw, ["column", "op", "value"], result, path, budget);
   if (result.op === "present") return result;
   if (result.op === "in") {
     result.value = list(operand, `${path}.value`, MAX_FILTER_VALUES).map((item, i) => scalar(item, `${path}.value[${i}]`));
@@ -250,7 +309,7 @@ function scalar(value: unknown, path: string): string | number {
   throw invalid(`${path} must be a number or a string of up to ${MAX_NAME} characters.`);
 }
 
-function numberFormat(value: unknown): NumberFormat {
+function numberFormat(value: unknown, budget: KeptBudget): NumberFormat {
   const raw = record(value, "spec.format.number");
   const result: NumberFormat = {};
   const style = own(raw, "style");
@@ -259,6 +318,7 @@ function numberFormat(value: unknown): NumberFormat {
   if (style !== undefined) result.style = oneOf(style, ["auto", "plain", "compact", "percent", "currency"] as const, "spec.format.number.style");
   if (decimals !== undefined) result.decimals = integer(decimals, "spec.format.number.decimals", 0, 6);
   if (currency !== undefined) result.currency = text(currency, "spec.format.number.currency", 4);
+  keepUnknown(raw, ["style", "decimals", "currency"], result, "spec.format.number", budget);
   return result;
 }
 

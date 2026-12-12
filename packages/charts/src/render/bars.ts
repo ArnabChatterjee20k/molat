@@ -1,11 +1,11 @@
 // Column and bar charts (grouped, stacked, 100%), combo columns with lines, and histograms.
 
 import { ChartError } from "../error.ts";
-import type { ValueKind } from "../format.ts";
+import { TOO_LARGE, type ValueKind } from "../format.ts";
 import { columnsByName, type GroupedData, groupRows, kindOf, requireNumeric, selectRows } from "../prepare.ts";
-import { linearTicks, niceStep } from "../scale.ts";
+import { linearTicks, nextNiceStep, niceStep } from "../scale.ts";
 import type { ChartSpec } from "../spec.ts";
-import { el, fitText, textEl, textWidth, tooltip } from "../svg.ts";
+import { el, fitText, isolate, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Table } from "../table.ts";
 import {
   AXIS_SIZE,
@@ -35,7 +35,7 @@ export function groupedTable(data: GroupedData, context: ChartContext): TableVie
     numeric: [data.xKind.type !== "category", ...data.series.map(() => true)],
     rows: data.categories.slice(0, MAX_TABLE_ROWS).map((category, c) => [
       context.formatX(category.value, data.xKind),
-      ...data.series.map((series) => (series.values[c] == null ? "" : context.formatValue(series.values[c]!, data.valueKind))),
+      ...data.series.map((series) => (series.tooLargeAt?.[c] ? TOO_LARGE : series.values[c] == null ? "" : context.formatValue(series.values[c]!, data.valueKind))),
     ]),
     totalRows: data.categories.length,
   };
@@ -43,8 +43,8 @@ export function groupedTable(data: GroupedData, context: ChartContext): TableVie
 
 /** One or two sentences: what is plotted, over what, and the extremes of a single series. */
 export function groupedSummary(chartName: string, data: GroupedData, context: ChartContext): string {
-  const parts = [`${chartName} of ${data.valueName} by ${data.x.name}, ${data.categories.length} ${data.categories.length === 1 ? "point" : "points"}`];
-  if (data.series.length > 1) parts.push(`${data.series.length} series: ${data.series.map((series) => series.name).slice(0, 8).join(", ")}`);
+  const parts = [`${chartName} of ${isolate(data.valueName)} by ${isolate(data.x.name)}, ${data.categories.length} ${data.categories.length === 1 ? "point" : "points"}`];
+  if (data.series.length > 1) parts.push(`${data.series.length} series: ${data.series.map((series) => isolate(series.name)).slice(0, 8).join(", ")}`);
   else if (data.series[0]) {
     const values = data.series[0].values;
     let high = -1;
@@ -55,7 +55,7 @@ export function groupedSummary(chartName: string, data: GroupedData, context: Ch
       if (low === -1 || value < values[low]!) low = i;
     });
     if (high !== -1 && high !== low) {
-      const label = (i: number) => `${context.formatX(data.categories[i]!.value, data.xKind)} at ${context.formatValue(values[i]!, data.valueKind)}`;
+      const label = (i: number) => `${isolate(context.formatX(data.categories[i]!.value, data.xKind))} at ${context.formatValue(values[i]!, data.valueKind)}`;
       parts.push(`Highest: ${label(high)}. Lowest: ${label(low)}`);
     }
   }
@@ -63,12 +63,25 @@ export function groupedSummary(chartName: string, data: GroupedData, context: Ch
 }
 
 export function omittedNote(data: GroupedData): string[] {
-  if (data.omittedCategories === 0) return [];
-  const total = data.categories.length + data.omittedCategories;
-  return [`Showing ${data.categories.length} of ${total} ${data.x.name} values; the table lists the rest.`];
+  const notes: string[] = [];
+  if (data.omittedCategories > 0) {
+    const total = data.categories.length + data.omittedCategories;
+    notes.push(`Showing ${data.categories.length} of ${total} ${data.x.name} values; the table lists the rest.`);
+  }
+  notes.push(...tooLargeNote(data));
+  return notes;
 }
 
-/** The stacked extent of each series in each category: [from, to] along the value axis. */
+/** A note for values too large for a number, which the chart leaves out. */
+export function tooLargeNote(data: GroupedData): string[] {
+  return data.tooLarge > 0 ? [`${data.tooLarge} ${data.tooLarge === 1 ? "value" : "values"} too large to draw left out.`] : [];
+}
+
+/**
+ * The stacked extent of each series in each category: [from, to] along the value axis. Positive
+ * values stack up from zero and negative values down. In a 100% stack each segment is its signed
+ * share of the category's total size (the sum of absolute values), so the bar spans 100%.
+ */
 function stackedExtents(data: GroupedData, stack: ChartSpec["stack"]): { from: number; to: number; value: number | null }[][] {
   return data.series.map((_, s) =>
     data.categories.map((_, c) => {
@@ -80,12 +93,12 @@ function stackedExtents(data: GroupedData, stack: ChartSpec["stack"]): { from: n
       let above = 0;
       for (let earlier = 0; earlier < s; earlier++) {
         const v = data.series[earlier]!.values[c] ?? 0;
-        const share = stack === "percent" ? (total === 0 ? 0 : (Math.abs(v) / total) * 100) : v;
+        const share = stack === "percent" ? (total === 0 ? 0 : (v / total) * 100) : v;
         if (share >= 0) above += share;
         else below += share;
       }
       const raw = value ?? 0;
-      const share = stack === "percent" ? (total === 0 ? 0 : (Math.abs(raw) / total) * 100) : raw;
+      const share = stack === "percent" ? (total === 0 ? 0 : (raw / total) * 100) : raw;
       return share >= 0 ? { from: above, to: above + share, value } : { from: below, to: below + share, value };
     }),
   );
@@ -193,7 +206,8 @@ function drawBars(box: Box, data: GroupedData, stack: NonNullable<ChartSpec["sta
       const d = barPath(vertical, start, end, cross, thickness, isOuter);
       if (!d) return;
       const category = categoryLabels[c]!;
-      const text = `${category}${seriesCount > 1 ? `, ${series.name}` : ""}: ${context.formatValue(value, data.valueKind)}`;
+      const share = stack === "percent" ? ` (${context.formatValue(to - from, { type: "percent" })})` : "";
+      const text = `${category}${seriesCount > 1 ? `, ${series.name}` : ""}: ${context.formatValue(value, data.valueKind)}${share}`;
       marks.push(el("path", { d, fill: color }, tooltip(text)));
       // A stack's total is labelled once, at the end it points to.
       const total = stack === "stacked" ? stackTotal(data, c) : value;
@@ -280,7 +294,7 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
   return {
     legend,
     legendDefault: "top",
-    summary: `${groupedSummary("Combo chart", data, context)} ${columnSeries.map((s) => s.name).join(", ")} drawn as columns; ${lineSeries.map((s) => s.name).join(", ")} as ${lineSeries.length > 1 ? "lines" : "a line"}${isSeparate ? " in a panel below with its own scale" : " on the same scale"}.`,
+    summary: `${groupedSummary("Combo chart", data, context)} ${columnSeries.map((s) => isolate(s.name)).join(", ")} drawn as columns; ${lineSeries.map((s) => isolate(s.name)).join(", ")} as ${lineSeries.length > 1 ? "lines" : "a line"}${isSeparate ? " in a panel below with its own scale" : " on the same scale"}.`,
     table: groupedTable(data, context),
     notes: omittedNote(data),
     draw(box) {
@@ -340,6 +354,34 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
 }
 
 /** Counts of values in equal-width bins along the x column. */
+const MAX_BINS = 200;
+
+/**
+ * Equal bins of a round width covering every value: about `wanted` of them, never more than 200.
+ * `indexOf` gives the bin a value falls in; a value on an edge starts the next bin.
+ */
+export function histogramBins(values: readonly number[], wanted: number): { start: number; step: number; counts: number[]; indexOf: (value: number) => number } {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const value of values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  if (values.length === 0) return { start: 0, step: 1, counts: [], indexOf: () => 0 };
+  let step = max === min ? 1 : niceStep(max - min, wanted);
+  // The tolerance keeps float error at an edge from moving a value to the bin before.
+  const startFor = (width: number) => Math.floor(min / width + 1e-9) * width;
+  const binFrom = (from: number, width: number, value: number) => Math.floor((value - from) / width + 1e-9);
+  // Rounding the width down can need more bins than allowed: widen it until they cover the data.
+  while (binFrom(startFor(step), step, max) + 1 > MAX_BINS) step = nextNiceStep(step);
+  const start = startFor(step);
+  const count = Math.max(1, binFrom(start, step, max) + 1);
+  const indexOf = (value: number) => Math.max(0, Math.min(count - 1, binFrom(start, step, value)));
+  const counts = new Array<number>(count).fill(0);
+  for (const value of values) counts[indexOf(value)]!++;
+  return { start, step, counts, indexOf };
+}
+
 export function histogramPlan(table: Table, spec: ChartSpec, context: ChartContext): ChartPlan {
   requireLinearValues(spec, "Histogram");
   const columns = columnsByName(table);
@@ -349,20 +391,9 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
     const value = column.values[row];
     if (value != null) values.push(value);
   }
-  let min = Infinity;
-  let max = -Infinity;
-  for (const value of values) {
-    if (value < min) min = value;
-    if (value > max) max = value;
-  }
   const wanted = spec.bins ?? Math.max(5, Math.min(50, Math.ceil(Math.log2(Math.max(1, values.length))) + 1));
-  const step = values.length === 0 ? 1 : max === min ? 1 : niceStep(max - min, wanted);
-  // A value on an edge goes to the bin it starts, despite float error.
-  const start = values.length === 0 ? 0 : Math.floor(min / step + 1e-9) * step;
-  const binOf = (value: number) => Math.floor((value - start) / step + 1e-9);
-  const binCount = values.length === 0 ? 0 : Math.min(200, Math.max(1, binOf(max) + 1));
-  const counts = new Array<number>(binCount).fill(0);
-  for (const value of values) counts[Math.max(0, Math.min(binCount - 1, binOf(value)))]!++;
+  const { start, step, counts } = histogramBins(values, wanted);
+  const binCount = counts.length;
   const kind = kindOf(column);
   // Edge labels drop float noise but keep enough digits to tell bins of large values apart.
   const edge = (i: number) => {
@@ -376,7 +407,7 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
   return {
     legend: [],
     legendDefault: "none",
-    summary: values.length === 0 ? `Histogram of ${column.name}, no values.` : `Histogram of ${column.name}: ${values.length} values in ${binCount} bins from ${context.formatX(edge(0), kind)} to ${context.formatX(edge(binCount), kind)}. Most values fall in ${range(peak)}.`,
+    summary: values.length === 0 ? `Histogram of ${isolate(column.name)}, no values.` : `Histogram of ${isolate(column.name)}: ${values.length} values in ${binCount} bins from ${context.formatX(edge(0), kind)} to ${context.formatX(edge(binCount), kind)}. Most values fall in ${range(peak)}.`,
     table: { columns: [`${column.name} range`, "Count"], numeric: [false, true], rows: counts.map((count, i) => [range(i), String(count)]), totalRows: counts.length },
     notes: [],
     draw(box) {

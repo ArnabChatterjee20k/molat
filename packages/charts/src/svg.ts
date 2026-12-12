@@ -6,6 +6,14 @@ const ENTITIES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;
 // Characters XML 1.0 cannot carry (controls other than tab and line breaks, lone surrogates, FFFE/FFFF).
 const NOT_XML = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
 
+/**
+ * User text set apart from the sentence around it (FIRST STRONG ISOLATE ... POP DIRECTIONAL
+ * ISOLATE), so right-to-left text or bidi controls in a name can't reorder the words after it.
+ */
+export function isolate(text: string): string {
+  return `\u2068${text}\u2069`;
+}
+
 /** Text safe inside an element or a quoted attribute value, in SVG and HTML. */
 export function escapeText(text: string): string {
   return text.replace(NOT_XML, "\ufffd").replace(XML_SPECIAL, (char) => ENTITIES[char]!);

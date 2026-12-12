@@ -10,11 +10,11 @@ export interface MarkupElement {
 }
 
 const SVG_ELEMENTS = new Set(["svg", "title", "desc", "g", "rect", "path", "line", "circle", "text"]);
-const HTML_ELEMENTS = new Set(["table", "caption", "thead", "tbody", "tr", "th", "td", "a"]);
+const HTML_ELEMENTS = new Set(["table", "caption", "thead", "tbody", "tr", "th", "td", "a", "bdi"]);
 const ATTRIBUTES = new Set([
   "xmlns", "viewBox", "role", "aria-labelledby", "aria-hidden", "font-family", "id", "x", "y", "x1", "x2", "y1", "y2", "cx", "cy", "r", "rx",
   "width", "height", "d", "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-linejoin", "stroke-linecap", "shape-rendering",
-  "text-anchor", "font-size", "font-weight", "transform", "style", "scope", "class", "colspan", "href", "rel",
+  "text-anchor", "font-size", "font-weight", "transform", "style", "scope", "class", "colspan", "href", "rel", "dir",
 ]);
 const ENTITY = /^&(?:amp|lt|gt|quot|#39);/;
 const DECODE: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };

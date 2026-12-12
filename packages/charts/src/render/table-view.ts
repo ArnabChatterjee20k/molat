@@ -3,7 +3,7 @@
 
 import { kindOf, requireColumn, selectRows, columnsByName } from "../prepare.ts";
 import type { ChartSpec } from "../spec.ts";
-import { el, fitText, textEl } from "../svg.ts";
+import { el, fitText, isolate, textEl } from "../svg.ts";
 import type { Column, Table } from "../table.ts";
 import { type ChartContext, type ChartPlan, emptyPlot, MAX_TABLE_ROWS, TABULAR } from "./frame.ts";
 
@@ -34,7 +34,7 @@ export function tableViewPlan(table: Table, spec: ChartSpec, context: ChartConte
   return {
     legend: [],
     legendDefault: "none",
-    summary: `Table of ${rows.length} ${rows.length === 1 ? "row" : "rows"} and ${shown.length} ${shown.length === 1 ? "column" : "columns"}: ${shown.map((column) => column.name).slice(0, 8).join(", ")}.`,
+    summary: `Table of ${rows.length} ${rows.length === 1 ? "row" : "rows"} and ${shown.length} ${shown.length === 1 ? "column" : "columns"}: ${shown.map((column) => isolate(column.name)).slice(0, 8).join(", ")}.`,
     table: { columns: shown.map((column) => column.name), numeric, rows: rows.slice(0, MAX_TABLE_ROWS).map((row) => shown.map((column) => text(column, row))), totalRows: rows.length },
     notes: [],
     draw(box) {

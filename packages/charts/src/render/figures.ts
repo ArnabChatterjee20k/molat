@@ -5,7 +5,7 @@ import { ChartError } from "../error.ts";
 import { columnsByName, groupRows, kindOf, requireNumeric, selectRows } from "../prepare.ts";
 import type { ChartSpec } from "../spec.ts";
 import { plainNumber } from "../format.ts";
-import { textEl } from "../svg.ts";
+import { isolate, textEl } from "../svg.ts";
 import type { Table } from "../table.ts";
 import { type ChartContext, type ChartPlan, emptyPlot } from "./frame.ts";
 import { sparkline } from "./lines.ts";
@@ -72,7 +72,7 @@ export function kpiPlan(table: Table, spec: ChartSpec, context: ChartContext): C
   return {
     legend: [],
     legendDefault: "none",
-    summary: `${label}: ${valueText}${delta ? `, ${delta.replace(/^[▲▼] /, "")}` : ""}.`,
+    summary: `${isolate(label)}: ${valueText}${delta ? `, ${delta.replace(/^[▲▼] /, "")}` : ""}.`,
     table: { columns: ["Measure", "Value"], numeric: [false, true], rows: [[label, valueText], ...(delta ? [["Change", delta.replace(/^[▲▼] /, "")]] : [])], totalRows: delta ? 2 : 1 },
     notes: [],
     draw(box) {

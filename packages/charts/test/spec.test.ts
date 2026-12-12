@@ -40,11 +40,31 @@ describe("chart spec", () => {
     expect(spec).toMatchObject({ type: "column", stack: "percent", colors: { North: "#aa0000" }, filter: [{ op: "in", value: [2023, "2024"] }, { op: "present" }] });
   });
 
-  it("refuses other versions, unknown fields and bad values with ChartError", () => {
+  it("keeps fields it does not know, untouched, so a newer client's spec survives a round trip", () => {
+    const text = '{"version":1,"type":"line","x":"Month","trend":{"kind":"linear","window":[1,2]},"axes":{"y":{"title":"Sales","grid":"dashed"}},"__proto__":{"polluted":true}}';
+    const spec = parseChartSpec(text);
+    expect(JSON.parse(JSON.stringify(spec))).toEqual(JSON.parse(text));
+    expect(Object.getPrototypeOf(spec)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(parseChartSpec(JSON.stringify(spec))).toEqual(spec);
+  });
+
+  it("refuses unknown fields that are not plain, bounded JSON", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    expect(codeOf({ version: 1, type: "line", future: cyclic })).toBe("invalid_spec");
+    let deep: unknown = 1;
+    for (let i = 0; i < 100; i++) deep = [deep];
+    expect(codeOf({ version: 1, type: "line", future: deep })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", future: () => 1 })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", future: Array.from({ length: 100_000 }, () => 0) })).toBe("invalid_spec");
+  });
+
+  it("refuses other versions and bad values for known fields with ChartError", () => {
     expect(codeOf({ version: 2, type: "line" })).toBe("unsupported_version");
     expect(codeOf({ type: "line" })).toBe("invalid_spec");
     expect(codeOf({ version: 1, type: "radar" })).toBe("invalid_spec");
-    expect(codeOf({ version: 1, type: "line", onclick: "x" })).toBe("invalid_spec");
+    expect(codeOf({ version: 1, type: "line", axes: { y: { title: 5 } } })).toBe("invalid_spec");
     expect(codeOf({ version: 1, type: "line", y: "Sales" })).toBe("invalid_spec");
     expect(codeOf({ version: 1, type: "line", bins: 1000 })).toBe("invalid_spec");
     expect(codeOf({ version: 1, type: "line", colors: { a: "red" } })).toBe("invalid_spec");

@@ -25,10 +25,12 @@ export const LIGHT_THEME: ChartTheme = {
   textSecondary: "#666666",
   grid: "#e7e7e7",
   axis: "#c2c2c2",
-  series: ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"],
-  muted: "#a3a3a3",
+  // Orange, aqua, yellow and magenta are a step darker than the reference palette, so every series
+  // mark reaches 3:1 against the surface; the set still passes the palette validator.
+  series: ["#257de0", "#d9601c", "#009b7c", "#b88200", "#d6578d", "#008a17", "#6a4ce2", "#ec4647"],
+  muted: "#8a8a8a",
   sequential: ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"],
-  ordinal: ["#84b9f3", "#519ced", "#257de0", "#1b64be", "#0f4a96", "#0e3d7e"],
+  ordinal: ["#338ced", "#257de0", "#1b64be", "#1757ac", "#0f4a96", "#0e3d7e"],
 };
 
 export const DARK_THEME: ChartTheme = {
@@ -38,22 +40,34 @@ export const DARK_THEME: ChartTheme = {
   grid: "#303030",
   axis: "#474747",
   series: ["#338ced", "#e76624", "#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#eb6263"],
-  muted: "#5e5e5e",
+  muted: "#6e6e6e",
   // On a dark surface, low values recede toward the surface.
   sequential: ["#0e3d7e", "#1757ac", "#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#cce3fd"],
-  ordinal: ["#1757ac", "#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#cce3fd"],
+  ordinal: ["#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#b6d5f8", "#cce3fd"],
 };
 
 export function themeOf(name: ThemeName): ChartTheme {
   return name === "dark" ? DARK_THEME : LIGHT_THEME;
 }
 
-/** White or near-black, whichever reads on a fill of this colour. */
+const LIGHT_INK = "#ffffff";
+const DARK_INK = "#0b0b0b";
+
+/** White or near-black, whichever has the higher WCAG contrast against a fill of this colour. */
 export function inkOn(fill: string): string {
+  const fillLuminance = luminance(fill);
+  const against = (ink: string) => {
+    const inkLuminance = luminance(ink);
+    return (Math.max(inkLuminance, fillLuminance) + 0.05) / (Math.min(inkLuminance, fillLuminance) + 0.05);
+  };
+  return against(LIGHT_INK) >= against(DARK_INK) ? LIGHT_INK : DARK_INK;
+}
+
+/** WCAG relative luminance of a #rrggbb colour. */
+function luminance(color: string): number {
   const channel = (offset: number) => {
-    const value = Number.parseInt(fill.slice(offset, offset + 2), 16) / 255;
+    const value = Number.parseInt(color.slice(offset, offset + 2), 16) / 255;
     return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
   };
-  const luminance = 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
-  return luminance > 0.36 ? "#0b0b0b" : "#ffffff";
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
 }

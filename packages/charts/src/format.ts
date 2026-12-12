@@ -66,7 +66,12 @@ export interface NumberTextOptions {
 }
 
 /** A value as a label, in the spec's number format or the column's own style. */
+/** The text for a value past the largest number, such as a sum that overflowed. */
+export const TOO_LARGE = "too large";
+
 export function formatNumber(value: number, kind: ValueKind, format: NumberFormat = {}, options: NumberTextOptions = {}): string {
+  if (Number.isNaN(value)) return "";
+  if (!Number.isFinite(value)) return TOO_LARGE;
   const decimals = format.decimals ?? options.decimals;
   const style = format.style ?? "auto";
   if (style === "plain") return plainNumber(value, decimals);

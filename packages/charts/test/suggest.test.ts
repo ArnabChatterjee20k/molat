@@ -1,5 +1,7 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { readCsv, renderChart, suggestChart } from "../src/index.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { ChartError, parseChartSpec, readCsv, renderChart, suggestChart, tableFromCells } from "../src/index.ts";
 import { countriesCsv, hoursCsv, latencyCsv, monthlyCsv, regionsCsv } from "./fixtures.ts";
 
 const types = (csv: string) => suggestChart(readCsv(csv)).map((suggestion) => suggestion.spec.type);
@@ -43,5 +45,24 @@ describe("suggestChart", () => {
         expect(() => renderChart(table, spec)).not.toThrow();
       }
     }
+  });
+
+  it("only suggests specs that parse and render, whatever the column names", () => {
+    const name = fc.oneof(fc.string({ maxLength: 4 }), fc.constant("n".repeat(200)), fc.constant("constructor"));
+    const cell = fc.oneof(fc.constantFrom("1", "2.5", "2024-01-01", "x", "", "-3"), fc.string({ maxLength: 3 }));
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 4 }).chain((width) => fc.tuple(fc.array(name, { minLength: width, maxLength: width }), fc.array(fc.array(cell, { minLength: width, maxLength: width }), { minLength: 1, maxLength: 6 }))), ([header, rows]) => {
+        const table = tableFromCells([header, ...rows], { header: true });
+        for (const { spec } of suggestChart(table)) {
+          expect(parseChartSpec(spec)).toEqual(spec);
+          try {
+            renderChart(table, spec);
+          } catch (error) {
+            if (!(error instanceof ChartError)) throw error;
+          }
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });

@@ -5,10 +5,10 @@ import { largestTriangleThreeBuckets } from "../downsample.ts";
 import { ChartError } from "../error.ts";
 import { type GroupedData, groupRows, columnsByName } from "../prepare.ts";
 import type { ChartSpec } from "../spec.ts";
-import { el, fitText, num, textEl, textWidth, tooltip } from "../svg.ts";
+import { el, fitText, isolate, num, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Table } from "../table.ts";
 import { AXIS_SIZE, axisTitles, bandLabels, dot, horizontalGrid, linePath, scaleFor, strokePath, valueTicks, verticalGrid } from "./axes.ts";
-import { groupedSummary, groupedTable, omittedNote } from "./bars.ts";
+import { groupedSummary, groupedTable, omittedNote, tooLargeNote } from "./bars.ts";
 import { type Box, type ChartContext, type ChartPlan, emptyPlot, type LegendItem, TABULAR } from "./frame.ts";
 
 const LABEL_SIZE = 11;
@@ -97,7 +97,7 @@ function lineSummary(chartName: string, data: GroupedData, context: ChartContext
   if (data.xKind.type === "category" || data.categories.length < 2) return summary;
   const first = context.formatX(data.categories[0]!.value, data.xKind);
   const last = context.formatX(data.categories[data.categories.length - 1]!.value, data.xKind);
-  return `${summary} ${data.x.name} runs from ${first} to ${last}.`;
+  return `${summary} ${isolate(data.x.name)} runs from ${isolate(first)} to ${isolate(last)}.`;
 }
 
 function drawLines(box: Box, data: GroupedData, context: ChartContext, isArea: boolean, stack: NonNullable<ChartSpec["stack"]>, directLabels: boolean): string {
@@ -110,21 +110,30 @@ function drawLines(box: Box, data: GroupedData, context: ChartContext, isArea: b
   // Stacked tops (and bottoms) per series.
   const tops: (number | null)[][] = [];
   const bottoms: number[][] = [];
+  // The stack's total height at each x, for choosing the x positions all bands share.
+  let stackHeight: Float64Array | null = null;
   if (stack === "none") {
     for (const series of data.series) tops.push(series.values.slice());
   } else {
-    const running = data.categories.map(() => 0);
+    // As for stacked bars: positive values stack up from zero, negative values down, and in a 100%
+    // stack each value is its signed share of the total size at that x.
+    const up = new Float64Array(data.categories.length);
+    const down = new Float64Array(data.categories.length);
     const totals = data.categories.map((_, c) => data.series.reduce((sum, series) => sum + Math.abs(series.values[c] ?? 0), 0));
     for (const series of data.series) {
-      bottoms.push(running.slice());
-      tops.push(
-        series.values.map((value, c) => {
-          const share = stack === "percent" ? (totals[c] === 0 ? 0 : (Math.abs(value ?? 0) / totals[c]!) * 100) : (value ?? 0);
-          running[c]! += share;
-          return running[c]!;
-        }),
-      );
+      const bottom = new Array<number>(data.categories.length);
+      const top = new Array<number>(data.categories.length);
+      series.values.forEach((value, c) => {
+        const share = stack === "percent" ? (totals[c] === 0 ? 0 : ((value ?? 0) / totals[c]!) * 100) : (value ?? 0);
+        const running = share < 0 ? down : up;
+        bottom[c] = running[c]!;
+        running[c]! += share;
+        top[c] = running[c]!;
+      });
+      bottoms.push(bottom);
+      tops.push(top);
     }
+    stackHeight = up.map((high, c) => high - down[c]!);
   }
   let low = Infinity;
   let high = -Infinity;
@@ -180,17 +189,30 @@ function drawLines(box: Box, data: GroupedData, context: ChartContext, isArea: b
   const marks: string[] = [];
   const endMarks: string[] = [];
   const ends: { y: number; x: number; text: string }[] = [];
+  // Stacked bands share one set of x positions, picked from the stack's outline, so neighbouring
+  // bands meet exactly and each x is thinned once rather than per band.
+  let shared: number[] | null = null;
+  if (stackHeight && data.categories.length > budget) {
+    const outline = data.categories.map((_, c) => ({ x: xOf(c), y: yScale.map(stackHeight![c]!), index: c }));
+    shared = largestTriangleThreeBuckets(outline, budget).map((point) => point.index);
+  }
   data.series.forEach((series, s) => {
     const color = context.colorOf(series, count);
     const top = tops[s]!;
-    const raw = top.map((value, c) => (value == null || (isLog && value <= 0) ? null : { x: xOf(c), y: yScale.map(value) }));
-    // Series split from one column are measured at their own x values: join their points across
-    // x values only other series have, and keep a gap where the series' own value is missing.
-    const hasRowAt = data.xKind.type !== "category" ? series.hasRowAt : undefined;
-    const points = thinned(hasRowAt ? raw.filter((point, c) => point !== null || hasRowAt[c] === 1) : raw, budget);
+    let points: Position[];
+    if (shared) {
+      points = shared.map((c) => ({ x: xOf(c), y: yScale.map(top[c]!) }));
+    } else {
+      const raw = top.map((value, c) => (value == null || (isLog && value <= 0) ? null : { x: xOf(c), y: yScale.map(value) }));
+      // Series split from one column are measured at their own x values: join their points across
+      // x values only other series have, and keep a gap where the series' own value is missing.
+      const hasRowAt = data.xKind.type !== "category" ? series.hasRowAt : undefined;
+      points = thinned(hasRowAt ? raw.filter((point, c) => point !== null || hasRowAt[c] === 1) : raw, budget);
+    }
     if (isArea) {
-      const lower = stack === "none" ? null : bottoms[s]!.map((value, c) => ({ x: xOf(c), y: yScale.map(value) }));
-      marks.push(areaPath(points, lower ? thinned(lower, budget) : null, base, color));
+      const bottom = bottoms[s];
+      const lower = !bottom ? null : (shared ?? bottom.map((_, c) => c)).map((c) => ({ x: xOf(c), y: yScale.map(bottom[c]!) }));
+      marks.push(areaPath(points, lower, base, color));
     }
     marks.push(el("g", {}, strokePath(linePath(points), color), tooltip(series.name)));
     // Stacked tops are never missing, so the end is the series' own last value.
@@ -247,7 +269,7 @@ export function sparklinePlan(table: Table, spec: ChartSpec, context: ChartConte
     legendDefault: "none",
     summary: lineSummary("Sparkline", data, context),
     table: groupedTable(data, context),
-    notes: [],
+    notes: tooLargeNote(data),
     padding: 2,
     showsTitle: false,
     draw(box) {

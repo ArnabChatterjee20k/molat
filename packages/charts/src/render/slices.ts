@@ -4,9 +4,10 @@
 
 import { type GroupedData, groupRows, OTHER, OTHER_SLOT } from "../prepare.ts";
 import type { ChartSpec } from "../spec.ts";
-import { el, num, textEl, textWidth, tooltip } from "../svg.ts";
+import { el, isolate, num, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Table } from "../table.ts";
 import { inkOn } from "../theme.ts";
+import { tooLargeNote } from "./bars.ts";
 import { type ChartContext, type ChartPlan, emptyPlot, type LegendItem } from "./frame.ts";
 
 const MAX_SLICES = 6;
@@ -47,14 +48,14 @@ export function slicePlan(table: Table, spec: ChartSpec, context: ChartContext, 
   const percent = (share: number) => `${num(share * 100 >= 10 ? Math.round(share * 100) : Math.round(share * 1000) / 10)}%`;
   const legend: LegendItem[] = slices.map((slice) => ({ name: slice.label, color: slice.color, shape: "square" }));
   const largest = slices[0];
-  const notes = dropped > 0 ? [`${dropped} ${dropped === 1 ? "value" : "values"} at or below zero left out.`] : [];
+  const notes = [...(dropped > 0 ? [`${dropped} ${dropped === 1 ? "value" : "values"} at or below zero left out.`] : []), ...tooLargeNote(data)];
   return {
     legend,
     legendDefault: "right",
     summary:
       slices.length === 0
-        ? `${isDonut ? "Donut" : "Pie"} chart of ${data.valueName}, no values above zero.`
-        : `${isDonut ? "Donut" : "Pie"} chart of ${data.valueName} by ${data.x.name}, ${slices.length} slices totalling ${context.formatValue(total, data.valueKind)}. Largest: ${largest!.label} at ${percent(largest!.share)}.`,
+        ? `${isDonut ? "Donut" : "Pie"} chart of ${isolate(data.valueName)}, no values above zero.`
+        : `${isDonut ? "Donut" : "Pie"} chart of ${isolate(data.valueName)} by ${isolate(data.x.name)}, ${slices.length} slices totalling ${context.formatValue(total, data.valueKind)}. Largest: ${isolate(largest!.label)} at ${percent(largest!.share)}.`,
     table: {
       columns: [data.x.name, data.valueName, "Share"],
       numeric: [false, true, true],

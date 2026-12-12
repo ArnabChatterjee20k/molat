@@ -63,20 +63,20 @@ describe("rendering rules", () => {
   it("folds series past eight into Other, drawn in the muted colour", () => {
     const rows = ["Day,Team,Hours", ...Array.from({ length: 12 }, (_, i) => `Mon,Team ${i},${i + 1}`)].join("\n");
     const out = renderChart(readCsv(rows), { version: v, type: "column", x: "Day", y: ["Hours"], series: "Team" });
-    expect(out.table).toContain("<th scope=\"col\">Other</th>");
+    expect(out.table).toContain("<th scope=\"col\" dir=\"auto\">Other</th>");
     // Seven teams keep their colour; Teams 7 to 11 (8 + 9 + 10 + 11 + 12 hours) fold into Other.
-    expect(out.table).toContain("<th scope=\"col\">Team 6</th><th scope=\"col\">Other</th>");
+    expect(out.table).toContain("<th scope=\"col\" dir=\"auto\">Team 6</th><th scope=\"col\" dir=\"auto\">Other</th>");
     expect(out.table).toContain("<td class=\"number\">50</td>");
-    expect(out.svg).toContain("#a3a3a3");
+    expect(out.svg).toContain("#8a8a8a");
   });
 
   it("aggregates rows that share an x value", () => {
     const sum = renderChart(regions, { version: v, type: "column", x: "Product", y: ["Units"] }).table;
     const mean = renderChart(regions, { version: v, type: "column", x: "Product", y: ["Units"], aggregate: "mean" }).table;
     const count = renderChart(regions, { version: v, type: "column", x: "Product", aggregate: "count" }).table;
-    expect(sum).toContain("<th scope=\"row\">Laptops</th><td class=\"number\">130</td>");
-    expect(mean).toContain("<th scope=\"row\">Laptops</th><td class=\"number\">26</td>");
-    expect(count).toContain("<th scope=\"row\">Laptops</th><td class=\"number\">5</td>");
+    expect(sum).toContain("<th scope=\"row\" dir=\"auto\">Laptops</th><td class=\"number\">130</td>");
+    expect(mean).toContain("<th scope=\"row\" dir=\"auto\">Laptops</th><td class=\"number\">26</td>");
+    expect(count).toContain("<th scope=\"row\" dir=\"auto\">Laptops</th><td class=\"number\">5</td>");
   });
 
   it("formats axes in one style and dates by their spacing", () => {
@@ -103,9 +103,9 @@ describe("rendering rules", () => {
   it("links the source only when its URL is safe", () => {
     const safe = renderChart(regions, { version: v, type: "table", source: { name: "Stats", url: "https://example.com/" } }).table;
     const unsafe = renderChart(regions, { version: v, type: "table", source: { name: "Stats", url: "java\tscript:alert(1)" } }).table;
-    expect(safe).toContain('<a href="https://example.com/" rel="noopener noreferrer">Stats</a>');
+    expect(safe).toContain('<a href="https://example.com/" rel="noopener noreferrer"><bdi>Stats</bdi></a>');
     expect(unsafe).not.toContain("<a ");
-    expect(unsafe).toContain("Source: Stats");
+    expect(unsafe).toContain("Source: <bdi>Stats</bdi>");
   });
 
   it("explains a spec that does not fit the table with ChartError", () => {
@@ -174,8 +174,42 @@ describe("data edge cases", () => {
     const counts = [...out.table.matchAll(/<td class="number">(\d+)<\/td>/g)].map((match) => Number(match[1]));
     expect(counts[0]).toBeGreaterThan(0);
     expect(counts.length).toBeLessThan(60);
-    const ranges = [...out.table.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((match) => match[1]);
+    const ranges = [...out.table.matchAll(/<th scope="row"[^>]*>([^<]+)<\/th>/g)].map((match) => match[1]);
     expect(new Set(ranges).size).toBe(ranges.length);
+  });
+
+  it("covers every value with at most 200 bins when many bins are asked for", () => {
+    const out = renderChart(readCsv(`v\n${Array.from({ length: 281 }, (_, i) => i).join("\n")}\n`), { version: v, type: "histogram", x: "v", bins: 200 });
+    const ranges = [...out.table.matchAll(/<th scope="row"[^>]*>(?:<bdi>)?([^<]+)/g)].map((match) => match[1]!);
+    expect(ranges.length).toBeLessThanOrEqual(200);
+    expect(Number(ranges.at(-1)!.split(" to ")[1]!.replaceAll(",", ""))).toBeGreaterThan(280);
+  });
+
+  it("stacks 100% charts with negative values below zero, as signed shares of the whole", () => {
+    const columns = renderChart(readCsv("x,a,b\nA,-50,150\n"), { version: v, type: "column", x: "x", y: ["a", "b"], stack: "percent" });
+    expect(columns.svg).toContain("<title>A, a: -50 (-25%)</title>");
+    expect(columns.svg).toContain("<title>A, b: 150 (75%)</title>");
+    expect(columns.svg).toMatch(/>-25%<\/text>|>-20%<\/text>/);
+    const areas = renderChart(readCsv("x,a,b\n1,-50,150\n2,-50,150\n"), { version: v, type: "area", x: "x", y: ["a", "b"], stack: "percent" });
+    expect(areas.svg).toMatch(/>-25%<\/text>|>-20%<\/text>/);
+  });
+
+  it("shows sums too large for a number as too large, never as a value", () => {
+    const table = readCsv("k,v\na,1e308\na,1e308\nb,5\nc,3\n");
+    const columns = renderChart(table, { version: v, type: "column", x: "k", y: ["v"] });
+    expect(columns.table).toContain(">too large<");
+    expect(columns.svg).toContain("1 value too large to draw left out.");
+    expect(columns.svg).not.toMatch(/>[^<]*\dT</);
+    const pie = renderChart(table, { version: v, type: "pie", x: "k", y: ["v"] });
+    expect(pie.svg).toContain("1 value too large to draw left out.");
+    expect(pie.alt).not.toContain(" 0%");
+  });
+
+  it("isolates user text in the alt text and the data table", () => {
+    const out = renderChart(readCsv("x,s,v\nA,\u202Eabc,1\nA,def,2\n"), { version: v, type: "column", x: "x", y: ["v"], series: "s", title: "T" });
+    expect(out.alt).toContain("\u2068\u202Eabc\u2069, \u2068def\u2069");
+    expect(out.table).toContain("<caption><bdi>T</bdi></caption>");
+    expect(out.table).toMatch(/<th scope="col" dir="auto">/);
   });
 
   it("refuses a combo chart with more y columns than it draws", () => {
@@ -205,7 +239,7 @@ describe("data edge cases", () => {
 
   it("names an unnamed source by its address", () => {
     const out = renderChart(readCsv(monthlyCsv), { version: v, type: "line", x: "Month", y: ["Revenue"], source: { name: "", url: "https://example.com/data" } });
-    expect(out.table).toContain(">https://example.com/data</a>");
+    expect(out.table).toContain("><bdi>https://example.com/data</bdi></a>");
     expect(out.svg).toContain("Source: https://example.com/data");
   });
 

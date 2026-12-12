@@ -27,6 +27,14 @@ export function niceStep(span: number, count: number): number {
   return factor * magnitude;
 }
 
+/** The next 1, 2 or 5 times a power of ten above a nice step. */
+export function nextNiceStep(step: number): number {
+  const magnitude = 10 ** Math.floor(Math.log10(step));
+  if (!(magnitude > 0) || !Number.isFinite(magnitude)) return step * 2;
+  const normalized = step / magnitude;
+  return (normalized < 1.5 ? 2 : normalized < 3.5 ? 5 : 10) * magnitude;
+}
+
 /** Round ticks covering [min, max], about `count` of them. */
 export function linearTicks(min: number, max: number, count: number, wholeNumbers = false): Ticks {
   if (!Number.isFinite(min) || !Number.isFinite(max)) return { min: 0, max: 1, values: [0, 1], step: 1 };

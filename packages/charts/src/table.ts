@@ -63,9 +63,10 @@ export interface TableOptions {
 }
 
 /** The default cap on a table's cells, padding included. */
-export const MAX_TABLE_CELLS = 10_000_000;
+export const MAX_TABLE_CELLS = 2_000_000;
 
-const MAX_NAME_LENGTH = 200;
+/** The longest column name; a chart spec names columns within the same limit. */
+export const MAX_COLUMN_NAME_LENGTH = 200;
 
 /** A table from rows of text cells. Short rows are padded with empty cells. */
 export function tableFromCells(rows: readonly (readonly string[])[], options: TableOptions = {}): Table {
@@ -203,11 +204,15 @@ function uniqueNames(raw: readonly string[]): string[] {
   const used = new Set<string>();
   const nextSuffix = new Map<string, number>();
   return raw.map((cell, index) => {
-    let base = cell.trim().slice(0, MAX_NAME_LENGTH);
+    let base = cell.trim().slice(0, MAX_COLUMN_NAME_LENGTH);
     if (base === "") base = `Column ${index + 1}`;
     let name = base;
     let n = nextSuffix.get(base) ?? 2;
-    while (used.has(name)) name = `${base} (${n++})`;
+    // The suffix replaces the end of a long name, so the result stays within the limit.
+    while (used.has(name)) {
+      const suffix = ` (${n++})`;
+      name = `${base.slice(0, MAX_COLUMN_NAME_LENGTH - suffix.length)}${suffix}`;
+    }
     nextSuffix.set(base, n);
     used.add(name);
     return name;

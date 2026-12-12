@@ -3,7 +3,7 @@
 
 import { groupRows } from "../prepare.ts";
 import type { ChartSpec } from "../spec.ts";
-import { el, fitText, textEl, textWidth, tooltip } from "../svg.ts";
+import { el, fitText, isolate, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Table } from "../table.ts";
 import { inkOn } from "../theme.ts";
 import { AXIS_SIZE, bandLabels } from "./axes.ts";
@@ -37,8 +37,8 @@ export function heatmapPlan(table: Table, spec: ChartSpec, context: ChartContext
     legend,
     legendDefault: "bottom",
     summary: hasValues
-      ? `Heatmap of ${data.valueName} by ${data.x.name} and ${rowsName}: ${data.categories.length} columns, ${data.series.length} rows, values from ${context.formatValue(low, data.valueKind)} to ${context.formatValue(high, data.valueKind)}.`
-      : `Heatmap of ${data.valueName}, no values.`,
+      ? `Heatmap of ${isolate(data.valueName)} by ${isolate(data.x.name)} and ${isolate(rowsName)}: ${data.categories.length} columns, ${data.series.length} rows, values from ${context.formatValue(low, data.valueKind)} to ${context.formatValue(high, data.valueKind)}.`
+      : `Heatmap of ${isolate(data.valueName)}, no values.`,
     table: groupedTable(data, context),
     notes: omittedNote(data),
     draw(box) {
