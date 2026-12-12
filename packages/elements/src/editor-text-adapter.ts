@@ -1,0 +1,104 @@
+// Lets a ui-sdk trigger menu read and edit the text around the caret through an
+// EditorController. Offsets count inside the caret's text block, as Points do.
+import type { Actor, EditorController, Operation, Selection } from "@molat/engine";
+import type { EditorChange as TextChange, TextEditorAdapter } from "@ui-sdk/web/trigger-menu";
+import { blockText, findBlock } from "./doc-reading.ts";
+
+/** Who edits when the adapter changes text itself. The contract has no local actor yet (#40). */
+export const localUser: Actor = { kind: "user", id: "local" };
+
+/** The text block the caret is in, when the selection is a caret or a range inside one block. */
+function caretBlockId(selection: Selection): string | null {
+  if (selection.kind !== "text" || selection.anchor.blockId !== selection.head.blockId) return null;
+  return selection.head.blockId;
+}
+
+export function editorTextAdapter(controller: EditorController, surface: HTMLElement, actor: Actor = localUser): TextEditorAdapter {
+  let composing = false;
+  const hasFocus = () => {
+    const active = surface.ownerDocument.activeElement;
+    return active !== null && (active === surface || surface.contains(active));
+  };
+
+  return {
+    get element() {
+      return surface.isConnected ? surface : undefined;
+    },
+    textBefore(length) {
+      const selection = controller.selection;
+      const blockId = caretBlockId(selection);
+      if (!blockId || selection.kind !== "text") return null;
+      const text = blockText(findBlock(controller.doc, blockId));
+      const end = selection.head.offset;
+      const offset = Math.max(0, end - length);
+      return { text: text.slice(offset, end), offset };
+    },
+    selection() {
+      const selection = controller.selection;
+      if (!hasFocus() || !caretBlockId(selection) || selection.kind !== "text") return null;
+      const { anchor, head } = selection;
+      return { start: Math.min(anchor.offset, head.offset), end: Math.max(anchor.offset, head.offset) };
+    },
+    rectAt(offset) {
+      const blockId = caretBlockId(controller.selection);
+      if (!blockId) return null;
+      const point = { blockId, offset };
+      return controller.rectOf({ kind: "text", anchor: point, head: point });
+    },
+    replace(range, content) {
+      const blockId = caretBlockId(controller.selection);
+      if (!blockId) return;
+      const text = typeof content === "string" ? content : content.label;
+      const ops: Operation[] = [];
+      if (range.end > range.start) ops.push({ type: "remove_inline", blockId, offset: range.start, length: range.end - range.start });
+      if (text) {
+        const marks = controller.activeMarks();
+        ops.push({ type: "insert_inline", blockId, offset: range.start, inlines: [{ text, ...(marks.length ? { marks } : {}) }] });
+      }
+      if (ops.length === 0) return;
+      const caret = { blockId, offset: range.start + text.length };
+      controller.apply({ ops, actor, selectionBefore: controller.selection, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+    },
+    subscribe(listener) {
+      const unsubscribe = controller.subscribe((change) => {
+        const blockId = caretBlockId(change.transaction.selectionBefore ?? controller.selection);
+        let reported = false;
+        for (const op of change.transaction.ops) {
+          const edit = textEdit(op, blockId, change.actor.kind === "user");
+          if (edit) {
+            listener(edit);
+            reported = true;
+          }
+        }
+        if (!reported && (change.selectionChanged || change.docChanged)) listener({ type: "selection" });
+      });
+      const onCompositionStart = () => {
+        composing = true;
+        listener({ type: "compositionstart" });
+      };
+      const onCompositionEnd = () => {
+        composing = false;
+        listener({ type: "compositionend" });
+      };
+      surface.addEventListener("compositionstart", onCompositionStart);
+      surface.addEventListener("compositionend", onCompositionEnd);
+      return () => {
+        unsubscribe();
+        surface.removeEventListener("compositionstart", onCompositionStart);
+        surface.removeEventListener("compositionend", onCompositionEnd);
+      };
+    },
+    composing: () => composing,
+  };
+}
+
+function textEdit(op: Operation, blockId: string | null, user: boolean): TextChange | null {
+  if (op.type === "insert_inline" && op.blockId === blockId) {
+    const inserted = op.inlines.map((inline) => ("text" in inline ? inline.text : "￼")).join("");
+    return { type: "input", inserted, range: { start: op.offset, end: op.offset }, user };
+  }
+  if (op.type === "remove_inline" && op.blockId === blockId) {
+    return { type: "input", inserted: "", range: { start: op.offset, end: op.offset + op.length }, user };
+  }
+  return null;
+}

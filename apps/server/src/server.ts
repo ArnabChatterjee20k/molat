@@ -1,0 +1,534 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+import { WebSocketServer, type WebSocket } from "ws";
+import type { Authorization, Authorize } from "./auth.ts";
+import type { DocumentStore } from "./document-store.ts";
+import { logEvent } from "./log.ts";
+import { countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
+import { closeCode, Room, type Peer, type RoomOptions } from "./room.ts";
+import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
+
+/** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
+export const documentIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
+
+export interface CollabServerOptions extends RoomOptions {
+  store: DocumentStore;
+  authorize: Authorize;
+  /** Largest WebSocket message a client may send; larger ones close the connection with 1009. */
+  maxMessageBytes: number;
+  /** How often idle connections are pinged; a connection that misses one pong is dropped. */
+  heartbeatIntervalMs?: number;
+  /** Serves GET /unfurl with these settings when set. Callers authenticate like WebSocket clients. */
+  unfurl?: Omit<UnfurlRouteOptions, "authorize" | "isDocumentId">;
+  /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
+  trustedProxies?: number;
+  /** Accept the deprecated `?token=` query parameter. Default true, until clients send the token as a subprotocol. */
+  acceptQueryToken?: boolean;
+  /** How often each open connection is authorized again, in ms; 0 turns it off. Default 60 s. */
+  reauthorizeIntervalMs?: number;
+  /** How long one re-authorization may take before it counts as failed. Default the interval, at most 10 s. */
+  reauthorizeTimeoutMs?: number;
+  /**
+   * How long a connection stays open while its re-authorization keeps failing (the auth backend is down), counted
+   * from its last successful check; past it the connection is closed with 4401. 0 keeps it open. Default 15 min.
+   */
+  reauthorizeMaxStaleMs?: number;
+  /** When set, `POST /admin/reauthorize` is served to requests with `Authorization: Bearer <adminToken>`. */
+  adminToken?: string;
+}
+
+/** Which open connections `reauthorize` checks. Absent fields match every connection. */
+export interface ConnectionFilter {
+  actor?: string;
+  documentId?: string;
+}
+
+/** How long a closed connection may take to answer the close frame before its socket is destroyed. */
+const closeGraceMs = 2000;
+/** Re-authorizations one `reauthorize` call runs at once, so a broad filter doesn't flood the auth backend. */
+const maxConcurrentChecks = 32;
+
+export interface CollabServer {
+  readonly http: Server;
+  readonly metrics: Metrics;
+  listen(port: number, host?: string): Promise<AddressInfo>;
+  /**
+   * Runs `authorize` again for the open connections that match, now. A refused one is closed with 4401
+   * "authorization revoked"; a changed role applies to the next message. Call it after revoking access.
+   */
+  reauthorize(filter?: ConnectionFilter): Promise<{ checked: number; revoked: number }>;
+  /** Stops accepting connections, closes every client with 1012, flushes and snapshots every open document. */
+  close(): Promise<void>;
+}
+
+/** The subprotocol molat clients offer; the token rides along as `molat.token.<token>`, and is never echoed back. */
+export const subprotocol = "molat";
+const tokenProtocolPrefix = "molat.token.";
+/** Largest body `POST /admin/reauthorize` reads. */
+const maxAdminBodyBytes = 4096;
+
+/** An open connection, as re-authorization sees it. */
+interface Session {
+  readonly documentId: string;
+  readonly actor: string;
+  reauthorize(): Promise<"kept" | "revoked" | "failed">;
+}
+
+/** A loaded (or loading) document and how many connections hold it. */
+interface RoomEntry {
+  readonly documentId: string;
+  readonly room: Promise<Room>;
+  holders: number;
+}
+
+const serverRestartCode = 1012;
+/** How long shutdown waits for clients to finish the close handshake before dropping them. */
+const shutdownGraceMs = 2000;
+/** How long shutdown keeps retrying to save open documents; below compose's 30 s stop_grace_period. */
+const shutdownSaveMs = 20_000;
+const maxMessagesWhileLoading = 100;
+/** A client this far behind on reading is dropped instead of buffering without bound. */
+const maxBufferedBytes = 64 * 1024 * 1024;
+
+/**
+ * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics,
+ * and GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set.
+ * Clients authenticate with `Authorization: Bearer <token>` or `?token=<token>`.
+ */
+export function createCollabServer(options: CollabServerOptions): CollabServer {
+  const { store, authorize, maxMessageBytes } = options;
+  const acceptQueryToken = options.acceptQueryToken ?? true;
+  const reauthorizeIntervalMs = options.reauthorizeIntervalMs ?? 60_000;
+  const reauthorizeTimeoutMs = options.reauthorizeTimeoutMs ?? Math.min(reauthorizeIntervalMs || 10_000, 10_000);
+  const reauthorizeMaxStaleMs = options.reauthorizeMaxStaleMs ?? 15 * 60_000;
+  const adminToken = options.adminToken ? Buffer.from(options.adminToken) : undefined;
+  const sessions = new Map<WebSocket, Session>();
+  const roomOptions: RoomOptions = { flushIntervalMs: options.flushIntervalMs, compactAfterUpdates: options.compactAfterUpdates };
+  const metrics = createMetrics();
+  const rooms = new Map<string, RoomEntry>();
+  /** Rooms whose last client left, still saving; a new load of the same document waits for them. */
+  const closingRooms = new Map<string, { entry: RoomEntry; done: Promise<void> }>();
+  const connections = new Set<WebSocket>();
+  const answeredPing = new WeakMap<WebSocket, boolean>();
+  let isShuttingDown = false;
+
+  const unfurl = options.unfurl === undefined ? null : createUnfurlRoute({ ...options.unfurl, authorize, isDocumentId: (id) => documentIdPattern.test(id) });
+  const trustedProxies = options.trustedProxies ?? 0;
+
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: maxMessageBytes,
+    perMessageDeflate: false,
+    handleProtocols: (offered) => (offered.has(subprotocol) ? subprotocol : false),
+  });
+  const http = createServer((request, response) => {
+    const path = new URL(request.url ?? "/", "http://localhost").pathname;
+    if (path === "/admin/reauthorize") {
+      void serveReauthorize(request, response).catch((error: unknown) => {
+        logEvent("error", "admin.reauthorize_failed", { error });
+        if (!response.headersSent) response.writeHead(500).end();
+      });
+    } else if (path === "/unfurl" && unfurl !== null) {
+      const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
+      // Aborts when the client goes away before the answer is written, so its unfurl can be dropped.
+      const gone = new AbortController();
+      response.on("close", () => {
+        if (!response.writableFinished) gone.abort();
+      });
+      unfurl
+        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone.signal)
+        .then(
+          (answer) => {
+            if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
+          },
+          (error: unknown) => {
+            logEvent("error", "unfurl.failed", { error });
+            if (!response.headersSent) response.writeHead(500).end();
+          },
+        );
+    } else if (request.method !== "GET") {
+      response.writeHead(405).end();
+    } else if (path === "/healthz") {
+      response.writeHead(200, { "content-type": "text/plain" }).end("ok\n");
+    } else if (path === "/readyz") {
+      void readiness().then((isReady) =>
+        response.writeHead(isReady ? 200 : 503, { "content-type": "text/plain" }).end(isReady ? "ready\n" : "not ready\n"),
+      );
+    } else if (path === "/metrics") {
+      response
+        .writeHead(200, { "content-type": "text/plain; version=0.0.4" })
+        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }) + (unfurl === null ? "" : renderUnfurlMetrics(unfurl.results)));
+    } else {
+      response.writeHead(404).end();
+    }
+  });
+  http.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on("error", () => socket.destroy());
+    handleUpgrade(request, socket, head).catch((error: unknown) => {
+      logEvent("error", "connection.upgrade_failed", { error });
+      refuseUpgrade(socket, 500);
+    });
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of connections) {
+      if (answeredPing.get(ws) === false) {
+        ws.terminate();
+        continue;
+      }
+      answeredPing.set(ws, false);
+      ws.ping();
+    }
+  }, options.heartbeatIntervalMs ?? 30_000);
+  heartbeat.unref();
+
+  /** Resolves when every connection has closed, or after `timeoutMs`. */
+  async function connectionsClosed(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (connections.size > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  async function readiness(): Promise<boolean> {
+    return !isShuttingDown && (await store.isReady().catch(() => false));
+  }
+
+  async function handleUpgrade(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    if (isShuttingDown) return refuseUpgrade(socket, 503);
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const documentId = /^\/collab\/([^/]+)$/.exec(url.pathname)?.[1];
+    if (!documentId || !documentIdPattern.test(documentId)) return refuseUpgrade(socket, 404);
+    const offered = (request.headers["sec-websocket-protocol"] ?? "").split(",").map((protocol) => protocol.trim());
+    const protocolToken = offered.find((protocol) => protocol.startsWith(tokenProtocolPrefix))?.slice(tokenProtocolPrefix.length);
+    // The token protocol can't be the one selected (that would echo the token), so molat must be offered with it.
+    if (protocolToken !== undefined && !offered.includes(subprotocol)) return refuseUpgrade(socket, 400);
+    const queryToken = acceptQueryToken ? url.searchParams.get("token") : null;
+    const headerToken = bearerToken(request.headers.authorization) ?? protocolToken;
+    const token = headerToken ?? queryToken;
+    const isQueryToken = (headerToken ?? null) === null && queryToken !== null;
+    if (!token) return refuseUpgrade(socket, 401);
+    const authorization = await authorize(token, documentId);
+    if (!authorization || isExpired(authorization)) return refuseUpgrade(socket, 401);
+    if (isShuttingDown) return refuseUpgrade(socket, 503);
+    if (socket.destroyed) return;
+    if (isQueryToken) metrics.queryTokenConnections += 1;
+    wss.handleUpgrade(request, socket, head, (ws) => void serveConnection(ws, documentId, token, authorization));
+  }
+
+  function refuseUpgrade(socket: Duplex, status: number): void {
+    metrics.connectionsRefused += 1;
+    if (socket.destroyed) return;
+    socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  }
+
+  async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization): Promise<void> {
+    connections.add(ws);
+    answeredPing.set(ws, true);
+    ws.on("pong", () => answeredPing.set(ws, true));
+    ws.on("error", (error) => logEvent("warn", "connection.error", { documentId, error }));
+    /** The latest authorization; re-authorization replaces it, and the room reads it on every message. */
+    let current = authorization;
+    /** When the authorization was last confirmed by `authorize`. */
+    let confirmedAt = performance.now();
+    let room: Room | undefined;
+    let isOpen = true;
+    /** Set once the server closes the connection: nothing it sends after that is read. */
+    let isClosing = false;
+    let terminateTimer: NodeJS.Timeout | undefined;
+    // Leaves the room at once, and destroys the socket if the client doesn't answer the close frame in time:
+    // `ws` keeps delivering messages while it waits for the client's close frame.
+    function closeConnection(code: number, reason: string): void {
+      if (isClosing) return;
+      isClosing = true;
+      room?.leave(peer);
+      ws.close(code, reason);
+      terminateTimer = setTimeout(() => ws.terminate(), closeGraceMs);
+      terminateTimer.unref();
+    }
+    const peer: Peer = {
+      get authorization() {
+        return current;
+      },
+      send(message) {
+        if (ws.readyState !== ws.OPEN) return;
+        if (ws.bufferedAmount > maxBufferedBytes) return void ws.terminate();
+        ws.send(message);
+      },
+      close: closeConnection,
+    };
+    const expire = () => closeConnection(closeCode.authorizationExpired, "authorization expired");
+    let stopExpiryTimer = onExpiry(current, expire);
+    type Outcome = "kept" | "revoked" | "failed";
+    let checking: Promise<Outcome> | undefined;
+    let freshCheck: Promise<Outcome> | undefined;
+    const startCheck = (): Promise<Outcome> => (checking = checkAuthorization().finally(() => (checking = undefined)));
+    // A periodic check joins one in flight; an on-demand check must read the backend after it was called.
+    const reauthorizeWhenDue = (): Promise<Outcome> => checking ?? startCheck();
+    const reauthorize = (): Promise<Outcome> => {
+      if (!checking) return startCheck();
+      return (freshCheck ??= checking.then(() => {
+        freshCheck = undefined;
+        return startCheck();
+      }));
+    };
+    async function checkAuthorization(): Promise<Outcome> {
+      let next: Authorization | null;
+      let deadline: NodeJS.Timeout | undefined;
+      try {
+        next = await Promise.race([
+          authorize(token, documentId),
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(new Error(`authorize took longer than ${reauthorizeTimeoutMs} ms`)), reauthorizeTimeoutMs);
+          }),
+        ]);
+      } catch (error) {
+        // Keep the connection through a short auth backend outage, so it doesn't drop every editor; expiry still
+        // applies, and past the maximum staleness the connection is closed.
+        metrics.reauthorizeFailures += 1;
+        logEvent("warn", "connection.reauthorize_failed", { documentId, error });
+        if (!isOpen || isClosing) return "failed";
+        if (reauthorizeMaxStaleMs > 0 && performance.now() - confirmedAt > reauthorizeMaxStaleMs) {
+          metrics.authorizationsRevoked += 1;
+          closeConnection(closeCode.authorizationExpired, "authorization unconfirmed");
+          return "revoked";
+        }
+        return "failed";
+      } finally {
+        clearTimeout(deadline);
+      }
+      if (!isOpen || isClosing) return "kept";
+      if (!next || isExpired(next) || next.actor !== authorization.actor) {
+        metrics.authorizationsRevoked += 1;
+        closeConnection(closeCode.authorizationExpired, "authorization revoked");
+        return "revoked";
+      }
+      current = next;
+      confirmedAt = performance.now();
+      stopExpiryTimer();
+      stopExpiryTimer = onExpiry(current, expire);
+      return "kept";
+    }
+    sessions.set(ws, { documentId, actor: authorization.actor, reauthorize });
+    // Each connection's first check lands at a random point in the interval, so checks don't all arrive at once.
+    let reauthorizeTimer: NodeJS.Timeout | undefined;
+    const scheduleReauthorize = (delay: number) => {
+      reauthorizeTimer = setTimeout(() => {
+        void reauthorizeWhenDue().finally(() => isOpen && scheduleReauthorize(reauthorizeIntervalMs));
+      }, delay);
+      reauthorizeTimer.unref();
+    };
+    if (reauthorizeIntervalMs > 0) scheduleReauthorize(Math.random() * reauthorizeIntervalMs);
+    const entry = enterRoom(documentId);
+    const waiting: Uint8Array[] = [];
+
+    ws.on("message", (data, isBinary) => {
+      if (isClosing || ws.readyState !== ws.OPEN) return;
+      if (!isBinary) {
+        countRejection(metrics, "text-message");
+        return closeConnection(closeCode.malformedMessage, "binary messages only");
+      }
+      if (isExpired(current)) {
+        countRejection(metrics, "authorization-expired");
+        return closeConnection(closeCode.authorizationExpired, "authorization expired");
+      }
+      const message = data as Buffer;
+      if (room) return room.receive(peer, message);
+      if (waiting.length >= maxMessagesWhileLoading) {
+        countRejection(metrics, "too-many-messages");
+        return closeConnection(1008, "too many messages before sync");
+      }
+      waiting.push(message);
+    });
+    ws.on("close", () => {
+      isOpen = false;
+      clearTimeout(terminateTimer);
+      stopExpiryTimer();
+      clearTimeout(reauthorizeTimer);
+      sessions.delete(ws);
+      connections.delete(ws);
+      room?.leave(peer);
+      releaseRoom(entry);
+    });
+
+    try {
+      room = await entry.room;
+    } catch (error) {
+      logEvent("error", "document.load_failed", { documentId, error });
+      ws.close(1011, "document unavailable");
+      return;
+    }
+    if (!isOpen || isClosing) return;
+    if (isShuttingDown) return void ws.close(serverRestartCode, "server restarting");
+    room.join(peer);
+    for (const message of waiting.splice(0)) room.receive(peer, message);
+  }
+
+  function enterRoom(documentId: string): RoomEntry {
+    const existing = rooms.get(documentId);
+    if (existing) {
+      existing.holders += 1;
+      return existing;
+    }
+    const previousClose = closingRooms.get(documentId)?.done ?? Promise.resolve();
+    const entry: RoomEntry = {
+      documentId,
+      holders: 1,
+      room: previousClose.then(() => Room.load(documentId, store, roomOptions, metrics)),
+    };
+    entry.room.catch(() => {
+      if (rooms.get(documentId) === entry) rooms.delete(documentId);
+    });
+    rooms.set(documentId, entry);
+    return entry;
+  }
+
+  function releaseRoom(entry: RoomEntry): void {
+    entry.holders -= 1;
+    if (entry.holders > 0 || rooms.get(entry.documentId) !== entry) return;
+    rooms.delete(entry.documentId);
+    closeRoom(entry);
+  }
+
+  function closeRoom(entry: RoomEntry, deadline?: number): Promise<void> {
+    const done = entry.room
+      .then((room) => room.close(deadline))
+      .catch((error: unknown) => logEvent("error", "document.close_failed", { documentId: entry.documentId, error }))
+      .finally(() => {
+        if (closingRooms.get(entry.documentId)?.done === done) closingRooms.delete(entry.documentId);
+      });
+    closingRooms.set(entry.documentId, { entry, done });
+    return done;
+  }
+
+  async function reauthorizeConnections(filter: ConnectionFilter = {}): Promise<{ checked: number; revoked: number }> {
+    const matching = [...sessions.values()].filter(
+      (session) =>
+        (filter.actor === undefined || session.actor === filter.actor) &&
+        (filter.documentId === undefined || session.documentId === filter.documentId),
+    );
+    const outcomes: string[] = [];
+    let next = 0;
+    const worker = async () => {
+      while (next < matching.length) outcomes.push(await matching[next++]!.reauthorize());
+    };
+    await Promise.all(Array.from({ length: Math.min(maxConcurrentChecks, matching.length) }, worker));
+    return { checked: matching.length, revoked: outcomes.filter((outcome) => outcome === "revoked").length };
+  }
+
+  async function serveReauthorize(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (!adminToken) return void response.writeHead(404).end();
+    if (request.method !== "POST") return void response.writeHead(405, { allow: "POST" }).end();
+    if (!isToken(bearerToken(request.headers.authorization), adminToken)) {
+      return void response.writeHead(401, { "www-authenticate": "Bearer" }).end();
+    }
+    const body = await readBody(request, maxAdminBodyBytes);
+    if (body === null) return void response.writeHead(413, { connection: "close" }).end();
+    const filter = connectionFilter(body);
+    if (!filter) {
+      const expected = 'expected {"actor"?: string, "documentId"?: string}, with at least one, or {"all": true}\n';
+      return void response.writeHead(400, { "content-type": "text/plain" }).end(expected);
+    }
+    const result = await reauthorizeConnections(filter);
+    logEvent("info", "admin.reauthorize", { ...filter, ...result });
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
+  }
+
+  return {
+    http,
+    metrics,
+    reauthorize: reauthorizeConnections,
+    listen(port, host) {
+      return new Promise((resolve, reject) => {
+        http.once("error", reject);
+        http.listen(port, host, () => {
+          http.off("error", reject);
+          resolve(http.address() as AddressInfo);
+        });
+      });
+    },
+    async close() {
+      if (isShuttingDown) return;
+      isShuttingDown = true;
+      clearInterval(heartbeat);
+      for (const ws of connections) ws.close(serverRestartCode, "server restarting");
+      // Rooms already closing keep retrying their flush; shutdown gives them all the same deadline.
+      const deadline = Date.now() + shutdownSaveMs;
+      const closing = [...rooms.values(), ...[...closingRooms.values()].map(({ entry }) => entry)];
+      rooms.clear();
+      await Promise.all([...closing.map((entry) => closeRoom(entry, deadline)), connectionsClosed(shutdownGraceMs)]);
+      for (const ws of connections) ws.terminate();
+      wss.close();
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+    },
+  };
+}
+
+/** Reads a request body up to `maxBytes`; null when it is longer, after which the body is drained, not kept. */
+function readBody(request: IncomingMessage, maxBytes: number): Promise<string | null> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    request.on("data", (chunk: Buffer) => {
+      size += chunk.byteLength;
+      if (size <= maxBytes) chunks.push(chunk);
+    });
+    request.on("end", () => resolve(size > maxBytes ? null : Buffer.concat(chunks).toString("utf8")));
+    request.on("error", reject);
+  });
+}
+
+/**
+ * The filter in an admin request body: `{"actor"?: string, "documentId"?: string}` with at least one field, or
+ * `{"all": true}` for every connection, so a stray `{}` can't re-check every connection at once. Null otherwise.
+ */
+function connectionFilter(body: string): ConnectionFilter | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const entries = Object.entries(parsed);
+  if (entries.length === 1 && entries[0]![0] === "all") return entries[0]![1] === true ? {} : null;
+  const filter: ConnectionFilter = {};
+  for (const [key, value] of entries) {
+    if (typeof value !== "string") return null;
+    if (key === "actor") filter.actor = value;
+    else if (key === "documentId") filter.documentId = value;
+    else return null;
+  }
+  return entries.length > 0 ? filter : null;
+}
+
+/** Compares in constant time, so response timing doesn't reveal how much of the token matched. */
+function isToken(given: string | null, expected: Buffer): boolean {
+  if (given === null) return false;
+  const bytes = Buffer.from(given);
+  return bytes.byteLength === expected.byteLength && timingSafeEqual(bytes, expected);
+}
+
+function bearerToken(header: string | undefined): string | null {
+  const match = header ? /^Bearer\s+(\S+)$/i.exec(header) : null;
+  return match?.[1] ?? null;
+}
+
+/** Calls `expire` once `authorization` expires, even past setTimeout's ~24.8-day limit. Returns a cancel function. */
+export function onExpiry(authorization: Authorization, expire: () => void, maxDelayMs = 2 ** 31 - 1): () => void {
+  const { expiresAt } = authorization;
+  if (expiresAt === undefined) return () => {};
+  let timer: NodeJS.Timeout;
+  const arm = () => {
+    const remaining = expiresAt - Date.now();
+    if (remaining <= 0) return expire();
+    timer = setTimeout(arm, Math.min(remaining, maxDelayMs));
+  };
+  arm();
+  return () => clearTimeout(timer);
+}
+
+function isExpired(authorization: Authorization): boolean {
+  return authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt;
+}

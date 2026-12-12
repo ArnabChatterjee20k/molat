@@ -1,0 +1,713 @@
+import type { Actor, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { mapCompositionRange, type CompositionRange } from "./composition.ts";
+import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
+import {
+  compileKeymap,
+  defaultKeymap,
+  isApplePlatform,
+  keyNameOf,
+  markdownInputRules,
+  type InputRule,
+  type KeyBinding,
+  type Keymap,
+} from "./keymap.ts";
+import {
+  BlockTree,
+  blockText,
+  defaultAtomRenderers,
+  defaultBlockRenderers,
+  defaultMarkRenderers,
+  type AtomRenderer,
+  type BlockRenderer,
+  type CompositionPreview,
+  type MarkRenderer,
+} from "./render.ts";
+import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
+import { installStyles } from "./style.ts";
+import { diffText, type TextChange } from "./text-change.ts";
+
+export type InputMode = "editcontext" | "contenteditable";
+
+export interface ViewOptions {
+  /** Tells text, container and atom blocks apart. Without it the view guesses from each block's shape. */
+  readonly schema?: SchemaSpec;
+  /** Renderers by type; they replace the defaults for the same type. */
+  readonly blocks?: Readonly<Record<string, BlockRenderer>>;
+  readonly marks?: Readonly<Record<string, MarkRenderer>>;
+  readonly atoms?: Readonly<Record<string, AtomRenderer>>;
+  /** Who local edits are attributed to. Default: `{ kind: "user", id: "local" }`. */
+  readonly actor?: Actor;
+  /** "auto" (default) uses EditContext where the browser has it, else contenteditable + beforeinput. */
+  readonly input?: "auto" | InputMode;
+  /** Extra key bindings; they replace default bindings for the same key. */
+  readonly keymap?: Keymap;
+  /** Default: `markdownInputRules`. Pass `[]` to turn input rules off. */
+  readonly inputRules?: readonly InputRule[];
+}
+
+/** A document rendered into an element and kept editable through an EditorController. */
+export interface EditorView {
+  readonly dom: HTMLElement;
+  readonly inputMode: InputMode;
+  /** The point for a DOM boundary point, or null outside the view. */
+  pointFromDOM(node: Node, offset: number): Point | null;
+  /** The DOM boundary point for a point, or null when its block isn't rendered. */
+  domFromPoint(point: Point): DOMPosition | null;
+  /** The Molat selection the DOM selection stands for. */
+  selectionFromDOM(): Selection | null;
+  /** Viewport rectangle of a selection or a block, or null when it isn't rendered. */
+  rectOf(target: Selection | BlockId): Rect | null;
+  focus(): void;
+  destroy(): void;
+}
+
+/** Renders `controller.doc` into `element` and turns input in it into controller commands. */
+export function mountView(element: HTMLElement, controller: EditorController, options: ViewOptions = {}): EditorView {
+  return new View(element, controller, options);
+}
+
+const DEFAULT_ACTOR: Actor = { kind: "user", id: "local" };
+
+/** Input types whose effect we can't express as one command: delete the browser's target range instead. */
+const RANGE_DELETES = new Set([
+  "deleteWordBackward",
+  "deleteWordForward",
+  "deleteSoftLineBackward",
+  "deleteSoftLineForward",
+  "deleteHardLineBackward",
+  "deleteHardLineForward",
+  "deleteEntireSoftLine",
+  "deleteContent",
+  "deleteByCut",
+]);
+
+const FORMAT_MARKS: Readonly<Record<string, string>> = {
+  formatBold: "bold",
+  formatItalic: "italic",
+  formatUnderline: "underline",
+  formatStrikeThrough: "strike",
+  formatSuperscript: "superscript",
+  formatSubscript: "subscript",
+};
+
+/** What the EditContext input path needs from the view. Not public API. */
+export interface InputHost {
+  readonly root: HTMLElement;
+  readonly controller: EditorController;
+  readonly tree: BlockTree;
+  readonly mapping: SelectionMapping;
+  /** Runs a command; also checks input rules after typed text. */
+  run(command: string, args?: Readonly<Record<string, unknown>>): boolean;
+  insertTyped(text: string): void;
+  setSelection(selection: Selection): void;
+  /** Replaces `from..to` of a text block with `text` as one edit. */
+  replaceInBlock(blockId: BlockId, change: TextChange): void;
+  /** Re-renders the document, rebuilding `force` blocks and showing `preview` in one block. */
+  render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void;
+  syncDOMSelection(): void;
+  readDOMSelection(): void;
+  handleShortcut(event: KeyboardEvent): boolean;
+  hasFocus(): boolean;
+  /** Set while an input method composes; the view then leaves the DOM and the model alone. */
+  isComposing: boolean;
+  /**
+   * Gets ready for a composition: deletes a text range or a block selection (as typing would), so
+   * the IME composes at a caret in one text block. Returns that block, or null if there is no caret.
+   */
+  prepareComposition(): BlockId | null;
+  /**
+   * Starts a composition in `blockId` (null: no caret): from now on the view leaves the DOM alone and
+   * records incoming transactions.
+   */
+  beginComposition(blockId: BlockId | null): void;
+  /** Ends a composition whose text isn't in a known block: rebuilds the DOM from the model and inserts `text` at the caret. */
+  endCompositionWithoutCaret(text: string): void;
+  /**
+   * Ends a composition: catches up with the model, commits `change` (made against the block as it
+   * was when composition started) as one edit at the place it maps to now, and rebuilds the block.
+   */
+  commitComposed(blockId: BlockId, change: TextChange | null): void;
+  /** Where a range of the block as it was at compositionstart is now, after the transactions recorded since. */
+  mapDuringComposition(range: CompositionRange): CompositionRange | null;
+  /** Viewport box of the current selection, for placing IME windows. */
+  rectOfSelection(): DOMRect | null;
+}
+
+class View implements EditorView, InputHost {
+  readonly dom: HTMLElement;
+  readonly root: HTMLElement;
+  readonly controller: EditorController;
+  readonly tree: BlockTree;
+  readonly mapping: SelectionMapping;
+  readonly inputMode: InputMode;
+  isComposing = false;
+
+  readonly #actor: Actor;
+  readonly #keymap: Map<string, KeyBinding>;
+  readonly #inputRules: readonly InputRule[];
+  readonly #schema: SchemaSpec | undefined;
+  readonly #isApple: boolean;
+  readonly #cleanup: (() => void)[] = [];
+  readonly #editContext: EditContextInput | undefined;
+  /** contenteditable: the block an IME composed in, committed from the DOM once composition ends. */
+  #compositionBlock: BlockId | null = null;
+  #commitTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What compositionend said was composed, to fall back on when the IME wrote outside the block. */
+  #composedData = "";
+  /** The block a composition is in, and its text-block neighbours as last rendered. */
+  #composingIn: BlockId | null = null;
+  /** Chromium started the composition over without ending it; see #onCompositionStart. */
+  #compositionRestarted = false;
+  #composingNeighbours: { before?: BlockId; after?: BlockId } = {};
+  /** Transactions applied while an IME composed (remote, agent): the composed text is mapped through them. */
+  #transactionsDuringComposition: Transaction[] = [];
+  /** Blocks the browser changed after a beforeinput it wouldn't let us cancel; rebuilt from the model on `input`. */
+  #blocksToRestore: Set<BlockId> | null = null;
+  #selectedBlockEls: HTMLElement[] = [];
+
+  constructor(element: HTMLElement, controller: EditorController, options: ViewOptions) {
+    this.dom = this.root = element;
+    this.controller = controller;
+    this.#actor = options.actor ?? DEFAULT_ACTOR;
+    const win = element.ownerDocument.defaultView;
+    this.#isApple = isApplePlatform(win?.navigator);
+    this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
+    this.#inputRules = options.inputRules ?? markdownInputRules;
+    this.#schema = options.schema;
+    installStyles(element.ownerDocument);
+    this.tree = new BlockTree(
+      element,
+      {
+        blocks: { ...defaultBlockRenderers, ...options.blocks },
+        marks: { ...defaultMarkRenderers, ...options.marks },
+        atoms: { ...defaultAtomRenderers, ...options.atoms },
+      },
+      options.schema,
+    );
+    this.mapping = new SelectionMapping(element, this.tree);
+
+    element.classList.add("molat-view");
+    element.setAttribute("role", "textbox");
+    element.setAttribute("aria-multiline", "true");
+    element.translate = false;
+    element.replaceChildren();
+
+    const wantsEditContext = options.input === "editcontext" || (options.input !== "contenteditable" && hasEditContext(win));
+    this.inputMode = wantsEditContext && hasEditContext(win) ? "editcontext" : "contenteditable";
+    this.render();
+
+    this.#listen(element, "keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
+    this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
+    this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
+    this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
+    this.#listen(element, "focus", () => this.#onFocus());
+    this.#listen(element.ownerDocument, "selectionchange", () => this.#onSelectionChange());
+    if (this.inputMode === "editcontext") {
+      this.#editContext = attachEditContext(this);
+      this.#cleanup.push(() => this.#editContext?.detach());
+    } else {
+      element.contentEditable = "true";
+      this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
+      this.#listen(element, "input", (e) => this.#onInput(e as InputEvent));
+      this.#listen(element, "compositionstart", () => this.#onCompositionStart());
+      this.#listen(element, "compositionend", (e) => this.#onCompositionEnd(e as CompositionEvent));
+    }
+    const unsubscribe = controller.subscribe((change) => this.#onChange(change));
+    this.#cleanup.push(unsubscribe);
+  }
+
+  #listen(target: EventTarget, type: string, handler: (e: Event) => void): void {
+    target.addEventListener(type, handler);
+    this.#cleanup.push(() => target.removeEventListener(type, handler));
+  }
+
+  destroy(): void {
+    clearTimeout(this.#commitTimer);
+    for (const fn of this.#cleanup.splice(0)) fn();
+    this.root.removeAttribute("contenteditable");
+    this.root.classList.remove("molat-view");
+  }
+
+  // ---- Rendering --------------------------------------------------------------------------
+
+  render(force?: ReadonlySet<BlockId>, preview?: { blockId: BlockId; composition: CompositionPreview }): void {
+    this.tree.update(this.controller.doc.blocks, force, preview);
+    this.#markSelectedBlocks();
+  }
+
+  #onChange(change: EditorChange): void {
+    // While an IME composes, and until its text is committed, the DOM is the IME's; the commit catches up with the model.
+    if (this.isComposing || this.#compositionBlock) {
+      this.#transactionsDuringComposition.push(change.transaction);
+      this.#noteComposingNeighbours();
+      // EditContext draws the composition itself, so it can show others' edits right away.
+      if (this.isComposing) this.#editContext?.refreshComposition();
+      return;
+    }
+    this.render();
+    this.syncDOMSelection();
+    this.#editContext?.sync();
+  }
+
+  #markSelectedBlocks(): void {
+    for (const el of this.#selectedBlockEls) el.classList.remove("molat-selected");
+    this.#selectedBlockEls = [];
+    const sel = this.controller.selection;
+    if (sel.kind !== "blocks") return;
+    for (const id of sel.blockIds) {
+      const entry = this.tree.get(id);
+      if (!entry) continue;
+      entry.dom.classList.add("molat-selected");
+      this.#selectedBlockEls.push(entry.dom);
+    }
+  }
+
+  // ---- Selection --------------------------------------------------------------------------
+
+  hasFocus(): boolean {
+    const active = this.root.ownerDocument.activeElement;
+    return !!active && (active === this.root || this.root.contains(active));
+  }
+
+  syncDOMSelection(): void {
+    if (this.isComposing || !this.hasFocus()) return;
+    this.mapping.setDOMSelection(this.controller.selection);
+  }
+
+  /** Brings the model selection in line with the DOM selection (selectionchange fires late, so handlers call this first). */
+  readDOMSelection(): void {
+    if (this.isComposing) return;
+    const sel = this.mapping.selectionFromDOM();
+    if (sel && !sameSelection(sel, this.controller.selection)) this.setSelection(sel);
+  }
+
+  setSelection(selection: Selection): void {
+    this.controller.apply({ ops: [], actor: this.#actor, selectionAfter: selection, addToHistory: false });
+  }
+
+  #onSelectionChange(): void {
+    if (this.isComposing || this.#compositionBlock) return;
+    const sel = this.root.ownerDocument.getSelection();
+    if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) return;
+    this.readDOMSelection();
+  }
+
+  #onFocus(): void {
+    // A click already placed the DOM selection; only restore the model's when focus came from elsewhere.
+    const sel = this.root.ownerDocument.getSelection();
+    if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) this.syncDOMSelection();
+  }
+
+  #onMouseDown(event: MouseEvent): void {
+    if (event.button !== 0 || !(event.target instanceof Node)) return;
+    const block = this.mapping.blockAt(event.target);
+    if (block?.kind !== "atom") return;
+    event.preventDefault();
+    if (!this.hasFocus()) this.root.focus({ preventScroll: true });
+    this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
+    this.mapping.setDOMSelection(this.controller.selection);
+  }
+
+  pointFromDOM(node: Node, offset: number): Point | null {
+    return this.mapping.pointFromDOM(node, offset);
+  }
+
+  domFromPoint(point: Point): DOMPosition | null {
+    return this.mapping.domFromPoint(point);
+  }
+
+  selectionFromDOM(): Selection | null {
+    return this.mapping.selectionFromDOM();
+  }
+
+  rectOf(target: Selection | BlockId): Rect | null {
+    if (!this.root.isConnected) return null;
+    if (typeof target === "string") {
+      const entry = this.tree.get(target);
+      return entry ? toRect(entry.dom.getBoundingClientRect()) : null;
+    }
+    if (target.kind === "blocks") {
+      const rects = target.blockIds.flatMap((id) => {
+        const entry = this.tree.get(id);
+        return entry ? [entry.dom.getBoundingClientRect()] : [];
+      });
+      return rects.length ? union(rects) : null;
+    }
+    const anchor = this.domFromPoint(target.anchor);
+    const head = this.domFromPoint(target.head);
+    if (!anchor || !head) return null;
+    const range = this.root.ownerDocument.createRange();
+    range.setStart(anchor.node, anchor.offset);
+    range.setEnd(head.node, head.offset);
+    if (range.collapsed && (anchor.node !== head.node || anchor.offset !== head.offset)) {
+      range.setStart(head.node, head.offset);
+      range.setEnd(anchor.node, anchor.offset);
+    }
+    let rect = range.getBoundingClientRect();
+    if (range.collapsed && rect.width === 0 && rect.height === 0) {
+      // A caret in an empty line or next to a <br> has no box of its own; use the line's start.
+      const entry = this.tree.get(target.head.blockId);
+      const rects = range.getClientRects();
+      if (rects.length) rect = rects[0]!;
+      else if (entry) {
+        const box = entry.contentDOM.getBoundingClientRect();
+        return { x: box.x, y: box.y, width: 0, height: box.height };
+      }
+    }
+    return toRect(rect);
+  }
+
+  focus(): void {
+    this.root.focus({ preventScroll: true });
+    this.mapping.setDOMSelection(this.controller.selection);
+  }
+
+  // ---- Commands ---------------------------------------------------------------------------
+
+  run(command: string, args?: Readonly<Record<string, unknown>>): boolean {
+    return this.controller.run(command, args).ok;
+  }
+
+  insertTyped(text: string): void {
+    if (!this.run("insertText", { text })) return;
+    this.#applyInputRules();
+  }
+
+  #applyInputRules(): void {
+    const sel = this.controller.selection;
+    if (!this.#inputRules.length || sel.kind !== "text" || sel.anchor.blockId !== sel.head.blockId || sel.anchor.offset !== sel.head.offset) return;
+    const entry = this.tree.get(sel.head.blockId);
+    if (!entry || entry.kind !== "text" || this.#isCode(entry.block.type)) return;
+    const before = blockText(entry.block).slice(0, sel.head.offset);
+    for (const rule of this.#inputRules) {
+      const match = rule.match.exec(before);
+      if (!match) continue;
+      const from = sel.head.offset - match[0].length;
+      if (rule.apply({ controller: this.controller, actor: this.#actor, blockId: sel.head.blockId, from, to: sel.head.offset, match })) return;
+    }
+  }
+
+  /** Text typed here is literal (code): Markdown shortcuts must not fire. */
+  #isCode(blockType: string): boolean {
+    if (blockType === "code_block" || this.#schema?.blocks[blockType]?.marks?.length === 0) return true;
+    return this.controller.activeMarks().some((m) => m.type === "code");
+  }
+
+  replaceInBlock(blockId: BlockId, change: TextChange): void {
+    const target: Selection = { kind: "text", anchor: { blockId, offset: change.from }, head: { blockId, offset: change.to } };
+    const current = this.controller.selection;
+    // Re-applying an equal selection would drop marks toggled on the caret (Mod-b, then compose).
+    if (current.kind !== "text" || !sameRange(current, target)) this.setSelection(target);
+    if (change.text) this.run("insertText", { text: change.text });
+    else if (change.from < change.to) this.run("deleteSelection");
+  }
+
+  /** Pastes clipboard data; without a "paste" command, inserts the plain text line by line. */
+  #paste(html: string, text: string): void {
+    const args = { html, text };
+    if (this.controller.can("paste", args)) {
+      this.run("paste", args);
+      return;
+    }
+    const lines = text.replace(/\r\n?/g, "\n").split("\n");
+    lines.forEach((line, i) => {
+      if (i > 0) this.run("splitBlock");
+      if (line) this.run("insertText", { text: line });
+    });
+  }
+
+  handleShortcut(event: KeyboardEvent): boolean {
+    const binding = this.#keymap.get(keyNameOf(event, this.#isApple));
+    if (!binding) return false;
+    this.readDOMSelection();
+    const ok = this.run(binding.command, binding.args);
+    if (!ok && binding.fallThrough) return false;
+    event.preventDefault();
+    return true;
+  }
+
+  // ---- Events -----------------------------------------------------------------------------
+
+  #onKeyDown(event: KeyboardEvent): void {
+    // keyCode 229: the key went to an input method (also how Android keyboards send every key).
+    // Nothing to do yet: input, if any, follows as beforeinput or a composition.
+    if (this.isComposing || event.isComposing || event.keyCode === 229) return;
+    this.#commitComposition();
+    if (this.handleShortcut(event)) return;
+    this.#editContext?.onKeyDown(event);
+  }
+
+  #onPaste(event: ClipboardEvent): void {
+    if (this.isComposing) return;
+    event.preventDefault();
+    this.#commitComposition();
+    this.readDOMSelection();
+    const data = event.clipboardData;
+    this.#paste(data?.getData("text/html") ?? "", data?.getData("text/plain") ?? "");
+  }
+
+  #onCut(event: ClipboardEvent): void {
+    if (this.isComposing) return;
+    const sel = this.root.ownerDocument.getSelection();
+    if (!event.clipboardData || !sel || sel.isCollapsed) return;
+    event.preventDefault();
+    this.readDOMSelection();
+    const holder = this.root.ownerDocument.createElement("div");
+    holder.append(sel.getRangeAt(0).cloneContents());
+    event.clipboardData.setData("text/plain", sel.toString());
+    event.clipboardData.setData("text/html", holder.innerHTML);
+    this.run("deleteSelection");
+  }
+
+  /** The DOM selection, set to the browser's target range for this input if it gave one. */
+  #selectTargetRange(event: InputEvent): void {
+    const range = event.getTargetRanges?.()[0];
+    if (!range) return;
+    const anchor = this.mapping.pointFromDOM(range.startContainer, range.startOffset);
+    const head = this.mapping.pointFromDOM(range.endContainer, range.endOffset);
+    if (!anchor || !head) return;
+    const target: Selection = { kind: "text", anchor, head };
+    const current = this.controller.selection;
+    if (current.kind === "text" && sameRange(current, target)) return;
+    this.setSelection(target);
+  }
+
+  #onBeforeInput(event: InputEvent): void {
+    const type = event.inputType;
+    if (event.isComposing) return; // The IME owns the DOM until compositionend.
+    if (this.isComposing) {
+      // Chromium can end a composition with a plain insertText and no compositionend (seen when the
+      // document changed under it at compositionstart). That text is the composition's: commit it once.
+      if ((type === "insertText" || type === "insertReplacementText") && this.#compositionBlock) {
+        event.preventDefault();
+        this.#composedData = event.data ?? "";
+        this.isComposing = false;
+        this.#commitComposition(true);
+      }
+      return;
+    }
+    if (type === "insertCompositionText" || type === "deleteCompositionText" || type === "insertFromComposition") {
+      // Safari sends the committed text after compositionend; let it land, then commit from the DOM.
+      if (this.#compositionBlock) return;
+      event.preventDefault();
+      return;
+    }
+    this.#commitComposition();
+    event.preventDefault();
+    this.readDOMSelection();
+    if (!event.cancelable) this.#blocksToRestore = this.#selectionBlocks();
+
+    if (type === "insertText" || type === "insertReplacementText" || type === "insertFromYank") {
+      const text = event.data ?? event.dataTransfer?.getData("text/plain") ?? "";
+      if (type !== "insertText") this.#selectTargetRange(event);
+      if (text) this.insertTyped(text);
+    } else if (type === "insertParagraph") {
+      this.run("splitBlock");
+    } else if (type === "insertLineBreak") {
+      this.run("insertHardBreak");
+    } else if (type === "deleteContentBackward") {
+      this.run("deleteBackward");
+    } else if (type === "deleteContentForward") {
+      this.run("deleteForward");
+    } else if (RANGE_DELETES.has(type)) {
+      const before = this.controller.selection;
+      this.#selectTargetRange(event);
+      const sel = this.controller.selection;
+      const isCollapsed = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
+      if (!isCollapsed) this.run("deleteSelection");
+      else if (before === sel) this.run(type.endsWith("Forward") ? "deleteForward" : "deleteBackward");
+    } else if (type in FORMAT_MARKS) {
+      this.run("toggleMark", { type: FORMAT_MARKS[type] });
+    } else if (type === "historyUndo") {
+      this.run("undo");
+    } else if (type === "historyRedo") {
+      this.run("redo");
+    } else if (type === "insertFromPaste" || type === "insertFromPasteAsQuotation" || type === "insertFromDrop") {
+      if (type === "insertFromDrop") this.#selectTargetRange(event);
+      const data = event.dataTransfer;
+      this.#paste(data?.getData("text/html") ?? "", data?.getData("text/plain") ?? "");
+    }
+    // Anything else (deleteByDrag, insertOrderedList, …) is cancelled: the model is the only source of change.
+  }
+
+  #selectionBlocks(): Set<BlockId> {
+    const sel = this.controller.selection;
+    return new Set(sel.kind === "text" ? [sel.anchor.blockId, sel.head.blockId] : sel.blockIds);
+  }
+
+  #onInput(_event: InputEvent): void {
+    if (this.isComposing) return;
+    if (this.#blocksToRestore) {
+      // The browser changed the DOM although we cancelled; put back what the model says.
+      const force = this.#blocksToRestore;
+      this.#blocksToRestore = null;
+      this.render(force);
+      this.syncDOMSelection();
+    }
+  }
+
+  #onCompositionStart(): void {
+    if (this.isComposing && this.#compositionBlock) {
+      // Chromium restarted the composition (no compositionend): it finished the text so far as plain
+      // text, but the IME's composition goes on and its final text replaces it. Keep one composition.
+      this.#compositionRestarted = true;
+      return;
+    }
+    this.#commitComposition();
+    this.#compositionBlock = this.prepareComposition();
+    this.beginComposition(this.#compositionBlock);
+  }
+
+  prepareComposition(): BlockId | null {
+    this.readDOMSelection();
+    const sel = this.controller.selection;
+    const isCaret = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
+    // Like typing a key: a text range or selected blocks (an image, a rule) are replaced by what's
+    // composed. Changing the DOM here makes Chromium restart the composition; #onCompositionStart
+    // handles that restart.
+    if (!isCaret) this.run("deleteSelection");
+    const after = this.controller.selection;
+    if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
+    return after.head.blockId;
+  }
+
+  beginComposition(blockId: BlockId | null): void {
+    this.#transactionsDuringComposition = [];
+    this.#compositionRestarted = false;
+    this.#composingIn = blockId;
+    this.#composingNeighbours = {};
+    this.#noteComposingNeighbours();
+    this.isComposing = true;
+  }
+
+  /**
+   * Remembers the text blocks around the one composed in while it is still rendered: a preview
+   * re-render (EditContext) drops it once someone removes it, and the commit puts the text next to it.
+   */
+  #noteComposingNeighbours(): void {
+    const id = this.#composingIn;
+    if (id && this.tree.get(id)) this.#composingNeighbours = this.mapping.textBlockNeighbours(id);
+  }
+
+  #onCompositionEnd(event: CompositionEvent): void {
+    if (!this.isComposing) return; // Already committed (Chromium can commit before compositionend).
+    if (!this.#compositionBlock) {
+      this.endCompositionWithoutCaret(event.data ?? "");
+      return;
+    }
+    this.#composedData = event.data ?? "";
+    this.isComposing = false;
+    // Some browsers (Safari) insert the final text after compositionend; commit once that has landed.
+    clearTimeout(this.#commitTimer);
+    this.#commitTimer = setTimeout(() => this.#commitComposition(), 0);
+  }
+
+  /** Turns what the IME left in the DOM into one edit, then re-renders the block from the model. */
+  #commitComposition(isEndedByInsertText = false): void {
+    const blockId = this.#compositionBlock;
+    if (!blockId) return;
+    clearTimeout(this.#commitTimer);
+    this.#compositionBlock = null;
+    const entry = this.tree.get(blockId);
+    if (!entry || entry.kind !== "text") return this.commitComposed(blockId, null);
+    const domSel = this.root.ownerDocument.getSelection();
+    const caret =
+      domSel?.focusNode && entry.contentDOM.contains(domSel.focusNode)
+        ? offsetInBlock(entry.contentDOM, domSel.focusNode, domSel.focusOffset)
+        : undefined;
+    // Rendering is held back while composing, so the rendered block is still the one composed against.
+    const change = diffText(blockText(entry.block), textFromDOM(entry.contentDOM), caret);
+    const data = this.#composedData;
+    this.#composedData = "";
+    const isDataFinal = isEndedByInsertText || this.#compositionRestarted;
+    this.#compositionRestarted = false;
+    // Text was composed but not into the block: the browser placed it elsewhere (e.g. where a block
+    // selection was before we replaced it). Rebuild the DOM and insert it at the caret.
+    if (!change && data) return this.endCompositionWithoutCaret(data);
+    // An insertText that ends the composition says what was committed, and the DOM may lag behind it;
+    // after a restart the DOM also holds the text Chromium finished early. The IME's text is the truth.
+    const final = isDataFinal && change && change.text !== data ? { ...change, text: data } : change;
+    this.commitComposed(blockId, final && (final.text || final.from !== final.to) ? final : null);
+  }
+
+  endCompositionWithoutCaret(text: string): void {
+    this.#transactionsDuringComposition = [];
+    this.#composingIn = null;
+    this.isComposing = false;
+    // The IME wrote wherever the browser put it: rebuild everything from the model.
+    this.tree.reset();
+    this.render();
+    if (text && this.controller.selection.kind === "text") this.run("insertText", { text });
+    this.syncDOMSelection();
+  }
+
+  commitComposed(blockId: BlockId, change: TextChange | null): void {
+    const ops = this.#transactionsDuringComposition.flatMap((t) => t.ops);
+    this.#transactionsDuringComposition = [];
+    this.isComposing = false;
+    // The block's neighbours as last rendered (EditContext may have re-rendered it away already).
+    this.#noteComposingNeighbours();
+    const neighbours = this.#composingIn === blockId ? this.#composingNeighbours : this.mapping.textBlockNeighbours(blockId);
+    this.#composingIn = null;
+    this.#composingNeighbours = {};
+    this.render();
+    const target = change && this.#composedTarget({ blockId, from: change.from, to: change.to }, ops, neighbours);
+    if (change && target) this.replaceInBlock(target.blockId, { from: target.from, to: target.to, text: change.text });
+    this.render(new Set(target ? [blockId, target.blockId] : [blockId]));
+    this.syncDOMSelection();
+  }
+
+  mapDuringComposition(range: CompositionRange): CompositionRange | null {
+    return mapCompositionRange(range, this.#transactionsDuringComposition.flatMap((t) => t.ops));
+  }
+
+  /** Where composed text goes now: mapped through the ops applied meanwhile, else at the caret. */
+  #composedTarget(
+    range: CompositionRange,
+    ops: readonly Operation[],
+    neighbours: { before?: BlockId; after?: BlockId },
+  ): CompositionRange | null {
+    const mapped = mapCompositionRange(range, ops);
+    const entry = mapped && this.tree.get(mapped.blockId);
+    if (mapped && entry?.kind === "text") {
+      const length = blockText(entry.block).length;
+      return { blockId: mapped.blockId, from: Math.min(mapped.from, length), to: Math.min(mapped.to, length) };
+    }
+    // The block went away (removed, or merged without a known join point). Keep the text: at the
+    // caret if the controller mapped it somewhere live, else next to where the block was.
+    const sel = this.controller.selection;
+    if (sel.kind === "text" && this.tree.get(sel.head.blockId)?.kind === "text") {
+      return { blockId: sel.head.blockId, from: sel.head.offset, to: sel.head.offset };
+    }
+    const after = neighbours.after ? this.tree.get(neighbours.after) : undefined;
+    if (after?.kind === "text") return { blockId: after.block.id, from: 0, to: 0 };
+    const before = neighbours.before ? this.tree.get(neighbours.before) : undefined;
+    if (before?.kind === "text") {
+      const end = blockText(before.block).length;
+      return { blockId: before.block.id, from: end, to: end };
+    }
+    return null;
+  }
+
+  rectOfSelection(): DOMRect | null {
+    const rect = this.rectOf(this.controller.selection);
+    return rect ? new DOMRect(rect.x, rect.y, rect.width, rect.height) : null;
+  }
+}
+
+function sameRange(a: Selection & { kind: "text" }, b: Selection & { kind: "text" }): boolean {
+  const same = (p: Point, q: Point) => p.blockId === q.blockId && p.offset === q.offset;
+  return (same(a.anchor, b.anchor) && same(a.head, b.head)) || (same(a.anchor, b.head) && same(a.head, b.anchor));
+}
+
+function toRect(r: DOMRect): Rect {
+  return { x: r.x, y: r.y, width: r.width, height: r.height };
+}
+
+function union(rects: DOMRect[]): Rect {
+  const left = Math.min(...rects.map((r) => r.left));
+  const top = Math.min(...rects.map((r) => r.top));
+  const right = Math.max(...rects.map((r) => r.right));
+  const bottom = Math.max(...rects.map((r) => r.bottom));
+  return { x: left, y: top, width: right - left, height: bottom - top };
+}

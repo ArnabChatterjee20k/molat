@@ -1,0 +1,93 @@
+import type { Attrs, EditorController } from "@molat/engine";
+
+/** A kind of block someone can turn the current block into, or insert, with the command that does it. */
+export interface BlockChoice {
+  readonly value: string;
+  readonly label: string;
+  readonly keywords: readonly string[];
+  /** Short text shown as the choice's icon in the slash menu. */
+  readonly glyph: string;
+  readonly command: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  /** The block type and attrs that mean this choice is the current block. Absent for inserted blocks. */
+  readonly current?: { readonly name: string; readonly attrs?: Attrs };
+}
+
+const heading = (level: 1 | 2 | 3): BlockChoice => ({
+  value: `heading-${level}`,
+  label: `Heading ${level}`,
+  keywords: ["heading", "title", `h${level}`],
+  glyph: `H${level}`,
+  command: "setBlockType",
+  args: { type: "heading", attrs: { level } },
+  current: { name: "heading", attrs: { level } },
+});
+
+const textStyle = (value: string, label: string, glyph: string, keywords: string[]): BlockChoice => ({
+  value,
+  label,
+  keywords,
+  glyph,
+  command: "setBlockType",
+  args: { type: value },
+  current: { name: value },
+});
+
+const list = (value: string, label: string, glyph: string, keywords: string[]): BlockChoice => ({
+  value,
+  label,
+  keywords,
+  glyph,
+  command: "toggleList",
+  args: { type: value },
+  current: { name: value },
+});
+
+// Engine gap: horizontal rules and images are inserted with "insertBlock", which the
+// agreed command list doesn't name yet (#40). `can` disables them until then.
+const inserted = (value: string, label: string, glyph: string, keywords: string[]): BlockChoice => ({
+  value,
+  label,
+  keywords,
+  glyph,
+  command: "insertBlock",
+  args: { type: value },
+});
+
+export const paragraphChoice = textStyle("paragraph", "Text", "Aa", ["paragraph", "plain", "body"]);
+
+/** The styles a text block can take, in the toolbar's block select. */
+export const textBlockChoices: readonly BlockChoice[] = [
+  paragraphChoice,
+  heading(1),
+  heading(2),
+  heading(3),
+  textStyle("blockquote", "Quote", "“", ["blockquote", "citation"]),
+  textStyle("code_block", "Code block", "</>", ["code", "pre", "snippet"]),
+];
+
+export const listChoices: readonly BlockChoice[] = [
+  list("bullet_list", "Bulleted list", "•", ["bullet", "unordered", "ul"]),
+  list("ordered_list", "Numbered list", "1.", ["ordered", "numbered", "ol"]),
+  list("task_list", "To-do list", "☐", ["task", "todo", "checkbox", "checklist"]),
+];
+
+/** Everything the slash menu offers. */
+export const slashChoices: readonly BlockChoice[] = [
+  ...textBlockChoices,
+  ...listChoices,
+  inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
+  inserted("image", "Image", "▣", ["picture", "photo", "img"]),
+];
+
+export function isCurrent(controller: EditorController, choice: BlockChoice): boolean {
+  return choice.current ? controller.isActive(choice.current.name, choice.current.attrs) : false;
+}
+
+export function choose(controller: EditorController, choice: BlockChoice): void {
+  controller.run(choice.command, choice.args);
+}
+
+export function canChoose(controller: EditorController, choice: BlockChoice): boolean {
+  return controller.can(choice.command, choice.args);
+}

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Molat elements demo</title>
+    <link rel="stylesheet" href="./demo.css" />
+  </head>
+  <body>
+    <main class="page">
+      <p class="note">
+        A demo of <code>@molat/elements</code> on a fake controller and a toy editing surface (the real one is
+        <code>@molat/view</code>). Select text for the bubble menu, type <kbd>/</kbd> for blocks, and try
+        <kbd>Ctrl/⌘ B</kbd>, <kbd>I</kbd>, <kbd>U</kbd>, <kbd>E</kbd>, <kbd>K</kbd>, <kbd>Z</kbd>.
+      </p>
+      <div class="editor">
+        <molat-toolbar link-popover="links"></molat-toolbar>
+        <div id="surface" class="surface" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="Document"></div>
+      </div>
+      <molat-bubble-menu link-popover="links"></molat-bubble-menu>
+      <molat-link-popover id="links"></molat-link-popover>
+      <molat-slash-menu surface="surface"></molat-slash-menu>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Molat playground</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: #1a1a1a; }
+      header { display: flex; gap: 12px; align-items: baseline; font-size: 13px; color: #666; }
+      #editor { border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; min-height: 240px; }
+      #editor:focus-within { border-color: #888; }
+      pre#state { font-size: 12px; background: #f6f6f6; padding: 12px; border-radius: 8px; overflow: auto; max-height: 320px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Molat playground</strong>
+      <span>input: <span id="mode"></span></span>
+      <a href="?input=contenteditable">contenteditable</a>
+      <a href="?input=editcontext">EditContext</a>
+      <a href="?">auto</a>
+    </header>
+    <div id="editor"></div>
+    <pre id="state"></pre>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

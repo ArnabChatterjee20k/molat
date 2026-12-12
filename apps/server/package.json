@@ -1,0 +1,26 @@
+{
+  "name": "@molat/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "molat-server: real-time collaboration rooms with Postgres and S3-compatible persistence.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "token": "node src/dev-token.ts"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  },
+  "dependencies": {
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@molat/embeds": "*",
+    "lib0": "^0.2.121",
+    "postgres": "^4.3.0",
+    "ws": "^8.23.2",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
+  }
+}

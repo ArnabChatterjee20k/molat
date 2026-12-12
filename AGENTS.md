@@ -1,6 +1,6 @@
 # AGENTS.md: how to work in the Molat repo
 
-Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. The product plan and the task board are kept outside git. The coordinator gives you their paths in your brief; read the plan sections your task touches before you start. Never commit them.
+Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. Work is tracked in this repo's GitHub Issues. The product plan is kept outside git; the coordinator gives you its path in your brief. Read the plan sections your task touches before you start, and never commit it.
 
 ## Hard rules
 
@@ -19,6 +19,7 @@ packages/format     Markdown with block IDs, HTML and JSON, parsing and serializ
 packages/view       renders a Doc to the DOM, maps selection, handles input (EditContext / beforeinput)
 packages/elements   <molat-editor> and the toolbar, menus and popovers built on @ui-sdk/web
 packages/sync       Yjs ↔ document binding, presence
+packages/backend    what the editor needs from a backend: small optional contracts (types plus BackendError; rules in docs/backend/)
 apps/server         molat-server: collaboration rooms, persistence (Postgres + MinIO/S3), REST, MCP
 apps/playground     Vite app with every feature, for manual testing and demos
 ```
@@ -40,6 +41,7 @@ npx vitest run packages/engine   # one package
 - Never leave a dev server, watcher or browser running. Stop every process you start before you hand back.
 - Browser tests (once Playwright is added): Chromium only locally, one worker. Firefox and WebKit run in CI.
 - A test that hangs is a bug: fix it, don't relaunch it.
+- Worktrees and scratch clones often link `node_modules` to the main checkout's with a junction, and that install links `@molat/*` back into the main checkout's `packages/`. Deleting through the link (a glob like `node_modules/*`, or a tool that follows junctions) wipes both, which has happened here. Before deleting such a folder, remove the link itself: `unlink <link>` in Git Bash, `cmd /c rmdir "<backslash path>"` in PowerShell (not `Remove-Item`, which prompts in PowerShell 5.1). Check with `ls` that it's gone, then delete the folder, then confirm `git -C <main checkout> status --short` shows no deletions.
 
 TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development.
 

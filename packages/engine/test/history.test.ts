@@ -1,0 +1,247 @@
+import { describe, expect, it } from "vitest";
+import { applyTransaction, createState, redo, runCommand, undo } from "../src/index.ts";
+import type { Actor, EditorState, Operation } from "../src/index.ts";
+import { parse, render } from "./doc-text.ts";
+
+const ann: Actor = { kind: "user", id: "ann" };
+const agent: Actor = { kind: "agent", id: "writer", model: "m", runId: "r1" };
+
+function stateOf(text: string): EditorState {
+  const parsed = parse(text);
+  return createState({ doc: parsed.doc, ...(parsed.selection ? { selection: parsed.selection } : {}) });
+}
+
+function must<T>(result: { ok: true; value: T } | { ok: false; error: { code: string; message: string } }): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value;
+}
+
+function type(state: EditorState, text: string, time: number, actor: Actor = ann): EditorState {
+  return must(runCommand(state, "insertText", { text }, actor, { time })).state;
+}
+
+const show = (state: EditorState) => render(state.doc, state.selection);
+
+describe("undo and redo", () => {
+  it("groups fast contiguous typing into one step", () => {
+    let state = stateOf("<p>|</p>");
+    state = type(state, "a", 0);
+    state = type(state, "b", 100);
+    state = type(state, "c", 200);
+    state = must(undo(state, ann, { time: 300 })).state;
+    expect(show(state)).toBe("<p>|</p>");
+  });
+
+  it("starts a new step after a pause", () => {
+    let state = stateOf("<p>|</p>");
+    state = type(state, "a", 0);
+    state = type(state, "b", 2000);
+    state = must(undo(state, ann, { time: 2100 })).state;
+    expect(show(state)).toBe("<p>a|</p>");
+  });
+
+  it("starts a new step when typing jumps elsewhere", () => {
+    let state = stateOf("<p>|xy</p>");
+    state = type(state, "a", 0);
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset: 3 }, head: { blockId: "b1", offset: 3 } } })).state;
+    state = type(state, "b", 100);
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(show(state)).toBe("<p>axy|</p>");
+  });
+
+  it("groups backspaces into one step", () => {
+    let state = stateOf("<p>abc|</p>");
+    for (let i = 0; i < 3; i++) state = must(runCommand(state, "deleteBackward", undefined, ann, { time: i * 100 })).state;
+    expect(show(state)).toBe("<p>|</p>");
+    state = must(undo(state, ann, { time: 400 })).state;
+    expect(show(state)).toBe("<p>abc|</p>");
+  });
+
+  it("redoes what was undone, and new edits clear redo", () => {
+    let state = stateOf("<p>|</p>");
+    state = type(state, "a", 0);
+    state = must(undo(state, ann, { time: 1000 })).state;
+    state = must(redo(state, ann, { time: 2000 })).state;
+    expect(show(state)).toBe("<p>a|</p>");
+    state = must(undo(state, ann, { time: 3000 })).state;
+    state = type(state, "z", 4000);
+    const again = redo(state, ann);
+    expect(!again.ok && again.error.code).toBe("nothing_to_redo");
+  });
+
+  it("restores marks exactly: **ab**cd, bold 0..4, undo keeps ab bold", () => {
+    let state = stateOf("<p>[<b>ab</b>cd]</p>");
+    state = must(runCommand(state, "setMark", { type: "bold" }, ann, { time: 0 })).state;
+    expect(render(state.doc)).toBe("<p><b>abcd</b></p>");
+    state = must(undo(state, ann, { time: 1000 })).state;
+    expect(render(state.doc)).toBe("<p><b>ab</b>cd</p>");
+  });
+
+  it("restores marks that a conflicting mark removed", () => {
+    let state = stateOf("<p>[<b>ab</b><sub>cd</sub>]</p>");
+    state = must(runCommand(state, "toggleMark", { type: "code" }, ann, { time: 0 })).state;
+    state = must(runCommand(state, "toggleMark", { type: "superscript" }, ann, { time: 1000 })).state;
+    state = must(undo(state, ann, { time: 2000 })).state;
+    state = must(undo(state, ann, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p><b>ab</b><sub>cd</sub></p>");
+  });
+
+  it("records no step for a change that changed nothing, so undo cannot get stuck", () => {
+    let state = stateOf("<p>|ab</p>");
+    state = type(state, "x", 0);
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 3 } } })).state;
+    // Nothing in the range is bold, so this removes nothing and its inverse is empty.
+    state = must(runCommand(state, "removeMark", { type: "bold" }, ann, { time: 1000 })).state;
+    state = must(undo(state, ann, { time: 2000 })).state;
+    expect(render(state.doc)).toBe("<p>ab</p>");
+    const next = undo(state, ann, { time: 3000 });
+    expect(!next.ok && next.error.code).toBe("nothing_to_undo");
+  });
+
+  it("does not record transactions with addToHistory: false", () => {
+    let state = stateOf("<p>|</p>");
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "remote" }] }], actor: ann, addToHistory: false })).state;
+    expect(!undo(state, ann).ok).toBe(true);
+  });
+});
+
+describe("undo per actor", () => {
+  it("undoing the user's typing leaves the agent's edit in place", () => {
+    let state = stateOf("<p>|</p><p>x</p>");
+    state = type(state, "hello", 0);
+    const agentOp: Operation = { type: "insert_inline", blockId: "b2", offset: 1, inlines: [{ text: " by agent" }] };
+    state = must(applyTransaction(state, { ops: [agentOp], actor: agent }, { time: 100 })).state;
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(render(state.doc)).toBe("<p></p><p>x by agent</p>");
+    state = must(undo(state, agent, { time: 300 })).state;
+    expect(render(state.doc)).toBe("<p></p><p>x</p>");
+  });
+
+  it("rebases the user's step past the agent's insert in the same block", () => {
+    let state = stateOf("<p>abc|</p>");
+    state = type(state, "XY", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: ">> " }] }], actor: agent }, { time: 100 })).state;
+    expect(render(state.doc)).toBe("<p>>> abcXY</p>");
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(render(state.doc)).toBe("<p>>> abc</p>");
+  });
+
+  it("keeps the agent's text typed inside the user's range when undoing the user", () => {
+    let state = stateOf("<p>|</p>");
+    state = type(state, "abcd", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "--" }] }], actor: agent }, { time: 100 })).state;
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(render(state.doc)).toBe("<p>--</p>");
+  });
+
+  it("follows a block the agent split and merged", () => {
+    let state = stateOf("<p>ab|</p><p>cd</p>");
+    state = type(state, "Z", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "merge_block", blockId: "b2", intoBlockId: "b1" }], actor: agent }, { time: 100 })).state;
+    expect(render(state.doc)).toBe("<p>abZcd</p>");
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(render(state.doc)).toBe("<p>abcd</p>");
+  });
+
+  it("leaves another actor's steps untouched (same objects) when typing elsewhere", () => {
+    let state = stateOf("<p>|</p><p>x</p>");
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b2", offset: 1, inlines: [{ text: "y" }] }], actor: agent }, { time: 0 })).state;
+    const before = state.history.actors.get("agent:writer");
+    state = type(state, "a", 100);
+    expect(state.history.actors.get("agent:writer")).toBe(before);
+  });
+
+  // Review of PR #8: older steps are in older coordinates, so they must be mapped past everything after them.
+  it("a second undo keeps the agent's text (abc: x@0, yy@0, agent Z@1)", () => {
+    let state = stateOf("<p>|abc</p>");
+    state = type(state, "x", 0);
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 0 } } })).state;
+    state = type(state, "yy", 2000);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "Z" }] }], actor: agent }, { time: 2100 })).state;
+    expect(render(state.doc)).toBe("<p>yZyxabc</p>");
+    state = must(undo(state, ann, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p>Zxabc</p>");
+    state = must(undo(state, ann, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>Zabc</p>");
+  });
+
+  it("undoing a step of several ops keeps the agent's text (abcdef: X@3 then remove 0..2, agent Z@2)", () => {
+    let state = stateOf("<p>abcdef</p>");
+    const ops: Operation[] = [
+      { type: "insert_inline", blockId: "b1", offset: 3, inlines: [{ text: "X" }] },
+      { type: "remove_inline", blockId: "b1", offset: 0, length: 2 },
+    ];
+    state = must(applyTransaction(state, { ops, actor: ann }, { time: 0 })).state;
+    expect(render(state.doc)).toBe("<p>cXdef</p>");
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Z" }] }], actor: agent }, { time: 100 })).state;
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(render(state.doc)).toBe("<p>abcZdef</p>");
+  });
+
+  it("redo maps past the agent's edit made after the undo", () => {
+    let state = stateOf("<p>abc|</p>");
+    state = type(state, "x", 0);
+    state = must(undo(state, ann, { time: 1000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "Z" }] }], actor: agent }, { time: 1100 })).state;
+    state = must(redo(state, ann, { time: 1200 })).state;
+    expect(render(state.doc)).toBe("<p>aZbcx</p>");
+  });
+
+  it("puts the caret back where it was, mapped past the agent's edit", () => {
+    let state = stateOf("<p>hello|</p>");
+    state = type(state, "!", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "AAA " }] }], actor: agent, addToHistory: false }, { time: 100 })).state;
+    state = must(undo(state, ann, { time: 200 })).state;
+    expect(show(state)).toBe("<p>AAA hello|</p>");
+  });
+
+  it("drops the user's step when the agent removed its block", () => {
+    let state = stateOf("<p>ab|</p><p>cd</p>");
+    state = type(state, "Z", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "remove_block", blockId: "b1" }], actor: agent }, { time: 100 })).state;
+    expect(!undo(state, ann).ok).toBe(true);
+  });
+});
+
+describe("expectedBlocks", () => {
+  it("rejects a transaction computed against a block that changed since", async () => {
+    const { blockHash, findBlock } = await import("../src/index.ts");
+    let state = stateOf("<p>ab|</p>");
+    const hash = blockHash(findBlock(state.doc, "b1")!);
+    state = type(state, "c", 0);
+    const stale = applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "x" }] }], actor: agent, expectedBlocks: { b1: hash } });
+    expect(!stale.ok && stale.error.code).toBe("version_conflict");
+    expect(!stale.ok && (stale.error.details?.block as { id: string }).id).toBe("b1");
+    const fresh = applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "x" }] }], actor: agent, expectedBlocks: { b1: blockHash(findBlock(state.doc, "b1")!) } });
+    expect(fresh.ok).toBe(true);
+  });
+
+  it("guards the top-level order with $root, and container child order with the container's hash", async () => {
+    const { blockHash, findBlock, topLevelHash, ROOT_KEY } = await import("../src/index.ts");
+    let state = stateOf("<p>a|</p><ul><li><p>b</p></li></ul>");
+    const root = topLevelHash(state.doc);
+    const list = blockHash(findBlock(state.doc, "b2")!);
+    // Editing text inside the list does not change the list's hash.
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b4", offset: 1, inlines: [{ text: "!" }] }], actor: ann })).state;
+    expect(blockHash(findBlock(state.doc, "b2")!)).toBe(list);
+    state = must(runCommand(state, "splitBlock", undefined, ann)).state;
+    const insert: Operation = { type: "insert_block", parentId: null, index: 0, block: { id: "new1", type: "paragraph", content: [] } };
+    const conflict = applyTransaction(state, { ops: [insert], actor: agent, expectedBlocks: { [ROOT_KEY]: root } });
+    expect(!conflict.ok && conflict.error.code).toBe("version_conflict");
+    expect(applyTransaction(state, { ops: [insert], actor: agent, expectedBlocks: { [ROOT_KEY]: topLevelHash(state.doc) } }).ok).toBe(true);
+  });
+});
+
+describe("undo of a step nothing touched, after others undid their own edits", () => {
+  it("restores the caret that another actor's removal and undo carried away and back", () => {
+    let state = createState({
+      doc: { blocks: [{ id: "p0", type: "paragraph", content: [{ text: "abcdefghij" }] }] },
+      selection: { kind: "text", anchor: { blockId: "p0", offset: 5 }, head: { blockId: "p0", offset: 5 } },
+    });
+    state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "new", type: "paragraph", content: [] } }], actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "p0", offset: 2, length: 6 }], actor: agent }, { time: 1000 })).state;
+    state = must(undo(state, agent, { time: 2000 })).state;
+    state = must(undo(state, ann, { time: 3000 })).state;
+    expect(show(state)).toBe("<p>abcde|fghij</p>");
+  });
+});
