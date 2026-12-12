@@ -159,9 +159,74 @@ describe("createCollabServer", () => {
     await bob.close();
   });
 
+  it("restores a document to a restore point over REST: every client converges on it, and the restore is audited", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const { base } = await start(store, 64 * 1024, { adminToken });
+    // A restore point holding "Hello", made before anyone edits further.
+    const earlier = new Y.Doc();
+    earlier.getText("body").insert(0, "Hello");
+    await store.appendUpdate("doc-1", Y.encodeStateAsUpdate(earlier));
+    await store.compact("doc-1", Y.encodeStateAsUpdate(earlier), null);
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    alice.doc.getText("body").delete(0, 2);
+    alice.doc.getText("body").insert(3, " and more");
+    await waitFor(() => bob.doc.getText("body").toString() === "llo and more");
+
+    const call = (path: string, method: string, body?: string, authorization = `Bearer ${adminToken}`) =>
+      fetch(`http://${base}/admin/documents/doc-1/${path}`, { method, headers: { authorization }, ...(body === undefined ? {} : { body }) });
+    expect((await call("restore-points", "GET", undefined, "Bearer wrong")).status).toBe(401);
+    expect((await call("restore-points", "POST", "{}")).status).toBe(405);
+    const listed = await call("restore-points", "GET");
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({ restorePoints: [{ version: 1, createdAt: expect.any(String) }] });
+    expect((await call("restore", "POST", "not json")).status).toBe(400);
+    expect((await call("restore", "POST", '{"version": 1, "extra": true}')).status).toBe(400);
+    expect((await call("restore", "POST", '{"version": 2}')).status).toBe(404);
+    expect((await call("restore", "POST", JSON.stringify({ version: 1, requestedBy: "x".repeat(10_000) }))).status).toBe(413);
+
+    const restored = await call("restore", "POST", '{"version": 1, "requestedBy": "ops"}');
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual({ version: 1 });
+    await waitFor(() => alice.doc.getText("body").toString() === "Hello" && bob.doc.getText("body").toString() === "Hello");
+    expect(store.audit).toEqual([{ documentId: "doc-1", version: 1, requestedBy: "ops" }]);
+    // Stored: a client that joins later loads the restored text.
+    await Promise.all([alice.close(), bob.close()]);
+    const carol = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "carol")}`]);
+    await carol.synced;
+    expect(carol.doc.getText("body").toString()).toBe("Hello");
+    await carol.close();
+  });
+
+  it("restores a document no one has open", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const { base } = await start(store, 64 * 1024, { adminToken });
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "v1");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), null);
+    doc.getText("body").insert(2, " and v2");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), 1);
+    const restored = await fetch(`http://${base}/admin/documents/doc-1/restore`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}` },
+      body: '{"version": 1}',
+    });
+    expect(restored.status).toBe(200);
+    expect(store.audit).toEqual([{ documentId: "doc-1", version: 1, requestedBy: null }]);
+    const reader = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "carol")}`]);
+    await reader.synced;
+    expect(reader.doc.getText("body").toString()).toBe("v1");
+    await reader.close();
+  });
+
   it("hides the admin endpoint when no admin token is set", async () => {
     const { base } = await start();
     expect((await fetch(`http://${base}/admin/reauthorize`, { method: "POST", body: "{}" })).status).toBe(404);
+    expect((await fetch(`http://${base}/admin/documents/doc-1/restore-points`)).status).toBe(404);
+    expect((await fetch(`http://${base}/admin/documents/doc-1/restore`, { method: "POST", body: '{"version": 1}' })).status).toBe(404);
   });
 
   it("keeps a connection open when re-authorization fails, and counts the failure", async () => {

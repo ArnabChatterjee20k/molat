@@ -12,6 +12,20 @@ export interface StoredDocument {
   updates: Uint8Array[];
 }
 
+/** A snapshot kept so the document can be brought back to it. */
+export interface RestorePoint {
+  version: number;
+  createdAt: Date;
+}
+
+/** A restore, as the document's audit log records it. */
+export interface RestoreRecord {
+  /** The restore point the document was brought back to. */
+  version: number;
+  /** Who asked for it, as the caller named them; null when not named. */
+  requestedBy: string | null;
+}
+
 /**
  * Where rooms load and save Yjs documents. The store keeps updates as bytes and only merges them when compacting.
  * One room's calls for a document never overlap; other writers (another server) may still write concurrently.
@@ -29,4 +43,10 @@ export interface DocumentStore {
   compact(documentId: string, state: Uint8Array, basedOnVersion: number | null): Promise<Snapshot>;
   /** True when the backing services answer. Used by /readyz. */
   isReady(): Promise<boolean>;
+  /** The document's restore points, newest first. Stores without restore points leave these out. */
+  listRestorePoints?(documentId: string): Promise<RestorePoint[]>;
+  /** The full state of one restore point, or null when the document has no such restore point. */
+  loadRestorePoint?(documentId: string, version: number): Promise<Uint8Array | null>;
+  /** Adds a restore to the document's audit log. */
+  recordRestore?(documentId: string, record: RestoreRecord): Promise<void>;
 }

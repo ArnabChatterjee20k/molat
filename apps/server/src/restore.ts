@@ -43,7 +43,7 @@ function rootKind(doc: Y.Doc, name: string): RootKind | undefined {
   return undefined;
 }
 
-function typedRoot(doc: Y.Doc, name: string, kind: RootKind): Y.AbstractType<unknown> {
+function typedRoot(doc: Y.Doc, name: string, kind: RootKind): Y.Map<unknown> | Y.Text | Y.Array<unknown> | Y.XmlFragment {
   if (kind === "map") return doc.getMap(name);
   if (kind === "text") return doc.getText(name);
   if (kind === "array") return doc.getArray(name);
