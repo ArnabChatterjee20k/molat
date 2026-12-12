@@ -102,11 +102,16 @@ export class Room {
   private readonly refusalMeasuredAt = new WeakMap<Peer, number>();
   /** Sync replies that only change when the document does: to a new client, and to an up-to-date one. */
   private replyCache: { full?: Uint8Array; inSync?: Uint8Array; recent?: Uint8Array } = {};
-  /** Updates applied since `recentFrom`, so clients just behind can be answered without an encode. */
+  /**
+   * Updates applied since `recentFrom`, so clients just behind can be answered without an encode. Kept as two
+   * generations: when the newer one fills, the older is dropped, so a client just covered stays covered.
+   */
+  private olderUpdates: Uint8Array[] = [];
   private recentUpdates: Uint8Array[] = [];
   private recentBytes = 0;
-  /** The document's state vector when `recentUpdates` started. */
+  /** The document's state vector when `olderUpdates` started, and when `recentUpdates` started. */
   private recentFrom: Map<number, number>;
+  private newerFrom: Map<number, number>;
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
@@ -133,6 +138,7 @@ export class Room {
     this.snapshotVersion = stored.snapshotVersion;
     this.documentBytes = options.maxDocumentBytes === undefined ? 0 : Y.encodeStateAsUpdate(doc).byteLength;
     this.recentFrom = Y.decodeStateVector(Y.encodeStateVector(doc));
+    this.newerFrom = this.recentFrom;
     this.awareness = new awarenessProtocol.Awareness(doc);
     this.awareness.setLocalState(null);
     doc.on("update", (update: Uint8Array, origin: unknown) => this.onDocumentUpdate(update, origin));
@@ -402,8 +408,8 @@ export class Room {
     if (isAtLeast(target, this.recentFrom)) {
       // A step 2 always carries the whole delete set; the recent updates add the structs this client lacks.
       const inSync = (this.replyCache.inSync ??= this.encodeReply(Y.encodeStateVector(this.doc)));
-      if (this.recentUpdates.length === 0) return inSync;
-      const recent = (this.replyCache.recent ??= Y.mergeUpdates(this.recentUpdates));
+      if (this.olderUpdates.length + this.recentUpdates.length === 0) return inSync;
+      const recent = (this.replyCache.recent ??= Y.mergeUpdates([...this.olderUpdates, ...this.recentUpdates]));
       return Y.mergeUpdates([inSync, Y.diffUpdate(recent, stateVector)]);
     }
     if (peer.takeSyncComputation && !peer.takeSyncComputation()) {
@@ -434,10 +440,12 @@ export class Room {
     this.recentUpdates.push(update);
     this.recentBytes += update.byteLength;
     if (this.recentUpdates.length > maxRecentUpdates || this.recentBytes > maxRecentBytes) {
-      // Start over from the current state; clients behind that get a computed reply.
+      // Drop the older generation; clients behind what remains get a computed reply.
+      this.olderUpdates = this.recentUpdates;
+      this.recentFrom = this.newerFrom;
       this.recentUpdates = [];
       this.recentBytes = 0;
-      this.recentFrom = Y.decodeStateVector(Y.encodeStateVector(this.doc));
+      this.newerFrom = Y.decodeStateVector(Y.encodeStateVector(this.doc));
     }
     if (this.options.maxDocumentBytes !== undefined) {
       this.documentBytes += growthBound(update, Y.decodeUpdate(update));

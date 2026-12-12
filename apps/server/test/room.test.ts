@@ -310,6 +310,38 @@ describe("Room", () => {
     expect(metrics.limitsHit.get("sync-requests")).toBe(1);
   });
 
+  it("still answers a client behind by more than one log of recent updates without computing a reply", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "x");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    // The client holds the first edit only: a non-empty state vector, 300 updates behind.
+    const behind = Y.encodeStateVector(local);
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, Y.encodeStateAsUpdate(local));
+    for (let i = 0; i < 300; i++) {
+      const before = Y.encodeStateVector(local);
+      local.getText("body").insert(0, "x");
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    }
+    let computations = 0;
+    const viewer = Object.assign(fakePeer("read", "bob"), { takeSyncComputation: () => (computations += 1) > 0 });
+    room.join(viewer);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+    encoding.writeVarUint8Array(encoder, behind);
+    room.receive(viewer, encoding.toUint8Array(encoder));
+    expect(computations).toBe(0);
+    const decoder = decoding.createDecoder(viewer.sent.at(-1)!);
+    decoding.readVarUint(decoder);
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    expect(replica.getText("body").length).toBe(301);
+  });
+
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);
