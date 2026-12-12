@@ -20,6 +20,8 @@ export const closeCode = {
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
+/** How many presence client ids a room remembers the actor of. */
+const maxRememberedPresenceIds = 10_000;
 /** Longest wait between compaction attempts after failures. */
 const maxCompactRetryDelayMs = 60_000;
 /** Longest wait between retries of a closing room's flush. */
@@ -49,7 +51,10 @@ export class Room {
   private readonly metrics: Metrics;
   /** Each peer and the awareness client ids it controls. */
   private readonly peers = new Map<Peer, Set<number>>();
-  private readonly awarenessOwners = new Map<number, Peer>();
+  /** The actor each presence client id belongs to. Kept after the peer leaves, so no other actor can take the id over. */
+  private readonly presenceActors = new Map<number, string>();
+  /** The connection currently sending each presence client id. */
+  private readonly presencePeers = new Map<number, Peer>();
   private pendingUpdates: Uint8Array[] = [];
   private flushTimer: NodeJS.Timeout | undefined;
   /** Store writes for this document, run one at a time. */
@@ -113,7 +118,7 @@ export class Room {
     const clientIds = this.peers.get(peer);
     if (!clientIds) return;
     this.peers.delete(peer);
-    for (const id of clientIds) this.awarenessOwners.delete(id);
+    for (const id of clientIds) if (this.presencePeers.get(id) === peer) this.presencePeers.delete(id);
     if (clientIds.size > 0) awarenessProtocol.removeAwarenessStates(this.awareness, [...clientIds], null);
   }
 
@@ -225,23 +230,43 @@ export class Room {
 
   private receiveAwareness(peer: Peer, update: Uint8Array): void {
     const clientIds = awarenessClientIds(update);
+    const { actor } = peer.authorization;
     for (const id of clientIds) {
-      const owner = this.awarenessOwners.get(id);
-      // A client id belongs to the first peer that sends it; another connection of the same actor may take it over.
-      if (owner && owner !== peer && owner.authorization.actor !== peer.authorization.actor) {
+      // A client id belongs to the first actor that sends it, for as long as the room is open.
+      const owner = this.presenceActors.get(id);
+      if (owner !== undefined && owner !== actor) {
         countRejection(this.metrics, "awareness-not-owned");
         return;
       }
     }
     const owned = this.peers.get(peer)!;
     for (const id of clientIds) {
-      const owner = this.awarenessOwners.get(id);
-      if (owner && owner !== peer) this.peers.get(owner)?.delete(id);
-      this.awarenessOwners.set(id, peer);
+      const previous = this.presencePeers.get(id);
+      if (previous && previous !== peer) this.peers.get(previous)?.delete(id);
+      this.presencePeers.set(id, peer);
+      this.rememberPresenceActor(id, actor);
       owned.add(id);
     }
-    awarenessProtocol.applyAwarenessUpdate(this.awareness, update, peer);
+    // Clients show the server's word for who this is, not the name the client sent.
+    const stamped = awarenessProtocol.modifyAwarenessUpdate(update, (state: Record<string, unknown> | null) =>
+      state === null ? null : { ...state, actor: { id: actor } },
+    );
+    awarenessProtocol.applyAwarenessUpdate(this.awareness, stamped, peer);
   }
+
+  private rememberPresenceActor(id: number, actor: string): void {
+    if (!this.presenceActors.has(id) && this.presenceActors.size >= maxRememberedPresenceIds) {
+      // Forget the oldest id nobody is using, so a long-lived room's memory stays bounded.
+      for (const remembered of this.presenceActors.keys()) {
+        if (!this.presencePeers.has(remembered)) {
+          this.presenceActors.delete(remembered);
+          break;
+        }
+      }
+    }
+    this.presenceActors.set(id, actor);
+  }
+
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
     const message = this.syncUpdateMessage(update);
@@ -356,7 +381,9 @@ function awarenessClientIds(update: Uint8Array): number[] {
   for (let i = 0; i < count; i++) {
     ids.push(decoding.readVarUint(decoder));
     decoding.readVarUint(decoder); // clock
-    JSON.parse(decoding.readVarString(decoder)); // the state; parsed here so a bad entry refuses the whole message
+    // The state, parsed here so a bad entry refuses the whole message; it must be an object (or null to clear).
+    const state: unknown = JSON.parse(decoding.readVarString(decoder));
+    if (state !== null && (typeof state !== "object" || Array.isArray(state))) throw new Error("presence state must be an object");
   }
   if (decoding.hasContent(decoder)) throw new Error("trailing bytes in awareness update");
   return ids;

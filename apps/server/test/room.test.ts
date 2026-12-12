@@ -38,15 +38,15 @@ function textEdit(text: string): Uint8Array {
   return Y.encodeStateAsUpdate(doc);
 }
 
-function presenceMessage(clientId: number, state: object): Uint8Array {
-  const doc = new Y.Doc();
-  doc.clientID = clientId;
-  const awareness = new awarenessProtocol.Awareness(doc);
-  awareness.setLocalState(state);
+function presenceMessage(clientId: number, state: object, clock = 1): Uint8Array {
+  const update = encoding.createEncoder();
+  encoding.writeVarUint(update, 1);
+  encoding.writeVarUint(update, clientId);
+  encoding.writeVarUint(update, clock);
+  encoding.writeVarString(update, JSON.stringify(state));
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, messageType.awareness);
-  encoding.writeVarUint8Array(encoder, awarenessProtocol.encodeAwarenessUpdate(awareness, [clientId]));
-  awareness.destroy();
+  encoding.writeVarUint8Array(encoder, encoding.toUint8Array(update));
   return encoding.toUint8Array(encoder);
 }
 
@@ -164,10 +164,61 @@ describe("Room", () => {
     room.join(mallory);
     room.receive(alice, presenceMessage(7, { name: "Alice" }));
     room.receive(mallory, presenceMessage(7, { name: "Not Alice" }));
-    expect(room.awareness.getStates().get(7)).toEqual({ name: "Alice" });
+    expect(room.awareness.getStates().get(7)).toEqual({ name: "Alice", actor: { id: "alice" } });
 
     room.leave(alice);
     expect(room.awareness.getStates().has(7)).toBe(false);
+  });
+
+  it("keeps a presence client id with its actor after that actor leaves", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer("edit", "alice");
+    room.join(alice);
+    room.receive(alice, presenceMessage(7, { name: "Alice" }));
+    room.leave(alice);
+
+    const mallory = fakePeer("read", "mallory");
+    room.join(mallory);
+    room.receive(mallory, presenceMessage(7, { name: "Alice" }, 5));
+    expect(room.awareness.getStates().has(7)).toBe(false);
+    expect(mallory.closedWith).toBeNull();
+
+    const aliceAgain = fakePeer("edit", "alice");
+    room.join(aliceAgain);
+    room.receive(aliceAgain, presenceMessage(7, { name: "Alice" }, 6));
+    expect(room.awareness.getStates().get(7)).toMatchObject({ name: "Alice", actor: { id: "alice" } });
+  });
+
+  it("stamps the authenticated actor onto presence, over whatever the client claims", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const mallory = fakePeer("read", "mallory");
+    const viewer = fakePeer("read", "bob");
+    room.join(mallory);
+    room.join(viewer);
+    room.receive(mallory, presenceMessage(9, { name: "Alice", actor: { id: "alice" } }));
+
+    expect(room.awareness.getStates().get(9)).toEqual({ name: "Alice", actor: { id: "mallory" } });
+    const relayed = new awarenessProtocol.Awareness(new Y.Doc());
+    const lastMessage = viewer.sent.at(-1)!;
+    awarenessProtocol.applyAwarenessUpdate(relayed, lastMessage.subarray(2), "server");
+    expect(relayed.getStates().get(9)).toEqual({ name: "Alice", actor: { id: "mallory" } });
+  });
+
+  it("refuses a presence state that is not an object, since the server stamps the actor onto it", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const peer = fakePeer("edit");
+    room.join(peer);
+    const update = encoding.createEncoder();
+    encoding.writeVarUint(update, 1);
+    encoding.writeVarUint(update, 3);
+    encoding.writeVarUint(update, 1);
+    encoding.writeVarString(update, JSON.stringify("just a string"));
+    const message = encoding.createEncoder();
+    encoding.writeVarUint(message, messageType.awareness);
+    encoding.writeVarUint8Array(message, encoding.toUint8Array(update));
+    room.receive(peer, encoding.toUint8Array(message));
+    expect(peer.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(room.awareness.getStates().has(3)).toBe(false);
   });
 
   it("refuses a presence update with a malformed state before applying any of it", async () => {
