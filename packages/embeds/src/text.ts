@@ -45,8 +45,82 @@ export function decodeEntities(value: string): string {
   });
 }
 
-/** Text content of an HTML fragment: tags dropped, entities decoded, cleaned. */
+/** One piece of HTML: a run of text, or a start or end tag with its source range. */
+export type HtmlToken =
+  | { readonly kind: "text"; readonly text: string; readonly start: number; readonly end: number; readonly rawTextOf?: string }
+  | { readonly kind: "tag"; readonly name: string; readonly isEnd: boolean; readonly start: number; readonly end: number };
+
+const RAW_TEXT = new Set(["script", "style", "title", "textarea"]);
+
+/** Where the tag starting at `at` ends (index after ">"), or -1 when it never closes. Quotes count only as attribute values. */
+function tagEnd(html: string, at: number): number {
+  let quote = "";
+  let afterEquals = false;
+  for (let index = at; index < html.length; index++) {
+    const char = html[index]!;
+    if (quote !== "") {
+      if (char === quote) quote = "";
+    } else if (char === ">") return index + 1;
+    else if (char === "=") afterEquals = true;
+    else if (afterEquals && (char === "\"" || char === "'")) quote = char;
+    else if (!/\s/.test(char)) afterEquals = false;
+  }
+  return -1;
+}
+
+/**
+ * Splits HTML into text and tags in one forward pass, so time grows linearly with the input.
+ * Comments are skipped. An unclosed comment or tag ends the input: nothing after it is read.
+ * The content of script, style, title and textarea is one text token with `rawTextOf` set.
+ */
+export function* htmlTokens(html: string): Generator<HtmlToken> {
+  const lower = html.toLowerCase();
+  let at = 0;
+  let textStart = 0;
+  while (true) {
+    const open = html.indexOf("<", at);
+    if (open < 0) {
+      if (html.length > textStart) yield { kind: "text", text: html.slice(textStart), start: textStart, end: html.length };
+      return;
+    }
+    if (html.startsWith("<!--", open)) {
+      if (open > textStart) yield { kind: "text", text: html.slice(textStart, open), start: textStart, end: open };
+      const close = html.indexOf("-->", open + 4);
+      if (close < 0) return;
+      at = textStart = close + 3;
+      continue;
+    }
+    const isEnd = html[open + 1] === "/";
+    const isDeclaration = !isEnd && (html[open + 1] === "!" || html[open + 1] === "?");
+    let nameEnd = open + (isEnd ? 2 : 1);
+    while (nameEnd < html.length && /[A-Za-z0-9-]/.test(html[nameEnd]!)) nameEnd++;
+    const name = lower.slice(open + (isEnd ? 2 : 1), nameEnd);
+    if (!isDeclaration && !/^[a-z]/.test(name)) {
+      // A "<" that starts no tag (like "a < b" or "<3") stays part of the text run.
+      at = open + 1;
+      continue;
+    }
+    if (open > textStart) yield { kind: "text", text: html.slice(textStart, open), start: textStart, end: open };
+    const end = tagEnd(html, nameEnd);
+    if (end < 0) return;
+    if (!isDeclaration) yield { kind: "tag", name, isEnd, start: open, end };
+    at = textStart = end;
+    if (!isEnd && RAW_TEXT.has(name)) {
+      const close = lower.indexOf(`</${name}`, at);
+      if (close < 0) return;
+      if (close > at) yield { kind: "text", text: html.slice(at, close), start: at, end: close, rawTextOf: name };
+      at = textStart = close;
+    }
+  }
+}
+
+/** Text content of an HTML fragment: tags dropped, scripts and styles skipped, entities decoded, cleaned. */
 export function textOfHtml(html: string, max = 600): string | undefined {
-  const withBreaks = html.replace(/<br\s*\/?>/gi, " ").replace(/<(script|style)\b[\s\S]*?<\/\1\s*>/gi, " ");
-  return cleanText(decodeEntities(withBreaks.replace(/<[^>]*>/g, " ")), max);
+  const parts: string[] = [];
+  // The result is at most `max` characters; 100 KB of markup is far more than that needs.
+  for (const token of htmlTokens(html.slice(0, 100_000))) {
+    if (token.kind === "tag") parts.push(" ");
+    else if (token.rawTextOf !== "script" && token.rawTextOf !== "style") parts.push(token.text);
+  }
+  return cleanText(decodeEntities(parts.join("")), max);
 }

@@ -1,4 +1,4 @@
-import { cleanText, cleanUrl, decodeEntities } from "../text.ts";
+import { cleanText, cleanUrl, decodeEntities, htmlTokens, textOfHtml } from "../text.ts";
 
 /** What a page says about itself in its head: OpenGraph, Twitter Card and oEmbed discovery. */
 export interface PageMeta {
@@ -14,24 +14,58 @@ export interface PageMeta {
   readonly oembed?: string;
 }
 
+/** How much of a page is read for its head. Heads are a few KB; this bounds the work on any page. */
+const HEAD_LIMIT = 256_000;
+
+/** The attributes of one start tag, e.g. '<meta name="a" content="b">'. First value wins; values are decoded. */
 function attributesOf(tag: string): Map<string, string> {
   const attributes = new Map<string, string>();
-  for (const match of tag.matchAll(/([^\s=/<>"']+)\s*=\s*("([^"]*)"|'([^']*)'|([^\s"'>]+))/g)) {
-    const name = match[1]!.toLowerCase();
-    if (!attributes.has(name)) attributes.set(name, decodeEntities(match[3] ?? match[4] ?? match[5] ?? ""));
+  let at = tag.search(/[\s/>]/);
+  if (at < 0) return attributes;
+  const isSpace = (char: string | undefined) => char !== undefined && /\s/.test(char);
+  while (at < tag.length) {
+    while (at < tag.length && (isSpace(tag[at]) || tag[at] === "/")) at++;
+    if (at >= tag.length || tag[at] === ">") break;
+    const nameStart = at;
+    while (at < tag.length && !isSpace(tag[at]) && tag[at] !== "=" && tag[at] !== ">" && tag[at] !== "/") at++;
+    const name = tag.slice(nameStart, at).toLowerCase();
+    while (isSpace(tag[at])) at++;
+    let value = "";
+    if (tag[at] === "=") {
+      at++;
+      while (isSpace(tag[at])) at++;
+      const quote = tag[at];
+      if (quote === "\"" || quote === "'") {
+        const close = tag.indexOf(quote, at + 1);
+        const end = close < 0 ? tag.length : close;
+        value = tag.slice(at + 1, end);
+        at = end + 1;
+      } else {
+        const valueStart = at;
+        while (at < tag.length && !isSpace(tag[at]) && tag[at] !== ">") at++;
+        value = tag.slice(valueStart, at);
+      }
+    }
+    if (name !== "" && !attributes.has(name)) attributes.set(name, decodeEntities(value));
   }
   return attributes;
 }
 
-/** Reads the head of an HTML page. Values are cleaned; URLs resolve against `base`. */
+/** Reads the head of an HTML page (its first 256 KB at most). Values are cleaned; URLs resolve against `base`. */
 export function readPageMeta(html: string, base: URL): PageMeta {
-  const end = html.search(/<\/head\s*>|<body[\s>]/i);
-  const head = (end < 0 ? html : html.slice(0, end)).replace(/<!--[\s\S]*?-->/g, "");
+  const head = html.slice(0, HEAD_LIMIT);
   const meta = new Map<string, string>();
   let oembed: string | undefined;
-  for (const tag of head.match(/<(meta|link)\b[^>]*>/gi) ?? []) {
-    const attributes = attributesOf(tag);
-    if (/^<meta/i.test(tag)) {
+  let titleTag: string | undefined;
+  for (const token of htmlTokens(head)) {
+    if (token.kind === "text") {
+      if (token.rawTextOf === "title" && titleTag === undefined) titleTag = token.text;
+      continue;
+    }
+    if ((token.name === "head" && token.isEnd) || (token.name === "body" && !token.isEnd)) break;
+    if (token.isEnd || (token.name !== "meta" && token.name !== "link")) continue;
+    const attributes = attributesOf(head.slice(token.start, token.end));
+    if (token.name === "meta") {
       const key = (attributes.get("property") ?? attributes.get("name") ?? "").toLowerCase();
       const content = attributes.get("content");
       if (key !== "" && content !== undefined && !meta.has(key)) meta.set(key, content);
@@ -42,7 +76,6 @@ export function readPageMeta(html: string, base: URL): PageMeta {
       oembed = cleanUrl(attributes.get("href"), base);
     }
   }
-  const titleTag = /<title[^>]*>([\s\S]*?)<\/title\s*>/i.exec(head)?.[1];
   const first = (...keys: string[]) => keys.map((key) => meta.get(key)).find((value) => value !== undefined && value.trim() !== "");
   const result: Record<string, string> = {};
   const set = (key: keyof PageMeta, value: string | undefined) => {
@@ -57,4 +90,29 @@ export function readPageMeta(html: string, base: URL): PageMeta {
   set("published", cleanText(first("article:published_time", "og:published_time", "date"), 60));
   set("oembed", oembed);
   return result as PageMeta;
+}
+
+/** Post text (the first paragraph) and date (the last link, when it holds a year) from oEmbed blockquote markup. */
+export function readPostMarkup(html: string): { description?: string; published?: string } {
+  const markup = html.slice(0, 20_000);
+  let paragraph: string | undefined;
+  let paragraphStart = -1;
+  let linkStart = -1;
+  let lastLink: string | undefined;
+  for (const token of htmlTokens(markup)) {
+    if (token.kind !== "tag") continue;
+    if (token.name === "p" && !token.isEnd && paragraph === undefined && paragraphStart < 0) paragraphStart = token.end;
+    else if (token.name === "p" && token.isEnd && paragraphStart >= 0 && paragraph === undefined) paragraph = markup.slice(paragraphStart, token.start);
+    else if (token.name === "a" && !token.isEnd) linkStart = token.end;
+    else if (token.name === "a" && token.isEnd && linkStart >= 0) {
+      lastLink = markup.slice(linkStart, token.start);
+      linkStart = -1;
+    }
+  }
+  const description = paragraph === undefined ? undefined : textOfHtml(paragraph, 600);
+  const date = lastLink === undefined ? undefined : textOfHtml(lastLink, 60);
+  return {
+    ...(description === undefined ? {} : { description }),
+    ...(date !== undefined && /\d{4}/.test(date) ? { published: date } : {}),
+  };
 }

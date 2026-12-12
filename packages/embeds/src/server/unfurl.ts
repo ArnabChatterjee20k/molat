@@ -2,9 +2,9 @@ import { readEmbedData, type EmbedAttrs, type EmbedData } from "../embed.ts";
 import { findProvider, matchParsedUrl, parseEmbedUrl } from "../match.ts";
 import type { EmbedProvider } from "../provider.ts";
 import { defaultProviders } from "../providers/index.ts";
-import { cleanText, cleanUrl, textOfHtml } from "../text.ts";
+import { cleanText, cleanUrl } from "../text.ts";
 import { UnfurlError, fetchPublic, type FetchPolicy } from "./fetch.ts";
-import { readPageMeta, type PageMeta } from "./page.ts";
+import { readPageMeta, readPostMarkup, type PageMeta } from "./page.ts";
 
 /** Where unfurl results are kept between requests. Any key-value store with expiry fits. */
 export interface UnfurlCache {
@@ -78,18 +78,6 @@ function oembedEndpoint(provider: EmbedProvider, embed: EmbedAttrs, options: Unf
   const token = options.accessTokens?.[provider.name];
   if (token !== undefined) params.set("access_token", token);
   return `${provider.oembed}?${params}`;
-}
-
-/** Post text and date from oEmbed blockquote markup (X, Bluesky, Threads, Reddit). */
-function readPostMarkup(html: string): { description?: string; published?: string } {
-  const paragraph = /<p\b[^>]*>([\s\S]*?)<\/p>/i.exec(html)?.[1];
-  const links = [...html.matchAll(/<a\b[^>]*>([\s\S]*?)<\/a>/gi)];
-  const last = links.at(-1)?.[1];
-  const date = last === undefined ? undefined : textOfHtml(last, 60);
-  return {
-    ...(paragraph === undefined ? {} : { description: textOfHtml(paragraph, 600) }),
-    ...(date !== undefined && /\d{4}/.test(date) ? { published: date } : {}),
-  };
 }
 
 function merge(embed: EmbedAttrs, provider: EmbedProvider | undefined, fetched: { json: OEmbed; base: string } | null, page: PageMeta | null): EmbedData {
