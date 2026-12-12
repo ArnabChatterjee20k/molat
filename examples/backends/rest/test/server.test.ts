@@ -45,6 +45,21 @@ describe("REST example server", () => {
     expect(after.status).toBe(404);
   });
 
+  it("refuses a body that isn't valid UTF-8 with 400 and stores nothing", async () => {
+    // Decoded leniently, each 0xFF byte would become U+FFFD (3 bytes), so a body at the cap would be stored at
+    // about 3x the cap and every later load would be refused as too large.
+    const invalid = new Uint8Array(500 * 1024).fill(0xff);
+    const body = Buffer.concat([Buffer.from('{"blocks":["'), invalid, Buffer.from('"]}')]);
+    const response = await fetch(`${baseUrl}/documents/not-utf8`, {
+      method: "PUT",
+      body,
+      headers: { Authorization: `Bearer ${tokens.editor}`, "If-None-Match": "*" },
+    });
+    expect(response.status).toBe(400);
+    const after = await fetch(`${baseUrl}/documents/not-utf8`, { headers: { Authorization: `Bearer ${tokens.editor}` } });
+    expect(after.status).toBe(404);
+  });
+
   it("refuses ids outside [A-Za-z0-9_-]{1,64}, and treats built-in names as plain ids", async () => {
     expect((await put("/documents/a.b", '{"blocks":[]}')).status).toBe(400);
     expect((await put(`/documents/${"a".repeat(65)}`, '{"blocks":[]}')).status).toBe(400);
