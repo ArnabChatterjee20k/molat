@@ -1,6 +1,6 @@
 # AGENTS.md: how to work in the Molat repo
 
-Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. The product plan and the task board are kept outside git. The coordinator gives you their paths in your brief; read the plan sections your task touches before you start. Never commit them.
+Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. Work is tracked in this repo's GitHub Issues. The product plan is kept outside git; the coordinator gives you its path in your brief. Read the plan sections your task touches before you start, and never commit it.
 
 ## Hard rules
 
@@ -19,6 +19,7 @@ packages/format     Markdown with block IDs, HTML and JSON, parsing and serializ
 packages/view       renders a Doc to the DOM, maps selection, handles input (EditContext / beforeinput)
 packages/elements   <molat-editor> and the toolbar, menus and popovers built on @ui-sdk/web
 packages/sync       Yjs ↔ document binding, presence
+packages/backend    what the editor needs from a backend: small optional contracts (types plus BackendError; rules in docs/backend/)
 apps/server         molat-server: collaboration rooms, persistence (Postgres + MinIO/S3), REST, MCP
 apps/playground     Vite app with every feature, for manual testing and demos
 ```
