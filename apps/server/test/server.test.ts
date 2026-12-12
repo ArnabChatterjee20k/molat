@@ -1,21 +1,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
-import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
+import { createTokenAuthorizer, signToken, type Access, type Authorization, type Authorize } from "../src/auth.ts";
 import { closeCode } from "../src/room.ts";
-import { createCollabServer, onExpiry, type CollabServer } from "../src/server.ts";
+import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
 const servers: CollabServer[] = [];
 
-async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024) {
+async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024, extra: Partial<CollabServerOptions> = {}) {
   const server = createCollabServer({
     store,
     authorize: createTokenAuthorizer(secret),
     maxMessageBytes,
     flushIntervalMs: 5,
     compactAfterUpdates: 1000,
+    ...extra,
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");
@@ -26,9 +27,9 @@ function token(doc: string, access: Access = "edit", sub = "alice", ttlSeconds =
   return signToken(secret, { sub, doc, access, exp: Math.floor(Date.now() / 1000) + ttlSeconds });
 }
 
-function upgradeStatus(url: string, headers: Record<string, string> = {}): Promise<number> {
+function upgradeStatus(url: string, headers: Record<string, string> = {}, protocols?: string[]): Promise<number> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(url, { headers });
+    const ws = new WebSocket(url, protocols, { headers });
     ws.on("unexpected-response", (_request, response) => resolve(response.statusCode ?? 0));
     ws.on("open", () => {
       ws.close();
@@ -61,6 +62,122 @@ describe("createCollabServer", () => {
   it("accepts the token in an Authorization header", async () => {
     const { base } = await start();
     expect(await upgradeStatus(`ws://${base}/collab/doc-1`, { authorization: `Bearer ${token("doc-1")}` })).toBe(101);
+  });
+
+  it("takes the token from the WebSocket subprotocol list, and selects only the molat protocol", async () => {
+    const { base, server } = await start();
+    const client = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    await client.synced;
+    expect(client.ws.protocol).toBe("molat");
+    client.doc.getText("body").insert(0, "hi");
+    await waitFor(() => server.metrics.updatesReceived === 1);
+    expect(server.metrics.queryTokenConnections).toBe(0);
+    await client.close();
+    // The token protocol alone can't be selected (that would echo the token), so molat must be offered too.
+    expect(await upgradeStatus(`ws://${base}/collab/doc-1`, {}, [`molat.token.${token("doc-1")}`])).toBe(400);
+    expect(await upgradeStatus(`ws://${base}/collab/doc-1`, {}, ["molat", "molat.token.not-a-token"])).toBe(401);
+  });
+
+  it("counts connections that still send ?token=, and refuses them when query tokens are turned off", async () => {
+    const open = await start();
+    expect(await upgradeStatus(`ws://${open.base}/collab/doc-1?token=${token("doc-1")}`)).toBe(101);
+    await waitFor(() => open.server.metrics.queryTokenConnections === 1);
+    expect(await (await fetch(`http://${open.base}/metrics`)).text()).toContain("molat_query_token_connections_total 1");
+
+    const closed = await start(createMemoryStore(), 64 * 1024, { acceptQueryToken: false });
+    expect(await upgradeStatus(`ws://${closed.base}/collab/doc-1?token=${token("doc-1")}`)).toBe(401);
+    expect(await upgradeStatus(`ws://${closed.base}/collab/doc-1`, {}, ["molat", `molat.token.${token("doc-1")}`])).toBe(101);
+    expect(await upgradeStatus(`ws://${closed.base}/collab/doc-1`, { authorization: `Bearer ${token("doc-1")}` })).toBe(101);
+  });
+
+  it("closes a connection whose token is revoked within the re-authorization interval, with 4401", async () => {
+    const revoked = new Set<string>();
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => (revoked.has(given) ? null : verify(given, documentId));
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 200 });
+    const aliceToken = token("doc-1");
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${aliceToken}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    const revokedAt = Date.now();
+    revoked.add(aliceToken);
+    expect(await alice.closed).toEqual({ code: closeCode.authorizationExpired, reason: "authorization revoked" });
+    expect(Date.now() - revokedAt).toBeLessThan(1000);
+    expect(server.metrics.authorizationsRevoked).toBe(1);
+    expect(bob.ws.readyState).toBe(WebSocket.OPEN);
+    await bob.close();
+  });
+
+  it("applies a lowered role in place: the connection stays open and its next edit is refused with 4403", async () => {
+    const roles = new Map<string, Access>([["alice", "edit"]]);
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      const verified = await verify(given, documentId);
+      return verified && ({ ...verified, access: roles.get(verified.actor) ?? verified.access } satisfies Authorization);
+    };
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0 });
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    alice.doc.getText("body").insert(0, "one ");
+    await waitFor(() => bob.doc.getText("body").toString() === "one ");
+
+    roles.set("alice", "read");
+    expect(await server.reauthorize({ actor: "alice" })).toEqual({ checked: 1, revoked: 0 });
+    expect(alice.ws.readyState).toBe(WebSocket.OPEN);
+    alice.doc.getText("body").insert(0, "two ");
+    expect((await alice.closed).code).toBe(closeCode.readOnly);
+    expect(bob.doc.getText("body").toString()).toBe("one ");
+    await bob.close();
+  });
+
+  it("re-authorizes on demand through POST /admin/reauthorize, behind the admin token", async () => {
+    const revoked = new Set<string>();
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => (revoked.has(given) ? null : verify(given, documentId));
+    const adminToken = "admin-token-admin-token-admin-token";
+    const { base } = await start(createMemoryStore(), 64 * 1024, { authorize, adminToken, reauthorizeIntervalMs: 0 });
+    const aliceToken = token("*");
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${aliceToken}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-2`, ["molat", `molat.token.${token("*", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    revoked.add(aliceToken);
+
+    const post = (body: string, authorization = `Bearer ${adminToken}`) =>
+      fetch(`http://${base}/admin/reauthorize`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body });
+    expect((await post("{}", "Bearer wrong")).status).toBe(401);
+    expect((await post("not json")).status).toBe(400);
+    expect((await post('{"actor": 7}')).status).toBe(400);
+    expect((await post('{"actor": "alice", "role": "x"}')).status).toBe(400);
+    expect((await post(JSON.stringify({ actor: "a".repeat(10_000) }))).status).toBe(413);
+    const answer = await post('{"actor": "alice"}');
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ checked: 1, revoked: 1 });
+    expect((await alice.closed).code).toBe(closeCode.authorizationExpired);
+    expect(bob.ws.readyState).toBe(WebSocket.OPEN);
+    await bob.close();
+  });
+
+  it("hides the admin endpoint when no admin token is set", async () => {
+    const { base } = await start();
+    expect((await fetch(`http://${base}/admin/reauthorize`, { method: "POST", body: "{}" })).status).toBe(404);
+  });
+
+  it("keeps a connection open when re-authorization fails, and counts the failure", async () => {
+    let isBackendDown = false;
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      if (isBackendDown) throw new Error("auth backend down");
+      return verify(given, documentId);
+    };
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0 });
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    await alice.synced;
+    isBackendDown = true;
+    expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 0 });
+    expect(server.metrics.reauthorizeFailures).toBe(1);
+    expect(alice.ws.readyState).toBe(WebSocket.OPEN);
+    await alice.close();
   });
 
   it("refuses upgrades without a valid token for the document, or with a bad path", async () => {
