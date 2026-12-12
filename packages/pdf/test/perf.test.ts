@@ -81,12 +81,27 @@ describe("performance", () => {
     const blocks = pngs.map((_, i) => image(`https://img.example/${i}.png`, null));
     const options = { loadImage: (src: string) => ({ bytes: pngs[Number(/(\d+)\.png$/.exec(src)![1])]!, mime: "image/png" }) };
     let best = Infinity;
-    for (let run = 0; run < 2; run++) {
+    // Best of three on CI; one run on a shared local machine, which only reports the numbers.
+    for (let run = 0; run < (process.env.CI ? 3 : 1); run++) {
       const start = performance.now();
       await exportPdf(doc(...blocks), options);
       best = Math.min(best, performance.now() - start);
     }
     const nsPerUnit = (best * 1e6) / units;
+    // Each format alone too, so the weights in imageWork can be checked against the machine.
+    const names = ["rgba8", "rgba16 adam7", "rgb8 trns", "pal8 trns", "rgb8 copied", "gray1 adam7", "pal1 trns adam7"];
+    const perFormat: string[] = [];
+    for (const [index, name] of (process.env.CI ? names : []).entries()) {
+      const one = { loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) };
+      let fastest = Infinity;
+      for (let run = 0; run < 2; run++) {
+        const start = performance.now();
+        await exportPdf(doc(image("https://img.example/one.png", null)), one);
+        fastest = Math.min(fastest, performance.now() - start);
+      }
+      perFormat.push(`${name} ${((fastest * 1e6) / readImageHeader(pngs[index]!)!.work).toFixed(1)}`);
+    }
+    console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
     console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${best.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
     // Checked on CI, where maxImageWork is calibrated; a shared local machine only reports the number.
     if (process.env.CI) expect(nsPerUnit).toBeLessThan(10);
