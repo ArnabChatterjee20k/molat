@@ -44,6 +44,16 @@ export interface BlockMenuEntry {
   readonly command: string;
   /** JSON arguments for the command. */
   readonly args?: Readonly<Record<string, JsonValue>>;
+  /** One value to ask for before the command runs, passed as the argument `name`, e.g. { name: "url", label: "Paste a link" }. */
+  readonly input?: BlockMenuInput;
+}
+
+/** A value a menu entry asks for: the slash menu shows a field labelled `label` and passes what's typed as `args[name]`. */
+export interface BlockMenuInput {
+  /** The command argument it fills, e.g. "url". Letters, digits and _, starting with a letter. */
+  readonly name: string;
+  /** Shown as the field's placeholder and accessible name, e.g. "Paste a link". At most 80 characters. */
+  readonly label: string;
 }
 
 /** What an app passes to `defineBlock`. */
@@ -77,6 +87,7 @@ export interface BlockDefinition extends Omit<BlockDefinitionInput, "commands"> 
 export const ATTRS_CHANGE_EVENT = "molat-attrs-change";
 
 const TYPE_NAME = /^[a-z][a-z0-9_]{0,63}$/;
+const ARG_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 // Custom element names, limited to ASCII: a lower-case letter, then a hyphen somewhere.
 const ELEMENT_NAME = /^[a-z][a-z0-9._]*-[a-z0-9._-]*$/;
 // Names the HTML spec reserves; customElements.define refuses them.
@@ -214,13 +225,25 @@ function checkMenu(type: string, menu: BlockMenuEntry, commands: ReadonlyMap<str
   } catch {
     return invalid(`The menu args of block "${type}" are not JSON.`, "Pass args as a plain JSON object.");
   }
+  const input = menu.input === undefined ? undefined : checkMenuInput(type, menu.input, copied);
   return Object.freeze({
     label: menu.label,
     keywords: Object.freeze([...keywords]),
     icon: menu.icon ?? Array.from(menu.label.trim())[0]!,
     command: menu.command,
     args: Object.freeze(copied),
+    ...(input ? { input } : {}),
   });
+}
+
+function checkMenuInput(type: string, input: BlockMenuInput, args: Readonly<Record<string, JsonValue>>): BlockMenuInput {
+  if (typeof input !== "object" || input === null) invalid(`The menu input of block "${type}" is not an object.`, 'Pass input: { name: "url", label: "Paste a link" }.');
+  if (typeof input.name !== "string" || !ARG_NAME.test(input.name)) {
+    invalid(`The menu input name ${JSON.stringify(input.name)} of block "${type}" is not a valid argument name.`, 'Use letters, digits and _, starting with a letter, e.g. "url".');
+  }
+  if (Object.hasOwn(args, input.name)) invalid(`The menu input "${input.name}" of block "${type}" is also in its args.`, "Leave it out of args: the input fills it.");
+  if (!isShortText(input.label, 80)) invalid(`The menu input label of block "${type}" is not 1 to 80 characters of text.`, 'Pass a short label, e.g. "Paste a link".');
+  return Object.freeze({ name: input.name, label: input.label });
 }
 
 /** Whether a value has the shape of inline content: text runs and atoms, with well-formed marks. */

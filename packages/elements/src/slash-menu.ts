@@ -1,9 +1,12 @@
 import type { Actor, BlockDefinition, EditorController } from "@molat/engine";
+import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
 import { canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
-import { define, EditorElement, setMarkup } from "./editor-element.ts";
+import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
 import { editorTextAdapter, localUser } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
+import { icons } from "./icons.ts";
+import { selectionAnchor } from "./selection-anchor.ts";
 
 type TriggerMenuElement = HTMLElement & {
   triggers: unknown;
@@ -11,11 +14,19 @@ type TriggerMenuElement = HTMLElement & {
   open: boolean;
 };
 
+type PopoverElement = HTMLElement & {
+  open: boolean;
+  api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
+};
+
+const refusedMessage = "Couldn't insert that here. Check it and try again.";
+
 /**
  * `<molat-slash-menu>`: typing "/" in the editor lists the blocks it can become,
  * narrowed as you type. Keyboard first, and it opens and closes without animation.
  * Point it at the element people type in with `surface="id"` or the `surface` property.
  * Custom blocks with a `menu` entry, set through the `blocks` property, are listed after the built-ins.
+ * An entry with an `input` (an embed's URL) asks for it in a small field at the caret, also unanimated.
  */
 export class MolatSlashMenu extends EditorElement {
   #surface: HTMLElement | null = null;
@@ -25,6 +36,16 @@ export class MolatSlashMenu extends EditorElement {
   #actor: Actor = localUser;
   #blocks: readonly BlockDefinition[] = [];
   #choices: readonly BlockChoice[] = slashChoices;
+  /** The choice whose value the prompt is asking for. */
+  #asking: BlockChoice | null = null;
+  readonly #anchor = selectionAnchor(() => this.controller);
+  readonly #errorId = uniqueId("molat-slash-prompt-error");
+  #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement };
+
+  /** Whether the field asking for a menu entry's value is open. */
+  get isAsking(): boolean {
+    return this.#prompt?.popover.open ?? false;
+  }
 
   /** Custom blocks (from `defineBlock`) to offer; those with a `menu` entry are listed. */
   get blocks(): readonly BlockDefinition[] {
@@ -67,7 +88,33 @@ export class MolatSlashMenu extends EditorElement {
           <ui-trigger-menu-list aria-label="Blocks"></ui-trigger-menu-list>
         </ui-trigger-menu-content>
       </ui-trigger-menu>
+      <ui-popover class="molat-slash-prompt">
+        <ui-popover-content class="molat-popup molat-slash-prompt-content" side="bottom" side-offset="6" collision-padding="8" final-focus="none">
+          <form class="molat-prompt-form" novalidate>
+            <input name="value" type="text" class="molat-prompt-input" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <button type="submit" class="molat-button" aria-label="Insert">${icons.check}</button>
+          </form>
+          <p class="molat-prompt-error" id="${this.#errorId}" hidden></p>
+        </ui-popover-content>
+      </ui-popover>
     `);
+    this.#prompt = {
+      popover: this.querySelector("ui-popover")!,
+      content: this.querySelector("ui-popover-content")!,
+      input: this.querySelector(".molat-prompt-input")!,
+      error: this.querySelector(".molat-prompt-error")!,
+    };
+    this.querySelector("form")!.addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.#submit();
+    });
+    this.#prompt.input.addEventListener("input", () => this.#showError(null));
+    this.#prompt.popover.addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (value) return;
+      this.#asking = null;
+      if (reason === "escape-key") this.controller?.focus();
+    });
     this.#list = this.querySelector("ui-trigger-menu-list");
     this.#renderItems();
     const menu = this.#menu();
@@ -77,9 +124,10 @@ export class MolatSlashMenu extends EditorElement {
       const controller = this.controller;
       const choice = this.#choices.find((candidate) => candidate.value === detail.value);
       if (!controller || !choice) return;
-      // Remove the typed "/query", then turn the block into the choice.
+      // Remove the typed "/query", then turn the block into the choice, or ask for its value first.
       detail.insert("");
-      choose(controller, choice);
+      if (choice.input) this.#ask(choice);
+      else choose(controller, choice);
     });
   }
 
@@ -107,6 +155,47 @@ export class MolatSlashMenu extends EditorElement {
     setMarkup(list, items);
     this.#items = [...list.querySelectorAll<HTMLElement>("ui-trigger-menu-item")];
     if (this.controller) this.#updateItems(this.controller);
+  }
+
+  #ask(choice: BlockChoice): void {
+    const { popover, content, input } = this.#prompt;
+    const label = choice.input!.label;
+    this.#asking = choice;
+    content.setAttribute("aria-label", choice.label);
+    input.setAttribute("aria-label", label);
+    input.placeholder = label;
+    input.inputMode = choice.input!.name === "url" ? "url" : "text";
+    input.value = "";
+    this.#showError(null);
+    void popover.api.open({ anchor: this.#anchor });
+  }
+
+  /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
+  #submit(): void {
+    const controller = this.controller;
+    const choice = this.#asking;
+    if (!controller || !choice?.input) return;
+    const value = this.#prompt.input.value.trim();
+    if (value !== "" && !controller.run(choice.command, { ...choice.args, [choice.input.name]: value }).ok) {
+      this.#showError(refusedMessage);
+      return;
+    }
+    this.#asking = null;
+    this.#prompt.popover.api.close();
+    controller.focus();
+  }
+
+  #showError(message: string | null): void {
+    const { input, error } = this.#prompt;
+    error.hidden = message === null;
+    error.textContent = message ?? "";
+    if (message !== null) {
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", this.#errorId);
+    } else {
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    }
   }
 
   protected override release(): void {

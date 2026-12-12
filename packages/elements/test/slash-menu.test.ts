@@ -250,3 +250,112 @@ describe("<molat-slash-menu> with custom blocks", () => {
     expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
   });
 });
+
+describe("<molat-slash-menu> with an entry that asks for a value", () => {
+  const note = defineBlock({
+    type: "note",
+    spec: { kind: "atom", attrs: { text: { default: "", validate: (value) => typeof value === "string" && value.length <= 200 } } },
+    menu: { label: "Note", keywords: ["memo"], command: "insertNote", input: { name: "text", label: "Write a note" } },
+    commands: {
+      insertNote: (context, args) => {
+        if (typeof args.text !== "string" || args.text === "nope") return fail("invalid_arguments", "insertNote: text must be text.");
+        if (context.selection.kind !== "text") return fail("command_not_applicable", "insertNote needs a caret.");
+        const place = findPlace(context.doc, context.selection.head.blockId)!;
+        return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "note", attrs: { text: args.text } } }] });
+      },
+    },
+  });
+
+  async function mountAsking() {
+    const editor = createEditor({ blocks: [note], doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] } });
+    let focusCount = 0;
+    const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => void focusCount++ });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
+    const element = root.querySelector("molat-slash-menu")!;
+    element.blocks = [note];
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+    const content = document.querySelector(".molat-slash-prompt-content") as HTMLElement;
+    const input = content.querySelector("input")!;
+    const error = content.querySelector(".molat-prompt-error") as HTMLElement;
+    const submit = async (value: string) => {
+      input.value = value;
+      content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+    };
+    const choose = async () => {
+      for (const char of "/memo") {
+        editor.run("insertText", { text: char });
+        await settle();
+      }
+      expect(menu.api.choose("block:note")).toBe(true);
+      await settle();
+    };
+    return { editor, element, content, input, error, submit, choose, focusCount: () => focusCount };
+  }
+
+  test("choosing it removes /query and asks for the value in a labelled field, before inserting anything", async () => {
+    const { editor, element, content, input, choose } = await mountAsking();
+    await choose();
+    expect(element.isAsking).toBe(true);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+    expect(editor.doc.blocks[0]!.content).toEqual([]);
+    expect(input.placeholder).toBe("Write a note");
+    expect(input.getAttribute("aria-label")).toBe("Write a note");
+    expect(content.getAttribute("aria-label")).toBe("Note");
+    expect(input.value).toBe("");
+  });
+
+  test("Enter runs the command with the value as one undo step, then closes and returns to the editor", async () => {
+    const { editor, element, submit, choose, focusCount } = await mountAsking();
+    await choose();
+    await submit("  Buy milk ");
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "note"]);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ text: "Buy milk" });
+    expect(element.isAsking).toBe(false);
+    expect(focusCount()).toBe(1);
+    editor.run("undo");
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+  });
+
+  test("a refused value stays in the field with a message, and changes nothing", async () => {
+    const { editor, element, input, error, submit, choose } = await mountAsking();
+    await choose();
+    const before = editor.doc;
+    await submit("nope");
+    expect(editor.doc).toBe(before);
+    expect(element.isAsking).toBe(true);
+    expect(error.hidden).toBe(false);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toBe(error.id);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    expect(error.hidden).toBe(true);
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+  });
+
+  test("an empty value closes the field without inserting", async () => {
+    const { editor, element, submit, choose } = await mountAsking();
+    await choose();
+    await submit("   ");
+    expect(element.isAsking).toBe(false);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+  });
+
+  test("Escape closes it and returns to the editor", async () => {
+    const { element, choose, focusCount } = await mountAsking();
+    await choose();
+    (element.querySelector("ui-popover") as HTMLElement & { api: { setOpen(open: boolean, options: { reason: string }): boolean } }).api.setOpen(false, {
+      reason: "escape-key",
+    });
+    await settle();
+    expect(element.isAsking).toBe(false);
+    expect(focusCount()).toBe(1);
+  });
+
+  test("the entry isn't disabled for lack of its value", async () => {
+    const { choose, element } = await mountAsking();
+    await choose();
+    const item = element.querySelector<HTMLElement>('ui-trigger-menu-item[value="block:note"]') ?? document.querySelector<HTMLElement>('ui-trigger-menu-item[value="block:note"]')!;
+    expect(item.hasAttribute("disabled")).toBe(false);
+  });
+});

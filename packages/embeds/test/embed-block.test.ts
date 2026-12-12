@@ -133,6 +133,17 @@ describe("insertEmbed, the command agents use", () => {
     expect(editor.doc.blocks.map((b) => b.type)).toEqual(["paragraph", "paragraph"]);
   });
 
+  it("has a slash menu entry that asks for the URL, and runs as one undo step with it", () => {
+    const menu = embedBlock.menu!;
+    expect(menu).toMatchObject({ label: "Embed", command: "insertEmbed", input: { name: "url", label: "Paste a link" } });
+    const editor = editorWith({ blocks: [paragraph("a", "")] });
+    expect(editor.can(menu.command, menu.args)).toBe(false);
+    expect(editor.run(menu.command, { ...menu.args, [menu.input!.name]: VIDEO }).ok).toBe(true);
+    expect(editor.doc.blocks.map((b) => b.type)).toEqual(["paragraph", "embed"]);
+    editor.run("undo");
+    expect(editor.doc.blocks.map((b) => b.type)).toEqual(["paragraph"]);
+  });
+
   it("refuses bad args with a code and a fix", () => {
     const editor = editorWith({ blocks: [paragraph("a")] });
     for (const args of [{}, { url: 42 }, { url: "javascript:alert(1)" }, { url: "x".repeat(5000) }]) {
