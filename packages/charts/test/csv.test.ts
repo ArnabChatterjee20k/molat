@@ -151,6 +151,7 @@ describe("CSV writer", () => {
     const single = tableFromCells([["a"], ["01/02/2023"], ["1.500"]], { header: true, preferredDecimal: "," });
     expect(readCsv(writeCsv(single), { header: true })).toEqual(single);
     expect(readCsv("sep=;\nN\n1,5\n").columns[0]!.values).toEqual([1.5]);
+    expect(readCsvRows("sep=;\ra;b\r1;2\r")).toEqual([["a", "b"], ["1", "2"]]);
     expect(readCsv("N;V\n1.5;1\n", { decimal: "." }).decimal).toBeUndefined();
   });
 

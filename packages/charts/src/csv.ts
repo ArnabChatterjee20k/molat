@@ -148,7 +148,7 @@ function isBoundary(code: number, delimiter: number): boolean {
 }
 
 /** Excel's first line naming the delimiter ("sep=;"), which a one-column table needs to keep it. */
-const SEPARATOR_LINE = /^sep=([,;\t|])\r?\n/;
+const SEPARATOR_LINE = /^sep=([,;\t|])(?:\r\n?|\n)/;
 
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
