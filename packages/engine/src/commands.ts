@@ -4,7 +4,7 @@ import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
-import { followTogether, isAffectedByLater, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
+import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
@@ -886,20 +886,74 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const own = logRange(history, step.start, step.end);
   const later = logRange(history, step.end);
   if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+  const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
+  if (linear) return linear;
 
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
   const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict));
-  return (
-    replayed ??
-    conflict({
-      code: "too_complex",
-      message: `Restoring this step around the changes made since would take more than ${REPLAY_WORK_LIMIT} position updates.`,
-      fix: "Discard the step, or make the change again by hand.",
-    })
-  );
+  return replayed ?? tooComplex(conflict);
+}
+
+function tooComplex(conflict: (cause: MolatError) => Result<never>): Result<never> {
+  return conflict({
+    code: "too_complex",
+    message: `Restoring this step around the changes made since would take more than ${REPLAY_WORK_LIMIT} position updates.`,
+    fix: "Discard the step, or make the change again by hand.",
+  });
+}
+
+/**
+ * Undo or redo when later changes edited text in the step's blocks, in time linear in the step
+ * times those edits. Going from the step's last op to its first, each op's inverse moves past
+ * the later edits, applies, and the edits move back past its plain inverse. Null when a later
+ * change is not an inline edit (see LaterTextEdits): the caller maps through everything instead.
+ */
+export function replayAroundLater(
+  state: EditorState,
+  actor: Actor,
+  mode: "undo" | "redo",
+  options: ApplyOptions,
+  step: HistoryStep,
+  own: readonly ChainLink[],
+  later: readonly ChainLink[],
+  conflict: (cause: MolatError) => Result<never>,
+): Result<AppliedTransaction> | null {
+  const edits = LaterTextEdits.of(own, later);
+  if (!edits) return null;
+  const draft = startDraft(state, actor);
+  const mirrors: number[] = [];
+  const mirrored = new Set<number>();
+  for (const link of later) if (link.mirror !== undefined) mirrored.add(link.mirror);
+  // Bounded like mapping, for steps that are long and edited many times since.
+  const done = withReplayLimits(mirrored, REPLAY_WORK_LIMIT, (): Result<never> | "applied" | "unsupported" => {
+    for (let i = own.length - 1; i >= 0; i--) {
+      const inverse = invertOperation(own[i]!.applied.op);
+      if (!inverse.ok) return conflict(inverse.error);
+      for (const op of new Rebase(inverse.value).through(edits.links()).result()) {
+        const applied = addOperation(draft, op);
+        if (!applied.ok) return conflict(applied.error);
+        mirrors.push(own[i]!.id);
+      }
+      if (!edits.moveBefore(inverse.value)) return "unsupported";
+    }
+    return "applied";
+  });
+  if (done === null) return tooComplex(conflict);
+  if (done === "unsupported") return null;
+  if (done !== "applied") return done;
+  if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  // The selection before the step follows the later changes, with the edits in the step's blocks
+  // at the positions they now have before the step.
+  const moved = new Map(edits.links().map((link) => [link.id, link]));
+  const chain = later.map((link) => moved.get(link.id) ?? link);
+  const before = step.selection;
+  const points = before.kind === "text" ? withReplayLimits(mirrored, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(chain).result())) : null;
+  const [anchor, head] = points ?? [];
+  const selection: Selection | null = before.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : before;
+  return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
 }
 
 function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {

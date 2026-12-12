@@ -1,6 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import { contentLength } from "./inline.ts";
-import type { BlockId } from "./model.ts";
+import type { Block, BlockId, Inline } from "./model.ts";
 import type { BlockPlace, Operation } from "./operation.ts";
 
 // Moves an operation recorded earlier (part of an undo step) past the operations applied since,
@@ -565,4 +565,172 @@ export function followTogether(rebases: readonly Rebase[], points: readonly Poin
 /** Maps operations past a chain of applied operations. */
 export function rebaseThrough(ops: readonly Operation[], chain: Iterable<ChainLink>): Operation[] {
   return new Rebase(ops).through(chain).result();
+}
+
+// Undo or redo in time linear in the step. Instead of moving each of the step's inverses past
+// everything logged since, the later edits in the step's blocks are moved back past the step's
+// plain inverses, one op at a time, so each inverse only needs to move past those few edits.
+// Only inline edits are moved this way; anything else returns null and the caller maps instead.
+
+/** A later inline edit in one of the step's blocks, at its position in the document the next inverse applies to. */
+interface LaterEdit {
+  readonly id: number;
+  readonly mirror?: number;
+  readonly inlines?: readonly Inline[];
+  /** Where it inserts (inlines set), or where its removal starts. */
+  at: TextPos;
+  /** Where its removal ends. */
+  readonly end?: TextPos;
+}
+
+const blockOps = new Set<Operation["type"]>(["insert_block", "remove_block", "move_block", "split_block", "merge_block"]);
+
+function subtreeIds(block: Block, into: Set<BlockId>): Set<BlockId> {
+  const stack = [block];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    into.add(next.id);
+    if (next.children) stack.push(...next.children);
+  }
+  return into;
+}
+
+/**
+ * The later inline edits in the blocks a step touches, kept relative to "the step undone up to
+ * the current op". Null when a later change moves, splits, joins, adds or removes one of those
+ * blocks, or reverts one of the step's ops: those are left to mapping.
+ */
+export class LaterTextEdits {
+  private edits: LaterEdit[];
+
+  private readonly mirrors: ReadonlySet<number>;
+
+  private constructor(edits: LaterEdit[]) {
+    this.edits = edits;
+    this.mirrors = new Set(edits.flatMap((edit) => (edit.mirror === undefined ? [] : [edit.mirror])));
+  }
+
+  static of(step: readonly ChainLink[], later: readonly ChainLink[]): LaterTextEdits | null {
+    if (step.length === 0) return null;
+    const ids = new Set<string>();
+    for (const link of step) {
+      for (const id of touchedBy(link.applied)) ids.add(id);
+      for (const id of link.applied.removedIds ?? []) ids.add(id);
+    }
+    const first = step[0]!.id;
+    const last = step[step.length - 1]!.id;
+    const edits: LaterEdit[] = [];
+    for (const link of later) {
+      if (link.mirror !== undefined && link.mirror >= first && link.mirror <= last) return null;
+      const op = link.applied.op;
+      const touches = touchedBy(link.applied).some((id) => ids.has(id)) || [...(link.applied.removedIds ?? [])].some((id) => ids.has(id));
+      if (!touches) continue;
+      if (blockOps.has(op.type)) return null;
+      const mirror = link.mirror === undefined ? {} : { mirror: link.mirror };
+      // Marks and block attrs move no position, so they never change where an inverse applies.
+      if (op.type === "insert_inline") edits.push({ id: link.id, ...mirror, inlines: op.inlines, at: textPos(op.blockId, op.offset, 1) });
+      else if (op.type === "remove_inline") edits.push({ id: link.id, ...mirror, at: textPos(op.blockId, op.offset, 1), end: textPos(op.blockId, op.offset + op.length, -1) });
+    }
+    return new LaterTextEdits(edits);
+  }
+
+  /** The edits as a chain, at their current positions. */
+  links(): ChainLink[] {
+    return this.edits.map(linkOf);
+  }
+
+  /**
+   * Moves the edits back past one op of the step, given as its plain inverse (applied to the
+   * document the edits are relative to now). Text the inverse puts back where an edit inserted
+   * goes before that edit's text. False when the edits can't be moved exactly (an edit's removal
+   * would split, or an edit brings back text the op works inside): the caller maps instead.
+   */
+  moveBefore(inverse: readonly Operation[]): boolean {
+    for (const op of inverse) if (!this.moveBeforeOp(op)) return false;
+    return true;
+  }
+
+  private moveBeforeOp(op: Operation): boolean {
+    const outer = mirrored;
+    try {
+      // Each edit applies after the ones before it, so the op follows the edits one by one: the
+      // edit moves past the op as it stands at that edit, then the op moves past the edit.
+      const removedIds = op.type === "remove_block" && op.removed?.block ? subtreeIds(op.removed.block, new Set()) : undefined;
+      const follower = new Tracked(op);
+      const join = op.type === "merge_block" ? textPos(op.intoBlockId, op.joinOffset ?? 0, 1) : null;
+      const kept: LaterEdit[] = [];
+      for (const edit of this.edits) {
+        const editLink = linkOf(edit);
+        const ops = follower.result().map((current) => (current.type === "merge_block" && join ? { ...current, joinOffset: join.offset } : current));
+        // Where the op inserts at the same point as the edit, the op goes after the edit's text
+        // only when it waits there for the edit to bring removed text back.
+        const point = follower.texts[0];
+        const isTie = !!edit.inlines && !!point && !point.gone && point.blockId === edit.at.blockId && point.offset === edit.at.offset;
+        const was = edit.inlines ? positionsOf(follower) : null;
+        mirrored = this.mirrors;
+        follower.map(editLink);
+        // Past an insertion a position stays, moves past the text, or (at its point) picks a side.
+        // Anything else is a removal's undo pulling it elsewhere: left to mapping.
+        if (was && !movedPlainly(was, positionsOf(follower), edit.at.blockId, edit.at.offset, contentLength(edit.inlines!))) return false;
+        mirrored = new Set();
+        // The end of the block the op joins into: it never waits for removed text.
+        if (join) mapText(join, editLink);
+        // An edit that puts back text the op works inside (an undo of a removal that took it) would
+        // have to change what the edit inserts: left to mapping.
+        if (edit.inlines && reachesInto(follower, edit.at.blockId, edit.at.offset, edit.at.offset + contentLength(edit.inlines))) return false;
+        const goesFirst = isTie && point!.blockId === edit.at.blockId && point!.offset > edit.at.offset;
+        if (goesFirst) edit.at = { ...edit.at, bias: -1 };
+        for (const current of ops) {
+          if (!moveEdit(edit, { id: -1, applied: removedIds ? { op: current, removedIds } : { op: current } })) return false;
+        }
+        if (goesFirst) edit.at = { ...edit.at, bias: 1 };
+        if (!(edit.at.gone && (!edit.end || edit.end.gone))) kept.push(edit);
+      }
+      this.edits = kept;
+      return true;
+    } finally {
+      mirrored = outer;
+    }
+  }
+}
+
+function linkOf(edit: LaterEdit): ChainLink {
+  const { blockId, offset } = edit.at;
+  const op: Operation = edit.inlines
+    ? { type: "insert_inline", blockId, offset, inlines: edit.inlines }
+    : { type: "remove_inline", blockId, offset, length: edit.end!.offset - offset };
+  return edit.mirror === undefined ? { id: edit.id, applied: { op } } : { id: edit.id, applied: { op }, mirror: edit.mirror };
+}
+
+/** Moves an edit past one op applied before it. False when its removal would no longer be one range. */
+function moveEdit(edit: LaterEdit, link: ChainLink): boolean {
+  const op = link.applied.op;
+  const { at, end } = edit;
+  if (end && !at.gone && (op.type === "insert_inline" || op.type === "split_block") && op.blockId === at.blockId && op.offset > at.offset && op.offset < end.offset) return false;
+  mapText(at, link);
+  if (end) mapText(end, link);
+  if (at.gone && (!end || end.gone)) return true;
+  return !end || (!at.gone && !end.gone && at.blockId === end.blockId && end.offset >= at.offset);
+}
+
+/** Whether the op's positions fall strictly inside [from, to] of a block, or one of its ranges overlaps it. */
+function reachesInto(item: Tracked, blockId: BlockId, from: number, to: number): boolean {
+  const inside = (pos: TextPos) => !pos.gone && pos.blockId === blockId && pos.offset > from && pos.offset < to;
+  if (item.texts.some(inside)) return true;
+  return item.ranges.some(({ start, end }) => inside(start) || inside(end) || (!start.gone && !end.gone && start.blockId === blockId && end.blockId === blockId && start.offset < to && end.offset > from));
+}
+
+function positionsOf(item: Tracked): { blockId: BlockId; offset: number; gone: boolean }[] {
+  return [...item.texts, ...item.ranges.flatMap((range) => [range.start, range.end])].map(({ blockId, offset, gone }) => ({ blockId, offset, gone }));
+}
+
+function movedPlainly(before: ReturnType<typeof positionsOf>, after: ReturnType<typeof positionsOf>, blockId: BlockId, at: number, length: number): boolean {
+  if (before.length !== after.length) return false;
+  return before.every((was, i) => {
+    const now = after[i]!;
+    if (was.gone || now.gone) return was.gone === now.gone;
+    if (now.blockId !== was.blockId) return false;
+    if (was.blockId !== blockId || was.offset < at) return now.offset === was.offset;
+    if (was.offset > at) return now.offset === was.offset + length;
+    return now.offset === at || now.offset === at + length;
+  });
 }

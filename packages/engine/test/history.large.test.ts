@@ -74,10 +74,35 @@ describe("undo and redo of large steps", () => {
     expect(texts(state)).toEqual(["AAstartline 0", ...lines(40).slice(1), "far"]);
   });
 
-  it("reports a conflict in time, rather than freezing, when a huge step was edited inside since", () => {
-    let state = agentTypes(pasted(300), "p0");
+  it("redoes a 1,000-line paste exactly and in time after an agent edit inside it", () => {
+    let state = agentTypes(pasted(1000), "p0");
     state = must(undo(state, ann, { time: 10_000 })).state;
-    state = agentTypes(state, "p0");
+    expect(texts(state)).toEqual(["Astart", "far"]);
+    // The agent types where the pasted text went: the paste comes back before its letter.
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "p0", offset: 6, inlines: [{ text: "B" }] }], actor: agent })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(redo(before, ann, { time: 20_000 })).state);
+    expect(texts(value)).toEqual(["Astartline 0", ...lines(1000).slice(1, -1), "line 999B", "far"]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("undoes a 1,000-line paste exactly and in time after an agent edited lines inside it", () => {
+    let state = pasted(1000);
+    const blockIds = state.doc.blocks.map((block) => block.id);
+    state = agentTypes(state, blockIds[500]!);
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: blockIds[700]!, offset: 0, length: 4 }], actor: agent })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(undo(before, ann, { time: 10_000 })).state);
+    // The agent's letter stays; its removal was of pasted text, which goes either way.
+    expect(texts(value)).toEqual(["startA", "far"]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("reports a conflict in time, rather than freezing, when a huge step was split inside since", () => {
+    // A later block split in the step's blocks is left to mapping, which is bounded.
+    let state = pasted(300);
+    state = must(undo(state, ann, { time: 10_000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "split_block", blockId: "p0", offset: 2, newBlockId: "cut" }], actor: agent })).state;
     const before = state;
     const { value, ms } = timed(() => redo(before, ann, { time: 20_000 }));
     expect(value.ok).toBe(false);
@@ -86,7 +111,7 @@ describe("undo and redo of large steps", () => {
       expect((value.error.details?.cause as { code: string }).code).toBe("too_complex");
     }
     expect(ms).toBeLessThan(timeBudgetMs());
-    expect(texts(before)).toEqual(["AAstart", "far"]);
+    expect(texts(before)).toEqual(["st", "art", "far"]);
   });
 });
 
