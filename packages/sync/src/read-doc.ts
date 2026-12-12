@@ -16,7 +16,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
 
   const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
   for (const [id, position] of positions) {
-    const placement = placementOf(id, positions);
+    const placement = placementOf(id, (other) => positions.get(other));
     if (!placement.isShown) continue;
     const siblings = childrenOf.get(placement.parent) ?? [];
     siblings.push({ id, order: position.order });

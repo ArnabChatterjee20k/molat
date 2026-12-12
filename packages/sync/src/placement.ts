@@ -8,6 +8,9 @@ export interface StoredPosition {
   readonly order: string;
 }
 
+/** Looks up a block's stored position; undefined when the block is not stored. */
+export type PositionLookup = (id: BlockId) => StoredPosition | undefined;
+
 /** Where a block sits in the Molat Doc, or that it is not shown. */
 export type Placement = { readonly isShown: true; readonly parent: BlockId | null } | { readonly isShown: false };
 
@@ -19,14 +22,14 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  *   the cycle's smallest block id, which is shown at the top level. Nothing in the cycle is lost.
  * - Otherwise a block is shown under its stored parent.
  */
-export function placementOf(id: BlockId, positions: ReadonlyMap<BlockId, StoredPosition>): Placement {
-  const position = positions.get(id);
+export function placementOf(id: BlockId, positionOf: PositionLookup): Placement {
+  const position = positionOf(id);
   if (position === undefined) return { isShown: false };
   const chain: BlockId[] = [];
   const seenAt = new Map<BlockId, number>();
   let current: BlockId = id;
   for (;;) {
-    const stored = positions.get(current);
+    const stored = positionOf(current);
     if (stored === undefined) return { isShown: false };
     seenAt.set(current, chain.length);
     chain.push(current);
@@ -41,12 +44,12 @@ export function placementOf(id: BlockId, positions: ReadonlyMap<BlockId, StoredP
 }
 
 /** Blocks in a parent cycle that `id`'s chain runs into, or an empty list when there is none. */
-export function cycleAbove(id: BlockId, positions: ReadonlyMap<BlockId, StoredPosition>): BlockId[] {
+export function cycleAbove(id: BlockId, positionOf: PositionLookup): BlockId[] {
   const chain: BlockId[] = [];
   const seenAt = new Map<BlockId, number>();
   let current: BlockId | null = id;
   while (current !== null) {
-    const stored = positions.get(current);
+    const stored = positionOf(current);
     if (stored === undefined) return [];
     const loopStart = seenAt.get(current);
     if (loopStart !== undefined) return chain.slice(loopStart);

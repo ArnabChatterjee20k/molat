@@ -88,3 +88,24 @@ describe("presence", () => {
     expect(a!.presence.peers()).toEqual([]);
   });
 });
+
+describe("presence and hidden blocks", () => {
+  it("a selection in a block the editor does not show resolves to null", () => {
+    const [a, b] = room([alice, agent]);
+    const bindingA = bindYDoc(a!.ydoc, { onRemoteTransaction: () => {} });
+    const bindingB = bindYDoc(b!.ydoc, { onRemoteTransaction: () => {} });
+    bindingA.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "quote", children: [] } }]);
+    // A removes q while an offline copy of B adds a paragraph inside it; then A receives that.
+    const stateA = Y.encodeStateVector(a!.ydoc);
+    const offline = new Y.Doc();
+    Y.applyUpdate(offline, Y.encodeStateAsUpdate(b!.ydoc));
+    const bindingOffline = bindYDoc(offline, { onRemoteTransaction: () => {} });
+    bindingOffline.applyOperations([{ type: "insert_block", parentId: "q", index: 0, block: { id: "n1", type: "paragraph", content: [{ text: "hi" }] } }]);
+    bindingA.applyOperations([{ type: "remove_block", blockId: "q" }]);
+    Y.applyUpdate(a!.ydoc, Y.encodeStateAsUpdate(offline, stateA));
+    b!.presence.setSelection({ kind: "blocks", blockIds: ["n1"] });
+    expect(a!.presence.peers()[0]!.selection).toBeNull();
+    bindingB.destroy();
+    bindingOffline.destroy();
+  });
+});

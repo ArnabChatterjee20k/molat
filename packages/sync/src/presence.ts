@@ -2,7 +2,8 @@
 import * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { Actor, BlockId, Point, Selection } from "@molat/engine";
-import { blocksOf, contentOf } from "./layout.ts";
+import { blocksOf, contentOf, readOrder, readParent } from "./layout.ts";
+import { placementOf } from "./placement.ts";
 
 /** One other participant, with their selection resolved against this replica's document. */
 export interface Peer {
@@ -118,10 +119,18 @@ function sharePoint(ydoc: Y.Doc, point: Point): SharedPoint {
   return { blockId: point.blockId, offset: point.offset, position };
 }
 
+/** Whether the editor shows this block: stored, and not under a deleted ancestor. */
+function isShown(ydoc: Y.Doc, id: BlockId): boolean {
+  const blocks = blocksOf(ydoc);
+  return placementOf(id, (other) => {
+    const entry = blocks.get(other);
+    return entry === undefined ? undefined : { parent: readParent(entry), order: readOrder(entry) };
+  }).isShown;
+}
+
 function resolve(ydoc: Y.Doc, selection: SharedSelection): Selection | null {
   if (selection.kind === "blocks") {
-    const blocks = blocksOf(ydoc);
-    const blockIds = selection.blockIds.filter((id) => blocks.has(id));
+    const blockIds = selection.blockIds.filter((id) => isShown(ydoc, id));
     return blockIds.length > 0 ? { kind: "blocks", blockIds } : null;
   }
   const anchor = resolvePoint(ydoc, selection.anchor);
@@ -131,7 +140,7 @@ function resolve(ydoc: Y.Doc, selection: SharedSelection): Selection | null {
 
 function resolvePoint(ydoc: Y.Doc, point: SharedPoint): Point | null {
   const entry = blocksOf(ydoc).get(point.blockId);
-  if (entry === undefined) return null;
+  if (entry === undefined || !isShown(ydoc, point.blockId)) return null;
   const text = contentOf(entry);
   if (text === undefined || point.position === null) return { blockId: point.blockId, offset: point.offset };
   const absolute = Y.createAbsolutePositionFromRelativePosition(Y.createRelativePositionFromJSON(point.position), ydoc);
