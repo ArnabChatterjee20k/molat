@@ -189,6 +189,27 @@ describe("LocalStore", () => {
     store.close();
   });
 
+  it("keeps a record already over the limit as it is during compaction, and everything after it", async () => {
+    const databaseName = newDatabaseName();
+    const maxRecordBytes = 1_000;
+    const store = await LocalStore.open("doc", { indexedDB, databaseName, maxRecordBytes });
+    const before = Array.from({ length: 100 }, (_, i) => `a${i} `);
+    const large = "x".repeat(5_000);
+    const after = Array.from({ length: 100 }, (_, i) => `b${i} `);
+    const texts = [...before, large, ...after];
+    const updates = textUpdates(texts);
+    const largeUpdate = updates[before.length]!;
+    expect(largeUpdate.byteLength).toBeGreaterThan(maxRecordBytes);
+    for (const update of updates) await store.append(update);
+    await store.compact();
+    const loaded = (await store.load()).updates;
+    expect(loaded.length).toBeLessThan(updates.length);
+    const oversized = loaded.filter((update) => update.byteLength > maxRecordBytes);
+    expect(oversized).toEqual([largeUpdate]);
+    expect(textOf(loaded)).toBe(texts.join(""));
+    store.close();
+  });
+
   it("keeps the default record limit equal to the backend's default update limit", async () => {
     const { defaultMaxUpdateBytes } = await import("@molat/backend");
     expect(defaultMaxRecordBytes).toBe(defaultMaxUpdateBytes);
