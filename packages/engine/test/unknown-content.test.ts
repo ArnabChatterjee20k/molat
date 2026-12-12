@@ -54,8 +54,11 @@ describe("content the schema doesn't know", () => {
   it("is listed for the editor to warn about", () => {
     expect(findUnknownContent(open().doc, defaultSchema)).toEqual([
       { kind: "attr", name: "align", blockId: "p1", owner: "paragraph" },
+      { kind: "extra", name: "lastEditor", blockId: "p1", owner: "paragraph" },
+      { kind: "extra", name: "cid", blockId: "p1", owner: "text" },
       { kind: "mark", name: "glow", blockId: "p1" },
       { kind: "atom", name: "poll", blockId: "p1" },
+      { kind: "extra", name: "k", blockId: "p1", owner: "bold" },
       { kind: "block", name: "callout_v9", blockId: "c" },
     ]);
   });

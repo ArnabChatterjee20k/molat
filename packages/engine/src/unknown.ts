@@ -4,7 +4,9 @@ import { blockOf, entryOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
-import type { Attrs, Block, BlockId, Doc, Inline, Mark } from "./model.ts";
+import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
+
+type Extra = { readonly [key: string]: JsonValue };
 import type { MolatError } from "./operation.ts";
 import type { AttrSpec } from "./schema.ts";
 import { contentLength, markKey, sliceContent } from "./inline.ts";
@@ -16,13 +18,13 @@ import { contentLength, markKey, sliceContent } from "./inline.ts";
 
 /** One place where a document holds something the schema doesn't know. */
 export interface UnknownContent {
-  /** "block": a block of unknown type (its content and children are left alone). */
-  readonly kind: "block" | "mark" | "atom" | "attr";
-  /** The unknown type or attr name. */
+  /** "block": a block of unknown type (its content and children are left alone). "extra": a field of `extra`. */
+  readonly kind: "block" | "mark" | "atom" | "attr" | "extra";
+  /** The unknown type, attr name or extra field name. */
   readonly name: string;
   /** The block it is in (for "block", the block itself). */
   readonly blockId: BlockId;
-  /** For "attr": the block, mark or atom type it is on. */
+  /** For "attr" and "extra": the block, mark or atom type it is on ("text" for a text run). */
   readonly owner?: string;
 }
 
@@ -31,11 +33,17 @@ function attrNames(specs: Readonly<Record<string, AttrSpec>> | undefined, attrs:
   return Object.keys(attrs).filter((name) => ownValue(specs, name) === undefined);
 }
 
+function extraNames(extra: Extra | undefined, owner: string, blockId: BlockId, out: UnknownContent[]): void {
+  if (typeof extra !== "object" || extra === null) return;
+  for (const name of Object.keys(extra)) out.push({ kind: "extra", name, blockId, owner });
+}
+
 function unknownInMarks(schema: Schema, marks: readonly Mark[] | undefined, blockId: BlockId, out: UnknownContent[]): void {
   for (const mark of marks ?? []) {
     const spec = schema.marks.get(mark.type);
     if (!spec) out.push({ kind: "mark", name: mark.type, blockId });
     else for (const name of attrNames(spec.attrs, mark.attrs)) out.push({ kind: "attr", name, blockId, owner: mark.type });
+    extraNames(mark.extra, mark.type, blockId, out);
   }
 }
 
@@ -46,12 +54,16 @@ function unknownInInlines(schema: Schema, content: readonly Inline[], blockId: B
       if (!spec) out.push({ kind: "atom", name: inline.type, blockId });
       else for (const name of attrNames(spec.attrs, inline.attrs)) out.push({ kind: "attr", name, blockId, owner: inline.type });
     }
+    extraNames(inline.extra, isTextRun(inline) ? "text" : inline.type, blockId, out);
     unknownInMarks(schema, inline.marks, blockId, out);
   }
 }
 
-/** Unknown content in block trees, in document order. Blocks of unknown type are listed once, without what is inside them. */
-function unknownInBlocks(schema: Schema, blocks: readonly Block[], out: UnknownContent[]): void {
+/**
+ * Unknown content in block trees, in document order. Blocks of unknown type are listed once,
+ * without what is inside them, unless `inside` is set: then their attrs, extra and contents are listed too.
+ */
+function unknownInBlocks(schema: Schema, blocks: readonly Block[], out: UnknownContent[], inside = false): void {
   const stack: Block[] = [...blocks].reverse();
   while (stack.length > 0) {
     const block = stack.pop()!;
@@ -59,9 +71,10 @@ function unknownInBlocks(schema: Schema, blocks: readonly Block[], out: UnknownC
     const spec = schema.blocks.get(block.type);
     if (!spec) {
       out.push({ kind: "block", name: block.type, blockId: block.id });
-      continue;
+      if (!inside) continue;
     }
-    for (const name of attrNames(spec.attrs, block.attrs)) out.push({ kind: "attr", name, blockId: block.id, owner: block.type });
+    for (const name of attrNames(spec?.attrs, block.attrs)) out.push({ kind: "attr", name, blockId: block.id, owner: block.type });
+    extraNames(block.extra, block.type, block.id, out);
     if (Array.isArray(block.content)) unknownInInlines(schema, block.content, block.id, out);
     if (Array.isArray(block.children)) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
   }
@@ -83,12 +96,16 @@ function unknownKey(item: UnknownContent): string {
 
 const namesCache = new WeakMap<Schema, WeakMap<Doc, ReadonlySet<string>>>();
 
-/** The unknown names a document holds (kind, owner and name), cached per document and schema. */
+/** The unknown names a document holds (kind, owner and name), inside unknown blocks too, cached per document and schema. */
 export function unknownNamesOf(doc: Doc, schema: Schema): ReadonlySet<string> {
   let byDoc = namesCache.get(schema);
   if (!byDoc) namesCache.set(schema, (byDoc = new WeakMap()));
   let names = byDoc.get(doc);
-  if (!names) byDoc.set(doc, (names = new Set(findUnknownContent(doc, schema).map(unknownKey))));
+  if (!names) {
+    const found: UnknownContent[] = [];
+    if (doc && Array.isArray(doc.blocks)) unknownInBlocks(schema, doc.blocks, found, true);
+    byDoc.set(doc, (names = new Set(found.map(unknownKey))));
+  }
   return names;
 }
 
@@ -162,6 +179,8 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
   const found: UnknownContent[] = [];
   switch (op.type) {
     case "insert_inline": {
+      unknownInInlines(schema, op.inlines, op.blockId, found);
+      if (found.length === 0) break;
       // Fast path for typing: marks the block already has outside the inserted text (an unknown
       // mark, or a known one with an unknown attr) carry on without looking at the whole document.
       const block = blockOf(view, op.blockId);
@@ -169,6 +188,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       const around = block?.content ? [...sliceContent(block.content, 0, op.offset), ...sliceContent(block.content, op.offset + length, contentLength(block.content))] : [];
       const present = new Set(around.flatMap((inline) => (inline.marks ?? []).map(markKey)));
       const fresh = op.inlines.map((inline) => (inline.marks ? { ...inline, marks: inline.marks.filter((mark) => !present.has(markKey(mark))) } : inline));
+      found.length = 0;
       unknownInInlines(schema, fresh, op.blockId, found);
       break;
     }
@@ -176,7 +196,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       unknownInMarks(schema, [op.mark], op.blockId, found);
       break;
     case "insert_block":
-      unknownInBlocks(schema, [op.block], found);
+      unknownInBlocks(schema, [op.block], found, true);
       break;
     case "set_block": {
       // Attrs the block already had may be sent back as they were, even with a new type.
@@ -192,6 +212,7 @@ export function checkLocalOperation(view: DocView, schema: Schema, applied: Appl
       const spec = type === undefined ? undefined : schema.blocks.get(type);
       if (type !== undefined && !spec) found.push({ kind: "block", name: type, blockId: op.newBlockId });
       else for (const name of attrNames(spec?.attrs, op.newBlockAttrs)) found.push({ kind: "attr", name, blockId: op.newBlockId, owner: type });
+      if (type !== undefined) extraNames(op.newBlockExtra, type, op.newBlockId, found);
       break;
     }
   }
