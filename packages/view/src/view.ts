@@ -216,9 +216,15 @@ class View implements EditorView, InputHost {
     this.#listen(element, "focus", () => this.#onFocus());
     const customTypes = this.#customTypes;
     if (customTypes.size > 0) {
-      this.#listen(element, ATTRS_CHANGE_EVENT, (e) => {
-        if (e.target instanceof Element && element.contains(e.target)) applyAttrsChange(this.controller, this.#actor, e.target, customTypes, e);
-      });
+      // Capture phase: an element's event reaches the view whether or not it bubbles.
+      this.#listen(
+        element,
+        ATTRS_CHANGE_EVENT,
+        (e) => {
+          if (e.target instanceof Element && element.contains(e.target)) applyAttrsChange(this.controller, this.#actor, e.target, customTypes, e);
+        },
+        { capture: true },
+      );
     }
     this.#listen(element.ownerDocument, "selectionchange", () => this.#onSelectionChange());
     if (this.inputMode === "editcontext") {
@@ -239,9 +245,9 @@ class View implements EditorView, InputHost {
     this.#cleanup.push(unsubscribe);
   }
 
-  #listen(target: EventTarget, type: string, handler: (e: Event) => void): void {
-    target.addEventListener(type, handler);
-    this.#cleanup.push(() => target.removeEventListener(type, handler));
+  #listen(target: EventTarget, type: string, handler: (e: Event) => void, options?: { capture: boolean }): void {
+    target.addEventListener(type, handler, options);
+    this.#cleanup.push(() => target.removeEventListener(type, handler, options));
   }
 
   destroy(): void {
