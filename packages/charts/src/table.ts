@@ -28,6 +28,8 @@ export interface NumericColumn extends ColumnBase {
   values: readonly (number | null)[];
   /** The currency symbol, for currency columns. */
   unit?: string;
+  /** Set when the numbers were read with a decimal comma ("1,5"). */
+  decimal?: ",";
   /** Set when slash dates were read day first ("31/01/2024"). */
   dayOrder?: "dmy";
 }
@@ -44,7 +46,7 @@ export type Column = NumericColumn | CategoryColumn;
 export interface Table {
   columns: readonly Column[];
   rowCount: number;
-  /** Set when the table was read preferring decimal commas ("1,5"), as from a ";" file. */
+  /** Set when the table was read preferring decimal commas ("1,5"), as from a ";" file; writeCsv keeps it. */
   decimal?: ",";
 }
 
@@ -89,7 +91,8 @@ export function tableFromCells(rows: readonly (readonly string[])[], options: Ta
     hasHeader ? { ...bodyColumns[c]!, name: names[c]! } : inferColumn(names[c]!, cells, decimalOption, preferred),
   );
   const rowCount = hasHeader ? rows.length - 1 : rows.length;
-  return preferred === "," ? { columns, rowCount, decimal: "," } : { columns, rowCount };
+  const readsCommas = decimalOption === "," || (decimalOption === "auto" && preferred === ",");
+  return readsCommas ? { columns, rowCount, decimal: "," } : { columns, rowCount };
 }
 
 /** A column with its type inferred from its cells. */
@@ -115,7 +118,7 @@ export function inferColumn(name: string, cells: readonly string[], decimal: Dec
     const separators: DecimalSeparator[] = decimal === "auto" ? (preferred === "." ? [".", ","] : [",", "."]) : [decimal];
     for (const separator of separators) {
       const numeric = numericColumn(name, cells, missing, separator);
-      if (numeric) return numeric;
+      if (numeric) return separator === "," ? { ...numeric, decimal: "," } : numeric;
     }
   }
   return { name, type: "category", cells, values: cells.map((cell, i) => (missing[i] ? null : cell.trim())) };
@@ -179,11 +182,12 @@ function looksLikeHeader(columnCells: readonly string[][], bodyColumns: readonly
   if (typed.length === 0) return new Set(named).size === named.length;
   const mismatched = typed.some(({ column, first }) => inferColumn("", [first], "auto").type !== column.type && !sameNumericFamily(column, first));
   if (mismatched) return true;
-  // Distinct years over value columns, beside a label column ("Country,2022,2023"), name them;
-  // a year over a column of years is data.
-  const areYears = typed.every(({ first, column }) => /^\s*(?:19|20)\d{2}\s*$/.test(first) && !holdsYears(column));
+  // Distinct years over value columns, beside a label column ("Country,2022,2023"), name them,
+  // unless every value column holds years too: then the first row reads as data.
+  const areYears = typed.every(({ first }) => /^\s*(?:19|20)\d{2}\s*$/.test(first));
   const hasLabels = bodyColumns.some((column) => column.type === "category");
-  return areYears && hasLabels && new Set(typed.map(({ first }) => first.trim())).size === typed.length;
+  const areAllYearColumns = typed.every(({ column }) => holdsYears(column));
+  return areYears && hasLabels && !areAllYearColumns && new Set(typed.map(({ first }) => first.trim())).size === typed.length;
 }
 
 function holdsYears(column: Column): boolean {

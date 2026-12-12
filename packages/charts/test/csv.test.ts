@@ -69,6 +69,7 @@ describe("CSV reader", () => {
     // A year above a column of years is data.
     expect(readCsv("Toyota,1937\nHonda,1948\nNissan,1933\n").rowCount).toBe(3);
     expect(readCsv("Paris,2010,1950\nLyon,2005,1960\n").rowCount).toBe(2);
+    expect(readCsv("Country,2022,2023\nFR,1950,12\nDE,1999,30\n").columns.map((column) => column.name)).toEqual(["Country", "2022", "2023"]);
   });
 
   it("can be told whether there is a header", () => {
@@ -147,6 +148,10 @@ describe("CSV writer", () => {
     const dates = readCsv("d;n\n01/02/2023;1\n03/04/2023;2\n");
     expect(dates.columns[0]!.values).toEqual([Date.UTC(2023, 1, 1), Date.UTC(2023, 3, 3)]);
     expect(readCsv(writeCsv(dates), { header: true })).toEqual(dates);
+    const single = tableFromCells([["a"], ["01/02/2023"], ["1.500"]], { header: true, preferredDecimal: "," });
+    expect(readCsv(writeCsv(single), { header: true })).toEqual(single);
+    expect(readCsv("sep=;\nN\n1,5\n").columns[0]!.values).toEqual([1.5]);
+    expect(readCsv("N;V\n1.5;1\n", { decimal: "." }).decimal).toBeUndefined();
   });
 
   it("round-trips a table through writeCsv and readCsv", () => {

@@ -55,8 +55,10 @@ export function readCsvRows(text: string, options: { delimiter?: CsvDelimiter; l
   if (text.length > limits.maxLength) {
     throw new ChartError("input_too_large", `The CSV is ${text.length} characters; the limit is ${limits.maxLength}.`);
   }
-  const source = stripBom(text);
-  const delimiter = (options.delimiter ?? sniffDelimiter(source)).charCodeAt(0);
+  let source = stripBom(text);
+  const named = SEPARATOR_LINE.exec(source);
+  if (named) source = source.slice(named[0].length);
+  const delimiter = (options.delimiter ?? (named?.[1] as CsvDelimiter | undefined) ?? sniffDelimiter(source)).charCodeAt(0);
   const rows: string[][] = [];
   let row: string[] = [];
   let cells = 0;
@@ -145,6 +147,9 @@ function isBoundary(code: number, delimiter: number): boolean {
   return code === delimiter || code === LF || code === CR;
 }
 
+/** Excel's first line naming the delimiter ("sep=;"), which a one-column table needs to keep it. */
+const SEPARATOR_LINE = /^sep=([,;\t|])\r?\n/;
+
 function stripBom(text: string): string {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
 }
@@ -154,6 +159,8 @@ function stripBom(text: string): string {
  * the same on the most of the first lines. Comma when none appears.
  */
 export function sniffDelimiter(text: string): CsvDelimiter {
+  const named = SEPARATOR_LINE.exec(text);
+  if (named) return named[1] as CsvDelimiter;
   const sample = text.length > SNIFF_LENGTH ? text.slice(0, SNIFF_LENGTH) : text;
   const counts = DELIMITERS.map(() => [] as number[]);
   let line = DELIMITERS.map(() => 0);
@@ -215,10 +222,12 @@ export interface CsvWriteOptions {
  * commas is written with semicolons, so readCsv reads its numbers the same way again.
  */
 export function writeCsv(table: Table, options: CsvWriteOptions = {}): string {
-  options = { ...options, delimiter: options.delimiter ?? (table.decimal === "," ? ";" : ",") };
+  const delimiter = options.delimiter ?? (table.decimal === "," ? ";" : ",");
   const rows: string[][] = [table.columns.map((column) => column.name)];
   for (let r = 0; r < table.rowCount; r++) rows.push(table.columns.map((column) => column.cells[r] ?? ""));
-  return writeCsvRows(rows, options);
+  const text = writeCsvRows(rows, { ...options, delimiter });
+  // One column holds no delimiter to sniff, so name it, as Excel does.
+  return delimiter !== "," && table.columns.length === 1 ? `sep=${delimiter}${options.newline ?? "\r\n"}${text}` : text;
 }
 
 /**

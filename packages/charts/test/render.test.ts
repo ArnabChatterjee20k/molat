@@ -230,5 +230,8 @@ describe("data edge cases", () => {
       renderChart(readCsv(csv), { version: v, type: "table", y: ["N", "V"], filter: [{ column: "N", op: "gt", value }] }).table.split("<tr>").length - 2;
     expect(rowsAbove("N;V\n1,5;1\n3;2\n5;3\n", "2.5")).toBe(2);
     expect(rowsAbove("N;V\n1;1\n3;2\n5;3\n", "2,5")).toBe(2);
+    // An operand that reads both ways follows the separator the column's own numbers were read with.
+    expect(rowsAbove("N;V\n1.5;1\n2.25;2\n1600;3\n", "1.500")).toBe(2);
+    expect(rowsAbove('N,V\n"1,5",1\n"2,25",2\n1600,3\n', "1,500")).toBe(2);
   });
 });

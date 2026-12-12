@@ -23,10 +23,15 @@ describe("CSV properties", () => {
 
   it("parse(write(table)) gives the same table", () => {
     fc.assert(
-      fc.property(fc.integer({ min: 1, max: 4 }).chain((width) => fc.array(fc.array(cell, { minLength: width, maxLength: width }), { minLength: 1, maxLength: 8 })), (rows) => {
-        const table = tableFromCells(rows, { header: true });
-        expect(readCsv(writeCsv(table), { header: true })).toEqual(table);
-      }),
+      fc.property(
+        fc.integer({ min: 1, max: 4 }).chain((width) => fc.array(fc.array(cell, { minLength: width, maxLength: width }), { minLength: 1, maxLength: 8 })),
+        fc.constantFrom(".", ",") as fc.Arbitrary<"." | ",">,
+        (rows, preferredDecimal) => {
+          // A table that prefers decimal commas, as from a ";" file, keeps its convention too.
+          const table = tableFromCells(rows, { header: true, preferredDecimal });
+          expect(readCsv(writeCsv(table), { header: true })).toEqual(table);
+        },
+      ),
       { numRuns: propertyRuns() },
     );
   });
