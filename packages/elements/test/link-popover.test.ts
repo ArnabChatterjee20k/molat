@@ -171,6 +171,62 @@ describe("<molat-link-popover>", () => {
       expect(element.isEditing).toBe(false);
     });
 
+    test("Apply follows the link when someone else edits the block while the popover is open", async () => {
+      const { controller } = caretInLink();
+      const { element, input, submit } = await mountPopover(controller);
+      element.edit();
+      await settle();
+      // A collaborator types at the start; the caret moves with its text.
+      controller.apply({
+        ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Please " }] }],
+        actor: { kind: "user", id: "remote" },
+        selectionAfter: caret("p1", 14),
+        addToHistory: false,
+      });
+      input.value = "molat.dev/guide";
+      submit();
+      await settle();
+      const hrefOn = (offset: number) => markAt(controller.doc, { blockId: "p1", offset }, "link")?.attrs?.["href"];
+      expect([hrefOn(0), hrefOn(11)]).toEqual([undefined, undefined]);
+      expect([hrefOn(12), hrefOn(19)]).toEqual(["https://molat.dev/guide", "https://molat.dev/guide"]);
+      expect(hrefOn(20)).toBeUndefined();
+      expect(controller.selection).toEqual(caret("p1", 14));
+    });
+
+    test("if putting the caret back is refused, the caret lands at the link's end", async () => {
+      const { controller } = caretInLink();
+      const apply = controller.apply.bind(controller);
+      controller.apply = (transaction) =>
+        transaction.ops.length === 0 && JSON.stringify(transaction.selectionAfter) === JSON.stringify(caret("p1", 7))
+          ? { ok: false, error: { code: "refused", message: "refused" } }
+          : apply(transaction);
+      const { element, input, submit } = await mountPopover(controller);
+      element.edit();
+      await settle();
+      input.value = "molat.dev/guide";
+      submit();
+      await settle();
+      expect(controller.selection).toEqual(caret("p1", 13));
+    });
+
+    test("if someone else removes the link while the popover is open, Apply says so and stays open", async () => {
+      const { controller } = caretInLink();
+      const { element, input, content, submit } = await mountPopover(controller);
+      element.edit();
+      await settle();
+      controller.apply({
+        ops: [{ type: "remove_mark", blockId: "p1", from: 5, to: 13, markType: "link" }],
+        actor: { kind: "agent", id: "helper" },
+        addToHistory: false,
+      });
+      input.value = "molat.dev/guide";
+      submit();
+      await settle();
+      expect(element.isEditing).toBe(true);
+      expect(content.querySelector<HTMLElement>(".molat-link-error")!.hidden).toBe(false);
+      expect(markAt(controller.doc, { blockId: "p1", offset: 7 }, "link")).toBeUndefined();
+    });
+
     test("a refused change keeps the popover open with the address and says so", async () => {
       const { controller } = caretInLink();
       controller.refused.add("setMark");

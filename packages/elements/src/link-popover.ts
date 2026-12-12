@@ -42,8 +42,8 @@ export function normalizeHref(text: string): string | null {
  */
 export class MolatLinkPopover extends EditorElement {
   #hadLink = false;
-  /** What the link change applies to: the whole link when the caret is inside one. */
-  #target: Selection | null = null;
+  /** Whether the popover opened on a caret inside a link, so a change applies to that whole link. */
+  #editsLinkAtCaret = false;
   readonly #errorId = uniqueId("molat-link-error");
 
   readonly #anchor = selectionAnchor(() => this.controller);
@@ -68,7 +68,7 @@ export class MolatLinkPopover extends EditorElement {
     const { popover, content, input, open } = this.#parts;
     const { href, target } = currentLink(controller);
     this.#hadLink = href !== null;
-    this.#target = target;
+    this.#editsLinkAtCaret = target !== null;
     input.value = href ?? "";
     this.#showError(null);
     content.toggleAttribute("data-has-link", this.#hadLink);
@@ -143,18 +143,22 @@ export class MolatLinkPopover extends EditorElement {
   /** Runs a link command on the target, and closes only once the editor has made the change. */
   #change(controller: EditorController, command: string, args: Readonly<Record<string, unknown>>): void {
     const selection = controller.selection;
-    const target = this.#target;
     const select = (to: Selection) =>
       controller.apply({ ops: [], actor: localUser, selectionBefore: controller.selection, selectionAfter: to, addToHistory: false }).ok;
     // With a caret inside a link, the command runs on the whole link, then the caret goes back
-    // where it was: a selected link would be replaced by the next keystroke.
-    const widens = target !== null && !isRangeSelection(selection);
-    if (widens && !select(target)) {
+    // where it was: a selected link would be replaced by the next keystroke. The link is read
+    // again now, since others may have edited the block while the popover was open.
+    const target = this.#editsLinkAtCaret && !isRangeSelection(selection) ? currentLink(controller).target : null;
+    if (this.#editsLinkAtCaret && !isRangeSelection(selection) && !target) {
+      this.#showError(messages.refused);
+      return;
+    }
+    if (target && !select(target)) {
       this.#showError(messages.refused);
       return;
     }
     const isDone = controller.run(command, args).ok;
-    if (widens) select(selection);
+    if (target && !select(selection) && target.kind === "text") select({ kind: "text", anchor: target.head, head: target.head });
     if (!isDone) {
       this.#showError(messages.refused);
       return;
