@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { closeCode } from "../src/room.ts";
 import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
+import { defaultUnfurlLimits } from "../src/unfurl.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
@@ -189,7 +190,7 @@ describe("createCollabServer", () => {
 
 describe("GET /unfurl", () => {
   const fetchEmbed = async (url: string) => ({ provider: "link", id: "", url, title: "A page" });
-  const limits = { actorRate: { perSecond: 1, burst: 1 }, addressRate: { perSecond: 1, burst: 100 }, maxConcurrent: 2, maxQueued: 2 };
+  const limits = { ...defaultUnfurlLimits, actorRate: { perSecond: 1, burst: 1 }, addressRate: { perSecond: 1, burst: 100 }, maxConcurrent: 2, maxQueued: 2 };
   const unfurlUrl = (base: string, page: string) => `http://${base}/unfurl?doc=doc-1&url=${encodeURIComponent(page)}`;
 
   it("is not served unless configured", async () => {
@@ -213,6 +214,22 @@ describe("GET /unfurl", () => {
     expect(metrics).toContain('molat_unfurl_requests_total{result="fetched"} 1');
     expect(metrics).toContain('molat_unfurl_requests_total{result="rate-limited-actor"} 1');
     expect(metrics).toContain('molat_unfurl_requests_total{result="unauthorized"} 1');
+  });
+
+  it("aborts the unfurl when the client disconnects before the answer", async () => {
+    let seen: AbortSignal | undefined;
+    const held = async (url: string, options: { signal?: AbortSignal }) => {
+      seen = options.signal;
+      await new Promise((resolve) => options.signal?.addEventListener("abort", resolve));
+      return { provider: "link", id: "", url };
+    };
+    const { base } = await start(undefined, undefined, { unfurl: { limits, fetchEmbed: held } });
+    const client = new AbortController();
+    const request = fetch(unfurlUrl(base, "https://example.com/slow"), { headers: { authorization: `Bearer ${token("doc-1")}` }, signal: client.signal }).catch(() => "aborted");
+    await waitFor(() => seen !== undefined);
+    client.abort();
+    expect(await request).toBe("aborted");
+    await waitFor(() => seen?.aborted === true);
   });
 
   it("budgets by the address trusted proxies report, and by the socket peer otherwise", async () => {

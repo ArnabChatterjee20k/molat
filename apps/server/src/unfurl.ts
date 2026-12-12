@@ -10,6 +10,11 @@ import { TokenBucket, type Rate } from "./limits.ts";
  * authorizes `doc`, at any access level (readers' clients unfurl stored links too). Work that
  * reaches the network costs one token from the actor's budget and one from the caller's address budget.
  * A cached URL, or one already being fetched for someone else, costs nothing.
+ *
+ * Fetches share the server's slots fairly: each actor has its own line, slots go to the lines in
+ * turn, and no actor runs more than a few at once, so one actor's slow URLs can't hold everyone
+ * else up. Work in progress is capped per actor and per address, queued work has a deadline, and
+ * a fetch nobody is waiting for any more (every caller disconnected) is dropped or aborted.
  */
 
 /** Limits that leave normal use alone: a person pastes a link now and then, and a document opens with dozens. */
@@ -18,10 +23,18 @@ export interface UnfurlLimits {
   actorRate: Rate;
   /** Per client address: an IPv4 address, or an IPv6 /64, since one host usually holds a whole /64. */
   addressRate: Rate;
-  /** Unfurls fetching at once, server-wide. Later ones wait in line. */
+  /** Unfurls fetching at once, server-wide. Later ones wait in their actor's line. */
   maxConcurrent: number;
-  /** Unfurls waiting for a slot; past this the server answers 503. */
+  /** Unfurls one actor may have fetching at once; the rest of its work waits its turn. */
+  maxRunningPerActor: number;
+  /** Unfurls waiting, server-wide; past this the server answers 503. */
   maxQueued: number;
+  /** Unfurls fetching or waiting for one actor; past this, 429. */
+  maxInProgressPerActor: number;
+  /** Unfurls fetching or waiting for one address; past this, 429. */
+  maxInProgressPerAddress: number;
+  /** Longest an unfurl waits for a slot before the server answers 503. The fetch itself has its own 5 s. */
+  queueTimeoutMs: number;
 }
 
 export const defaultUnfurlLimits: UnfurlLimits = {
@@ -30,7 +43,12 @@ export const defaultUnfurlLimits: UnfurlLimits = {
   /** Several people behind one office NAT share this; cached URLs never count. */
   addressRate: { perSecond: 10, burst: 300 },
   maxConcurrent: 16,
-  maxQueued: 256,
+  maxRunningPerActor: 4,
+  maxQueued: 1024,
+  /** Above the actor's burst, so a document full of new links is queued, not refused. */
+  maxInProgressPerActor: 64,
+  maxInProgressPerAddress: 256,
+  queueTimeoutMs: 10_000,
 };
 
 /** The parts of an HTTP request the route reads. `address` is the client's, after trusted proxies. */
@@ -57,14 +75,17 @@ export type UnfurlResult =
   | "invalid"
   | "rate-limited-actor"
   | "rate-limited-address"
+  | "in-progress-actor"
+  | "in-progress-address"
   | "busy"
+  | "cancelled"
   | "failed";
 
 export interface UnfurlRouteOptions {
   authorize: Authorize;
   isDocumentId: (id: string) => boolean;
   limits?: UnfurlLimits;
-  /** Results by URL. Default: in memory, 10,000 entries. */
+  /** Results by URL. Default: in memory, 10,000 entries and 32 MiB. */
   cache?: UnfurlCache;
   /** How long a result stays cached. Default one day. */
   cacheSeconds?: number;
@@ -81,7 +102,8 @@ export interface UnfurlRouteOptions {
 }
 
 export interface UnfurlRoute {
-  handle(request: UnfurlRequest): Promise<UnfurlAnswer>;
+  /** `signal` aborts when the client goes away; its unfurl is then dropped unless someone else waits for it. */
+  handle(request: UnfurlRequest, signal?: AbortSignal): Promise<UnfurlAnswer>;
   readonly results: ReadonlyMap<UnfurlResult, number>;
 }
 
@@ -96,9 +118,11 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
   const cache = options.cache ?? memoryCache(10_000);
   const unfurlOptions: UnfurlOptions = { ...options.policy, cache, ttlSeconds: options.cacheSeconds ?? 86_400 };
   const fetchEmbed = options.fetchEmbed ?? unfurl;
-  const slots = new Slots(limits.maxConcurrent, limits.maxQueued);
+  const slots = new FairSlots(limits.maxConcurrent, limits.maxRunningPerActor, limits.maxQueued);
+  const actorWork = new Counts();
+  const addressWork = new Counts();
   /** Fetches under way, by URL; a second caller for the same URL waits for the first. */
-  const inFlight = new Map<string, Promise<EmbedData>>();
+  const inFlight = new Map<string, Fetch>();
   const results = new Map<UnfurlResult, number>();
 
   const answer = (result: UnfurlResult, status: number, body: unknown, headers: Record<string, string> = {}): UnfurlAnswer => {
@@ -116,10 +140,11 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
   };
   const limited = (result: UnfurlResult, limit: "actor" | "address", rate: Rate) =>
     answer(result, 429, { error: "rate-limited", limit }, { "retry-after": String(retryAfterSeconds(rate)) });
+  const crowded = (result: UnfurlResult, limit: "actor" | "address") => answer(result, 429, { error: "too-many-in-progress", limit }, { "retry-after": "1" });
 
   return {
     results,
-    async handle(request) {
+    async handle(request, signal) {
       if (request.method !== "GET") return answer("invalid", 405, { error: "method-not-allowed" }, { allow: "GET" });
       const params = new URL(request.url, "http://localhost").searchParams;
       const token = bearerToken(request.authorization);
@@ -135,30 +160,83 @@ export function createUnfurlRoute(options: UnfurlRouteOptions): UnfurlRoute {
       const cached = await cache.get(key);
       if (cached !== undefined) return found("cached", cached);
       const running = inFlight.get(key);
-      if (running !== undefined) return settle("shared", running);
+      if (running !== undefined && !running.controller.signal.aborted) return settle("shared", running, signal);
 
+      const actor = authorization.actor;
+      const address = addressKey(request.address);
+      // Caps on work in progress come before the budgets, so a refused request spends nothing.
+      if (actorWork.of(actor) >= limits.maxInProgressPerActor) return crowded("in-progress-actor", "actor");
+      if (addressWork.of(address) >= limits.maxInProgressPerAddress) return crowded("in-progress-address", "address");
       // The actor pays first: an actor over budget who keeps retrying spends only its own tokens,
       // never the address budget it shares with others behind the same NAT.
-      if (!actors.take(authorization.actor)) return limited("rate-limited-actor", "actor", limits.actorRate);
-      if (!addresses.take(addressKey(request.address))) return limited("rate-limited-address", "address", limits.addressRate);
+      if (!actors.take(actor)) return limited("rate-limited-actor", "actor", limits.actorRate);
+      if (!addresses.take(address)) return limited("rate-limited-address", "address", limits.addressRate);
       if (!slots.hasRoom()) return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
 
-      const fetching = slots.run(() => fetchEmbed(key, unfurlOptions));
-      inFlight.set(key, fetching);
-      void fetching.catch(() => {}).finally(() => {
-        if (inFlight.get(key) === fetching) inFlight.delete(key);
+      const controller = new AbortController();
+      const waitLimit = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.queueTimeoutMs)]);
+      actorWork.add(actor);
+      addressWork.add(address);
+      const entry: Fetch = {
+        controller,
+        waiters: 0,
+        promise: slots.run(actor, () => fetchEmbed(key, { ...unfurlOptions, signal: controller.signal }), waitLimit),
+      };
+      inFlight.set(key, entry);
+      void entry.promise.catch(() => {}).finally(() => {
+        actorWork.remove(actor);
+        addressWork.remove(address);
+        if (inFlight.get(key) === entry) inFlight.delete(key);
       });
-      return settle("fetched", fetching);
+      return settle("fetched", entry, signal);
     },
   };
 
-  async function settle(result: UnfurlResult, fetching: Promise<EmbedData>): Promise<UnfurlAnswer> {
+  /** Waits for `entry` on behalf of one caller. When every caller has gone, the fetch is dropped or aborted. */
+  async function settle(result: UnfurlResult, entry: Fetch, signal: AbortSignal | undefined): Promise<UnfurlAnswer> {
+    entry.waiters += 1;
+    const leave = () => {
+      entry.waiters -= 1;
+      if (entry.waiters === 0) entry.controller.abort();
+    };
+    if (signal?.aborted) leave();
+    else signal?.addEventListener("abort", leave, { once: true });
     try {
-      return found(result, await fetching);
+      return found(result, await entry.promise);
     } catch (error) {
+      if (signal?.aborted) return answer("cancelled", 499, { error: "cancelled" });
+      if (error instanceof DOMException && error.name === "TimeoutError") return answer("busy", 503, { error: "busy" }, { "retry-after": "1" });
       const code = error instanceof UnfurlError ? error.code : "network";
       return answer("failed", errorStatus[code] ?? 502, { error: code });
+    } finally {
+      signal?.removeEventListener("abort", leave);
     }
+  }
+}
+
+/** A fetch under way, the callers waiting for it, and how to stop it once none are. */
+interface Fetch {
+  readonly controller: AbortController;
+  readonly promise: Promise<EmbedData>;
+  waiters: number;
+}
+
+/** How many of something each key has; keys at zero are dropped. */
+export class Counts {
+  readonly #counts = new Map<string, number>();
+
+  of(key: string): number {
+    return this.#counts.get(key) ?? 0;
+  }
+
+  add(key: string): void {
+    this.#counts.set(key, this.of(key) + 1);
+  }
+
+  remove(key: string): void {
+    const count = this.of(key) - 1;
+    if (count <= 0) this.#counts.delete(key);
+    else this.#counts.set(key, count);
   }
 }
 
@@ -213,32 +291,90 @@ export class KeyedBuckets {
   }
 }
 
-/** At most `max` tasks at once; up to `maxQueued` more wait in order. */
-export class Slots {
+/**
+ * At most `max` tasks at once and `maxPerKey` per key. Tasks that can't start wait in their key's
+ * line, and a freed slot goes to the key with the fewest tasks running, so one key with many
+ * tasks can't hold up the others. At most `maxWaiting` tasks wait in all.
+ */
+export class FairSlots {
   readonly #max: number;
-  readonly #maxQueued: number;
+  readonly #maxPerKey: number;
+  readonly #maxWaiting: number;
   #running = 0;
-  readonly #waiting: Array<() => void> = [];
+  readonly #runningByKey = new Counts();
+  /** Lines by key, in the order they are served next. */
+  readonly #lines = new Map<string, Array<() => void>>();
+  #waiting = 0;
 
-  constructor(max: number, maxQueued: number) {
+  constructor(max: number, maxPerKey: number, maxWaiting: number) {
     this.#max = max;
-    this.#maxQueued = maxQueued;
+    this.#maxPerKey = maxPerKey;
+    this.#maxWaiting = maxWaiting;
   }
 
   hasRoom(): boolean {
-    return this.#running < this.#max || this.#waiting.length < this.#maxQueued;
+    return this.#running < this.#max || this.#waiting < this.#maxWaiting;
   }
 
-  async run<T>(task: () => Promise<T>): Promise<T> {
-    if (this.#running >= this.#max) await new Promise<void>((resolve) => this.#waiting.push(resolve));
-    else this.#running += 1;
-    try {
-      return await task();
-    } finally {
-      // The slot passes straight to the next in line, so #running stays the same.
-      const next = this.#waiting.shift();
-      if (next === undefined) this.#running -= 1;
-      else next();
+  /** Runs `task` once `key` has a slot. If `signal` aborts first, the task never runs and this rejects with its reason. */
+  run<T>(key: string, task: () => Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const start = () => {
+        this.#running += 1;
+        this.#runningByKey.add(key);
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            this.#running -= 1;
+            this.#runningByKey.remove(key);
+            this.#startWaiting();
+          });
+      };
+      if (this.#canStart(key)) return start();
+      if (signal.aborted) return reject(signal.reason);
+      const waiter = () => {
+        signal.removeEventListener("abort", leave);
+        start();
+      };
+      const leave = () => {
+        const line = this.#lines.get(key);
+        const index = line?.indexOf(waiter) ?? -1;
+        if (index < 0) return;
+        line!.splice(index, 1);
+        if (line!.length === 0) this.#lines.delete(key);
+        this.#waiting -= 1;
+        reject(signal.reason);
+      };
+      signal.addEventListener("abort", leave, { once: true });
+      const line = this.#lines.get(key);
+      if (line === undefined) this.#lines.set(key, [waiter]);
+      else line.push(waiter);
+      this.#waiting += 1;
+    });
+  }
+
+  #canStart(key: string): boolean {
+    return this.#running < this.#max && this.#runningByKey.of(key) < this.#maxPerKey;
+  }
+
+  /**
+   * Fills free slots, one task at a time, from the line whose key has the fewest tasks running;
+   * ties go to the line that waited longest since it was last served, and a served line moves to the back.
+   */
+  #startWaiting(): void {
+    while (this.#running < this.#max) {
+      let chosen: string | undefined;
+      for (const key of this.#lines.keys()) {
+        if (!this.#canStart(key)) continue;
+        if (chosen === undefined || this.#runningByKey.of(key) < this.#runningByKey.of(chosen)) chosen = key;
+      }
+      if (chosen === undefined) return;
+      const line = this.#lines.get(chosen)!;
+      const next = line.shift()!;
+      this.#lines.delete(chosen);
+      if (line.length > 0) this.#lines.set(chosen, line);
+      this.#waiting -= 1;
+      next();
     }
   }
 }

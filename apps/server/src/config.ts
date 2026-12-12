@@ -18,7 +18,7 @@ export interface Config {
   flushIntervalMs: number;
   compactAfterUpdates: number;
   /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
-  unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheSeconds: number };
+  unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
   /** How many proxies in front of the server append to X-Forwarded-For; 0 uses the socket's peer. */
   trustedProxies: number;
 }
@@ -92,9 +92,14 @@ export function readConfig(env: Record<string, string | undefined>): Config {
           burst: integer("MOLAT_UNFURL_ADDRESS_BURST", defaultUnfurlLimits.addressRate.burst, 1, 100_000),
         },
         maxConcurrent: integer("MOLAT_UNFURL_MAX_CONCURRENT", defaultUnfurlLimits.maxConcurrent, 1, 1024),
+        maxRunningPerActor: integer("MOLAT_UNFURL_MAX_RUNNING_PER_ACTOR", defaultUnfurlLimits.maxRunningPerActor, 1, 1024),
         maxQueued: integer("MOLAT_UNFURL_MAX_QUEUED", defaultUnfurlLimits.maxQueued, 0, 100_000),
+        maxInProgressPerActor: integer("MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ACTOR", defaultUnfurlLimits.maxInProgressPerActor, 1, 100_000),
+        maxInProgressPerAddress: integer("MOLAT_UNFURL_MAX_IN_PROGRESS_PER_ADDRESS", defaultUnfurlLimits.maxInProgressPerAddress, 1, 100_000),
+        queueTimeoutMs: integer("MOLAT_UNFURL_QUEUE_SECONDS", defaultUnfurlLimits.queueTimeoutMs / 1000, 1, 120) * 1000,
       },
-      cacheEntries: integer("MOLAT_UNFURL_CACHE_ENTRIES", 10_000, 1, 1_000_000),
+      cacheEntries: integer("MOLAT_UNFURL_CACHE_ENTRIES", 10_000, 1, 100_000),
+      cacheBytes: integer("MOLAT_UNFURL_CACHE_BYTES", 32 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
       cacheSeconds: integer("MOLAT_UNFURL_CACHE_SECONDS", 86_400, 0, 30 * 86_400),
     },
     trustedProxies: integer("MOLAT_TRUSTED_PROXIES", 0, 0, 16),

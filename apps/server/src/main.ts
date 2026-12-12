@@ -36,7 +36,7 @@ const server = createCollabServer({
   compactAfterUpdates: config.compactAfterUpdates,
   trustedProxies: config.trustedProxies,
   ...(config.unfurl.isEnabled
-    ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries), cacheSeconds: config.unfurl.cacheSeconds } }
+    ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
     : {}),
 });
 const address = await server.listen(config.port, config.host);

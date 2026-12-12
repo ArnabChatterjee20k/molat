@@ -1,4 +1,4 @@
-import { createServer, STATUS_CODES, type IncomingMessage, type Server } from "node:http";
+import { createServer, STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -88,10 +88,13 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     if (path === "/unfurl" && unfurl !== null) {
       const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
+      const gone = whenGone(response);
       unfurl
-        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address })
+        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone)
         .then(
-          (answer) => response.writeHead(answer.status, answer.headers).end(answer.body),
+          (answer) => {
+            if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
+          },
           (error: unknown) => {
             logEvent("error", "unfurl.failed", { error });
             if (!response.headersSent) response.writeHead(500).end();
@@ -99,8 +102,11 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         );
     } else if (path === "/image" && images !== null) {
       const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
-      images.handle({ method: request.method ?? "GET", url: request.url ?? "/", address }).then(
-        (answer) => response.writeHead(answer.status, answer.headers).end(answer.body),
+      const gone = whenGone(response);
+      images.handle({ method: request.method ?? "GET", url: request.url ?? "/", address }, gone).then(
+        (answer) => {
+          if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
+        },
         (error: unknown) => {
           logEvent("error", "image.failed", { error });
           if (!response.headersSent) response.writeHead(500).end();
@@ -321,4 +327,13 @@ export function onExpiry(authorization: Authorization, expire: () => void, maxDe
 
 function isExpired(authorization: Authorization): boolean {
   return authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt;
+}
+
+/** Aborts when the client goes away before the answer is written, so work done only for it can be dropped. */
+function whenGone(response: ServerResponse): AbortSignal {
+  const gone = new AbortController();
+  response.on("close", () => {
+    if (!response.writableFinished) gone.abort();
+  });
+  return gone.signal;
 }

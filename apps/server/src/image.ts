@@ -7,10 +7,11 @@ import {
   type EmbedData,
   type EmbedProvider,
   type FetchPolicy,
+  type ImageFetchOptions,
   type PublicImage,
 } from "@molat/embeds/server";
 import type { Rate } from "./limits.ts";
-import { KeyedBuckets, Slots, addressKey } from "./unfurl.ts";
+import { Counts, FairSlots, KeyedBuckets, addressKey } from "./unfurl.ts";
 
 /**
  * GET /image?url=<image>: card and facade images served from the server's own origin, so readers'
@@ -20,17 +21,28 @@ import { KeyedBuckets, Slots, addressKey } from "./unfurl.ts";
  * An <img> can't send a bearer token, so the route limits what it fetches instead of who asks:
  * images on a provider's declared image hosts (`csp.img`), and images that /unfurl has answered
  * with, for as long as that answer stays cached. Anything else is 404. Every fetch goes through
- * `fetchPublic` with its address checks, and only PNG, JPEG, GIF, WebP and AVIF, checked by their
- * first bytes, are passed on. Upstream headers are never copied.
+ * `fetchPublic` with its address checks and a byte cap, and only PNG, JPEG, GIF, WebP and AVIF,
+ * checked by their first bytes, with a declared size under the pixel caps, are passed on.
+ * Upstream headers are never copied.
  */
 
 export interface ImageLimits {
   /** Per client address (IPv4, or an IPv6 /64). A document full of thumbnails fits in one burst. */
   addressRate: Rate;
+  /** Image fetches running at once, in all. */
   maxConcurrent: number;
+  /** Image fetches running at once for one address; the rest wait their turn, fairly across addresses. */
+  maxRunningPerAddress: number;
+  /** Image fetches waiting for a slot, in all. */
   maxQueued: number;
-  /** Largest image fetched. */
+  /** Image fetches running or waiting for one address. */
+  maxInProgressPerAddress: number;
+  /** Longest a request waits for its image, queue and fetch together. */
+  queueTimeoutMs: number;
+  /** Largest image fetched, in bytes. */
   maxBytes: number;
+  /** Most pixels (width × height) an image may declare. */
+  maxPixels: number;
   /** Most bytes the image cache holds. */
   cacheBytes: number;
 }
@@ -38,8 +50,12 @@ export interface ImageLimits {
 export const defaultImageLimits: ImageLimits = {
   addressRate: { perSecond: 20, burst: 600 },
   maxConcurrent: 16,
+  maxRunningPerAddress: 4,
   maxQueued: 512,
+  maxInProgressPerAddress: 64,
+  queueTimeoutMs: 10_000,
   maxBytes: 5 * 1024 * 1024,
+  maxPixels: 40_000_000,
   cacheBytes: 64 * 1024 * 1024,
 };
 
@@ -57,7 +73,7 @@ export interface ImageAnswer {
   body: Uint8Array;
 }
 
-export type ImageResult = "fetched" | "cached" | "shared" | "unknown" | "invalid" | "rate-limited" | "busy" | "failed";
+export type ImageResult = "fetched" | "cached" | "shared" | "unknown" | "invalid" | "rate-limited" | "in-progress" | "busy" | "cancelled" | "failed";
 
 export interface ImageRouteOptions {
   limits?: ImageLimits;
@@ -69,13 +85,14 @@ export interface ImageRouteOptions {
   policy?: Omit<FetchPolicy, "maxBytes">;
   providers?: readonly EmbedProvider[];
   /** Replaces `fetchImage` from @molat/embeds/server, for tests. */
-  fetchImage?: (url: URL, policy: FetchPolicy) => Promise<PublicImage>;
+  fetchImage?: (url: URL, options: ImageFetchOptions) => Promise<PublicImage>;
   /** Milliseconds. */
   now?: () => number;
 }
 
 export interface ImageRoute {
-  handle(request: ImageRequest): Promise<ImageAnswer>;
+  /** `signal` aborts when the client goes away; its fetch is then dropped unless someone else waits for it. */
+  handle(request: ImageRequest, signal?: AbortSignal): Promise<ImageAnswer>;
   /** Allows the images in an /unfurl answer: its thumbnail, image and avatar. */
   allow(data: EmbedData): void;
   readonly results: ReadonlyMap<ImageResult, number>;
@@ -100,8 +117,10 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
   const allowed = new ExpiringKeys(options.maxAllowed ?? 50_000, now);
   const cache = new ImageCache(limits.cacheBytes, now);
   const addresses = new KeyedBuckets(limits.addressRate, 100_000, now);
-  const slots = new Slots(limits.maxConcurrent, limits.maxQueued);
-  const inFlight = new Map<string, Promise<PublicImage>>();
+  const slots = new FairSlots(limits.maxConcurrent, limits.maxRunningPerAddress, limits.maxQueued);
+  const addressWork = new Counts();
+  /** Fetches under way, by URL; a second caller for the same URL waits for the first. */
+  const inFlight = new Map<string, ImageFetch>();
   const results = new Map<ImageResult, number>();
 
   const count = (result: ImageResult) => results.set(result, (results.get(result) ?? 0) + 1);
@@ -137,7 +156,7 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
         if (url !== null) allowed.add(url.href, lifetimeMs);
       }
     },
-    async handle(request) {
+    async handle(request, signal) {
       if (request.method !== "GET") return refuse("invalid", 405, "method-not-allowed", { allow: "GET" });
       const target = parseEmbedUrl(new URL(request.url, "http://localhost").searchParams.get("url") ?? "", policy.ports);
       if (target === null) return refuse("invalid", 400, "invalid-url");
@@ -146,32 +165,73 @@ export function createImageRoute(options: ImageRouteOptions = {}): ImageRoute {
       const cached = cache.get(key);
       if (cached !== undefined) return serve("cached", cached);
       const running = inFlight.get(key);
-      if (running !== undefined) return settle("shared", running);
-      if (!addresses.take(addressKey(request.address))) {
+      if (running !== undefined && !running.controller.signal.aborted) return settle("shared", running, signal);
+
+      const address = addressKey(request.address);
+      // The cap on work in progress comes before the budget, so a refused request spends nothing.
+      if (addressWork.of(address) >= limits.maxInProgressPerAddress) return refuse("in-progress", 429, "too-many-in-progress", { "retry-after": "1" });
+      if (!addresses.take(address)) {
         return refuse("rate-limited", 429, "rate-limited", { "retry-after": String(Math.max(1, Math.ceil(1 / limits.addressRate.perSecond))) });
       }
       if (!slots.hasRoom()) return refuse("busy", 503, "busy", { "retry-after": "1" });
-      const fetching = slots.run(async () => {
-        const image = await read(target, policy);
-        cache.set(key, image, lifetimeMs);
-        return image;
+
+      const controller = new AbortController();
+      const waitLimit = AbortSignal.any([controller.signal, AbortSignal.timeout(limits.queueTimeoutMs)]);
+      addressWork.add(address);
+      const entry: ImageFetch = {
+        controller,
+        waiters: 0,
+        promise: slots.run(
+          address,
+          async () => {
+            const image = await read(target, { ...policy, maxPixels: limits.maxPixels, signal: waitLimit });
+            cache.set(key, image, lifetimeMs);
+            return image;
+          },
+          waitLimit,
+        ),
+      };
+      inFlight.set(key, entry);
+      void entry.promise.catch(() => {}).finally(() => {
+        addressWork.remove(address);
+        if (inFlight.get(key) === entry) inFlight.delete(key);
       });
-      inFlight.set(key, fetching);
-      void fetching.catch(() => {}).finally(() => {
-        if (inFlight.get(key) === fetching) inFlight.delete(key);
-      });
-      return settle("fetched", fetching);
+      return settle("fetched", entry, signal);
     },
   };
 
-  async function settle(result: ImageResult, fetching: Promise<PublicImage>): Promise<ImageAnswer> {
+  /** Waits for `entry` on behalf of one caller. When every caller has gone, the fetch is dropped or aborted. */
+  async function settle(result: ImageResult, entry: ImageFetch, signal: AbortSignal | undefined): Promise<ImageAnswer> {
+    entry.waiters += 1;
+    const leave = () => {
+      entry.waiters -= 1;
+      if (entry.waiters === 0) entry.controller.abort();
+    };
+    if (signal?.aborted) leave();
+    else signal?.addEventListener("abort", leave, { once: true });
     try {
-      return serve(result, await fetching);
+      return serve(result, await entry.promise);
     } catch (error) {
+      if (signal?.aborted) return refuse("cancelled", 499, "cancelled");
+      // The queue deadline, whether it passed in the queue or during the fetch.
+      if (isTimeout(error)) return refuse("busy", 503, "busy", { "retry-after": "1" });
       const code = error instanceof UnfurlError ? error.code : "network";
       return refuse("failed", errorStatus[code] ?? 502, code);
+    } finally {
+      signal?.removeEventListener("abort", leave);
     }
   }
+}
+
+function isTimeout(error: unknown): boolean {
+  return error instanceof DOMException && error.name === "TimeoutError";
+}
+
+/** An image fetch under way, the callers waiting for it, and how to stop it once none are. */
+interface ImageFetch {
+  readonly controller: AbortController;
+  readonly promise: Promise<PublicImage>;
+  waiters: number;
 }
 
 /** Renders the route's counters in the Prometheus text format, for /metrics. */

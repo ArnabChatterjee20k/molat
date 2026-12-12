@@ -8,10 +8,21 @@ export const IMAGE_TYPES: readonly string[] = ["image/png", "image/jpeg", "image
 /** What servers send for those formats, including the common misspelling of JPEG. */
 const ACCEPTED_TYPES: readonly string[] = [...IMAGE_TYPES, "image/jpg", "image/pjpeg"];
 
-/** An image as fetched: its real type, read from its first bytes, and its bytes. */
+/** An image as fetched: its real type, read from its first bytes, its size in pixels, and its bytes. */
 export interface PublicImage {
   readonly contentType: string;
+  readonly width: number;
+  readonly height: number;
   readonly bytes: Uint8Array;
+}
+
+export interface ImageFetchOptions extends FetchPolicy {
+  /** Most pixels (width × height) an image may declare. Default 40 million. */
+  maxPixels?: number;
+  /** Longest side an image may declare. Default 16,384. */
+  maxSide?: number;
+  /** Stops the fetch early, e.g. when nobody waits for it any more. Fails as "timeout". */
+  signal?: AbortSignal;
 }
 
 /**
@@ -19,14 +30,35 @@ export interface PublicImage {
  * upstream Content-Type said, so a page can't pass HTML or SVG off as an image.
  */
 export function imageTypeOf(bytes: Uint8Array): string | null {
-  const startsWith = (offset: number, ...values: number[]) => values.every((value, index) => bytes[offset + index] === value);
-  const ascii = (offset: number, text: string) => startsWith(offset, ...Array.from(text, (char) => char.charCodeAt(0)));
-  if (startsWith(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
-  if (startsWith(0, 0xff, 0xd8, 0xff)) return "image/jpeg";
-  if (ascii(0, "GIF87a") || ascii(0, "GIF89a")) return "image/gif";
-  if (ascii(0, "RIFF") && ascii(8, "WEBP")) return "image/webp";
-  if (ascii(4, "ftypavif") || ascii(4, "ftypavis")) return "image/avif";
+  if (startsWith(bytes, 0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (startsWith(bytes, 0, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (isAscii(bytes, 0, "GIF87a") || isAscii(bytes, 0, "GIF89a")) return "image/gif";
+  if (isAscii(bytes, 0, "RIFF") && isAscii(bytes, 8, "WEBP")) return "image/webp";
+  if (isAscii(bytes, 4, "ftypavif") || isAscii(bytes, 4, "ftypavis")) return "image/avif";
   return null;
+}
+
+/**
+ * The width and height an image declares in its header, or null when the header is missing,
+ * cut short or malformed. Work is bounded: JPEG segments are walked forward only, and the AVIF
+ * box search visits at most 64 boxes on each of four levels.
+ */
+export function imageSizeOf(bytes: Uint8Array, contentType: string): { width: number; height: number } | null {
+  switch (contentType) {
+    case "image/png":
+      // IHDR is the first chunk: width and height, big-endian, at 16 and 20.
+      return isAscii(bytes, 12, "IHDR") ? sized(u32be(bytes, 16), u32be(bytes, 20)) : null;
+    case "image/gif":
+      return sized(u16le(bytes, 6), u16le(bytes, 8));
+    case "image/jpeg":
+      return jpegSize(bytes);
+    case "image/webp":
+      return webpSize(bytes);
+    case "image/avif":
+      return avifSize(bytes);
+    default:
+      return null;
+  }
 }
 
 /**
@@ -46,12 +78,128 @@ export function isProviderImage(url: URL, providers: readonly EmbedProvider[] = 
 }
 
 /**
- * Fetches an image through `fetchPublic`, with the same address checks as every other request.
- * Throws `UnfurlError("unsupported-content")` when the bytes are not PNG, JPEG, GIF, WebP or AVIF.
+ * Fetches an image through `fetchPublic`, with the same address checks as every other request and
+ * its byte cap (`maxBytes`). Throws `UnfurlError`: "unsupported-content" unless the bytes start as
+ * PNG, JPEG, GIF, WebP or AVIF with a readable size; "too-large" past `maxPixels` or `maxSide`.
  */
-export async function fetchImage(url: URL, policy: FetchPolicy = {}): Promise<PublicImage> {
-  const response = await fetchPublic(url, { accept: ACCEPTED_TYPES, as: "bytes" }, policy);
+export async function fetchImage(url: URL, options: ImageFetchOptions = {}): Promise<PublicImage> {
+  const deadline = AbortSignal.timeout(options.timeoutMs ?? 5000);
+  const signal = options.signal === undefined ? deadline : AbortSignal.any([deadline, options.signal]);
+  const response = await fetchPublic(url, { accept: ACCEPTED_TYPES, as: "bytes", signal }, options);
   const contentType = imageTypeOf(response.bytes);
   if (contentType === null) throw new UnfurlError("unsupported-content", "Not a PNG, JPEG, GIF, WebP or AVIF image");
-  return { contentType, bytes: response.bytes };
+  const size = imageSizeOf(response.bytes, contentType);
+  if (size === null) throw new UnfurlError("unsupported-content", "The image's size can't be read");
+  const maxSide = options.maxSide ?? 16_384;
+  if (size.width > maxSide || size.height > maxSide || size.width * size.height > (options.maxPixels ?? 40_000_000)) {
+    throw new UnfurlError("too-large", `The image is ${size.width}×${size.height} pixels`);
+  }
+  return { contentType, ...size, bytes: response.bytes };
+}
+
+function startsWith(bytes: Uint8Array, offset: number, values: readonly number[]): boolean {
+  return values.every((value, index) => bytes[offset + index] === value);
+}
+
+function isAscii(bytes: Uint8Array, offset: number, text: string): boolean {
+  for (let index = 0; index < text.length; index++) if (bytes[offset + index] !== text.charCodeAt(index)) return false;
+  return true;
+}
+
+/** Readers return -1 past the end, which `sized` and the callers treat as unreadable. */
+function u16le(bytes: Uint8Array, at: number): number {
+  return at + 2 <= bytes.length ? bytes[at]! | (bytes[at + 1]! << 8) : -1;
+}
+
+function u16be(bytes: Uint8Array, at: number): number {
+  return at + 2 <= bytes.length ? (bytes[at]! << 8) | bytes[at + 1]! : -1;
+}
+
+function u24le(bytes: Uint8Array, at: number): number {
+  return at + 3 <= bytes.length ? bytes[at]! | (bytes[at + 1]! << 8) | (bytes[at + 2]! << 16) : -1;
+}
+
+function u32be(bytes: Uint8Array, at: number): number {
+  return at + 4 <= bytes.length ? bytes[at]! * 0x1000000 + ((bytes[at + 1]! << 16) | (bytes[at + 2]! << 8) | bytes[at + 3]!) : -1;
+}
+
+/** A size only when both sides are known and positive. */
+function sized(width: number, height: number): { width: number; height: number } | null {
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+/** Walks JPEG segments to the first frame header. Every step moves forward, so this is linear. */
+function jpegSize(bytes: Uint8Array): { width: number; height: number } | null {
+  let at = 2;
+  while (at + 4 <= bytes.length) {
+    if (bytes[at] !== 0xff) return null;
+    const marker = bytes[at + 1]!;
+    if (marker === 0xff) {
+      // A fill byte before the marker.
+      at += 1;
+      continue;
+    }
+    if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      // Markers without a length.
+      at += 2;
+      continue;
+    }
+    // End of image or start of scan before any frame header.
+    if (marker === 0xd9 || marker === 0xda) return null;
+    const length = u16be(bytes, at + 2);
+    if (length < 2) return null;
+    // SOF0–SOF15, except DHT (C4), JPG (C8) and DAC (CC), which share the range.
+    const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+    if (isFrame) return sized(u16be(bytes, at + 7), u16be(bytes, at + 5));
+    at += 2 + length;
+  }
+  return null;
+}
+
+function webpSize(bytes: Uint8Array): { width: number; height: number } | null {
+  if (isAscii(bytes, 12, "VP8 ")) {
+    // Lossy: the key frame's start code, then 14-bit width and height.
+    if (!startsWith(bytes, 23, [0x9d, 0x01, 0x2a]) || bytes.length < 30) return null;
+    return sized(u16le(bytes, 26) & 0x3fff, u16le(bytes, 28) & 0x3fff);
+  }
+  if (isAscii(bytes, 12, "VP8L")) {
+    // Lossless: a signature byte, then width - 1 and height - 1 in 14 bits each.
+    if (bytes[20] !== 0x2f || bytes.length < 25) return null;
+    const bits = (bytes[21]! | (bytes[22]! << 8) | (bytes[23]! << 16) | (bytes[24]! << 24)) >>> 0;
+    return sized((bits & 0x3fff) + 1, ((bits >>> 14) & 0x3fff) + 1);
+  }
+  if (isAscii(bytes, 12, "VP8X")) {
+    // Extended: canvas width - 1 and height - 1 in 24 bits each.
+    const width = u24le(bytes, 24);
+    const height = u24le(bytes, 27);
+    return width < 0 || height < 0 ? null : sized(width + 1, height + 1);
+  }
+  return null;
+}
+
+/** Finds the `ispe` (image spatial extents) property along meta → iprp → ipco → ispe. */
+function avifSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const path = ["meta", "iprp", "ipco", "ispe"];
+  let start = 0;
+  let end = bytes.length;
+  for (const name of path) {
+    let at = start;
+    let content = -1;
+    let contentEnd = -1;
+    for (let visited = 0; visited < 64 && at + 8 <= end; visited++) {
+      const size = u32be(bytes, at);
+      if (size < 8 || at + size > end) return null;
+      if (isAscii(bytes, at + 4, name)) {
+        content = at + 8;
+        contentEnd = at + size;
+        break;
+      }
+      at += size;
+    }
+    if (content < 0) return null;
+    // meta and ispe are full boxes: version and flags take 4 bytes before their content.
+    start = name === "meta" || name === "ispe" ? content + 4 : content;
+    end = contentEnd;
+  }
+  return start + 8 <= end ? sized(u32be(bytes, start), u32be(bytes, start + 4)) : null;
 }
