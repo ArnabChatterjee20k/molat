@@ -230,11 +230,14 @@ const imageLoadConcurrency = 4;
 export const maxImageBytes = 128 * 1024 * 1024;
 /**
  * Work one export spends on images, in the units of `imageWork`. CI runners differ in speed by more than 2x: the
- * slowest format has read from 6.4 to 15.6 ns a unit there (#213, #218), the worst being 9.4 seconds at this budget.
- * So perf.test.ts times the slowest format against a reference workload in the same rounds and scales it to the
- * reference's speed on the slowest runner on record (56 ns a byte, the speed at which a ratio of 0.28 reads 15.6 ns a
- * unit). On CI that ratio read 0.28, 0.27 and 0.22 (#218: 7.3 to 9.4 seconds at this budget, while the runners' own
- * speed varied 1.4x), so the worst reading leaves a 6% margin under the 10 seconds the check fails at.
+ * slowest format has read from 5.0 to 15.6 ns a unit there (#213, #218), the worst being 9.4 seconds at this budget.
+ * So perf.test.ts times every format against a reference workload in the same rounds, takes the median over rounds of
+ * the ratio within each round, and scales the slowest format's ratio to the reference's speed on the slowest runner
+ * on record. That speed, 56 ns a byte, is derived, not measured: no reference ran on that runner, so it is 15.6 ns a
+ * unit (#213) divided by 0.28, the highest ratio read on CI under the earlier fastest-of-rounds method (#218 read
+ * 0.28, 0.27, 0.22 and 0.24). With these two constants the check fails at a ratio of 0.298
+ * (10 s ÷ (600 million × 56 ns)). The per-round median read 0.220 and 0.182 on CI (#218, head 91d3092, two runs) and
+ * 0.182 to 0.192 locally, so the worst reading has 35% headroom under it.
  * Any one PNG `maxPixels` allows fits in it (4096 × 4096 16-bit RGBA Adam7 is about 570 million units), except a strip
  * one pixel wide (604 million at most). It fits two 4000 × 3000 RGBA photos (264 million units each) or eight opaque
  * RGB ones (about 70 million). PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are

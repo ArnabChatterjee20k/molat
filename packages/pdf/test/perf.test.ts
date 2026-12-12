@@ -84,8 +84,9 @@ async function referenceWork(bytes: Uint8Array): Promise<number> {
 }
 
 /**
- * The reference's ns a byte on the slowest CI runner on record: the slowest format read 15.6 ns a unit there (#213),
- * and reads 0.28 references a unit, so 56. The check scales the slowest format to it, so it holds the budget to
+ * The reference's ns a byte on the slowest CI runner on record, derived rather than measured: the slowest format read
+ * 15.6 ns a unit there (#213, no reference was timed on that run), and read at most 0.28 references a unit on CI
+ * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The check scales the slowest format to it, so it holds the budget to
  * 10 seconds on that runner whatever runner the test lands on.
  */
 const slowRunnerReferenceNs = 56;
