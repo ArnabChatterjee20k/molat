@@ -948,6 +948,7 @@ export function replayAroundLater(
   const draft = startDraft(state, actor);
   draft.origin = "restore";
   const mirrors: number[] = [];
+  const undone: ChainLink[] = [];
   const mirrored = new Set<number>();
   for (const link of later) if (link.mirror !== undefined) mirrored.add(link.mirror);
   // Bounded like mapping, for steps that are long and edited many times since.
@@ -958,6 +959,7 @@ export function replayAroundLater(
       for (const op of new Rebase(inverse.value).through(edits.links(inverse.value)).result()) {
         const applied = addOperation(draft, op);
         if (!applied.ok) return conflict(applied.error);
+        undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
         mirrors.push(own[i]!.id);
       }
       if (!edits.moveBefore(inverse.value)) return "unsupported";
@@ -968,12 +970,14 @@ export function replayAroundLater(
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
   if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
-  // The selection before the step follows the later changes, with the edits in the step's blocks
-  // at the positions they now have before the step.
-  const moved = new Map(edits.links().map((link) => [link.id, link]));
-  const chain = later.map((link) => moved.get(link.id) ?? link);
+  // The selection before the step follows the step, the later changes and the inverses just
+  // applied, as mapping carries it. The later edits moved back before the step can't stand in for
+  // the step and its inverses here: text the step put between the point and a later insertion is
+  // gone there, so the two would meet at one offset and the point could land on the wrong side (#220).
   const before = step.selection;
-  const points = before.kind === "text" ? withReplayLimits(mirrored, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(chain).result())) : null;
+  const willReturn = new Set(mirrored);
+  for (const link of own) willReturn.add(link.id);
+  const points = before.kind === "text" ? withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(own).through(later).through(undone).result())) : null;
   const [anchor, head] = points ?? [];
   const selection: Selection | null = before.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : before;
   return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });

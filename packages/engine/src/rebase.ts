@@ -708,9 +708,8 @@ export class LaterTextEdits {
     return new LaterTextEdits(edits);
   }
 
-  /** The edits as a chain, at their current positions; with `ops`, only those in blocks the ops touch. */
-  links(ops?: readonly Operation[]): ChainLink[] {
-    if (!ops) return [...this.byBlock.values()].flat().sort((a, b) => a.id - b.id).map(linkOf);
+  /** The edits in the blocks the ops touch, as a chain at their current positions. */
+  links(ops: readonly Operation[]): ChainLink[] {
     return this.in(blocksTouchedBy(ops), false).map(linkOf);
   }
 
