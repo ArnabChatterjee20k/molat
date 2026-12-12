@@ -2,7 +2,7 @@
 import { isBackendError } from "@molat/backend";
 import type { Doc } from "@molat/engine";
 import { canOpen, type DocumentStoreSubject, type Rule } from "./subject.ts";
-import { ConformanceFailure, describe, expectBackendError, expectThat, settles, succeeds } from "./support.ts";
+import { ConformanceFailure, describe, expectBackendError, expectThat, settles, skipRule, succeeds } from "./support.ts";
 
 type DocumentRule = Rule<DocumentStoreSubject>;
 
@@ -75,12 +75,26 @@ const atomicSave: DocumentRule = {
   },
 };
 
+const saveNeedsDocument: DocumentRule = {
+  id: "save-needs-document",
+  title: "save on a version of a document that doesn't exist rejects with conflict or not-found, and creates nothing",
+  async check(subject, context) {
+    const store = await subject.open("editor");
+    const elsewhere = context.documentId();
+    const { version } = await succeeds(store.save(elsewhere, paragraph("elsewhere"), null), "save", context.timeoutMs);
+    const documentId = context.documentId();
+    await expectBackendError(store.save(documentId, paragraph("x"), version), ["conflict", "not-found"], "a save on a version of a missing document", context.timeoutMs);
+    const after = await succeeds(store.load(documentId), "load", context.timeoutMs);
+    expectThat(after === null, "a save on a version of a missing document created it");
+  },
+};
+
 const createsDrafts: DocumentRule = {
   id: "creates-drafts",
   title: "create stores a new document under a fresh id, which load then returns",
   async check(subject, context) {
     const store = await subject.open("editor");
-    if (!store.create) return;
+    if (!store.create) skipRule("the store has no create");
     const first = await succeeds(store.create(paragraph("draft one")), "create", context.timeoutMs);
     const second = await succeeds(store.create(paragraph("draft two")), "create", context.timeoutMs);
     expectThat(typeof first.documentId === "string" && first.documentId !== "", "create returned no documentId");
@@ -116,19 +130,53 @@ const readOnly: DocumentRule = {
     const loaded = await succeeds(reader.load(documentId), "a reader's load", context.timeoutMs);
     expectThat(loaded?.isReadOnly === true, "a reader's load doesn't say isReadOnly");
     await expectBackendError(reader.save(documentId, paragraph("changed"), version), "forbidden", "a reader's save", context.timeoutMs);
+    const after = await succeeds((await subject.open("editor")).load(documentId), "load", context.timeoutMs);
+    expectThat(
+      after?.version === version && textOf(after.doc) === textOf(paragraph("shared")),
+      "a reader's save was refused with forbidden, but the document changed anyway",
+    );
   },
 };
 
-const unauthorized: DocumentRule = {
-  id: "unauthorized",
-  title: "a client without access gets unauthorized from load and save",
-  appliesTo: (subject) => canOpen(subject, "stranger"),
+const noAccess: DocumentRule = {
+  id: "no-access",
+  title: "a signed-in client without access gets forbidden (or not-found) from load and save, and its save isn't stored",
+  appliesTo: (subject) => canOpen(subject, "outsider"),
   async check(subject, context) {
-    const store = await subject.open("stranger");
-    await expectBackendError(store.load(context.documentId()), "unauthorized", "a stranger's load", context.timeoutMs);
-    await expectBackendError(store.save(context.documentId(), paragraph("x"), null), "unauthorized", "a stranger's save", context.timeoutMs);
+    const store = await subject.open("outsider");
+    const documentId = context.documentId();
+    const refused = ["forbidden", "not-found"] as const;
+    await expectBackendError(store.load(documentId), refused, "load by a signed-in client without access", context.timeoutMs);
+    await expectBackendError(store.save(documentId, paragraph("x"), null), refused, "save by a signed-in client without access", context.timeoutMs);
+    const after = await succeeds((await subject.open("editor")).load(documentId), "load", context.timeoutMs);
+    expectThat(after === null, "a save by a client without access was refused, but the document was stored anyway");
+  },
+};
+
+const signedOut: DocumentRule = {
+  id: "signed-out",
+  title: "a client with no or invalid credentials gets unauthorized from load and save, and its save isn't stored",
+  appliesTo: (subject) => canOpen(subject, "signed-out"),
+  async check(subject, context) {
+    const store = await subject.open("signed-out");
+    const documentId = context.documentId();
+    await expectBackendError(store.load(documentId), "unauthorized", "load with no or invalid credentials", context.timeoutMs);
+    await expectBackendError(store.save(documentId, paragraph("x"), null), "unauthorized", "save with no or invalid credentials", context.timeoutMs);
+    const after = await succeeds((await subject.open("editor")).load(documentId), "load", context.timeoutMs);
+    expectThat(after === null, "a save with no or invalid credentials was refused, but the document was stored anyway");
   },
 };
 
 /** Every DocumentStore rule, in the order the docs list them. */
-export const documentStoreRules: readonly DocumentRule[] = [missing, createOnce, versions, atomicSave, createsDrafts, survivesRestart, readOnly, unauthorized];
+export const documentStoreRules: readonly DocumentRule[] = [
+  missing,
+  createOnce,
+  versions,
+  saveNeedsDocument,
+  atomicSave,
+  createsDrafts,
+  survivesRestart,
+  readOnly,
+  noAccess,
+  signedOut,
+];

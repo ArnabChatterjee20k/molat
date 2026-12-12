@@ -14,24 +14,29 @@ function actorFor(role: Role): Actor {
 
 function accessFor(actor: Actor): Access {
   if (actor.id.startsWith("reader-")) return "read";
-  if (actor.id.startsWith("stranger-")) return "none";
+  if (actor.id.startsWith("outsider-")) return "none";
+  if (actor.id.startsWith("signed-out-")) return "signed-out";
   return "edit";
 }
 
 export function memorySubjects(flaw?: Flaw, options: MemoryBackendOptions = {}) {
   const clock = createManualClock(Date.now());
   const memory = createFlawedMemoryBackend({ ...options, clock, accessFor, maxUpdateBytes }, flaw);
-  const roles: readonly Role[] = ["reader", "stranger"];
+  const roles: readonly Role[] = ["reader", "outsider", "signed-out"];
   const updates: UpdateChannelSubject = {
     open: (documentId, role) => memory.backend({ actor: actorFor(role) }).updates!(documentId),
     roles,
     maxUpdateBytes,
+    // The reference cursor is `<incarnation>:<seq>`, so a test can build one beyond the current position.
+    cursorBeyond: (cursor) => cursor.replace(/:(\d+)$/, (_, seq: string) => `:${Number(seq) + 1000}`),
     restart: () => memory.restart(),
     backup: (documentId) => memory.backup(documentId),
   };
   const presence: PresenceChannelSubject = {
     open: (documentId, actor) => memory.backend({ actor }).presence!(documentId),
+    roles: ["reader"],
     isIdentityVerified: true,
+    displayNameOf: (actor) => actor.id,
     drop: (channel) => memory.drop(channel),
     advanceTime: async (ms) => clock.advance(ms),
   };

@@ -11,44 +11,60 @@ import { memorySubjects } from "./subjects.ts";
 
 type Contract = "updates" | "presence" | "documents";
 
-const caughtBy: readonly [Flaw, Contract, string][] = [
-  ["ack-before-store", "updates", "saved"],
-  ["lost-on-restart", "updates", "survives-restart"],
-  ["duplicate-refused", "updates", "duplicates-and-order"],
-  ["cursor-skips", "updates", "cursor-never-skips"],
-  ["cursor-in-subscribe", "updates", "no-live-cursor"],
-  ["cursor-without-incarnation", "updates", "cursors-checked"],
-  ["restore-keeps-incarnation", "updates", "restore-recovery"],
-  ["compaction-drops-later", "updates", "compaction-keeps-later-updates"],
-  ["compaction-not-atomic", "updates", "compaction-during-load"],
-  ["compact-unchecked", "updates", "compaction-checked"],
-  ["never-online", "updates", "status"],
-  ["close-hangs", "updates", "closed"],
-  ["plain-errors", "updates", "closed"],
-  ["read-only-hidden", "updates", "read-only"],
-  ["unauthorized-as-forbidden", "updates", "unauthorized"],
-  ["oversize-accepted", "updates", "stated-limit"],
-  ["limit-unstated", "updates", "stated-limit"],
-  ["limit-counts-total", "updates", "stated-limit"],
-  ["too-big-as-offline", "updates", "too-big-is-too-large"],
-  ["echoes-self", "presence", "sees-others"],
-  ["publishes-out-of-order", "presence", "latest-wins"],
-  ["actor-from-state", "presence", "identity"],
-  ["name-from-state", "presence", "identity"],
-  ["leave-ignored", "presence", "leaves"],
-  ["never-stale", "presence", "stale-dropped"],
-  ["no-republish", "presence", "republishes"],
-  ["oversize-relayed", "presence", "size-capped"],
-  ["oversize-silently-dropped", "presence", "size-capped"],
-  ["missing-as-empty", "documents", "missing"],
-  ["create-overwrites", "documents", "create-once"],
-  ["ignores-version", "documents", "versions"],
-  ["save-not-atomic", "documents", "atomic-save"],
-  ["document-lost-on-restart", "documents", "survives-restart"],
-  ["load-hides-read-only", "documents", "read-only"],
-  ["create-reuses-id", "documents", "creates-drafts"],
-  ["create-not-stored", "documents", "creates-drafts"],
-  ["unauthorized-as-forbidden", "documents", "unauthorized"],
+/** Each flaw, the rule that must catch it, and a phrase from that rule's failure message for exactly this break. */
+const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
+  ["ack-before-store", "updates", "saved", "was acknowledged, but a loadSince(null) right after it doesn't return it"],
+  ["lost-on-restart", "updates", "survives-restart", "after a crash and restart, acknowledged updates are missing"],
+  ["duplicate-refused", "updates", "duplicates-and-order", "rejected with BackendError: duplicate update"],
+  ["cursor-skips", "updates", "cursor-never-skips", "following cursors from loadSince lost updates"],
+  ["cursor-in-subscribe", "updates", "no-live-cursor", "subscribe passed a cursor with live updates"],
+  ["cursor-without-incarnation", "updates", "cursors-checked", "loadSince with a cursor from another document"],
+  ["beyond-accepted", "updates", "cursors-checked", "loadSince with a cursor beyond the backend's current position"],
+  ["cursor-backwards", "updates", "cursor-forward", "its cursor moved backwards"],
+  ["cursor-skips-rarely", "updates", "cursor-never-skips", "following cursors from loadSince lost updates"],
+  ["send-not-atomic", "updates", "converges", "not the merged document"],
+  ["compaction-overwrites-concurrent", "updates", "compaction-during-load", "updates acknowledged while a compaction ran were lost"],
+  ["offline-after-too-large", "updates", "too-big-is-too-large", "it must report too-large, never offline"],
+  ["restore-keeps-incarnation", "updates", "restore-recovery", "wasn't refused as invalid, so the editor never re-sent"],
+  ["compaction-drops-later", "updates", "compaction-keeps-later-updates", "an update stored after the compaction's cursor was lost"],
+  ["compaction-not-atomic", "updates", "compaction-during-load", "a client that loaded during a compaction ended with"],
+  ["compact-unchecked", "updates", "compaction-checked", "a reader's compact should reject"],
+  ["never-online", "updates", "status", "the channel should come online"],
+  ["close-hangs", "updates", "closed", "send after close did not settle"],
+  ["plain-errors", "updates", "closed", "send after close should reject with a BackendError"],
+  ["read-only-hidden", "updates", "read-only", "a reader's channel should report isReadOnly"],
+  ["no-access-as-unauthorized", "updates", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
+  ["signed-out-as-forbidden", "updates", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
+  ["oversize-accepted", "updates", "stated-limit", "an update over the stated limit should reject"],
+  ["limit-unstated", "updates", "stated-limit", "states no limits.maxUpdateBytes"],
+  ["limit-counts-total", "updates", "stated-limit", "rejected with BackendError: document over the size limit"],
+  ["too-big-as-offline", "updates", "too-big-is-too-large", "was refused with offline, not too-large"],
+  ["echoes-self", "presence", "sees-others", "was listed among its own peers"],
+  // Arriving out of order, the latest state either never lands last, or lands and is then replaced.
+  ["publishes-out-of-order", "presence", "latest-wins", /bob should end with alice's latest state|an older state replaced alice's latest one/],
+  ["actor-from-state", "presence", "identity", "a peer's actor was taken from the state it published"],
+  ["name-from-state", "presence", "identity", "displayName was taken from the state it published"],
+  ["display-name-missing", "presence", "identity", "from the backend's own record"],
+  ["size-in-characters", "presence", "size-capped", "over the cap in UTF-8 bytes (but not in characters)"],
+  ["cap-too-low", "presence", "size-capped", "rejected with BackendError: presence state over the cap"],
+  ["reader-presence-refused", "presence", "readers-publish", "rejected with BackendError: read access only"],
+  ["leave-ignored", "presence", "leaves", "publish(null) should remove alice"],
+  ["never-stale", "presence", "stale-dropped", "a dropped peer should be gone once it is stale"],
+  ["no-republish", "presence", "republishes", "was dropped after"],
+  ["oversize-relayed", "presence", "size-capped", "one byte over the cap should reject"],
+  ["oversize-silently-dropped", "presence", "size-capped", "one byte over the cap should reject"],
+  ["missing-as-empty", "documents", "missing", "load of a missing document returned"],
+  ["create-overwrites", "documents", "create-once", "a second create of the same document"],
+  ["ignores-version", "documents", "versions", "a save on an older version"],
+  ["save-not-atomic", "documents", "atomic-save", "saves on the same version succeeded"],
+  ["document-lost-on-restart", "documents", "survives-restart", "a saved document was lost or changed by a restart"],
+  ["load-hides-read-only", "documents", "read-only", "a reader's load doesn't say isReadOnly"],
+  ["create-reuses-id", "documents", "creates-drafts", "two creates returned the same documentId"],
+  ["create-not-stored", "documents", "creates-drafts", "a created document can't be loaded"],
+  ["no-access-as-unauthorized", "documents", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
+  ["signed-out-as-forbidden", "documents", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
+  ["reader-save-stored", "documents", "read-only", "a reader's save was refused with forbidden, but the document changed anyway"],
+  ["save-creates-missing", "documents", "save-needs-document", "a save on a version of a missing document"],
 ];
 
 const rules: Record<Contract, readonly Rule<never>[]> = {
@@ -58,7 +74,7 @@ const rules: Record<Contract, readonly Rule<never>[]> = {
 };
 
 describe("the conformance kit catches a backend that breaks one rule", () => {
-  for (const [flaw, contract, ruleId] of caughtBy) {
+  for (const [flaw, contract, ruleId, phrase] of caughtBy) {
     it(`${contract} rule ${ruleId} fails a backend with the flaw "${flaw}"`, async () => {
       const rule = rules[contract].find((candidate) => candidate.id === ruleId)!;
       const subject = memorySubjects(flaw)[contract] as never;
@@ -67,12 +83,14 @@ describe("the conformance kit catches a backend that breaks one rule", () => {
         (error: unknown) => error,
       );
       expect(outcome).toBeInstanceOf(ConformanceFailure);
+      // The failure must come from the check meant for this break, not from another assertion of the rule.
+      expect((outcome as Error).message).toMatch(phrase);
     });
   }
 
   it("has a flawed backend for every rule", () => {
     const covered = new Set(caughtBy.map(([, contract, ruleId]) => `${contract}:${ruleId}`));
     const every = (Object.keys(rules) as Contract[]).flatMap((contract) => rules[contract].map((rule) => `${contract}:${rule.id}`));
-    expect(every.filter((rule) => !covered.has(rule) && rule !== "updates:converges")).toEqual([]);
+    expect(every.filter((rule) => !covered.has(rule))).toEqual([]);
   });
 });
