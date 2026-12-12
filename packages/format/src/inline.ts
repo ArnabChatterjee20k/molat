@@ -14,9 +14,17 @@ export function stableJson(value: unknown): string {
   return JSON.stringify(value) ?? "null";
 }
 
+/** Each mark's key, computed once per mark object (marks are never changed after they're made). */
+const markKeys = new WeakMap<Mark, string>();
+
 /** Identifies a mark by type and attrs. */
 export function markKey(mark: Mark): string {
-  return mark.attrs && Object.keys(mark.attrs).length ? `${mark.type} ${stableJson(mark.attrs)}` : mark.type;
+  let key = markKeys.get(mark);
+  if (key === undefined) {
+    key = mark.attrs && Object.keys(mark.attrs).length ? `${mark.type} ${stableJson(mark.attrs)}` : mark.type;
+    markKeys.set(mark, key);
+  }
+  return key;
 }
 
 export function sameMarkSet(a: readonly Mark[] | undefined, b: readonly Mark[] | undefined): boolean {
@@ -29,24 +37,54 @@ export function hasAttrs(attrs: Attrs | undefined): attrs is Attrs {
   return !!attrs && Object.keys(attrs).length > 0;
 }
 
-/** Merges adjacent text runs with the same marks and drops empty runs and duplicate marks. */
+/** A run's marks without duplicates, and their keys sorted, for comparing mark sets. */
+interface MarkSet {
+  marks: Mark[];
+  keys: string[];
+}
+
+const noMarks: MarkSet = { marks: [], keys: [] };
+
+/**
+ * Merges adjacent text runs with the same marks and drops empty runs and duplicate marks.
+ *
+ * Runs that share one marks array (as readers give every run under the same open tags) are keyed
+ * and sorted once, so many short runs under many marks cost time linear in the input.
+ */
 export function normalizeInlines(inlines: readonly Inline[]): Inline[] {
   const result: Inline[] = [];
+  const sets = new Map<readonly Mark[], MarkSet>();
+  const markSetOf = (marks: readonly Mark[] | undefined): MarkSet => {
+    if (!marks || marks.length === 0) return noMarks;
+    let set = sets.get(marks);
+    if (!set) {
+      const unique = uniqueMarks(marks);
+      set = { marks: unique, keys: unique.map(markKey).sort() };
+      sets.set(marks, set);
+    }
+    return set;
+  };
+  let lastSet: MarkSet = noMarks;
   for (const inline of inlines) {
-    const marks = uniqueMarks(inline.marks);
+    const set = markSetOf(inline.marks);
     if (isTextRun(inline)) {
       if (inline.text === "") continue;
       const last = result[result.length - 1];
-      if (last && isTextRun(last) && sameMarkSet(last.marks, marks)) {
+      if (last && isTextRun(last) && sameKeys(lastSet.keys, set.keys)) {
         result[result.length - 1] = withMarks({ text: last.text + inline.text }, last.marks);
         continue;
       }
-      result.push(withMarks({ text: inline.text }, marks));
+      result.push(withMarks({ text: inline.text }, set.marks));
     } else {
-      result.push(withMarks({ type: inline.type, ...(hasAttrs(inline.attrs) ? { attrs: inline.attrs } : {}) }, marks));
+      result.push(withMarks({ type: inline.type, ...(hasAttrs(inline.attrs) ? { attrs: inline.attrs } : {}) }, set.marks));
     }
+    lastSet = set;
   }
   return result;
+}
+
+function sameKeys(left: readonly string[], right: readonly string[]): boolean {
+  return left === right || (left.length === right.length && left.every((key, i) => key === right[i]));
 }
 
 export function uniqueMarks(marks: readonly Mark[] | undefined): Mark[] {

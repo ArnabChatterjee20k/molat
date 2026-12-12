@@ -67,8 +67,8 @@ describe("the Markdown reader grows linearly", () => {
   });
 
   test.each([
-    ["unclosed inline tags", (size: number) => sized("<b>a", size), "too_deep"],
-    ["unclosed then unmatched closing inline tags", (size: number) => sized("<b>", size / 2) + sized("</i>", size / 2), "too_deep"],
+    ["unclosed inline tags", (size: number) => sized("<b>a", size), "ok"],
+    ["unclosed then unmatched closing inline tags", (size: number) => sized("<b>", size / 2) + sized("</i>", size / 2), "ok"],
     ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size - 597), "ok"],
   ])("%s grow linearly from 32 KB to 256 KB", (_, shape, outcome) => {
     expect(growth(shape(32 * 1024), shape(256 * 1024))).toBeLessThan(16);

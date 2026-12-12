@@ -214,16 +214,16 @@ const kb256 = (unit: string): string => unit.repeat(Math.ceil(262_144 / unit.len
 describe("inline HTML, pasted CSS and Word lists read in linear time and within maxDepth", () => {
   // Markdown shapes are timed at 32 KB: micromark alone takes about 400 ms on 256 KB of inline tags.
   // markdown-growth.test.ts reads them at 256 KB and checks the time grows linearly.
-  test("32 KB of unclosed inline tags in one Markdown paragraph is too_deep, read within budget", () => {
+  test("32 KB of unclosed inline tags in one Markdown paragraph reads within budget", () => {
     const { result, ms } = timed(() => fromMarkdown("<b>a".repeat(8_192), schema));
     expect(ms).toBeLessThan(budget);
-    expect(result).toMatchObject({ ok: false, error: { code: "too_deep" } });
+    expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a".repeat(8_192), "bold")]);
   });
 
   test("32 KB of unclosed inline tags then unmatched closing tags reads within budget", () => {
     const { result, ms } = timed(() => fromMarkdown("<b>".repeat(4_096) + "</i>".repeat(4_096), schema));
     expect(ms).toBeLessThan(budget);
-    expect(result).toMatchObject({ ok: false, error: { code: "too_deep" } });
+    expect(result.ok).toBe(true);
   });
 
   test("text after the most open inline tags allowed, with unmatched closing tags between, reads within budget", () => {
@@ -233,9 +233,45 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
     expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a".repeat(6_400), "bold")]);
   });
 
-  test("200 open inline tags read; 201 are too_deep", () => {
-    expect(fromMarkdown(`${"<b>".repeat(200)}a`, schema).ok).toBe(true);
-    expect(fromMarkdown(`${"<b>".repeat(201)}a`, schema)).toMatchObject({ ok: false, error: { code: "too_deep" } });
+  test("past 200 open inline tags, further opens are ignored instead of failing the read", () => {
+    const opens = Array.from({ length: 201 }, (_, i) => `<span data-mark="comment" data-attrs='{"id":"c${i}"}'>`).join("");
+    const result = unwrap(fromMarkdown(`${opens}a`, schema));
+    const marks = (result.blocks[0]!.content as { marks?: { attrs?: { id?: string } }[] }[])[0]!.marks ?? [];
+    expect(marks).toHaveLength(200);
+    expect(marks.some((m) => m.attrs?.id === "c200")).toBe(false);
+  });
+
+  test.each([
+    ["201 void <source> tags", "Video " + "<source src=a.mp4> x ".repeat(201)],
+    ["201 self-closed <u/> tags", "a " + "<u/> b ".repeat(201)],
+    ["201 generics like Array<T>", "Types " + "Array<T> and ".repeat(201)],
+  ])("%s in one paragraph read", (_, markdown) => {
+    expect(fromMarkdown(markdown, schema).ok).toBe(true);
+  });
+
+  test("void and self-closed tags don't open a mark or count toward the cap", () => {
+    const result = unwrap(fromMarkdown(`${"<b>".repeat(199)}<source src=a.mp4><u/>a`, schema));
+    expect(result.blocks[0]!.content).toEqual([t("a", "bold")]);
+  });
+
+  // 199 distinct marks reach every short text run; each run must not re-key and sort all of them.
+  const distinctOpens = (count: number): string =>
+    Array.from({ length: count }, (_, i) => `<span data-mark="comment" data-attrs='{"id":"c${i}"}'>`).join("");
+
+  test("256 KB of short runs under 199 distinct open inline tags reads within budget", () => {
+    const opens = distinctOpens(199);
+    const runs = Math.floor((262_144 - opens.length) / 5);
+    const { result, ms } = timed(() => fromMarkdown(opens + "a</i>".repeat(runs), schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok && result.value.blocks[0]!.content.length).toBe(1);
+  });
+
+  test("256 KB of pasted HTML: short runs under 190 distinct nested marks read within budget", () => {
+    const opens = distinctOpens(190);
+    const runs = Math.floor((262_144 - 7 - opens.length) / 8);
+    const { result, ms } = timed(() => fromHTML(`<p>${opens}${"a<!---->".repeat(runs)}</p>`, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok && result.value.blocks[0]!.content.length).toBe(1);
   });
 
   test.each(["rgb", "rgba", "hsl", "hsla"])("a pasted %s() color with a 256 KB number reads within budget", (fn) => {

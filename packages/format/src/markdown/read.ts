@@ -12,7 +12,7 @@ import { readIdComment } from "../ids.ts";
 import { checkLineNesting, escapeDenseDelimiters } from "./dense.ts";
 import { withLinearEdits } from "./linear-edits.ts";
 import { mergeData } from "./merge-data.ts";
-import { mark, normalizeInlines, uniqueMarks, withMarks } from "../inline.ts";
+import { mark, markKey, normalizeInlines, uniqueMarks, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
 import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
@@ -251,8 +251,20 @@ class MarkdownReader {
     /** The marks of the open tags, without duplicates; rebuilt only when a tag opens or closes. */
     let openTagMarks: Mark[] | undefined;
     const tagMarks = (): Mark[] => (openTagMarks ??= uniqueMarks(tagStack.flatMap((entry) => (entry.mark ? [entry.mark] : []))));
+    /**
+     * The marks of a run: its Markdown marks, then the open tags' marks. Runs under the same marks
+     * share one array, so normalizeInlines keys the set once instead of once per run.
+     */
+    let lastRun: { marksKey: string; tagMarks: Mark[]; all: Mark[] } | undefined;
+    const runMarks = (marks: readonly Mark[]): Mark[] => {
+      const open = tagMarks();
+      if (marks.length === 0) return open;
+      const marksKey = marks.map(markKey).join("\n");
+      if (lastRun?.marksKey !== marksKey || lastRun.tagMarks !== open) lastRun = { marksKey, tagMarks: open, all: [...marks, ...open] };
+      return lastRun.all;
+    };
     const pushText = (text: string, marks: readonly Mark[]): void => {
-      if (atomDepth === 0 && text) content.push(withMarks({ text }, [...marks, ...tagMarks()]));
+      if (atomDepth === 0 && text) content.push(withMarks({ text }, runMarks(marks)));
     };
     const pushImage = (src: string, alt: string | null | undefined, title: string | null | undefined, extra?: Record<string, JsonValue>): void => {
       if (!isSafeImageUrl(src)) return;
@@ -303,9 +315,10 @@ class MarkdownReader {
         const attrs = readDataAttrs(attribs["data-attrs"]);
         content.push(withMarks(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, [...marks, ...tagMarks()]));
         if (!/\/>$/.test(value.trim())) atomDepth = 1;
-      } else if (!/^(p|br|img|hr|input|wbr)$/.test(name)) {
-        // Bounds the close-tag scan and the marks each text gets, as HTML elements are bounded.
-        if (tagStack.length >= maxDepth) throw tooDeep("Inline HTML in the Markdown");
+      } else if (!voidElements.has(name) && !/\/>$/.test(value.trim()) && tagStack.length < maxDepth) {
+        // Void and self-closed tags never hold text, so they don't open. Past maxDepth open tags,
+        // further opens are ignored like unknown tags: that bounds the close-tag scan and the marks
+        // each text gets without failing the whole read.
         tagStack.push({ name, mark: markOfElement(name, attribs) });
         openTagMarks = undefined;
       }
@@ -351,6 +364,9 @@ class MarkdownReader {
     return idPath ? { content: normalizeInlines(content), images, idPath } : { content: normalizeInlines(content), images };
   }
 }
+
+/** HTML elements that never have content, plus `p`, which can't be inline in a paragraph. */
+const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "p", "param", "source", "track", "wbr"]);
 
 function isSeparated(node: PhrasingContent | undefined): boolean {
   if (!node) return false;
