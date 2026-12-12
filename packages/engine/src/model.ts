@@ -1,0 +1,75 @@
+// The Molat document model. Plain JSON data: safe to store, send to an agent, or diff.
+
+/** Stable, unique id of a block. Never reused, never changes when the block moves or is edited. Never starts with "$". */
+export type BlockId = string;
+
+/** Free-form attributes. Values must be JSON. */
+export type Attrs = Readonly<Record<string, JsonValue>>;
+export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
+
+/** Formatting on a span of text, e.g. bold, or link with `{ href }`. */
+export interface Mark {
+  readonly type: string;
+  readonly attrs?: Attrs;
+}
+
+/** A run of text that shares one set of marks. */
+export interface TextRun {
+  readonly text: string;
+  readonly marks?: readonly Mark[];
+}
+
+/** A non-text item inside a line, e.g. mention, emoji, hard break, inline math. Counts as length 1. */
+export interface InlineAtom {
+  readonly type: string;
+  readonly attrs?: Attrs;
+  readonly marks?: readonly Mark[];
+}
+
+export type Inline = TextRun | InlineAtom;
+
+/**
+ * One block in the document tree.
+ * - A text block (paragraph, heading, code block) has `content` and no `children`.
+ * - A container block (list, list item, blockquote, table, table cell) has `children`.
+ * - An atom block (image, horizontal rule, embed) has neither.
+ * The schema says which kind each type is.
+ */
+export interface Block {
+  readonly id: BlockId;
+  readonly type: string;
+  readonly attrs?: Attrs;
+  readonly content?: readonly Inline[];
+  readonly children?: readonly Block[];
+}
+
+export interface Doc {
+  readonly blocks: readonly Block[];
+}
+
+/**
+ * A place in the document: inside a text block, `offset` inline units from its start.
+ * Text counts in UTF-16 code units; each InlineAtom counts as 1.
+ */
+export interface Point {
+  readonly blockId: BlockId;
+  readonly offset: number;
+}
+
+/** What is selected: a text range (anchor is where it started, head where it ends) or whole blocks. */
+export type Selection =
+  | { readonly kind: "text"; readonly anchor: Point; readonly head: Point }
+  | { readonly kind: "blocks"; readonly blockIds: readonly BlockId[] };
+
+/** Who made a change. Used for per-actor undo, presence and provenance. */
+export interface Actor {
+  readonly kind: "user" | "agent" | "system";
+  readonly id: string;
+  /** For agents: the model and the run that made the change. */
+  readonly model?: string;
+  readonly runId?: string;
+}
+
+export function isTextRun(inline: Inline): inline is TextRun {
+  return typeof (inline as TextRun).text === "string";
+}

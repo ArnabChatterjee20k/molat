@@ -1,0 +1,9 @@
+{
+  "name": "@molat/engine",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Molat's document model, operations and commands. No DOM, no UI.",
+  "exports": { ".": "./src/index.ts" },
+  "sideEffects": false
+}
