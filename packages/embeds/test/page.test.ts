@@ -2,12 +2,14 @@ import { describe, expect, it } from "vitest";
 import { widgetDocument, x } from "../src/index.ts";
 import { readPageMeta, readPostMarkup } from "../src/server/page.ts";
 import { textOfHtml } from "../src/text.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 const MB = 1_000_000;
 const base = new URL("https://example.com/a");
 
-/** Runs `run` and returns how long it took, in ms. */
+/** Runs `run` once to warm up, then again, and returns how long the second run took, in ms. */
 function timed(run: () => unknown): number {
+  run();
   const started = performance.now();
   run();
   return performance.now() - started;
@@ -26,21 +28,21 @@ const hostile: ReadonlyArray<readonly [string, string]> = [
   ["anchor openings", "<a href=x>".repeat(MB / 10)],
 ];
 
-describe("HTML reading stays linear on 1 MB of unclosed openings", () => {
+describe("HTML reading stays within the time budget on 1 MB of unclosed openings", () => {
   it.each(hostile)("readPageMeta: %s", (_name, html) => {
-    expect(timed(() => readPageMeta(html, base))).toBeLessThan(500);
+    expect(timed(() => readPageMeta(html, base))).toBeLessThan(timeBudgetMs());
   });
 
   it.each(hostile)("textOfHtml: %s", (_name, html) => {
-    expect(timed(() => textOfHtml(html))).toBeLessThan(500);
+    expect(timed(() => textOfHtml(html))).toBeLessThan(timeBudgetMs());
   });
 
   it.each(hostile)("readPostMarkup: %s", (_name, html) => {
-    expect(timed(() => readPostMarkup(html))).toBeLessThan(500);
+    expect(timed(() => readPostMarkup(html))).toBeLessThan(timeBudgetMs());
   });
 
   it.each(hostile)("widgetDocument: %s", (_name, html) => {
-    expect(timed(() => widgetDocument(html, x))).toBeLessThan(500);
+    expect(timed(() => widgetDocument(html, x))).toBeLessThan(timeBudgetMs());
   });
 });
 

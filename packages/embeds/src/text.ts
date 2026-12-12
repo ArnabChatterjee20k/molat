@@ -32,7 +32,8 @@ export function cleanNumber(value: unknown, max = 100_000): number | undefined {
   return number;
 }
 
-const ENTITIES: Readonly<Record<string, string>> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ndash: "–", hellip: "…" };
+// A Map, not an object: names come from input and must not reach built-in properties.
+const ENTITIES: ReadonlyMap<string, string> = new Map([["amp", "&"], ["lt", "<"], ["gt", ">"], ["quot", '"'], ["apos", "'"], ["nbsp", " "], ["mdash", "—"], ["ndash", "–"], ["hellip", "…"]]);
 
 /** Decodes the HTML character references found in attribute values and text. */
 export function decodeEntities(value: string): string {
@@ -41,7 +42,7 @@ export function decodeEntities(value: string): string {
       const code = ref[1] === "x" || ref[1] === "X" ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
       return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : "";
     }
-    return ENTITIES[ref.toLowerCase()] ?? whole;
+    return ENTITIES.get(ref.toLowerCase()) ?? whole;
   });
 }
 
