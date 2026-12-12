@@ -7,14 +7,16 @@ format: anything that reads or writes the Y.Doc directly (the server, importers,
 
 ```
 Y.Doc
-└── getMap("blocks"): Y.Map<BlockId, Y.Map>     every block, flat, keyed by its id
-    └── <block id>: Y.Map
-        ├── type:    string                     block type, e.g. "paragraph"
-        ├── attrs:   JSON object                all attrs ({} when none)
-        ├── kind:    "text" | "container" | "atom"   written once, never changes
-        ├── parent:  BlockId | null             null = top level
-        ├── order:   string                     fractional order key among siblings
-        └── content: Y.Text                     text blocks only
+├── getMap("blocks"): Y.Map<BlockId, Y.Map>     every block, flat, keyed by its id
+│   └── <block id>: Y.Map
+│       ├── type:     string                    block type, e.g. "paragraph"
+│       ├── attrs:    JSON object               all attrs ({} when none)
+│       ├── kind:     "text" | "container" | "atom"   written once, never changes
+│       ├── parent:   BlockId | null            null = top level
+│       ├── order:    string                    fractional order key among siblings
+│       ├── text:     string                    text blocks only: key of the shared text holding its content
+│       └── boundary: string                    text blocks only: token of its boundary in that text
+└── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
 ```
 
 - **Flat map, not nested types.** A move rewrites two keys of one block (`parent`, `order`), not
@@ -28,10 +30,49 @@ Y.Doc
 - **`kind`** says whether the block has `content` (text), `children` (container) or neither (atom).
   The schema decides kind per type; storing it means the Y.Doc can be read without the schema.
 
-## Text: `content`
+## Text: shared texts and segments
 
-One `Y.Text` per text block. Offsets match Molat offsets exactly: text counts UTF-16 code units
-and each inline atom is one embed, length 1.
+Text blocks do not each have a Y.Text. Their content sits in shared Y.Texts (`texts`), several
+blocks per text, one **segment** per block:
+
+```
+{ block: "p1", boundary: "1.4" }  Hello   { end: true }  { block: "p2", boundary: "2.9" }  world  { end: true }
+└──────── boundary embed ───────┘ content └─ end marker ┘
+```
+
+- A **boundary embed** `{ block, boundary }` starts a block's segment. Everything after it up to
+  the next boundary belongs to that block; end markers inside do not count. The entry's `text`
+  and `boundary` say which boundary is the block's: a boundary whose token is not the one its
+  block's entry names (the block was removed, or removed and re-inserted) shows nowhere.
+  Tokens are `clientID.clock` in base 36, unique per boundary.
+- An **end marker** `{ end: true }` closes a block's content. Typing at the end of a block goes
+  before it; a block inserted after it goes after it. The two never compete for the same spot in
+  Yjs, so concurrent typing at the end of a block never jumps into a block inserted after it.
+- Text before the first boundary of a shared text shows nowhere.
+- Offsets match Molat offsets exactly: text counts UTF-16 code units and each inline atom is one
+  embed, length 1. Boundaries and end markers are not counted.
+
+**Why.** Yjs cannot move text from one Y.Text to another, so with one Y.Text per block a split
+had to copy the tail into the new block and a merge had to copy the merged text. Text typed into
+the tail or the merged block at the same time stayed behind or was lost, and two concurrent
+splits of one block duplicated text. Here a split inserts a boundary and a merge deletes one;
+no text moves, so concurrent typing ends up where its author put it.
+
+| Operation | What it writes in the shared text |
+|---|---|
+| `split_block` in the middle | `{end}` and the new block's boundary at the split offset |
+| `split_block` at the end | the new boundary and `{end}` right after the original's end marker |
+| `merge_block` of the next block | deletes the end marker(s) between the two contents, hidden leftovers between them, and the merged block's boundary |
+| `merge_block` of blocks in different texts, or with a shown block between their segments | copies the text (as before) and clears the merged block's content |
+| `remove_block` | deletes the content and end markers, **keeps the boundary**: text a peer types into the removed block at the same time stays hidden instead of joining the block before it |
+| `insert_block` | a new segment right after the previous sibling's, or before the next sibling's, so merging them later is a boundary deletion |
+
+**Several shared texts.** A remote change makes Yjs walk the whole Y.Text it touched, so one
+Y.Text for the whole document would cost every keystroke a pass over the document. A new text
+block goes into its neighbour's shared text while that has fewer than `textCapacity` segments
+(default 128, a `bindYDoc` option); otherwise into a new one, created under a fresh key in
+`texts` (keys are tokens too, so replicas never create the same key). A split in the middle of a
+block always stays in its text. Moving a block never touches its text.
 
 - **Marks are formatting attributes.** Key = mark type, value = the mark's attrs, or `true` when it
   has none. So a second mark of the same type replaces the first (links, bold).
@@ -52,7 +93,12 @@ and each inline atom is one embed, length 1.
 
 ## Order keys
 
-Siblings sort by `order` (plain string comparison), then by block id when two keys are equal.
+Siblings sort by `order` (plain string comparison). Equal keys are ordered by where the blocks'
+segments are (shared text key, then position in it); blocks without a segment come after, by id.
+A block split off another **takes the original's key**, so blocks split from one block sort by
+their text and stay in reading order however their splits interleave (two people pressing Enter
+in one paragraph at once). A split at the end of a block whose shared text is full puts the new,
+empty block in a new text with a key of its own instead.
 Keys are base-62 strings with a length-prefixed integer part and an optional fraction
 (`src/order-key.ts`, our own, ~100 lines): appending or prepending only bumps the integer (4
 characters cover millions of appends), and there is always a key between two different keys.
@@ -92,17 +138,26 @@ gets `set_block` plus a full text replace for that block.
   changes come out as `insert_block` (a new subtree in one op), `move_block` (with `from`),
   `remove_block` and `set_block` (with `previous`); text changes as `insert_inline`,
   `remove_inline`, `add_mark` and `remove_mark`. A remote `split_block` or `merge_block` arrives as
-  the equivalent insert/remove plus text ops.
+  the equivalent insert/remove plus text ops. Each shared text's delta is mapped onto its
+  segments; text that a boundary change hands from one block to another comes out as a removal
+  from one and an insertion into the other. A shown text block whose segment itself changed (its
+  entry names a new boundary, after two replicas re-inserted the same id) is removed and
+  inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
   the last value it saw until the new one arrives.
 
 ## Known limits of this layout
 
-- `split_block` copies the tail into a new block and deletes it from the original. Text typed into
-  that tail concurrently stays in the original block; two concurrent splits of one block duplicate
-  the text after the later offset.
-- `merge_block` copies the merged block's text; text typed into it concurrently is lost with it.
+- A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
+  other from elsewhere) copies the text, so text typed into the merged block at the same time is
+  lost with it. Within one shared text nothing is copied.
+- A merge that deletes the boundary of a removed block lying between the two segments reveals
+  text a third replica typed into that removed block at the same time, in the merged block.
+- Removed blocks leave their boundary embed behind (one item per removed text block).
+- A split-off block shares the original's key, so a concurrent insert between them makes the next
+  local insert re-key that run; if a peer splits one of them at the same time, its new block can
+  sort by key rather than by text.
 - Concurrent inserts at one spot from two replicas interleave by block id, not by author.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
