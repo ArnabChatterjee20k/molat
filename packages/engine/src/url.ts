@@ -1,5 +1,9 @@
 // Which URLs a document may turn into live links and images. Shared by every reader, writer and
 // renderer so they all accept the same set. DOM-free.
+//
+// Pass the exact string the browser will parse as the href or src: decode Markdown and HTML
+// character references first ("javascript&#58;" looks relative until decoded). Writers must still
+// escape the URL for the attribute they put it in.
 
 const LINK_SCHEMES = new Set(["http", "https", "mailto", "tel"]);
 const IMAGE_SCHEMES = new Set(["http", "https", "blob"]);
