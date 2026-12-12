@@ -24,7 +24,13 @@ export type PdfImage =
       readonly width: number;
       readonly height: number;
       readonly components: 1 | 3;
+      /** Bits per sample; below 8, each row is packed and padded to a whole byte. */
+      readonly bitsPerComponent: 1 | 2 | 4 | 8;
+      /** Samples, row by row: gray or RGB values, or palette indices when `palette` is set. */
       readonly samples: Uint8Array;
+      /** RGB triples for an indexed image, padded to 2^bitsPerComponent entries. */
+      readonly palette: Uint8Array | null;
+      /** One 8-bit alpha value per pixel, or null when the image is opaque. */
       readonly alpha: Uint8Array | null;
     };
 
@@ -54,30 +60,87 @@ export function fromDataUrl(src: string): ImageBytes | null {
  */
 export const maxPixels = 16_777_216;
 
+/**
+ * The largest JPEG embedded, in pixels: 2^26, room for a 50-megapixel camera photo. JPEGs aren't decoded here, but
+ * whoever opens the PDF decodes them, so a header claiming more is drawn as a placeholder.
+ */
+export const maxJpegPixels = 67_108_864;
+
+/**
+ * The most a PNG's image data may expand: 1,000 times its file size. Real images expand well under 100 times
+ * (a 4K screenshot about 25 times); only near-uniform data comes close to zlib's limit of about 1,032.
+ */
+export const maxPngExpansion = 1000;
+
 /** What an image file says about itself, read without decoding it. */
 export interface ImageHeader {
   readonly kind: "png" | "jpeg";
   readonly width: number;
   readonly height: number;
+  /** Bytes the PNG's image data inflates to; 0 for a JPEG. */
+  readonly inflatedBytes: number;
+  /** Estimated cost of decoding and writing the image, in work units (see `imageWork`); 0 for a JPEG. */
+  readonly work: number;
 }
 
-/** Reads a PNG's IHDR or a JPEG's frame header, by signature (the MIME type is not trusted). Null for anything else. */
+/**
+ * The work, in units, that decoding and writing one PNG costs beyond its pixels: reading the file, one inflate and
+ * up to two deflate stream round trips. Measured at about 3 ms on the CI machine, the time of this many units.
+ */
+export const imageWorkPerImage = 262_144;
+
+/**
+ * Estimated work, in units, to decode a PNG and write it to the PDF, from its header alone. A unit is roughly one
+ * byte through the slowest stage, calibrated so every format costs at most about the same time per unit:
+ * - the inflated rows, counted twice for Adam7, whose pixels are scattered back one by one;
+ * - each byte written (samples and alpha) counts 4, since deflating it is the slowest step and slowest of all on
+ *   low-entropy data such as expanded 1-bit images;
+ * - plus `imageWorkPerImage` for the fixed cost of any image.
+ */
+export function imageWork(png: { width: number; height: number; depth: number; colorType: number; interlace: number; hasTransparency: boolean }): number {
+  const { width, height, depth, colorType, interlace, hasTransparency } = png;
+  const channels = pngChannels.get(colorType) ?? 4;
+  const rows = pngRowBytes(width, height, channels * depth, interlace);
+  const pixels = width * height;
+  const isPacked = colorType === 3 || (colorType === 0 && depth < 8 && !hasTransparency);
+  const hasAlpha = colorType === 4 || colorType === 6 || hasTransparency;
+  const written = (isPacked ? height * Math.ceil((width * depth) / 8) : pixels * (colorType === 0 || colorType === 4 ? 1 : 3)) + (hasAlpha ? pixels : 0);
+  return rows * (interlace === 1 ? 2 : 1) + written * 4 + imageWorkPerImage;
+}
+
+/** Bytes a PNG's image data inflates to: per row, one filter byte plus the packed samples, pass by pass for Adam7. */
+function pngRowBytes(width: number, height: number, bitsPerPixel: number, interlace: number): number {
+  if (interlace !== 1) return height * (1 + Math.ceil((width * bitsPerPixel) / 8));
+  let total = 0;
+  for (const pass of adam7Passes) {
+    const { width: passWidth, height: passHeight } = passSize(pass, width, height);
+    if (passWidth > 0 && passHeight > 0) total += passHeight * (1 + Math.ceil((passWidth * bitsPerPixel) / 8));
+  }
+  return total;
+}
+
+/**
+ * Reads a PNG's chunks or a JPEG's frame header, by signature (the MIME type is not trusted), without decoding.
+ * Null for anything else, or a file that can't be valid: a PNG without IHDR first and once, without a palette it
+ * needs, or a JPEG without image data after its frame header.
+ */
 export function readImageHeader(bytes: Uint8Array): ImageHeader | null {
   try {
     if (isPng(bytes)) {
-      // IHDR is always the first chunk: length 13, then width, height, depth, color type, …, interlace.
-      if (bytes.length < 33 || String.fromCharCode(...bytes.subarray(12, 16)) !== "IHDR") return null;
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const width = view.getUint32(16);
-      const height = view.getUint32(20);
-      const depth = bytes[24]!;
-      const colorType = bytes[25]!;
-      if (!width || !height || !pngChannels.has(colorType) || ![1, 2, 4, 8, 16].includes(depth)) return null;
-      return { kind: "png", width, height };
+      const png = readPng(bytes);
+      if (!png) return null;
+      const hasTransparency = png.transparency !== null;
+      return {
+        kind: "png",
+        width: png.width,
+        height: png.height,
+        inflatedBytes: pngRowBytes(png.width, png.height, png.channels * png.depth, png.interlace),
+        work: imageWork({ ...png, hasTransparency }),
+      };
     }
     if (isJpeg(bytes)) {
       const jpeg = readJpeg(bytes);
-      return jpeg && { kind: "jpeg", width: jpeg.width, height: jpeg.height };
+      return jpeg && { kind: "jpeg", width: jpeg.width, height: jpeg.height, inflatedBytes: 0, work: 0 };
     }
   } catch {
     return null;
@@ -126,6 +189,7 @@ function readJpeg(bytes: Uint8Array): PdfImage | null {
       const width = view.getUint16(offset + 7);
       const components = bytes[offset + 9];
       if (!width || !height || (components !== 1 && components !== 3 && components !== 4)) return null;
+      if (!hasScanData(bytes, view, offset + 2 + length)) return null;
       return { kind: "jpeg", width, height, bytes, components, isInverted: components === 4 && isAdobe };
     }
     offset += 2 + length;
@@ -133,7 +197,38 @@ function readJpeg(bytes: Uint8Array): PdfImage | null {
   return null;
 }
 
-async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
+/** Whether a start-of-scan segment follows, with at least one byte of entropy-coded data after it. */
+function hasScanData(bytes: Uint8Array, view: DataView, start: number): boolean {
+  let offset = start;
+  while (offset + 4 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return false;
+    const marker = bytes[offset + 1]!;
+    if (marker === 0xff) {
+      offset++;
+      continue;
+    }
+    if (marker === 0xd9) return false;
+    const length = view.getUint16(offset + 2);
+    if (marker === 0xda) return offset + 2 + length < bytes.length;
+    offset += 2 + length;
+  }
+  return false;
+}
+
+interface PngChunks {
+  readonly width: number;
+  readonly height: number;
+  readonly depth: number;
+  readonly colorType: number;
+  readonly interlace: number;
+  readonly channels: number;
+  readonly palette: Uint8Array | null;
+  readonly transparency: Uint8Array | null;
+  readonly data: Uint8Array[];
+}
+
+/** Walks a PNG's chunks once, without copying them. IHDR must come first and only once; IDAT data is collected. */
+function readPng(bytes: Uint8Array): PngChunks | null {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 8;
   let width = 0;
@@ -148,9 +243,10 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
     const length = view.getUint32(offset);
     const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
     const body = bytes.subarray(offset + 8, offset + 8 + length);
-    // IHDR comes first and only once, so the decoded size is the size readImageHeader reported and was budgeted for.
+    // IHDR comes first and only once, so the decoded size is the size that was read up front and budgeted for.
     if ((offset === 8) !== (type === "IHDR")) return null;
     if (type === "IHDR") {
+      if (length < 13) return null;
       width = view.getUint32(offset + 8);
       height = view.getUint32(offset + 12);
       depth = body[8]!;
@@ -163,24 +259,25 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
     offset += 12 + length;
   }
   const channels = pngChannels.get(colorType);
-  if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth) || (colorType === 3 && !palette)) return null;
-  if (width * height > maxPixels) return null;
+  if (!width || !height || !channels || ![1, 2, 4, 8, 16].includes(depth) || (colorType === 3 && (!palette || depth === 16))) return null;
+  return { width, height, depth, colorType, interlace, channels, palette, transparency, data };
+}
 
-  // Exactly what the image data inflates to: each row is one filter byte plus the packed samples.
-  const bitsPerPixel = channels * depth;
-  const expected =
-    interlace === 1
-      ? adam7Passes.reduce((sum, pass) => {
-          const { width: passWidth, height: passHeight } = passSize(pass, width, height);
-          return passWidth > 0 && passHeight > 0 ? sum + passHeight * (1 + Math.ceil((passWidth * bitsPerPixel) / 8)) : sum;
-        }, 0)
-      : height * (1 + Math.ceil((width * bitsPerPixel) / 8));
+async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
+  const png = readPng(bytes);
+  if (!png) return null;
+  const { width, height, depth, colorType, interlace, channels, transparency, data } = png;
+  if (width * height > maxPixels) return null;
+  const expected = pngRowBytes(width, height, channels * depth, interlace);
+  if (expected > maxPngExpansion * bytes.length) return null;
   const raw = await inflate(concat(data), expected);
   if (!raw) return null;
   const pixels = interlace === 1 ? deinterlace(raw, width, height, channels, depth) : unfilter(raw, width, height, channels, depth);
   if (!pixels) return null;
 
-  const isColor = colorType === 2 || colorType === 6 || colorType === 3;
+  if (colorType === 3 || (colorType === 0 && depth < 8 && !transparency)) return packedImage(png, pixels);
+
+  const isColor = colorType === 2 || colorType === 6;
   const components = isColor ? 3 : 1;
   const samples = new Uint8Array(width * height * components);
   let alpha: Uint8Array | null = colorType === 4 || colorType === 6 || transparency ? new Uint8Array(width * height).fill(255) : null;
@@ -227,31 +324,82 @@ async function decodePng(bytes: Uint8Array): Promise<PdfImage | null> {
         }
       }
     }
-  } else for (let y = 0; y < height; y++) {
-    const row = pixels[y]!;
-    for (let x = 0; x < width; x++) {
-      const pixel = y * width + x;
-      if (colorType === 3) {
-        const index = sample(row, x);
-        samples[pixel * 3] = palette![index * 3] ?? 0;
-        samples[pixel * 3 + 1] = palette![index * 3 + 1] ?? 0;
-        samples[pixel * 3 + 2] = palette![index * 3 + 2] ?? 0;
-        if (alpha) alpha[pixel] = transparency![index] ?? 255;
-      } else if (colorType === 0) {
-        samples[pixel] = Math.round(sample(row, x) * scale);
-        if (alpha && fullKey(row, x) === keyOf(0)) alpha[pixel] = 0;
+  } else {
+    // Sub-byte gray with a color key, and color keys. Each row is first unpacked to one byte per sample (the high byte
+    // of a 16-bit sample), then mapped through lookup tables, so the work per pixel is a few array reads.
+    const unpacked = new Uint8Array(width * channels);
+    const levels = new Uint8Array(256).map((_, value) => Math.round(Math.min(value * scale, 255)));
+    const keys = [keyOf(0), keyOf(1), keyOf(2)];
+    for (let y = 0; y < height; y++) {
+      const row = pixels[y]!;
+      unpackRow(row, unpacked, width * channels, depth);
+      const base = y * width;
+      if (colorType === 0) {
+        for (let x = 0; x < width; x++) {
+          samples[base + x] = levels[unpacked[x]!]!;
+          if (alpha && fullKey(row, x) === keys[0]) alpha[base + x] = 0;
+        }
       } else if (colorType === 4) {
-        samples[pixel] = sample(row, x * 2);
-        alpha![pixel] = sample(row, x * 2 + 1);
+        for (let x = 0; x < width; x++) {
+          samples[base + x] = unpacked[x * 2]!;
+          alpha![base + x] = unpacked[x * 2 + 1]!;
+        }
       } else {
-        for (let c = 0; c < 3; c++) samples[pixel * 3 + c] = sample(row, x * channels + c);
-        if (colorType === 6) alpha![pixel] = sample(row, x * 4 + 3);
-        else if (alpha && [0, 1, 2].every((c) => fullKey(row, x * 3 + c) === keyOf(c))) alpha[pixel] = 0;
+        for (let x = 0; x < width; x++) {
+          const from = x * channels;
+          const to = (base + x) * 3;
+          samples[to] = unpacked[from]!;
+          samples[to + 1] = unpacked[from + 1]!;
+          samples[to + 2] = unpacked[from + 2]!;
+          if (colorType === 6) alpha![base + x] = unpacked[from + 3]!;
+          else if (alpha && fullKey(row, from) === keys[0] && fullKey(row, from + 1) === keys[1] && fullKey(row, from + 2) === keys[2]) alpha[base + x] = 0;
+        }
       }
     }
   }
   if (alpha && isOpaque(alpha)) alpha = null;
-  return { kind: "pixels", width, height, components, samples, alpha };
+  return { kind: "pixels", width, height, components, bitsPerComponent: 8, samples, palette: null, alpha };
+}
+
+/**
+ * Indexed images and sub-byte gray without a color key, written packed as the PNG has them: no expansion to 8 bits,
+ * so far less to deflate. Only a palette's transparency is spread out, to one alpha byte per pixel.
+ */
+function packedImage(png: PngChunks, rows: readonly Uint8Array[]): PdfImage {
+  const { width, height, depth, palette, transparency } = png;
+  const stride = Math.ceil((width * depth) / 8);
+  const samples = new Uint8Array(stride * height);
+  for (let y = 0; y < height; y++) samples.set(rows[y]!.subarray(0, stride), y * stride);
+  let colors: Uint8Array | null = null;
+  let alpha: Uint8Array | null = null;
+  if (palette) {
+    // Every index the samples can hold gets an entry, black when the palette is shorter.
+    colors = new Uint8Array(3 << depth);
+    colors.set(palette.subarray(0, Math.min(palette.length - (palette.length % 3), colors.length)));
+    if (transparency) {
+      const table = new Uint8Array(256).fill(255);
+      table.set(transparency.subarray(0, 256));
+      alpha = new Uint8Array(width * height);
+      const indices = new Uint8Array(width);
+      for (let y = 0; y < height; y++) {
+        unpackRow(rows[y]!, indices, width, depth);
+        for (let x = 0; x < width; x++) alpha[y * width + x] = table[indices[x]!]!;
+      }
+      if (isOpaque(alpha)) alpha = null;
+    }
+  }
+  return { kind: "pixels", width, height, components: 1, bitsPerComponent: depth as 1 | 2 | 4 | 8, samples, palette: colors, alpha };
+}
+
+/** One byte per sample: sub-byte samples spread out (high bits first), 16-bit samples cut to their high byte. */
+function unpackRow(row: Uint8Array, out: Uint8Array, count: number, depth: number): void {
+  if (depth === 8) out.set(row.subarray(0, count));
+  else if (depth === 16) for (let i = 0; i < count; i++) out[i] = row[i * 2]!;
+  else {
+    const perByte = 8 / depth;
+    const mask = (1 << depth) - 1;
+    for (let i = 0; i < count; i++) out[i] = (row[(i / perByte) | 0]! >> (8 - depth * ((i % perByte) + 1))) & mask;
+  }
 }
 
 function isOpaque(alpha: Uint8Array): boolean {
@@ -336,17 +484,22 @@ function deinterlace(raw: Uint8Array, width: number, height: number, channels: n
     at += passHeight * (1 + Math.ceil((passWidth * bitsPerPixel) / 8));
     for (let py = 0; py < passHeight; py++) {
       const target = rows[y0 + py * dy]!;
-      for (let px = 0; px < passWidth; px++) copyBits(passRows[py]!, px * bitsPerPixel, target, (x0 + px * dx) * bitsPerPixel, bitsPerPixel);
+      const source = passRows[py]!;
+      if (bitsPerPixel % 8 === 0) {
+        // Whole-byte pixels (8- and 16-bit samples): copy bytes directly, with no view per pixel.
+        const bytesPerPixel = bitsPerPixel / 8;
+        const step = dx * bytesPerPixel;
+        for (let px = 0, from = 0, to = x0 * bytesPerPixel; px < passWidth; px++, to += step) {
+          for (let b = 0; b < bytesPerPixel; b++) target[to + b] = source[from++]!;
+        }
+      } else for (let px = 0; px < passWidth; px++) copyBits(source, px * bitsPerPixel, target, (x0 + px * dx) * bitsPerPixel, bitsPerPixel);
     }
   }
   return rows;
 }
 
+/** Copies a sub-byte pixel (1-, 2- or 4-bit gray or palette) bit by bit. */
 function copyBits(from: Uint8Array, fromBit: number, to: Uint8Array, toBit: number, count: number): void {
-  if (fromBit % 8 === 0 && toBit % 8 === 0 && count % 8 === 0) {
-    to.set(from.subarray(fromBit / 8, (fromBit + count) / 8), toBit / 8);
-    return;
-  }
   for (let i = 0; i < count; i++) {
     const bit = (from[(fromBit + i) >> 3]! >> (7 - ((fromBit + i) & 7))) & 1;
     const index = (toBit + i) >> 3;

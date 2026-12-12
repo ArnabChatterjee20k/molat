@@ -222,7 +222,7 @@ function paintOps(paint: Paint, top: number, pageHeight: number): string {
 }
 
 /** A one-pixel image in the placeholder fill color, drawn where an image's data couldn't be read. */
-const unreadableImage: PdfImage = { kind: "pixels", width: 1, height: 1, components: 1, samples: Uint8Array.of(0xf3), alpha: null };
+const unreadableImage: PdfImage = { kind: "pixels", width: 1, height: 1, components: 1, bitsPerComponent: 8, samples: Uint8Array.of(0xf3), palette: null, alpha: null };
 
 /** Decodes and writes each image in turn, so only one decoded image is in memory at a time. */
 async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnreadable: DocumentInput["onImageUnreadable"]): Promise<number[]> {
@@ -234,7 +234,7 @@ async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnr
       onUnreadable?.(index);
     }
     const id = file.allocate();
-    const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent 8`;
+    const size = ` /Type /XObject /Subtype /Image /Width ${image.width} /Height ${image.height} /BitsPerComponent ${image.kind === "pixels" ? image.bitsPerComponent : 8}`;
     if (image.kind === "jpeg") {
       const space = image.components === 1 ? "/DeviceGray" : image.components === 3 ? "/DeviceRGB" : "/DeviceCMYK";
       const decode = image.isInverted ? " /Decode [1 0 1 0 1 0 1 0]" : "";
@@ -250,7 +250,11 @@ async function writeImages(file: PdfFile, images: DocumentInput["images"], onUnr
         );
         mask = ` /SMask ${ref(maskId)}`;
       }
-      const space = image.components === 1 ? "/DeviceGray" : "/DeviceRGB";
+      const space = image.palette
+        ? `[/Indexed /DeviceRGB ${image.palette.length / 3 - 1} <${[...image.palette].map((byte) => byte.toString(16).padStart(2, "0")).join("")}>]`
+        : image.components === 1
+          ? "/DeviceGray"
+          : "/DeviceRGB";
       file.setStream(id, `${size} /ColorSpace ${space}${mask} /Filter /FlateDecode`, await deflate(image.samples));
     }
     ids.push(id);

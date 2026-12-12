@@ -4,7 +4,8 @@ export {
   lineCost,
   maxBlockDepth,
   maxImageBytes,
-  maxImagePixels,
+  maxImageWork,
+  maxImages,
   maxTextLength,
   pageSizes,
   PdfExportError,
@@ -15,4 +16,4 @@ export {
 export type { ImageSkipReason } from "./layout/blocks.ts";
 export type { PdfFonts } from "./fonts/faces.ts";
 export { PdfFontError } from "./fonts/truetype.ts";
-export { maxPixels, type ImageBytes } from "./image.ts";
+export { imageWork, imageWorkPerImage, maxJpegPixels, maxPixels, maxPngExpansion, type ImageBytes } from "./image.ts";

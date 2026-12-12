@@ -2,7 +2,7 @@
 import type { Block, Doc } from "@molat/engine";
 import { isSafeImageUrl } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
-import { decodeImage, fromDataUrl, maxPixels, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
+import { decodeImage, fromDataUrl, maxJpegPixels, maxPixels, maxPngExpansion, readImageHeader, type ImageBytes, type PdfImage } from "./image.ts";
 import { layoutBlocks, type Fragment, type ImageSkipReason, type PlacedImageSource } from "./layout/blocks.ts";
 import { inlineText, layoutLines, plainText } from "./layout/lines.ts";
 import { colors } from "./layout/paint.ts";
@@ -52,7 +52,7 @@ export interface PdfExportOptions {
   /**
    * Called once for each image `src` drawn as a placeholder box (with its alt text, tagged as a Figure) instead of
    * the image: unsafe or missing source, not loaded, not PNG or JPEG, a PNG over `maxPixels`, past the export's
-   * `maxImagePixels`, or data that turned out unreadable while writing.
+   * work budget (`maxImageWork`) or image count (`maxImages`), or data that turned out unreadable while writing.
    */
   readonly onImageSkipped?: (image: SkippedImage) => void;
 }
@@ -229,10 +229,13 @@ const imageLoadConcurrency = 4;
 /** Image file bytes one export loads, in total; past it the export fails with `too_large`. */
 export const maxImageBytes = 128 * 1024 * 1024;
 /**
- * PNG pixels one export decodes, in total: fifty 4K screenshots, about a minute of decoding at most.
- * PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs aren't decoded and don't count.
+ * Work one export spends on images, in the units of `imageWork`: about 10 seconds on the CI machine for the costliest
+ * mix of formats and content (see the calibration in perf.test.ts). PNGs past it are drawn as placeholders and
+ * reported with `over_budget`. JPEGs are copied as they are, so they cost nothing here.
  */
-export const maxImagePixels = 50 * 3840 * 2160;
+export const maxImageWork = 1_000_000_000;
+/** Images embedded in one export, PNG and JPEG together; the rest are placeholders reported with `over_budget`. */
+export const maxImages = 2000;
 
 /** An image block drawn as a placeholder, as `onImageSkipped` reports it. */
 export interface SkippedImage {
@@ -295,7 +298,7 @@ async function loadImages(
 
   const decoders: LoadedImages["decoders"] = [];
   const embedded: string[] = [];
-  let pngPixels = 0;
+  let work = 0;
   for (const [index, src] of safe.entries()) {
     const bytes = loaded[index]?.bytes;
     if (!bytes) {
@@ -308,18 +311,18 @@ async function loadImages(
       continue;
     }
     const size = { width: header.width, height: header.height };
-    if (header.kind === "png") {
-      const pixels = header.width * header.height;
-      if (pixels > maxPixels) {
-        skip(src, "too_large", size);
-        continue;
-      }
-      if (pngPixels + pixels > maxImagePixels) {
-        skip(src, "over_budget", size);
-        continue;
-      }
-      pngPixels += pixels;
+    const pixels = header.width * header.height;
+    // Too large: more pixels than we decode (PNG) or than a reader should be asked to (JPEG), or a PNG whose data
+    // expands more than real images do, which only near-uniform filler reaches.
+    if (header.kind === "png" ? pixels > maxPixels || header.inflatedBytes > maxPngExpansion * bytes.length : pixels > maxJpegPixels) {
+      skip(src, "too_large", size);
+      continue;
     }
+    if (decoders.length >= maxImages || work + header.work > maxImageWork) {
+      skip(src, "over_budget", size);
+      continue;
+    }
+    work += header.work;
     sources.set(src, { kind: "embedded", index: decoders.length, ...size });
     decoders.push(() => decodeImage(bytes));
     embedded.push(src);

@@ -4,10 +4,11 @@ import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { Block, Inline } from "@molat/engine";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { exportPdf, type SkippedImage } from "../src/index.ts";
+import { exportPdf, maxImages, type SkippedImage } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
-import { decodeImage, fromDataUrl } from "../src/image.ts";
+import { decodeImage, fromDataUrl, imageWorkPerImage, readImageHeader } from "../src/image.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
+import { jpegBytes } from "./images.ts";
 import { doc, image, li, p, quote, text, ul } from "./kit.ts";
 import { pageContents } from "./read-pdf.ts";
 
@@ -38,8 +39,8 @@ const nestedLists = (levels: number): Block => {
   return block;
 };
 
-/** A PNG of the given size whose image data is `rows` bytes of zeros (each zero row is filter 0, all black). */
-function zeroPng(width: number, height: number, colorType: number, depth: number, rows: number, interlace = 0): Uint8Array {
+/** A PNG file with the given header fields and IDAT bytes as they are. */
+function pngFile(width: number, height: number, colorType: number, depth: number, idat: Uint8Array, interlace = 0): Uint8Array {
   const chunk = (type: string, data: Uint8Array) => {
     const out = new Uint8Array(12 + data.length);
     new DataView(out.buffer).setUint32(0, data.length);
@@ -51,7 +52,8 @@ function zeroPng(width: number, height: number, colorType: number, depth: number
   new DataView(ihdr.buffer).setUint32(0, width);
   new DataView(ihdr.buffer).setUint32(4, height);
   ihdr.set([depth, colorType, 0, 0, interlace], 8);
-  const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", new Uint8Array(deflateSync(new Uint8Array(rows)))), chunk("IEND", new Uint8Array())];
+  const palette = colorType === 3 ? [chunk("PLTE", new Uint8Array(768).map((_, i) => i))] : [];
+  const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", ihdr), ...palette, chunk("IDAT", idat), chunk("IEND", new Uint8Array())];
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let at = 0;
   for (const part of parts) {
@@ -59,6 +61,56 @@ function zeroPng(width: number, height: number, colorType: number, depth: number
     at += part.length;
   }
   return out;
+}
+
+/** A PNG whose `rows` bytes of image data are all zero: each row filter 0, all black. Compresses about 1,000 times. */
+const zeroPng = (width: number, height: number, colorType: number, depth: number, rows: number, interlace = 0) =>
+  pngFile(width, height, colorType, depth, new Uint8Array(deflateSync(new Uint8Array(rows))), interlace);
+
+const channelsOf = (colorType: number) => ({ 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 })[colorType as 0 | 2 | 3 | 4 | 6];
+
+const adam7 = [
+  [0, 0, 8, 8],
+  [4, 0, 8, 8],
+  [0, 4, 4, 8],
+  [2, 0, 4, 4],
+  [0, 2, 2, 4],
+  [1, 0, 2, 2],
+  [0, 1, 1, 2],
+] as const;
+
+/** Each pass's (or the one image's) row stride and row count in the inflated data. */
+function rowRuns(width: number, height: number, bitsPerPixel: number, interlace: number): { stride: number; count: number }[] {
+  if (interlace === 0) return [{ stride: 1 + Math.ceil((width * bitsPerPixel) / 8), count: height }];
+  const runs: { stride: number; count: number }[] = [];
+  for (const [x0, y0, dx, dy] of adam7) {
+    const passWidth = Math.ceil((width - x0) / dx);
+    const passHeight = Math.ceil((height - y0) / dy);
+    if (passWidth > 0 && passHeight > 0) runs.push({ stride: 1 + Math.ceil((passWidth * bitsPerPixel) / 8), count: passHeight });
+  }
+  return runs;
+}
+
+const rowBytes = (width: number, height: number, bitsPerPixel: number, interlace: number) =>
+  rowRuns(width, height, bitsPerPixel, interlace).reduce((sum, run) => sum + run.stride * run.count, 0);
+
+/**
+ * A PNG whose image data is zero except one varying byte in 64, with every filter byte kept 0 so it decodes.
+ * It compresses about 50 times, as a screenshot does, so the expansion limit lets it through.
+ */
+function screenshotPng(width: number, height: number, colorType: number, depth: number, interlace = 0): Uint8Array {
+  const bitsPerPixel = channelsOf(colorType) * depth;
+  const raw = new Uint8Array(rowBytes(width, height, bitsPerPixel, interlace));
+  let x = 1;
+  for (let i = 1; i < raw.length; i += 64) {
+    x = (x * 1103515245 + 12345) >>> 0;
+    raw[i] = x >>> 24;
+  }
+  let at = 0;
+  for (const run of rowRuns(width, height, bitsPerPixel, interlace)) {
+    for (let row = 0; row < run.count; row++, at += run.stride) raw[at] = 0;
+  }
+  return pngFile(width, height, colorType, depth, new Uint8Array(deflateSync(raw)), interlace);
 }
 
 describe("worst-case input", () => {
@@ -125,8 +177,7 @@ describe("worst-case input", () => {
 
   it("decodes PNG data at a steady rate: 4 MiB of rows within the time budget", async () => {
     // A throughput check: decoding is linear in the rows, so the product limit (maxPixels) needn't fit the budget.
-    // 1024 × 1024 RGBA is 4.2 MB of rows; about 4 KB compressed.
-    const png = zeroPng(1024, 1024, 6, 8, 1024 * (1 + 1024 * 4));
+    const png = screenshotPng(1024, 1024, 6, 8);
     const { ms, result } = await timed(() => decodeImage(png));
     expect(result).toMatchObject({ width: 1024, height: 1024 });
     expect(ms).toBeLessThan(timeBudgetMs());
@@ -134,30 +185,26 @@ describe("worst-case input", () => {
 
   it("decodes a 5K RGBA screenshot, and draws a reported placeholder for a PNG over maxPixels", async () => {
     // 5120 × 2880 RGBA: 59 MB of rows, under maxPixels (2^24).
-    expect(await decodeImage(zeroPng(5120, 2880, 6, 8, 2880 * (1 + 5120 * 4)))).toMatchObject({ width: 5120, height: 2880, components: 3 });
-    // In an export, which reads only headers before writing: a 5K header is taken (its short data is then unreadable),
-    // and 4097 × 4097, just over 2^24 pixels, is a placeholder.
+    const decoded = await decodeImage(screenshotPng(5120, 2880, 6, 8));
+    expect(decoded && { width: decoded.width, height: decoded.height }).toEqual({ width: 5120, height: 2880 });
+    // 4097 × 4097, just over 2^24 pixels, is a placeholder; only its header is read.
     const skipped: SkippedImage[] = [];
-    await exportPdf(doc(image("https://img.example/5k.png", "Desktop"), image("https://img.example/huge.png", "Huge")), {
-      loadImage: (src) => ({ bytes: src.endsWith("5k.png") ? zeroPng(5120, 2880, 6, 8, 16) : zeroPng(4097, 4097, 6, 8, 16), mime: "image/png" }),
+    await exportPdf(doc(image("https://img.example/huge.png", "Huge")), {
+      loadImage: () => ({ bytes: pngFile(4097, 4097, 6, 8, new Uint8Array(100_000)), mime: "image/png" }),
       onImageSkipped: (image) => skipped.push(image),
     });
-    expect(skipped).toEqual([
-      { src: "https://img.example/huge.png", alt: "Huge", reason: "too_large" },
-      { src: "https://img.example/5k.png", alt: "Desktop", reason: "unreadable" },
-    ]);
+    expect(skipped).toEqual([{ src: "https://img.example/huge.png", alt: "Huge", reason: "too_large" }]);
   });
 
   it("measures an interlaced PNG's data exactly, so large interlaced images within the limit still decode", async () => {
     // 3000 × 2000 RGBA, Adam7: 24 MB of rows across the seven passes.
-    const passes = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
-    const rows = passes.reduce((sum, [x0, y0, dx, dy]) => sum + Math.ceil((2000 - y0!) / dy!) * (1 + Math.ceil((3000 - x0!) / dx!) * 4), 0);
-    expect(await decodeImage(zeroPng(3000, 2000, 6, 8, rows, 1))).toMatchObject({ width: 3000, height: 2000 });
+    const decoded = await decodeImage(screenshotPng(3000, 2000, 6, 8, 1));
+    expect(decoded && { width: decoded.width, height: decoded.height }).toEqual({ width: 3000, height: 2000 });
   });
 
-  it("decodes a PNG only at the size its first chunk declared, so a second IHDR can't slip past the pixel budget", async () => {
+  it("decodes a PNG only at the size its first chunk declared, so a second IHDR can't slip past the work budget", async () => {
     const small = zeroPng(1, 1, 0, 8, 2);
-    const large = zeroPng(4096, 4096, 0, 8, 4096 * 4097);
+    const large = screenshotPng(2048, 2048, 0, 8);
     // The 1 × 1 file's IHDR, then the large file's chunks (its own IHDR, IDAT, IEND).
     const sneaky = new Uint8Array([...small.subarray(0, 33), ...large.subarray(8)]);
     // Compare sizes only: printing a decoded image's samples in a failure message would take minutes.
@@ -166,11 +213,33 @@ describe("worst-case input", () => {
     expect(await decodeImage(small)).toMatchObject({ width: 1, height: 1 });
   });
 
-  it("exports a document whose PNGs pass the total pixel budget, drawing and reporting placeholders for the rest", async () => {
-    // 26 PNGs that each claim 4096 × 4096 (16.8 million pixels); the budget (fifty 4K screenshots) takes 24 of them.
-    // Their data is cut short, so each of the 24 is found unreadable when it's decoded, one at a time, while writing.
-    const png = zeroPng(4096, 4096, 0, 8, 16);
-    const sources = Array.from({ length: 26 }, (_, i) => `https://img.example/${i}.png`);
+  it("charges each PNG its inflated rows (twice for Adam7), the bytes it writes (four times) and a fixed cost", () => {
+    // The re-review's costliest formats, scaled down: 16-bit RGBA with and without Adam7, 1-bit palette, a 1 × 1.
+    const written = 512 * 512 * (3 + 1);
+    expect(readImageHeader(screenshotPng(512, 512, 6, 16))?.work).toBe(rowBytes(512, 512, 64, 0) + written * 4 + imageWorkPerImage);
+    expect(readImageHeader(screenshotPng(512, 512, 6, 16, 1))?.work).toBe(rowBytes(512, 512, 64, 1) * 2 + written * 4 + imageWorkPerImage);
+    // A palette image is written packed, as 1-bit indices: 64 bytes a row.
+    expect(readImageHeader(screenshotPng(512, 512, 3, 1))?.work).toBe(rowBytes(512, 512, 1, 0) + 512 * 64 * 4 + imageWorkPerImage);
+    expect(readImageHeader(screenshotPng(1, 1, 6, 8))?.work).toBe(5 + 4 * 4 + imageWorkPerImage);
+  });
+
+  it("decodes the costliest formats, scaled down, within the time budget", async () => {
+    // 16-bit RGBA Adam7 and 1-bit palette Adam7 were the slowest per pixel (Adam7 copied pixel by pixel): at
+    // 1024 × 1024 they took seconds. Per unit charged they now cost what other formats do (perf.test.ts checks that).
+    for (const png of [screenshotPng(1024, 1024, 6, 16, 1), screenshotPng(2048, 2048, 3, 1, 1)]) {
+      const { ms, result } = await timed(() => decodeImage(png));
+      expect(result).not.toBeNull();
+      expect(ms).toBeLessThan(timeBudgetMs());
+    }
+  });
+
+  it("draws placeholders for PNGs past the work budget, and for images past the image count, without failing", async () => {
+    // Four PNGs claiming 4096 × 4096 RGBA (335.8 million units each); the 1,000-million-unit budget takes two.
+    // Their data is bytes that fail to inflate at once, so the two taken are found unreadable while writing.
+    const junk = new Uint8Array(70_000).map((_, i) => (Math.imul(i, 2654435761) >>> 24) | 1);
+    const png = pngFile(4096, 4096, 6, 8, junk);
+    expect(readImageHeader(png)?.work).toBe(4096 * (1 + 4096 * 4) + 4096 * 4096 * 4 * 4 + imageWorkPerImage);
+    const sources = Array.from({ length: 4 }, (_, i) => `https://img.example/${i}.png`);
     const skipped: SkippedImage[] = [];
     const { ms, result } = await timed(() =>
       exportPdf(doc(...sources.map((src) => image(src, null))), { loadImage: () => ({ bytes: png, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) }),
@@ -178,8 +247,42 @@ describe("worst-case input", () => {
     expect(result).toBeInstanceOf(Uint8Array);
     expect(ms).toBeLessThan(timeBudgetMs());
     const second = skipped.slice(skipped.length / 2);
-    expect(second.filter((image) => image.reason === "over_budget").map((image) => image.src)).toEqual(sources.slice(24));
-    expect(second.filter((image) => image.reason === "unreadable")).toHaveLength(24);
+    expect(second.filter((image) => image.reason === "over_budget").map((image) => image.src)).toEqual(sources.slice(2));
+    expect(second.filter((image) => image.reason === "unreadable")).toHaveLength(2);
+
+    // 2,001 images: the last is over the 2,000-image cap. JPEGs keep this quick; tiny PNGs count the same.
+    skipped.length = 0;
+    const many = Array.from({ length: maxImages + 1 }, (_, i) => `https://img.example/${i}.jpg`);
+    await exportPdf(doc(...many.map((src) => image(src, null))), {
+      loadImage: () => ({ bytes: jpegBytes, mime: "image/jpeg" }),
+      onImageSkipped: (image) => skipped.push(image),
+    });
+    expect(skipped).toEqual([{ src: many[maxImages], alt: undefined, reason: "over_budget" }]);
+  });
+
+  it("draws a placeholder for a PNG that expands more than 1,000 times, without inflating it", async () => {
+    // 4096 × 4096 RGBA of zeros: 64 MiB of rows from a file of about 65 KB.
+    const flat = zeroPng(4096, 4096, 6, 8, 4096 * (1 + 4096 * 4));
+    const skipped: SkippedImage[] = [];
+    const { ms } = await timed(() =>
+      exportPdf(doc(image("https://img.example/flat.png", null)), { loadImage: () => ({ bytes: flat, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) }),
+    );
+    expect(skipped.map((image) => image.reason)).toEqual(["too_large", "too_large"]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("draws a placeholder for a JPEG with no image data, or one claiming more than 2^26 pixels", async () => {
+    // A frame header for 65535 × 65535 and nothing after it, like the re-review's 23-byte JPEG.
+    const frame = [0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0xff, 0xff, 0xff, 0xff, 0x01, 0x01, 0x11, 0x00];
+    const headerOnly = Uint8Array.from([...frame, 0xff, 0xd9]);
+    // The same frame with a scan and a byte of data: readable, but too large.
+    const withScan = Uint8Array.from([...frame, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0x55, 0xff, 0xd9]);
+    const skipped: SkippedImage[] = [];
+    await exportPdf(doc(image("https://img.example/empty.jpg", null), image("https://img.example/huge.jpg", null)), {
+      loadImage: (src) => ({ bytes: src.endsWith("empty.jpg") ? headerOnly : withScan, mime: "image/jpeg" }),
+      onImageSkipped: (image) => skipped.push(image),
+    });
+    expect(skipped.map((image) => image.reason)).toEqual(["unsupported", "too_large"]);
   });
 
   it("refuses a document whose image files add up to more bytes than one export loads", async () => {

@@ -47,9 +47,9 @@ export type ImageSkipReason =
   | "not_loaded"
   /** Not a PNG or JPEG. */
   | "unsupported"
-  /** A PNG over `maxPixels`. */
+  /** A PNG over `maxPixels` or `maxPngExpansion`, or a JPEG over `maxJpegPixels`. */
   | "too_large"
-  /** The export already decodes `maxImagePixels` of PNG before this one. */
+  /** The export already spends `maxImageWork` on images, or embeds `maxImages`, before this one. */
   | "over_budget"
   /** The header read fine but the image data didn't; found while writing, so the box keeps the image's size. */
   | "unreadable";
