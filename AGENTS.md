@@ -43,6 +43,17 @@ npx vitest run packages/engine   # one package
 
 TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development.
 
+## Untrusted input
+
+Documents, pastes, uploads, URLs, fetched pages and agent requests can come from anyone. Code that reads them must hold up against hostile input, not only typical input.
+
+- **Bounded work.** Every parser, scanner and decoder runs in time and memory linear in its input, with a size cap. Watch for regexes that rescan from every start (`/<!--[\s\S]*?-->/` on text with no closing tag), parsers that are quadratic on unmatched delimiters, and recursion on nesting depth. Prefer one `indexOf` scan or an explicit stack.
+- **Prove it with a test.** For each reader of untrusted text, add a test that feeds about 1 MB of the worst case you can think of (repeated openers, unmatched delimiters, deep nesting) and asserts it finishes in under a second and returns an error instead of throwing.
+- **Decompression is bounded per entry and in total**, and stops as soon as output passes what was declared.
+- **Links and images go through `isSafeLinkUrl` / `isSafeImageUrl`** from `@molat/engine`, in readers, writers and renderers, with character references decoded first.
+- **Plain objects are not maps.** Look up names that come from input (part names, attribute names, ids) in a `Map` or `Object.create(null)`, so `constructor` or `__proto__` can't resolve to a built-in.
+- **Server-side fetches** of user-supplied URLs resolve DNS themselves, refuse private, loopback, link-local and metadata addresses, connect to the address they checked, and re-check every redirect.
+
 ## Naming
 
 Name things after what they are to their reader, not how they work. No `Helper`, `Utils`, `Manager`, `Data` or `Info`. Booleans read as facts (`isActive`, `docChanged`). Reuse terms already in the contract: block, inline, mark, atom, point, selection, operation, transaction, actor.
