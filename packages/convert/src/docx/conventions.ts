@@ -1,0 +1,33 @@
+// How Molat structure is spelled in WordprocessingML, shared by export and import.
+
+/** Tag of the content control that wraps a blockquote's blocks. */
+export const blockquoteTag = "molat:blockquote";
+/** Tag of the content control around a code block; the language follows after a colon. */
+export const codeBlockTag = "molat:code_block";
+
+/** Word's named highlight colors (ST_HighlightColor), as written in `w:highlight`. */
+export const highlightNames = [
+  "yellow",
+  "green",
+  "cyan",
+  "magenta",
+  "blue",
+  "red",
+  "darkBlue",
+  "darkCyan",
+  "darkGreen",
+  "darkMagenta",
+  "darkRed",
+  "darkYellow",
+  "darkGray",
+  "lightGray",
+  "black",
+  "white",
+] as const;
+/** A highlight mark with no color is written as Word's yellow, and Word's yellow reads back as no color. */
+export const defaultHighlight = "yellow";
+
+/** English Metric Units per CSS pixel (914400 per inch, 96 pixels per inch). */
+export const emuPerPixel = 9525;
+/** Text width of a Letter page with 1-inch margins, in CSS pixels. Wider images are scaled down to fit. */
+export const maxImageWidth = 624;
