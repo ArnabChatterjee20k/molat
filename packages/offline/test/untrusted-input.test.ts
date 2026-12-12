@@ -163,7 +163,7 @@ describe("untrusted input", () => {
     const sentinelUpdate = Y.encodeStateAsUpdate(sentinel);
     const run = async (expected: string) => {
       const startedAt = performance.now();
-      // Hostile messages carry the current version, so they reach validation rather than the version check.
+      // Hostile messages carry the current version; every one goes through validation.
       for (const value of hostile) {
         channel.postMessage(typeof value === "object" && value !== null ? { ...value, version: tabMessageVersion } : value);
       }

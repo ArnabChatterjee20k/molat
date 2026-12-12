@@ -653,18 +653,86 @@ describe("OfflineProvider", () => {
     expect(text(reopened.doc)).toBe("only on this device");
   });
 
-  it("ignores tab messages without the current version", async () => {
+  it("never counts an older build's stored edits as confirmed before the server has them", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "the new build leads, synced");
+    // A tab of the previous build, following the same lock: it posts its edit without a version and
+    // stores it, then closes without any leader reporting it applied, so it records it as uncounted.
+    const older = new Y.Doc();
+    older.getText("body").insert(0, "older build");
+    const update = Y.encodeStateAsUpdate(older);
+    const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
+    channel.postMessage({ type: "update", update, isEdit: true, from: "older-tab", editNumber: 1 });
+    channel.close();
+    const { LocalStore } = await import("../src/local-store.ts");
+    const olderStore = await LocalStore.open(setup.documentId, { indexedDB, databaseName: setup.databaseName, encryptionKey: null });
+    await olderStore.append(update);
+    await olderStore.addUncountedEdits(1);
+    olderStore.close();
+    // The leader's next save folds that edit into its count and has the server confirm it.
+    type(leader, "!");
+    await waitFor(async () => (await storedUncounted(setup)) === 0, "the fold");
+    await waitFor(() => leader.status === "synced", "synced again");
+    expect(serverText(server, setup.documentId)).toContain("older build");
+  });
+
+  it("counts edits another tab only stored as confirmed only once the server has them", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leads, synced");
+    // A tab that stored an edit and closed before its broadcast reached the leader.
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "stored only");
+    const { LocalStore } = await import("../src/local-store.ts");
+    const store = await LocalStore.open(setup.documentId, { indexedDB, databaseName: setup.databaseName, encryptionKey: null });
+    await store.append(Y.encodeStateAsUpdate(other));
+    await store.addUncountedEdits(1);
+    store.close();
+    type(leader, "!");
+    await waitFor(async () => (await storedUncounted(setup)) === 0, "the fold");
+    await waitFor(() => leader.status === "synced", "synced again");
+    expect(serverText(server, setup.documentId)).toContain("stored only");
+    expect(text(leader.doc)).toContain("stored only");
+  });
+
+  it("reads tab messages of older and newer builds, and ignores what it can't read", async () => {
     const setup = newSetup();
     const provider = open(setup);
     await provider.whenLoaded;
-    const other = new Y.Doc();
-    other.getText("body").insert(0, "from an older build");
     const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
-    channel.postMessage({ type: "update", update: Y.encodeStateAsUpdate(other), isEdit: true });
-    channel.postMessage({ type: "update", update: Y.encodeStateAsUpdate(other), isEdit: true, version: 99 });
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    const edit = (value: string) => {
+      const other = new Y.Doc();
+      other.getText("body").insert(0, value);
+      return Y.encodeStateAsUpdate(other);
+    };
+    channel.postMessage({ type: "update", update: edit("older build"), isEdit: true });
+    channel.postMessage({ type: "update", update: edit("newer build"), isEdit: true, version: 99, addedLater: true });
+    channel.postMessage({ type: "a-later-message", update: edit("unknown message"), version: 99 });
+    channel.postMessage({ type: "update", update: edit("odd version"), isEdit: true, version: "2" });
+    await waitFor(() => text(provider.doc).includes("older build"), "the version 0 edit");
+    await waitFor(() => text(provider.doc).includes("newer build"), "the newer edit");
+    await new Promise((resolve) => setTimeout(resolve, 50));
     channel.close();
-    expect(text(provider.doc)).toBe("");
+    expect(text(provider.doc)).not.toContain("unknown message");
+    expect(text(provider.doc)).not.toContain("odd version");
+  });
+
+  it("follows an older build's leader, whose state has no read-only flag", async () => {
+    const setup = newSetup();
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url: "ws://127.0.0.1:1", platform: { locks: neverGranted } });
+    await follower.whenLoaded;
+    const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
+    channel.postMessage({
+      type: "sync-state",
+      state: { connection: "open", pendingChanges: 0, lastSyncedAt: 1, editCount: 0, confirmedCount: 0, appliedEdits: [] },
+    });
+    await waitFor(() => follower.status === "synced", "the follower to take the older leader's state");
+    channel.close();
+    expect(follower.error).toBeNull();
   });
 
   it("re-reads the stored counts when a takeover's reload fails, instead of saving stale ones", async () => {

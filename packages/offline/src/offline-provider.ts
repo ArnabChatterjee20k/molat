@@ -743,6 +743,14 @@ export class OfflineProvider {
         // uncounted edits into the count since, and an older snapshot would store a count too low.
         const folded = await store.saveProgress({ ...this.progress });
         if (folded === 0) return;
+        // The tab that stored them may never have reached this one (it closed mid-broadcast, or ran another
+        // build): count them only once their stored bytes are in `doc` and sent, so a confirmation covers them.
+        if (!(await this.applyStoredEdits(store))) {
+          // Unreadable now: leave them uncounted, so nothing claims them confirmed; a later save tries again.
+          this.unfoldedUncounted = Math.max(this.unfoldedUncounted, folded);
+          await store.addUncountedEdits(folded);
+          return;
+        }
         // Now part of the stored count; count them here instead, and have the server confirm them.
         this.progress.editCount += folded;
         this.unfoldedUncounted = Math.max(0, this.unfoldedUncounted - folded);
@@ -753,6 +761,37 @@ export class OfflineProvider {
       })
       .catch(() => {});
     await this.writes;
+  }
+
+  /**
+   * Applies every stored update `doc` lacks, and sends what it adds to the server and the other tabs.
+   * False when the stored updates can't be read.
+   */
+  private async applyStoredEdits(store: LocalStore): Promise<boolean> {
+    let updates: Uint8Array[];
+    try {
+      ({ updates } = await store.load());
+    } catch {
+      return false;
+    }
+    if (this.isDestroyed || updates.length === 0) return true;
+    this.recordCount = updates.length;
+    let added: Uint8Array | null = null;
+    const capture = (update: Uint8Array, origin: unknown) => {
+      if (origin === storeOrigin) added = update;
+    };
+    this.doc.on("update", capture);
+    try {
+      Y.applyUpdate(this.doc, Y.mergeUpdates(updates), storeOrigin);
+    } finally {
+      this.doc.off("update", capture);
+    }
+    if (added) {
+      // Sent before the count grows, so the confirmation that covers these edits is asked for after them.
+      this.connection?.sendUpdate(added);
+      this.channel?.post({ type: "update", update: added, isEdit: false });
+    }
+    return true;
   }
 
   private watchNetwork(): void {

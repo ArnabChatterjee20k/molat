@@ -41,11 +41,33 @@ const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
 ]);
 
 /**
- * The version of the messages between tabs. A tab ignores messages of any other version, so tabs running
- * two builds of the app side by side (just after a deploy) don't misread each other. Bump it whenever a
- * message's meaning or shape changes.
+ * The version of the messages between tabs. Just after a deploy, tabs of two builds share one leader, and a
+ * message a tab drops can be an edit the leader never sends. So a version may only add message types, fields
+ * or values, never change what an existing one means; bump it with each addition, and teach
+ * `readTabMessage` to fill in what older versions leave out.
+ * - 0 (no `version` field): before `isReadOnly` and the `unauthorized` state.
+ * - 1: `sync-state` carries `isReadOnly`.
  */
 export const tabMessageVersion = 1;
+
+/**
+ * A message from a tab of any build, as this build reads it: older versions get the fields they lack, and
+ * newer ones are read as far as this build knows their shape. Null for anything it can't read.
+ */
+export function readTabMessage(data: unknown): TabMessage | null {
+  if (typeof data !== "object" || data === null) return null;
+  const message = data as Record<string, unknown>;
+  const version = message.version ?? 0;
+  if (typeof version !== "number") return null;
+  if (version < 1 && message.type === "sync-state") {
+    const state = message.state;
+    // Version 0 had no read-only connections.
+    if (typeof state === "object" && state !== null && !("isReadOnly" in state)) {
+      data = { ...message, state: { ...state, isReadOnly: false } };
+    }
+  }
+  return isTabMessage(data) ? data : null;
+}
 
 function isBytes(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && value.byteLength <= maxMessageBytes;
@@ -123,10 +145,8 @@ export class TabChannel {
   constructor(Channel: typeof BroadcastChannel, name: string) {
     this.channel = new Channel(name);
     this.channel.onmessage = (event: MessageEvent) => {
-      const data: unknown = event.data;
-      if (typeof data !== "object" || data === null || (data as { version?: unknown }).version !== tabMessageVersion) return;
-      const message: unknown = data;
-      if (!isTabMessage(message)) return;
+      const message = readTabMessage(event.data);
+      if (!message) return;
       for (const listener of this.listeners) {
         try {
           listener(message);
