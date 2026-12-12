@@ -80,7 +80,8 @@ export class Room {
     const doc = new Y.Doc();
     // Anything Yjs could not encode again is skipped, so one bad row can't make the room unusable.
     for (const update of [...(stored.snapshot ? [stored.snapshot] : []), ...stored.updates]) {
-      if (isSafePeerUpdate(update)) Y.applyUpdate(doc, update);
+      // Stored snapshots can be far bigger than one message, so no byte cap.
+      if (isSafePeerUpdate(update, { doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(doc, update);
       else countRejection(metrics, "unsafe-stored-update");
     }
     return new Room(documentId, doc, store, options, metrics, stored);
@@ -229,8 +230,9 @@ export class Room {
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
-    // Checked before anything applies it: Yjs could not encode the room's document again.
-    if (!isSafePeerUpdate(update)) {
+    // Checked before anything applies it: Yjs could not apply or encode the room's document again.
+    // No byte cap here: the WebSocket's maxPayload already bounds a message.
+    if (!isSafePeerUpdate(update, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) {
       this.refuse(peer, "unsafe-update", closeCode.malformedMessage);
       return;
     }
@@ -371,7 +373,7 @@ export class Room {
         this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
-        if (isSafePeerUpdate(snapshot.state)) Y.applyUpdate(this.doc, snapshot.state, fromStore);
+        if (isSafePeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(this.doc, snapshot.state, fromStore);
         else countRejection(this.metrics, "unsafe-stored-update");
       });
       this.metrics.snapshotsWritten += 1;

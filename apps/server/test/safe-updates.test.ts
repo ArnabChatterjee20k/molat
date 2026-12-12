@@ -125,9 +125,10 @@ describe("the cost of the check", () => {
     }
     const update = Y.encodeStateAsUpdate(doc);
     expect(update.byteLength).toBeGreaterThanOrEqual(8 * 1024 * 1024);
-    isSafePeerUpdate(update);
+    const check = { doc: new Y.Doc(), maxBytes: Number.POSITIVE_INFINITY };
+    isSafePeerUpdate(update, check);
     const start = performance.now();
-    expect(isSafePeerUpdate(update)).toBe(true);
+    expect(isSafePeerUpdate(update, check)).toBe(true);
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 });
