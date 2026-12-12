@@ -15,11 +15,15 @@ const step: fc.Arbitrary<Step> = fc.oneof(
   { weight: 2, arbitrary: fc.record({ kind: fc.constant("deliver" as const), pick: fc.nat() }) },
 );
 
+// Usually the default; sometimes tiny, so blocks spread over many shared texts (new texts,
+// merges that copy across texts, equal keys in different texts).
+const capacity = fc.option(fc.integer({ min: 2, max: 4 }), { nil: undefined, freq: 2 });
+
 describe("convergence", () => {
   it("random concurrent operations on 2-3 replicas converge to one valid Doc", () => {
     fc.assert(
-      fc.property(fc.integer({ min: 2, max: 3 }), fc.array(step, { maxLength: 40 }), fc.array(fc.nat(), { maxLength: 20 }), (count, steps, finalPicks) => {
-        const net = new Network();
+      fc.property(fc.integer({ min: 2, max: 3 }), fc.array(step, { maxLength: 40 }), fc.array(fc.nat(), { maxLength: 20 }), capacity, (count, steps, finalPicks, textCapacity) => {
+        const net = new Network(textCapacity);
         const replicas = Array.from({ length: count }, (_, i) => net.add(`r${i}`, i + 1));
         const ids = new IdSource();
         replicas[0]!.edit([

@@ -1,6 +1,6 @@
 # AGENTS.md: how to work in the Molat repo
 
-Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. The product plan and the task board are kept outside git. The coordinator gives you their paths in your brief; read the plan sections your task touches before you start. Never commit them.
+Molat is a rich-text editing platform: our own editor engine, UI built from ui-sdk web components, real-time collaboration, and agent-first APIs. Work is tracked in this repo's GitHub Issues. The product plan is kept outside git; the coordinator gives you its path in your brief. Read the plan sections your task touches before you start, and never commit it.
 
 ## Hard rules
 

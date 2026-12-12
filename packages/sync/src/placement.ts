@@ -60,9 +60,26 @@ export function cycleAbove(id: BlockId, positionOf: PositionLookup): BlockId[] {
   return [];
 }
 
-/** Sibling order: by order key, then by block id when two keys collide. */
-export function comesBefore(a: { order: string; id: BlockId }, b: { order: string; id: BlockId }): boolean {
-  return a.order < b.order || (a.order === b.order && a.id < b.id);
+/**
+ * Where a text block's content sits: the shared text it is in and the place of its segment there,
+ * or undefined for a block without content. Only compared for siblings with equal order keys.
+ */
+export type RankLookup = (id: BlockId) => { readonly text: string; readonly ordinal: number } | undefined;
+
+/**
+ * Sibling order: by order key. Equal keys (a block split off another takes its key, and two
+ * replicas inserting at one place pick the same key) are ordered by where the blocks' text sits
+ * in the shared texts, so split-off blocks stay in reading order; blocks with no text there come
+ * after, by id.
+ */
+export function comesBefore(a: { order: string; id: BlockId }, b: { order: string; id: BlockId }, rankOf: RankLookup): boolean {
+  if (a.order !== b.order) return a.order < b.order;
+  if (a.id === b.id) return false;
+  const left = rankOf(a.id);
+  const right = rankOf(b.id);
+  if (left !== undefined && right !== undefined) return left.text !== right.text ? left.text < right.text : left.ordinal < right.ordinal;
+  if (left !== undefined || right !== undefined) return left !== undefined;
+  return a.id < b.id;
 }
 
 function smallest(ids: readonly BlockId[]): BlockId {
