@@ -294,7 +294,8 @@ describe("Room", () => {
     syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
     expect(replica.getText("body").toString()).toBe("1 hello world");
 
-    // A client older than the recent edits needs a computed reply: the first is allowed, the second refused.
+    // A client older than the recent edits needs a computed reply: the first is computed, the second (past the
+    // peer's budget) gets the cached full state, which it can apply as well.
     room.receive(viewer, stepOne(Y.encodeStateVector(new Y.Doc())));
     const stale = new Map([[source.clientID, 3]]);
     const staleVector = encoding.createEncoder();
@@ -305,9 +306,16 @@ describe("Room", () => {
     }
     room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
     expect(viewer.closedWith).toBeNull();
+    const encodes = metrics.syncReplyEncodes;
     room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
-    expect(viewer.closedWith).toEqual({ code: closeCode.rateLimited, reason: "too many sync requests" });
+    expect(viewer.closedWith).toBeNull();
     expect(metrics.limitsHit.get("sync-requests")).toBe(1);
+    expect(metrics.syncReplyEncodes).toBe(encodes); // the full state, already cached for the new client above
+    const fallback = new Y.Doc();
+    const reply = decoding.createDecoder(viewer.sent.at(-1)!);
+    decoding.readVarUint(reply);
+    syncProtocol.readSyncMessage(reply, encoding.createEncoder(), fallback, null);
+    expect(fallback.getText("body").toString()).toBe("1 hello world");
   });
 
   it("still answers a client behind by more than one log of recent updates without computing a reply", async () => {
@@ -393,6 +401,47 @@ describe("Room", () => {
     const replica = new Y.Doc();
     Y.applyUpdate(replica, behindState);
     const decoder = decoding.createDecoder(viewer.sent.at(-1)!);
+    decoding.readVarUint(decoder);
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
+    expect(replica.getText("body").toString()).toBe(local.getText("body").toString());
+  });
+
+  it("keeps the up-to-date reply across typing, so an editor alternating edits and step 1 doesn't force an encode each time", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "hello world");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    local.getText("body").delete(0, 6);
+    let before = Y.encodeStateVector(local);
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    const stepOne = () => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, Y.encodeStateVector(local));
+      return encoding.toUint8Array(encoder);
+    };
+    const encodes = metrics.syncReplyEncodes;
+    for (let i = 0; i < 100; i++) {
+      before = Y.encodeStateVector(local);
+      local.getText("body").insert(local.getText("body").length, "x");
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+      room.receive(editor, stepOne());
+    }
+    expect(metrics.syncReplyEncodes - encodes).toBe(1);
+    // A deletion changes the delete set, so the next reply is encoded again, and still carries it.
+    before = Y.encodeStateVector(local);
+    const beforeDeletion = Y.encodeStateAsUpdate(local);
+    local.getText("body").delete(0, 1);
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    room.receive(editor, stepOne());
+    expect(metrics.syncReplyEncodes - encodes).toBe(2);
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, beforeDeletion);
+    const decoder = decoding.createDecoder(editor.sent.at(-1)!);
     decoding.readVarUint(decoder);
     syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), replica, null);
     expect(replica.getText("body").toString()).toBe(local.getText("body").toString());

@@ -6,6 +6,7 @@ import { WebSocket } from "ws";
 import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access, type Authorization, type Authorize } from "../src/auth.ts";
 import { closeCode, messageType } from "../src/room.ts";
+import { defaultLimits } from "../src/limits.ts";
 import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
@@ -472,15 +473,54 @@ describe("createCollabServer", () => {
     expect(empty).toMatchObject({ code: closeCode.rateLimited, reason: "too many bytes" });
     expect(empty.elapsed).toBeLessThan(timeBudgetMs());
     expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(2);
-    // Stale state vectors can't be cached: a few computed replies, then closed.
+    // Stale state vectors can't be cached: a few computed replies, then the cached full state, until the bytes run out.
     const staleVector = encoding.createEncoder();
     encoding.writeVarUint(staleVector, 1);
     encoding.writeVarUint(staleVector, source.clientID);
     encoding.writeVarUint(staleVector, 5);
     const stale = await flood(encoding.toUint8Array(staleVector));
-    expect(stale).toMatchObject({ code: closeCode.rateLimited, reason: "too many sync requests" });
+    expect(stale).toMatchObject({ code: closeCode.rateLimited, reason: "too many bytes" });
     expect(stale.elapsed).toBeLessThan(timeBudgetMs());
     expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(2 + 4);
+  });
+
+  it("limits computed sync replies per actor and per room, however often the actor reconnects", async () => {
+    const source = new Y.Doc();
+    const body = source.getText("body");
+    let seed = 3;
+    const random = (below: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % below;
+    source.transact(() => {
+      for (let i = 0; i < 30_000; i++) body.insert(random(body.length + 1), "abcd".slice(0, 1 + random(4)));
+    });
+    const store = createMemoryStore();
+    store.documents.set("doc-1", { snapshot: Y.encodeStateAsUpdate(source), snapshotVersion: 1, updates: [] });
+    const { base, server } = await start(store);
+    // A 5-byte state vector naming one client the document doesn't know: no cache can answer it.
+    const stale = encoding.createEncoder();
+    encoding.writeVarUint(stale, messageType.sync);
+    encoding.writeVarUint(stale, syncProtocol.messageYjsSyncStep1);
+    encoding.writeVarUint8Array(stale, new Uint8Array([1, 57, 1]));
+    const request = encoding.toUint8Array(stale);
+    const connect = async (actor: string) => {
+      const ws = new WebSocket(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", actor)}`]);
+      await new Promise((resolve) => ws.on("open", resolve));
+      let replies = 0;
+      ws.on("message", (data: Buffer) => {
+        if (data[0] === messageType.sync && data[1] === syncProtocol.messageYjsSyncStep2) replies += 1;
+      });
+      for (let i = 0; i < 5; i++) ws.send(request);
+      await waitFor(() => replies === 5);
+      ws.close();
+      return replies;
+    };
+    const started = performance.now();
+    for (let i = 0; i < 20; i++) expect(await connect("mallory")).toBe(5);
+    // Every request is answered (from the cached full state once the budgets are spent), with few encodes.
+    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(defaultLimits.syncRequestRate.burst + 2);
+    // Other actors share the room's budget, so they can't add many encodes either.
+    for (let i = 0; i < 10; i++) expect(await connect(`sybil-${i}`)).toBe(5);
+    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(defaultLimits.syncRequestRate.burst + defaultLimits.roomSyncRequestRate.burst + 2);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs() * 4);
   });
 
   it("closes a connection when its authorization expires", async () => {

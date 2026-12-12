@@ -5,6 +5,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { canEdit, type Authorization } from "./auth.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
+import { TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, type Metrics } from "./metrics.ts";
 
@@ -52,7 +53,7 @@ export interface Peer {
   readonly authorization: Authorization;
   send(message: Uint8Array): void;
   close(code: number, reason: string): void;
-  /** Takes one sync reply that must be computed from the document. False refuses it. Unlimited when absent. */
+  /** Takes one sync reply that must be computed from the document. False answers with the full state. Unlimited when absent. */
   takeSyncComputation?(): boolean;
   /** Takes the bytes of a reply to this peer's request. False refuses it. Unlimited when absent. */
   takeReplyBytes?(bytes: number): boolean;
@@ -65,6 +66,8 @@ export interface RoomOptions {
   compactAfterUpdates: number;
   /** Largest encoded size a change may grow the document to. Changes that only delete are always taken. Unlimited when absent. */
   maxDocumentBytes?: number;
+  /** Sync replies computed from the document, across every peer; past it peers get the cached full state. Unlimited when absent. */
+  syncRequestRate?: Rate;
 }
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
@@ -115,6 +118,8 @@ export class Room {
   private recentClients = 0;
   /** The document's state vector when `olderUpdates` started, and when `recentUpdates` started. */
   private recentFrom: Map<number, number>;
+  /** The room's budget of computed sync replies, across peers. */
+  private readonly computedReplies: TokenBucket | undefined;
   private newerFrom: Map<number, number>;
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
@@ -142,6 +147,7 @@ export class Room {
     this.snapshotVersion = stored.snapshotVersion;
     this.documentBytes = options.maxDocumentBytes === undefined ? 0 : Y.encodeStateAsUpdate(doc).byteLength;
     this.recentFrom = Y.decodeStateVector(Y.encodeStateVector(doc));
+    this.computedReplies = options.syncRequestRate && new TokenBucket(options.syncRequestRate);
     this.newerFrom = this.recentFrom;
     this.awareness = new awarenessProtocol.Awareness(doc);
     this.awareness.setLocalState(null);
@@ -419,10 +425,11 @@ export class Room {
       const missing = Y.diffUpdate(Y.mergeUpdates(lacking.map((recent) => recent.update)), stateVector);
       return Y.mergeUpdates([inSync, missing]);
     }
-    if (peer.takeSyncComputation && !peer.takeSyncComputation()) {
+    // Past the peer's or the room's budget, the cached full state answers too: correct, only larger, and its bytes are
+    // charged to the peer like any reply.
+    if ((peer.takeSyncComputation && !peer.takeSyncComputation()) || (this.computedReplies && !this.computedReplies.take(1))) {
       countLimitHit(this.metrics, "sync-requests");
-      this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many sync requests");
-      return null;
+      return (this.replyCache.full ??= this.encodeReply());
     }
     return this.encodeReply(stateVector);
   }
@@ -446,8 +453,15 @@ export class Room {
   }
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
-    this.replyCache = {};
-    const ends = Y.parseUpdateMeta(update).to;
+    const decoded = Y.decodeUpdate(update);
+    // The up-to-date reply carries no structs, only the delete set, so an update that deletes nothing (typing) keeps it.
+    this.replyCache = decoded.ds.clients.size === 0 ? { inSync: this.replyCache.inSync } : {};
+    const ends = new Map<number, number>();
+    for (const struct of decoded.structs) {
+      if (struct instanceof Y.Skip) continue;
+      const end = struct.id.clock + struct.length;
+      if (end > (ends.get(struct.id.client) ?? 0)) ends.set(struct.id.client, end);
+    }
     this.recentUpdates.push({ update, ends });
     this.recentBytes += update.byteLength;
     this.recentClients += ends.size;
@@ -461,7 +475,7 @@ export class Room {
       this.newerFrom = Y.decodeStateVector(Y.encodeStateVector(this.doc));
     }
     if (this.options.maxDocumentBytes !== undefined) {
-      this.documentBytes += growthBound(update, Y.decodeUpdate(update));
+      this.documentBytes += growthBound(update, decoded);
       this.isDocumentBytesExact = false;
     }
     const message = this.syncUpdateMessage(update);

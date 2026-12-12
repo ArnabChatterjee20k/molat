@@ -24,8 +24,13 @@ export interface CollabServerOptions extends RoomOptions {
   messageRate?: Rate;
   /** Message bytes one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.byteRate`. */
   byteRate?: Rate;
-  /** Sync step 1 requests needing a computed reply, per connection. Past it the connection is closed with 4429. */
+  /**
+   * Sync replies computed from the document, per actor across its connections. Past it the actor's clients get the
+   * room's cached full state instead. Default `defaultLimits.syncRequestRate`.
+   */
   syncRequestRate?: Rate;
+  /** The same per document, across actors. Default `defaultLimits.roomSyncRequestRate`. */
+  roomSyncRequestRate?: Rate;
   /** Open connections one actor may hold on this server. Past it a new one is closed with 4429. */
   maxConnectionsPerActor?: number;
   /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
@@ -108,6 +113,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     flushIntervalMs: options.flushIntervalMs,
     compactAfterUpdates: options.compactAfterUpdates,
     maxDocumentBytes: options.maxDocumentBytes ?? defaultLimits.maxDocumentBytes,
+    syncRequestRate: options.roomSyncRequestRate ?? defaultLimits.roomSyncRequestRate,
   };
   const messageRate = options.messageRate ?? defaultLimits.messageRate;
   const byteRate = options.byteRate ?? defaultLimits.byteRate;
@@ -117,8 +123,15 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     throw new Error(`byteRate.burst (${byteRate.burst}) must be at least maxMessageBytes (${maxMessageBytes}), or the largest messages are always refused`);
   }
   const metricsToken = options.metricsToken ? Buffer.from(options.metricsToken) : undefined;
-  /** Open connections per actor, across documents. */
-  const actorConnections = new Map<string, number>();
+  /**
+   * Per actor, across documents: its open connections, and its budget of computed sync replies, which a reconnect
+   * doesn't refill. An entry goes once the actor has no connection and its budget is full again.
+   */
+  const actors = new Map<string, { connections: number; syncRequests: TokenBucket }>();
+  const forgetActor = (actor: string) => {
+    const state = actors.get(actor);
+    if (state && state.connections === 0 && state.syncRequests.isFull()) actors.delete(actor);
+  };
   const acceptQueryToken = options.acceptQueryToken ?? true;
   const reauthorizeIntervalMs = options.reauthorizeIntervalMs ?? 60_000;
   const reauthorizeTimeoutMs = options.reauthorizeTimeoutMs ?? Math.min(reauthorizeIntervalMs || 10_000, 10_000);
@@ -173,6 +186,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   });
 
   const heartbeat = setInterval(() => {
+    for (const actor of actors.keys()) forgetActor(actor);
     for (const ws of connections) {
       if (answeredPing.get(ws) === false) {
         ws.terminate();
@@ -225,16 +239,17 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization): Promise<void> {
     // Counted here, in the same tick the socket opens, so two upgrades can't both slip under the cap.
     const { actor } = authorization;
-    const held = actorConnections.get(actor) ?? 0;
-    if (held >= maxConnectionsPerActor) {
+    let actorState = actors.get(actor);
+    if (!actorState) actors.set(actor, (actorState = { connections: 0, syncRequests: new TokenBucket(syncRequestRate) }));
+    if (actorState.connections >= maxConnectionsPerActor) {
       countLimitHit(metrics, "connections-per-actor");
       metrics.connectionsRefused += 1;
       return ws.close(closeCode.rateLimited, "too many connections");
     }
-    actorConnections.set(actor, held + 1);
+    actorState.connections += 1;
+    const { syncRequests } = actorState;
     const messages = new TokenBucket(messageRate);
     const bytes = new TokenBucket(byteRate);
-    const syncRequests = new TokenBucket(syncRequestRate);
     connections.add(ws);
     answeredPing.set(ws, true);
     ws.on("pong", () => answeredPing.set(ws, true));
@@ -362,9 +377,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       closeConnection(closeCode.rateLimited, reason);
     }
     ws.on("close", () => {
-      const remaining = (actorConnections.get(actor) ?? 1) - 1;
-      if (remaining > 0) actorConnections.set(actor, remaining);
-      else actorConnections.delete(actor);
+      actorState.connections -= 1;
+      forgetActor(actor);
       isOpen = false;
       clearTimeout(terminateTimer);
       stopExpiryTimer();

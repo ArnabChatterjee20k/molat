@@ -23,6 +23,18 @@ describe("TokenBucket", () => {
     expect(bucket.take(5000)).toBe(false);
   });
 
+  it("reports full only once it has refilled to its burst", () => {
+    let now = 0;
+    const bucket = new TokenBucket({ perSecond: 1, burst: 2 }, () => now);
+    expect(bucket.isFull()).toBe(true);
+    bucket.take(1);
+    expect(bucket.isFull()).toBe(false);
+    now = 999;
+    expect(bucket.isFull()).toBe(false);
+    now = 1000;
+    expect(bucket.isFull()).toBe(true);
+  });
+
   it("ignores a clock that goes backwards", () => {
     let now = 1000;
     const bucket = new TokenBucket({ perSecond: 1, burst: 1 }, () => now);
