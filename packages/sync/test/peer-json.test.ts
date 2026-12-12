@@ -237,7 +237,73 @@ describe("presence states from a peer", () => {
   });
 });
 
+describe("local values past the limits", () => {
+  it("are stored the way every reader reads them, so replicas agree and a relay accepts the update", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    const many = Array.from({ length: jsonLimits.nodes + 1 }, (_, i) => i);
+    a.edit([
+      { type: "insert_block", parentId: null, index: 1, block: { id: "h", type: "heading", attrs: { level: 2, many }, content: [{ text: "hi" }, { type: "mention", attrs: { id: "u1", many } }] } },
+      { type: "add_mark", blockId: "x", from: 0, to: 5, mark: { type: "link", attrs: { href: "https://example.com", n: Number.NaN } } },
+    ]);
+    net.settle();
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks[1]).toEqual({ id: "h", type: "heading", attrs: { level: 2 }, content: [{ text: "hi" }, { type: "mention", attrs: { id: "u1" } }] });
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc))).toBe(true);
+    // Removing the mark by the attrs the editor holds still finds the stored one.
+    a.edit([{ type: "remove_mark", blockId: "x", from: 0, to: 5, markType: "link", attrs: { href: "https://example.com", n: Number.NaN } }]);
+    net.settle();
+    expect(storedDoc(b).blocks[0]!.content).toEqual([{ text: "hello" }]);
+  });
+
+  it("an undefined attr value is left out, and an update holding one from an older writer is still safe", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    a.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 2, extra: undefined } as never }]);
+    net.settle();
+    expect(storedDoc(b).blocks[0]!.attrs).toEqual({ level: 2 });
+    const older = new Y.Doc();
+    older.getMap("blocks").set("x", { level: 2, extra: undefined });
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(older))).toBe(true);
+  });
+
+  it("isSafePeerUpdate accepts atom attrs and block attrs at exactly the value limit", () => {
+    const ydoc = new Y.Doc();
+    const list = Array.from({ length: jsonLimits.nodes - 2 }, (_, i) => i);
+    bindYDoc(ydoc, { schema: testSchema, onRemoteTransaction: () => {} }).applyOperations([
+      { type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "heading", attrs: { level: 2, list }, content: [{ type: "mention", attrs: { id: "u1", list } }] } },
+    ]);
+    expect(readDoc(ydoc, testSchema).blocks[0]).toEqual({ id: "x", type: "heading", attrs: { level: 2, list }, content: [{ type: "mention", attrs: { id: "u1", list } }] });
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(ydoc))).toBe(true);
+  });
+
+  it("isSafePeerUpdate refuses subdocuments, which the binding never writes", () => {
+    const ydoc = new Y.Doc();
+    ydoc.getMap("blocks").set("x", new Y.Doc({ meta: { a: 1 } }));
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(ydoc))).toBe(false);
+  });
+});
+
 describe("order keys from a peer", () => {
+  it("a run of invalid keys among colliding ones: an insert at every index lands there, and every key becomes valid", () => {
+    for (let index = 0; index <= 5; index++) {
+      const { net, a, b } = pair([p("v", "1"), p("w", "2"), p("x", "3"), p("y", "4"), p("z", "5")]);
+      b.ydoc.transact(() => {
+        blocksOf(b.ydoc).get("v")!.set(field.order, "!!");
+        blocksOf(b.ydoc).get("w")!.set(field.order, 7);
+        blocksOf(b.ydoc).get("x")!.set(field.order, "");
+        blocksOf(b.ydoc).get("z")!.set(field.order, blocksOf(b.ydoc).get("y")!.get(field.order));
+      });
+      net.settle();
+      const before = storedDoc(a).blocks.map((block) => block.id);
+      a.edit([{ type: "insert_block", parentId: null, index, block: p("n") }]);
+      net.settle();
+      const after = storedDoc(a).blocks.map((block) => block.id);
+      expect(after).toEqual([...before.slice(0, index), "n", ...before.slice(index)]);
+      expect(storedDoc(b)).toEqual(storedDoc(a));
+      expect(editorDoc(a)).toEqual(storedDoc(a));
+    }
+  });
+
+
   it.each([["not a key", "!!"], ["huge", "a" + "1".repeat(200_000)], ["empty", ""], ["a number", 7]])("a %s order key: local inserts around the block still work", (_, order) => {
     const { net, a, b } = pair([p("x", "one"), p("y", "two")]);
     b.ydoc.transact(() => blocksOf(b.ydoc).get("x")!.set(field.order, order));
