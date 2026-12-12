@@ -489,6 +489,19 @@ describe("OfflineProvider", () => {
     await clearLocalCopy("all", { databaseName: setup.databaseName });
   });
 
+  it("makes a second destroy call wait as long as the first", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const provider = open({ ...setup, url: server.url, timing: { ...fastTiming, confirmDelayMs: 100 } });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "last words");
+    await new Promise((resolve) => setTimeout(resolve, 1));
+    // Say, the app's sign-out and an unload handler both close it; the one awaited second must not return early.
+    void provider.destroy();
+    await provider.destroy();
+    await clearLocalCopy("all", { databaseName: setup.databaseName, pendingQueryMs: 0 });
+  });
+
   it("closes at once when offline, and the refusal names the documents with unconfirmed edits", async () => {
     const setup = newSetup();
     const port = await unusedPort();

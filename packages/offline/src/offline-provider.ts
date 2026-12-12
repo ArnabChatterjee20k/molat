@@ -139,6 +139,7 @@ export class OfflineProvider {
   private wholeStateFailures = 0;
   /** Called on every confirmation and connection change while `destroy` waits for the server. */
   private readonly confirmationWaiters = new Set<() => void>();
+  private closing: Promise<void> | null = null;
   private isDestroyed = false;
 
   constructor(options: OfflineProviderOptions) {
@@ -231,9 +232,14 @@ export class OfflineProvider {
    * Stops syncing and waits for pending local writes. If this tab owns the connection and the server is
    * connected, it first waits (at most `replyTimeoutMs`) for the server to confirm edits already sent, so
    * the stored count is right for `clearLocalCopy`. Offline it closes at once. The local copy stays.
+   * Every call returns the same promise.
    */
-  async destroy(): Promise<void> {
-    if (this.isDestroyed) return;
+  destroy(): Promise<void> {
+    this.closing ??= this.close();
+    return this.closing;
+  }
+
+  private async close(): Promise<void> {
     awarenessProtocol.removeAwarenessStates(this.awareness, [this.awareness.clientID], "local");
     this.isDestroyed = true;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
