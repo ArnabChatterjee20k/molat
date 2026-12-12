@@ -86,8 +86,10 @@ async function referenceWork(bytes: Uint8Array): Promise<number> {
 /**
  * The reference's ns a byte on the slowest CI runner on record, derived rather than measured: the slowest format read
  * 15.6 ns a unit there (#213, no reference was timed on that run), and read at most 0.28 references a unit on CI
- * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The check scales the slowest format to it, so it holds the budget to
- * 10 seconds on that runner whatever runner the test lands on.
+ * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The check scales the slowest format to it. The check itself
+ * uses the per-round median, which reads lower than the fastest-of-rounds ratio, so 56 is a little loose: fitted the same
+ * way (15.6 ÷ 0.22, about 71) the worst CI median so far (0.223) gives about 9.5 s at maxImageWork on that runner, about
+ * 5% under 10 s. The 25% between the worst CI median and the 0.298 threshold guards against flaky runs, not that bound.
  */
 const slowRunnerReferenceNs = 56;
 
@@ -124,7 +126,7 @@ describe("performance", () => {
     const referenceBytes = noise(1 << 20);
     runs.push({ units: referenceBytes.length, run: () => referenceWork(referenceBytes) });
     // One untimed pass over everything first, so no format is timed while the code it runs is still being compiled.
-    // Then the best of several rounds, each timing every run once in a shuffled order (seeded, so every run of the
+    // Then several rounds, each timing every run once in a shuffled order (seeded, so every run of the
     // test uses the same orders): a burst of load on a shared CI runner (another test file on the other worker) then
     // slows one sample of each format, not every sample of one, and no run always follows the same one.
     const fastest = runs.map(() => Infinity);

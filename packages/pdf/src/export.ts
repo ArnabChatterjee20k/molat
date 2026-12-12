@@ -236,8 +236,11 @@ export const maxImageBytes = 128 * 1024 * 1024;
  * on record. That speed, 56 ns a byte, is derived, not measured: no reference ran on that runner, so it is 15.6 ns a
  * unit (#213) divided by 0.28, the highest ratio read on CI under the earlier fastest-of-rounds method (#218 read
  * 0.28, 0.27, 0.22 and 0.24). With these two constants the check fails at a ratio of 0.298
- * (10 s ÷ (600 million × 56 ns)). The per-round median read 0.220 and 0.182 on CI (#218, head 91d3092, two runs) and
- * 0.182 to 0.192 locally, so the worst reading has 35% headroom under it.
+ * (10 s ÷ (600 million × 56 ns)). The per-round median read 0.220, 0.182 and 0.223 on CI (#218, three runs) and
+ * 0.182 to 0.192 locally, so the worst reading has 25% headroom under it. That headroom guards against flaky runs,
+ * not the 10 s bound itself: the per-round median reads lower than the fastest-of-rounds ratio 56 ns was fitted to.
+ * Fitted the same way as the check (15.6 ÷ 0.22, about 71 ns), the worst median gives 600 million × 0.223 × 71 ns,
+ * about 9.5 s on the slowest runner on record: under 10 s, with about 5% to spare. Re-fit both if the method changes.
  * Any one PNG `maxPixels` allows fits in it (4096 × 4096 16-bit RGBA Adam7 is about 570 million units), except a strip
  * one pixel wide (604 million at most). It fits two 4000 × 3000 RGBA photos (264 million units each) or eight opaque
  * RGB ones (about 70 million). PNGs past it are drawn as placeholders and reported with `over_budget`. JPEGs are
