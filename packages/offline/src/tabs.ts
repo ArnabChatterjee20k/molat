@@ -37,15 +37,33 @@ export type TabMessage =
   | { type: "leader-resign"; tabId: string };
 
 const connectionStates: ReadonlySet<string> = new Set<ConnectionState>([
-  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "unauthorized", "closed",
+  "idle", "connecting", "syncing", "open", "waiting", "paused", "refused", "unauthorized", "invalid-token", "closed",
 ]);
 
 /**
- * The version of the messages between tabs. A tab ignores messages of any other version, so tabs running
- * two builds of the app side by side (just after a deploy) don't misread each other. Bump it whenever a
- * message's meaning or shape changes.
+ * The version of the messages between tabs. Bump it whenever a message's meaning or shape changes, and
+ * teach `asCurrentMessage` to read the previous version, so tabs running two builds of the app side by side
+ * (just after a deploy) still hear each other's edits.
  */
 export const tabMessageVersion = 1;
+
+/**
+ * Reads a message of this version or the one before (builds before versioning sent none: version 0).
+ * Version 1 only added fields, so a version-0 message reads with their defaults. Other versions read as null.
+ */
+export function asCurrentMessage(data: unknown): TabMessage | null {
+  if (typeof data !== "object" || data === null) return null;
+  const version = (data as { version?: unknown }).version ?? 0;
+  if (version === tabMessageVersion) return isTabMessage(data) ? data : null;
+  if (version !== 0) return null;
+  const message = data as Record<string, unknown>;
+  if (message.type === "sync-state" && typeof message.state === "object" && message.state !== null) {
+    const state = message.state as Record<string, unknown>;
+    const upgraded = { ...message, state: { ...state, isReadOnly: state.isReadOnly ?? false } };
+    return isTabMessage(upgraded) ? upgraded : null;
+  }
+  return isTabMessage(message) ? message : null;
+}
 
 function isBytes(value: unknown): value is Uint8Array {
   return value instanceof Uint8Array && value.byteLength <= maxMessageBytes;
@@ -123,10 +141,8 @@ export class TabChannel {
   constructor(Channel: typeof BroadcastChannel, name: string) {
     this.channel = new Channel(name);
     this.channel.onmessage = (event: MessageEvent) => {
-      const data: unknown = event.data;
-      if (typeof data !== "object" || data === null || (data as { version?: unknown }).version !== tabMessageVersion) return;
-      const message: unknown = data;
-      if (!isTabMessage(message)) return;
+      const message = asCurrentMessage(event.data);
+      if (!message) return;
       for (const listener of this.listeners) {
         try {
           listener(message);

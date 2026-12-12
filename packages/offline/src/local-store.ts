@@ -74,12 +74,15 @@ export class LocalStore {
   private readonly db: IDBDatabase;
   private readonly key: CryptoKey | null;
   private readonly copyId: string;
+  /** The counts as this store last read or wrote them; stored counts that differ were saved by another leader. */
+  private knownProgress: SyncProgress;
 
-  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string) {
+  private constructor(documentId: string, db: IDBDatabase, key: CryptoKey | null, copyId: string, progress: SyncProgress) {
     this.documentId = documentId;
     this.db = db;
     this.key = key;
     this.copyId = copyId;
+    this.knownProgress = progress;
   }
 
   /** Opens the database and checks the key. Throws `LocalStoreError` ("unreadable") on a key mismatch. */
@@ -116,7 +119,7 @@ export class LocalStore {
       } else if (key && updateCount > 0) {
         throw new LocalStoreError("unreadable", "the local copy is not encrypted");
       }
-      return new LocalStore(documentId, db, key, record.copyId);
+      return new LocalStore(documentId, db, key, record.copyId, progressOf(record));
     } catch (error) {
       db.close();
       throw asStoreError(error);
@@ -136,13 +139,16 @@ export class LocalStore {
     } catch (error) {
       throw asStoreError(error);
     }
-    return { progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+    this.knownProgress = progressOf(record);
+    return { progress: this.knownProgress, uncountedEdits: uncountedOf(record) };
   }
 
   /** Every stored update, decrypted. Throws `LocalStoreError` ("unreadable") if any can't be read. */
   async load(): Promise<LoadedDocument> {
     const { records, record } = await this.readAll();
-    return { updates: await this.openAll(records), progress: progressOf(record), uncountedEdits: uncountedOf(record) };
+    const updates = await this.openAll(records);
+    this.knownProgress = progressOf(record);
+    return { updates, progress: this.knownProgress, uncountedEdits: uncountedOf(record) };
   }
 
   /** Decrypts and checks every record. Throws "unreadable" for one that is malformed, tampered with or under another key. */
@@ -207,15 +213,24 @@ export class LocalStore {
 
   /**
    * Saves the leader's counts, folding in any uncounted edits other tabs recorded, in one transaction.
+   * If another leader saved since this store last read or wrote the counts (two leaders for a moment,
+   * without Web Locks), its unconfirmed edits are folded in too, rather than overwritten as confirmed.
    * Returns how many were folded in, for the leader to add to its own count.
    */
   async saveProgress(progress: SyncProgress): Promise<number> {
     let folded = 0;
+    let saved = progress;
     await this.write([], (tx, record) => {
-      folded = uncountedOf(record);
+      const stored = progressOf(record);
+      const known = this.knownProgress;
+      const isSavedByAnother = stored.editCount !== known.editCount || stored.confirmedCount !== known.confirmedCount;
+      const othersPending = isSavedByAnother ? Math.max(0, stored.editCount - stored.confirmedCount) : 0;
+      folded = Math.min(Number.MAX_SAFE_INTEGER, uncountedOf(record) + othersPending);
       const editCount = Math.min(Number.MAX_SAFE_INTEGER, progress.editCount + folded);
-      tx.objectStore(documentsStore).put({ ...record, ...progress, editCount, uncountedEdits: 0 } satisfies DocumentRecord);
+      saved = { ...progress, editCount };
+      tx.objectStore(documentsStore).put({ ...record, ...saved, uncountedEdits: 0 } satisfies DocumentRecord);
     });
+    this.knownProgress = saved;
     return folded;
   }
 

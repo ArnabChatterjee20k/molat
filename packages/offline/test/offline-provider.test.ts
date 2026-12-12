@@ -128,6 +128,21 @@ async function addStoredUncounted(setup: { databaseName: string; documentId: str
   }
 }
 
+/** Appends an unencrypted update to a document's local copy, as another tab's write would. */
+async function storeUpdate(setup: { databaseName: string; documentId: string }, update: Uint8Array): Promise<void> {
+  const db = await openDatabase(setup.databaseName);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("updates", "readwrite");
+      tx.objectStore("updates").add({ documentId: setup.documentId, iv: null, bytes: update });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
 async function storedEditCount(setup: { databaseName: string; documentId: string }): Promise<number> {
   const db = await openDatabase(setup.databaseName);
   try {
@@ -352,6 +367,28 @@ describe("OfflineProvider", () => {
     for (const url of [...first.requestUrls, ...second.requestUrls]) {
       expect(url).toBe(`/collab/${setup.documentId}`);
     }
+  });
+
+  it("retries instead of hanging when the server selects a subprotocol other than molat", async () => {
+    const setup = newSetup();
+    const server = await serve({ selectProtocol: (offered) => [...offered].find((name) => name.startsWith("molat.token.")) ?? false });
+    const provider = open({ ...setup, url: server.url, token: "abc" });
+    await waitFor(() => server.acceptedConnections >= 2, "a retry after the first attempt");
+    await waitFor(() => server.openConnections <= 1, "the refused sockets to close");
+    expect(provider.status).not.toBe("synced");
+  });
+
+  it("stops with invalid-token, without connecting or naming the token, when the token can't be a subprotocol", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const token = "not/a valid=token";
+    const provider = open({ ...setup, url: server.url, token: () => token });
+    await waitFor(() => provider.status === "error", "the error");
+    expect(provider.error?.code).toBe("invalid-token");
+    expect(provider.error?.message).not.toContain(token);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(server.acceptedConnections).toBe(0);
+    expect(provider.error?.code).toBe("invalid-token");
   });
 
   it("stops with unauthorized when access is revoked and a fresh token is refused too", async () => {
@@ -653,18 +690,71 @@ describe("OfflineProvider", () => {
     expect(text(reopened.doc)).toBe("only on this device");
   });
 
-  it("ignores tab messages without the current version", async () => {
+  it("handles tab messages without a version as version 0, and ignores other versions", async () => {
     const setup = newSetup();
     const provider = open(setup);
     await provider.whenLoaded;
-    const other = new Y.Doc();
-    other.getText("body").insert(0, "from an older build");
+    const older = new Y.Doc();
+    older.getText("body").insert(0, "from an older build");
+    const newer = new Y.Doc();
+    newer.getText("body").insert(0, "from a newer build");
     const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
-    channel.postMessage({ type: "update", update: Y.encodeStateAsUpdate(other), isEdit: true });
-    channel.postMessage({ type: "update", update: Y.encodeStateAsUpdate(other), isEdit: true, version: 99 });
+    channel.postMessage({ type: "update", update: Y.encodeStateAsUpdate(older), isEdit: true });
+    channel.postMessage({ type: "update", update: Y.encodeStateAsUpdate(newer), isEdit: true, version: 99 });
     await new Promise((resolve) => setTimeout(resolve, 100));
     channel.close();
-    expect(text(provider.doc)).toBe("");
+    expect(text(provider.doc)).toBe("from an older build");
+  });
+
+  it("follows a leader of an older build, whose sync state has no read-only flag", async () => {
+    const setup = newSetup();
+    const neverGranted = { request: () => new Promise(() => {}) } as unknown as LockManager;
+    const follower = open({ ...setup, url: "ws://127.0.0.1:1", platform: { locks: neverGranted } });
+    await follower.whenLoaded;
+    const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
+    const state = { connection: "open", pendingChanges: 0, lastSyncedAt: 1, editCount: 4, confirmedCount: 4, appliedEdits: [] };
+    channel.postMessage({ type: "sync-state", state });
+    await waitFor(() => follower.status === "synced", "the follower to take the older leader's state");
+    channel.close();
+    expect(follower.error).toBeNull();
+  });
+
+  it("sends an older build's edits to the server before a sign-out can clear them", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "the new build leads");
+    // A tab of the older build follows: it stores its edit, broadcasts it without a version, then
+    // closes without hearing that any leader applied it, so it records the edit as uncounted.
+    const older = new Y.Doc();
+    older.getText("body").insert(0, "typed in the older tab");
+    const update = Y.encodeStateAsUpdate(older);
+    await storeUpdate(setup, update);
+    const channel = new BroadcastChannel(`molat-offline/${setup.databaseName}/${setup.documentId}`);
+    channel.postMessage({ type: "update", update, isEdit: true, from: "older-tab", editNumber: 1 });
+    channel.close();
+    await addStoredUncounted(setup, 1);
+    await (leader as unknown as { saveProgress(): Promise<void> }).saveProgress();
+    await waitFor(() => leader.status === "synced" && leader.pendingChanges === 0, "the leader to confirm");
+    await clearLocalCopy({ documentId: setup.documentId }, { databaseName: setup.databaseName });
+    expect(serverText(server, setup.documentId)).toBe("typed in the older tab");
+  });
+
+  it("counts a stored edit as confirmed only once it is in the leader's document and sent", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const leader = open({ ...setup, url: server.url });
+    await waitFor(() => leader.isLeader && leader.status === "synced", "leads");
+    // Another tab stored its edit and recorded it as uncounted, but the leader never heard it.
+    const other = new Y.Doc();
+    other.getText("body").insert(0, "stored, never broadcast");
+    await storeUpdate(setup, Y.encodeStateAsUpdate(other));
+    await addStoredUncounted(setup, 1);
+    await (leader as unknown as { saveProgress(): Promise<void> }).saveProgress();
+    await waitFor(() => leader.status === "synced" && leader.pendingChanges === 0, "the leader to confirm");
+    expect(text(leader.doc)).toBe("stored, never broadcast");
+    expect(serverText(server, setup.documentId)).toBe("stored, never broadcast");
+    await clearLocalCopy({ documentId: setup.documentId }, { databaseName: setup.databaseName });
   });
 
   it("re-reads the stored counts when a takeover's reload fails, instead of saving stale ones", async () => {

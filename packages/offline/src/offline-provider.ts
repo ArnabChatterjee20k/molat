@@ -36,6 +36,8 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
  *   it keeps receiving updates, sends no edits, and keeps local edits as pending (they are not on the server).
  * - `unauthorized`: the server revoked access (4401), and a fresh token was refused too. It no longer connects;
  *   ask the user to sign in again, then open a new provider. Local edits stay in the local copy.
+ * - `invalid-token`: the token has characters a WebSocket subprotocol can't carry (only RFC 7230 token
+ *   characters; base64url JWTs are fine). It never connects with that token; open a new provider with a valid one.
  * - `local-copy-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
  * - `local-copy-cleared`: `clearLocalCopy` deleted the local copy (sign-out) while this provider had it open; nothing more is written.
  * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
@@ -44,6 +46,7 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
 export type SyncErrorCode =
   | "read-only"
   | "unauthorized"
+  | "invalid-token"
   | "local-copy-unreadable"
   | "local-copy-cleared"
   | "storage-full"
@@ -92,6 +95,8 @@ const serverOrigin = Symbol("molat-offline/server");
 const tabEditOrigin = Symbol("molat-offline/tab-edit");
 /** A server update another tab relayed. */
 const tabRelayOrigin = Symbol("molat-offline/tab-relay");
+/** Other tabs' edits read back from the local copy when a save folds them into this leader's count. */
+const storedEditOrigin = Symbol("molat-offline/stored-edit");
 
 /**
  * Keeps a Y.Doc in IndexedDB, in step with the other tabs that have it open, and synced with
@@ -223,6 +228,9 @@ export class OfflineProvider {
     if (this.localError) return this.localError;
     const state = this.connectionState;
     if (state === "unauthorized") return { code: "unauthorized", message: "the server no longer accepts this user; sign in again" };
+    if (state === "invalid-token") {
+      return { code: "invalid-token", message: "the token has characters a WebSocket subprotocol can't carry" };
+    }
     if (state === "refused" || this.isServerReadOnly) {
       return { code: "read-only", message: "the server does not accept edits from this client" };
     }
@@ -339,6 +347,12 @@ export class OfflineProvider {
 
   private onDocumentUpdate(update: Uint8Array, origin: unknown): void {
     if (this.isDestroyed || origin === storeOrigin) return;
+    if (origin === storedEditOrigin) {
+      // Already stored and counted (by the save that folded them in); only the server and the tabs lack it.
+      this.connection?.sendUpdate(update);
+      this.channel?.post({ type: "update", update, isEdit: false });
+      return;
+    }
     // Every tab stores every update it applies, so an edit survives as long as any tab that saw it does.
     // Copies are harmless: Yjs ignores what it already has and compaction merges them away.
     this.persist(update);
@@ -743,6 +757,13 @@ export class OfflineProvider {
         // uncounted edits into the count since, and an older snapshot would store a count too low.
         const folded = await store.saveProgress({ ...this.progress });
         if (folded === 0) return;
+        // Counted only once they are in this document and sent: the tabs that made them may never have
+        // reached this one (another build, or a broadcast cut short), so read what they stored.
+        if (!(await this.applyStoredEdits(store))) {
+          // Still pending: record them as uncounted again, for the next save to retry.
+          await store.addUncountedEdits(folded).catch(() => {});
+          return;
+        }
         // Now part of the stored count; count them here instead, and have the server confirm them.
         this.progress.editCount += folded;
         this.unfoldedUncounted = Math.max(0, this.unfoldedUncounted - folded);
@@ -753,6 +774,20 @@ export class OfflineProvider {
       })
       .catch(() => {});
     await this.writes;
+  }
+
+  /** Applies whatever the local copy has that the document lacks, and sends it. False if it couldn't be read. */
+  private async applyStoredEdits(store: LocalStore): Promise<boolean> {
+    let updates: Uint8Array[];
+    try {
+      ({ updates } = await store.load());
+    } catch {
+      return false;
+    }
+    // Closed: nothing will be sent or confirmed, so counting them only keeps them pending.
+    if (this.isDestroyed) return true;
+    if (updates.length > 0) Y.applyUpdate(this.doc, Y.mergeUpdates(updates), storedEditOrigin);
+    return true;
   }
 
   private watchNetwork(): void {

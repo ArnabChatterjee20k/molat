@@ -34,6 +34,8 @@ export type TokenSource = string | (() => string | Promise<string>);
  * - `refused`: the server refused this client for good; no retries.
  * - `unauthorized`: access is gone (4401 twice in a row, or a fresh token refused); no retries. The app should
  *   ask the user to sign in again and open a new provider.
+ * - `invalid-token`: the token has characters a WebSocket subprotocol can't carry (RFC 7230 token
+ *   characters only; base64url JWTs are fine); no retries.
  * - `closed`: stopped on purpose; final.
  *
  * A 4403 (the server lowered this user's role) is not a state: the connection reconnects at once read-only
@@ -50,6 +52,7 @@ export type ConnectionState =
   | "paused"
   | "refused"
   | "unauthorized"
+  | "invalid-token"
   | "closed";
 
 export interface ConnectionTiming {
@@ -138,7 +141,7 @@ export class ServerConnection {
 
   /** Closes the socket until `resume` (the host reports it is offline). */
   pause(): void {
-    if (this.state === "closed" || this.state === "refused" || this.state === "unauthorized") return;
+    if (this.isFinal()) return;
     this.closeSocket();
     this.setState("paused");
   }
@@ -197,6 +200,8 @@ export class ServerConnection {
       return;
     }
     if (generation !== this.generation) return;
+    // `new WebSocket` throws on such a token, and would on every retry: stop, without the token in any message.
+    if (token !== undefined && !isSubprotocolToken(token)) return this.setState("invalid-token");
     this.hasOpened = false;
     // The token goes in the subprotocol list, never the URL, which proxies and access logs can record.
     const protocols = token === undefined ? [subprotocol] : [subprotocol, tokenProtocolPrefix + token];
@@ -229,7 +234,8 @@ export class ServerConnection {
       const socket = this.socket;
       this.generation += 1;
       this.socket = null;
-      socket?.close(1002, "unsupported subprotocol");
+      // close() accepts only 1000 and 3000–4999; 1002 would throw and leave this attempt hanging.
+      socket?.close(1000);
       this.onClose(1002);
       return;
     }
@@ -318,7 +324,7 @@ export class ServerConnection {
   private onClose(code: number): void {
     this.socket = null;
     this.clearSessionTimers();
-    if (this.state === "closed" || this.state === "refused" || this.state === "unauthorized" || this.state === "paused") return;
+    if (this.isFinal() || this.state === "paused") return;
     if (code === closeCode.readOnly) {
       if (this.isReadOnlyNow) return this.setState("refused");
       // The role was lowered: reconnect at once, read-only.
@@ -378,6 +384,11 @@ export class ServerConnection {
     // Half fixed, half random, so many clients don't all reconnect in the same instant after an outage.
     const delay = ceiling / 2 + Math.random() * (ceiling / 2);
     this.retryTimer = setTimeout(() => void this.connect(), delay);
+  }
+
+  /** Stopped for good: on purpose, or because the server or the token rules out any retry. */
+  private isFinal(): boolean {
+    return this.state === "closed" || this.state === "refused" || this.state === "unauthorized" || this.state === "invalid-token";
   }
 
   private send(message: Uint8Array): void {
@@ -503,3 +514,8 @@ export function documentUrl(base: string, documentId: string): string {
 
 /** An update that changes nothing: the read-only answer to the server's sync step 1. */
 const emptyUpdate = Y.encodeStateAsUpdate(new Y.Doc());
+
+/** RFC 7230 token characters: what a WebSocket subprotocol may contain. */
+function isSubprotocolToken(token: string): boolean {
+  return /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(token);
+}
