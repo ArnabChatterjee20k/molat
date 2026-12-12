@@ -50,7 +50,7 @@ describe("lone surrogates", () => {
     const written = readDoc(a.ydoc, testSchema);
     expect(written.blocks.length).toBeGreaterThan(0);
     expect(readDoc(b.ydoc, testSchema)).toStrictEqual(written);
-    expect(JSON.stringify(written)).not.toMatch(/\\ud[89ab]/i);
+    expect(JSON.stringify(written)).not.toMatch(/\\ud[89a-f]/i);
   });
 
   it("the peer's editor gets the block's content, not an empty block", () => {
@@ -69,5 +69,73 @@ describe("lone surrogates in the writer's own ids", () => {
     expect(a.binding.isShown(`x${lone}`)).toBe(true);
     const anchor = a.binding.anchorPoint({ blockId: `x${lone}`, offset: 3 });
     expect(b.binding.resolveAnchor(JSON.parse(JSON.stringify(anchor)))).toEqual({ blockId: "x�", offset: 3 });
+  });
+});
+
+describe("a surrogate pair split across operations in one batch", () => {
+  const hi = (): Operation => insert({ id: "x", type: "paragraph", content: [{ text: "hi" }] });
+  const textOf = (doc: { blocks: readonly Block[] }) => doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+
+  const batches: Array<[string, Operation[], string]> = [
+    [
+      "two insert operations",
+      [
+        { type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "\uD83D" }] },
+        { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "\uDE00" }] },
+      ],
+      "hi\u{1F600}",
+    ],
+    ["two inlines of one operation", [{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "a\uD83D" }, { text: "\uDE00b" }] }], "hia\u{1F600}b"],
+  ];
+
+  it.each(batches)("in %s: every replica keeps the pair", (_, ops, expected) => {
+    const { net, a, b } = pair();
+    a.edit([hi()]);
+    net.settle();
+    a.edit(ops);
+    net.settle();
+    expect(textOf(readDoc(a.ydoc, testSchema))).toStrictEqual([expected]);
+    expect(textOf(b.doc)).toStrictEqual([expected]);
+    expect(readDoc(b.ydoc, testSchema)).toStrictEqual(readDoc(a.ydoc, testSchema));
+  });
+
+  const unpaired: Array<[string, Operation[]]> = [
+    ["a high half alone", [{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "\uD83D" }] }]],
+    ["a low half alone", [{ type: "insert_inline", blockId: "x", offset: 0, inlines: [{ text: "\uDE00" }] }]],
+    [
+      "halves with different marks",
+      [
+        { type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "\uD83D", marks: [{ type: "bold" }] }] },
+        { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "\uDE00" }] },
+      ],
+    ],
+    [
+      "halves inserted low first",
+      [
+        { type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "\uDE00" }] },
+        { type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "\uD83D" }] },
+      ],
+    ],
+    [
+      "halves with text inserted between them",
+      [
+        { type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "\uD83D" }] },
+        { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "\uDE00" }] },
+        { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "-" }] },
+      ],
+    ],
+  ];
+
+  it.each(unpaired)("with %s: the writer and its peer store U+FFFD", (_, ops) => {
+    const { net, a, b } = pair();
+    a.edit([hi()]);
+    net.settle();
+    a.edit(ops);
+    net.settle();
+    const written = readDoc(a.ydoc, testSchema);
+    expect(JSON.stringify(written)).not.toMatch(/\\ud[89a-f]/i);
+    expect(JSON.stringify(written)).toContain("\uFFFD");
+    expect(readDoc(b.ydoc, testSchema)).toStrictEqual(written);
+    expect(textOf(b.doc)).toStrictEqual(textOf(written));
   });
 });
