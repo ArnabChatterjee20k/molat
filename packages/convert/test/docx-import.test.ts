@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { DocxImportError, importDocx } from "../src/index.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { buildDocx, entryCount, expandingDeflateBlock, pngBytes, sharedEntries, withoutIds, withZip64End, zipWithDeflatedEntry } from "./kit.ts";
 
 // Styles the way Word 365 writes them: built-in ids, localized names, outline levels, and a numbered heading style.
@@ -317,9 +318,11 @@ describe("DOCX import of untrusted or damaged files", () => {
     const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
     // 8 MiB of spaces deflate to a few KiB; 300 more directory records point at the same data.
     const file = sharedEntries(base, 8 * 1024 * 1024, 300, 9);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
     await expect(importDocx(base)).resolves.toBeDefined();
   });
 
@@ -327,27 +330,33 @@ describe("DOCX import of untrusted or damaged files", () => {
     const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
     const shared = sharedEntries(base, 8 * 1024 * 1024, 300, 9);
     const file = withZip64End(shared, entryCount(base) + 1);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
 
   it("finds the end record with 65 536 bytes after it, as far back as any zip reader looks", async () => {
     const shared = sharedEntries(buildDocx({ body: `<w:p/>` }), 8 * 1024 * 1024, 300, 9);
     const file = new Uint8Array(shared.length + 65536);
     file.set(shared);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
 
   it("stops inflating an entry as soon as it passes its declared size", async () => {
     // About 1 MB of deflate data that decodes to about 1 GB, declaring 1 byte.
     const file = zipWithDeflatedEntry(buildDocx({ body: `<w:p/>` }), "word/big.xml", expandingDeflateBlock(4 * 1024 * 1024), 1);
     expect(file.length).toBeGreaterThan(1_000_000);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
 
   for (const name of ["constructor", "toString", "__proto__"]) {

@@ -186,14 +186,16 @@ molat-toolbar .molat-bar {
 
 /* Link popover */
 
-.molat-link-form {
+.molat-link-form,
+.molat-prompt-form {
   display: flex;
   align-items: center;
   gap: 2px;
   padding: 4px;
 }
 
-.molat-link-input {
+.molat-link-input,
+.molat-prompt-input {
   width: 240px;
   height: 28px;
   padding: 0 8px;
@@ -204,12 +206,14 @@ molat-toolbar .molat-bar {
   font: 400 13px/1 var(--molat-font);
 }
 
-.molat-link-input:focus-visible {
+.molat-link-input:focus-visible,
+.molat-prompt-input:focus-visible {
   outline: none;
   background: var(--molat-hover);
 }
 
-.molat-link-input[aria-invalid="true"] {
+.molat-link-input[aria-invalid="true"],
+.molat-prompt-input[aria-invalid="true"] {
   box-shadow: inset 0 0 0 1px var(--molat-danger);
 }
 
@@ -217,7 +221,8 @@ molat-toolbar .molat-bar {
   display: none;
 }
 
-.molat-link-error {
+.molat-link-error,
+.molat-prompt-error {
   margin: 0;
   padding: 0 12px 8px;
   color: var(--molat-danger);
@@ -335,6 +340,14 @@ molat-toolbar .molat-bar {
   display: block;
   padding: 8px;
   color: var(--molat-text-muted);
+}
+
+/* The field a slash menu entry asks with (an embed's URL): it follows the menu, so it doesn't animate either. */
+
+.molat-slash-prompt-content {
+  padding: 0;
+  transition: none;
+  animation: none;
 }
 
 /* Presentation: slides fill the screen at 16:9. A theme is a set of these variables, shared by

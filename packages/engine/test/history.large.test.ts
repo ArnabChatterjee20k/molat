@@ -113,6 +113,24 @@ describe("undo and redo of large steps", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
     expect(texts(before)).toEqual(["st", "art", "far"]);
   });
+  it("undoes a step of 1,000 removals before the caret after a split in their block", () => {
+    // The caret is past every removal: it must remember them without making the step too complex.
+    const text = "ab".repeat(1000);
+    const end = { blockId: "p", offset: text.length };
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text }] }] }, selection: { kind: "text", anchor: end, head: end } });
+    const removals: Operation[] = [];
+    for (let i = 999; i >= 0; i--) removals.push({ type: "remove_inline", blockId: "p", offset: 2 * i, length: 1 });
+    state = must(applyTransaction(state, { ops: removals, actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "split_block", blockId: "p", offset: 1, newBlockId: "q" }], actor: agent }, { time: 100 })).state;
+    const before = state;
+    const { value, ms } = timed(() => undo(before, ann, { time: 1000 }));
+    const undone = must(value).state;
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(texts(undone).join("")).toBe(text);
+    // The caret is back at the end of the text, now in the block split off.
+    const caret = { blockId: "q", offset: texts(undone)[1]!.length };
+    expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
+  });
 });
 
 describe("steps edited inline since", () => {
