@@ -134,10 +134,10 @@ function mapText(pos: TextPos, link: ChainLink): void {
     case "remove_inline":
       if (op.blockId !== pos.blockId || pos.offset < op.offset) return;
       // Positions at either edge of the removed text, or inside it, return exactly when it does.
-      if (pos.offset <= op.offset + op.length) {
-        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...textPos(op.blockId, op.offset, -1), isAnchor: true } });
-        pos.offset = op.offset;
-      } else pos.offset -= op.length;
+      // Positions past it remember that the text was before them, for when later removals bring
+      // them to its anchor: the text then comes back before them.
+      if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: Math.min(pos.offset - op.offset, op.length), length: op.length, at: pos.isAnchor ? null : { ...textPos(op.blockId, op.offset, -1), isAnchor: true } });
+      pos.offset = pos.offset <= op.offset + op.length ? op.offset : pos.offset - op.length;
       return;
     case "split_block": {
       if (op.blockId !== pos.blockId) return;
