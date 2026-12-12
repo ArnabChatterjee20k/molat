@@ -81,7 +81,7 @@ export interface OfflineProviderOptions {
   /** AES-GCM key (e.g. derived from the session) to encrypt the local copy with. */
   encryptionKey?: CryptoKey | null;
   databaseName?: string;
-  /** Merge the stored updates into one snapshot after this many. Default 200. */
+  /** Compact the stored updates after this many new ones since the last compaction. Default 200. */
   compactAfterUpdates?: number;
   /** Also merge them after this long without a write. Default 10 s. */
   compactWhenIdleMs?: number;
@@ -134,6 +134,8 @@ export class OfflineProvider {
   /** Writes to the store, one at a time. */
   private writes: Promise<void>;
   private recordCount = 0;
+  /** Records left by the last compaction: a large document compacts into several, each under the record limit. */
+  private recordsAfterCompaction = 0;
   /** A write failed, so the store lacks something `doc` has; the next write stores the whole state. */
   private isLocalCopyBehind = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -225,7 +227,7 @@ export class OfflineProvider {
   get pendingChanges(): number {
     if (this.leadership.isLeader) {
       const counted = Math.max(0, this.progress.editCount - this.progress.confirmedCount);
-      return counted + this.editsWhileTakingOver + this.unfoldedUncounted;
+      return Math.min(Number.MAX_SAFE_INTEGER, counted + this.editsWhileTakingOver + this.unfoldedUncounted);
     }
     const unseenOwnEdits = Math.max(0, this.ownEditCount - this.ownEditsAppliedByLeader);
     return (this.sharedState?.pendingChanges ?? 0) + unseenOwnEdits;
@@ -349,7 +351,7 @@ export class OfflineProvider {
       this.isLoadedFromStore = true;
       // Content the app put in the doc before attaching never passed through an update event.
       if (hadContent) this.persist(Y.encodeStateAsUpdate(this.doc));
-      if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+      if (this.isCompactionDue) await this.compact();
     } catch (error) {
       this.closeStore();
       if (error instanceof LocalStoreError && error.code === "unreadable") {
@@ -389,7 +391,7 @@ export class OfflineProvider {
     if (this.leadership.isLeader && !this.isLeading) {
       this.editsWhileTakingOver += 1;
     } else if (this.isLeading) {
-      this.progress.editCount += 1;
+      this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + 1);
       this.connection?.sendUpdate(update);
       this.scheduleProgressSave();
       this.scheduleStateBroadcast();
@@ -501,7 +503,7 @@ export class OfflineProvider {
       }
     }
     if (this.isDestroyed || !this.leadership.isLeader) return;
-    this.progress.editCount += this.editsWhileTakingOver;
+    this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + this.editsWhileTakingOver);
     this.editsWhileTakingOver = 0;
     this.isLeading = true;
     const { url, token } = this.options;
@@ -662,7 +664,7 @@ export class OfflineProvider {
       await this.recoverFromWriteFailure(store, error);
       return;
     }
-    if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+    if (this.isCompactionDue) await this.compact();
     else this.scheduleIdleCompaction();
   }
 
@@ -693,6 +695,7 @@ export class OfflineProvider {
       return false;
     }
     this.recordCount = 1;
+    this.recordsAfterCompaction = 1;
     this.isLocalCopyBehind = false;
     this.wholeStateFailures = 0;
     this.clearStorageError();
@@ -721,6 +724,7 @@ export class OfflineProvider {
     try {
       await this.store.compact();
       this.recordCount = await this.store.recordCount();
+      this.recordsAfterCompaction = this.recordCount;
     } catch (error) {
       if (error instanceof LocalStoreError && error.code === "cleared") this.onLocalCopyCleared();
       // Otherwise the records are untouched; the next compaction tries again.
@@ -760,10 +764,15 @@ export class OfflineProvider {
   private scheduleIdleCompaction(): void {
     clearTimeout(this.idleTimer);
     if (this.isDestroyed) return;
-    if (this.recordCount <= 1) return;
+    if (this.recordCount <= Math.max(1, this.recordsAfterCompaction)) return;
     this.idleTimer = setTimeout(() => {
       this.writes = this.writes.then(() => this.compact());
     }, this.options.compactWhenIdleMs ?? 10_000);
+  }
+
+  /** `compactAfterUpdates` records were added since the last compaction (or since loading). */
+  private get isCompactionDue(): boolean {
+    return this.recordCount - this.recordsAfterCompaction >= this.compactAfterUpdates;
   }
 
   private get compactAfterUpdates(): number {
@@ -800,7 +809,8 @@ export class OfflineProvider {
           return;
         }
         // Now part of the stored count; count them here instead, and have the server confirm them.
-        this.progress.editCount += folded;
+        // Capped as the store caps it: a count past a safe integer would be refused by every follower.
+        this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + folded);
         this.unfoldedUncounted = Math.max(0, this.unfoldedUncounted - folded);
         if (!this.isLeading) return;
         this.connection?.scheduleConfirmation();

@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { clearLocalCopy, LocalStore, LocalStoreError } from "../src/local-store.ts";
+import { clearLocalCopy, defaultMaxRecordBytes, LocalStore, LocalStoreError } from "../src/local-store.ts";
 
 let databaseCount = 0;
 const restorers: (() => void)[] = [];
@@ -174,6 +174,47 @@ describe("LocalStore", () => {
     store.close();
   });
 
+  it("compacts into records no larger than the record limit, without losing anything", async () => {
+    const databaseName = newDatabaseName();
+    const maxRecordBytes = 2_000;
+    const store = await LocalStore.open("doc", { indexedDB, databaseName, maxRecordBytes });
+    const texts = Array.from({ length: 300 }, (_, i) => `edit ${i} `);
+    for (const update of textUpdates(texts)) await store.append(update);
+    await store.compact();
+    const raw = await readAllRecords(databaseName);
+    expect(raw.length).toBeGreaterThan(1);
+    const { updates } = await store.load();
+    for (const update of updates) expect(update.byteLength).toBeLessThanOrEqual(maxRecordBytes);
+    expect(textOf(updates)).toBe(texts.join(""));
+    store.close();
+  });
+
+  it("keeps a record already over the limit as it is during compaction, and everything after it", async () => {
+    const databaseName = newDatabaseName();
+    const maxRecordBytes = 1_000;
+    const store = await LocalStore.open("doc", { indexedDB, databaseName, maxRecordBytes });
+    const before = Array.from({ length: 100 }, (_, i) => `a${i} `);
+    const large = "x".repeat(5_000);
+    const after = Array.from({ length: 100 }, (_, i) => `b${i} `);
+    const texts = [...before, large, ...after];
+    const updates = textUpdates(texts);
+    const largeUpdate = updates[before.length]!;
+    expect(largeUpdate.byteLength).toBeGreaterThan(maxRecordBytes);
+    for (const update of updates) await store.append(update);
+    await store.compact();
+    const loaded = (await store.load()).updates;
+    expect(loaded.length).toBeLessThan(updates.length);
+    const oversized = loaded.filter((update) => update.byteLength > maxRecordBytes);
+    expect(oversized).toEqual([largeUpdate]);
+    expect(textOf(loaded)).toBe(texts.join(""));
+    store.close();
+  });
+
+  it("keeps the default record limit equal to the backend's default update limit", async () => {
+    const { defaultMaxUpdateBytes } = await import("@molat/backend");
+    expect(defaultMaxRecordBytes).toBe(defaultMaxUpdateBytes);
+  });
+
   it("saves sync progress", async () => {
     const databaseName = newDatabaseName();
     const store = await LocalStore.open("doc", { indexedDB, databaseName });
@@ -201,6 +242,35 @@ describe("LocalStore", () => {
     expect(await second.saveProgress({ editCount: 8, confirmedCount: 8, lastSyncedAt: 2 })).toBe(0);
     first.close();
     second.close();
+  });
+
+  it("keeps the pending count linear when two leaders keep saving over each other", async () => {
+    const databaseName = newDatabaseName();
+    const first = await LocalStore.open("doc", { indexedDB, databaseName });
+    const second = await LocalStore.open("doc", { indexedDB, databaseName });
+    const reader = await LocalStore.open("doc", { indexedDB, databaseName });
+    await first.load();
+    await second.load();
+    // Each leader adds the folded count to its own, as the provider does, and makes one edit per round.
+    const leaders = [
+      { store: first, editCount: 0 },
+      { store: second, editCount: 0 },
+    ];
+    let realEdits = 0;
+    for (let round = 0; round < 40; round++) {
+      const leader = leaders[round % 2]!;
+      leader.editCount += 1;
+      realEdits += 1;
+      leader.editCount += await leader.store.saveProgress({ editCount: leader.editCount, confirmedCount: 0, lastSyncedAt: null });
+      const { progress } = await reader.readProgress();
+      const pending = progress.editCount - progress.confirmedCount;
+      // Counting some edits twice is the safe side; compounding is not.
+      expect(pending).toBeGreaterThanOrEqual(realEdits);
+      expect(pending).toBeLessThanOrEqual(realEdits * 2);
+    }
+    first.close();
+    second.close();
+    reader.close();
   });
 
   describe("encryption", () => {
