@@ -7,7 +7,7 @@ import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access, type Authorization, type Authorize } from "../src/auth.ts";
-import { closeCode, messageType } from "../src/room.ts";
+import { closeCode, closeReason, messageType } from "../src/room.ts";
 import { defaultLimits } from "../src/limits.ts";
 import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import { defaultUnfurlLimits } from "../src/unfurl.ts";
@@ -308,6 +308,21 @@ describe("createCollabServer", () => {
       [...docs.matchAll(/^\| `(\d{4})` \| `(\w+)` \|/gm)].map(([, code, name]) => [name!, Number(code)]),
     );
     expect(documented).toEqual({ ...closeCode });
+  });
+
+  it("sends one fixed reason per close cause, each listed in docs/backend/errors.md", async () => {
+    const { base } = await start();
+    const viewer = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "bob")}`]);
+    await viewer.synced;
+    viewer.doc.getText("body").insert(0, "not allowed");
+    expect(await viewer.closed).toEqual({ code: closeCode.readOnly, reason: "read only" });
+    const garbled = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    await garbled.synced;
+    garbled.send(new Uint8Array([messageType.sync, 0, 200]));
+    expect(await garbled.closed).toEqual({ code: closeCode.malformedMessage, reason: "malformed message" });
+    const docs = readFileSync(fileURLToPath(new URL("../../../docs/backend/errors.md", import.meta.url)), "utf8");
+    const table = docs.slice(docs.indexOf("| Close code |"));
+    for (const reason of Object.values(closeReason)) expect(table, reason).toContain(`\`${reason}\``);
   });
 
   it("closes with 4529 a client that sends too many messages before its document loads", async () => {

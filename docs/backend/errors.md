@@ -33,15 +33,16 @@ Every promise a contract returns must settle. The editor also gives each call `d
 
 ## WebSocket close codes from molat-server
 
-An adapter for molat-server maps each close to a kind. Codes 4400–4499 mean "don't retry without a change": y-websocket never reconnects after them. Codes 4500–4599 mean "retry later, with backoff". `apps/server/test/server.test.ts` checks this table against the server's codes.
+An adapter for molat-server maps each close to a kind, by its code. Each cause has one fixed reason string, for logs and messages; act on the code, not the reason. Codes 4400–4499 mean "don't retry without a change": y-websocket never reconnects after them. Codes 4500–4599 mean "retry later, with backoff". `apps/server/test/server.test.ts` checks this table against the server's codes.
 
 | Close code | Name | Reason strings | Kind | What the client does |
 |---|---|---|---|---|
-| `4400` | `malformedMessage` | `malformed-message`, `state vector too long`, `binary messages only`, and others naming the check | `invalid` | Reports it; reconnecting sends the same thing again. |
+| `4400` | `malformedMessage` | `malformed message`, `unknown message type`, `unknown sync type`, `binary messages only`, `too many presence ids`, `state vector too long` | `invalid` | Reports it; reconnecting sends the same thing again. |
 | `4401` | `authorizationExpired` | `authorization expired`, `authorization revoked` | `unauthorized` | Gets a fresh token and reconnects once; a second 4401 stops. |
-| `4403` | `readOnly` | `read-only` | `forbidden` | Reconnects read-only. |
+| `4403` | `readOnly` | `read only` | `forbidden` | Reconnects read-only. |
 | `4413` | `documentTooLarge` | `document too large` | `too-large` | Never re-sends the refused change. |
 | `4503` | `unavailable` | `authorization unconfirmed` | `unavailable` | Reconnects with backoff. The server can't reach its auth backend; while it can't, upgrades answer HTTP 503. |
 | `4529` | `rateLimited` | `too many messages`, `too many bytes`, `too many connections`, `too many messages before sync` | `rate-limited` | Reconnects with growing backoff. |
 | `1009` | | (WebSocket "message too big") | `too-large` | As 4413. |
+| `1011` | | `document unavailable` | `unavailable` | The document couldn't be loaded; reconnects with backoff. |
 | `1012` | | `server restarting` | `unavailable` | Reconnects with backoff. |

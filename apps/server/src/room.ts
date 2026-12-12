@@ -30,6 +30,29 @@ export const closeCode = {
   rateLimited: 4529,
 } as const;
 
+/** The reason sent with each close, one fixed string per cause; clients may show them, and should act on the code. */
+export const closeReason = {
+  unknownMessageType: "unknown message type",
+  malformedMessage: "malformed message",
+  unknownSyncType: "unknown sync type",
+  binaryMessagesOnly: "binary messages only",
+  tooManyPresenceIds: "too many presence ids",
+  stateVectorTooLong: "state vector too long",
+  authorizationExpired: "authorization expired",
+  authorizationRevoked: "authorization revoked",
+  readOnly: "read only",
+  documentTooLarge: "document too large",
+  authorizationUnconfirmed: "authorization unconfirmed",
+  tooManyMessages: "too many messages",
+  tooManyBytes: "too many bytes",
+  tooManyConnections: "too many connections",
+  tooManyMessagesBeforeSync: "too many messages before sync",
+  documentUnavailable: "document unavailable",
+  serverRestarting: "server restarting",
+} as const;
+
+export type CloseReason = (typeof closeReason)[keyof typeof closeReason];
+
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
 /** Presence client ids one connection may hold. y-protocols uses one per Y.Doc, so a few is plenty. */
@@ -220,9 +243,9 @@ export class Room {
       if (type === messageType.sync) this.receiveSync(peer, decoder);
       else if (type === messageType.awareness) this.receiveAwareness(peer, decoding.readVarUint8Array(decoder));
       else if (type === messageType.queryAwareness) this.reply(peer, this.awarenessMessage([...this.awareness.getStates().keys()]));
-      else this.refuse(peer, "unknown-message-type", closeCode.malformedMessage);
+      else this.refuse(peer, "unknown-message-type", closeCode.malformedMessage, closeReason.unknownMessageType);
     } catch {
-      this.refuse(peer, "malformed-message", closeCode.malformedMessage);
+      this.refuse(peer, "malformed-message", closeCode.malformedMessage, closeReason.malformedMessage);
     }
   }
 
@@ -299,19 +322,19 @@ export class Room {
     const syncType = decoding.readVarUint(decoder);
     if (syncType === syncProtocol.messageYjsSyncStep1) return this.receiveStepOne(peer, decoding.readVarUint8Array(decoder));
     if (syncType !== syncProtocol.messageYjsSyncStep2 && syncType !== syncProtocol.messageYjsUpdate) {
-      this.refuse(peer, "unknown-sync-type", closeCode.malformedMessage);
+      this.refuse(peer, "unknown-sync-type", closeCode.malformedMessage, closeReason.unknownSyncType);
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
     if (!canEdit(peer.authorization.access)) {
       // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
       // refuse only an update that would change the document.
-      if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
+      if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly, closeReason.readOnly);
       return;
     }
     if (this.wouldExceedSizeLimit(update, peer)) {
       countLimitHit(this.metrics, "document-size");
-      this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
+      this.refuse(peer, "document-too-large", closeCode.documentTooLarge, closeReason.documentTooLarge);
       return;
     }
     Y.applyUpdate(this.doc, update, peer);
@@ -347,7 +370,7 @@ export class Room {
     }
     if (skipped > 0) countRejection(this.metrics, "awareness-entries-skipped");
     if (owned.size + claimed.length > maxPresenceIdsPerConnection) {
-      this.refuse(peer, "too-many-presence-ids", closeCode.malformedMessage);
+      this.refuse(peer, "too-many-presence-ids", closeCode.malformedMessage, closeReason.tooManyPresenceIds);
       return;
     }
     for (const id of claimed) {
@@ -446,7 +469,7 @@ export class Room {
     // A client knows at most the document's clients and a few of its own, so a longer vector is refused before it is
     // decoded: decoding and keeping it is the only cost a request has that its size doesn't already pay for.
     if (decoding.readVarUint(decoding.createDecoder(stateVector)) > this.doc.store.clients.size + stateVectorSlack) {
-      this.refuse(peer, "state-vector-too-long", closeCode.malformedMessage, "state vector too long");
+      this.refuse(peer, "state-vector-too-long", closeCode.malformedMessage, closeReason.stateVectorTooLong);
       return;
     }
     // Decoded on arrival, so a malformed vector is refused here and never reaches the encode timer; the length check
@@ -557,7 +580,7 @@ export class Room {
   private charge(peer: Peer, bytes: number): boolean {
     if (!peer.takeReplyBytes || peer.takeReplyBytes(bytes)) return true;
     countLimitHit(this.metrics, "bytes");
-    this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many bytes");
+    this.refuse(peer, "rate-limited", closeCode.rateLimited, closeReason.tooManyBytes);
     return false;
   }
 
@@ -620,10 +643,11 @@ export class Room {
     return encoding.toUint8Array(encoder);
   }
 
-  private refuse(peer: Peer, reason: string, code: number, message = reason): void {
-    countRejection(this.metrics, reason);
+  /** Closes a peer: `rejection` names the cause in metrics, `reason` goes to the client. */
+  private refuse(peer: Peer, rejection: string, code: number, reason: CloseReason): void {
+    countRejection(this.metrics, rejection);
     this.leave(peer);
-    peer.close(code, message);
+    peer.close(code, reason);
   }
 
   private scheduleFlush(): void {
