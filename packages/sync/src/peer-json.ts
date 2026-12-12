@@ -17,14 +17,17 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return prototype === Object.prototype || prototype === null;
 }
 
-/** Whether `value` is plain JSON within `budget` (values left; it is spent) and `maxDepth`. */
-function isAcceptable(value: unknown, budget: { nodes: number }, maxDepth: number = jsonLimits.depth): boolean {
-  const stack: Array<{ value: unknown; depth: number }> = [{ value, depth: 1 }];
+/**
+ * Whether `value` is plain JSON within `budget` (values left; it is spent) and `maxDepth`. With
+ * `isAttrs`, `value` is an attrs object whose own undefined values count as absent, as
+ * readPeerAttrs leaves them out; undefined anywhere else is refused.
+ */
+function isAcceptable(value: unknown, budget: { nodes: number }, maxDepth: number = jsonLimits.depth, isAttrs = false): boolean {
+  const stack: Array<{ value: unknown; depth: number; isOptional?: boolean }> = [{ value, depth: 1 }];
   while (stack.length > 0) {
-    const { value: current, depth } = stack.pop()!;
+    const { value: current, depth, isOptional } = stack.pop()!;
     if (--budget.nodes < 0) return false;
-    // Yjs keeps undefined; readers leave such attributes out (see readPeerAttrs).
-    if (current === undefined) continue;
+    if (current === undefined && isOptional === true) continue;
     if (current === null || typeof current === "string" || typeof current === "boolean") continue;
     if (typeof current === "number") {
       if (!Number.isFinite(current)) return false;
@@ -39,7 +42,8 @@ function isAcceptable(value: unknown, budget: { nodes: number }, maxDepth: numbe
     if (!isPlainObject(current)) return false;
     const keys = Object.keys(current);
     if (keys.length > budget.nodes) return false;
-    for (const key of keys) stack.push({ value: current[key], depth: depth + 1 });
+    const childIsOptional = isAttrs && depth === 1;
+    for (const key of keys) stack.push({ value: current[key], depth: depth + 1, isOptional: childIsOptional });
   }
   return true;
 }
@@ -93,7 +97,9 @@ export function isSafePeerUpdate(update: Uint8Array): boolean {
       : content instanceof Y.ContentEmbed ? [content.embed]
       : content instanceof Y.ContentAny || content instanceof Y.ContentJSON ? content.arr
       : [];
-    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth)) return false;
+    // Block attrs live in a Y.Map, whose values keep undefined; readers leave those keys out.
+    const isAttrs = content instanceof Y.ContentAny;
+    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth, isAttrs)) return false;
   }
   return true;
 }
