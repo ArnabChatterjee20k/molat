@@ -472,6 +472,10 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     if (isShuttingDown) return void response.writeHead(503).end();
     const state = await store.loadRestorePoint(documentId!, wanted.version);
     if (!state) return json(404, { error: "no such restore point" });
+    // Recorded before it is applied, so no restore goes unaudited; a failed restore leaves a row for one not done.
+    await store.recordRestore(documentId!, wanted);
+    // Shutdown may have started during the awaits above, and no longer tracks new rooms.
+    if (isShuttingDown) return void response.writeHead(503).end();
     // Held like a connection, so the room stays loaded until the restore is stored, and closes after if no one is in it.
     const entry = enterRoom(documentId!);
     try {
@@ -479,7 +483,6 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     } finally {
       releaseRoom(entry);
     }
-    await store.recordRestore(documentId!, wanted);
     logEvent("info", "admin.restore", { documentId, ...wanted });
     json(200, { version: wanted.version });
   }

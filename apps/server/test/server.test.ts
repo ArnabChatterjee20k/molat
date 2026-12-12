@@ -200,6 +200,38 @@ describe("createCollabServer", () => {
     await carol.close();
   });
 
+  it("loads nothing when shutdown starts while a restore reads its restore point", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "v1");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), null);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let reading!: () => void;
+    const isReading = new Promise<void>((resolve) => (reading = resolve));
+    const loads: string[] = [];
+    const slow = {
+      ...store,
+      load: (documentId: string) => (loads.push(documentId), store.load(documentId)),
+      loadRestorePoint: async (documentId: string, version: number) => (reading(), await released, store.loadRestorePoint!(documentId, version)),
+    };
+    const { base, server } = await start(slow, 64 * 1024, { adminToken });
+    const answer = fetch(`http://${base}/admin/documents/doc-1/restore`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}` },
+      body: '{"version": 1}',
+    });
+    await isReading;
+    const closed = server.close();
+    release();
+    // Shutdown drops open HTTP connections, so the caller sees 503 or a reset; either way nothing is restored.
+    expect(await answer.then((response) => String(response.status), () => "reset")).toMatch(/^(503|reset)$/);
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(loads).toEqual([]);
+  });
+
   it("restores a document no one has open", async () => {
     const adminToken = "admin-token-admin-token-admin-token";
     const store = createMemoryStore();

@@ -2,6 +2,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { restoreContent } from "../src/restore.ts";
 
 /** Everything a client can see in a document, with formatting: what a restore must reproduce. */
@@ -135,6 +136,39 @@ describe("restoreContent", () => {
     Y.applyUpdate(target, snapshot);
     restoreContent(live, target, "restore");
     expect(contentOf(live, roots)).toEqual(expected);
+  });
+
+  it("treats an untyped root as text when a shared type is embedded before its text", () => {
+    const source = new Y.Doc();
+    source.getText("body").insertEmbed(0, new Y.Map());
+    source.getText("body").insert(1, "abc");
+    const live = serverCopy(source);
+    const target = new Y.Doc();
+    const targetText = target.getText("body");
+    targetText.insertEmbed(0, new Y.Map());
+    targetText.insert(1, "xyz");
+    restoreContent(live, serverCopy(target), "restore");
+    expect(live.getText("body").toString()).toBe("xyz");
+  });
+
+  it("restores a 1,000,000-character text within the time budget", () => {
+    const source = new Y.Doc();
+    const text = source.getText("body");
+    text.insert(0, "a".repeat(500_000), { bold: true });
+    text.insert(500_000, "b".repeat(500_000));
+    const snapshot = serverCopy(source);
+    text.insert(250_000, "changed");
+    text.format(0, 1_000, { bold: null });
+    const run = () => {
+      const live = serverCopy(source);
+      const started = performance.now();
+      restoreContent(live, snapshot, "restore");
+      return { live, elapsed: performance.now() - started };
+    };
+    run();
+    const { live, elapsed } = run();
+    expect(live.getText("body").toDelta()).toEqual(snapshot.getText("body").toDelta());
+    expect(elapsed).toBeLessThan(timeBudgetMs());
   });
 
   it("restores any snapshot exactly, after any edits since", () => {
