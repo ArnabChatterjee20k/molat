@@ -1,10 +1,14 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { fromHTML, fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, doc, p, t, unwrap } from "./docs.ts";
 import { countingIds, schema } from "./schema.ts";
 
 const budget = timeBudgetMs();
+
+// These reads are synchronous and the file runs for about a minute, so vitest's worker never gets
+// back to its event loop and its RPC to the runner times out. Yield once after each test.
+afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 /**
  * Times a read after one warm-up run of the same read, so JIT compilation isn't counted. The
