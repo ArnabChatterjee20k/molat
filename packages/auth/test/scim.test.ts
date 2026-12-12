@@ -206,6 +206,7 @@ describe("SCIM /Users", () => {
       { op: "replace", path: "active.value", value: false },
       { op: "replace", path: 'userName[value eq "x"]', value: "y" },
       { op: "replace", path: 'emails[type eq "work"', value: "x@example.test" },
+      { op: "replace", path: 'emails[type eq "work" and primary eq true].value', value: "x@example.test" },
     ]) {
       const response = await call("PATCH", `/Users/${id}`, { schemas: [PATCH_OP], Operations: [{ op: "replace", path: "active", value: false }, operation] });
       expect(response.status, operation.path).toBe(400);
@@ -231,6 +232,7 @@ describe("SCIM /Users", () => {
         { op: "Replace", path: "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:department", value: "R&D" },
         { op: "Add", value: { "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": { manager: { value: "u9" } } } },
         { op: "Replace", path: "urn:ietf:params:scim:schemas:core:2.0:User:displayName", value: "Ana S." },
+        { op: "Replace", path: 'addresses[type eq "work" and primary eq true].formatted', value: "1 Main St" },
         { op: "Replace", path: "active", value: "False" },
       ],
     });
@@ -376,6 +378,7 @@ describe("SCIM /Groups", () => {
       { op: "remove", path: 'members[display eq "Ana"]' },
       { op: "replace", path: 'members[value eq "u1"]', value: { value: "u2" } },
       { op: "replace", path: "members.value", value: "u2" },
+      { op: "remove", path: 'members[value eq "u1" or value eq "u2"]' },
     ]) {
       const response = await patch(operation);
       expect(response.status).toBe(400);

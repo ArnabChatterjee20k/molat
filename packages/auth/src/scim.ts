@@ -232,18 +232,21 @@ interface PatchPath {
   /** A `[attribute eq "value"]` filter on a multi-valued attribute. */
   readonly filter?: { readonly attribute: string; readonly value: string };
   readonly subAttribute?: string;
+  /** The path is in a shape this parser does not read (e.g. a filter with `and`); only `attribute` is known. */
+  readonly isUnreadable?: boolean;
 }
 
 /**
  * Parses `attribute`, `attribute.sub`, `attribute[sub eq "value"]` and `attribute[sub eq "value"].sub`,
  * with or without the resource's core schema URN in front. Paths in other schemas (extensions) come back
- * as the attribute `urn:`. Other shapes are refused.
+ * as the attribute `urn:`. Other shapes come back with only their top-level attribute and `isUnreadable`, so
+ * a caller can still ignore them when it does not keep that attribute.
  */
 function parsePath(raw: string, coreSchema: string): PatchPath {
   const path = raw.toLowerCase().startsWith(coreSchema.toLowerCase() + ":") ? raw.slice(coreSchema.length + 1) : raw;
   if (/^urn:/i.test(path)) return { attribute: "urn:" };
   const match = /^(\w+)(?:\[\s*(\w+)\s+eq\s+"((?:[^"\\]|\\.)*)"\s*\])?(?:\.(\w+))?$/i.exec(path);
-  if (!match) throw new ScimError(400, `cannot read the path ${raw}`, "invalidPath");
+  if (!match) return { attribute: (/^[^[.\s]+/.exec(path)?.[0] ?? path).toLowerCase(), isUnreadable: true };
   return {
     attribute: match[1]!.toLowerCase(),
     ...(match[2] ? { filter: { attribute: match[2].toLowerCase(), value: match[3]!.replace(/\\(.)/g, "$1") } } : {}),
@@ -302,6 +305,7 @@ const users: ResourceKind<ScimUser> = {
     // Attributes Molat does not keep (title, phoneNumbers, the enterprise extension...) are ignored, so a
     // batch that also changes `active` still applies.
     if (!attribute) return;
+    if (path.isUnreadable) throw unsupportedPath(raw);
     if (attribute === "emails") {
       attributes["emails"] = patchedEmails(emailsOf(attributes["emails"] ?? []), op, value, path, raw);
       return;
@@ -348,6 +352,7 @@ const groups: ResourceKind<ScimGroup> = {
   applyPatch(attributes, { op, path: raw, value }) {
     if (raw === undefined) return applyEachKey(groups.applyPatch, attributes, op, value);
     const path = parsePath(raw, SCHEMA.group);
+    if (path.isUnreadable && ["members", "displayname", "externalid"].includes(path.attribute)) throw unsupportedPath(raw);
     if (path.attribute === "members") {
       attributes["members"] = patchedMembers(membersOf(attributes["members"] ?? []), op, value, path, raw);
       return;
