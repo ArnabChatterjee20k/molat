@@ -343,7 +343,10 @@ class Tracked {
   readonly places: PlacePos[] = [];
   ranges: Range[] = [];
 
-  constructor(readonly op: Operation) {
+  readonly op: Operation;
+
+  constructor(op: Operation) {
+    this.op = op;
     switch (op.type) {
       case "insert_inline":
       case "split_block":
