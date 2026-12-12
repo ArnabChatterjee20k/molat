@@ -40,6 +40,12 @@ export interface ApplyOptions {
   readonly time?: number;
   /** Compute the result without handing the block index to the new doc. Use for previews and `can` checks. */
   readonly dryRun?: boolean;
+  /**
+   * "remote": the transaction comes from another replica (the sync binding's onRemoteTransaction)
+   * and carries content the schema doesn't know as it is. Default "local": it may not edit inside
+   * such content or add new unknown names. Never part of a transaction, so a caller can't send it.
+   */
+  readonly origin?: "local" | "remote";
 }
 
 function isObjectOrAbsent(value: unknown): boolean {
@@ -116,7 +122,7 @@ export interface Draft {
   /**
    * Where the ops come from, for content the schema doesn't know. "local" (default): may not edit
    * inside it or add new unknown names. "restore" (undo, redo): may bring back unknown names.
-   * "remote" (addToHistory: false): carried as it is.
+   * "remote" (ApplyOptions.origin): carried as it is.
    */
   origin?: "local" | "restore" | "remote";
 }
@@ -221,7 +227,7 @@ export function applyWithMode(state: EditorState, transaction: Transaction, mode
     if (!expected.ok) return expected;
   }
   const draft = startDraft(state, transaction.actor);
-  if (transaction.addToHistory === false && mode === undefined) draft.origin = "remote";
+  if (options.origin === "remote" && mode === undefined) draft.origin = "remote";
   for (let i = 0; i < transaction.ops.length; i++) {
     const result = addOperation(draft, transaction.ops[i]!);
     if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, opIndex: i } } };

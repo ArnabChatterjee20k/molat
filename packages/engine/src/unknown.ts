@@ -12,7 +12,7 @@ import { contentLength, markKey, sliceContent } from "./inline.ts";
 // Content the schema doesn't know (a block type, mark, atom or attr from a newer client or a
 // plugin this one lacks) is kept exactly as it is and never removed. The editor shows blocks of
 // unknown type read-only: local edits inside them fail with "read_only_content", and local
-// changes can't add new unknown names. Remote changes (addToHistory: false) carry it as it is.
+// changes can't add new unknown names. Remote changes (ApplyOptions.origin "remote") carry it as it is.
 
 /** One place where a document holds something the schema doesn't know. */
 export interface UnknownContent {
