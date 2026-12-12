@@ -298,6 +298,16 @@ describe("DOCX import of untrusted or damaged files", () => {
     await expect(importDocx(sharedEntries(base, 1024, 2), { maxUnpackedBytes: 1024 * 1024 })).rejects.toMatchObject({ code: "too_large" });
   });
 
+  it("refuses a package whose central directory it cannot read in full", async () => {
+    const file = sharedEntries(buildDocx({ body: `<w:p/>` }), 1024, 2);
+    const view = new DataView(file.buffer, file.byteOffset, file.byteLength);
+    let end = file.length - 22;
+    while (view.getUint32(end, true) !== 0x06054b50) end--;
+    // Break the first directory record's signature: fflate does not check it, so it would still unzip every entry.
+    view.setUint32(view.getUint32(end + 16, true), 0, true);
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
+  });
+
   it("reads the directory of a Zip64 package for the same checks", async () => {
     const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
     await expect(importDocx(withZip64End(sharedEntries(base, 1024, 2)))).rejects.toMatchObject({ code: "too_large" });

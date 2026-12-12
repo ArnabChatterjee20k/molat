@@ -79,10 +79,10 @@ const maxEntries = 10_000;
 /**
  * Reads the zip's central directory before anything is inflated. Entries are refused when they are too many, when two
  * share one local header, or when their compressed sizes add up to more than the file: entries that do not overlap
- * cannot, and overlapping ones would make the unzip repeat the same work. Returns undefined when there is no directory
- * to read; fflate then reports the file as not a zip.
+ * cannot, and overlapping ones would make the unzip repeat the same work. A directory we cannot read in full is refused
+ * too, so the unzip never sees entries these checks skipped. With no end record at all, fflate reports "not a zip".
  */
-function isPackageWithinLimits(bytes: Uint8Array): boolean | undefined {
+function directoryProblem(bytes: Uint8Array): "over_limits" | "malformed" | undefined {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let end = -1;
   for (let at = bytes.length - 22; at >= Math.max(0, bytes.length - 22 - 0xffff); at--) {
@@ -92,20 +92,21 @@ function isPackageWithinLimits(bytes: Uint8Array): boolean | undefined {
     }
   }
   if (end === -1) return undefined;
+  if (end + 22 > bytes.length) return "malformed";
   let count = view.getUint16(end + 10, true);
   let offset = view.getUint32(end + 16, true);
   // Zip64: the end record points at a larger one that holds the real count and offset.
   if ((count === 0xffff || offset === 0xffffffff) && end >= 20 && view.getUint32(end - 20, true) === 0x07064b50) {
     const zip64End = uint64(view, end - 12);
-    if (zip64End + 56 > bytes.length || view.getUint32(zip64End, true) !== 0x06064b50) return undefined;
+    if (zip64End + 56 > bytes.length || view.getUint32(zip64End, true) !== 0x06064b50) return "malformed";
     count = uint64(view, zip64End + 32);
     offset = uint64(view, zip64End + 48);
   }
-  if (count > maxEntries) return false;
+  if (count > maxEntries) return "over_limits";
   const localHeaders = new Set<number>();
   let compressed = 0;
   for (let i = 0; i < count; i++) {
-    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) return undefined;
+    if (offset + 46 > bytes.length || view.getUint32(offset, true) !== 0x02014b50) return "malformed";
     const nameLength = view.getUint16(offset + 28, true);
     const extraLength = view.getUint16(offset + 30, true);
     const commentLength = view.getUint16(offset + 32, true);
@@ -131,13 +132,13 @@ function isPackageWithinLimits(bytes: Uint8Array): boolean | undefined {
         extra += 4 + length;
       }
     }
-    if (localHeaders.has(localHeader)) return false;
+    if (localHeaders.has(localHeader)) return "over_limits";
     localHeaders.add(localHeader);
     compressed += size;
-    if (compressed > bytes.length) return false;
+    if (compressed > bytes.length) return "over_limits";
     offset += 46 + nameLength + extraLength + commentLength;
   }
-  return true;
+  return undefined;
 }
 
 function uint64(view: DataView, at: number): number {
@@ -145,7 +146,11 @@ function uint64(view: DataView, at: number): number {
 }
 
 function unzip(bytes: Uint8Array, maxUnpackedBytes: number): PackageFiles {
-  if (isPackageWithinLimits(bytes) === false) {
+  const problem = directoryProblem(bytes);
+  if (problem === "malformed") {
+    throw new DocxImportError("not_a_docx", "The zip's central directory is damaged.", "Open and re-save the file in Word or LibreOffice to repair it.");
+  }
+  if (problem === "over_limits") {
     throw new DocxImportError(
       "too_large",
       `The file has more than ${maxEntries} entries, or entries that overlap.`,
