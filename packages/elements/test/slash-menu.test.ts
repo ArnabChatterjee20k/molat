@@ -1,0 +1,173 @@
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, test } from "vitest";
+import "../src/index.ts";
+import { editorTextAdapter } from "../src/index.ts";
+import { blockText } from "../src/doc-reading.ts";
+import { cleanup, mount, settle } from "./dom.ts";
+import { caret, createFakeController, paragraph } from "./fake-controller.ts";
+
+afterEach(cleanup);
+
+type TriggerMenu = HTMLElement & { open: boolean; api: { choose(value: string): boolean; getQuery(): string } };
+
+function setup(text = "") {
+  const controller = createFakeController({
+    doc: { blocks: [paragraph(text, undefined, "p1")] },
+    selection: caret("p1", text.length),
+  });
+  return { controller };
+}
+
+async function mountMenu(controller: ReturnType<typeof setup>["controller"]) {
+  const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
+  const surface = root.querySelector<HTMLElement>("#surface")!;
+  surface.focus();
+  const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+  const type = async (text: string) => {
+    for (const char of text) {
+      controller.run("insertText", { text: char });
+      await settle();
+    }
+  };
+  const press = async (key: string) => {
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await settle();
+  };
+  const visibleItems = () =>
+    [...document.querySelectorAll<HTMLElement>(".molat-slash-menu-content ui-trigger-menu-item")]
+      .filter((item) => !item.hidden && item.style.display !== "none")
+      .map((item) => item.getAttribute("value"));
+  return { root, surface, menu, type, press, visibleItems };
+}
+
+describe("<molat-slash-menu>", () => {
+  test("typing / opens a list of every block type", async () => {
+    const { controller } = setup();
+    const { menu, type, visibleItems } = await mountMenu(controller);
+    await type("/");
+    expect(menu.open).toBe(true);
+    expect(visibleItems()).toEqual([
+      "paragraph",
+      "heading-1",
+      "heading-2",
+      "heading-3",
+      "blockquote",
+      "code_block",
+      "bullet_list",
+      "ordered_list",
+      "task_list",
+      "horizontal_rule",
+      "image",
+    ]);
+  });
+
+  test("typing after / narrows the list by name and keywords", async () => {
+    const { controller } = setup();
+    const { menu, type, visibleItems } = await mountMenu(controller);
+    await type("/todo");
+    expect(menu.api.getQuery()).toBe("todo");
+    expect(visibleItems()).toEqual(["task_list"]);
+  });
+
+  test("Enter turns the block into the highlighted choice and removes /query", async () => {
+    const { controller } = setup("Plan");
+    const { menu, type, press } = await mountMenu(controller);
+    await type(" /head");
+    await press("ArrowDown");
+    await press("Enter");
+
+    expect(menu.open).toBe(false);
+    expect(blockText(controller.doc.blocks[0])).toBe("Plan ");
+    expect(controller.runs.at(-1)).toEqual({ command: "setBlockType", args: { type: "heading", attrs: { level: 2 } } });
+    expect(controller.doc.blocks[0]).toMatchObject({ type: "heading", attrs: { level: 2 } });
+  });
+
+  test("choosing a list runs toggleList", async () => {
+    const { controller } = setup();
+    const { menu, type } = await mountMenu(controller);
+    await type("/");
+    expect(menu.api.choose("bullet_list")).toBe(true);
+    await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "toggleList", args: { type: "bullet_list" } });
+    expect(blockText(controller.doc.blocks[0])).toBe("");
+  });
+
+  test("choices the editor can't run are disabled", async () => {
+    const { controller } = setup();
+    controller.refused.add("insertBlock");
+    const { menu, type } = await mountMenu(controller);
+    await type("/");
+    const divider = document.querySelector<HTMLElement>('.molat-slash-menu-content ui-trigger-menu-item[value="horizontal_rule"]')!;
+    expect(divider.hasAttribute("disabled")).toBe(true);
+    expect(menu.api.choose("horizontal_rule")).toBe(false);
+  });
+
+  test("Escape closes it and typing on doesn't reopen it", async () => {
+    const { controller } = setup();
+    const { menu, type, press } = await mountMenu(controller);
+    await type("/he");
+    await press("Escape");
+    expect(menu.open).toBe(false);
+    await type("y");
+    expect(menu.open).toBe(false);
+  });
+
+  test("a collaborator typing / doesn't open it", async () => {
+    const { controller } = setup();
+    const { menu } = await mountMenu(controller);
+    controller.apply({
+      ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "/" }] }],
+      actor: { kind: "agent", id: "helper" },
+      selectionAfter: caret("p1", 1),
+    });
+    await settle();
+    expect(menu.open).toBe(false);
+  });
+});
+
+describe("editorTextAdapter", () => {
+  test("reads the text before the caret in its block", () => {
+    const { controller } = setup("Hello /wor");
+    const surface = document.body.appendChild(document.createElement("div"));
+    const adapter = editorTextAdapter(controller, surface);
+    expect(adapter.textBefore(4)).toEqual({ text: "/wor", offset: 6 });
+    expect(adapter.textBefore(100)).toEqual({ text: "Hello /wor", offset: 0 });
+  });
+
+  test("reports no selection while the surface isn't focused", () => {
+    const { controller } = setup("Hi");
+    const surface = document.body.appendChild(document.createElement("div"));
+    surface.tabIndex = 0;
+    const adapter = editorTextAdapter(controller, surface);
+    expect(adapter.selection()).toBeNull();
+    surface.focus();
+    expect(adapter.selection()).toEqual({ start: 2, end: 2 });
+  });
+
+  test("replaces a range as one transaction and puts the caret after it", () => {
+    const { controller } = setup("Hi /x");
+    const adapter = editorTextAdapter(controller, document.body);
+    adapter.replace({ start: 3, end: 5 }, "there");
+    expect(blockText(controller.doc.blocks[0])).toBe("Hi there");
+    expect(controller.selection).toEqual(caret("p1", 8));
+    controller.run("undo");
+    expect(blockText(controller.doc.blocks[0])).toBe("Hi /x");
+  });
+
+  test("turns editor changes into text edits, marked as the user's or not", () => {
+    const { controller } = setup("ab");
+    const adapter = editorTextAdapter(controller, document.body);
+    const changes: unknown[] = [];
+    const stop = adapter.subscribe((change) => changes.push(change));
+    controller.run("insertText", { text: "c" });
+    controller.apply({ ops: [{ type: "remove_inline", blockId: "p1", offset: 0, length: 1 }], actor: { kind: "agent", id: "a" } });
+    controller.select(caret("p1", 0));
+    stop();
+    controller.run("insertText", { text: "z" });
+    expect(changes).toEqual([
+      { type: "input", inserted: "c", range: { start: 2, end: 2 }, user: true },
+      { type: "input", inserted: "", range: { start: 0, end: 1 }, user: false },
+      { type: "selection" },
+    ]);
+  });
+});
