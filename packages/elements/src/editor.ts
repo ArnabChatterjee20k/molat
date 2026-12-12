@@ -78,6 +78,8 @@ export class MolatEditor extends ElementBase {
   #wanted: LoadRequest | null = null;
   /** What the own editor shows. */
   #loaded: LoadRequest | null = null;
+  /** The doc or value being loaded right now, while its molat-error is dispatched. */
+  #failingInput: Doc | string | undefined;
   /** The own editor's document when it was made: while it's unchanged, a new schema reloads it. */
   #ownInitialDoc: Doc | null = null;
   /** Whether the element has joined a page: until then, `doc` and `value` wait for `schema`. */
@@ -109,7 +111,7 @@ export class MolatEditor extends ElementBase {
   /**
    * The document shown. Setting one gives the element's own editor that document, with a new
    * history; it shows once no explicit `controller` is set. Ignored, so feeding reports back or
-   * re-rendering doesn't reset the caret: the last doc set, the own editor's current document, the
+   * re-rendering doesn't reset the caret: the last doc that loaded, the own editor's current document, the
    * last one reported in `molat-doc-change`, and copies of those two. null and undefined are ignored.
    * A document that isn't valid fires `molat-error`.
    */
@@ -140,8 +142,11 @@ export class MolatEditor extends ElementBase {
       this.#fail("invalid_value", "A doc is a Molat document: { blocks: [...] }.");
       return;
     }
-    if (isEcho) this.#lastInput = doc;
-    else this.#ask({ doc, value: null, askedOver: own ?? null });
+    if (isEcho) {
+      // The host wants what's shown: a document that failed before is no longer asked for.
+      this.#wanted = this.#loaded;
+      this.#lastInput = doc;
+    } else this.#ask({ doc, value: null, askedOver: own ?? null });
   }
 
   /**
@@ -169,6 +174,7 @@ export class MolatEditor extends ElementBase {
       (this.#ownController !== null && value === JSON.stringify(this.#ownController.doc)) ||
       (this.#lastReportedDoc !== null && value === JSON.stringify(this.#lastReportedDoc));
     if (isEcho) {
+      this.#wanted = this.#loaded;
       this.#lastInput = value;
       return;
     }
@@ -206,8 +212,9 @@ export class MolatEditor extends ElementBase {
     const isRetryable = wanted !== loaded && shown === wanted.askedOver;
     if (!isUnedited && !isRetryable) return; // the user's edits win; the schema waits for the next document
     if (this.#tryLoad(wanted)) return;
-    // A molat-error listener that set a new document wins; edits are never replaced.
-    if (this.#wanted !== wanted || !isUnedited || !loaded || loaded === wanted) return;
+    // A molat-error listener that set a new document or schema wins; edits are never replaced.
+    const isSettled = this.#wanted === wanted && this.#loaded === loaded && this.#schema === schema;
+    if (!isSettled || !isUnedited || !loaded || loaded === wanted) return;
     // Still failing: move what's shown to the new schema, quietly (the host didn't just ask for it).
     this.#tryLoad(loaded, false);
   }
@@ -288,9 +295,17 @@ export class MolatEditor extends ElementBase {
 
   /** Loads what the host asked for. Setting the same thing again after a failure retries it. */
   #ask(request: LoadRequest): void {
+    const input = request.value ?? request.doc;
+    // A molat-error listener setting the document that is failing right now: no loop.
+    if (input !== undefined && input === this.#failingInput) return;
     this.#wanted = request;
     this.#lastInput = null;
-    this.#tryLoad(request);
+    this.#failingInput = input;
+    try {
+      this.#tryLoad(request);
+    } finally {
+      this.#failingInput = undefined;
+    }
   }
 
   /** Gives the own editor the request's document. Returns false (after `molat-error`, if `reportsErrors`) when the engine refuses it. */

@@ -444,6 +444,49 @@ describe("<molat-editor> with no controller", () => {
     expect(shown(element)).toBe("fallback");
   });
 
+  it("forgets a failed doc once the host sets the shown one back, so a later schema doesn't bring it back", () => {
+    const callout = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    const original = paragraphs("A");
+    const byDoc = editor((element) => (element.doc = original));
+    byDoc.doc = callout; // fails
+    byDoc.doc = JSON.parse(JSON.stringify(original)) as Doc; // the host reverts its state
+    byDoc.schema = calloutSchema();
+    expect(shown(byDoc)).toBe("A");
+
+    const json = JSON.stringify(original);
+    const byValue = editor((element) => (element.value = json));
+    byValue.value = JSON.stringify(callout); // fails
+    byValue.value = JSON.stringify(byValue.doc); // the shown document, as JSON
+    byValue.schema = calloutSchema();
+    expect(shown(byValue)).toBe("A");
+  });
+
+  it("keeps a doc a molat-error listener loads by changing the schema", () => {
+    const element = editor((element) => (element.doc = paragraphs("D1")));
+    element.doc = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc; // fails
+    let isWidened = false;
+    element.addEventListener("molat-error", () => {
+      if (isWidened) return;
+      isWidened = true;
+      element.schema = calloutSchema();
+    });
+    element.schema = createSchema({ ...defaultSchemaSpec }); // still no callout: the listener widens it
+    expect(shown(element)).toBe("C");
+  });
+
+  it("doesn't loop when a molat-error listener sets the failing doc again", () => {
+    const element = editor((element) => (element.doc = paragraphs("kept")));
+    const failing = { blocks: [{ id: "c1", type: "callout", content: [{ text: "C" }] }] } as Doc;
+    let errors = 0;
+    element.addEventListener("molat-error", () => {
+      errors++;
+      element.doc = failing;
+    });
+    element.doc = failing;
+    expect(errors).toBe(1);
+    expect(shown(element)).toBe("kept");
+  });
+
   it("forwards focus to its view, so the toolbar and menus can return focus to the text", () => {
     const element = editor((element) => (element.doc = paragraphs("hi")));
     element.controller!.focus();
