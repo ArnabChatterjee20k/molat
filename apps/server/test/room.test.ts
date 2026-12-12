@@ -90,6 +90,43 @@ describe("Room", () => {
     expect(viewer.closedWith).toBeNull();
   });
 
+  it("keeps a read-only peer whose sync step 2 repeats deletions the document already has", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "hello world");
+    source.getText("body").delete(0, 6);
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(source)));
+
+    // A viewer that already holds the document answers our step 1 with an update that carries the whole delete set.
+    const viewerDoc = new Y.Doc();
+    Y.applyUpdate(viewerDoc, Y.encodeStateAsUpdate(room.doc));
+    const viewer = fakePeer("read", "bob");
+    room.join(viewer);
+    const stepTwo = Y.encodeStateAsUpdate(viewerDoc, Y.encodeStateVector(room.doc));
+    expect(Y.decodeUpdate(stepTwo).ds.clients.size).toBeGreaterThan(0);
+    room.receive(viewer, updateMessage(stepTwo));
+    expect(viewer.closedWith).toBeNull();
+  });
+
+  it("still closes a read-only peer that deletes something the document has not deleted", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(textEdit("hello world")));
+
+    const viewerDoc = new Y.Doc();
+    Y.applyUpdate(viewerDoc, Y.encodeStateAsUpdate(room.doc));
+    const before = Y.encodeStateVector(viewerDoc);
+    viewerDoc.getText("body").delete(0, 6);
+    const viewer = fakePeer("read", "bob");
+    room.join(viewer);
+    room.receive(viewer, updateMessage(Y.encodeStateAsUpdate(viewerDoc, before)));
+    expect(viewer.closedWith?.code).toBe(closeCode.readOnly);
+    expect(room.doc.getText("body").toString()).toBe("hello world");
+  });
+
   it("closes a peer that sends a malformed message", async () => {
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const peer = fakePeer("edit");

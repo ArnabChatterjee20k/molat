@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
+import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { closeCode } from "../src/room.ts";
 import { createCollabServer, onExpiry, type CollabServer } from "../src/server.ts";
@@ -85,6 +86,26 @@ describe("createCollabServer", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(editor.doc.getText("body").toString()).toBe("visible");
     await editor.close();
+  });
+
+  it("keeps a read-only client connected to a document that has deletions", async () => {
+    const { base } = await start();
+    const editor = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    await editor.synced;
+    editor.doc.getText("body").insert(0, "draft text");
+    editor.doc.getText("body").delete(0, 6);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    const viewer = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "bob")}`);
+    await viewer.synced;
+    // Reconnecting with the document already in hand makes its step 2 carry the delete set.
+    const returning = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "carol")}`);
+    Y.applyUpdate(returning.doc, Y.encodeStateAsUpdate(viewer.doc));
+    await returning.synced;
+    const closedEarly = await Promise.race([returning.closed, new Promise((resolve) => setTimeout(() => resolve(null), 200))]);
+    expect(closedEarly).toBeNull();
+    expect(returning.doc.getText("body").toString()).toBe("text");
+    await Promise.all([editor.close(), viewer.close(), returning.close()]);
   });
 
   it("closes a connection whose message exceeds the size limit", async () => {

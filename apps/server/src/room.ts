@@ -215,8 +215,9 @@ export class Room {
     }
     const update = decoding.readVarUint8Array(decoder);
     if (!canEdit(peer.authorization.access)) {
-      // Read-only clients answer our sync step 1 with an empty update; anything else is a write.
-      if (!isEmptyUpdate(update)) this.refuse(peer, "read-only", closeCode.readOnly);
+      // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
+      // refuse only an update that would change the document.
+      if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
       return;
     }
     Y.applyUpdate(this.doc, update, peer);
@@ -323,10 +324,26 @@ interface AwarenessChange {
   removed: number[];
 }
 
-/** True when a Yjs update inserts nothing and deletes nothing. */
-function isEmptyUpdate(update: Uint8Array): boolean {
-  const { structs, ds } = Y.decodeUpdate(update);
-  return structs.length === 0 && ds.clients.size === 0;
+/** True when applying `update` would add content `doc` lacks or delete something `doc` hasn't deleted. */
+function wouldChange(doc: Y.Doc, update: Uint8Array): boolean {
+  const known = Y.decodeStateVector(Y.encodeStateVector(doc));
+  for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update))) {
+    if (clock > (known.get(client) ?? 0)) return true;
+  }
+  const { ds } = Y.decodeUpdate(update);
+  if (ds.clients.size === 0) return false;
+  const deleted = Y.createDeleteSetFromStructStore(doc.store).clients;
+  for (const [client, ranges] of ds.clients) {
+    for (const range of ranges) {
+      if (range.len > 0 && !isCovered(deleted.get(client) ?? [], range.clock, range.clock + range.len)) return true;
+    }
+  }
+  return false;
+}
+
+/** True when [start, end) lies inside one of `ranges` (sorted and merged, as Yjs builds a delete set). */
+function isCovered(ranges: readonly { clock: number; len: number }[], start: number, end: number): boolean {
+  return ranges.some((range) => range.clock <= start && end <= range.clock + range.len);
 }
 
 /** The client ids an awareness update touches. Throws on malformed input, before anything is applied. */
