@@ -7,7 +7,7 @@ import type { Authorization, Authorize } from "./auth.ts";
 import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
-import { closeCode, Room, type Peer, type RoomOptions } from "./room.ts";
+import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
 
 /** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
 export const documentIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -186,7 +186,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     if (isShuttingDown) return refuseUpgrade(socket, 503);
     if (socket.destroyed) return;
     if (isQueryToken) metrics.queryTokenConnections += 1;
-    wss.handleUpgrade(request, socket, head, (ws) => void serveConnection(ws, documentId, token, authorization));
+    const wantsSavedCount = offered.includes(savedSubprotocol);
+    wss.handleUpgrade(request, socket, head, (ws) => void serveConnection(ws, documentId, token, authorization, wantsSavedCount));
   }
 
   function refuseUpgrade(socket: Duplex, status: number): void {
@@ -195,7 +196,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   }
 
-  async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization): Promise<void> {
+  async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization, wantsSavedCount: boolean): Promise<void> {
     connections.add(ws);
     answeredPing.set(ws, true);
     ws.on("pong", () => answeredPing.set(ws, true));
@@ -229,6 +230,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         ws.send(message);
       },
       close: closeConnection,
+      wantsSavedCount,
     };
     const expire = () => closeConnection(closeCode.authorizationExpired, "authorization expired");
     let stopExpiryTimer = onExpiry(current, expire);

@@ -1,3 +1,4 @@
+import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
@@ -7,7 +8,7 @@ import type { Access } from "../src/auth.ts";
 import { createMetrics } from "../src/metrics.ts";
 import { closeCode, messageType, Room, type Peer } from "../src/room.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { createMemoryStore } from "./collab-client.ts";
+import { createMemoryStore, waitFor } from "./collab-client.ts";
 
 const options = { flushIntervalMs: 0, compactAfterUpdates: 1000 };
 
@@ -32,6 +33,46 @@ function updateMessage(update: Uint8Array): Uint8Array {
   syncProtocol.writeUpdate(encoder, update);
   return encoding.toUint8Array(encoder);
 }
+
+function stepOneMessage(): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.sync);
+  syncProtocol.writeSyncStep1(encoder, new Y.Doc());
+  return encoding.toUint8Array(encoder);
+}
+
+/** The sync types (and saved counts) of the messages a peer received after its first `skip`. */
+function received(peer: { sent: Uint8Array[] }, skip = 0): string[] {
+  return peer.sent.slice(skip).map((message) => {
+    const decoder = decoding.createDecoder(message);
+    const type = decoding.readVarUint(decoder);
+    if (type === messageType.saved) return `saved ${decoding.readVarUint(decoder)}`;
+    if (type === messageType.sync) return `sync ${decoding.readVarUint(decoder)}`;
+    return `type ${type}`;
+  });
+}
+
+/** A store whose appends wait for the test to settle them, one at a time, in order. */
+function gatedStore() {
+  const durable = createMemoryStore();
+  const writes: { update: Uint8Array; settle: (isStored: boolean) => void }[] = [];
+  const store = {
+    ...durable,
+    appendUpdate: (documentId: string, update: Uint8Array) =>
+      new Promise<void>((resolve, reject) => {
+        writes.push({
+          update,
+          settle: (isStored) => {
+            if (!isStored) return reject(new Error("write failed"));
+            void durable.appendUpdate(documentId, update).then(resolve);
+          },
+        });
+      }),
+  };
+  return { store, durable, writes };
+}
+
+const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function textEdit(text: string): Uint8Array {
   const doc = new Y.Doc();
@@ -82,6 +123,60 @@ describe("Room", () => {
     expect(editor.sent.length).toBe(sentBefore);
     await room.flush();
     expect(store.documents.get("doc")?.updates).toHaveLength(1);
+  });
+
+  it("holds an editor's sync replies until its updates are stored, in order, and answers a reader at once", async () => {
+    const { store, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, createMetrics());
+    const editor = Object.assign(fakePeer("edit"), { wantsSavedCount: true });
+    const reader = fakePeer("read", "bob");
+    room.join(editor);
+    room.join(reader);
+    const joined = editor.sent.length;
+    room.receive(editor, updateMessage(textEdit("a")));
+    room.receive(editor, stepOneMessage());
+    room.receive(editor, stepOneMessage());
+    room.receive(reader, stepOneMessage());
+    expect(received(reader).filter((type) => type === "sync 1")).toHaveLength(1);
+    expect(received(editor, joined)).toEqual([]);
+    await tick();
+    expect(writes).toHaveLength(1);
+    writes[0]!.settle(true);
+    await waitFor(() => editor.sent.length > joined);
+    expect(received(editor, joined)).toEqual(["sync 1", "sync 1", "saved 1"]);
+  });
+
+  it("doesn't count an update as saved when a later batch is stored before the failed earlier one", async () => {
+    const { store, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, createMetrics());
+    const first = Object.assign(fakePeer("edit", "alice"), { wantsSavedCount: true });
+    const second = Object.assign(fakePeer("edit", "carol"), { wantsSavedCount: true });
+    room.join(first);
+    room.join(second);
+    const [firstJoined, secondJoined] = [first.sent.length, second.sent.length];
+    room.receive(first, updateMessage(textEdit("first")));
+    room.receive(first, stepOneMessage());
+    await tick();
+    expect(writes).toHaveLength(1);
+    // While the first batch is being written, the second editor's update makes a second batch, queued behind it.
+    room.receive(second, updateMessage(textEdit("second")));
+    room.receive(second, stepOneMessage());
+    await tick();
+    writes[0]!.settle(false);
+    await waitFor(() => writes.length === 2);
+    writes[1]!.settle(true);
+    await tick();
+    await tick();
+    // The second batch is stored, but the first isn't: nothing up to the first is saved, so neither is answered.
+    expect(received(first, firstJoined).filter((type) => type !== "sync 2")).toEqual([]);
+    expect(received(second, secondJoined).filter((type) => type !== "sync 2")).toEqual([]);
+    // The retry of the first batch stores it, and both are answered.
+    void room.flush().catch(() => {});
+    await waitFor(() => writes.length === 3);
+    writes[2]!.settle(true);
+    await waitFor(() => received(first, firstJoined).includes("saved 1") && received(second, secondJoined).includes("saved 1"));
+    expect(received(first, firstJoined)).toContain("sync 1");
+    expect(received(second, secondJoined)).toContain("sync 1");
   });
 
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {

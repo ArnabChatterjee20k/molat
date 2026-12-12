@@ -174,7 +174,7 @@ describe("createCollabServer", () => {
 
   it("sends clients that ask for it a saved count of their update messages once those are stored", async () => {
     const { base } = await startWith(createMemoryStore());
-    const alice = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`, ["molat.saved"]);
+    const alice = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`, ["molat", "molat.saved"]);
     const counts = savedCounts(alice);
     const bob = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "edit", "bob")}`);
     const bobCounts = savedCounts(bob);

@@ -9,7 +9,14 @@ import { logEvent } from "./log.ts";
 import { countRejection, type Metrics } from "./metrics.ts";
 
 /** Message types on the wire: a varUint tag, then the y-protocols payload. */
-export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
+/**
+ * Message types. `saved` is Molat's own, sent only to clients that offer the `molat.saved` subprotocol: a varuint
+ * count of this connection's sync update messages (step 2 or update) that are now stored durably.
+ */
+export const messageType = { sync: 0, awareness: 1, queryAwareness: 3, saved: 100 } as const;
+
+/** The subprotocol a client offers to receive `saved` messages. */
+export const savedSubprotocol = "molat.saved";
 
 /** WebSocket close codes the server uses, besides the standard ones. */
 export const closeCode = {
@@ -36,6 +43,22 @@ export interface Peer {
   readonly authorization: Authorization;
   send(message: Uint8Array): void;
   close(code: number, reason: string): void;
+  /** True when the client asked for `saved` messages. */
+  readonly wantsSavedCount?: boolean;
+}
+
+/** What durability a room owes one peer: held sync replies, and the saved counts it asked for. */
+interface PeerProgress {
+  /** The room's update sequence number once this peer's latest update message was applied. */
+  lastSeq: number;
+  /** Sync update messages received from this peer. */
+  received: number;
+  /** The last count sent in a `saved` message. */
+  savedCount: number;
+  /** Sync step 2 replies to send, in order, once the room's saved sequence reaches each `seq`. */
+  held: { seq: number; answer: () => void }[];
+  /** Counts to report, each once the saved sequence reaches its `seq`. Only for peers that want them. */
+  counts: { seq: number; count: number }[];
 }
 
 export interface RoomOptions {
@@ -61,7 +84,16 @@ export class Room {
   private readonly actorPresenceIds = new Map<string, Set<number>>();
   /** The connection currently sending each presence client id. */
   private readonly presencePeers = new Map<number, Peer>();
-  private pendingUpdates: Uint8Array[] = [];
+  /** Updates not yet stored, each with the lowest sequence number it holds. */
+  private pendingUpdates: { update: Uint8Array; seq: number }[] = [];
+  /** Sequence number of the latest update applied from a client; 0 before any. */
+  private updateSeq = 0;
+  /** Every update up to this sequence number is stored durably. */
+  private savedSeq = 0;
+  /** The lowest sequence number in each batch being written. */
+  private readonly writing = new Set<number>();
+  private readonly progress = new Map<Peer, PeerProgress>();
+  private isFlushRequested = false;
   private flushTimer: NodeJS.Timeout | undefined;
   /** Store writes for this document, run one at a time. */
   private storeQueue: Promise<void> = Promise.resolve();
@@ -111,6 +143,7 @@ export class Room {
   join(peer: Peer): void {
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     this.peers.set(peer, new Set());
+    this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, held: [], counts: [] });
     const sync = encoding.createEncoder();
     encoding.writeVarUint(sync, messageType.sync);
     syncProtocol.writeSyncStep1(sync, this.doc);
@@ -124,6 +157,7 @@ export class Room {
     const clientIds = this.peers.get(peer);
     if (!clientIds) return;
     this.peers.delete(peer);
+    this.progress.delete(peer);
     for (const id of clientIds) if (this.presencePeers.get(id) === peer) this.presencePeers.delete(id);
     if (clientIds.size > 0) awarenessProtocol.removeAwarenessStates(this.awareness, [...clientIds], null);
   }
@@ -150,18 +184,23 @@ export class Room {
     if (this.pendingUpdates.length === 0) return this.storeQueue;
     const updates = this.pendingUpdates;
     this.pendingUpdates = [];
-    const batch = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    const batch = updates.length === 1 ? updates[0]!.update : Y.mergeUpdates(updates.map((pending) => pending.update));
+    const seq = Math.min(...updates.map((pending) => pending.seq));
+    this.writing.add(seq);
     try {
       await this.enqueue(() => this.store.appendUpdate(this.documentId, batch));
     } catch (error) {
       // Keep the batch so the next flush retries it; clients still hold the edits too.
-      this.pendingUpdates.unshift(batch);
+      this.writing.delete(seq);
+      this.pendingUpdates.unshift({ update: batch, seq });
       this.metrics.persistFailures += 1;
       logEvent("error", "update.persist_failed", { documentId: this.documentId, error });
       if (!this.isClosed) this.scheduleFlush();
       throw error;
     }
+    this.writing.delete(seq);
     this.metrics.updatesPersisted += 1;
+    this.advanceSaved();
     this.updatesSinceSnapshot += 1;
     if (this.updatesSinceSnapshot >= this.options.compactAfterUpdates && Date.now() >= this.compactRetryAt) await this.compact();
   }
@@ -213,11 +252,20 @@ export class Room {
 
   private receiveSync(peer: Peer, decoder: decoding.Decoder): void {
     const syncType = decoding.readVarUint(decoder);
+    const progress = this.progress.get(peer)!;
     if (syncType === syncProtocol.messageYjsSyncStep1) {
-      const reply = encoding.createEncoder();
-      encoding.writeVarUint(reply, messageType.sync);
-      syncProtocol.writeSyncStep2(reply, this.doc, decoding.readVarUint8Array(decoder));
-      peer.send(encoding.toUint8Array(reply));
+      const stateVector = decoding.readVarUint8Array(decoder);
+      const answer = () => {
+        const reply = encoding.createEncoder();
+        encoding.writeVarUint(reply, messageType.sync);
+        syncProtocol.writeSyncStep2(reply, this.doc, stateVector);
+        peer.send(encoding.toUint8Array(reply));
+      };
+      // The step 2 reply is how clients learn their edits are saved, so it waits until the updates this peer sent
+      // are stored. Replies stay in order; a client that sent nothing (a new one) is answered at once.
+      if (progress.held.length === 0 && progress.lastSeq <= this.savedSeq) return answer();
+      progress.held.push({ seq: progress.lastSeq, answer });
+      this.requestFlush();
       return;
     }
     if (syncType !== syncProtocol.messageYjsSyncStep2 && syncType !== syncProtocol.messageYjsUpdate) {
@@ -225,6 +273,24 @@ export class Room {
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
+    progress.received += 1;
+    try {
+      this.applyFrom(peer, update);
+    } finally {
+      progress.lastSeq = this.updateSeq;
+      if (peer.wantsSavedCount) {
+        const last = progress.counts.at(-1);
+        // Messages that changed nothing new share an entry, which keeps the list as short as the unsaved updates.
+        if (last && last.seq === progress.lastSeq) last.count = progress.received;
+        else progress.counts.push({ seq: progress.lastSeq, count: progress.received });
+        if (progress.lastSeq <= this.savedSeq) this.release(peer, progress);
+        else this.requestFlush();
+      }
+    }
+  }
+
+  /** Applies a peer's update, or refuses it when the peer may only read and it would change the document. */
+  private applyFrom(peer: Peer, update: Uint8Array): void {
     if (!canEdit(peer.authorization.access)) {
       // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
       // refuse only an update that would change the document.
@@ -316,8 +382,42 @@ export class Room {
     if (origin === fromStore) return;
     this.metrics.updatesReceived += 1;
     this.metrics.updateBytesReceived += update.byteLength;
-    this.pendingUpdates.push(update);
+    this.updateSeq += 1;
+    this.pendingUpdates.push({ update, seq: this.updateSeq });
     this.scheduleFlush();
+  }
+
+  /** Writes pending updates on the next turn of the event loop, so peers waiting in the same turn share one write. */
+  private requestFlush(): void {
+    if (this.isFlushRequested || this.isClosed) return;
+    this.isFlushRequested = true;
+    setImmediate(() => {
+      this.isFlushRequested = false;
+      this.flush().catch(() => {});
+    });
+  }
+
+  /** Moves the saved sequence number past every update stored, and sends what peers were waiting for. */
+  private advanceSaved(): void {
+    let lowestUnsaved = Number.POSITIVE_INFINITY;
+    for (const pending of this.pendingUpdates) lowestUnsaved = Math.min(lowestUnsaved, pending.seq);
+    for (const seq of this.writing) lowestUnsaved = Math.min(lowestUnsaved, seq);
+    const saved = lowestUnsaved === Number.POSITIVE_INFINITY ? this.updateSeq : lowestUnsaved - 1;
+    if (saved <= this.savedSeq) return;
+    this.savedSeq = saved;
+    for (const [peer, progress] of this.progress) this.release(peer, progress);
+  }
+
+  private release(peer: Peer, progress: PeerProgress): void {
+    while (progress.held.length > 0 && progress.held[0]!.seq <= this.savedSeq) progress.held.shift()!.answer();
+    let count = progress.savedCount;
+    while (progress.counts.length > 0 && progress.counts[0]!.seq <= this.savedSeq) count = progress.counts.shift()!.count;
+    if (count === progress.savedCount) return;
+    progress.savedCount = count;
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.saved);
+    encoding.writeVarUint(encoder, count);
+    peer.send(encoding.toUint8Array(encoder));
   }
 
   private syncUpdateMessage(update: Uint8Array): Uint8Array {
