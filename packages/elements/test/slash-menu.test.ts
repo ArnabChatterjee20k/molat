@@ -125,6 +125,21 @@ describe("<molat-slash-menu>", () => {
   });
 });
 
+describe("<molat-slash-menu> actor", () => {
+  test("removes /query as the actor set after the controller", async () => {
+    const { controller } = setup();
+    const { root, menu, type } = await mountMenu(controller);
+    const helper = { kind: "agent", id: "helper" } as const;
+    root.querySelector("molat-slash-menu")!.actor = helper;
+    const actors: unknown[] = [];
+    controller.subscribe((change) => actors.push(change.actor));
+    await type("/quo");
+    menu.api.choose("blockquote");
+    await settle();
+    expect(actors.at(-2)).toEqual(helper);
+  });
+});
+
 describe("editorTextAdapter", () => {
   test("reads the text before the caret in its block", () => {
     const { controller } = setup("Hello /wor");

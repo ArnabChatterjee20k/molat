@@ -20,8 +20,17 @@ export class MolatSlashMenu extends EditorElement {
   #surface: HTMLElement | null = null;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
   #items: HTMLElement[] = [];
+  #actor: Actor = localUser;
+
   /** Who removes the typed "/query" when a block is chosen. */
-  actor: Actor = localUser;
+  get actor(): Actor {
+    return this.#actor;
+  }
+
+  set actor(actor: Actor) {
+    this.#actor = actor;
+    if (this.controller && this.isConnected) this.#connectEditor(this.controller);
+  }
 
   get surface(): HTMLElement | null {
     if (this.#surface) return this.#surface;
