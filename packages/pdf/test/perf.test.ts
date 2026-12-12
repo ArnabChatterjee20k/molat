@@ -110,7 +110,7 @@ describe("performance", () => {
     const names = ["rgba8", "rgba16 adam7", "rgb8 trns", "pal8 trns", "rgb8 copied", "gray1 adam7", "pal1 trns adam7"];
     const copies = 4;
     const sameBlocks = Array.from({ length: copies }, (_, i) => image(`https://img.example/same-${i}.png`, null));
-    const runs = [
+    const runs: { units: number; run: () => Promise<unknown> }[] = [
       { units, run: () => exportPdf(doc(...blocks), options) },
       ...(process.env.CI ? names : []).map((_, index) => ({
         units: copies * readImageHeader(pngs[index]!)!.work,
