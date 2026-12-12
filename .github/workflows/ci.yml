@@ -36,6 +36,23 @@ jobs:
           name: playwright-results
           path: apps/playground/test-results
           retention-days: 7
+  next-smoke:
+    # The bare <molat-editor> server-rendered by a Next.js App Router app: from a server component,
+    # with @molat/elements imported in a client component. Checks the build and the server HTML;
+    # hydration is tested in packages/elements/test/frameworks. Next is installed here only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save next@16
+      - run: test-support/next-smoke/smoke.sh
+      - if: failure()
+        run: cat test-support/next-smoke/server.log || true
   server-integration:
     runs-on: ubuntu-latest
     steps:
