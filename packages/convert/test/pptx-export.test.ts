@@ -248,7 +248,8 @@ describe("PPTX export", () => {
     const many: Block[] = [];
     for (let i = 0; i < 100; i++) many.push(h(1, text(`S${i}`)), p(...Array.from({ length: 100 }, (_, j) => text(` <&> ${j}`, j % 2 ? bold : link(`https://example.com/${i}/${j}`)))));
     const hostile: Doc = { blocks: [nested, ...many] };
-    await exportPptx(doc(p(text("warm up"))));
+    // Warm up on the same input, so the timing measures the export rather than JIT start-up.
+    await exportPptx(hostile);
     const started = performance.now();
     const file = await exportPptx(hostile);
     expect(performance.now() - started).toBeLessThan(timeBudgetMs());
