@@ -96,6 +96,22 @@ describe("custom block elements", () => {
     expect(element.attrs).toEqual({ count: 3, label: "hits" });
   });
 
+  it("hands the element a frozen copy, so mutating it can't change the document or its undo history", () => {
+    const { el, editor } = mount({ blocks: [paragraph("p"), { id: "c", type: "counter", attrs: { count: 2 } }] });
+    const element = counterEl(el);
+    expect(element.attrs).toEqual({ count: 2 });
+    expect(element.attrs).not.toBe(editor.doc.blocks[1]!.attrs);
+    expect(Object.isFrozen(element.attrs)).toBe(true);
+    expect(() => {
+      (element.attrs as { count: number }).count++;
+    }).toThrow(TypeError);
+    element.ask({ count: 3 });
+    expect(Object.getPrototypeOf(editor.doc.blocks[1]!.attrs)).toBe(Object.prototype);
+    editor.run("undo");
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ count: 2 });
+    expect(element.attrs).toEqual({ count: 2 });
+  });
+
   it("refuses hostile attrs changes and leaves the document as it was", () => {
     const { el, editor } = mount({ blocks: [paragraph("p"), { id: "c", type: "counter", attrs: { count: 2 } }] });
     const element = counterEl(el);
@@ -157,6 +173,25 @@ describe("events from inside a custom block's element", () => {
     button.dispatchEvent(typed);
     expect(typed.defaultPrevented).toBe(false);
     expect(editor.doc).toBe(before);
+  });
+
+  it("handles paste inside a text custom block itself", () => {
+    class TestNote extends HTMLElement {
+      attrs: Attrs = {};
+    }
+    customElements.define("test-note", TestNote);
+    const note = defineBlock({ type: "note", spec: { kind: "text" }, element: "test-note" });
+    const editor = createEditor({ blocks: [note], doc: { blocks: [{ id: "n", type: "note", content: [{ text: "ab" }] }] } });
+    const el = document.createElement("div");
+    document.body.append(el);
+    view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [note] });
+    caret(editor, "n", 1);
+    const text = el.querySelector("test-note")!.firstChild!;
+    const pasted = new Event("paste", { bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? "X" : "") } });
+    text.dispatchEvent(pasted);
+    expect(pasted.defaultPrevented).toBe(true);
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "aXb" }]);
   });
 
   it("selects the block on a click outside the element's controls, and leaves clicks on them alone", () => {
@@ -221,15 +256,18 @@ describe("pasting a line a custom block recognizes", () => {
     expect(editor.doc.blocks).toEqual([paragraph("p", "a+7b")]);
   });
 
-  it("survives a definition whose toInlines returns nothing", () => {
-    const broken = defineBlock({ type: "broken", spec: { kind: "atom" }, fromMarkdown: () => ({}), toInlines: () => undefined as never });
-    const editor = createEditor({ blocks: [broken], doc: { blocks: [paragraph("p")] } });
-    const el = document.createElement("div");
-    document.body.append(el);
-    view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [broken] });
-    caret(editor, "p", 0);
-    expect(() => paste(el, "x")).not.toThrow();
-    expect(editor.doc.blocks).toEqual([paragraph("p", "x")]);
+  it("survives a definition whose toInlines returns nothing or something that isn't inline content", () => {
+    for (const output of [undefined, [null], [{ text: "x", marks: "bold" }]]) {
+      const broken = defineBlock({ type: "broken", spec: { kind: "atom" }, fromMarkdown: () => ({}), toInlines: () => output as never });
+      const editor = createEditor({ blocks: [broken], doc: { blocks: [paragraph("p")] } });
+      const el = document.createElement("div");
+      document.body.append(el);
+      view?.destroy();
+      view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [broken] });
+      caret(editor, "p", 0);
+      expect(() => paste(el, "x"), JSON.stringify(output) ?? "undefined").not.toThrow();
+      expect(editor.doc.blocks).toEqual([paragraph("p", "x")]);
+    }
   });
 
   it("anything else pastes as plain text", () => {

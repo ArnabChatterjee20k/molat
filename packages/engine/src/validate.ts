@@ -10,6 +10,15 @@ import { isTooDeep, MAX_ATTR_NESTING, MAX_NESTING, ownValue } from "./json.ts";
 import { fail, ok } from "./result.ts";
 import type { AttrSpec } from "./schema.ts";
 
+/** A value as JSON for an error message; never throws (BigInt, cycles). */
+function shown(value: unknown): string {
+  try {
+    return JSON.stringify(value) ?? String(value);
+  } catch {
+    return "(not JSON)";
+  }
+}
+
 function violation(message: string, fix: string, details: Record<string, unknown>): MolatError {
   return { code: "schema_violation", message, fix, details };
 }
@@ -26,7 +35,7 @@ function checkAttrs(where: string, specs: Readonly<Record<string, AttrSpec>> | u
       return violation(`${where} has unknown attr "${name}".`, known.length ? `Use only: ${known.join(", ")}.` : "Remove the attrs.", { ...details, attr: name });
     }
     if (spec.validate && !spec.validate(value as JsonValue)) {
-      return violation(`${where} has an invalid value for "${name}": ${JSON.stringify(value)}.`, `Pass a valid "${name}" (default: ${JSON.stringify(spec.default ?? null)}).`, { ...details, attr: name, value });
+      return violation(`${where} has an invalid value for "${name}": ${shown(value)}.`, `Pass a valid "${name}" (default: ${shown(spec.default ?? null)}).`, { ...details, attr: name, value });
     }
   }
   for (const [name, spec] of Object.entries(specs ?? {})) {
@@ -95,7 +104,7 @@ function checkContent(schema: Schema, block: Block, content: readonly Inline[]):
 /** Checks one block's own type, shape, attrs and content (not its children). */
 export function checkBlock(schema: Schema, block: Block): MolatError | null {
   const details = { blockId: block.id };
-  if (!isValidBlockId(block.id)) return violation(`Block id ${JSON.stringify(block.id)} is not valid.`, 'Use a non-empty string that does not start with "$".', details);
+  if (!isValidBlockId(block.id)) return violation(`Block id ${shown(block.id)} is not valid.`, 'Use a non-empty string that does not start with "$".', details);
   const spec = schema.blocks.get(block.type);
   if (!spec) return violation(`Unknown block type "${block.type}".`, `Use a block type from the schema: ${[...schema.blocks.keys()].join(", ")}.`, { ...details, type: block.type });
   const error = checkAttrs(`Block "${block.id}" (${block.type})`, spec.attrs, block.attrs, details);

@@ -34,7 +34,7 @@ export type { CommandArgs, CommandName } from "./commands.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
 // Custom blocks.
-export { ATTRS_CHANGE_EVENT, defineBlock, isCustomElementName, schemaWithBlocks } from "./custom-block.ts";
+export { ATTRS_CHANGE_EVENT, defineBlock, isCustomElementName, isJsonValue, schemaWithBlocks, textFormOf } from "./custom-block.ts";
 export { fail, ok } from "./result.ts";
 export type { BlockCommand, BlockCommandContext, BlockMenuEntry, BlockDefinition, BlockDefinitionInput, BlockEdit } from "./custom-block.ts";
 export { MAX_ATTR_NESTING, MAX_NESTING } from "./json.ts";

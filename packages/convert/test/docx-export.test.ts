@@ -147,6 +147,10 @@ describe("DOCX export of custom blocks", () => {
     const broken = defineBlock({ type: "card", spec: { kind: "atom", attrs: { href: { validate: () => true } } }, toInlines: () => { throw new Error("bug"); } });
     const unsafe: Block = { id: "u", type: "card", attrs: { href: "javascript:alert(1)" } };
     expect(unzipText(await exportDocx(doc(cardBlock), { blocks: [broken] }))["word/document.xml"]).not.toContain("Card");
+    for (const output of [[null], [{ text: "Card", marks: "bold" }], [{ text: "Card", marks: [null] }]]) {
+      const malformed = defineBlock({ type: "card", spec: { kind: "atom", attrs: { href: { validate: () => true } } }, toInlines: () => output as never });
+      expect(unzipText(await exportDocx(doc(cardBlock), { blocks: [malformed] }))["word/document.xml"]).not.toContain("Card");
+    }
     expect(unzipText(await exportDocx(doc(cardBlock)))["word/document.xml"]).not.toContain("Card");
     const parts = unzipText(await exportDocx(doc(unsafe), { blocks: [card] }));
     expect(parts["word/document.xml"]).not.toContain("<w:hyperlink");

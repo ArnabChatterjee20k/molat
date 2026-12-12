@@ -92,9 +92,49 @@ export function isCustomElementName(name: string): boolean {
   return name.length <= 100 && ELEMENT_NAME.test(name) && !RESERVED_ELEMENTS.has(name);
 }
 
-/** A validator that treats a throw as "invalid", so a buggy check can't break loading a document. */
+/**
+ * Whether a value is plain JSON: finite numbers, strings, booleans, null, arrays and plain objects,
+ * nested at most MAX_ATTR_NESTING deep. Iterative; a cycle or a shared object counts as not JSON.
+ */
+export function isJsonValue(value: unknown): value is JsonValue {
+  const stack: [unknown, number][] = [[value, 1]];
+  const seen = new Set<object>();
+  while (stack.length > 0) {
+    const [item, depth] = stack.pop()!;
+    if (item === null || typeof item === "string" || typeof item === "boolean") continue;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) return false;
+      continue;
+    }
+    if (typeof item !== "object" || depth > MAX_ATTR_NESTING || seen.has(item)) return false;
+    seen.add(item);
+    if (Array.isArray(item)) {
+      if (Object.getPrototypeOf(item) !== Array.prototype) return false;
+      for (let i = 0; i < item.length; i++) {
+        if (!Object.hasOwn(item, i)) return false;
+        stack.push([item[i], depth + 1]);
+      }
+      continue;
+    }
+    const prototype = Object.getPrototypeOf(item);
+    if (prototype !== Object.prototype && prototype !== null) return false;
+    for (const key of Reflect.ownKeys(item)) {
+      if (typeof key !== "string") return false;
+      const descriptor = Object.getOwnPropertyDescriptor(item, key)!;
+      if (!("value" in descriptor)) return false;
+      stack.push([descriptor.value, depth + 1]);
+    }
+  }
+  return true;
+}
+
+/**
+ * A validator that refuses anything that isn't plain JSON before the author's check runs, and
+ * treats a throw as "invalid", so a buggy or loose check can't break loading a document.
+ */
 function safeValidator(check: (value: JsonValue) => boolean): (value: JsonValue) => boolean {
   return (value) => {
+    if (!isJsonValue(value)) return false;
     try {
       return check(value) === true;
     } catch {
@@ -181,6 +221,33 @@ function checkMenu(type: string, menu: BlockMenuEntry, commands: ReadonlyMap<str
     command: menu.command,
     args: Object.freeze(copied),
   });
+}
+
+/** Whether a value has the shape of inline content: text runs and atoms, with well-formed marks. */
+function isInlineList(value: unknown): value is readonly Inline[] {
+  if (!Array.isArray(value)) return false;
+  const isRecord = (item: unknown): item is Record<string, unknown> => typeof item === "object" && item !== null && !Array.isArray(item);
+  const isMark = (mark: unknown) => isRecord(mark) && typeof mark.type === "string" && (mark.attrs === undefined || isRecord(mark.attrs));
+  return value.every(
+    (inline) =>
+      isRecord(inline) &&
+      (typeof inline.text === "string" || (inline.text === undefined && typeof inline.type === "string" && (inline.attrs === undefined || isRecord(inline.attrs)))) &&
+      (inline.marks === undefined || (Array.isArray(inline.marks) && inline.marks.every(isMark))),
+  );
+}
+
+/**
+ * A custom block as text (its `toInlines`), or null when it has none. Output that throws, isn't
+ * inline content, or is empty counts as none, so a buggy definition can't break a writer or paste.
+ */
+export function textFormOf(definition: BlockDefinition, block: Block): readonly Inline[] | null {
+  if (!definition.toInlines) return null;
+  try {
+    const inlines = definition.toInlines(block);
+    return isInlineList(inlines) && inlines.length > 0 ? inlines : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

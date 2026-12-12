@@ -1,7 +1,7 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { isSafeLinkUrl, isTextRun, textFormOf } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import {
@@ -217,16 +217,10 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
   }
 }
 
-/** A custom block's text form, or null when it has none. A throwing `toInlines` counts as none. */
+/** A custom block's text form, or null when it has none (see textFormOf: bad output counts as none). */
 function customBlockInlines(block: Block, ctx: ExportContext): readonly Inline[] | null {
-  const toInlines = ctx.customBlocks.get(block.type)?.toInlines;
-  if (!toInlines) return null;
-  try {
-    const inlines = toInlines(block);
-    return Array.isArray(inlines) && inlines.length > 0 ? inlines : null;
-  } catch {
-    return null;
-  }
+  const definition = ctx.customBlocks.get(block.type);
+  return definition ? textFormOf(definition, block) : null;
 }
 
 function headingLevel(block: Block): number {
