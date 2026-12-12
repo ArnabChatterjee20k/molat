@@ -35,11 +35,11 @@ npx vitest run packages/engine   # one package
 ### Machine limits (many agents share one 8-thread, 16 GB machine)
 
 - Run one test command at a time, and only the narrowest one: `npx vitest run packages/<name>/test/<file>`. Leave the full suite to CI.
-- Vitest is capped at 2 workers and 30 s per test (`vitest.config.ts`). Don't raise these.
-- Property tests: keep `numRuns` at 200 or fewer locally. CI may run more through an env var.
+- Vitest runs at most 2 workers locally and fails a test after 15 s (`vitest.config.ts`). Don't raise these. A synchronous infinite loop ignores that timeout, so wrap long commands in a shell timeout too.
+- Property tests read `numRuns` from `MOLAT_PROPERTY_RUNS` (default 100). CI sets it to 1000. Never hard-code a large count.
 - Never leave a dev server, watcher or browser running. Stop every process you start before you hand back.
-- Playwright locally: Chromium only. Firefox and WebKit run in CI.
-- Wrap long commands in a timeout. A test that hangs is a bug: fix it, don't relaunch it.
+- Browser tests (once Playwright is added): Chromium only locally, one worker. Firefox and WebKit run in CI.
+- A test that hangs is a bug: fix it, don't relaunch it.
 
 TypeScript is strict, and imports use `.ts` extensions. Each package's `exports` points at `src/index.ts`, so there's no build step during development.
 
