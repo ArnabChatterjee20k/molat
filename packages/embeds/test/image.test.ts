@@ -165,11 +165,14 @@ describe("imageSizeOf", () => {
     let nested = box("ispe", [0, 0, 0, 0], u32be(1), u32be(1));
     for (let depth = 0; depth < 2000; depth++) nested = box("ipco", nested);
     const deep = bytes(box("ftyp", ascii("avif")), box("meta", [0, 0, 0, 0], box("iprp", nested)));
+    // 25,000 comment extensions of five 1-byte sub-blocks each (300 KB), and no image descriptor.
+    const extensions = bytes(ascii("GIF89a"), u16le(1), u16le(1), [0, 0, 0], ...new Array(25_000).fill([0x21, 0xfe, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 0]));
     for (const [file, type] of [
       [fill, "image/jpeg"],
       [segments, "image/jpeg"],
       [boxes, "image/avif"],
       [deep, "image/avif"],
+      [extensions, "image/gif"],
     ] as const) {
       imageSizeOf(file, type);
       const started = performance.now();
