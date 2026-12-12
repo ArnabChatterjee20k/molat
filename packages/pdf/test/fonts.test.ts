@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { exportPdf, PdfFontError } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
 import { asciiGlyphs, buildTestFont } from "./font-builder.ts";
-import { bold, code, doc, p, text } from "./kit.ts";
-import { rawObjects, readPdf } from "./read-pdf.ts";
+import { bold, code, doc, italic, p, text } from "./kit.ts";
+import { latin1, rawObjects, readPdf } from "./read-pdf.ts";
 
 const latin = buildTestFont({
   name: "TestSans",
@@ -69,7 +69,18 @@ describe("fonts", () => {
     expect(embeddedFonts(bytes)).toHaveLength(1);
   });
 
-  it("uses Courier for code when no mono font is given", async () => {
+  it("slants the regular font for italic when no italic font is given", async () => {
+    const bytes = await exportPdf(doc(p(text("lean", italic))), { fonts: { regular: latin } });
+    const content = rawObjects(bytes).find((object) => object.stream && /\bTj\b/.test(new TextDecoder().decode(object.stream)));
+    expect(new TextDecoder().decode(content!.stream)).toMatch(/1 0 0\.2 1 [\d.]+ [\d.]+ Tm/);
+  });
+
+  it("uses Courier, in its bold and oblique styles, for code when no mono font is given", async () => {
+    const styled = await exportPdf(doc(p(text("b", code, bold), text("i", code, italic))));
+    const styledNames = rawObjects(styled).filter((object) => /\/Type \/Font[ >]/.test(object.dict)).map((object) => /\/BaseFont \/(\S+)/.exec(object.dict)![1]);
+    expect(styledNames.sort()).toEqual(["Courier-Bold", "Courier-Oblique"]);
+    expect(latin1(styled)).not.toContain(" 2 Tr ");
+
     const bytes = await exportPdf(doc(p(text("a "), text("x", code))), { fonts: { regular: latin } });
     const names = rawObjects(bytes)
       .filter((object) => /\/Type \/Font[ >]/.test(object.dict) && !object.dict.includes("/CIDFontType2"))

@@ -1,6 +1,6 @@
 // Picking a font for each character: the app's fonts first, then its fallbacks, then the PDF standard fonts.
 import { parseTrueType, type TrueTypeFont } from "./truetype.ts";
-import { standardMetrics, standardWidth, winAnsiByte, type StandardFontName } from "./standard.ts";
+import { standardWidth, winAnsiByte, type StandardFontName } from "./standard.ts";
 
 /** Font files (TrueType outlines, .ttf/.otf/.ttc) for each text style. Every one is optional. */
 export interface PdfFonts {
@@ -61,13 +61,6 @@ export function advanceOf(face: Face, codePoint: number): number {
   if (face.kind === "standard") return standardWidth(face.baseFont, winAnsiByte(codePoint) === undefined ? 0x3f : codePoint);
   const glyph = face.font.glyphOf(codePoint);
   return (face.font.advanceOf(glyph) * 1000) / face.font.unitsPerEm;
-}
-
-/** Ascent and descent in 1/1000 em (descent is negative). */
-export function verticalMetricsOf(face: Face): { ascent: number; descent: number } {
-  if (face.kind === "standard") return face.baseFont === "Courier" ? standardMetrics.Courier : standardMetrics.Helvetica;
-  const scale = 1000 / face.font.unitsPerEm;
-  return { ascent: face.font.ascent * scale, descent: face.font.descent * scale };
 }
 
 /** The string operand that shows `text` in `face`, as PDF hex, and records the glyphs as used. */
@@ -134,7 +127,9 @@ export function createFontSet(fonts: PdfFonts = {}): FontSet {
     };
     if (style.mono) {
       add(slots.mono, false, false);
-      add(standardFace("Courier"), false, false);
+      const courier: StandardFontName =
+        style.bold && style.italic ? "Courier-BoldOblique" : style.bold ? "Courier-Bold" : style.italic ? "Courier-Oblique" : "Courier";
+      add(standardFace(courier), style.bold, style.italic);
     } else {
       if (style.bold && style.italic) {
         add(slots.boldItalic, true, true);

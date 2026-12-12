@@ -1,6 +1,6 @@
 // Molat Doc → PDF: load images, lay out blocks, split into pages, add header and footer, write the file.
 import type { Block, Doc, Inline } from "@molat/engine";
-import { isTextRun } from "@molat/engine";
+import { isSafeImageUrl, isTextRun } from "@molat/engine";
 import { createFontSet, type PdfFonts } from "./fonts/faces.ts";
 import { decodeImage, fromDataUrl, type ImageBytes, type PdfImage } from "./image.ts";
 import { layoutBlocks, type Fragment, type PlacedImageSource } from "./layout/blocks.ts";
@@ -44,7 +44,8 @@ export interface PdfExportOptions {
   /** Written as the creation date when given; left out by default so the same document gives the same bytes. */
   readonly creationDate?: Date;
   /**
-   * Returns the bytes of an image block's `src`. The default reads `data:` URLs only.
+   * Returns the bytes of an image block's `src`. The default reads `data:` URLs only. It is called only for sources
+   * the shared image URL check allows (http, https, blob, relative, raster data URLs).
    * PNG and JPEG are drawn; images that return null or another format are left out.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
@@ -113,15 +114,21 @@ function marginsOf(margins: PdfExportOptions["margins"], page: { width: number; 
   return value;
 }
 
-/** A centered line of small gray text with its middle at `middle` points below the page top. Not part of the structure. */
+/**
+ * A centered line of small gray text with its middle at `middle` points below the page top. Not part of the structure.
+ * Text wider than the column is set smaller until it fits.
+ */
 function pageText(text: string, middle: number, column: { x: number; width: number }, fontSize: number, fonts: ReturnType<typeof createFontSet>): PageItem {
+  const content = [{ text: text.replace(/\s+/g, " ") }];
+  const setAt = (size: number) =>
+    layoutLines(content, { size, lineHeight: 1.2, bold: false, italic: false, mono: false, color: colors.muted, wrap: "words" }, 0, Infinity, fonts)[0]!;
   const size = Math.max(6, fontSize * 0.8);
-  const style = { size, lineHeight: 1.2, bold: false, italic: false, mono: false, color: colors.muted, wrap: "words" } as const;
-  const [line] = layoutLines([{ text: text.replace(/\s+/g, " ") }], style, 0, Infinity, fonts);
-  const offset = column.x + Math.max(0, (column.width - line!.width) / 2);
-  const paints = line!.paints.map((paint) => (paint.kind === "text" ? { ...paint, x: paint.x + offset, isArtifact: true } : paint));
-  const fragment: Fragment = { height: line!.height, spaceBefore: 0, keepWithPrevious: false, layers: [{ node: null, paints }], links: [], anchors: [], quoteBars: [] };
-  return { fragment, top: middle - line!.height / 2, space: 0 };
+  let line = setAt(size);
+  if (line.width > column.width) line = setAt((size * column.width) / line.width);
+  const offset = column.x + Math.max(0, (column.width - line.width) / 2);
+  const paints = line.paints.map((paint) => (paint.kind === "text" ? { ...paint, x: paint.x + offset, isArtifact: true } : paint));
+  const fragment: Fragment = { height: line.height, spaceBefore: 0, keepWithPrevious: false, layers: [{ node: null, paints }], links: [], anchors: [], quoteBars: [] };
+  return { fragment, top: middle - line.height / 2, space: 0 };
 }
 
 function firstHeadingText(blocks: readonly Block[]): string | undefined {
@@ -152,7 +159,8 @@ async function loadImages(
   const sources = new Set<string>();
   const collect = (list: readonly Block[]) => {
     for (const block of list) {
-      if (block.type === "image" && typeof block.attrs?.src === "string" && block.attrs.src) sources.add(block.attrs.src);
+      const src = block.type === "image" ? block.attrs?.src : undefined;
+      if (typeof src === "string" && src && isSafeImageUrl(src)) sources.add(src);
       if (block.children) collect(block.children);
     }
   };

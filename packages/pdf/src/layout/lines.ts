@@ -1,6 +1,6 @@
 // Breaking a text block's inlines into lines that fit a width, with each mark turned into paint.
 import type { Inline, Mark } from "@molat/engine";
-import { isTextRun } from "@molat/engine";
+import { isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { advanceOf, type FaceChoice, type FontSet } from "../fonts/faces.ts";
 import type { LinkTarget, Paint, Rgb } from "./paint.ts";
 import { colors, highlightColor } from "./paint.ts";
@@ -117,10 +117,14 @@ function looksOf(marks: readonly Mark[] | undefined, style: TextBlockStyle): Inl
   };
 }
 
-/** Where a link goes: a block in this document (`#block-id`) or a web address. Other schemes are left out. */
+/**
+ * Where a link goes: a block in this document (`#block-id`) or an absolute address the shared URL check allows.
+ * Relative addresses are left out too: a PDF has no page address to resolve them against.
+ */
 export function linkTargetOf(href: string): LinkTarget | null {
   if (href.startsWith("#")) return href.length > 1 ? { blockId: decodeFragment(href.slice(1)) } : null;
-  return /^(https?:|mailto:|tel:)/i.test(href.trim()) ? { uri: href.trim() } : null;
+  const uri = href.trim();
+  return isSafeLinkUrl(uri) && /^[a-z][a-z0-9+.-]*:/i.test(uri) ? { uri } : null;
 }
 
 function isSameTarget(a: LinkTarget, b: LinkTarget): boolean {

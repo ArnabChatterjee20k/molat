@@ -44,11 +44,19 @@ const helveticaSymbols: Readonly<Record<number, readonly [number, number]>> = {
   0x2014: [1000, 1000], 0x02dc: [333, 333], 0x2122: [1000, 1000], 0x203a: [333, 333], 0x0153: [944, 944],
 };
 
-export type StandardFontName = "Helvetica" | "Helvetica-Bold" | "Helvetica-Oblique" | "Helvetica-BoldOblique" | "Courier";
+export type StandardFontName =
+  | "Helvetica"
+  | "Helvetica-Bold"
+  | "Helvetica-Oblique"
+  | "Helvetica-BoldOblique"
+  | "Courier"
+  | "Courier-Bold"
+  | "Courier-Oblique"
+  | "Courier-BoldOblique";
 
 /** Advance width in 1/1000 em of a WinAnsi character in a standard font. */
 export function standardWidth(font: StandardFontName, codePoint: number): number {
-  if (font === "Courier") return 600;
+  if (font.startsWith("Courier")) return 600;
   const isBold = font === "Helvetica-Bold" || font === "Helvetica-BoldOblique";
   const ascii = isBold ? helveticaBoldAscii : helveticaAscii;
   if (codePoint >= 0x20 && codePoint <= 0x7e) return ascii[codePoint - 0x20]!;
@@ -59,8 +67,3 @@ export function standardWidth(font: StandardFontName, codePoint: number): number
   if (base >= 0x20 && base <= 0x7e) return ascii[base - 0x20]!;
   return 556;
 }
-
-export const standardMetrics = {
-  Helvetica: { ascent: 718, descent: -207 },
-  Courier: { ascent: 629, descent: -157 },
-} as const;

@@ -241,6 +241,9 @@ describe("images", () => {
       },
     });
     expect(loaded).toHaveLength(4);
+    // Sources the shared image URL check refuses never reach loadImage.
+    await exportPdf(doc(image("file:///etc/passwd", null), image("data:image/svg+xml;base64,PHN2Zy8+", null)), { loadImage: (src) => (loaded.push(src), null) });
+    expect(loaded).toHaveLength(4);
     const images = imageObjects(bytes);
     expect(images.filter((dict) => dict.includes("/DCTDecode"))).toEqual([expect.stringMatching(/\/Width 32 \/Height 16 .*\/DeviceRGB/)]);
     expect((await readPdf(bytes)).figureAlts).toEqual(["Photo", "Pixel"]);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { exportPdf } from "../src/index.ts";
 import { doc, h, link, p, text, withId } from "./kit.ts";
-import { latin1, rawObjects, readPdf } from "./read-pdf.ts";
+import { latin1, pageContents, rawObjects, readPdf } from "./read-pdf.ts";
 
 describe("page setup", () => {
   it("uses Letter, a custom size and custom margins", async () => {
@@ -34,6 +34,16 @@ describe("header and footer", () => {
     });
     expect(pdf.structRoles.flat()).not.toContain("Artifact");
     expect(pdf.structRoles[0]!.filter((role) => role === "P")).toHaveLength(pdf.pageTexts[0]!.split("\n").length - 2);
+  });
+
+  it("sets a header too wide for the column smaller, so it stays inside the margins", async () => {
+    const header = "A very long running header that names the whole report and its many authors at length";
+    const bytes = await exportPdf(doc(p(text("x"))), { header, margins: 200 });
+    const content = pageContents(bytes)[0]!;
+    const [, size, x] = /\/F\d+ ([\d.]+) Tf [\d. ]+ rg 1 0 0 1 ([\d.]+) [\d.]+ Tm <[0-9a-f]+> Tj ET\nEMC$/.exec(content)!;
+    expect(Number(size)).toBeLessThan(8.8);
+    expect(Number(x)).toBeCloseTo(200, 1);
+    expect((await readPdf(bytes)).pageTexts[0]!.split("\n")).toEqual(["x", header]);
   });
 });
 
