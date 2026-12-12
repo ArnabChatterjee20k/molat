@@ -150,7 +150,6 @@ describe("steps edited inline since", () => {
     const edits = Array.from({ length: 60_000 }, (): Operation => ({ type: "insert_inline", blockId: "p0", offset: 5, inlines: [{ text: "b" }] }));
     state = must(applyTransaction(state, { ops: edits, actor: agent }, { time: 5000 })).state;
     const before = state;
-    must(undo(before, ann, { time: 9000 }));
     const { value, ms } = timed(() => must(undo(before, ann, { time: 9000 })).state);
     expect(texts(value)[0]).toBe(`line${"b".repeat(60_000)}`);
     expect(texts(value).slice(1).every((text) => text === "line")).toBe(true);

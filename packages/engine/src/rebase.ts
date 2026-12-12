@@ -600,13 +600,53 @@ function subtreeIds(block: Block, into: Set<BlockId>): Set<BlockId> {
  * blocks, or reverts one of the step's ops: those are left to mapping.
  */
 export class LaterTextEdits {
-  private edits: LaterEdit[];
+  /**
+   * The edits by the block they sit in, each list in log order. An op only meets the edits in
+   * the blocks it touches, so it visits those lists and no others.
+   */
+  private readonly byBlock = new Map<BlockId, LaterEdit[]>();
 
   private readonly mirrors: ReadonlySet<number>;
 
   private constructor(edits: LaterEdit[]) {
-    this.edits = edits;
+    for (const edit of edits) this.add(edit);
     this.mirrors = new Set(edits.flatMap((edit) => (edit.mirror === undefined ? [] : [edit.mirror])));
+  }
+
+  /** Adds an edit to its block's list, keeping the list in log order. */
+  private add(edit: LaterEdit): void {
+    const list = this.byBlock.get(edit.at.blockId);
+    if (!list) {
+      this.byBlock.set(edit.at.blockId, [edit]);
+      return;
+    }
+    let at = list.length;
+    // Edits are added in log order, so this only searches when an op moved one into a block it
+    // does not count as touched.
+    if (at > 0 && list[at - 1]!.id > edit.id) {
+      let low = 0;
+      while (low < at) {
+        const mid = (low + at) >> 1;
+        if (list[mid]!.id < edit.id) low = mid + 1;
+        else at = mid;
+      }
+    }
+    list.splice(at, 0, edit);
+  }
+
+  /** The edits in these blocks, in log order, taken out of the index when `take` is set. */
+  private in(blocks: ReadonlySet<BlockId>, take: boolean): LaterEdit[] {
+    const found: LaterEdit[] = [];
+    for (const id of blocks) {
+      const list = this.byBlock.get(id);
+      if (!list) continue;
+      found.push(...list);
+      if (take) this.byBlock.delete(id);
+    }
+    // Lists of several blocks interleave in the log. Within one list the order is kept, so the
+    // sort only has to merge them.
+    if (found.length > 0 && blocks.size > 1) found.sort((a, b) => a.id - b.id);
+    return found;
   }
 
   static of(step: readonly ChainLink[], later: readonly ChainLink[]): LaterTextEdits | null {
@@ -635,9 +675,8 @@ export class LaterTextEdits {
 
   /** The edits as a chain, at their current positions; with `ops`, only those in blocks the ops touch. */
   links(ops?: readonly Operation[]): ChainLink[] {
-    if (!ops) return this.edits.map(linkOf);
-    const blocks = blocksTouchedBy(ops);
-    return this.edits.filter((edit) => isIn(edit, blocks)).map(linkOf);
+    if (!ops) return [...this.byBlock.values()].flat().sort((a, b) => a.id - b.id).map(linkOf);
+    return this.in(blocksTouchedBy(ops), false).map(linkOf);
   }
 
   /**
@@ -661,15 +700,12 @@ export class LaterTextEdits {
       const join = op.type === "merge_block" ? textPos(op.intoBlockId, op.joinOffset ?? 0, 1) : null;
       // Inline edits in other blocks neither move the op nor are moved by it.
       const blocks = blocksTouchedBy([op]);
+      const met = this.in(blocks, true);
       const kept: LaterEdit[] = [];
       // Positions of the op that a later removal reached: where they now sit, the text around them
       // decides the order, so an insert there is left to mapping.
       const collapsed = new WeakSet<TextPos>();
-      for (const edit of this.edits) {
-        if (!isIn(edit, blocks)) {
-          kept.push(edit);
-          continue;
-        }
+      for (const edit of met) {
         const editLink = linkOf(edit);
         const ops = follower.result().map((current) => (current.type === "merge_block" && join ? { ...current, joinOffset: join.offset } : current));
         // Where the op inserts at the same point as the edit, the op goes after the edit's text
@@ -704,7 +740,9 @@ export class LaterTextEdits {
         if (goesFirst) edit.at = { ...edit.at, bias: 1 };
         if (!(edit.at.gone && (!edit.end || edit.end.gone))) kept.push(edit);
       }
-      this.edits = kept;
+      // The op moves positions only within the blocks it touches, so the kept edits land in lists
+      // that were taken out above and are rebuilt here in log order.
+      for (const edit of kept) this.add(edit);
       return true;
     } finally {
       mirrored = outer;
@@ -769,10 +807,6 @@ function blocksTouchedBy(ops: readonly Operation[]): Set<BlockId> {
     if (op.type === "merge_block") ids.add(op.intoBlockId);
   }
   return ids;
-}
-
-function isIn(edit: LaterEdit, blocks: ReadonlySet<BlockId>): boolean {
-  return blocks.has(edit.at.blockId) || (edit.end !== undefined && blocks.has(edit.end.blockId));
 }
 
 /** Whether a position of the op waits at a point for removed text that an edit other than `mirror` brings back. */
