@@ -1,0 +1,347 @@
+import { fromMarkdown as parseMdast } from "mdast-util-from-markdown";
+import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
+import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
+import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
+import { gfmTable } from "micromark-extension-gfm-table";
+import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
+import type { Definition, List, PhrasingContent, RootContent, Table } from "mdast";
+import type { Doc, Inline, JsonValue, Mark, SchemaSpec } from "@molat/engine";
+import { finishDrafts, type Draft, type ReadOptions } from "../draft.ts";
+import { readIdComment } from "../ids.ts";
+import { mark, normalizeInlines, withMarks } from "../inline.ts";
+import { readHtmlDrafts } from "../html/read.ts";
+import { isSafeUrl, markOfElement, readDataAttrs, readTag } from "../tags.ts";
+
+/** Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`. */
+export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Doc {
+  return { blocks: finishDrafts(readMarkdownDrafts(text, schema), schema, options) };
+}
+
+function parse(text: string) {
+  return parseMdast(text, {
+    extensions: [gfmStrikethrough(), gfmTable(), gfmTaskListItem()],
+    mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown(), gfmTaskListItemFromMarkdown()],
+  });
+}
+
+export function readMarkdownDrafts(text: string, schema?: SchemaSpec): Draft[] {
+  const root = parse(text);
+  const definitions = new Map<string, Definition>();
+  const collect = (node: RootContent): void => {
+    if (node.type === "definition") definitions.set(node.identifier, node);
+    if ("children" in node) (node.children as RootContent[]).forEach(collect);
+  };
+  root.children.forEach(collect);
+  return new MarkdownReader(text, definitions, schema).flow(root.children);
+}
+
+/** The inline content of one line of Markdown, without schema checks. Used to check the writer. */
+export function readInlineMarkdown(text: string): Inline[] {
+  const first = parse(text).children[0];
+  if (!first || first.type !== "paragraph") return [];
+  return new MarkdownReader(text, new Map()).inline(first.children).content;
+}
+
+const blockOpen = /^<!--\s*block:([A-Za-z0-9_-]+)((?:\s+b:[A-Za-z0-9_/-]+)?)\s*(\{[\s\S]*?\})?\s*(\/)?-->$/;
+const blockClose = /^<!--\s*\/block:([A-Za-z0-9_-]+)\s*-->$/;
+const emptyParagraph = /^<p>\s*<\/p>\s*(<!--[\s\S]*-->)?$/i;
+
+class MarkdownReader {
+  private readonly source: string;
+  private readonly definitions: ReadonlyMap<string, Definition>;
+  private readonly schema: SchemaSpec | undefined;
+
+  constructor(source: string, definitions: ReadonlyMap<string, Definition>, schema?: SchemaSpec) {
+    this.source = source;
+    this.definitions = definitions;
+    this.schema = schema;
+  }
+
+  flow(nodes: readonly RootContent[]): Draft[] {
+    const drafts: Draft[] = [];
+    let pendingPath: string[] | undefined;
+    const push = (...items: Draft[]): void => {
+      if (pendingPath && items[0] && !items[0].idPath) items[0].idPath = pendingPath;
+      pendingPath = undefined;
+      drafts.push(...items);
+    };
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]!;
+      if (node.type !== "html") {
+        push(...this.block(node));
+        continue;
+      }
+      const html = node.value.trim();
+      const path = readIdComment(html);
+      if (path) {
+        pendingPath = path;
+        continue;
+      }
+      const open = blockOpen.exec(html);
+      if (open) {
+        const [, type, idPart, json, selfClosing] = open;
+        const draft: Draft = { type: type! };
+        const attrs = readDataAttrs(json);
+        if (attrs) draft.attrs = attrs;
+        if (idPart?.trim()) draft.idPath = idPart.trim().slice(2).split("/").filter(Boolean);
+        if (!selfClosing) {
+          const inner = takeUntilClose(nodes, i + 1, type!);
+          i = inner.end;
+          const children = this.flow(inner.nodes);
+          if (this.schema?.blocks[type!]?.kind === "text") draft.content = joinContent(children);
+          else draft.children = children;
+        }
+        push(draft);
+        continue;
+      }
+      if (blockClose.test(html)) continue;
+      const empty = emptyParagraph.exec(html);
+      if (empty) {
+        const draft: Draft = { type: "paragraph", content: [] };
+        const idPath = empty[1] ? readIdComment(empty[1]) : null;
+        if (idPath) draft.idPath = idPath;
+        push(draft);
+        continue;
+      }
+      if (/^<!--/.test(html)) continue;
+      push(...readHtmlDrafts(html, this.schema));
+    }
+    return drafts;
+  }
+
+  private block(node: RootContent): Draft[] {
+    switch (node.type) {
+      case "paragraph":
+        return this.paragraph("paragraph", undefined, node.children);
+      case "heading":
+        return this.paragraph("heading", { level: node.depth }, node.children);
+      case "thematicBreak":
+        return [{ type: "horizontal_rule" }];
+      case "blockquote":
+        return [{ type: "blockquote", children: this.flow(node.children) }];
+      case "code": {
+        const info = [node.lang, node.meta].filter(Boolean).join(" ");
+        const idMatch = /<!--[\s\S]*?-->/.exec(info);
+        const language = info.replace(/<!--[\s\S]*?-->/, "").trim().split(/\s+/)[0];
+        const draft: Draft = { type: "code_block", content: node.value ? [{ text: node.value }] : [] };
+        if (language) draft.attrs = { language };
+        const idPath = idMatch ? readIdComment(idMatch[0]) : null;
+        if (idPath) draft.idPath = idPath;
+        return [draft];
+      }
+      case "list":
+        return [this.list(node)];
+      case "table":
+        return [this.table(node)];
+      default:
+        return [];
+    }
+  }
+
+  private list(node: List): Draft {
+    const isTask = node.children.some((item) => typeof item.checked === "boolean");
+    const type = isTask ? "task_list" : node.ordered ? "ordered_list" : "bullet_list";
+    const draft: Draft = {
+      type,
+      children: node.children.map((item) => {
+        const child: Draft = { type: isTask ? "task_item" : "list_item", children: this.flow(item.children) };
+        if (isTask) child.attrs = { checked: item.checked === true };
+        return child;
+      }),
+    };
+    if (node.ordered && typeof node.start === "number" && node.start !== 1) draft.attrs = { start: node.start };
+    return draft;
+  }
+
+  private table(node: Table): Draft {
+    return {
+      type: "table",
+      children: node.children.map((row, rowIndex) => ({
+        type: "table_row",
+        children: row.children.map((cell) => {
+          const [paragraph] = this.paragraph("paragraph", undefined, cell.children);
+          const draft: Draft = { type: rowIndex === 0 ? "table_header" : "table_cell", children: paragraph ? [paragraph] : [] };
+          // The id path read from the cell's line belongs to the paragraph in it.
+          return draft;
+        }),
+      })),
+    };
+  }
+
+  /** A text block from inline content; images in it become image blocks around it. */
+  private paragraph(type: string, attrs: Draft["attrs"], children: readonly PhrasingContent[]): Draft[] {
+    const { content, images, idPath } = this.inline(children);
+    const drafts: Draft[] = [];
+    let start = 0;
+    const flushText = (end: number): void => {
+      const part = content.slice(start, end);
+      if (part.length || (drafts.length === 0 && images.length === 0)) drafts.push({ type, ...(attrs ? { attrs } : {}), content: part });
+    };
+    for (const image of images) {
+      flushText(image.at);
+      drafts.push(image.draft);
+      start = image.at;
+    }
+    flushText(content.length);
+    if (drafts.length === 0) drafts.push({ type, ...(attrs ? { attrs } : {}), content: [] });
+    if (idPath) drafts[0]!.idPath = idPath;
+    return drafts;
+  }
+
+  /**
+   * The nodes with the spaces typed between text and an id comment or image removed. Only spaces
+   * typed as spaces go: a `&#32;` the writer used to keep a real space stays.
+   */
+  private withoutSeparators(nodes: readonly PhrasingContent[]): PhrasingContent[] {
+    return nodes.map((node, i) => {
+      if (node.type !== "text" || !node.position) return node;
+      const source = this.source.slice(node.position.start.offset, node.position.end.offset);
+      let value = node.value;
+      if (isSeparated(nodes[i + 1])) value = value.slice(0, value.length - (/[ \t]*$/.exec(source)?.[0].length ?? 0));
+      if (isSeparated(nodes[i - 1])) value = value.slice(/^[ \t]*/.exec(source)?.[0].length ?? 0);
+      return { ...node, value };
+    });
+  }
+
+  inline(nodes: readonly PhrasingContent[]): { content: Inline[]; images: { at: number; draft: Draft }[]; idPath?: string[] } {
+    const content: Inline[] = [];
+    const images: { at: number; draft: Draft }[] = [];
+    let idPath: string[] | undefined;
+    /** Marks opened by inline HTML tags, which can close in a different Markdown node. */
+    const tagStack: { name: string; mark: Mark | null }[] = [];
+    /** While inside `<span data-atom>`: how many spans deep, so its label text is skipped. */
+    let atomDepth = 0;
+
+    const tagMarks = (): Mark[] => tagStack.flatMap((entry) => (entry.mark ? [entry.mark] : []));
+    const pushText = (text: string, marks: readonly Mark[]): void => {
+      if (atomDepth === 0 && text) content.push(withMarks({ text }, [...marks, ...tagMarks()]));
+    };
+    const pushImage = (src: string, alt: string | null | undefined, title: string | null | undefined, extra?: Record<string, JsonValue>): void => {
+      if (!isSafeUrl(src, true)) return;
+      const attrs: Record<string, JsonValue> = { src };
+      if (alt) attrs.alt = alt;
+      if (title) attrs.title = title;
+      Object.assign(attrs, extra);
+      images.push({ at: content.length, draft: { type: "image", attrs } });
+    };
+
+    const html = (value: string, marks: readonly Mark[]): void => {
+      const path = readIdComment(value);
+      if (path) {
+        idPath = path;
+        return;
+      }
+      const tag = readTag(value);
+      if (!tag) return;
+      if (tag.isClosing) {
+        if (atomDepth > 0) {
+          if (tag.name === "span") atomDepth--;
+          return;
+        }
+        for (let i = tagStack.length - 1; i >= 0; i--) {
+          if (tagStack[i]!.name === tag.name) {
+            tagStack.splice(i, 1);
+            break;
+          }
+        }
+        return;
+      }
+      if (atomDepth > 0) {
+        if (tag.name === "span") atomDepth++;
+        return;
+      }
+      const { name, attribs } = tag;
+      if (name === "br") {
+        content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+      } else if (name === "img") {
+        const extra = readDataAttrs(attribs["data-attrs"]) ?? {};
+        for (const key of ["width", "height"] as const) {
+          const size = attribs[key];
+          if (size !== undefined) extra[key] = /^\d+$/.test(size) ? Number(size) : size;
+        }
+        if (attribs.src !== undefined) pushImage(attribs.src, attribs.alt, attribs.title, extra);
+      } else if (name === "span" && attribs["data-atom"]) {
+        const attrs = readDataAttrs(attribs["data-attrs"]);
+        content.push(withMarks(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, [...marks, ...tagMarks()]));
+        if (!/\/>$/.test(value.trim())) atomDepth = 1;
+      } else if (!/^(p|br|img|hr|input|wbr)$/.test(name)) {
+        tagStack.push({ name, mark: markOfElement(name, attribs) });
+      }
+    };
+
+    const walk = (node: PhrasingContent, marks: readonly Mark[]): void => {
+      switch (node.type) {
+        case "text":
+          // A soft line break reads as a space.
+          return pushText(node.value.replace(/[ \t]*\n[ \t]*/g, " "), marks);
+        case "inlineCode":
+          return pushText(node.value, [...marks, mark("code")]);
+        case "strong":
+          return node.children.forEach((child) => walk(child, [...marks, mark("bold")]));
+        case "emphasis":
+          return node.children.forEach((child) => walk(child, [...marks, mark("italic")]));
+        case "delete":
+          return node.children.forEach((child) => walk(child, [...marks, mark("strike")]));
+        case "break":
+          if (atomDepth === 0) content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+          return;
+        case "link":
+          return node.children.forEach((child) => walk(child, [...marks, ...linkMarks(node.url, node.title)]));
+        case "linkReference": {
+          const definition = this.definitions.get(node.identifier);
+          const linkMark = definition ? linkMarks(definition.url, definition.title) : [];
+          return node.children.forEach((child) => walk(child, [...marks, ...linkMark]));
+        }
+        case "image":
+          return pushImage(node.url, node.alt, node.title);
+        case "imageReference": {
+          const definition = this.definitions.get(node.identifier);
+          if (definition) pushImage(definition.url, node.alt, definition.title);
+          return;
+        }
+        case "html":
+          return html(node.value, marks);
+        default:
+          return;
+      }
+    };
+    this.withoutSeparators(nodes).forEach((node) => walk(node, []));
+    return idPath ? { content: normalizeInlines(content), images, idPath } : { content: normalizeInlines(content), images };
+  }
+}
+
+function isSeparated(node: PhrasingContent | undefined): boolean {
+  if (!node) return false;
+  if (node.type === "image") return isSafeUrl(node.url, true);
+  if (node.type === "imageReference") return true;
+  return node.type === "html" && (readIdComment(node.value) !== null || readTag(node.value)?.name === "img");
+}
+
+function linkMarks(url: string, title: string | null | undefined): Mark[] {
+  if (!isSafeUrl(url)) return [];
+  return [mark("link", title ? { href: url, title } : { href: url })];
+}
+
+function takeUntilClose(nodes: readonly RootContent[], start: number, type: string): { nodes: RootContent[]; end: number } {
+  let depth = 0;
+  for (let i = start; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (node.type !== "html") continue;
+    const html = node.value.trim();
+    const open = blockOpen.exec(html);
+    if (open && open[1] === type && !open[4]) depth++;
+    const close = blockClose.exec(html);
+    if (close && close[1] === type) {
+      if (depth === 0) return { nodes: nodes.slice(start, i), end: i };
+      depth--;
+    }
+  }
+  return { nodes: nodes.slice(start), end: nodes.length - 1 };
+}
+
+/** The content of a text block written with the fallback syntax: its paragraphs joined by hard breaks. */
+function joinContent(drafts: readonly Draft[]): Inline[] {
+  const parts = drafts.filter((draft) => draft.content).map((draft) => draft.content!);
+  return parts.flatMap((part, i) => (i === 0 ? part : [{ type: "hard_break" }, ...part]));
+}
