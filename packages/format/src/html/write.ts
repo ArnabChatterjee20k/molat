@@ -103,7 +103,8 @@ export function writeInlineHtml(inlines: readonly Inline[]): string {
   const content = normalizeInlines(inlines);
   let out = "";
   const stack: { key: string; close: string }[] = [];
-  const keysAt = (i: number): Set<string> => new Set((content[i]?.marks ?? []).map(markKey));
+  const keySets = content.map((inline) => new Set((inline.marks ?? []).map(markKey)));
+  const keysAt = (i: number): Set<string> => keySets[i] ?? new Set();
   const runLength = (key: string, from: number): number => {
     let n = 0;
     while (from + n < content.length && keysAt(from + n).has(key)) n++;

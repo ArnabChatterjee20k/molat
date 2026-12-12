@@ -43,8 +43,8 @@ export function readInlineMarkdown(text: string): Inline[] {
   return new MarkdownReader(text, new Map()).inline(first.children).content;
 }
 
-const blockOpen = /^<!--\s*block:([A-Za-z0-9_-]+)((?:\s+b:[A-Za-z0-9_/-]+)?)\s*(\{[\s\S]*?\})?\s*(\/)?-->$/;
-const blockClose = /^<!--\s*\/block:([A-Za-z0-9_-]+)\s*-->$/;
+const blockOpen = /^<!--\s*block:([A-Za-z0-9_.:-]+)((?:\s+b:[A-Za-z0-9_/-]+)?)\s*(\{[\s\S]*?\})?\s*(\/)?-->$/;
+const blockClose = /^<!--\s*\/block:([A-Za-z0-9_.:-]+)\s*-->$/;
 const emptyParagraph = /^<p>\s*<\/p>\s*(<!--[\s\S]*-->)?$/i;
 
 class MarkdownReader {

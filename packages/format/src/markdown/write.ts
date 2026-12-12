@@ -2,7 +2,7 @@ import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark } from "@molat/engine";
 import { writeIdComment } from "../ids.ts";
 import { hasAttrs, markKey, normalizeInlines, sameMarkSet, stableJson } from "../inline.ts";
-import { atomHtml, dataAttrs, escapeHtmlAttr, markHtml } from "../tags.ts";
+import { dataAttrs, escapeHtmlAttr, markHtml } from "../tags.ts";
 import { readInlineMarkdown } from "./read.ts";
 
 export interface MarkdownWriteOptions {
@@ -158,6 +158,14 @@ class MarkdownWriter {
       return [`${head} -->`, ...body, ...(body.length ? [""] : []), `<!-- /block:${block.type} -->`];
     }
     if (block.content) {
+      // Plain multi-line text (code, math) goes in a fence, which keeps its newlines exactly.
+      const isPlainText = block.content.every((inline) => isTextRun(inline) && !inline.marks?.length);
+      const text = isPlainText ? block.content.map((inline) => (inline as { text: string }).text).join("") : "";
+      if (text.includes("\n")) {
+        const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+        const fence = "`".repeat(Math.max(3, longestRun + 1));
+        return [`${head} -->`, fence, ...text.split("\n"), fence, `<!-- /block:${block.type} -->`];
+      }
       const body = block.content.length ? writeInline(block.content, "block").split("\n") : [];
       return [`${head} -->`, ...body, `<!-- /block:${block.type} -->`];
     }
@@ -193,7 +201,7 @@ function isNative(block: Block, parentType: string | null): boolean {
     case "horizontal_rule":
       return !block.content && !block.children;
     case "image":
-      return !block.content && !block.children && typeof attrs.src === "string" && !/[\n\r]/.test(stableJson(attrs));
+      return !block.content && !block.children && typeof attrs.src === "string";
     case "blockquote":
       return hasChildren(block);
     case "bullet_list":
@@ -249,7 +257,8 @@ function appendToLast(lines: string[], id: string): string[] {
 function writeImage(attrs: Attrs): string {
   const { src, alt, title, width, height, ...rest } = attrs;
   const isText = (value: unknown): value is string => typeof value === "string" && value !== "" && !/[\n\r]/.test(value);
-  if (width === undefined && height === undefined && !hasAttrs(rest) && (alt === undefined || isText(alt)) && (title === undefined || isText(title))) {
+  const isPlain = isText(src) && width === undefined && height === undefined && !hasAttrs(rest);
+  if (isPlain && (alt === undefined || isText(alt)) && (title === undefined || isText(title))) {
     const altText = isText(alt) ? escapeText(alt, false, false) : "";
     const titlePart = isText(title) ? ` "${title.replace(/["\\]/g, "\\$&")}"` : "";
     return `![${altText}](${writeDestination(src as string)}${titlePart})`;
@@ -342,8 +351,8 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
   let out = "";
   let usesDelimiters = false;
   const stack: { key: string; isLink: boolean; close: string }[] = [];
-  const keysAt = (i: number): Set<string> =>
-    new Set((inlines[i]?.marks ?? []).filter((m) => m.type !== "code").map(markKey));
+  const keySets = inlines.map((inline) => new Set((inline.marks ?? []).filter((m) => m.type !== "code").map(markKey)));
+  const keysAt = (i: number): Set<string> => keySets[i] ?? new Set();
   const runLength = (key: string, from: number): number => {
     let n = 0;
     while (from + n < inlines.length && keysAt(from + n).has(key)) n++;
@@ -374,7 +383,7 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
     } else {
       const isLast = i === inlines.length - 1;
       if (inline.type === "hard_break" && !hasAttrs(inline.attrs)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
-      else piece = atomHtml(inline.type, inline.attrs);
+      else piece = writeAtom(inline.type, inline.attrs);
       if (isCode) piece = `<code>${piece}</code>`;
     }
     if (codeWithAttrs) {
@@ -385,6 +394,15 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
   });
   while (stack.length) out += stack.pop()!.close;
   return { text: keepEdgeSpaces(out), usesDelimiters };
+}
+
+/**
+ * An atom as `<span data-atom>`. The label inside is parsed as Markdown, so it is escaped as
+ * Markdown text: a backtick in it must not open a code span across `</span>`.
+ */
+function writeAtom(type: string, attrs: Attrs | undefined): string {
+  const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), false, true) : "";
+  return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}>${label}</span>`;
 }
 
 /** Markdown drops spaces at the start and end of a line; writes those as `&#32;`/`&#9;`. */

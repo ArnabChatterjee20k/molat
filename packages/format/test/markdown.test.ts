@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, br, code, doc, everything, h, hr, image, li, link, mention, ol, p, t, table, task, ul, withoutIds } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
@@ -53,21 +54,25 @@ describe("doc → Molat Markdown → doc", () => {
     ["a table cell with two paragraphs (fallback)", doc(block("table", [block("table_row", [block("table_header", [p(t("a")), p(t("b"))])])]))],
     ["a table with a | and a hard break", doc(table(["a|b", "c"], ["d", "e"]))],
     ["blocks with attrs Markdown lacks (fallback)", doc({ id: "q1", type: "paragraph", attrs: { align: "center" }, content: [t("centered")] }, block("bullet_list", [p(t("not an item"))]))],
+    ["an atom label with Markdown in it", doc(p(mention("u1", "a`b *c* </span>"), t(" x `y` z")))],
+    ["ids with dashes and underscores", doc({ id: "-", type: "paragraph", content: [t("a")] }, { id: "a--b", type: "paragraph", content: [t("b")] }, { id: "_x_", type: "paragraph", content: [t("c")] })],
+    ["a multi-line text block written with the fallback", doc({ id: "c1", type: "code_block", attrs: { language: "objective c" }, content: [t("a\n\n  b\n")] })],
+    ["an image whose src and alt have newlines", doc(image({ src: "a\nb.png", alt: "two\nlines" }))],
     ["unknown block types (fallback)", doc(block("callout", [p(t("a")), ul(li(p(t("b"))))], { tone: "x'y\"z" }), { id: "e1", type: "embed", attrs: { url: "u" } })],
   ])("%s", (_name, d) => {
     const fitted = fromMarkdown(toMarkdown(d, { ids: true }), schemaFor(d));
     expect(fitted).toEqual(d);
   });
 
-  test("200 random documents", () => {
+  test("random documents", () => {
     const random = seeded(7);
-    for (let i = 0; i < 200; i++) {
+    for (let i = 0; i < propertyRuns(); i++) {
       const d = randomDoc(random);
       const markdown = toMarkdown(d, { ids: true });
       const back = fromMarkdown(markdown, schema);
       if (JSON.stringify(back) !== JSON.stringify(d)) expect({ markdown, back }).toEqual({ markdown, back: d });
     }
-  });
+  }, 120_000);
 });
 
 /** The test schema, plus the attrs and loose shapes the fallback cases use. */
@@ -117,6 +122,26 @@ describe("fromMarkdown reads what agents write", () => {
       p(t("wrapped line "), t("ref", link("https://r.example", "R")), t(" and "), t("https://a.b", link("https://a.b"))),
       p(t("bold", "bold"), t(" "), t("em", "italic")),
     )));
+  });
+
+  test("drops unsafe URLs, also when they come through data-attrs or the fallback syntax", () => {
+    const d = read(`<span data-mark="link" data-attrs='{"href":"javascript:alert(1)"}'>x</span> <img src="a.png" data-attrs='{"src":"javascript:x"}'>\n\n<!-- block:image {"src":"vbscript:x"} /-->\n`);
+    expect(withoutIds(d)).toEqual(withoutIds(doc(p(t("x")))));
+  });
+
+  test("leaves out a non-portable id in a path without shifting the others", () => {
+    const d = { blocks: [{ id: "l 1", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [{ id: "p1", type: "paragraph", content: [t("a")] }] }] }] };
+    const back = fromMarkdown(toMarkdown(d, { ids: true }), schema, { createId: countingIds() });
+    expect(back.blocks[0]).toMatchObject({ id: "n1", children: [{ id: "i1", children: [{ id: "p1" }] }] });
+    const middle = { blocks: [{ id: "l1", type: "bullet_list", children: [{ id: "i 1", type: "list_item", children: [{ id: "p1", type: "paragraph", content: [t("a")] }] }] }] };
+    const back2 = fromMarkdown(toMarkdown(middle, { ids: true }), schema, { createId: countingIds() });
+    expect(back2.blocks[0]).toMatchObject({ id: "n1", children: [{ id: "n2", children: [{ id: "p1" }] }] });
+  });
+
+  test("reads fallback blocks whose type has dots or colons", () => {
+    const d = { blocks: [{ id: "x", type: "ext.box", children: [{ id: "p", type: "paragraph", content: [t("in")] }] }] };
+    const extended = { ...schema, topLevel: [...schema.topLevel, "ext.box"], blocks: { ...schema.blocks, "ext.box": { kind: "container" as const, children: ["paragraph"] } } };
+    expect(fromMarkdown(toMarkdown(d, { ids: true }), extended)).toEqual(d);
   });
 
   test("drops javascript: links and images", () => {
