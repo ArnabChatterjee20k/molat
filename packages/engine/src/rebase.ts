@@ -673,6 +673,9 @@ export class LaterTextEdits {
         // only when it waits there for the edit to bring removed text back.
         const point = follower.texts[0];
         const isTie = !!edit.inlines && !!point && !point.gone && point.blockId === edit.at.blockId && point.offset === edit.at.offset;
+        // Text inserted where the op waits for another edit to bring removed text back: which side
+        // it lands on depends on text that is not there yet, so mapping decides.
+        if (edit.inlines && waitsAt(follower, edit.at.blockId, edit.at.offset, edit.mirror)) return false;
         const was = edit.inlines ? positionsOf(follower) : null;
         mirrored = this.mirrors;
         follower.map(editLink);
@@ -761,4 +764,14 @@ function blocksTouchedBy(ops: readonly Operation[]): Set<BlockId> {
 
 function isIn(edit: LaterEdit, blocks: ReadonlySet<BlockId>): boolean {
   return blocks.has(edit.at.blockId) || (edit.end !== undefined && blocks.has(edit.end.blockId));
+}
+
+/** Whether a position of the op waits at a point for removed text that an edit other than `mirror` brings back. */
+function waitsAt(item: Tracked, blockId: BlockId, offset: number, mirror: number | undefined): boolean {
+  const positions = [...item.texts, ...item.ranges.flatMap((range) => [range.start, range.end])];
+  return positions.some((pos) => pos.recoveries.some((r) => {
+    if (r.kind !== "inline" || r.link === mirror) return false;
+    const anchor = r.at ?? pos;
+    return !anchor.gone && anchor.blockId === blockId && anchor.offset === offset;
+  }));
 }
