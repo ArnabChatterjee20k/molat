@@ -379,16 +379,19 @@ export function histogramBins(values: readonly number[], wanted: number): { star
   let step = niceStep(max - min, wanted);
   // Rounding a span near the largest number up to a nice step can overflow.
   if (!Number.isFinite(step)) throw tooLarge();
+  // A bin narrower than a few float steps has edges that round to the same number and cannot hold a value.
+  const smallestStep = 4 * Number.EPSILON * Math.max(Math.abs(min), Math.abs(max));
+  while (step < smallestStep) step = nextNiceStep(step);
   // The tolerance keeps float error at an edge from moving a value to the bin before.
-  const startFor = (width: number) => Math.floor(min / width + 1e-9) * width;
+  // Rounding in the multiplication can put the first edge just above the minimum, so it never goes above it.
+  const startFor = (width: number) => Math.min(Math.floor(min / width + 1e-9) * width, min);
   const binFrom = (from: number, width: number, value: number) => Math.floor((value - from) / width + 1e-9);
   // Rounding the width down can need more bins than allowed: widen it until they cover the data.
   while (binFrom(startFor(step), step, max) + 1 > MAX_BINS) {
     step = nextNiceStep(step);
     if (!Number.isFinite(step)) throw tooLarge();
   }
-  // Rounding in the multiplication can put the first edge just above the minimum.
-  const start = Math.min(startFor(step), min);
+  const start = startFor(step);
   const count = Math.max(1, binFrom(start, step, max) + 1);
   const indexOf = (value: number) => Math.max(0, Math.min(count - 1, binFrom(start, step, value)));
   const counts = new Array<number>(count).fill(0);
