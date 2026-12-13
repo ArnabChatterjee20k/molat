@@ -142,11 +142,8 @@ class HtmlReader {
   private element(element: Element, outerMarks: readonly Mark[]): Draft[] {
     const marks = this.marksOf(element, outerMarks);
     const name = element.name;
-    const type = element.attribs["data-type"];
+    const type = blockTypeOf(element, this.schema);
     let drafts: Draft[];
-    // A type the schema doesn't know is kept only from HTML that toHTML wrote (it has an id): other
-    // editors use data-type for their own names, so elsewhere the element just holds its contents.
-    if (type && name !== "ul" && name !== "ol" && !own(this.schema?.blocks, type) && element.attribs["data-block-id"] === undefined) return this.blocks(element.children, marks);
     if (type && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
     else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
@@ -384,6 +381,16 @@ class HtmlReader {
     }
     return result;
   }
+}
+
+/**
+ * The block type an element's `data-type` names, if it is one to read. A type the schema doesn't
+ * know counts only on an element with an id, as toHTML writes it: other editors use data-type for
+ * their own names, and such an element is read by its tag.
+ */
+function blockTypeOf(element: Element, schema: SchemaSpec | undefined): string | undefined {
+  const type = element.attribs["data-type"];
+  return type && (own(schema?.blocks, type) || element.attribs["data-block-id"] !== undefined) ? type : undefined;
 }
 
 /** The draft with the id, data-attrs and data-extra its element carries (HTML written by toHTML). */

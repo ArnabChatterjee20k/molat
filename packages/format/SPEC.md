@@ -180,7 +180,7 @@ container with no children).
 
 A `data-type` the schema doesn't know is kept as an unknown block only on an element with
 `data-block-id`, as `toHTML` writes it. Other editors use `data-type` for their own names, so
-elsewhere the element just holds its contents.
+elsewhere it is ignored and the element is read by its tag.
 
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
