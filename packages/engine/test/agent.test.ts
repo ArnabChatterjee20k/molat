@@ -397,6 +397,16 @@ describe("hostile agent requests", () => {
     expect(read.ms).toBeLessThan(budget);
   });
 
+  it("refuses lists with holes with invalid_request", () => {
+    const state = stateOf();
+    // eslint-disable-next-line no-sparse-arrays
+    const ops = [, { type: "set_block", blockId: "h1", attrs: { level: 2 } }];
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops, expectedBlocks: { h1: hashOf(state, "h1") } }, agent)).code).toBe("invalid_request");
+    const sparse: string[] = [];
+    sparse[3] = "p1";
+    expect(errorOf(readDoc(state.doc, { blockIds: sparse })).code).toBe("invalid_request");
+  });
+
   it("refuses oversized inserts, patches and expectedBlocks with too_large before any work", () => {
     const state = stateOf();
     const p1 = { p1: hashOf(state, "p1") };

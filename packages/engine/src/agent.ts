@@ -4,7 +4,7 @@ import { blockHash, topLevelHash } from "./block-hash.ts";
 import { createBlockId } from "./block-id.ts";
 import { findBlock, findPlace } from "./doc-index.ts";
 import { contentLength, contentText, inlineAt } from "./inline.ts";
-import { isPlainObject, isTooDeep, MAX_NESTING } from "./json.ts";
+import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import type { Actor, Attrs, Block, BlockId, Doc, Inline, JsonValue } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
@@ -154,7 +154,9 @@ function isIntegerIn(value: unknown, min: number, max: number): value is number 
 function checkRequest(request: unknown, name: string): Result<Record<string, unknown>> {
   if (!isPlainObject(request)) return invalidRequest(`A ${name} request must be a JSON object.`, `Pass an object with the fields of ${name}.`);
   // Two levels more than a document: the request object and its list (blocks or ops) wrap the blocks.
-  if (isTooDeep(request, MAX_NESTING + 2)) return fail("too_deep", `The request nests deeper than ${MAX_NESTING + 2} levels.`, "Send a flatter request: fewer nested blocks or simpler attrs.");
+  const problem = nestingProblem(request, MAX_NESTING + 2);
+  if (problem === "too_deep") return fail("too_deep", `The request nests deeper than ${MAX_NESTING + 2} levels.`, "Send a flatter request: fewer nested blocks or simpler attrs.");
+  if (problem === "hole") return invalidRequest("The request has a list with a hole (a missing item).", "Send lists with every item set, as JSON has.");
   return ok(request);
 }
 
