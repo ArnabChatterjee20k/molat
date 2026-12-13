@@ -982,7 +982,8 @@ export class Room {
       await this.enqueue(async () => {
         // The snapshot replaces the stored rows, the waiting updates' rows among them, so it holds those updates too, as sent
         // and ahead of their gap; the queue keeps them as well, and the document does not.
-        const state = this.waiting.size === 0 ? Y.encodeStateAsUpdate(this.doc) : Y.mergeUpdates([Y.encodeStateAsUpdate(this.doc), ...this.waiting.updates()]);
+        const hadWaiting = this.waiting.size > 0;
+        const state = hadWaiting ? Y.mergeUpdates([Y.encodeStateAsUpdate(this.doc), ...this.waiting.updates()]) : Y.encodeStateAsUpdate(this.doc);
         // Compaction encodes the whole document anyway, so the size limit gets an exact measure for free.
         this.measureDocument(state);
         const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion);
@@ -991,8 +992,8 @@ export class Room {
         this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
         // It is stored data, so it is taken in as it is; one that fails the peer check is only reported. A snapshot that
-        // folds in rows of updates still waiting holds them ahead of a gap, which is not what the check reports.
-        if (this.waiting.size === 0 && classifyPeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY }) === "refuse") {
+        // folds in rows of updates that were still waiting holds them ahead of a gap, which is not what the check reports.
+        if (!hadWaiting && classifyPeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY }) === "refuse") {
           this.warnOverLimits(["compacted snapshot"]);
         }
         const store = this.doc.store;
