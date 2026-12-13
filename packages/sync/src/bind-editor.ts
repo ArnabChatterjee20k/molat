@@ -12,29 +12,42 @@ export interface EditorBindingOptions extends Omit<BindingOptions, "onRemoteTran
 
 /**
  * Binds a Y.Doc to an editor, whose Doc must equal `readDoc(ydoc)` at this moment. The editor's
- * changes are written to the Y.Doc; every other change to the Y.Doc goes to `editor.applyRemote`.
+ * changes are written to the Y.Doc in the order they are committed; every other change to the
+ * Y.Doc goes to `editor.applyRemote`. The change a remote transaction produces is not written
+ * back, but changes listeners make in reply to it are, whatever actor they carry. This relies on
+ * the editor telling listeners about changes in commit order, as `createEditor`'s editor does.
  */
 export function bindEditor(ydoc: Y.Doc, editor: Pick<Editor, "applyRemote" | "subscribe">, options: EditorBindingOptions = {}): YDocBinding {
   const { onRemoteRefused, ...bindingOptions } = options;
-  // The remote transaction being applied; its change is skipped, but changes listeners make in reply are written.
-  let applyingRemote: Transaction | null = null;
+  // True from the start of applyRemote until listeners hear its change, which is then the next one they hear.
+  let isAwaitingRemoteChange = false;
+  // Remote changes heard after applyRemote returned: when applyRemote runs inside a listener, its change is queued.
+  const remoteTransactions = new WeakSet<Transaction>();
   const binding = bindYDoc(ydoc, {
     ...bindingOptions,
     onRemoteTransaction: (transaction) => {
-      applyingRemote = transaction;
+      isAwaitingRemoteChange = true;
       let result;
       try {
         result = editor.applyRemote(transaction);
       } finally {
-        applyingRemote = null;
+        isAwaitingRemoteChange = false;
       }
-      if (result.ok) return;
+      if (result.ok) {
+        remoteTransactions.add(result.value);
+        return;
+      }
       if (!onRemoteRefused) throw new Error(`The editor refused a remote transaction (${result.error.code}): ${result.error.message}`);
       onRemoteRefused(result.error, transaction);
     },
   });
   const unsubscribe = editor.subscribe((change) => {
-    if (change.docChanged && change.actor !== applyingRemote?.actor) binding.applyOperations(change.transaction.ops);
+    if (isAwaitingRemoteChange) {
+      isAwaitingRemoteChange = false;
+      return;
+    }
+    if (remoteTransactions.has(change.transaction)) return;
+    if (change.docChanged) binding.applyOperations(change.transaction.ops);
   });
   return {
     ...binding,
