@@ -59,12 +59,20 @@ const maxRecentClients = 1024;
 const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
 const maxCloseRetryDelayMs = 5_000;
-/** Most sync requests one connection may have held while its edits are stored, replaced ones included. */
-const maxHeldRepliesPerPeer = 64;
+/**
+ * Most earlier requests one held request may have replaced. A replaced request costs only a counter, and an empty step 2
+ * when it is released, so this is large enough for a client that sends one every 100 ms through a long stall.
+ */
+const maxReplacedRepliesPerPeer = 1024;
 /** Default for `RoomOptions.maxHeldReplies`. */
 const defaultMaxHeldReplies = 4096;
 /** Longest list of saved counts a peer may wait on; past it the newest count absorbs the last entry. */
 const maxPendingCounts = 256;
+
+/** Bytes of the updates Yjs keeps aside because content they depend on hasn't arrived; zero when none. */
+function pendingBytes(store: Y.Doc["store"]): number {
+  return (store.pendingStructs?.update.byteLength ?? 0) + (store.pendingDs?.byteLength ?? 0);
+}
 
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
 export interface Peer {
@@ -81,8 +89,13 @@ export interface Peer {
 
 /** What durability a room owes one peer: a held sync request, and the saved counts it asked for. */
 interface PeerProgress {
-  /** The room's update sequence number once this peer's latest update message was applied. */
+  /**
+   * The room's update sequence number once this peer's latest update message was applied; infinite while Yjs keeps
+   * content from this peer aside (`isWaitingOnMissingContent`), so nothing is confirmed until that content is stored.
+   */
   lastSeq: number;
+  /** True while the peer sent an update that depends on content the room doesn't have yet. */
+  isWaitingOnMissingContent: boolean;
   /** Sync update messages received from this peer. */
   received: number;
   /** The last count sent in a `saved` message. */
@@ -110,7 +123,7 @@ export interface RoomOptions {
   encodeIntervalMs?: number;
   /** Also write one once the last is this old and updates have come since, so restore points keep up with edits. */
   snapshotIntervalMs?: number;
-  /** Most sync requests the room holds across peers while their edits are stored, replaced ones included. Default 4096. */
+  /** Most peers the room holds a sync request for while their edits are stored. Default 4096. */
   maxHeldReplies?: number;
 }
 
@@ -240,7 +253,7 @@ export class Room {
   join(peer: Peer): void {
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     this.peers.set(peer, new Set());
-    this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, counts: [] });
+    this.progress.set(peer, { lastSeq: 0, isWaitingOnMissingContent: false, received: 0, savedCount: 0, counts: [] });
     const sync = encoding.createEncoder();
     encoding.writeVarUint(sync, messageType.sync);
     syncProtocol.writeSyncStep1(sync, this.doc);
@@ -255,7 +268,7 @@ export class Room {
     if (!clientIds) return;
     this.peers.delete(peer);
     const held = this.progress.get(peer)?.held;
-    if (held) this.heldReplies -= 1 + held.replaced;
+    if (held) this.heldReplies -= 1;
     this.progress.delete(peer);
     for (const id of clientIds) if (this.presencePeers.get(id) === peer) this.presencePeers.delete(id);
     if (clientIds.size > 0) awarenessProtocol.removeAwarenessStates(this.awareness, [...clientIds], null);
@@ -378,21 +391,44 @@ export class Room {
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
+    const store = this.doc.store;
+    const pendingBefore = pendingBytes(store);
+    this.applyFrom(peer, update);
+    // A message that was refused or threw is not counted: only a message the room applied can be confirmed.
+    if (!this.peers.has(peer)) return;
     progress.received += 1;
-    try {
-      this.applyFrom(peer, update);
-    } finally {
-      progress.lastSeq = this.updateSeq;
-      if (peer.wantsSavedCount) {
-        const last = progress.counts.at(-1);
-        // Messages that changed nothing new share an entry, which keeps the list as short as the unsaved updates.
-        if (last && (last.seq === progress.lastSeq || progress.counts.length >= maxPendingCounts)) {
-          last.seq = progress.lastSeq;
-          last.count = progress.received;
-        } else progress.counts.push({ seq: progress.lastSeq, count: progress.received });
-        if (progress.lastSeq <= this.savedSeq) this.release(peer, progress);
-        else this.requestFlush();
-      }
+    // Yjs keeps an update with a gap or a missing dependency aside; it fires no update event and is never stored
+    // until the missing content arrives, so this peer's confirmations wait for that.
+    // A message that left more aside than there was marks its sender; an unrelated message doesn't.
+    if (store.pendingStructs !== null || store.pendingDs !== null) {
+      if (pendingBytes(store) > pendingBefore) progress.isWaitingOnMissingContent = true;
+    }
+    this.releasePeersWaitingOnMissingContent();
+    progress.lastSeq = progress.isWaitingOnMissingContent ? Number.POSITIVE_INFINITY : this.updateSeq;
+    if (peer.wantsSavedCount) {
+      const last = progress.counts.at(-1);
+      // Messages that changed nothing new share an entry, which keeps the list as short as the unsaved updates.
+      if (last && (last.seq === progress.lastSeq || progress.counts.length >= maxPendingCounts)) {
+        last.seq = progress.lastSeq;
+        last.count = progress.received;
+      } else progress.counts.push({ seq: progress.lastSeq, count: progress.received });
+      if (progress.lastSeq <= this.savedSeq) this.release(peer, progress);
+      else this.requestFlush();
+    }
+  }
+
+  /** Once Yjs has integrated everything it kept aside, the peers that sent it wait for the store like any other. */
+  private releasePeersWaitingOnMissingContent(): void {
+    if (this.doc.store.pendingStructs !== null || this.doc.store.pendingDs !== null) return;
+    for (const [peer, progress] of this.progress) {
+      if (!progress.isWaitingOnMissingContent) continue;
+      progress.isWaitingOnMissingContent = false;
+      // The content that was kept aside has integrated by now, so every update up to the latest covers it.
+      if (progress.lastSeq === Number.POSITIVE_INFINITY) progress.lastSeq = this.updateSeq;
+      if (progress.held && progress.held.seq === Number.POSITIVE_INFINITY) progress.held.seq = this.updateSeq;
+      for (const entry of progress.counts) if (entry.seq === Number.POSITIVE_INFINITY) entry.seq = this.updateSeq;
+      if (progress.lastSeq <= this.savedSeq) this.release(peer, progress);
+      else this.requestFlush();
     }
   }
 
@@ -573,14 +609,14 @@ export class Room {
     const waiting = this.waiters.get(peer);
     if (waiting) this.waiters.delete(peer);
     const replaced = (progress.held ? 1 + progress.held.replaced : 0) + (waiting ? 1 + waiting.replaced : 0);
-    const added = 1 + replaced - (progress.held ? 1 + progress.held.replaced : 0);
     const maxHeld = this.options.maxHeldReplies ?? defaultMaxHeldReplies;
-    if (1 + replaced > maxHeldRepliesPerPeer || this.heldReplies + added > maxHeld) {
+    // Only a request actually held counts against the room (one per peer); replaced ones are a counter, bounded per peer.
+    if (replaced > maxReplacedRepliesPerPeer || (!progress.held && this.heldReplies + 1 > maxHeld)) {
       countLimitHit(this.metrics, "held-replies");
       this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many requests waiting for storage");
       return;
     }
-    this.heldReplies += added;
+    if (!progress.held) this.heldReplies += 1;
     progress.held = { stateVector: stateVector.slice(), seq: progress.lastSeq, replaced };
     this.requestFlush();
   }
@@ -747,7 +783,7 @@ export class Room {
     const held = progress.held;
     if (held && held.seq <= this.savedSeq) {
       progress.held = undefined;
-      this.heldReplies -= 1 + held.replaced;
+      this.heldReplies -= 1;
       // Replies to the replaced requests come first, as they do for requests that never waited, then the latest one's.
       let isOpen = true;
       for (let i = 0; i < held.replaced && isOpen; i++) isOpen = this.reply(peer, emptyStepTwo);
