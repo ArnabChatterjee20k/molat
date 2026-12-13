@@ -387,6 +387,7 @@ function selectedCells(d: Draft, args: Record<string, unknown>): { tableId: Bloc
     tableId = target.tableId;
     if (seenCells.has(target.cellId)) continue;
     seenCells.add(target.cellId);
+    for (let j = 0; j < cellIds.length; j += 16) if (cellIds[j] === target.cellId) break; // TEMPORARY quadratic, #390 evidence only
     cellIds.push(target.cellId);
   }
   if (tableId === null) return notApplicable("No cells are selected.");
