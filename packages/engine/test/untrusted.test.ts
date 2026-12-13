@@ -167,6 +167,28 @@ describe("shared references and depth at load", () => {
   });
 });
 
+describe("one nesting check per load", () => {
+  /** A document with a counter on a value inside a block's extra: every walk over the document reads it once. */
+  const counted = () => {
+    const reads = { count: 0 };
+    const inner = {};
+    Object.defineProperty(inner, "n", { enumerable: true, get: () => ++reads.count && 1 });
+    const doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "a" }], extra: { inner } }] } as unknown as Doc;
+    return { doc, reads };
+  };
+
+  it("createState reads a document no more often than validateDoc does", () => {
+    const validated = counted();
+    expect(validateDoc(validated.doc, defaultSchema)).toEqual({ ok: true });
+    const loaded = counted();
+    createState({ doc: loaded.doc });
+    expect(loaded.reads.count).toBe(validated.reads.count);
+    const edited = counted();
+    createEditor({ doc: edited.doc });
+    expect(edited.reads.count).toBe(validated.reads.count);
+  });
+});
+
 describe("sparse lists", () => {
   /** A list with `length` slots and only `first` (if given) present: what an in-process caller can pass, never JSON. */
   const sparse = (length: number, first?: unknown): unknown[] => {
