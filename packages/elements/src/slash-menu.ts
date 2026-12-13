@@ -7,7 +7,7 @@ import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
-import { normalizeHref } from "./link-popover.ts";
+import { isNetworkPath, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
 
@@ -284,11 +284,13 @@ function isAddress(choice: BlockChoice): boolean {
 }
 
 /**
- * An image source with https:// added when it starts with a host and a path ("example.com/cat.png",
+ * An image source with https:// added when it starts with two slashes or with a host and a path ("example.com/cat.png",
  * "localhost:3000/cat.png"). Anything else stays as typed: "images/cat.png" and "cat.png" name a
  * file next to the page far more often than a host.
  */
-function imageSource(typed: string): string {
+function imageSource(typed: string): string | null {
+  // "//host/cat.png" names another host: https: is added, as for a link, and one with no host is refused.
+  if (isNetworkPath(typed)) return withHttps(typed.slice(2));
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
 }
 

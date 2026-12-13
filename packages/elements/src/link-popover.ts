@@ -44,7 +44,7 @@ export function normalizeHref(text: string): string | null {
 const MAX_LINK_LENGTH = 16_384;
 
 /** Whether the address starts with two slashes or backslashes: another host, with no scheme. */
-function isNetworkPath(href: string): boolean {
+export function isNetworkPath(href: string): boolean {
   return /^[\\/]{2}/.test(href);
 }
 
@@ -53,7 +53,7 @@ function isNetworkPath(href: string): boolean {
  * read the way a page reads it, with references decoded and control characters dropped, so "//:80" or
  * "//&#47;x.com" (no host, then a port or a path) is refused.
  */
-function withHttps(hostAndPath: string): string | null {
+export function withHttps(hostAndPath: string): string | null {
   const shown = decodeCharacterReferences(hostAndPath).replace(/[\u0000- \u007f]/g, "");
   if (!/^[^\\/:?#@]/.test(shown)) return null;
   const candidate = `https://${hostAndPath}`;
