@@ -49,6 +49,9 @@ describe("Alt+F10 and the bubble menu", () => {
     expect(bubble.open).toBe(true);
 
     surface.focus();
+    const menu = document.querySelector("molat-bubble-menu") as HTMLElement & { focusFloatingMenu(): boolean; controller: unknown };
+    expect({ sameController: menu.controller === controller, open: bubble.open, focused: menu.focusFloatingMenu() }).toEqual({ sameController: true, open: true, focused: true });
+    surface.focus();
     const event = altF10(surface);
     await settle();
     expect(event.defaultPrevented).toBe(true);
@@ -179,11 +182,13 @@ describe("link preview", () => {
 
   test("Alt+F10 focuses the preview's first control, and shows no animation", async () => {
     const controller = setup();
-    const { surface, preview } = await mountMenus(controller);
+    const { surface, preview, links } = await mountMenus(controller);
     controller.select(caret("p1", 2));
     await settle();
     surface.focus();
 
+    expect(links.focusFloatingMenu()).toBe(true);
+    surface.focus();
     const event = altF10(surface);
     await settle();
     expect(event.defaultPrevented).toBe(true);

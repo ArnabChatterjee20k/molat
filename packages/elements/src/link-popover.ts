@@ -203,6 +203,10 @@ export class MolatLinkPopover extends EditorElement {
     this.#parts.input.addEventListener("input", () => this.#showError(null));
     this.querySelector('button[data-action="remove"]')!.addEventListener("click", () => this.#remove());
     this.#parts.edit.addEventListener("click", () => this.edit());
+    // Pressing a control in the preview keeps focus, and so the selection, in the text.
+    this.#parts.content.addEventListener("mousedown", (event) => {
+      if (this.#mode === "preview" && (event.target as Element).closest("button, a")) event.preventDefault();
+    });
     this.#parts.content.dataset["mode"] = "edit";
     this.#parts.popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;

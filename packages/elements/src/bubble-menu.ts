@@ -73,6 +73,10 @@ export class MolatBubbleMenu extends EditorElement {
       },
       { capture: true },
     );
+    // Escape in the toolbar gives the text focus back before the menu closes, so the selection stays as it was.
+    this.#content.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented && this.controller) focusText(this.controller);
+    });
     popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
       if (!value && reason === "focus-out" && isPressing) {
