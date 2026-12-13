@@ -3,7 +3,7 @@
 // bounded parser, never executed, and put in a prompt only as fenced data. No DOM.
 import { fail, ok } from "@molat/engine";
 import type { Result } from "@molat/engine";
-import { hasUnsafeCharacter } from "./plain-text.ts";
+import { gapCharacters, hasUnsafeCharacter } from "./plain-text.ts";
 
 export const skillLimits = {
   /** Characters in a whole skill file. */
@@ -98,7 +98,7 @@ export function parseSkill(source: string): Result<Skill> {
 /** Keeps a skill's text from closing or reopening the fence it is placed in. */
 function fenceSafe(text: string): string {
   // Any whitespace between `<`, an optional `/` and the tag name. The `/` is required for the second gap, so the pattern is linear.
-  return text.replace(/<\s*(?:\/\s*)?style-guide/gi, (match) => `&lt;${match.slice(1)}`);
+  return text.replace(new RegExp(`<${gapCharacters}*(?:/${gapCharacters}*)?style-guide`, "gi"), (match) => `&lt;${match.slice(1)}`);
 }
 
 /**

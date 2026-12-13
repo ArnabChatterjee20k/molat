@@ -422,6 +422,25 @@ describe("limits", () => {
     expect((await rejection(store.save("huge", paragraphDoc("x"), "0"))).kind).toBe("too-large");
   });
 
+  test("a document saved under the Markdown work limit loads again, and one over it is refused at save", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo, editor, { maxMarkdownWork: 150_000 });
+    const paragraphs = (count: number): Doc => ({ blocks: Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: [{ text: "Short line." }] })) });
+    // About 55 work per short paragraph with its id comment: 2500 is 137k, 3400 is 187k.
+    const saved = await store.save("under", paragraphs(2_500), null);
+    expect((await store.load("under"))?.doc.blocks).toHaveLength(2_500);
+    expect(saved.version).toBeTruthy();
+    expect((await rejection(store.save("over", paragraphs(3_400), null))).kind).toBe("too-large");
+    expect(existsSync(join(repo.root, "over.md"))).toBe(false);
+  });
+
+  test("a file over the Markdown work limit is refused on load as too-large", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo, editor, { maxMarkdownWork: 5_000 });
+    writeFileSync(join(repo.root, "dense.md"), "*a ".repeat(5_000));
+    expect((await rejection(store.load("dense"))).kind).toBe("too-large");
+  });
+
   test("a workspace at its file count can change its documents but not add one", async () => {
     const repo = newRepo();
     const store = storeFor(repo, editor, { maxFiles: 2 });

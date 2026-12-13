@@ -74,7 +74,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     if (ready === "") return null;
     const text = ready;
     ready = "";
-    const read = fromMarkdown(text, schema, { maxLength: text.length });
+    const read = fromMarkdown(text, schema, { maxLength: text.length, maxWork: Number.POSITIVE_INFINITY });
     if (!read.ok) return read.error;
     produced += countBlocks(read.value.blocks);
     if (produced > maxBlocks) {

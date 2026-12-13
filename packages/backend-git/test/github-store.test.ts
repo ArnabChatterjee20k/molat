@@ -159,6 +159,16 @@ describe("saves", () => {
     expect((await rejection(store.save("both", paragraphDoc("mine"), version))).kind).toBe("conflict");
   });
 
+  test("a token() that never returns fails each queued save instead of holding the queue", async () => {
+    const fake = createFakeGitHub();
+    const { store } = setup({ fake, limits: { requestTimeoutMs: 20 }, store: { token: () => new Promise<string>(() => undefined) } });
+    const first = rejection(store.save("hung", paragraphDoc("one"), null));
+    const second = rejection(store.save("hung-too", paragraphDoc("two"), null));
+    expect((await first).kind).toBe("offline");
+    expect((await second).kind).toBe("offline");
+    expect(fake.requests.length).toBe(0);
+  });
+
   test("saves of one store run one after another", async () => {
     const fake = createFakeGitHub();
     let inFlight = 0;
@@ -186,6 +196,18 @@ describe("saves", () => {
     expect(fake.files.has("vault/other.md")).toBe(true);
   });
 
+  test("a create whose branch vanished between the write and the re-read is not-found", async () => {
+    const { fake, store } = setup();
+    fake.override = (request) => {
+      if (request.method === "PUT") {
+        fake.override = (later) => (later.url.pathname.includes("/contents/") || later.url.pathname.includes("/branches/") ? jsonResponse(404, { message: "Not Found" }) : undefined);
+        return jsonResponse(409, { message: "branch moved" });
+      }
+      return undefined;
+    };
+    expect((await rejection(store.save("vanishing", paragraphDoc("x"), null))).kind).toBe("not-found");
+  });
+
   test("two creates of the same document: the one GitHub refuses (422, sha not supplied) is a conflict", async () => {
     const { fake, store } = setup();
     fake.override = (request) => {
@@ -210,6 +232,22 @@ describe("saves", () => {
     const doc: Doc = { blocks: Array.from({ length: 200 }, (_, at) => ({ id: `b${at}`, type: "paragraph", content: [{ text: "word ".repeat(10) }] })) };
     expect((await rejection(store.save("big", doc, null))).kind).toBe("too-large");
     expect(fake.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  test("a document saved under the Markdown work limit loads again, and one over it is refused before any write", async () => {
+    const { fake, store } = setup({ limits: { maxMarkdownWork: 150_000 } });
+    const paragraphs = (count: number): Doc => ({ blocks: Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: [{ text: "Short line." }] })) });
+    // About 55 work per short paragraph with its id comment: 2500 is 137k, 3400 is 187k.
+    await store.save("under", paragraphs(2_500), null);
+    expect((await store.load("under"))?.doc.blocks).toHaveLength(2_500);
+    expect((await rejection(store.save("over", paragraphs(3_400), null))).kind).toBe("too-large");
+    expect(fake.files.has("vault/over.md")).toBe(false);
+  });
+
+  test("a file over the Markdown work limit is refused on load as too-large", async () => {
+    const { fake, store } = setup({ limits: { maxMarkdownWork: 5_000 } });
+    fake.commitFile("vault/dense.md", "*a ".repeat(5_000));
+    expect((await rejection(store.load("dense"))).kind).toBe("too-large");
   });
 
   test("create saves under a fresh draft id", async () => {

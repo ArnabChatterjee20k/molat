@@ -441,6 +441,13 @@ describe("worst-case tables read within budget", () => {
     expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
+  test("Markdown rows past the cell limit are the table reader's too_large when the work limit is lifted", () => {
+    const markdown = `${"|a".repeat(200)}|\n${"|-".repeat(200)}|\n${`${"|a".repeat(200)}|\n`.repeat(100)}`;
+    const result = fromMarkdown(markdown, spec, { maxLength: 1_000_000, maxWork: Number.POSITIVE_INFINITY });
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(result.ok ? "" : JSON.stringify(result.error.details ?? {})).not.toContain("maxWork");
+  });
+
   test("250 KB of small padded tables is too_large in HTML: the cells of all tables count together", () => {
     // Each table is 400 bytes and pads to 20 rows of 1000 cells.
     const table = `<table><tr><td colspan="1000">x</td></tr>${"<tr><td>y</td></tr>".repeat(19)}</table>`;
@@ -458,6 +465,22 @@ describe("worst-case tables read within budget", () => {
     const { result, ms } = timed(() => fromMarkdown(markdown, spec, { maxLength: 1_000_000 }));
     expect(ms).toBeLessThan(budget);
     expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+
+  test("250 KB of small padded tables as raw HTML in Markdown is the table budget's too_large when the work limit is lifted", () => {
+    const raw = `<table><tr><td colspan="1000">x</td></tr>${"<tr><td>y</td></tr>".repeat(19)}</table>`;
+    const markdown = Array.from({ length: Math.ceil(250_000 / raw.length) }, () => raw).join("\n\n");
+    const result = fromMarkdown(markdown, spec, { maxLength: 1_000_000, maxWork: Number.POSITIVE_INFINITY });
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(result.ok ? "" : JSON.stringify(result.error.details ?? {})).not.toContain("maxWork");
+  });
+
+  test("many small padded pipe tables are too_large in Markdown when the work limit is lifted: their cells count together", () => {
+    const pipe = `${"|a".repeat(1000)}|\n${"|-".repeat(1000)}|\n${"|b|\n".repeat(19)}`;
+    const markdown = Array.from({ length: 10 }, () => pipe).join("\n");
+    const result = fromMarkdown(markdown, spec, { maxLength: 1_000_000, maxWork: Number.POSITIVE_INFINITY });
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(result.ok ? "" : JSON.stringify(result.error.details ?? {})).not.toContain("maxWork");
   });
 
   test("many small padded pipe tables are too_large in Markdown: their cells count together", () => {
