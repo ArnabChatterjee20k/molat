@@ -1133,8 +1133,8 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
       return abort("suggestion_not_found", `No suggestion with id "${id}".`, "Read the document again (findSuggestions) and use a current id.", { suggestion: id });
     }
     // Loops, not spreads: one id can hold more spans than a call accepts as arguments.
-    for (const span of (accept ? insertions : deletions).get(id) ?? []) kept.push(span);
-    for (const span of (accept ? deletions : insertions).get(id) ?? []) removed.push(span);
+    kept.push(...((accept ? insertions : deletions).get(id) ?? []));
+    removed.push(...((accept ? deletions : insertions).get(id) ?? []));
   }
   const opsPerBlock = new Map<BlockId, number>();
   for (const span of [...kept, ...removed]) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
