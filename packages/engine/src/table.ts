@@ -26,8 +26,8 @@ export interface GridCell {
 }
 
 /**
- * Something in a table that keeps it from being well-formed. Commands never make one; concurrent
- * edits can, and repair or a later edit fixes it.
+ * Something in a table that keeps it from being well-formed. Commands never make one in a
+ * well-formed table; concurrent edits can, and repair or a later edit fixes it.
  * - orphan: the cell names a column that doesn't exist (deleted while the row was inserted).
  * - overlap: part of the cell's area is already covered by an earlier cell (top, then left, wins).
  * - outside: a cell without a column would start past the last column.
