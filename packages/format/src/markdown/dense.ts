@@ -12,6 +12,10 @@
 //   `<![CDATA[` or `<tag` that never closes. Those read as text whatever happens, so escaping them
 //   changes nothing but the time. Molat's writer escapes a literal `<` itself.
 //
+// - Review markup: `{++ ++}`, `{-- --}` and `{== ==}` spans with their `{>>…<<}` suffix (see
+//   review-markup.ts) are found here too, outside code, HTML and escapes, and each opener and closer
+//   is set aside like a tag, so micromark never sees the suffix text.
+//
 // The exact pass reads block structure only (linear), then scans each paragraph, heading and table
 // row's text left to right the way micromark's inline reader does for code spans and HTML.
 import { parse, postprocess, preprocess } from "micromark";
@@ -19,6 +23,7 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { maxDepth, tooDeep } from "../draft.ts";
 import { withLinearEdits } from "./linear-edits.ts";
+import { createReviewScanner, type ReviewScanner, type ReviewToken } from "./review-markup.ts";
 
 /** The most emphasis delimiters (`*`, `_`, `~`) one paragraph, heading or table row may hold. */
 export const maxDelimiters = 1000;
@@ -283,7 +288,7 @@ function backtickRuns(text: string, start: number, end: number): (at: number, le
  * never close, and (into `delimiters`) the `*`, `_` and `~` outside code and HTML. Linear in the
  * length of the text.
  */
-function scanText(text: string, escapes: number[], delimiters: number[], tags?: { start: number; end: number }[]): void {
+function scanText(text: string, escapes: number[], delimiters: number[], tags?: { start: number; end: number }[], review?: ReviewScanner): void {
   const end = text.length;
   const lastGt = text.lastIndexOf(">");
   const lastClose = new Map(htmlRuns.map(({ close }) => [close, text.lastIndexOf(close)] as const));
@@ -318,6 +323,10 @@ function scanText(text: string, escapes: number[], delimiters: number[], tags?: 
       while (to < end && text[to] === "`") to++;
       const close = closingRun(i, to - i);
       i = close === -1 ? to - 1 : close + (to - i) - 1;
+      continue;
+    }
+    if (review && (char === "{" || char === "+" || char === "-" || char === "=")) {
+      i = review.scan(i);
       continue;
     }
     if (char === "(" && text[i - 1] === "]") linkOpened = true;
@@ -366,11 +375,14 @@ const plainTag = /^<(?:[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(
 /** What stands in for a set-aside tag: its own private-use character between two of these. */
 export const tagMark = "\u2E2E";
 
+/** What a stand-in stands for: an inline HTML tag, or an opener or closer of review markup. */
+export type SetAside = string | ReviewToken;
+
 /**
  * The set-aside tags in `text`, in order: where each stand-in starts and ends, and its tag.
  * Look-alikes the input wrote are text; one may share its last character with a real stand-in.
  */
-export function* setAsideTagsIn(text: string, tags: ReadonlyMap<string, string>): Generator<{ start: number; end: number; tag: string }> {
+export function* setAsideTagsIn<T>(text: string, tags: ReadonlyMap<string, T>): Generator<{ start: number; end: number; tag: T }> {
   // A stand-in is tagMark, one private-use character (a surrogate pair) and tagMark: 4 code units.
   for (let at = text.indexOf(tagMark); at !== -1; ) {
     const tag = text[at + 3] === tagMark ? tags.get(text.slice(at, at + 4)) : undefined;
@@ -387,7 +399,7 @@ export function* setAsideTagsIn(text: string, tags: ReadonlyMap<string, string>)
  * `always` skips the cheap check that lets most documents through untouched (for tests).
  */
 export function escapeDenseDelimiters(text: string, always = false): string {
-  return escapeDenseMarkdown(text, always, false).text;
+  return escapeDenseMarkdown(text, always, false, false).text;
 }
 
 /**
@@ -398,14 +410,24 @@ export function escapeDenseDelimiters(text: string, always = false): string {
  * it reads the same. Tags are left in place when the document defines link references (a tag in a
  * reference label must match its definition), where a link destination may start, and after a
  * `](` when they hold spaces, quotes or parens.
+ *
+ * With `setAsideReview`, the openers and closers of review markup (review-markup.ts) are replaced
+ * by stand-ins too, each pair with its own, whatever the document holds: they are not Markdown, so
+ * micromark must not read their suffix text. A stand-in in a link destination, title or alt text is
+ * put back as the text it replaced.
  */
-export function escapeDenseMarkdown(text: string, always = false, setAsideTags = true): { text: string; tags: ReadonlyMap<string, string> } {
-  const tags = new Map<string, string>();
-  if (!always && !mayBeDense(text)) return { text, tags };
+export function escapeDenseMarkdown(text: string, always = false, setAsideTags = true, setAsideReview = true): { text: string; tags: ReadonlyMap<string, SetAside> } {
+  const tags = new Map<string, SetAside>();
+  const hasReviewSuffix = setAsideReview && text.includes("{>>");
+  if (!always && !hasReviewSuffix && !mayBeDense(text)) return { text, tags };
   const { units, hasDefinitions } = readBlockText(text);
   const edits: { at: number; end: number; insert: string }[] = [];
   const standInOf = new Map<string, string>();
-  const standIns = setAsideTags && !hasDefinitions ? unusedCodePoints(text) : undefined;
+  // Code points are looked for only when a stand-in is needed.
+  let nextCodePoint: (() => number | undefined) | undefined;
+  const standIn = (): number | undefined => (nextCodePoint ??= unusedCodePoints(text))();
+  const canSetAsideTags = setAsideTags && !hasDefinitions;
+  let pairCount = 0;
   for (const unit of units) {
     const delimiters: number[] = [];
     for (const piece of unit) {
@@ -413,12 +435,31 @@ export function escapeDenseMarkdown(text: string, always = false, setAsideTags =
       const found: number[] = [];
       const unitDelimiters: number[] = [];
       const unitTags: { start: number; end: number }[] = [];
-      scanText(body, found, unitDelimiters, standIns ? unitTags : undefined);
+      const review = hasReviewSuffix ? createReviewScanner(body) : undefined;
+      scanText(body, found, unitDelimiters, canSetAsideTags ? unitTags : undefined, review);
       for (const at of found) {
         const offset = sourceOf(piece, at);
         edits.push({ at: offset, end: offset, insert: "\\" });
       }
       for (const at of unitDelimiters) delimiters.push(sourceOf(piece, at));
+      for (const pair of review?.pairs ?? []) {
+        const openFrom = sourceOf(piece, pair.openAt);
+        const closeFrom = sourceOf(piece, pair.closeAt);
+        // A token split by a container prefix cannot happen on one line, but a split one stays text.
+        if (sourceOf(piece, pair.openEnd - 1) - openFrom !== pair.openEnd - 1 - pair.openAt) continue;
+        if (sourceOf(piece, pair.closeEnd - 1) - closeFrom !== pair.closeEnd - 1 - pair.closeAt) continue;
+        const openCode = standIn();
+        const closeCode = standIn();
+        if (openCode === undefined || closeCode === undefined) break;
+        const name = `review:${pairCount++}`;
+        const openStandIn = tagMark + String.fromCodePoint(openCode) + tagMark;
+        const closeStandIn = tagMark + String.fromCodePoint(closeCode) + tagMark;
+        const openEnd = openFrom + pair.openEnd - pair.openAt;
+        const closeEnd = closeFrom + pair.closeEnd - pair.closeAt;
+        tags.set(openStandIn, { source: text.slice(openFrom, openEnd), name, mark: pair.mark });
+        tags.set(closeStandIn, { source: text.slice(closeFrom, closeEnd), name, mark: null });
+        edits.push({ at: openFrom, end: openEnd, insert: openStandIn }, { at: closeFrom, end: closeEnd, insert: closeStandIn });
+      }
       if (unitTags.length <= cheapOpeners) continue;
       for (const { start, end } of unitTags) {
         const from = sourceOf(piece, start);
@@ -426,15 +467,15 @@ export function escapeDenseMarkdown(text: string, always = false, setAsideTags =
         if (sourceOf(piece, end - 1) - from !== end - 1 - start) continue;
         const tag = text.slice(from, from + end - start);
         // The same tag written again shares its stand-in.
-        let standIn = standInOf.get(tag);
-        if (standIn === undefined) {
-          const codePoint = standIns!();
+        let tagStandIn = standInOf.get(tag);
+        if (tagStandIn === undefined) {
+          const codePoint = standIn();
           if (codePoint === undefined) break;
-          standIn = tagMark + String.fromCodePoint(codePoint) + tagMark;
-          standInOf.set(tag, standIn);
-          tags.set(standIn, tag);
+          tagStandIn = tagMark + String.fromCodePoint(codePoint) + tagMark;
+          standInOf.set(tag, tagStandIn);
+          tags.set(tagStandIn, tag);
         }
-        edits.push({ at: from, end: from + end - start, insert: standIn });
+        edits.push({ at: from, end: from + end - start, insert: tagStandIn });
       }
     }
     if (delimiters.length > maxDelimiters) for (const offset of delimiters) edits.push({ at: offset, end: offset, insert: "\\" });
