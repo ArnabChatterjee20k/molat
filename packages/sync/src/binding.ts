@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type JsonValue, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   blocksOf,
@@ -212,24 +212,43 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** Split-off blocks stored with no type, by the block they were split from (see split_block). */
   const awaitingType = new Map<BlockId, { source: BlockId; attrs: Attrs | undefined }>();
 
+  /** The attrs a block of `type` starts with: the schema's defaults. */
+  const defaultAttrsOf = (type: string): Attrs => {
+    const specs = options.schema !== undefined && Object.hasOwn(options.schema.blocks, type) ? options.schema.blocks[type]!.attrs : undefined;
+    const attrs: Record<string, JsonValue> = {};
+    for (const [name, spec] of Object.entries(specs ?? {})) if (spec.default !== undefined) attrs[name] = spec.default;
+    return attrs;
+  };
+
   /**
    * Gives each split-off block waiting for a type the type and attrs its original has now stored,
    * and returns the `set_block` that brings the editor in step. A block whose type came from
-   * somewhere else (a peer's or a local change) or that is gone stops waiting.
+   * somewhere else (a peer's or a local change) or that is gone stops waiting. When the original
+   * is gone (merged or removed) or its type does not fit where the split-off block is shown, the
+   * block gets the schema's default block type instead (with no schema it stays as it is).
    */
   const settleAwaitingTypes = (): Operation[] => {
     const ops: Operation[] = [];
     for (const [id, { source, attrs }] of [...awaitingType]) {
       const entry = entries.get(id);
       const from = entries.get(source);
-      if (entry === undefined || from === undefined || entry.has(field.type)) {
+      if (entry === undefined || entry.has(field.type)) {
         awaitingType.delete(id);
         continue;
       }
-      if (!from.has(field.type) || !shownParent.has(id)) continue;
+      if (!shownParent.has(id)) continue;
+      if (from !== undefined && !from.has(field.type)) continue;
       awaitingType.delete(id);
-      const type = readType(from);
-      const nextAttrs = attrs !== undefined ? attrs : readAttrs(from);
+      const parent = shownParent.get(id) ?? null;
+      let type: string;
+      let nextAttrs: Attrs | undefined;
+      if (from !== undefined && allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, readType(from))) {
+        type = readType(from);
+        nextAttrs = attrs !== undefined ? attrs : readAttrs(from);
+      } else if (options.schema !== undefined) {
+        type = options.schema.defaultBlock;
+        nextAttrs = defaultAttrsOf(type);
+      } else continue;
       const before = typeAndAttrsOf(id);
       ydoc.transact((transaction) => {
         ownTransactions.add(transaction);
@@ -704,7 +723,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
         // The type shown for it was never stored (see isTypeUnseen): writing it would
         // outrank the peer's type that is still on its way.
-        if (op.blockType === undefined && isTypeUnseen(op.blockId)) entry.set(field.attrs, { ...(attrs ?? {}) });
+        if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, { ...(attrs ?? {}) });
         else writeTypeAndAttrs(entry, type, attrs);
         typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
         return;
@@ -745,7 +764,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         };
         // If the original's type was never stored, the copy would store the empty type for good.
         // The split-off block stores none instead, and takes the original's type when it lands.
-        const copiesUnseenType = op.newBlockType === undefined && isTypeUnseen(op.blockId);
+        const copiesUnseenType = (op.newBlockType === undefined || op.newBlockType === "") && isTypeUnseen(op.blockId);
         writeEntry(newBlock, parent, order, textPlace, !copiesUnseenType);
         if (copiesUnseenType) awaitingType.set(op.newBlockId, { source: op.blockId, attrs: op.newBlockAttrs });
         return;
