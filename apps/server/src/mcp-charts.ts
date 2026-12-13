@@ -1,7 +1,7 @@
 // What the chart tools of the MCP endpoint do before an edit: turn a CSV (or a table block) and a spec into the
 // attrs of a chart block. Every input here is untrusted text from an agent; the charts package caps and checks it.
 import { findBlock, tableGrid, type Block, type Doc, type JsonValue, type Result } from "@molat/engine";
-import { ChartError, MAX_INLINE_CSV_LENGTH, parseChartSpec, readCsv, renderChart, suggestChart, writeCsv, writeCsvRows } from "@molat/charts";
+import { ChartError, DEFAULT_CSV_LIMITS, MAX_INLINE_CSV_LENGTH, parseChartSpec, readCsv, renderChart, suggestChart, writeCsv, writeCsvRows } from "@molat/charts";
 
 /** The attrs of a chart block. */
 export interface ChartAttrs {
@@ -9,8 +9,8 @@ export interface ChartAttrs {
   readonly spec: JsonValue;
 }
 
-/** Longest text taken from one table cell; the cell is cut there. */
-const maxCellTextLength = 1000;
+/** Longest text one table cell may hold: the CSV reader's own limit. */
+const maxCellTextLength = DEFAULT_CSV_LIMITS.maxCellLength;
 
 /**
  * The attrs for a chart drawn from CSV text and an optional spec (the best suggestion for the data when none is
@@ -35,23 +35,26 @@ export function chartAttrs(csv: string, spec: unknown, header: boolean | "auto" 
   return { csv: normal, spec: JSON.parse(JSON.stringify(chosen)) as JsonValue };
 }
 
-/** The text of a cell: the text of its blocks in document order, one space between blocks, cut at a fixed length. */
+/** The text of a cell: the text of its blocks in document order, one space between blocks. Throws `cell_too_large` rather than cut it. */
 function cellText(cell: Block): string {
   const parts: string[] = [];
   let length = 0;
   // Explicit stack, last child first, so blocks are visited in document order whatever the nesting.
   const stack: Block[] = [cell];
-  while (stack.length > 0 && length <= maxCellTextLength) {
+  while (stack.length > 0) {
     const block = stack.pop()!;
     if (block.content) {
       const text = block.content.map((inline) => ("text" in inline ? inline.text : "")).join("");
       parts.push(text);
       length += text.length + 1;
+      if (length - 1 > maxCellTextLength) throw new ChartError("cell_too_large", `A table cell holds more than ${maxCellTextLength} characters; a chart cannot take it.`);
     }
     const children = block.children ?? [];
     for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
   }
-  return parts.filter((part) => part !== "").join(" ").slice(0, maxCellTextLength);
+  const text = parts.filter((part) => part !== "").join(" ");
+  if (text.length > maxCellTextLength) throw new ChartError("cell_too_large", `A table cell holds more than ${maxCellTextLength} characters; a chart cannot take it.`);
+  return text;
 }
 
 /** The attrs for a chart drawn from a table block: its first row names the columns. A merged cell gives its text to the slot it starts in. */
