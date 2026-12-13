@@ -124,11 +124,52 @@ function checkDraftDepth(drafts: readonly Draft[]): void {
   }
 }
 
+/** How many tables may nest in each other's cells; deeper input is a `too_deep` error. */
+export const maxTableNesting = 16;
+
+const cellTypes: ReadonlySet<string> = new Set(["table_cell", "table_header"]);
+const columnToken = /^#(\d+)$/;
+
+/**
+ * Checks that tables nest at most `maxTableNesting` deep, and turns each cell's `column` into the
+ * index of its column in its table (`#0`, `#1`, …): readers that don't know the columns' ids write
+ * it that way, and one that does names the id the column was written with. A name that matches no
+ * column is left as it is. Explicit stack, linear.
+ */
+function anchorTableCells(drafts: readonly Draft[]): void {
+  const stack: { draft: Draft; tables: number; columns: ReadonlyMap<string, number> | undefined }[] = drafts.map((draft) => ({ draft, tables: 0, columns: undefined }));
+  while (stack.length) {
+    const { draft, tables, columns } = stack.pop()!;
+    let depth = tables;
+    let inner = columns;
+    if (draft.type === "table") {
+      if (++depth > maxTableNesting) {
+        throw new ReadFailure({ code: "too_deep", message: `Tables nest more than ${maxTableNesting} levels deep.`, fix: `Flatten the input so tables nest at most ${maxTableNesting} levels.` });
+      }
+      const written = new Map<string, number>();
+      let index = 0;
+      for (const child of draft.children ?? []) {
+        if (child.type !== "table_column") continue;
+        const id = child.idPath?.[child.idPath.length - 1];
+        if (id !== undefined && !written.has(id)) written.set(id, index);
+        index++;
+      }
+      inner = written;
+    } else if (inner && cellTypes.has(draft.type)) {
+      const column = draft.attrs?.column;
+      const index = typeof column === "string" && !columnToken.test(column) ? inner.get(column) : undefined;
+      if (index !== undefined) draft.attrs = { ...draft.attrs, column: `#${index}` };
+    }
+    for (const child of draft.children ?? []) stack.push({ draft: child, tables: depth, columns: inner });
+  }
+}
+
 /** Gives every draft an id, makes the drafts fit the schema, and returns the blocks. */
 export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}): Block[] {
   const used = new Set<string>();
   // Readers check the input's nesting; these check what they built from it.
   checkDraftDepth(drafts);
+  anchorTableCells(drafts);
   withReviewMarksChecked(drafts, options.keepReviewMarks === true);
   assignReadIds(drafts, used);
   const fitted = fitBlocks(drafts, schema.topLevel, schema);
@@ -148,18 +189,33 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
       fix: "Pass a createId that returns a new unique id on every call, or leave it out to use random ids.",
     });
   };
-  const build = (draft: Draft): Block => {
+  /** `columns` holds the ids of the columns of the table being built, so far. */
+  const build = (draft: Draft, columns?: BlockId[]): Block => {
     const block: { id: BlockId; type: string; attrs?: Draft["attrs"]; content?: Inline[]; children?: Block[]; extra?: Extra } = {
       id: draft.id ?? freshId(),
       type: draft.type,
     };
     if (hasAttrs(draft.attrs)) block.attrs = draft.attrs;
+    const token = columns && cellTypes.has(draft.type) && typeof draft.attrs?.column === "string" ? columnToken.exec(draft.attrs.column) : null;
+    if (token) {
+      const id = columns![Number(token[1])];
+      const entries = Object.entries(draft.attrs!).flatMap(([key, value]): [string, JsonValue][] => (key !== "column" ? [[key, value]] : id !== undefined ? [[key, id]] : []));
+      if (entries.length) block.attrs = Object.fromEntries(entries);
+      else delete block.attrs;
+    }
     if (draft.content) block.content = draft.content;
-    if (draft.children) block.children = draft.children.map(build);
+    if (draft.children) {
+      const tableColumns = draft.type === "table" ? [] : columns;
+      block.children = draft.children.map((child) => {
+        const built = build(child, tableColumns);
+        if (draft.type === "table" && built.type === "table_column") tableColumns!.push(built.id);
+        return built;
+      });
+    }
     if (hasAttrs(draft.extra)) block.extra = draft.extra;
     return block;
   };
-  return fitted.map(build);
+  return fitted.map((draft) => build(draft));
 }
 
 /** Whether a review mark has the attrs the engine requires of it: valid thread, or valid suggestion id and author. */

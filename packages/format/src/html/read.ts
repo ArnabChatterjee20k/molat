@@ -7,6 +7,7 @@ import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
+import { maxTableCells, maxTableColumns, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
@@ -143,8 +144,11 @@ class HtmlReader {
     const marks = this.marksOf(element, outerMarks);
     const name = element.name;
     const type = blockTypeOf(element, this.schema);
+    // A cell written by toHTML says in data-type which of the two cell types it is.
+    const isCell = (name === "td" || name === "th") && (type === undefined || type === "table_cell" || type === "table_header");
     let drafts: Draft[];
-    if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
+    if (isCell) drafts = [this.cell(element, marks)];
+    else if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
     else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
     else if (name === "blockquote") drafts = [{ type: "blockquote", children: this.blocks(element.children, marks) }];
@@ -338,17 +342,73 @@ class HtmlReader {
     return draft;
   }
 
+  /**
+   * A table written by toHTML (it has an id) is read as it is written: rows, cells, `<col>`s and
+   * the caption in order, nothing added. Any other table is read as a browser lays it out, into a
+   * rectangular grid (see tableDraft).
+   */
   private table(element: Element, marks: readonly Mark[]): Draft {
-    const rows: Draft[] = [];
-    const collect = (nodes: readonly ChildNode[]): void => {
+    countTableParts(element.children);
+    return element.attribs["data-block-id"] === undefined ? this.foreignTable(element, marks) : this.ownTable(element, marks);
+  }
+
+  private ownTable(element: Element, marks: readonly Mark[]): Draft {
+    const children: Draft[] = [];
+    let columns = 0;
+    const collect = (nodes: readonly ChildNode[], isHead: boolean): void => {
       for (const node of nodes) {
         if (!isTag(node)) continue;
-        if (node.name === "tr") rows.push(this.element(node, marks)[0]!);
-        else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot") collect(node.children);
+        if (node.name === "tr") {
+          const row = this.element(node, marks)[0]!;
+          if (isHead) row.attrs = { ...row.attrs, header: true };
+          children.push(row);
+        } else if (node.name === "caption") {
+          children.push(withIdentity({ type: "table_caption", content: this.content(node.children, marks).inlines }, node));
+        } else if (node.name === "col") {
+          if (++columns > maxTableColumns) throw tableTooLarge();
+          children.push(withIdentity({ type: "table_column", ...columnAttrs(node) }, node));
+        } else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot" || node.name === "colgroup") {
+          collect(node.children, isHead || node.name === "thead");
+        }
       }
     };
-    collect(element.children);
-    return { type: "table", children: rows };
+    collect(element.children, false);
+    return { type: "table", children };
+  }
+
+  private foreignTable(element: Element, marks: readonly Mark[]): Draft {
+    const rows: SourceRow[] = [];
+    const columns: SourceColumns[] = [];
+    let caption: Draft | undefined;
+    const collect = (nodes: readonly ChildNode[], isHead: boolean): void => {
+      for (const node of nodes) {
+        if (!isTag(node)) continue;
+        if (node.name === "tr") {
+          const cells: SourceCell[] = [];
+          for (const child of node.children) {
+            if (!isTag(child) || (child.name !== "td" && child.name !== "th")) continue;
+            cells.push(this.sourceCell(child, marks));
+          }
+          rows.push({ isHeader: isHead, cells });
+        } else if (node.name === "caption") {
+          const inlines = caption ? [] : this.content(node.children, marks).inlines;
+          if (inlines.length) caption = { type: "table_caption", content: inlines };
+        } else if (node.name === "col") {
+          if (columns.length < maxTableColumns) columns.push(columnRun(node));
+        } else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot" || node.name === "colgroup") {
+          collect(node.children, isHead || node.name === "thead");
+        }
+      }
+    };
+    collect(element.children, false);
+    return tableDraft(rows, columns, caption) ?? { type: "table", children: [] };
+  }
+
+  private sourceCell(element: Element, marks: readonly Mark[]): SourceCell {
+    const rowspan = spanOf(element.attribs.rowspan);
+    const align = alignOf(element.attribs.align ?? parseStyle(element.attribs.style)["text-align"]);
+    const base = { isHeaderCell: element.name === "th", colspan: spanOf(element.attribs.colspan), rowspan: element.attribs.rowspan?.trim() === "0" ? maxSpan : rowspan, children: this.blocks(element.children, marks) };
+    return align ? { ...base, align } : base;
   }
 
   private row(element: Element, marks: readonly Mark[]): Draft {
@@ -358,7 +418,16 @@ class HtmlReader {
 
   private cell(element: Element, marks: readonly Mark[]): Draft {
     const children = this.blocks(element.children, marks);
-    return { type: element.name === "th" ? "table_header" : "table_cell", children: children.length ? children : [{ type: "paragraph", content: [] }] };
+    const declared = element.attribs["data-type"];
+    const type = declared === "table_cell" || declared === "table_header" ? declared : element.name === "th" ? "table_header" : "table_cell";
+    const draft: Draft = { type, children: children.length ? children : [{ type: "paragraph", content: [] }] };
+    const attrs: Record<string, JsonValue> = {};
+    for (const key of ["colspan", "rowspan"] as const) {
+      const value = element.attribs[key];
+      if (value !== undefined && /^\d{1,15}$/.test(value.trim()) && Number(value) >= 1) attrs[key] = Number(value);
+    }
+    if (Object.keys(attrs).length) draft.attrs = attrs;
+    return draft;
   }
 
   /** Turns runs of Word list paragraphs (`mso-list:l0 level2`) into nested lists. */
@@ -498,4 +567,64 @@ function trimEnd(inlines: Inline[]): void {
   const text = last.text.replace(/ $/, "");
   if (text) inlines[inlines.length - 1] = { ...last, text };
   else inlines.pop();
+}
+
+/** The largest span a cell may ask for; a table is a few thousand cells at most, so it only has to be larger than that. */
+const maxSpan = 1_000_000_000;
+
+/** A `colspan` or `rowspan` as a browser reads it: a whole number from 1, else 1. */
+function spanOf(value: string | undefined): number {
+  return value !== undefined && /^\s*\d{1,15}\s*$/.test(value) ? Math.min(Math.max(Number(value), 1), maxSpan) : 1;
+}
+
+function alignOf(value: string | undefined): ColumnAlign | undefined {
+  const align = value?.trim().toLowerCase();
+  return align === "left" || align === "center" || align === "right" ? align : undefined;
+}
+
+/** A width in pixels from an attribute (`120`) or a style (`width: 120px`); other units are not read. */
+function widthOf(element: Element): number | undefined {
+  const width = /^\s*(\d{1,9}(?:\.\d{1,6})?)\s*(?:px)?\s*$/i.exec(element.attribs.width ?? parseStyle(element.attribs.style).width ?? "");
+  return width ? Number(width[1]) : undefined;
+}
+
+/** The attrs a `<col>` written by toHTML carries natively: `width` and `align`. */
+function columnAttrs(element: Element): { attrs?: Record<string, JsonValue> } {
+  const attrs: Record<string, JsonValue> = {};
+  const width = widthOf(element);
+  const align = alignOf(element.attribs.align);
+  if (width !== undefined) attrs.width = width;
+  if (align) attrs.align = align;
+  return Object.keys(attrs).length ? { attrs } : {};
+}
+
+/** What a `<col>` says about the columns it covers. */
+function columnRun(element: Element): SourceColumns {
+  const width = widthOf(element);
+  const align = alignOf(element.attribs.align ?? parseStyle(element.attribs.style)["text-align"]);
+  const run: { span: number; width?: number; align?: ColumnAlign } = { span: Math.min(spanOf(element.attribs.span), maxTableColumns) };
+  if (width !== undefined) run.width = width;
+  if (align) run.align = align;
+  return run;
+}
+
+/**
+ * Fails with `too_large` when a table has more rows or cells than `maxTableCells`, counted before
+ * any cell is read, so a table of countless cells costs no more than a walk over its rows.
+ */
+function countTableParts(nodes: readonly ChildNode[]): void {
+  let count = 0;
+  const pending: (readonly ChildNode[])[] = [nodes];
+  while (pending.length) {
+    for (const node of pending.pop()!) {
+      if (!isTag(node)) continue;
+      if (node.name === "tr") {
+        count++;
+        for (const child of node.children) if (isTag(child) && (child.name === "td" || child.name === "th")) count++;
+        if (count > maxTableCells) throw tableTooLarge();
+      } else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot") {
+        pending.push(node.children);
+      }
+    }
+  }
 }
