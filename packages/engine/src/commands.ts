@@ -489,6 +489,7 @@ function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
     const ordered = [...roots].sort((a, b) => compareBlocks(view(d), a, b));
     removeBlocks(d, roots);
     for (const id of ordered) {
+      if (!blockOf(view(d), id)) continue; // a caption or an other block removed with the selection
       const type = block(d, id).type;
       const cell = isTableCellType(type) ? block(d, id) : type === "table_row" ? block(d, id).children!.find((child) => isTableCellType(child.type)) : undefined;
       const text = cell ? (cell.content ? cell : firstTextIn(cell)) : undefined;
