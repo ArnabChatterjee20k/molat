@@ -158,6 +158,17 @@ describe("headers, widths and caption", () => {
     expect(types(state)).toEqual(["td th"]);
   });
 
+  it("turning off a header column keeps the header row it was part of", () => {
+    const headerCells = (table: Block): Block => ({
+      ...table,
+      children: table.children!.map((child) => (child.type !== "table_row" ? child : { ...child, children: child.children!.map((c) => ({ ...c, type: "table_header" })) })),
+    });
+    const state = run(createState({ doc: docWith(headerCells(anchoredTable([["a", "b"]]))), selection: caretIn("a") }), "toggleHeaderColumn");
+    expect(findBlock(state.doc, "tr0")!.attrs).toEqual({ header: true });
+    expect(findBlock(state.doc, "a")!.type).toBe("table_cell");
+    expect(findBlock(state.doc, "b")!.type).toBe("table_header");
+  });
+
   it("sets and clears the width of the caret's column", () => {
     let state = run(stateWith([["a/c2"], ["b", "c"]], caretIn("c")), "setColumnWidth", { width: 140 });
     expect(findBlock(state.doc, "c1")!.attrs).toEqual({ width: 140 });

@@ -219,6 +219,12 @@ describe("repairTables on hostile documents", () => {
     expect(skipped.ok && skipped.value.transaction.ops).toEqual([]);
   });
 
+  it("leaves a large table with nothing to repair alone, instead of anchoring all of it", () => {
+    const table = positionalTable(Array.from({ length: 100 }, (_, r) => Array.from({ length: 1000 }, (_, c) => `x${r}_${c}`)));
+    const result = timed({ blocks: [table, paragraph("after")] });
+    expect(result.ok && result.value.transaction.ops).toEqual([]);
+  });
+
   it("walks a container with more children than a call takes arguments", () => {
     const wide: Doc = { blocks: [{ id: "q", type: "blockquote", children: Array.from({ length: 130_000 }, (_, i) => paragraph(`p${i}`)) }] };
     const result = timed(wide);
