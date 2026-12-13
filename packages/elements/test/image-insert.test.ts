@@ -5,7 +5,7 @@ import "../src/index.ts";
 import { MolatSlashMenu } from "../src/index.ts";
 import type { ImageUploader } from "../src/image-upload.ts";
 import { cleanup, settle } from "./dom.ts";
-import { caret } from "./fake-controller.ts";
+import { caret } from "./editor.ts";
 
 afterEach(async () => {
   vi.unstubAllGlobals();

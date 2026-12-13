@@ -2,7 +2,7 @@
 import type { Doc } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
-import { FakeController } from "./fake-controller.ts";
+import { createTestEditor } from "./editor.ts";
 
 let view: EditorView | undefined;
 afterEach(() => {
@@ -11,11 +11,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function imageOf(attrs: Record<string, unknown>): HTMLImageElement {
+function imageOf(attrs: Record<string, string | number>): HTMLImageElement {
   const el = document.createElement("div");
   document.body.append(el);
   const doc: Doc = { blocks: [{ id: "i", type: "image", attrs }] };
-  view = mountView(el, new FakeController(doc), { input: "contenteditable" });
+  view = mountView(el, createTestEditor(doc), { input: "contenteditable" });
   return el.querySelector("img")!;
 }
 
