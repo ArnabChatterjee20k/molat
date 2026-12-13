@@ -272,21 +272,25 @@ describe("PPTX export", () => {
     }
     const many: Block[] = [];
     for (let i = 0; i < 100; i++) many.push(h(1, text(`S${i}`)), p(...Array.from({ length: 100 }, (_, j) => text(` <&> ${j}`, j % 2 ? bold : link(`https://example.com/${i}/${j}`)))));
-    const hostile: Doc = { blocks: [nested, ...many] };
-    // Warm up on the same input, so the timing measures the export rather than JIT start-up.
-    const file = await exportPptx(hostile);
-    // This process's CPU time, not wall-clock time: on a busy machine (a CI runner, other test workers) the wall clock
-    // also counts time other processes ran, which pushed this export past 500 ms. The fastest of three counts, so a
+    // Each document is timed alone, so each gets the whole budget. This process's CPU time, not wall-clock time: on a
+    // busy machine (a CI runner, other test workers) the wall clock also counts time other processes ran, which pushed
+    // both documents in one export past 500 ms. One untimed export warms up, then the fastest of three counts, so a
     // garbage collection in one doesn't decide the result.
-    let ms = Infinity;
-    for (let run = 0; run < 3; run++) {
-      const start = process.cpuUsage();
-      await exportPptx(hostile);
-      const spent = process.cpuUsage(start);
-      ms = Math.min(ms, (spent.user + spent.system) / 1000);
-    }
-    console.log(`pptx export of the deep and large document: ${ms.toFixed(0)} ms of CPU time, fastest of 3`);
-    expect(ms).toBeLessThan(timeBudgetMs());
+    const timed = async (name: string, hostile: Doc) => {
+      const file = await exportPptx(hostile);
+      let ms = Infinity;
+      for (let run = 0; run < 3; run++) {
+        const start = process.cpuUsage();
+        await exportPptx(hostile);
+        const spent = process.cpuUsage(start);
+        ms = Math.min(ms, (spent.user + spent.system) / 1000);
+      }
+      console.log(`pptx export of the ${name} document: ${ms.toFixed(0)} ms of CPU time, fastest of 3`);
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+      return file;
+    };
+    const file = await timed("deeply nested", { blocks: [nested] });
+    await timed("large", { blocks: many });
     const slide = slidePart(unzipText(file), 1);
     // Indents stop growing at PowerPoint's nine levels.
     for (const match of slide.matchAll(/marL="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(342900 * 9);
