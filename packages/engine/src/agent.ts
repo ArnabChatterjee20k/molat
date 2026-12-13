@@ -11,6 +11,7 @@ import type { Operation, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { runOperation, startRun } from "./apply-operation.ts";
 import { quotedId } from "./quoted-id.ts";
+import { withoutSuggestionMarks } from "./review.ts";
 import { applyTransaction, checkExpectedBlocks } from "./state.ts";
 import type { EditorState } from "./state.ts";
 
@@ -119,7 +120,7 @@ interface EditBase {
 export type AgentEdit =
   | (EditBase & { readonly kind: "insert"; readonly at: InsertPlace; readonly blocks: readonly BlockInput[] })
   | (EditBase & {
-      /** Replaces [from, to) of one text block (default: all of it) with `text` or `content`. `text` takes the marks of the first replaced unit. */
+      /** Replaces [from, to) of one text block (default: all of it) with `text` or `content`. `text` takes the marks of the first replaced unit, except `insertion` and `deletion`. */
       readonly kind: "replace"; readonly blockId: BlockId; readonly from?: number; readonly to?: number; readonly text?: string; readonly content?: readonly Inline[];
     })
   | (EditBase & { readonly kind: "patch"; readonly ops: readonly Operation[] });
@@ -500,7 +501,8 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operati
   }
   let inlines: readonly Inline[];
   if (typeof text === "string") {
-    const marks = start < end ? inlineAt(block.content, start)?.marks : undefined;
+    // Formatting and comment anchors carry over; a suggestion on the old text never claims the new text.
+    const marks = start < end ? withoutSuggestionMarks(inlineAt(block.content, start)?.marks ?? []) : undefined;
     inlines = text === "" ? [] : [{ text, ...(marks && marks.length > 0 ? { marks } : {}) }];
   } else {
     inlines = content as readonly Inline[];

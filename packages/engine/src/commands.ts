@@ -12,7 +12,7 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isReviewId, isSuggestionMark, reviewSpans } from "./review.ts";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isReviewId, reviewSpans, withoutSuggestionMarks } from "./review.ts";
 import type { ReviewSpan } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
@@ -171,9 +171,8 @@ function marksAtOffset(state: EditorState, content: readonly Inline[], offset: n
   const after = inlineAt(content, offset);
   const source = before ?? after;
   if (!source?.marks) return [];
-  return source.marks.filter((mark) => {
-    // Typing next to or inside a suggestion is not part of it; suggestion mode marks its own text.
-    if (isSuggestionMark(mark.type)) return false;
+  // Typing next to or inside a suggestion is not part of it; suggestion mode marks its own text.
+  return withoutSuggestionMarks(source.marks).filter((mark) => {
     if (state.schema.marks.get(mark.type)?.inclusive !== false) return true;
     // A non-inclusive mark (a link) continues inside it, not at its edges.
     return before !== undefined && after !== undefined && (before.marks ?? []).some((m) => markEqual(m, mark)) && (after.marks ?? []).some((m) => markEqual(m, mark));

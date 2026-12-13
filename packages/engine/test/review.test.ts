@@ -241,6 +241,46 @@ describe("typing next to review marks", () => {
   });
 });
 
+describe("text typed inside another actor's suggestion (#495)", () => {
+  const typedInside = (mark: Mark) => run(stateOf([p("b1", t("ab", mark))], caretAt("b1", 1)), "insertText", { text: "X" }).state;
+
+  it("survives rejecting the agent's insertion around it", () => {
+    const typed = typedInside(ins("s1"));
+    expect(findSuggestions(typed.doc).map((s) => s.insertions)).toEqual([[{ blockId: "b1", from: 0, to: 1 }, { blockId: "b1", from: 2, to: 3 }]]);
+    expect(texts(run(typed, "rejectSuggestion", { suggestion: "s1" }).state.doc)).toEqual(["X"]);
+    expect(texts(run(typed, "acceptSuggestion", { suggestion: "s1" }).state.doc)).toEqual(["aXb"]);
+  });
+
+  it("survives accepting the agent's deletion around it", () => {
+    const typed = typedInside(del("s1"));
+    expect(texts(run(typed, "acceptSuggestion", { suggestion: "s1" }).state.doc)).toEqual(["X"]);
+    expect(texts(run(typed, "rejectSuggestion", { suggestion: "s1" }).state.doc)).toEqual(["aXb"]);
+  });
+
+  it("replacing a selection inside the agent's insertion leaves the new text out of it", () => {
+    const typed = run(stateOf([p("b1", t("abcd", ins("s1")))], range("b1", 1, 3)), "insertText", { text: "XY" }).state;
+    expect(typed.doc.blocks[0]).toEqual(p("b1", t("a", ins("s1")), t("XY"), t("d", ins("s1"))));
+    expect(texts(run(typed, "rejectSuggestion", { suggestion: "s1" }).state.doc)).toEqual(["XY"]);
+  });
+
+  it("keeps formatting toggled on the caret, and only that", () => {
+    const toggled = run(stateOf([p("b1", t("ab", bold, ins("s1")))], caretAt("b1", 1)), "toggleMark", { type: "italic" }).state;
+    expect(toggled.storedMarks).toEqual([bold, { type: "italic" }]);
+    const typed = run(toggled, "insertText", { text: "X" }).state;
+    expect(typed.doc.blocks[0]).toEqual(p("b1", t("a", bold, ins("s1")), t("X", bold, { type: "italic" }), t("b", bold, ins("s1"))));
+  });
+
+  it("is what the caret's active marks report, which other inserts (a trigger menu's) use", () => {
+    const editor = createEditor({ doc: { blocks: [p("b1", t("ab", bold, comment("t1"), ins("s1"), del("s2")))] }, selection: caretAt("b1", 1), actor: user });
+    expect(editor.activeMarks()).toEqual([bold, comment("t1")]);
+  });
+
+  it("does not extend the typist's own suggestion either when suggestion mode is off: the text is a direct edit", () => {
+    const typed = run(stateOf([p("b1", t("ab", ins("s1", user)))], caretAt("b1", 1)), "insertText", { text: "X" }).state;
+    expect(typed.doc.blocks[0]).toEqual(p("b1", t("a", ins("s1", user)), t("X"), t("b", ins("s1", user))));
+  });
+});
+
 describe("through the editor", () => {
   it("runs the review commands by name", () => {
     const editor = createEditor({ doc: { blocks: [p("b1", t("hi", del("s1")), t("hello", ins("s1")))] }, actor: user });
