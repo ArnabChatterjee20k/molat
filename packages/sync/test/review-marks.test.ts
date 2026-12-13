@@ -4,11 +4,11 @@
 // - every editor's Doc equals every Y.Doc, and is valid for the schema;
 // - every review mark is well-formed, and one suggestion has one author;
 // - no text is duplicated or resurrected: only an undo puts removed text back.
-// When the editors take turns (each sees every earlier edit), the marks also keep their meaning:
+// The marks also keep their meaning, whether the editors take turns or edit concurrently (#527):
 // - a review mark stays on its text until a command removes it (removeComment, accept, reject, undo);
 // - a suggestion mark never reaches text that the editor adding it saw and left out;
-// - text whose suggestion was accepted or rejected doesn't get that suggestion back.
-// Under concurrent edits those three don't always hold, because marks are Y.Text formatting (#527).
+// - text whose suggestion was accepted or rejected doesn't get that suggestion back, unless an
+//   editor that hadn't seen the accept or reject gives it back (an undo of its own accept).
 //
 // Every character typed is unique (a fresh CJK code unit), so the checks can follow text by character.
 import { isDeepStrictEqual } from "node:util";
@@ -185,10 +185,25 @@ function scan(doc: Doc): Map<string, Seen> {
   return chars;
 }
 
+/** When a step ran: what its replica had seen, and the replica's clock after it. */
+interface Moment {
+  readonly replica: number;
+  readonly client: number;
+  readonly seen: Map<number, number>;
+  readonly clock: number;
+}
+
+/** Whether the step at `a` had seen everything the step at `b` wrote. */
+function hasSeen(a: Moment, b: Moment): boolean {
+  return a.client === b.client ? a.clock >= b.clock : (a.seen.get(b.client) ?? 0) >= b.clock;
+}
+
 /** What the replicas did, for the checks once everything is delivered. */
 class Ledger {
   /** Review marks a local command put on each character (marks that reach it only through sync are not here). */
   readonly given = new Map<string, Set<string>>();
+  /** When each review mark was given to each character ("char key"). */
+  readonly givenAt = new Map<string, Moment[]>();
   /** For each suggestion mark a local command put on text: the characters that editor had and left without it. */
   readonly leftOut = new Map<string, Set<string>>();
   /** Characters a local command removed. */
@@ -198,7 +213,7 @@ class Ledger {
   /** Review marks a command was meant to remove (removeComment, accept, reject, or an undo that took them off). */
   readonly released = new Set<string>();
   /** Each accept or reject: the characters that had the suggestion in the resolving editor. */
-  readonly resolved: { replica: number; keys: [string, string]; chars: string[]; isUndone: boolean }[] = [];
+  readonly resolved: { replica: number; keys: [string, string]; chars: string[]; isUndone: boolean; at: Moment }[] = [];
   private next = 0x4e00;
 
   fresh(length: number): string {
@@ -207,10 +222,14 @@ class Ledger {
     return text;
   }
 
-  give(char: string, key: string): void {
+  give(char: string, key: string, at?: Moment): void {
     let keys = this.given.get(char);
     if (!keys) this.given.set(char, (keys = new Set()));
     keys.add(key);
+    if (at === undefined) return;
+    const moments = this.givenAt.get(`${char} ${key}`);
+    if (moments) moments.push(at);
+    else this.givenAt.set(`${char} ${key}`, [at]);
   }
 }
 
@@ -286,6 +305,7 @@ function act(room: Room, replica: Replica, seed: number, profile: Profile, ledge
   const at = (selectionAfter: Selection) => ({ before: { ops: [], selectionAfter } });
 
   const before = scan(editor.doc);
+  const seenBefore = new Map(Y.decodeStateVector(Y.encodeStateVector(replica.ydoc)));
   let resolvedKeys: [string, string] | null = null;
   let result: Result;
   switch (kind) {
@@ -343,6 +363,7 @@ function act(room: Room, replica: Replica, seed: number, profile: Profile, ledge
   }
 
   succeeded.set(kind, (succeeded.get(kind) ?? 0) + 1);
+  const moment: Moment = { replica: replica.index, client: replica.ydoc.clientID, seen: seenBefore, clock: Y.getState(replica.ydoc.store, replica.ydoc.clientID) };
   const after = scan(editor.doc);
   const added = new Set<string>();
   for (const char of before.keys()) if (!after.has(char)) ledger.removed.add(char);
@@ -351,7 +372,7 @@ function act(room: Room, replica: Replica, seed: number, profile: Profile, ledge
     if (kind === "undo" && seen.count > (was?.count ?? 0)) ledger.restored.set(char, (ledger.restored.get(char) ?? 0) + seen.count - (was?.count ?? 0));
     for (const key of seen.keys) {
       if (was?.keys.has(key)) continue;
-      ledger.give(char, key);
+      ledger.give(char, key, moment);
       if (isSuggestionKey(key)) added.add(key);
     }
     if (kind === "undo") for (const key of was?.keys ?? []) if (!seen.keys.has(key)) ledger.released.add(key);
@@ -366,7 +387,7 @@ function act(room: Room, replica: Replica, seed: number, profile: Profile, ledge
     const keys = resolvedKeys;
     for (const key of keys) ledger.released.add(key);
     const chars = [...before].filter(([, seen]) => keys.some((key) => seen.keys.has(key))).map(([char]) => char);
-    ledger.resolved.push({ replica: replica.index, keys, chars, isUndone: false });
+    ledger.resolved.push({ replica: replica.index, keys, chars, isUndone: false, at: moment });
   }
 }
 
@@ -435,7 +456,7 @@ function reviewMarkProblems(doc: Doc): string[] {
   return problems;
 }
 
-function checkSettled(room: Room, ledger: Ledger, checksMeaning: boolean): void {
+function checkSettled(room: Room, ledger: Ledger): void {
   const expected = room.replicas[0]!.editor.doc;
   for (const replica of room.replicas) {
     expect(readDoc(replica.ydoc, schema), `r${replica.index} Y.Doc`).toEqual(expected);
@@ -452,7 +473,6 @@ function checkSettled(room: Room, ledger: Ledger, checksMeaning: boolean): void 
     const name = `character U+${char.charCodeAt(0).toString(16)}`;
     expect(seen.count, `${name} is not duplicated`).toBeLessThanOrEqual(1 + restored);
     if (ledger.removed.has(char)) expect(restored, `${name} was removed and only an undo puts it back`).toBeGreaterThan(0);
-    if (!checksMeaning) continue;
     // Text an undo put back is new text: it has the marks the undoing editor knew, not a peer's concurrent ones.
     for (const key of restored > 0 ? [] : given) {
       if (!ledger.released.has(key)) expect([...seen.keys], `${name} keeps ${key}`).toContain(key);
@@ -462,11 +482,15 @@ function checkSettled(room: Room, ledger: Ledger, checksMeaning: boolean): void 
     }
   }
   for (const resolve of ledger.resolved) {
-    if (!checksMeaning || resolve.isUndone) continue;
+    if (resolve.isUndone) continue;
     for (const char of resolve.chars) {
       const seen = final.get(char);
       if (!seen || (ledger.restored.get(char) ?? 0) > 0) continue;
-      for (const key of resolve.keys) expect([...seen.keys], `${key} stays resolved on U+${char.charCodeAt(0).toString(16)}`).not.toContain(key);
+      for (const key of resolve.keys) {
+        // Another editor gave it back without having seen this accept or reject (an undo of its own).
+        const isGivenBack = (ledger.givenAt.get(`${char} ${key}`) ?? []).some((at) => at.replica !== resolve.replica && !hasSeen(at, resolve.at));
+        if (!isGivenBack) expect([...seen.keys], `${key} stays resolved on U+${char.charCodeAt(0).toString(16)}`).not.toContain(key);
+      }
     }
   }
 }
@@ -510,7 +534,7 @@ function runRoom(profile: Profile, timing: Timing, count: number, steps: readonl
       if (timing === "turns") room.settle([]);
     }
     room.settle(finalPicks);
-    checkSettled(room, ledger, timing === "turns");
+    checkSettled(room, ledger);
   } finally {
     room.destroy();
   }
@@ -538,13 +562,13 @@ describe("review marks under concurrent edits", () => {
     assertCovering(resolving, fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(resolving, "turns", count, steps, finalPicks, idSeed)));
   }, timeout);
 
-  // Recorded counterexamples of the concurrent properties. Each converges; what the marks mean
-  // afterwards is #527 (noted per case), so only the convergence checks run.
-  it("a peer types at the start of text being suggested for deletion (#527: the typing can join the deletion)", () => {
+  // Recorded counterexamples of the concurrent properties from when review marks were Y.Text
+  // formatting (#527). They now keep their meaning too.
+  it("a peer types at the start of text being suggested for deletion: the typing doesn't join the deletion", () => {
     runRoom(editing, "concurrent", 2, [{ kind: "act", replica: 1, seed: 988667777 }, { kind: "act", replica: 0, seed: 1718689818 }], [], 0);
   });
 
-  it("a peer types inside commented text that is being deleted (#527: the typing loses the comment)", () => {
+  it("a peer types inside commented text that is being deleted: the typing keeps the comment", () => {
     runRoom(
       editing,
       "concurrent",
@@ -559,7 +583,7 @@ describe("review marks under concurrent edits", () => {
     );
   });
 
-  it("a peer types next to a suggestion that is being accepted (#527: the text after it gets the suggestion back)", () => {
+  it("a peer types next to a suggestion that is being accepted: the text after it stays accepted", () => {
     runRoom(resolving, "concurrent", 2, [{ kind: "act", replica: 1, seed: 135803456 }, { kind: "act", replica: 0, seed: 981131727 }], [], 0);
   });
 

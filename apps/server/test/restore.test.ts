@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { defaultSchemaSpec, type Operation } from "@molat/engine";
+import { bindYDoc, readDoc } from "@molat/sync";
 import { restoreContent } from "../src/restore.ts";
 
 /** Everything a client can see in a document, with formatting: what a restore must reproduce. */
@@ -48,6 +50,43 @@ function addBlock(doc: Y.Doc, id: string, text: string, attrs: Record<string, un
 const molatRoots = { blocks: "map" } as const;
 
 describe("restoreContent", () => {
+  it("puts comments and suggestions back on text it restores, which they name by character id (#527)", () => {
+    const source = new Y.Doc();
+    const writer = bindYDoc(source, { schema: defaultSchemaSpec, onRemoteTransaction: () => {} });
+    const author = { kind: "user", id: "ann" };
+    writer.applyOperations([
+      {
+        type: "insert_block",
+        parentId: null,
+        index: 0,
+        block: {
+          id: "p",
+          type: "paragraph",
+          content: [
+            { text: "Keep " },
+            { text: "commented", marks: [{ type: "comment", attrs: { thread: "t1" } }] },
+            { text: " and " },
+            { text: "suggested", marks: [{ type: "insertion", attrs: { suggestion: "s1", author } }] },
+          ],
+        },
+      },
+    ]);
+    const snapshot = serverCopy(source);
+    const expected = readDoc(snapshot, defaultSchemaSpec);
+    const later: Operation[] = [
+      { type: "remove_inline", blockId: "p", offset: 5, length: 23 },
+      { type: "insert_inline", blockId: "p", offset: 5, inlines: [{ text: "rewritten" }] },
+    ];
+    writer.applyOperations(later);
+    writer.destroy();
+    expect(readDoc(source, defaultSchemaSpec)).not.toEqual(expected);
+
+    const live = serverCopy(source);
+    restoreContent(live, serverCopy(snapshot), "restore");
+    expect(readDoc(live, defaultSchemaSpec)).toEqual(expected);
+    expect(readDoc(serverCopy(live), defaultSchemaSpec)).toEqual(expected);
+  });
+
   it("brings a Molat document back to a snapshot: text, marks, attrs, added and deleted blocks", () => {
     const source = new Y.Doc();
     addBlock(source, "a", "Hello world");

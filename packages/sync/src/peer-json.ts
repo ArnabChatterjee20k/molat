@@ -14,6 +14,9 @@ import type { Attrs, Block, Inline, Mark, Operation } from "@molat/engine";
  */
 export const jsonLimits = { depth: 64, nodes: 10_000, maxUpdateBytes: 512 * 1024 } as const;
 
+/** Id runs in one review mark record (review-records.ts); a writer splits longer lists. */
+export const reviewRunsPerRecord = 1000;
+
 /** Whether `value` is a plain object: made by a literal or JSON.parse, not a class instance. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -280,9 +283,14 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     // Slack for what wraps the values a reader counts. A mark's value or an atom's embed can hold
     // attrs and extra, each with its own budget of `nodes` (as in the engine): two budgets, plus the
     // values of the wrappers (a mark value and its extra object: 2; an embed with type, attrs and
-    // extra: 4). Block attrs and extra are separate entries with one budget each.
-    const wrapping = content instanceof Y.ContentEmbed ? 2 * jsonLimits.nodes + 4 : content instanceof Y.ContentFormat ? 2 * jsonLimits.nodes + 3 : jsonLimits.nodes + 3;
-    for (const value of values) if (!isAcceptable(value, { nodes: wrapping }, maxDepth, isAttrs)) return false;
+    // extra: 4). Block attrs and extra are separate entries with one budget each. A review mark
+    // record `{ key, value, runs }` holds a mark value one level down, and its id runs.
+    const wrapping =
+      content instanceof Y.ContentEmbed ? 2 * jsonLimits.nodes + 4
+      : content instanceof Y.ContentFormat ? 2 * jsonLimits.nodes + 3
+      : 2 * jsonLimits.nodes + 7 + 3 * reviewRunsPerRecord;
+    const depth = isAttrs ? maxDepth + 1 : maxDepth;
+    for (const value of values) if (!isAcceptable(value, { nodes: wrapping }, depth, isAttrs)) return false;
   }
   return true;
 }
