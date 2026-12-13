@@ -75,17 +75,34 @@ export function hasStoredType(entry: Y.Map<unknown>): boolean {
 }
 
 /**
- * The type and attrs of stored block `id`, or for an entry with no type the one MissingTypes
- * infers, without attrs. Walks up through parents that have no type either; bounded by the
- * number of entries, and a parent cycle stops the walk.
+ * Types already settled for blocks with no stored type, by id: inferred earlier in the same read,
+ * or (in the binding) the last type seen for a shown block whose new type is waiting.
  */
-export function readTypeAndAttrs(id: BlockId, entries: Y.Map<Y.Map<unknown>>, missing: MissingTypes): { type: string; attrs: Attrs | undefined } {
+export interface InferredTypes {
+  get(id: BlockId): string | undefined;
+  set(id: BlockId, type: string): void;
+}
+
+/**
+ * The type and attrs of stored block `id`, or for an entry with no type the one MissingTypes
+ * infers, without attrs. Walks up through parents that have no type either, and a parent cycle
+ * stops the walk. `inferred` remembers the types inferred so far; pass one for every block read
+ * from one unchanged Y.Doc state, so a chain of typeless blocks is walked once (linear overall).
+ */
+export function readTypeAndAttrs(
+  id: BlockId,
+  entries: Y.Map<Y.Map<unknown>>,
+  missing: MissingTypes,
+  inferred: InferredTypes = new Map(),
+): { type: string; attrs: Attrs | undefined } {
   const entry = entries.get(id);
   if (entry === undefined) return { type: "", attrs: undefined };
   const stored = entry.get(field.type);
   if (typeof stored === "string") return { type: stored, attrs: readAttrs(entry) };
+  const known = inferred.get(id);
+  if (known !== undefined) return { type: known, attrs: undefined };
   const allowedUnder = (type: string): readonly string[] | undefined => (missing.schema === undefined ? undefined : specOf(missing.schema, type)?.children);
-  const chain: Y.Map<unknown>[] = [entry];
+  const chain: { id: BlockId; entry: Y.Map<unknown> }[] = [{ id, entry }];
   const seen = new Set<BlockId>([id]);
   let allowed: readonly string[] | undefined;
   for (let current = entry; ; ) {
@@ -97,18 +114,20 @@ export function readTypeAndAttrs(id: BlockId, entries: Y.Map<Y.Map<unknown>>, mi
     const parentEntry = entries.get(parent);
     if (parentEntry === undefined || seen.has(parent)) break;
     const parentType = parentEntry.get(field.type);
-    if (typeof parentType === "string") {
-      allowed = allowedUnder(parentType);
+    const parentInferred = typeof parentType === "string" ? parentType : inferred.get(parent);
+    if (parentInferred !== undefined) {
+      allowed = allowedUnder(parentInferred);
       break;
     }
     seen.add(parent);
-    chain.push(parentEntry);
+    chain.push({ id: parent, entry: parentEntry });
     current = parentEntry;
   }
   let type = "";
   for (let i = chain.length - 1; i >= 0; i--) {
-    const kind = readKind(chain[i]!);
+    const kind = readKind(chain[i]!.entry);
     type = allowed?.find((candidate) => missing.schema !== undefined && specOf(missing.schema, candidate)?.kind === kind) ?? missing.anyOfKind[kind];
+    inferred.set(chain[i]!.id, type);
     allowed = allowedUnder(type);
   }
   return { type, attrs: undefined };

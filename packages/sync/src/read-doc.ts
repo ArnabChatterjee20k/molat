@@ -13,6 +13,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const entries = blocksOf(ydoc);
   const encoding = markEncodingFor(schema);
   const missingTypes = missingTypesFor(schema);
+  const inferredTypes = new Map<BlockId, string>();
   const texts = new Map<string, SegmentedText>();
   for (const [key, text] of textsOf(ydoc)) {
     // A peer can put anything in the map; only Y.Texts hold content.
@@ -44,7 +45,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     const siblings = childrenOf.get(parent) ?? [];
     siblings.sort((a, b) => (comesBefore(a, b, rankOf) ? -1 : comesBefore(b, a, rankOf) ? 1 : 0));
     return siblings.map(({ id }) => {
-      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding), readTypeAndAttrs(id, entries, missingTypes));
+      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding), readTypeAndAttrs(id, entries, missingTypes, inferredTypes));
       return block.children !== undefined ? { ...block, children: build(id) } : block;
     });
   };

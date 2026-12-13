@@ -152,9 +152,11 @@ gets `set_block` plus a full text replace for that block.
   seen a type for (it arrived with its type already deleted, or a reader loads such an entry)
   gets an inferred type, in the binding and in `readDoc` alike: the first type of its kind that
   its stored parent allows (`topLevel` at the top level), or else the schema's `defaultBlock`
-  for a text block and its first container or atom type, with no attrs. So the block shows with
-  a type that fits where it is, its content stays where it is, and a local split of it copies
-  that type. A local attrs-only `set_block` on such a block writes only the attrs, so the
+  for a text block and its first container or atom type, with no attrs. A parent with no stored
+  type counts as the type the reader shows for it (in the binding, the last type seen for a shown
+  block). The binding infers every such type again after each remote change, so a child follows
+  when its parent's type lands, and the editor gets `set_block` for both in one transaction. Its
+  content stays where it is, and a local split of it copies that type. A local attrs-only `set_block` on such a block writes only the attrs, so the
   inferred type is never stored over the peer's waiting one.
 
 ## Known limits of this layout

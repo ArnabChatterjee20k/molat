@@ -19,6 +19,7 @@ import {
   readShallowBlock,
   readTextPlace,
   readTypeAndAttrs,
+  type InferredTypes,
   readAttrs,
   hasStoredType,
   missingTypesFor,
@@ -134,6 +135,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
   // Blocks whose entry has had no type since the binding first saw them: their type is inferred.
   const inferredTypes = new Set<BlockId>();
+  // Types settled while reading one Y.Doc state (see InferredTypes); reset before each read.
+  let inferenceMemo = new Map<BlockId, string>();
+  const settledTypes: InferredTypes = {
+    get: (id) => {
+      const memo = inferenceMemo.get(id);
+      if (memo !== undefined) return memo;
+      // A shown block whose type is waiting: children infer from the type the editor has.
+      return inferredTypes.has(id) ? undefined : typesAndAttrs.get(id)?.type;
+    },
+    set: (id, type) => void inferenceMemo.set(id, type),
+  };
   // Where each stored text block's entry says its content is.
   const places = new Map<BlockId, TextPlace>();
   // Every shared text as segments. Local edits update them as they write; remote ones from Yjs events.
@@ -207,7 +219,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       typesAndAttrs.set(id, { type: entry.get(field.type) as string, attrs: entry.has(field.attrs) || typed === undefined ? readAttrs(entry) : typed.attrs });
     } else if (typed === undefined || inferredTypes.has(id)) {
       inferredTypes.add(id);
-      typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes));
+      typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes, settledTypes));
     }
   };
 
@@ -709,6 +721,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   const operationsFromYEvents = (events: readonly Y.YEvent<any>[], textEvents: readonly Y.YEvent<any>[]): Operation[] => {
     const ops: Operation[] = [];
+    inferenceMemo = new Map();
     const structural = new Set<BlockId>();
     const retyped = new Set<BlockId>();
     const touched = new Set<BlockId>();
@@ -777,11 +790,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     };
 
     // 2. Entries.
-    const previousTypes = new Map<BlockId, TypeAndAttrs | undefined>();
-    for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousPlaces = new Map<BlockId, TextPlace | undefined>();
     for (const id of [...structural, ...retyped, ...touched]) previousPlaces.set(id, places.get(id));
+    const previousTypes = new Map<BlockId, TypeAndAttrs | undefined>();
+    for (const id of [...previousPlaces.keys(), ...inferredTypes]) previousTypes.set(id, typesAndAttrs.get(id));
     for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
+    // An inferred type depends on the parent's type and place, which this change may have moved
+    // or retyped: infer every one again. The set is empty unless a type is waiting.
+    for (const id of inferredTypes) typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes, settledTypes));
+    for (const [id, before] of previousTypes) {
+      const after = typesAndAttrs.get(id);
+      if (before !== undefined && after !== undefined && (before.type !== after.type || canonicalJson(before.attrs ?? {}) !== canonicalJson(after.attrs ?? {}))) retyped.add(id);
+    }
 
     // 3. A shown text block whose text is now somewhere else (its entry names another boundary,
     // or its boundary appeared or went) leaves and comes back as a new block. The others whose
