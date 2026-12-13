@@ -11,7 +11,16 @@
       }
       * { box-sizing: border-box; }
       body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 24px 16px; color: var(--page-text); background: var(--page-bg); }
-      header, .layout { max-width: 1100px; margin: 0 auto; }
+      header, .layout, .intro { max-width: 1100px; margin: 0 auto; }
+      .intro { margin-bottom: 20px; padding: 12px 16px; background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; }
+      .intro h2 { font-size: 14px; margin: 0 0 6px; }
+      .intro ul { margin: 0 0 10px; padding-left: 20px; font-size: 14px; display: flex; flex-direction: column; gap: 2px; }
+      .intro .row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+      .intro .row span { font-size: 13px; color: var(--page-muted); }
+      .skills-popover input[type="text"], .skills-popover textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--pane-border); border-radius: 6px; background: var(--pane-bg); color: var(--page-text); min-width: 0; }
+      .skills-popover input[type="text"] { flex: 1; }
+      .skills-popover textarea { width: 100%; resize: vertical; margin-bottom: 6px; }
+      #skill-url-form { flex-wrap: nowrap; }
       header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: baseline; margin-bottom: 16px; }
       header h1 { font-size: 18px; margin: 0; }
       header .tagline { font-size: 14px; color: var(--page-muted); }
@@ -82,6 +91,19 @@
         </form>
       </details>
     </header>
+    <section class="intro" aria-labelledby="intro-title">
+      <h2 id="intro-title">What this demo shows</h2>
+      <ul>
+        <li>An agent as a co-author: it drafts into the document live, as its own collaborator, while you keep typing.</li>
+        <li>Every edit attributed: the agent's blocks name its model and run, yours name you.</li>
+        <li>Suggestions you accept or reject one by one, or all of one kind.</li>
+        <li>Undo per actor: your undo takes back only your own edits.</li>
+      </ul>
+      <div class="row">
+        <button type="button" class="molat-button primary" id="try-it">Try it with the demo model</button>
+        <span>No API key needed. Then press Check.</span>
+      </div>
+    </section>
     <div class="layout">
       <div class="main">
         <div class="brief">
@@ -108,7 +130,21 @@
               <button type="button" class="molat-button" id="skill-file-button">Choose a .md file…</button>
               <input type="file" id="skill-file" accept=".md,.markdown,text/markdown,text/plain" hidden />
             </div>
-            <p class="note">Or drop a file here. Installing from a web address is not available yet.</p>
+            <p class="note">Or drop a file here.</p>
+            <h3>From a web address</h3>
+            <form id="skill-url-form" class="row" autocomplete="off">
+              <input type="text" id="skill-url" inputmode="url" spellcheck="false" aria-label="Web address of a skill" placeholder="https://github.com/owner/repo or a link to a .md file" />
+              <button type="submit" class="molat-button" id="skill-url-button">Read it</button>
+            </form>
+            <p class="note">https only, no sign-in. Many sites do not let other pages read their files: then download the file and choose it above.</p>
+            <h3>Learn from a sample</h3>
+            <textarea id="skill-sample" rows="4" maxlength="32768" aria-label="A sample of your writing" placeholder="Paste a few paragraphs of your own writing (up to 32,768 characters)."></textarea>
+            <div class="row">
+              <button type="button" class="molat-button" id="sample-file-button">Choose a .md or .txt file…</button>
+              <input type="file" id="sample-file" accept=".md,.markdown,.txt,text/markdown,text/plain" hidden />
+              <button type="button" class="molat-button" id="sample-build">Build skill</button>
+            </div>
+            <p class="note">The demo model works out sentence length and favourite words on this device. With your own key, the sample is sent to that provider. You read the result before installing it.</p>
             <section id="skill-preview" hidden>
               <h3 id="skill-preview-title"></h3>
               <p id="skill-preview-source"></p>
