@@ -54,6 +54,10 @@ function paste(el: HTMLElement, data: Record<string, string>) {
   return event;
 }
 
+/** What the composition and EditContext paths call to commit a replacement. Not public API. */
+const commitReplacement = (view: EditorView, blockId: string, change: { from: number; to: number; text: string }) =>
+  (view as unknown as { replaceInBlock(blockId: string, change: { from: number; to: number; text: string }): void }).replaceInBlock(blockId, change);
+
 const textOf = (el: HTMLElement, selector: string) => el.querySelector(selector)?.textContent;
 
 describe("typing in suggestion mode", () => {
@@ -129,7 +133,7 @@ describe("replacement edits in suggestion mode", () => {
 
   it("text an IME or the browser commits over a range goes the same way", () => {
     const { el, controller, view } = suggesting(paragraphs("teh cat"), at("p1", 3));
-    view.replaceInBlock("p1", { from: 0, to: 3, text: "the" });
+    commitReplacement(view, "p1", { from: 0, to: 3, text: "the" });
     expect(docText(controller.doc)).toBe("tehthe cat");
     expect(textOf(el, "del")).toBe("teh");
     expect(textOf(el, "ins")).toBe("the");
@@ -138,7 +142,7 @@ describe("replacement edits in suggestion mode", () => {
 
   it("a replacement then more typing carries on in the same suggestion", () => {
     const { el, controller, view } = suggesting(paragraphs("teh cat"), at("p1", 3));
-    view.replaceInBlock("p1", { from: 0, to: 3, text: "the" });
+    commitReplacement(view, "p1", { from: 0, to: 3, text: "the" });
     beforeInput(el, "insertText", { data: "!" });
     expect(docText(controller.doc)).toBe("tehthe! cat");
     expect(textOf(el, "ins")).toBe("the!");
