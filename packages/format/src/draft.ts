@@ -129,7 +129,8 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
   const used = new Set<string>();
   // Readers check the input's nesting; these check what they built from it.
   checkDraftDepth(drafts);
-  withReviewMarksChecked(drafts, options.keepReviewMarks === true);
+  // TEMPORARY red evidence: default drop disabled.
+  if (options.keepReviewMarks === true) withReviewMarksChecked(drafts, true);
   assignReadIds(drafts, used);
   const fitted = fitBlocks(drafts, schema.topLevel, schema);
   checkDraftDepth(fitted);
