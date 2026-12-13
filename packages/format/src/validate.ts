@@ -1,3 +1,4 @@
+import { findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES } from "@molat/engine";
 import type { AttrSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { stableJson } from "./inline.ts";
 import { urlAttrs } from "./url.ts";
@@ -19,6 +20,8 @@ export interface SchemaProblem {
  * attrs) are not problems: such content is kept as it is, as the engine keeps it, and a block of
  * unknown type only needs a well-formed shape. On failure the error lists every problem in `details.problems`.
  */
+const limitsText = `JSON values nested at most ${MAX_ATTR_NESTING} levels, ${MAX_ATTR_VALUES} values in all.`;
+
 export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
   const problems: SchemaProblem[] = [];
   const report = (path: string, code: string, message: string, blockId?: string): void => {
@@ -36,22 +39,31 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
       return;
     }
     const attrs = (value ?? {}) as Record<string, unknown>;
+    const reported = new Set<string>();
     for (const [key, attr] of Object.entries(attrs)) {
       const isSafe = own(urlAttrs, key);
       if (isSafe && typeof attr === "string" && !isSafe(attr)) {
         report(`${path}.${key}`, "unsafe_url", `${what} has a URL whose scheme is not allowed (links: http, https, mailto, tel or relative; images also blob: and base64 raster data:).`, blockId);
       }
       const spec = own(specs, key);
-      if (!isJson(attr)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value, or nests more than ${maxDepth} levels.`, blockId);
-      else if (spec?.validate && !spec.validate(attr as never)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${JSON.stringify(attr)}.`, blockId);
+      if (!isJson(attr)) {
+        report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value, or nests more than ${maxDepth} levels.`, blockId);
+        reported.add(key);
+      } else if (spec?.validate && !spec.validate(attr as never)) {
+        report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${JSON.stringify(attr)}.`, blockId);
+        reported.add(key);
+      }
     }
+    // The engine's own limit on one node's attrs, so ok here means the engine loads the document.
+    const problem = findAttrsProblem(attrs);
+    if (problem && !reported.has(problem.attr)) report(`${path}.${problem.attr}`, "invalid_attr", `${what} attrs must hold ${limitsText}`, blockId);
     for (const [key, spec] of Object.entries(specs ?? {})) {
       if (!("default" in spec) && attrs[key] === undefined) report(`${path}.${key}`, "missing_attr", `${what} needs attr "${key}".`, blockId);
     }
   };
 
   const checkExtra = (value: unknown, path: string, what: string, blockId?: string): void => {
-    if (value !== undefined && (!isObject(value) || !isJson(value))) report(path, "invalid_extra", `${what} extra must be an object of JSON values nested at most ${maxDepth} levels.`, blockId);
+    if (value !== undefined && (!isObject(value) || !isJson(value) || findAttrsProblem(value) !== null)) report(path, "invalid_extra", `${what} extra must be an object of ${limitsText}`, blockId);
   };
 
   /** `allowed` is null inside a block of unknown type, which holds whatever it holds. */

@@ -157,8 +157,8 @@ they are, as the engine keeps them, and so is `extra`; a client without a featur
 For the names it knows:
 - attrs equal to their default are omitted; invalid values are dropped;
 - marks and atoms the block doesn't allow are dropped;
-- a block of unknown type keeps the shape it was written in (see §4 and §6) and may sit anywhere;
-  what is inside it is read the same way;
+- a block of unknown type keeps the shape it was written in (see §4 and §6) and may sit anywhere,
+  directly in a list, a table or a row included; what is inside it is read the same way;
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
   works, or replaced by its own children;
 - an empty container gets an empty default block when it allows one, and is dropped otherwise;
@@ -166,17 +166,21 @@ For the names it knows:
 
 JSON needs no reader: `validateDoc(doc, schema)` checks a document from an agent or a store and
 returns it unchanged. It reports problems with known names only (types where their parent can't hold
-them, invalid or missing attrs, wrong shapes), plus attrs and `extra` that are not JSON, and checks
-only the shape of a block of unknown type.
+them, invalid or missing attrs, wrong shapes), plus attrs and `extra` that are not JSON or pass the
+engine's limits (§8), and checks only the shape of a block of unknown type. So a document it returns
+ok for is one the engine loads.
 
 ## 6. HTML
 
 `toHTML(doc)` writes semantic HTML (`p`, `h1`-`h6`, `ul`/`ol`/`li`, `pre><code`, `table`, …) with
 `data-block-id` on every block, the same tag marks and atoms as §3, `data-attrs` for attrs HTML has
 no attribute for, `data-extra` for `extra` (on blocks too), and `data-type` for block types with no
-element. A block type with no element is a `<p data-type>` when it is a text block and a
-`<div data-type>` otherwise: an empty one is an atom block, unless it has `data-container` (a
-container with no children).
+element. A block type with no element is written as the element its parent holds, so HTML parsers
+keep it in place: `<li data-type>` in a list, `<tr data-type>` in a table, `<td data-type>` in a row.
+Elsewhere it is a `<p data-type>` when it is a text block and a `<div data-type>` otherwise. Its
+shape is in the markup: a text block written as anything but `<p>` has `data-text`; an empty element
+is an atom block, unless it has `data-container` (a container with no children). Types are any
+string, `""` included, and so are mark (`data-mark`) and atom (`data-atom`) types.
 
 A `data-type` the schema doesn't know is kept as an unknown block only on an element with
 `data-block-id`, as `toHTML` writes it. Other editors use `data-type` for their own names, so
