@@ -58,7 +58,7 @@ describe("a vault file without block ids", () => {
 
     const opened = await store.load("note");
     expect(opened?.doc.blocks.map((block) => block.type)).toEqual(["heading", "paragraph", "paragraph"]);
-    expect(opened?.doc.blocks[0]?.attrs).toEqual({ level: 1 });
+    expect(opened?.doc.blocks[0]?.attrs?.level ?? 1).toBe(1);
     const commitsBefore = fake.commits.length;
 
     const first = await store.save("note", opened!.doc, opened!.version);

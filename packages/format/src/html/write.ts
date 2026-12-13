@@ -1,6 +1,6 @@
 import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, BlockId, Doc, Inline } from "@molat/engine";
-import { hasAttrs, markKey, normalizeInlines } from "../inline.ts";
+import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
 import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
@@ -51,7 +51,7 @@ function elementOf(block: Block, parentType: string | undefined, table?: TableCo
     case "paragraph":
       return { tag: "p", attributes: "", rest: attrs as Attrs };
     case "heading": {
-      const level = attrs.level;
+      const level = headingLevelOf(attrs);
       if (Number.isInteger(level) && (level as number) >= 1 && (level as number) <= 6) {
         take("level");
         return { tag: `h${level}`, attributes: "", rest: attrs as Attrs };

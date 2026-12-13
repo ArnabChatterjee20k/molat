@@ -150,3 +150,8 @@ export function withRunExtras(inlines: readonly Inline[]): Inline[] {
     return withExtra(kept, extra);
   });
 }
+
+/** A heading's level; one without `level` is level 1, the default of the default schema, which the readers leave out. */
+export function headingLevelOf(attrs: { readonly level?: unknown } | undefined): unknown {
+  return attrs?.level ?? 1;
+}

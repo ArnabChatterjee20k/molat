@@ -54,7 +54,7 @@ describe("an existing vault file without block ids", () => {
 
     const opened = await store.load("vault/note");
     expect(opened?.doc.blocks.map((block) => block.type)).toEqual(["heading", "paragraph", "paragraph"]);
-    expect(opened?.doc.blocks[0]?.attrs).toEqual({ level: 1 });
+    expect(opened?.doc.blocks[0]?.attrs?.level ?? 1).toBe(1);
 
     const first = await store.save("vault/note", opened!.doc, opened!.version);
     const afterIds = readFileSync(join(repo.root, "vault/note.md"), "utf8");
