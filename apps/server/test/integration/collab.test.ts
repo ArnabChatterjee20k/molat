@@ -249,7 +249,43 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     roomA.leave(alice);
     await roomA.close();
   });
+
+  it("keeps a waiting update out of the snapshot, so it still waits after a reload and completes when its missing part arrives (#127)", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const source = new Y.Doc();
+    source.clientID = 7;
+    const edits: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => edits.push(update));
+    for (const text of ["aaaaa", "bbbbb", "ccccc"]) source.getText("body").insert(source.getText("body").length, text);
+    const [first, second, third] = edits;
+    const alice = fakeEditor("alice");
+    const roomA = await Room.load(documentId, store, { flushIntervalMs: 10_000, compactAfterUpdates: 1 }, createMetrics());
+    roomA.join(alice);
+    roomA.receive(alice, updateMessage(third!));
+    await roomA.flush();
+    await roomA.close();
+    expect(await snapshotVersion(documentId)).not.toBeNull();
+
+    const roomB = await Room.load(documentId, store, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, createMetrics());
+    expect(roomB.doc.getText("body").toString()).toBe("");
+    expect(roomB.doc.store.pendingStructs).toBeNull();
+    expect(roomB.doc.store.pendingDs).toBeNull();
+    const bob = fakeEditor("bob");
+    roomB.join(bob);
+    roomB.receive(bob, updateMessage(first!));
+    roomB.receive(bob, updateMessage(second!));
+    expect(roomB.doc.getText("body").toString()).toBe("aaaaabbbbbccccc");
+    await roomB.close();
+  });
 });
+
+function updateMessage(update: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.sync);
+  syncProtocol.writeUpdate(encoder, update);
+  return encoding.toUint8Array(encoder);
+}
 
 function fakeEditor(actor: string): Peer {
   return { authorization: { actor, access: "edit" }, send() {}, close() {} };
