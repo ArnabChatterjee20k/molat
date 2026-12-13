@@ -1,4 +1,5 @@
 import type { BlockDefinition, EditorController, RunOptions } from "@molat/engine";
+import "@ui-sdk/web/file-input";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
 import { argsWith, canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
@@ -7,6 +8,8 @@ import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
+import { imageFileMessages, imageFileTypes, maxImageFileBytes, uploadImage, type ImageUploader } from "./image-upload.ts";
+import { markInstant } from "./input-modality.ts";
 import { isNetworkPath, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
@@ -43,9 +46,11 @@ const messages = {
  * An entry with an `input` (an embed's URL) asks for it in a small field at the caret, also unanimated.
  * The typed "/query" is removed by the chosen command itself, as the controller's actor, so one
  * undo takes back both. For an entry that asks for a value it stays until the value is submitted.
+ * Image also takes a file, by choosing one or pasting one, when `assets` is set: the file is uploaded
+ * there and the block is inserted with its pixel size, so the page doesn't move when it loads.
  */
 export class MolatSlashMenu extends EditorElement {
-  protected static override readonly earlyProperties = ["controller", "surface", "blocks"];
+  protected static override readonly earlyProperties = ["controller", "surface", "blocks", "assets", "documentId"];
 
   #surface: HTMLElement | null = null;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
@@ -59,7 +64,32 @@ export class MolatSlashMenu extends EditorElement {
   #askedQuery: TypedQuery | null = null;
   readonly #anchor = selectionAnchor(() => this.controller);
   readonly #errorId = uniqueId("molat-slash-prompt-error");
-  #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement };
+  #assets: ImageUploader | null = null;
+  #documentId = "";
+  /** Counts uploads started, so the answer to one that was cancelled or replaced is dropped. */
+  #uploadCount = 0;
+  #pasteTarget: HTMLElement | null = null;
+  #isComposing = false;
+  #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement; file: HTMLElement; status: HTMLElement };
+
+  /** Where image files are uploaded (a backend's `assets`). Without it, Image takes a link only. */
+  get assets(): ImageUploader | null {
+    return this.#assets;
+  }
+
+  set assets(assets: ImageUploader | null | undefined) {
+    this.#assets = assets ?? null;
+    this.#updateImageFile();
+  }
+
+  /** The id of the document the editor shows, passed to `assets` with each upload. */
+  get documentId(): string {
+    return this.#documentId;
+  }
+
+  set documentId(documentId: string) {
+    this.#documentId = documentId;
+  }
 
   /** Whether the field asking for a menu entry's value is open. */
   get isAsking(): boolean {
@@ -117,6 +147,15 @@ export class MolatSlashMenu extends EditorElement {
             <button type="submit" class="molat-button" aria-label="Insert">${icons.check}</button>
           </form>
           <p class="molat-prompt-error" id="${this.#errorId}" role="alert" hidden></p>
+          <div class="molat-image-file" hidden>
+            <ui-file-input accept="${imageFileTypes.join(",")}" max-size="${maxImageFileBytes}">
+              <ui-file-input-dropzone class="molat-image-dropzone" paste-target=".molat-prompt-input">
+                <ui-file-input-trigger><button type="button" class="molat-image-choose">Upload an image</button></ui-file-input-trigger>
+                <span class="molat-image-hint">or drop or paste one here</span>
+              </ui-file-input-dropzone>
+            </ui-file-input>
+            <p class="molat-image-status" role="status"></p>
+          </div>
         </ui-popover-content>
       </ui-popover>
     `);
@@ -125,7 +164,22 @@ export class MolatSlashMenu extends EditorElement {
       content: this.querySelector("ui-popover-content")!,
       input: this.querySelector(".molat-prompt-input")!,
       error: this.querySelector(".molat-prompt-error")!,
+      file: this.querySelector(".molat-image-file")!,
+      status: this.querySelector(".molat-image-status")!,
     };
+    const fileInput = this.querySelector("ui-file-input")!;
+    fileInput.addEventListener("valuechange", (event) => {
+      const file = (event as CustomEvent<{ value?: readonly File[] }>).detail?.value?.[0];
+      if (!file) return;
+      void this.#insertFile(file, this.#askedQuery);
+      // The same file can then be chosen again after a failure.
+      (fileInput as HTMLElement & { api?: { clear?(): void } }).api?.clear?.();
+    });
+    fileInput.addEventListener("reject", (event) => {
+      const rejected = (event as CustomEvent<{ value?: readonly { reasons?: readonly string[] }[] }>).detail?.value?.[0];
+      this.#showError(rejected?.reasons?.includes("file-type") ? imageFileMessages.type : imageFileMessages.size);
+    });
+    this.#updateImageFile();
     this.querySelector("form")!.addEventListener("submit", (event) => {
       event.preventDefault();
       this.#submit();
@@ -134,8 +188,10 @@ export class MolatSlashMenu extends EditorElement {
     this.#prompt.popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
       if (value) return;
+      markInstant(this.#prompt.content);
       this.#asking = null;
       this.#askedQuery = null;
+      this.#cancelUpload();
       if (reason === "escape-key" && this.controller) focusText(this.controller);
     });
     this.#list = this.querySelector("ui-trigger-menu-list");
@@ -211,8 +267,96 @@ export class MolatSlashMenu extends EditorElement {
     input.inputMode = isAddress(choice) ? "url" : "text";
     input.value = "";
     this.#showError(null);
+    // Image's popover grows from its trigger; a field for any other entry follows the menu, so never moves.
+    content.toggleAttribute("data-image", choice.value === "image");
+    markInstant(content);
+    this.#cancelUpload();
+    this.#updateImageFile();
     void popover.api.open({ anchor: this.#anchor });
   }
+
+  /** Shows the file option for Image while there is somewhere to upload to. */
+  #updateImageFile(): void {
+    const prompt = this.#prompt;
+    if (!prompt) return;
+    prompt.file.hidden = !(this.#assets && this.#asking?.value === "image");
+  }
+
+  /** Forgets the upload in flight: its answer is dropped, and the status clears. */
+  #cancelUpload(): void {
+    this.#uploadCount++;
+    this.#setUploading(false);
+  }
+
+  #setUploading(isUploading: boolean): void {
+    const { file, status } = this.#prompt;
+    file.setAttribute("aria-busy", String(isUploading));
+    status.textContent = isUploading ? "Uploading…" : "";
+  }
+
+  /** The "/query" asked about, unless someone changed it while the popover was open. */
+  #queryStillThere(controller: EditorController, asked: TypedQuery | null): TypedQuery | null {
+    return asked && blockText(findBlock(controller.doc, asked.blockId)).slice(asked.start, asked.end) === asked.text ? asked : null;
+  }
+
+  /** Uploads an image file and inserts the block with its size; a problem shows in the popover, which stays open. */
+  async #insertFile(file: File, asked: TypedQuery | null): Promise<void> {
+    const controller = this.controller;
+    const assets = this.#assets;
+    if (!controller || !assets) return;
+    const count = ++this.#uploadCount;
+    this.#showError(null);
+    this.#setUploading(true);
+    const result = await uploadImage(assets, this.#documentId, file);
+    if (count !== this.#uploadCount) return;
+    this.#setUploading(false);
+    if (!result.ok) {
+      this.#showError(result.message);
+      return;
+    }
+    const { src, width, height } = result.image;
+    const run = controller.run("insertAtom", { type: "image", attrs: { src, width, height } }, removing(this.#queryStillThere(controller, asked)));
+    if (!run.ok) {
+      this.#showError(messages.refused);
+      return;
+    }
+    this.#asking = null;
+    this.#askedQuery = null;
+    markInstant(this.#prompt.content);
+    this.#prompt.popover.api.close();
+    focusText(controller);
+  }
+
+  /**
+   * An image pasted into the editor is uploaded and inserted at the caret. The paste is left alone (the
+   * view handles it as usual) unless there is somewhere to upload to, an image block can go at the caret,
+   * and the clipboard holds a picture and no text. The view's own guards apply too: no composition, and
+   * not from a field inside the editor, like an input in a custom block.
+   */
+  readonly #onPaste = (event: Event): void => {
+    const data = (event as ClipboardEvent).clipboardData;
+    const controller = this.controller;
+    const surface = this.#pasteTarget;
+    if (!this.#assets || !controller || !data || !surface || this.#isComposing || isViewComposing(surface)) return;
+    if (isPasteForOtherElement(event, surface)) return;
+    const file = [...(data.files ?? [])].find((candidate) => candidate.type.startsWith("image/"));
+    // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.
+    if (!file || data.getData("text/plain")) return;
+    const choice = this.#choices.find((candidate) => candidate.value === "image");
+    if (!choice || !controller.can("insertAtom", { type: "image", attrs: { src: "https://example.com/image" } })) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    this.#ask(choice, null);
+    void this.#insertFile(file, null);
+  };
+
+  readonly #onCompositionStart = (): void => {
+    this.#isComposing = true;
+  };
+
+  readonly #onCompositionEnd = (): void => {
+    this.#isComposing = false;
+  };
 
   /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
   #submit(): void {
@@ -234,8 +378,7 @@ export class MolatSlashMenu extends EditorElement {
         return;
       }
       // The "/query" goes with the value, unless someone changed it while the field was open.
-      const asked = this.#askedQuery;
-      const query = asked && blockText(findBlock(controller.doc, asked.blockId)).slice(asked.start, asked.end) === asked.text ? asked : null;
+      const query = this.#queryStillThere(controller, this.#askedQuery);
       const result = controller.run(choice.command, args, removing(query));
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
@@ -244,6 +387,7 @@ export class MolatSlashMenu extends EditorElement {
     }
     this.#asking = null;
     this.#askedQuery = null;
+    markInstant(this.#prompt.content);
     this.#prompt.popover.api.close();
     focusText(controller);
   }
@@ -264,12 +408,29 @@ export class MolatSlashMenu extends EditorElement {
   protected override release(): void {
     const menu = this.#menu();
     if (menu) menu.editor = undefined;
+    this.#unwatchPaste();
+  }
+
+  #unwatchPaste(): void {
+    const surface = this.#pasteTarget;
+    surface?.removeEventListener("paste", this.#onPaste, true);
+    surface?.removeEventListener("compositionstart", this.#onCompositionStart, true);
+    surface?.removeEventListener("compositionend", this.#onCompositionEnd, true);
+    this.#pasteTarget = null;
+    this.#isComposing = false;
   }
 
   #connectEditor(controller: EditorController): void {
     const surface = this.surface;
     const menu = this.#menu();
     if (!surface || !menu) return;
+    if (this.#pasteTarget !== surface) {
+      this.#unwatchPaste();
+      surface.addEventListener("paste", this.#onPaste, true);
+      surface.addEventListener("compositionstart", this.#onCompositionStart, true);
+      surface.addEventListener("compositionend", this.#onCompositionEnd, true);
+      this.#pasteTarget = surface;
+    }
     menu.editor = editorTextAdapter(controller, surface);
   }
 
@@ -293,6 +454,27 @@ function imageSource(typed: string): string {
   // and the image check refuses it with the image message.
   if (isNetworkPath(typed)) return withHttps(typed.slice(2)) ?? typed;
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
+}
+
+/** Whether the editor's view is composing: it knows in EditContext mode too, where there are no composition events. */
+function isViewComposing(surface: HTMLElement): boolean {
+  const editor = surface.closest("molat-editor") as (HTMLElement & { view?: { isComposing?: boolean } | null }) | null;
+  return editor?.view?.isComposing === true;
+}
+
+/**
+ * Whether a paste came from something inside the surface that takes it itself: a form field, or the
+ * element of a custom atom block (a field in its shadow root counts, so this reads the whole event path).
+ * The same rule as the view's, which leaves these pastes alone.
+ */
+function isPasteForOtherElement(event: Event, surface: HTMLElement): boolean {
+  for (const target of event.composedPath()) {
+    if (target === surface) return false;
+    if (!(target instanceof Element)) continue;
+    if (target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
+    if (target.hasAttribute("data-block-id") && target.localName.includes("-") && target.getAttribute("contenteditable") === "false") return true;
+  }
+  return false;
 }
 
 /** The text at `range` in the caret's block, when the caret is in one text block. */

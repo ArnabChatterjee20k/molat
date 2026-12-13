@@ -107,6 +107,24 @@ test("a block chosen from the slash menu in one pane shows up in the other", asy
   await expect(page.locator("#pane-b")).not.toContainText("/h2");
 });
 
+test("an image link typed in the slash menu's Image field is inserted, and an unsafe one is refused", async ({ page }) => {
+  await pane(page, "a").select("start");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/img");
+  await expect(page.getByRole("option", { name: "Image" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  const field = page.getByLabel("Paste an image link");
+  await expect(field).toBeVisible();
+  await field.fill("javascript:alert(1)");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert").filter({ hasText: "image link" })).toBeVisible();
+  await expect(page.locator("#pane-a figure img")).toHaveCount(0);
+  await field.fill("example.com/cat.png");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", "https://example.com/cat.png");
+  await expect(page.locator("#pane-b figure img")).toHaveAttribute("src", "https://example.com/cat.png");
+});
+
 test("undo in a pane takes back only that pane's edits", async ({ page }) => {
   const a = pane(page, "a");
   const b = pane(page, "b");

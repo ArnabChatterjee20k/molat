@@ -350,6 +350,88 @@ molat-toolbar .molat-bar {
   animation: none;
 }
 
+/* The field Image asks with also takes a file. Unlike the other slash fields, it grows from its trigger
+   (and stays still when the keyboard opened it), moving only transform and opacity. */
+
+.molat-slash-prompt-content[data-image] {
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms var(--molat-ease-out),
+    transform 150ms var(--molat-ease-out);
+}
+
+.molat-slash-prompt-content[data-image][data-starting-style],
+.molat-slash-prompt-content[data-image][data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.molat-slash-prompt-content[data-image][data-ending-style] {
+  transition-duration: 100ms;
+}
+
+.molat-slash-prompt-content[data-image][data-molat-instant] {
+  transition: none;
+}
+
+.molat-image-file {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 0 4px 4px;
+}
+
+.molat-image-dropzone {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px dashed var(--molat-border);
+  border-radius: 6px;
+}
+
+.molat-image-dropzone[data-dragging] {
+  background: var(--molat-hover);
+}
+
+.molat-image-choose {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: 6px;
+  background: var(--molat-surface);
+  color: inherit;
+  font: 500 13px/1 var(--molat-font);
+  cursor: pointer;
+}
+
+.molat-image-choose:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: 1px;
+}
+
+.molat-image-hint,
+.molat-image-status {
+  color: var(--molat-text-muted);
+  font: 400 12px/1.3 var(--molat-font);
+}
+
+.molat-image-status {
+  margin: 0;
+  padding: 0 4px;
+}
+
+.molat-image-status:empty {
+  display: none;
+}
+
+/* An image with a known size keeps its shape at any width, before and after it loads. */
+molat-editor figure img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
 /* Presentation: slides fill the screen at 16:9. A theme is a set of these variables, shared by
    the deck and the presenter window. */
 .molat-presentation,
@@ -649,6 +731,7 @@ molat-toolbar .molat-bar {
   .molat-button:active:not([aria-disabled="true"], :disabled) {
     transform: none;
   }
+  .molat-slash-prompt-content[data-image]:is([data-starting-style], [data-ending-style]),
   .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
   .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
   .molat-menu:is([data-starting-style], [data-ending-style]),
