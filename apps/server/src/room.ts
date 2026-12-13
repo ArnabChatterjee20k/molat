@@ -69,9 +69,12 @@ const defaultMaxHeldReplies = 4096;
 /** Longest list of saved counts a peer may wait on; past it the newest count absorbs the last entry. */
 const maxPendingCounts = 256;
 
-/** Bytes of the updates Yjs keeps aside because content they depend on hasn't arrived; zero when none. */
-function pendingBytes(store: Y.Doc["store"]): number {
-  return (store.pendingStructs?.update.byteLength ?? 0) + (store.pendingDs?.byteLength ?? 0);
+/** True when two buffers (or two absent buffers) hold the same bytes. */
+function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
@@ -387,7 +390,9 @@ export class Room {
     }
     const update = decoding.readVarUint8Array(decoder);
     const store = this.doc.store;
-    const pendingBefore = pendingBytes(store);
+    // Yjs replaces these buffers when the kept-aside content changes and never edits them in place.
+    const pendingStructsBefore = store.pendingStructs?.update ?? null;
+    const pendingDeletesBefore = store.pendingDs;
     this.applyFrom(peer, update);
     // A message that was refused or threw is not counted: only a message the room applied can be confirmed.
     if (!this.peers.has(peer)) return;
@@ -395,7 +400,10 @@ export class Room {
     // Yjs keeps an update with a gap or a missing dependency aside and fires no update event for it, so nothing would
     // store it. Queue the message itself: it is replayed in order when the room loads, and until it is stored this
     // peer's confirmations wait like for any other update. A message that changes what is kept aside is such a message.
-    if ((store.pendingStructs !== null || store.pendingDs !== null) && pendingBytes(store) !== pendingBefore) this.queueForStorage(update);
+    if (
+      (store.pendingStructs !== null || store.pendingDs !== null) &&
+      !(sameBytes(pendingStructsBefore, store.pendingStructs?.update ?? null) && sameBytes(pendingDeletesBefore, store.pendingDs))
+    ) this.queueForStorage(update);
     progress.lastSeq = this.updateSeq;
     if (peer.wantsSavedCount) {
       const last = progress.counts.at(-1);
