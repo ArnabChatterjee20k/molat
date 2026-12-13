@@ -19,6 +19,12 @@
   --molat-tooltip-bg: #1c1c1e;
   --molat-tooltip-text: #f5f5f7;
   --molat-radius: 8px;
+  /* Review marks in the document. Text colours keep at least 4.5:1 on --molat-surface; suggestions are also underlined or struck through. */
+  --molat-comment-background: rgb(255 212 0 / 0.3);
+  --molat-insertion-color: #176f31;
+  --molat-insertion-background: rgb(23 111 49 / 0.08);
+  --molat-deletion-color: #b42318;
+  --molat-deletion-background: rgb(180 35 24 / 0.08);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -34,6 +40,11 @@
     --molat-shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px -4px rgb(0 0 0 / 0.5);
     --molat-tooltip-bg: #f5f5f7;
     --molat-tooltip-text: #1c1c1e;
+    --molat-comment-background: rgb(255 200 0 / 0.28);
+    --molat-insertion-color: #56d364;
+    --molat-insertion-background: rgb(86 211 100 / 0.12);
+    --molat-deletion-color: #ff8f80;
+    --molat-deletion-background: rgb(255 143 128 / 0.12);
   }
 }
 

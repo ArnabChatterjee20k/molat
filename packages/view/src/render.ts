@@ -1,5 +1,6 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
 import { gridOf, layoutOf, type TableLayout } from "./table.ts";
 
 /** The DOM of one rendered block. `contentDOM` holds the inlines (text block) or the children (container). */
@@ -168,6 +169,7 @@ export const defaultMarkRenderers: Readonly<Record<string, MarkRenderer>> = {
   },
   subscript: (_m, d) => element(d, "sub"),
   superscript: (_m, d) => element(d, "sup"),
+  ...reviewMarkRenderers,
 };
 
 export const defaultAtomRenderers: Readonly<Record<string, AtomRenderer>> = {
@@ -187,8 +189,9 @@ function renderMark(mark: Mark, doc: Document, renderers: Renderers): HTMLElemen
 
 function wrapInMarks(node: Node, marks: readonly Mark[] | undefined, doc: Document, renderers: Renderers): Node {
   let wrapped = node;
-  for (let i = (marks?.length ?? 0) - 1; i >= 0; i--) {
-    const el = renderMark(marks![i]!, doc, renderers);
+  const ordered = marks ? nestingOrder(marks) : [];
+  for (let i = ordered.length - 1; i >= 0; i--) {
+    const el = renderMark(ordered[i]!, doc, renderers);
     el.append(wrapped);
     wrapped = el;
   }

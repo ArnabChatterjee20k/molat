@@ -115,4 +115,26 @@ describe("styles.css", () => {
   test("reduced motion removes the movement", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transform:\s*none/);
   });
+
+  test("review mark colours keep 4.5:1 contrast with the surface, in light and dark", () => {
+    const luminance = (hex: string) => {
+      const [r, g, b] = [1, 3, 5].map((i) => {
+        const channel = parseInt(hex.slice(i, i + 2), 16) / 255;
+        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrast = (a: string, b: string) => {
+      const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+      return (hi! + 0.05) / (lo! + 0.05);
+    };
+    const light = rules().find(({ selector }) => selector === ":root")!.body;
+    const dark = rules().filter(({ selector }) => selector === ":root")[1]!.body;
+    for (const body of [light, dark]) {
+      const token = (name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`).exec(body)![1]!;
+      for (const name of ["--molat-insertion-color", "--molat-deletion-color"]) {
+        expect(contrast(token(name), token("--molat-surface")), name).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
 });

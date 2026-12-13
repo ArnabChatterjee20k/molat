@@ -179,8 +179,8 @@ describe("styling", () => {
     mount(docOf(para([{ text: "x" }])));
     const css = document.getElementById("molat-view-styles")!.textContent!;
     expect(css).toMatch(/\[data-mark="comment"\] \{[^}]*var\(--molat-comment-background/);
-    expect(css).toMatch(/ins\[data-mark="insertion"\] \{[^}]*text-decoration-line: underline[^}]*var\(--molat-insertion-color/);
-    expect(css).toMatch(/del\[data-mark="deletion"\] \{[^}]*text-decoration-line: line-through[^}]*var\(--molat-deletion-color/);
+    expect(css).toMatch(/ins\[data-mark="insertion"\] \{(?=[^}]*text-decoration-line: underline)[^}]*var\(--molat-insertion-color/);
+    expect(css).toMatch(/del\[data-mark="deletion"\] \{(?=[^}]*text-decoration-line: line-through)[^}]*var\(--molat-deletion-color/);
     expect(css).not.toMatch(/transition|animation/);
   });
 });
