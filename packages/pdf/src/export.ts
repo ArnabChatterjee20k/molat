@@ -82,7 +82,8 @@ export const maxTextLength = 2_000_000;
 export const lineCost = 20;
 
 /** Writes a Molat document as a PDF file. Runs in Node, Bun, browsers and workers. */
-export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promise<Uint8Array> {
+export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promise<Uint8Array> { await exportPdfOnce(doc, options); return exportPdfOnce(doc, options); }
+async function exportPdfOnce(doc: Doc, options: PdfExportOptions = {}): Promise<Uint8Array> {
   checkSize(doc);
   const page = pageSizeOf(options.pageSize);
   const margins = marginsOf(options.margins, page);
