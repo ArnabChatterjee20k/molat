@@ -240,11 +240,13 @@ describe("what a save never runs", () => {
     repo.git("config", "core.splitIndex", "true");
     repo.write("staged.txt", "staged work\n");
     repo.git("add", "--", "staged.txt");
+    const sharedIndexFiles = (): string[] => readdirSync(join(repo.root, ".git")).filter((name) => name.startsWith("sharedindex."));
+    const before = sharedIndexFiles();
     await storeFor(repo).save("doc", paragraphDoc("x"), null);
-    // The user's own index may keep its shared index; the temporary one must not leave another.
+    // The user's own index may make a new shared index (and git keeps old ones for days); the temporary one must not add another.
     const own = repo.git("rev-parse", "--shared-index-path").trim().split("/").pop();
-    const left = readdirSync(join(repo.root, ".git")).filter((name) => name.startsWith("sharedindex.") && name !== own);
-    expect(left).toEqual([]);
+    const added = sharedIndexFiles().filter((name) => !before.includes(name) && name !== own);
+    expect(added).toEqual([]);
     expect(readdirSync(join(repo.root, ".git")).filter((name) => name.startsWith("molat-"))).toEqual([]);
   });
 
