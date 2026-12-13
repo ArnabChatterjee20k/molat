@@ -223,6 +223,80 @@ describe("table keyboard", () => {
     expect(selectionOf(editor)).toEqual(caret("two"));
   });
 
+  it("Mod+A in a cell selects the cell's text; again, the whole document", () => {
+    const { el, editor } = mount(docWith(grid2x2()), caret("pb", 1));
+    expect(key(el, "a", { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(selectionOf(editor)).toEqual({ kind: "text", anchor: { blockId: "pb", offset: 0 }, head: { blockId: "pb", offset: 1 } });
+    key(el, "a", { ctrlKey: true });
+    expect(selectionOf(editor)).toEqual({ kind: "text", anchor: { blockId: "above", offset: 0 }, head: { blockId: "below", offset: 5 } });
+  });
+
+  it("Tab, Shift+Tab and Left/Right reach a cell holding only an image or a rule, and move on past it", () => {
+    const t = grid2x2();
+    const image: Block = { id: "img", type: "image", attrs: { src: "https://example.com/a.png" } };
+    const rule: Block = { id: "hr", type: "horizontal_rule" };
+    const children = t.children!.map((child) => {
+      if (child.id === "r0") return { ...child, children: [child.children![0]!, { ...child.children![1]!, children: [image] }] };
+      if (child.id === "r1") return { ...child, children: [child.children![0]!, { ...child.children![1]!, children: [rule] }] };
+      return child;
+    });
+    const { el, editor } = mount(docWith({ ...t, children }), caret("pa", 1));
+    expect(key(el, "Tab").defaultPrevented).toBe(true);
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["img"] });
+    key(el, "Tab");
+    expect(selectionOf(editor)).toEqual({ kind: "text", anchor: { blockId: "pc", offset: 0 }, head: { blockId: "pc", offset: 1 } });
+    key(el, "Tab", { shiftKey: true });
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["img"] });
+    key(el, "Tab", { shiftKey: true });
+    expect(selectionOf(editor)).toEqual({ kind: "text", anchor: { blockId: "pa", offset: 0 }, head: { blockId: "pa", offset: 1 } });
+    editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pa", 1), addToHistory: false });
+    expect(key(el, "ArrowRight").defaultPrevented).toBe(true);
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["img"] });
+    expect(key(el, "ArrowRight").defaultPrevented).toBe(true);
+    expect(selectionOf(editor)).toEqual(caret("pc", 0));
+    key(el, "ArrowLeft");
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["img"] });
+    key(el, "ArrowLeft");
+    expect(selectionOf(editor)).toEqual(caret("pa", 1));
+    editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pc", 1), addToHistory: false });
+    key(el, "Tab");
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["hr"] });
+  });
+
+  it("Escape selects the cell the caret is in; with a popup open, or outside a cell, it is left alone", () => {
+    const { el, editor } = mount(docWith(grid2x2()), caret("pb", 1));
+    expect(key(el, "Escape").defaultPrevented).toBe(true);
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["b"] });
+    expect(el.querySelector('[data-block-id="b"]')!.classList.contains("molat-selected")).toBe(true);
+    // From the selected cell an arrow goes back into its text, and Shift+arrow grows the selection.
+    key(el, "ArrowDown", { shiftKey: true });
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["b", "d"] });
+    editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pa", 1), addToHistory: false });
+    el.setAttribute("aria-controls", "menu");
+    expect(key(el, "Escape").defaultPrevented).toBe(false);
+    expect(selectionOf(editor)).toEqual(caret("pa", 1));
+    el.removeAttribute("aria-controls");
+    editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("above", 1), addToHistory: false });
+    expect(key(el, "Escape").defaultPrevented).toBe(false);
+  });
+
+  it("Enter splits the paragraph inside the cell; Backspace at a cell's start stays in the cell", () => {
+    const { el, editor } = mount(docWith(grid2x2()), caret("pb", 1));
+    el.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true }));
+    expect(rendered(el)).toEqual(["a b", "c d"]);
+    const cellB = editor.doc.blocks[1]!.children!.find((child) => child.id === "r0")!.children![1]!;
+    expect(cellB.children!.length).toBe(2);
+    expect(selectionOf(editor)).toEqual(caret(cellB.children![1]!.id, 0));
+    // Backspace at the start of the new paragraph joins it back; again, at the cell's start, nothing leaves the cell.
+    el.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true }));
+    expect(selectionOf(editor)).toEqual(caret("pb", 1));
+    editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pb", 0), addToHistory: false });
+    const before = JSON.stringify(editor.doc);
+    el.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteContentBackward", bubbles: true, cancelable: true }));
+    expect(JSON.stringify(editor.doc)).toBe(before);
+    expect(rendered(el)).toEqual(["a b", "c d"]);
+  });
+
   it("an app's own Tab binding wins over moving between cells", () => {
     const { el, editor } = mount(docWith(grid2x2()), caret("pa"), { Tab: { command: "insertText", args: { text: "!" } } });
     key(el, "Tab");
@@ -337,6 +411,17 @@ describe("cell selection", () => {
     editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("cap", 0), addToHistory: false });
     key(el, "ArrowLeft");
     expect(editor.selection).toEqual(caret("above", 5));
+  });
+
+  it("Left and Right swap in right-to-left text", () => {
+    const { el, editor } = mount(docWith(grid2x2()), caret("pa", 1));
+    el.style.direction = "rtl";
+    // happy-dom doesn't inherit direction, so set it on the cell's paragraph too.
+    (el.querySelector('[data-block-id="pa"]') as HTMLElement).style.direction = "rtl";
+    expect(key(el, "ArrowLeft").defaultPrevented).toBe(true);
+    expect(editor.selection).toEqual(caret("pb", 0));
+    editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pa", 1), addToHistory: false });
+    expect(key(el, "ArrowRight").defaultPrevented).toBe(false);
   });
 
   it("Up and Down go to the cell above or below, and out of the table past its first or last row", () => {
