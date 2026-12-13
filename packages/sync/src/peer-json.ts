@@ -183,18 +183,18 @@ function normalized(value: unknown): unknown {
  * Attrs as every replica reads them: without the attributes that are too deep, too big or not
  * plain JSON, and normalized (see `normalized`). Used for local values before they are stored
  * too, so the writer stores what its peers will read. Undefined when nothing is left, or when
- * `value` is not a plain object at all.
+ * `value` is not a plain object at all. `extra` fields (see `Block.extra`) are read the same way.
+ * Several values can share one `budget` (values left; it is spent), and `omit` names a key to leave out.
  */
-export function readPeerAttrs(value: unknown): Attrs | undefined {
+export function readPeerAttrs(value: unknown, budget: { nodes: number } = { nodes: jsonLimits.nodes }, omit?: string): Attrs | undefined {
   if (!isPlainObject(value)) return undefined;
-  const budget = { nodes: jsonLimits.nodes };
   const attrs: Record<string, unknown> = {};
   let count = 0;
   for (const key of Object.keys(value)) {
     const item = value[key];
     // An undefined value is no attribute: left out without spending the budget. A "__proto__"
     // key is refused: lib0 decodes it as the prototype, so peers could not read it back.
-    if (item === undefined || key === "__proto__" || !isAcceptable(item, budget)) continue;
+    if (item === undefined || key === "__proto__" || key === omit || !isAcceptable(item, budget)) continue;
     const name = wellFormed(key);
     if (!Object.hasOwn(attrs, name)) count++;
     defineKey(attrs, name, normalized(item));
