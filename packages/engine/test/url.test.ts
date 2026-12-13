@@ -83,7 +83,8 @@ describe("network paths", () => {
   );
 
   it("agrees with the WHATWG URL parser on where each form points", () => {
-    for (const url of NETWORK_PATHS.filter((u) => u !== "//") // "//" alone has no host: the parser throws) {
+    // "//" alone has no host: the parser throws.
+    for (const url of NETWORK_PATHS.filter((u) => u !== "//")) {
       expect(new URL(url, "https://base.example/").host, JSON.stringify(url)).not.toBe("base.example");
     }
     for (const url of ["%5C%5Chost/x", "/%5Chost", "%2F%2Fhost", "a//b", "/a//b"]) {
