@@ -1,7 +1,7 @@
 // Content the schema doesn't know, and `extra` fields, survive every format's round trip (#123).
 import { describe, expect, test } from "vitest";
-import { createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, validateDoc as validateForEngine } from "@molat/engine";
-import type { Block, Doc, JsonValue } from "@molat/engine";
+import { createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, MAX_NESTING, validateDoc as validateForEngine } from "@molat/engine";
+import type { Block, Doc, JsonValue, SchemaSpec } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
 import { unwrap } from "./docs.ts";
@@ -290,6 +290,86 @@ describe("validateDoc ok means the engine loads the document", () => {
     const unknown = { blocks: [{ id: "x", type: "x-box", children: [] }] };
     expect(validateForEngine(unknown, engineSchema)).toEqual({ ok: true });
     expect(codesOf(unknown)).toEqual([]);
+  });
+
+  const deepValue = (levels: number): JsonValue => {
+    let value: JsonValue = 1;
+    for (let i = 0; i < levels; i++) value = { a: value };
+    return value;
+  };
+
+  test("a field the schema doesn't define, nested past the engine's whole-document limit, is a problem", () => {
+    const deep = deepValue(MAX_NESTING);
+    const cases = [
+      { blocks: [{ id: "p", type: "paragraph", content: [] }], meta: deep },
+      { blocks: [{ id: "p", type: "paragraph", content: [], foo: deep }] },
+      { blocks: [{ id: "p", type: "paragraph", content: [{ text: "x", foo: deep }] }] },
+    ];
+    for (const d of cases) {
+      expect(validateForEngine(d as unknown as Doc, engineSchema).ok).toBe(false);
+      expect(codesOf(d)).toEqual([" too_deep"]);
+    }
+    const shallow = { blocks: [{ id: "p", type: "paragraph", content: [], foo: deepValue(200) }] };
+    expect(validateForEngine(shallow as unknown as Doc, engineSchema)).toEqual({ ok: true });
+    expect(codesOf(shallow)).toEqual([]);
+  });
+
+  test("a required attr counts only as an own property, and an attr whose default is undefined is required", () => {
+    const custom: SchemaSpec = {
+      ...schema,
+      blocks: { ...schema.blocks, box: { kind: "atom", attrs: { constructor: {}, toString: {}, size: { default: undefined } } } },
+      topLevel: [...schema.topLevel, "box"],
+    };
+    const customEngine = createSchema(custom);
+    const missing = { blocks: [{ id: "b", type: "box" }] };
+    expect(validateForEngine(missing, customEngine).ok).toBe(false);
+    const result = validateDoc(missing, custom);
+    const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
+    expect(codes).toEqual(["blocks[0].attrs.constructor missing_attr", "blocks[0].attrs.toString missing_attr", "blocks[0].attrs.size missing_attr"]);
+    const present = { blocks: [{ id: "b", type: "box", attrs: JSON.parse('{"constructor":1,"toString":2,"size":3}') }] };
+    expect(validateForEngine(present, customEngine)).toEqual({ ok: true });
+    expect(validateDoc(present, custom).ok).toBe(true);
+  });
+
+  test("shapes the engine loads are not problems: children null on a text block, and anything inside a block of unknown type", () => {
+    const docs = [
+      { blocks: [{ id: "p", type: "paragraph", content: [], children: null }] },
+      { blocks: [{ id: "x", type: "aside", content: [{ text: "" }, { text: "a", marks: [{ type: "glow" }, { type: "glow" }, { type: "bold" }, { type: "bold" }] }, { type: "mention" }] }] },
+    ];
+    for (const d of docs) {
+      expect(validateForEngine(d as unknown as Doc, engineSchema)).toEqual({ ok: true });
+      expect(codesOf(d)).toEqual([]);
+    }
+  });
+
+  test("random documents with random breakage: whenever validateDoc says ok, the engine loads it", () => {
+    const random = seeded(127);
+    const breakages: ((d: { blocks: Block[] }) => void)[] = [
+      (d) => void (d.blocks = []),
+      (d) => void (d.blocks[0] = { ...d.blocks[0]!, id: d.blocks.at(-1)!.id === d.blocks[0]!.id ? "$x" : d.blocks.at(-1)!.id }),
+      (d) => void d.blocks.push({ id: "q", type: "blockquote", children: [] }),
+      (d) => void d.blocks.push({ id: "i", type: "image", attrs: {} }),
+      (d) => void d.blocks.push({ id: "t", type: "paragraph", content: [{ text: "" }] }),
+      (d) => void d.blocks.push({ id: "t", type: "paragraph", content: [{ text: "a", marks: [{ type: "bold" }, { type: "bold" }] }] }),
+      (d) => void d.blocks.push({ id: "t", type: "code_block", content: [{ text: "a", marks: [{ type: "bold" }] }] }),
+      (d) => void d.blocks.push({ id: "t", type: "list_item", children: [{ id: "u", type: "paragraph", content: [] }] }),
+      (d) => void ((d as Record<string, unknown>).meta = deepValue(MAX_NESTING)),
+      (d) => void d.blocks.push({ id: "h", type: "heading", attrs: { level: 9 }, content: [] }),
+      (d) => void d.blocks.push({ id: "e", type: "paragraph", extra: deepValue(MAX_ATTR_NESTING + 2) as Record<string, JsonValue>, content: [] }),
+      (d) => void d.blocks.push(nested(MAX_BLOCK_DEPTH + 1, "x-box").blocks[0]!),
+      (d) => void d.blocks.push({ id: "c", type: "paragraph", content: [{ type: "mention", attrs: {} }] }),
+      () => {},
+    ];
+    let accepted = 0;
+    for (let i = 0; i < propertyRuns(); i++) {
+      const d = structuredClone(randomDocWithUnknown(random)) as { blocks: Block[] };
+      breakages[Math.floor(random() * breakages.length)]!(d);
+      if (validateDoc(d, schema).ok) {
+        accepted++;
+        expect(validateForEngine(d as Doc, engineSchema)).toEqual({ ok: true });
+      }
+    }
+    expect(accepted).toBeGreaterThan(0);
   });
 
   test("blocks nest at most as deep as the engine allows", () => {

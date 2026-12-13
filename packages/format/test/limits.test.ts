@@ -66,8 +66,21 @@ describe("readers stay linear and never throw on hostile input", () => {
     cyclic.self = cyclic;
     const result = validateDoc({ blocks: [{ id: "a", type: "embed", attrs: { url: "https://x", deep } }, { id: "b", type: "paragraph", content: [{ text: "x", marks: [{ type: "comment", attrs: { id: cyclic } }] }] }] }, schema);
     const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
-    expect(codes).toContain("blocks[1].content[0].marks[0].attrs.id invalid_attr");
-    expect(codes.some((c) => c.startsWith("blocks[0].attrs.deep"))).toBe(true);
+    // Both nest past the engine's limit on the whole document, which is checked first.
+    expect(codes).toEqual([" too_deep"]);
+  });
+
+  test("validateDoc is linear in the marks on one run, known and unknown", () => {
+    const unknown = Array.from({ length: 20_000 }, (_, i) => ({ type: `m${i}` }));
+    const links = Array.from({ length: 6_000 }, (_, i) => ({ type: "comment", attrs: { id: `c${i}` } }));
+    const withRepeats = Array.from({ length: 20_000 }, (_, i) => ({ type: i % 2 ? "bold" : `m${i % 50}` }));
+    for (const marks of [unknown, links, withRepeats]) {
+      const d = { blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks }] }] };
+      expect(JSON.stringify(d).length).toBeGreaterThan(150_000);
+      const { result, ms } = timed(() => validateDoc(d, schema));
+      expect(ms).toBeLessThan(budget);
+      expect(result.ok).toBe(marks !== withRepeats);
+    }
   });
 
   test("validateDoc reports a too-deep document instead of overflowing", () => {
