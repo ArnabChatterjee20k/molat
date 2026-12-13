@@ -287,6 +287,7 @@ describe("commands (property)", () => {
         const start = createState({ doc: reviewedStartDoc() });
         let state = start;
         let time = 0;
+        let commentCommandRan = false;
         for (let i = 0; i < steps; i++) {
           const selection = randomSelection(state.doc, r);
           const moved = applyTransaction(state, { ops: [], actor: user, selectionAfter: selection });
@@ -303,6 +304,7 @@ describe("commands (property)", () => {
             continue;
           }
           state = result.value.state;
+          if (name === "addComment" || name === "removeComment") commentCommandRan = true;
           const valid = validateDoc(state.doc, state.schema);
           expect(valid.ok, valid.ok ? "" : `${name}: ${valid.error.message}`).toBe(true);
           expectIndexMatches(state.doc);
@@ -317,8 +319,9 @@ describe("commands (property)", () => {
           }
           state = undone.value.state;
         }
-        // Comment anchors are outside undo, so they may differ; everything else is back.
-        expect(withoutComments(state.doc)).toEqual(withoutComments(start.doc));
+        // Comment commands are outside undo, so anchors may differ once one ran; otherwise the whole doc is back.
+        if (commentCommandRan) expect(withoutComments(state.doc)).toEqual(withoutComments(start.doc));
+        else expect(state.doc).toEqual(start.doc);
       }),
       { numRuns: propertyRuns() },
     );
