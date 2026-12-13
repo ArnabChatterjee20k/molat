@@ -379,6 +379,93 @@ describe("patch: removing a container", () => {
   });
 });
 
+describe("patch: removing a container that took blocks in earlier in the same patch", () => {
+  const insertQuote = { type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "blockquote", children: [{ id: "qp", type: "paragraph", content: [] }] } };
+
+  function quoteDoc(listIn: "bq" | "root"): Doc {
+    const doc = sampleDoc();
+    const list = doc.blocks.find((block) => block.id === "list")!;
+    const rest = doc.blocks.filter((block) => block.id !== "list");
+    const bq: Block = { id: "bq", type: "blockquote", children: [{ id: "bp", type: "paragraph", content: [{ text: "Quoted" }] }, ...(listIn === "bq" ? [list] : [])] };
+    return { blocks: [...rest, bq, ...(listIn === "root" ? [list] : [])] };
+  }
+
+  function typedInLp1(doc: Doc): Doc {
+    const copy = structuredClone(doc);
+    (findBlock(copy, "lp1") as { content?: unknown }).content = [{ text: "Fast, typed by the user" }];
+    return copy;
+  }
+
+  function insideHashes(state: EditorState): Record<string, string> {
+    return Object.fromEntries(["list", "li1", "lp1", "li2", "lp2"].map((id) => [id, hashOf(state, id)]));
+  }
+
+  const moveList = { type: "move_block", blockId: "list", parentId: "q", index: 1 };
+  const removeQuote = { type: "remove_block", blockId: "q" };
+
+  it("needs the hash of every block inside a container moved into a new block that is then removed", () => {
+    const state = stateOf();
+    const expectedBlocks = { $root: topLevelHash(state.doc), list: hashOf(state, "list") };
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [insertQuote, moveList, removeQuote], expectedBlocks }, agent));
+    expect(error.code).toBe("expected_blocks_missing");
+    expect((error.details as { blockIds: string[] }).blockIds.sort()).toEqual(["li1", "li2", "lp1", "lp2"]);
+  });
+
+  it("fails with version_conflict when a block inside the moved container changed", () => {
+    const read = stateOf();
+    const changed = stateOf(typedInLp1(sampleDoc()));
+    const expectedBlocks = { $root: topLevelHash(read.doc), ...insideHashes(read) };
+    expect(hashOf(changed, "list")).toBe(hashOf(read, "list"));
+    const error = errorOf(runAgentEdit(changed, { kind: "patch", ops: [insertQuote, moveList, removeQuote], expectedBlocks }, agent));
+    expect(error.code).toBe("version_conflict");
+    expect(error.details).toMatchObject({ blockId: "lp1" });
+  });
+
+  it("removes the new block and what was moved into it when every hash is current", () => {
+    const state = stateOf();
+    const expectedBlocks = { $root: topLevelHash(state.doc), ...insideHashes(state) };
+    const result = valueOf(runAgentEdit(state, { kind: "patch", ops: [insertQuote, moveList, removeQuote], expectedBlocks }, agent));
+    expect(findBlock(result.state.doc, "list")).toBeUndefined();
+    expect(findBlock(result.state.doc, "q")).toBeUndefined();
+  });
+
+  it("needs the hash of every block inside a container moved into an existing block that is then removed", () => {
+    const read = stateOf(quoteDoc("root"));
+    const ops = [{ type: "move_block", blockId: "list", parentId: "bq", index: 1 }, { type: "remove_block", blockId: "bq" }];
+    const expectedBlocks = { list: hashOf(read, "list"), bq: hashOf(read, "bq"), bp: hashOf(read, "bp") };
+    const error = errorOf(runAgentEdit(read, { kind: "patch", ops, expectedBlocks }, agent));
+    expect(error.code).toBe("expected_blocks_missing");
+    expect((error.details as { blockIds: string[] }).blockIds.sort()).toEqual(["li1", "li2", "lp1", "lp2"]);
+    const full = { ...expectedBlocks, ...insideHashes(read) };
+    const changed = stateOf(typedInLp1(quoteDoc("root")));
+    expect(errorOf(runAgentEdit(changed, { kind: "patch", ops, expectedBlocks: full }, agent))).toMatchObject({ code: "version_conflict", details: { blockId: "lp1" } });
+  });
+
+  it("does not need the inside of a container that was moved out of a block before that block is removed", () => {
+    const state = stateOf(quoteDoc("bq"));
+    const ops = [{ type: "move_block", blockId: "list", parentId: null, index: 0 }, { type: "remove_block", blockId: "bq" }];
+    const expectedBlocks = { $root: topLevelHash(state.doc), list: hashOf(state, "list"), bq: hashOf(state, "bq"), bp: hashOf(state, "bp") };
+    const result = valueOf(runAgentEdit(state, { kind: "patch", ops, expectedBlocks }, agent));
+    expect(findBlock(result.state.doc, "bq")).toBeUndefined();
+    expect(findBlock(result.state.doc, "lp1")).toBeDefined();
+  });
+
+  it("needs every block inside a container that is removed without a move", () => {
+    const state = stateOf(quoteDoc("bq"));
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [{ type: "remove_block", blockId: "bq" }], expectedBlocks: { bq: hashOf(state, "bq") } }, agent));
+    expect((error.details as { blockIds: string[] }).blockIds.sort()).toEqual(["bp", "li1", "li2", "list", "lp1", "lp2"]);
+  });
+
+  it("fails with too_large, naming the inside of the block, when the block and what is inside it need more hashes than expectedBlocks may hold", () => {
+    const children: Block[] = [];
+    for (let i = 0; i < agentLimits.expectedBlocks; i++) children.push({ id: `c${i}`, type: "paragraph", content: [{ text: "x" }] });
+    const state = stateOf({ blocks: [{ id: "big", type: "blockquote", children }] });
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [{ type: "remove_block", blockId: "big" }], expectedBlocks: { big: hashOf(state, "big") } }, agent));
+    expect(error.code).toBe("too_large");
+    expect(error.message).toContain("inside the removed block");
+  });
+});
+
 describe("patch: ops without a parentId", () => {
   it("need the top-level hash, as a null parentId does", () => {
     const state = stateOf();
