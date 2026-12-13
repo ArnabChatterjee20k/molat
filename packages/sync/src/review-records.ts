@@ -6,21 +6,20 @@
 import * as Y from "yjs";
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK } from "@molat/engine";
 import { canonicalJson, isMarkKey, markTypeOfKey, textsKey } from "./layout.ts";
-import { isPlainObject, reviewRunsPerRecord } from "./peer-json.ts";
+import { isPlainObject, reviewMarksKey, reviewRunsPerRecord } from "./peer-json.ts";
 import type { Attributes, DeltaOp, Segment } from "./segments.ts";
 
-/** Name of the top-level Y.Array of review mark records. */
-export const reviewMarksKey = "reviewMarks";
+export { reviewMarksKey };
 
 /** Mark types stored as records. Every other mark stays Y.Text formatting. */
 export const reviewMarkTypes: ReadonlySet<string> = new Set([COMMENT_MARK, INSERTION_MARK, DELETION_MARK]);
 
 /**
  * Caps on reading records, which come from peers: id runs per record (a writer splits longer
- * lists), records and runs read, and work spent applying them to one shared text. Past a cap the rest is
- * ignored, the same way on every replica.
+ * lists), records and runs read, and mark values put on the pieces of one shared text (the size
+ * of what reading it builds). Past a cap the rest is ignored, the same way on every replica.
  */
-export const reviewLimits = { runsPerRecord: reviewRunsPerRecord, records: 200_000, runs: 500_000, work: 2_000_000 } as const;
+export const reviewLimits = { runsPerRecord: reviewRunsPerRecord, records: 200_000, runs: 500_000, work: 200_000 } as const;
 
 /** Whether a formatting key stands for a review mark. */
 export function isReviewKey(key: string): boolean {
@@ -64,6 +63,8 @@ export interface Span {
   readonly order: number;
   readonly key: string;
   readonly value: unknown;
+  /** `value` as canonical JSON, once worked out. */
+  canonical?: string;
 }
 
 /** The records of a Y.Doc: their id runs by client, each list sorted by where it starts. */
@@ -112,15 +113,11 @@ export class ReviewIndex {
   /**
    * The attributes of the characters `[clock, clock + length)` written by `client`, given their
    * formatting: each review mark a record names for a character takes the last such record's value.
-   * Looks at every span of the client: for one-off lookups (`readContent` sweeps instead).
    */
   pieces(client: number, clock: number, length: number, formatting: Attributes, budget: { work: number }): Piece[] {
-    const covering: Span[] = [];
-    for (const span of this.byClient.get(client) ?? []) {
-      if (--budget.work < 0 || span.from >= clock + length) break;
-      if (span.to > clock) covering.push(span);
-    }
-    return applySpans(covering, clock, length, formatting, budget);
+    const spans = this.byClient.get(client);
+    const [pieces] = spans === undefined ? [] : sweep(spans, [{ from: clock, to: clock + length, formatting }], budget);
+    return pieces ?? [{ length, attributes: formatting }];
   }
 }
 
@@ -130,41 +127,151 @@ export interface Piece {
   readonly attributes: Attributes;
 }
 
-/** Splits `[clock, clock + length)` where `covering` spans start or end, and applies them in record order. */
-function applySpans(covering: Span[], clock: number, length: number, formatting: Attributes, budget: { work: number }): Piece[] {
-  if (covering.length === 0 || budget.work <= 0) return [{ length, attributes: formatting }];
-  const end = clock + length;
-  covering.sort((a, b) => a.order - b.order);
-  const cuts = new Set<number>([clock, end]);
-  for (const span of covering) {
-    if (span.from > clock) cuts.add(span.from);
-    if (span.to < end) cuts.add(span.to);
+/** A binary heap: `isBefore(a, b)` when `a` comes out first. */
+class Heap<T> {
+  private readonly items: T[] = [];
+  private readonly isBefore: (a: T, b: T) => boolean;
+
+  constructor(isBefore: (a: T, b: T) => boolean) {
+    this.isBefore = isBefore;
   }
-  const points = [...cuts].sort((a, b) => a - b);
-  const pieces: Piece[] = [];
-  for (let p = 0; p + 1 < points.length; p++) {
-    const from = points[p]!;
-    const to = points[p + 1]!;
-    let attributes: Record<string, unknown> | undefined;
-    for (const span of covering) {
-      if (--budget.work < 0) break;
-      if (span.from > from || span.to < to) continue;
-      attributes ??= { ...formatting };
-      if (span.value === null) delete attributes[span.key];
-      else attributes[span.key] = span.value;
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  peek(): T | undefined {
+    return this.items[0];
+  }
+
+  push(item: T): void {
+    const items = this.items;
+    let at = items.push(item) - 1;
+    while (at > 0) {
+      const parent = (at - 1) >> 1;
+      if (!this.isBefore(items[at]!, items[parent]!)) break;
+      [items[at], items[parent]] = [items[parent]!, items[at]!];
+      at = parent;
     }
-    const piece = attributes ?? formatting;
-    const last = pieces[pieces.length - 1];
-    if (last !== undefined && sameRecordAttributes(last.attributes, piece)) last.length += to - from;
-    else pieces.push({ length: to - from, attributes: piece });
   }
-  return pieces;
+
+  pop(): T | undefined {
+    const items = this.items;
+    const top = items[0];
+    const last = items.pop();
+    if (items.length === 0 || last === undefined) return top;
+    items[0] = last;
+    let at = 0;
+    for (;;) {
+      const left = 2 * at + 1;
+      const right = left + 1;
+      let first = at;
+      if (left < items.length && this.isBefore(items[left]!, items[first]!)) first = left;
+      if (right < items.length && this.isBefore(items[right]!, items[first]!)) first = right;
+      if (first === at) return top;
+      [items[at], items[first]] = [items[first]!, items[at]!];
+      at = first;
+    }
+  }
 }
 
-function sameRecordAttributes(a: Attributes, b: Attributes): boolean {
-  if (a === b) return true;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && canonicalJson(a[key]) === canonicalJson(b[key]));
+function canonicalOf(span: Span): string {
+  return (span.canonical ??= span.value === null ? "\u0000removed" : canonicalJson(span.value));
+}
+
+/** One client's ids `[from, to)` to read, with the formatting their characters have. */
+interface IdRange {
+  readonly from: number;
+  readonly to: number;
+  readonly formatting: Attributes;
+}
+
+/**
+ * The attributes of one client's `ranges` (sorted by `from`, not overlapping) under its `spans`
+ * (sorted by `from`): for each review mark key, the value of the latest record covering the
+ * character. One pass over both: each span enters and leaves two heaps once, and a piece's
+ * attributes are built only when a key's value changes. Undefined for a range no span covers.
+ */
+function sweep(spans: readonly Span[], ranges: readonly IdRange[], budget: { work: number }): (Piece[] | undefined)[] {
+  const result: (Piece[] | undefined)[] = new Array(ranges.length);
+  const ending = new Heap<Span>((a, b) => a.to < b.to);
+  const latest = new Map<string, Heap<Span>>();
+  // Each key's value now, as canonical JSON and as stored (null: the mark is removed).
+  const winners = new Map<string, string>();
+  const shown = new Map<string, unknown>();
+  const touched = new Set<string>();
+  let version = 0;
+  let next = 0;
+  const enter = (span: Span): void => {
+    ending.push(span);
+    let heap = latest.get(span.key);
+    if (heap === undefined) latest.set(span.key, (heap = new Heap<Span>((a, b) => a.order > b.order)));
+    heap.push(span);
+    touched.add(span.key);
+  };
+  /** Spans that start at or before `point` enter, those that end there leave; the winners follow. */
+  const settle = (point: number): void => {
+    while (next < spans.length && spans[next]!.from <= point) {
+      const span = spans[next++]!;
+      // Spans of ids in other texts, or between the ranges, end before this point.
+      if (span.to > point) enter(span);
+    }
+    while (ending.size > 0 && ending.peek()!.to <= point) touched.add(ending.pop()!.key);
+    for (const key of touched) {
+      const heap = latest.get(key)!;
+      while (heap.size > 0 && heap.peek()!.to <= point) heap.pop();
+      const top = heap.peek();
+      const now = top === undefined ? undefined : canonicalOf(top);
+      if (winners.get(key) === now) continue;
+      version++;
+      if (top === undefined) {
+        winners.delete(key);
+        shown.delete(key);
+      } else {
+        winners.set(key, now!);
+        shown.set(key, top.value);
+      }
+    }
+    touched.clear();
+  };
+  const attributesOf = (formatting: Attributes): Attributes => {
+    if (shown.size === 0) return formatting;
+    budget.work -= shown.size + 1;
+    const attributes: Record<string, unknown> = { ...formatting };
+    // Keys are review mark keys (see readRecord), never a name objects inherit.
+    for (const [key, value] of shown) {
+      if (value === null) delete attributes[key];
+      else attributes[key] = value;
+    }
+    return attributes;
+  };
+  for (let r = 0; r < ranges.length && budget.work > 0; r++) {
+    const { from, to, formatting } = ranges[r]!;
+    settle(from);
+    if (shown.size === 0 && (next >= spans.length || spans[next]!.from >= to)) continue;
+    const pieces: Piece[] = [];
+    let point = from;
+    let builtAt = -1;
+    let attributes = formatting;
+    while (point < to) {
+      if (budget.work <= 0) {
+        pieces.push({ length: to - point, attributes: formatting });
+        break;
+      }
+      const stop = Math.min(next < spans.length ? spans[next]!.from : to, ending.size > 0 ? ending.peek()!.to : to, to);
+      if (builtAt !== version) {
+        attributes = attributesOf(formatting);
+        builtAt = version;
+      }
+      const last = pieces[pieces.length - 1];
+      if (last !== undefined && last.attributes === attributes) last.length += stop - point;
+      else pieces.push({ length: stop - point, attributes });
+      point = stop;
+      settle(point);
+    }
+    result[r] = pieces;
+  }
+  return result;
 }
 
 /** One insert of a Y.Text's content with the attributes its characters show. */
@@ -193,8 +300,7 @@ export function readContent(text: Y.Text, index: ReviewIndex): ContentInsert[] {
     items.push({ item, attributes: (current ??= Object.fromEntries(formatting)) });
   }
 
-  // 2. The records on them: per client, items and spans both in clock order, so each span is
-  // picked up once and dropped once it ends (ids of one client never overlap).
+  // 2. The records on them, one sweep per client over its items and spans in clock order.
   const pieces: (Piece[] | undefined)[] = new Array(items.length);
   if (!index.isEmpty) {
     const byClient = new Map<number, number[]>();
@@ -206,24 +312,12 @@ export function readContent(text: Y.Text, index: ReviewIndex): ContentInsert[] {
     });
     const budget = { work: reviewLimits.work };
     for (const [client, order] of byClient) {
-      const spans = index.spansOf(client)!;
+      // Ids of one client never overlap, so in clock order the items are disjoint ranges.
       order.sort((a, b) => items[a]!.item.id.clock - items[b]!.item.id.clock);
-      let next = 0;
-      let active: Span[] = [];
-      for (const i of order) {
-        if (budget.work <= 0) break;
-        const { item, attributes } = items[i]!;
-        const from = item.id.clock;
-        const to = from + item.length;
-        while (next < spans.length && spans[next]!.from < to) {
-          const span = spans[next++]!;
-          // Spans of ids in other texts end before this item, or start after it.
-          if (span.to > from) active.push(span);
-        }
-        budget.work -= active.length + 1;
-        active = active.filter((span) => span.to > from);
-        if (active.length > 0) pieces[i] = applySpans([...active], from, item.length, attributes, budget);
-      }
+      const ranges = order.map((i) => ({ from: items[i]!.item.id.clock, to: items[i]!.item.id.clock + items[i]!.item.length, formatting: items[i]!.attributes }));
+      sweep(index.spansOf(client)!, ranges, budget).forEach((found, k) => {
+        if (found !== undefined) pieces[order[k]!] = found;
+      });
     }
   }
 

@@ -129,10 +129,11 @@ getArray("reviewMarks"): one record per element
 - Text a peer types concurrently has ids no record names, so it gets no review mark it wasn't
   typed with. Text typed inside commented text keeps its comment when the text around it is
   deleted. An accepted or rejected suggestion stays resolved.
-- Reading: one walk of a shared text, looking each item up in an index of record runs by client.
-  Records come from peers: malformed ones are skipped, and reading stops after 200,000 records or
-  500,000 runs, and spends at most 2,000,000 steps applying them to one shared text, the same on
-  every replica.
+- Reading: one walk of a shared text, then per client one sweep over its items and its record
+  runs in clock order (each run enters and leaves a heap once), building a piece's attributes only
+  where a mark's value changes. Records come from peers: malformed ones are skipped, reading stops
+  after 200,000 records or 500,000 runs, and at most 200,000 mark values are put on one shared
+  text's pieces; past that the rest show their formatting only, the same on every replica.
 - Records of deleted text stay in the array (deleted characters never come back: undo inserts
   new ones).
 

@@ -17,6 +17,9 @@ export const jsonLimits = { depth: 64, nodes: 10_000, maxUpdateBytes: 512 * 1024
 /** Id runs in one review mark record (review-records.ts); a writer splits longer lists. */
 export const reviewRunsPerRecord = 1000;
 
+/** Name of the top-level Y.Array of review mark records (review-records.ts). */
+export const reviewMarksKey = "reviewMarks";
+
 /** Whether `value` is a plain object: made by a literal or JSON.parse, not a class instance. */
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
@@ -259,7 +262,7 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   if (byClient === undefined) return false;
   if (hasEmptyDeleteRange(deletes)) return false;
   if (check.doc !== undefined && !(isFullyIntegrable(structs, byClient, check.doc) && deletesKnownClocks(deletes, byClient, check.doc))) return false;
-  const isUnderRoot = rootPlacement(byClient, check.doc);
+  const rootOf = rootPlacement(byClient, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
   // an atom embed `{ type, attrs, extra }` adds two levels and four values.
   const maxDepth = jsonLimits.depth + 2;
@@ -269,7 +272,7 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     // The binding never writes subdocuments, and their options are JSON too.
     if (content instanceof Y.ContentDoc) return false;
     if (content instanceof Y.ContentType) {
-      if (!isUnderRoot(struct)) return false;
+      if (rootOf(struct) === null) return false;
       continue;
     }
     const values =
@@ -284,12 +287,15 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     // attrs and extra, each with its own budget of `nodes` (as in the engine): two budgets, plus the
     // values of the wrappers (a mark value and its extra object: 2; an embed with type, attrs and
     // extra: 4). Block attrs and extra are separate entries with one budget each. A review mark
-    // record `{ key, value, runs }` holds a mark value one level down, and its id runs.
+    // record `{ key, value, runs }`, only in the `reviewMarks` array, holds a mark value one level
+    // down (as a format value's budget), plus its id runs.
+    const isRecord = content instanceof Y.ContentAny && rootOf(struct) === reviewMarksKey;
     const wrapping =
       content instanceof Y.ContentEmbed ? 2 * jsonLimits.nodes + 4
       : content instanceof Y.ContentFormat ? 2 * jsonLimits.nodes + 3
-      : 2 * jsonLimits.nodes + 7 + 3 * reviewRunsPerRecord;
-    const depth = isAttrs ? maxDepth + 1 : maxDepth;
+      : isRecord ? 2 * jsonLimits.nodes + 7 + 3 * reviewRunsPerRecord
+      : jsonLimits.nodes + 3;
+    const depth = isRecord ? maxDepth + 1 : maxDepth;
     for (const value of values) if (!isAcceptable(value, { nodes: wrapping }, depth, isAttrs)) return false;
   }
   return true;
@@ -413,14 +419,15 @@ function isFullyIntegrable(structs: readonly Struct[], byClient: ReadonlyMap<num
 }
 
 /**
- * Tells whether a decoded item's parent is a root type. Yjs writes the parent only for an item
+ * Tells which root type a decoded item's parent is: its name ("" when the name can't be told),
+ * or null when the parent is not a root. Yjs writes the parent only for an item
  * with no neighbour; otherwise the item shares its neighbour's parent, so this follows neighbours
  * the way Yjs resolves them: from `doc` when it already has that clock (Yjs skips the update's
  * copy), else from the update, but only while `doc` holds no pending structs. An item it can't
  * place counts as not under a root. Each struct is
  * visited once over all calls, so the total work is linear.
  */
-function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc | undefined): (item: Y.Item) => boolean {
+function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc | undefined): (item: Y.Item) => string | null {
   const find = (id: Y.ID): Struct | undefined => {
     // Without the document, a struct in the update may be one the receiver already has in
     // another form, so a neighbour can't be placed at all.
@@ -435,11 +442,16 @@ function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.
     const inUpdate = byClient.get(id.client);
     return inUpdate === undefined ? undefined : structAt(inUpdate, id.clock);
   };
-  const known = new Map<Struct, boolean>();
+  const known = new Map<Struct, string | null>();
+  let rootNames: Map<Y.AbstractType<unknown>, string> | undefined;
+  const nameOf = (root: Y.AbstractType<unknown>): string => {
+    rootNames ??= new Map([...(doc?.share ?? new Map<string, Y.AbstractType<unknown>>())].map(([name, type]) => [type, name]));
+    return rootNames.get(root) ?? "";
+  };
   return (item) => {
     const path = new Set<Struct>();
     let current: Struct | undefined = item;
-    let isRoot = false;
+    let isRoot: string | null = null;
     for (;;) {
       if (current === undefined || path.has(current)) break;
       const seen = known.get(current);
@@ -449,18 +461,18 @@ function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.
       }
       // A neighbour that was deleted and collected: Yjs drops the item instead of placing it.
       if (current instanceof Y.GC) {
-        isRoot = true;
+        isRoot = "";
         break;
       }
       if (!(current instanceof Y.Item)) break;
       path.add(current);
       const parent: unknown = current.parent;
       if (typeof parent === "string") {
-        isRoot = true;
+        isRoot = parent;
         break;
       }
       if (parent instanceof Y.AbstractType) {
-        isRoot = parent._item === null;
+        isRoot = parent._item === null ? nameOf(parent) : null;
         break;
       }
       if (parent instanceof Y.ID) break;

@@ -269,8 +269,15 @@ describe("review mark records from peers", () => {
     const writer = new Y.Doc();
     writer.clientID = 5;
     const runs = Array.from({ length: reviewLimits.runsPerRecord }, (_, i) => [7, i * 2, 1]).flat();
-    reviewMarksOf(writer).push([{ key: markKey(insertion("s", ann), encoding), value: { suggestion: "s", author: { kind: "user", id: "ann" } }, runs }]);
+    // Full runs and a value near a mark value's own budget: more than any other value may hold.
+    const pad = Array.from({ length: 7100 }, (_, i) => i);
+    const record = { key: markKey(insertion("s", ann), encoding), value: { suggestion: "s", author: { kind: "user", id: "ann" }, pad }, runs };
+    reviewMarksOf(writer).push([record]);
     expect(isSafePeerUpdate(Y.encodeStateAsUpdate(writer))).toBe(true);
+    // The room for runs is the records' own: the same value anywhere else is held to the usual cap.
+    const elsewhere = new Y.Doc();
+    elsewhere.getArray("other").push([record]);
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(elsewhere))).toBe(false);
   });
 
   it("malformed records are skipped, the same by every reader", () => {
@@ -320,6 +327,7 @@ describe("review mark records from peers", () => {
       records.push({ key: commentKey(`t${r % 40}`), value: r % 3 === 0 ? null : { thread: `t${r % 40}` }, runs });
     }
     reviewMarksOf(ydoc).push(records);
+    // The first read is also the warm-up for the timed ones.
     expect([...textBlocks(readDoc(ydoc, schema))][0]!.content!.map((inline) => (isTextRun(inline) ? inline.text : "")).join("")).toBe(text);
     const { ms } = timeFastest(() => readDoc(ydoc, schema));
     expect(ms).toBeLessThan(timeBudgetMs());
