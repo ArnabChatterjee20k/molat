@@ -12,8 +12,10 @@ import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
 import type { Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { checkSelectionIn, selectionsEqual } from "./selection.ts";
-import { addOperation, applyTransaction, createState, finishDraft, startDraft } from "./state.ts";
-import type { AppliedTransaction, Draft, EditorState } from "./state.ts";
+import { INSERTION_MARK, DELETION_MARK } from "./review.ts";
+import { addEdit, applyTransaction, createState, finishDraft, startDraft } from "./state.ts";
+import type { AppliedTransaction, Draft, EditorState, SuggestionMode, SuggestionRun } from "./state.ts";
+import { createSuggestionMode, directCommands, isSameActor, runAfter } from "./suggest.ts";
 
 export interface EditorOptions {
   readonly schema?: Schema;
@@ -56,6 +58,26 @@ export function createEditor(options: EditorOptions = {}): Editor {
   // Changes committed but not yet heard by every listener, in commit order.
   const undelivered: EditorChange[] = [];
   let isDelivering = false;
+  // Suggestion mode: while on, this editor's own edits become suggestions. `typingRun` is where typed
+  // text carries on the suggestion just made; it holds only while the document is still the one it ended in.
+  let isSuggesting = false;
+  let typingRun: { readonly run: SuggestionRun; readonly doc: Doc } | null = null;
+
+  /** The suggestion mode for one transaction by `editedBy`, or undefined when its edits stay direct. */
+  function modeFor(editedBy: Actor): SuggestionMode | undefined {
+    if (!isSuggesting || !isSameActor(editedBy, actor)) return undefined;
+    return createSuggestionMode(actor, typingRun && typingRun.doc === state.doc ? typingRun.run : null);
+  }
+
+  /** Remembers where typing carries on after a transaction made in `mode`. */
+  function keepTypingRun(mode: SuggestionMode | undefined, doc: Doc): void {
+    const run = mode ? runAfter(mode) : null;
+    typingRun = run ? { run, doc } : null;
+  }
+
+  function hasReviewMarks(): boolean {
+    return state.schema.marks.has(INSERTION_MARK) && state.schema.marks.has(DELETION_MARK);
+  }
 
   /**
    * Commits a change and tells listeners. A change committed by a listener is applied at once but
@@ -96,11 +118,12 @@ export function createEditor(options: EditorOptions = {}): Editor {
    * Runs a custom block's command against the current state; `dryRun` leaves history alone. With
    * `before`, the command sees the doc after those ops, and both go in as one transaction.
    */
-  function runBlockCommand(command: BlockCommand, name: string, args: Readonly<Record<string, unknown>> | undefined, dryRun: boolean, before?: RunOptions["before"]) {
+  function runBlockCommand(command: BlockCommand, name: string, args: Readonly<Record<string, unknown>> | undefined, dryRun: boolean, before?: RunOptions["before"], mode?: SuggestionMode) {
     const current = state;
     // With `before`, one draft holds those ops and then the command's: the command reads the doc between.
     const draft = before === undefined ? null : startDraft(current, actor);
     if (draft) {
+      if (mode) draft.suggest = mode;
       const applied = applyBefore(draft, before);
       if (!applied.ok) return applied;
     }
@@ -124,7 +147,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
     try {
       if (!draft) {
         const transaction: Transaction = { ops: edit.value.ops, actor, ...(edit.value.selectionAfter ? { selectionAfter: edit.value.selectionAfter } : {}) };
-        return applyTransaction(current, transaction, { time: now(), dryRun });
+        return applyTransaction(current, transaction, { time: now(), dryRun, ...(mode ? { suggesting: mode } : {}) });
       }
       return finishWith(draft, edit.value.ops, edit.value.selectionAfter, dryRun);
     } catch (error) {
@@ -137,7 +160,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
   function finishWith(draft: Draft, ops: unknown, selectionAfter: Selection | undefined, dryRun: boolean) {
     if (!Array.isArray(ops)) return fail("invalid_transaction", "A transaction is { ops, actor }.", "Pass an object with an ops array and an actor.");
     for (let i = 0; i < ops.length; i++) {
-      const result = addOperation(draft, ops[i]);
+      const result = addEdit(draft, ops[i]);
       if (!result.ok) return { ok: false as const, error: { ...result.error, details: { ...result.error.details, opIndex: i } } };
     }
     if (selectionAfter) {
@@ -151,28 +174,51 @@ export function createEditor(options: EditorOptions = {}): Editor {
   function run(name: string, args?: Readonly<Record<string, unknown>>, options?: RunOptions): Result {
     const previous = state;
     const before = options?.before;
+    if (name === "setSuggesting") return setSuggesting(args?.on);
+    const mode = directCommands.has(name) ? undefined : modeFor(actor);
     const custom = customCommands.get(name);
     if (custom) {
-      const result = runBlockCommand(custom, name, args, false, before);
+      const result = runBlockCommand(custom, name, args, false, before, mode);
       if (!result.ok) return result;
+      keepTypingRun(mode, result.value.state.doc);
       commit(previous, result.value);
       return ok();
     }
-    const result = runCommand(previous, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}) });
+    const result = runCommand(previous, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(mode ? { suggesting: mode } : {}) });
     if (!result.ok) {
       if (result.error.code === "undo_conflict" || result.error.code === "redo_conflict") {
         state = discardHistoryStep(state, actor, result.error.code === "undo_conflict" ? "undo" : "redo");
       }
       return result;
     }
+    keepTypingRun(mode, result.value.state.doc);
+    commit(previous, result.value);
+    return ok();
+  }
+
+  /** Turns suggestion mode on or off; listeners hear it as a change with no edit, so a toolbar can follow. */
+  function setSuggesting(on: unknown): Result {
+    if (typeof on !== "boolean") return fail("invalid_arguments", "setSuggesting: on must be true or false.", "Pass { on: true } or { on: false }.");
+    if (on && !hasReviewMarks()) {
+      return fail("suggestion_unsupported", "This schema has no insertion and deletion marks, so suggestion mode has nothing to suggest with.", "Use a schema that includes the review marks (the default schema does).");
+    }
+    if (on === isSuggesting) return ok();
+    isSuggesting = on;
+    typingRun = null;
+    const previous = state;
+    const result = applyTransaction(previous, { ops: [], actor, addToHistory: false }, { time: now() });
+    if (!result.ok) return result;
     commit(previous, result.value);
     return ok();
   }
 
   function applyFrom(origin: "local" | "remote", transaction: Transaction): Result<Transaction> {
     const previous = state;
-    const result = applyTransaction(previous, transaction, { time: now(), origin });
+    // Only a local transaction by this editor's own actor is rewritten; a peer's never is.
+    const mode = origin === "local" && typeof transaction === "object" && transaction !== null && typeof transaction.actor === "object" && transaction.actor !== null ? modeFor(transaction.actor) : undefined;
+    const result = applyTransaction(previous, transaction, { time: now(), origin, ...(mode ? { suggesting: mode } : {}) });
     if (!result.ok) return result;
+    keepTypingRun(mode, result.value.state.doc);
     commit(previous, result.value);
     return ok(result.value.transaction);
   }
@@ -199,11 +245,14 @@ export function createEditor(options: EditorOptions = {}): Editor {
       return run(name, args[0] as Readonly<Record<string, unknown>> | undefined);
     },
     can(name: string, args?: Readonly<Record<string, unknown>>) {
+      if (name === "setSuggesting") return typeof args?.on === "boolean" && (!args.on || hasReviewMarks());
+      const mode = directCommands.has(name) ? undefined : modeFor(actor);
       const custom = customCommands.get(name);
-      if (custom) return runBlockCommand(custom, name, args, true).ok;
-      return canRunCommand(state, name, args, actor);
+      if (custom) return runBlockCommand(custom, name, args, true, undefined, mode).ok;
+      return canRunCommand(state, name, args, actor, mode);
     },
     isActive(name: string, attrs?: Attrs) {
+      if (name === "suggesting") return isSuggesting;
       return isActive(state, name, attrs);
     },
     activeMarks(): readonly Mark[] {
