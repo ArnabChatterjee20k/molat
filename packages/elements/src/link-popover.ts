@@ -5,7 +5,7 @@ import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts"
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
-import { focusText } from "./shown-views.ts";
+import { focusText, isInText, screenRectOf, textHasFocus } from "./shown-views.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -100,6 +100,13 @@ export class MolatLinkPopover extends EditorElement {
   /** The href of the link the caret was in when the popover opened; a change applies to that whole link. */
   #caretLinkHref: string | null = null;
   readonly #errorId = uniqueId("molat-link-error");
+  /** "preview" is the small card shown while the caret rests in a link: it never takes focus. */
+  #mode: "edit" | "preview" = "edit";
+  /** The selection the person closed the preview over, so it stays closed until the selection moves. */
+  #dismissedOver: string | null = null;
+  #stopWatchingFocus: (() => void) | null = null;
+  /** Whether a pointer press that started in the text is still going on. */
+  #isPressingText = false;
 
   readonly #anchor = selectionAnchor(() => this.controller);
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
@@ -108,32 +115,61 @@ export class MolatLinkPopover extends EditorElement {
     content: HTMLElement;
     input: HTMLInputElement;
     open: HTMLAnchorElement;
+    edit: HTMLButtonElement;
+    url: HTMLElement;
     error: HTMLElement;
   };
 
-  /** Whether the popover is open. */
+  /** Whether the popover is open for editing (the caret preview doesn't count). */
   get isEditing(): boolean {
-    return this.#parts?.popover.open ?? false;
+    return (this.#parts?.popover.open ?? false) && this.#mode === "edit";
+  }
+
+  /**
+   * Moves focus into the link preview, when it is showing: the Open link button, else Edit.
+   * Returns whether it did. Escape then closes the preview and gives the text focus back.
+   */
+  focusFloatingMenu(): boolean {
+    if (!this.#parts?.popover.open || this.#mode !== "preview") return false;
+    const { content, open, edit } = this.#parts;
+    markInstant(content, true);
+    (open.hidden ? edit : open).focus();
+    return true;
   }
 
   /** Opens the popover for the selection's link, or for a new one. */
   edit(): void {
     const controller = this.controller;
     if (!controller || !this.#parts) return;
-    const { popover, content, input, open } = this.#parts;
+    const { popover, content, input } = this.#parts;
+    const wasPreview = popover.open && this.#mode === "preview";
+    this.#mode = "edit";
+    content.dataset["mode"] = "edit";
+    content.setAttribute("aria-label", "Link");
+    content.removeAttribute("initial-focus");
+    this.#showLink(controller);
+    this.#showError(null);
+    markInstant(content);
+    void popover.api.open({ anchor: this.#anchor });
+    // Already open as the preview, which didn't take focus, so opening doesn't focus the field: it gets it now.
+    if (wasPreview) input.focus();
+  }
+
+  /** Fills the popover from the link at the selection. */
+  #showLink(controller: EditorController): { href: string | null; target: Selection | null } {
+    const { content, input, open, url } = this.#parts;
     const { href, target } = currentLink(controller);
     this.#hadLink = href !== null;
     this.#caretLinkHref = target !== null ? href : null;
     input.value = href ?? "";
-    this.#showError(null);
+    url.textContent = href ?? "";
     content.toggleAttribute("data-has-link", this.#hadLink);
     // A link someone pasted or an agent wrote may not be safe to open.
     const safeHref = href === null ? null : normalizeHref(href);
     if (safeHref) open.href = safeHref;
     else open.removeAttribute("href");
     open.hidden = !safeHref;
-    markInstant(content);
-    void popover.api.open({ anchor: this.#anchor });
+    return { href, target };
   }
 
   protected build(): void {
@@ -142,10 +178,12 @@ export class MolatLinkPopover extends EditorElement {
         <ui-popover-content class="molat-popup molat-link-popover-content" aria-label="Link"
           side="bottom" side-offset="8" collision-padding="8" final-focus="none">
           <form class="molat-link-form" novalidate>
+            <span class="molat-link-url" data-slot="url"></span>
             <input name="href" type="text" inputmode="url" class="molat-link-input" aria-label="Link address"
               placeholder="Paste or type a link" autocomplete="off" autocapitalize="off" spellcheck="false" />
             <button type="submit" class="molat-button" aria-label="Apply link">${icons.check}</button>
             <a class="molat-button" data-action="open" target="_blank" rel="noopener noreferrer" aria-label="Open link">${icons.openLink}</a>
+            <button type="button" class="molat-button" data-action="edit" aria-label="Edit link">${icons.edit}</button>
             <button type="button" class="molat-button" data-action="remove" aria-label="Remove link">${icons.removeLink}</button>
           </form>
           <p class="molat-link-error" id="${this.#errorId}" hidden></p>
@@ -157,6 +195,8 @@ export class MolatLinkPopover extends EditorElement {
       content: this.querySelector("ui-popover-content")!,
       input: this.querySelector("input")!,
       open: this.querySelector('a[data-action="open"]')!,
+      edit: this.querySelector('button[data-action="edit"]')!,
+      url: this.querySelector(".molat-link-url")!,
       error: this.querySelector(".molat-link-error")!,
     };
     this.querySelector("form")!.addEventListener("submit", (event) => {
@@ -165,15 +205,70 @@ export class MolatLinkPopover extends EditorElement {
     });
     this.#parts.input.addEventListener("input", () => this.#showError(null));
     this.querySelector('button[data-action="remove"]')!.addEventListener("click", () => this.#remove());
+    this.#parts.edit.addEventListener("click", () => this.edit());
+    // Pressing a control in the preview keeps focus, and so the selection, in the text.
+    this.#parts.content.addEventListener("mousedown", (event) => {
+      if (this.#mode === "preview" && (event.target as Element).closest("button, a")) event.preventDefault();
+    });
+    this.#parts.content.dataset["mode"] = "edit";
     this.#parts.popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
+      // A press in the text is the person placing the caret, not leaving the preview: it follows the caret.
+      if (!value && reason === "outside-press" && this.#mode === "preview" && this.#isPressingText) {
+        event.preventDefault();
+        return;
+      }
       if (value || reason === "imperative") return;
       markInstant(this.#parts.content);
-      if (reason === "escape-key" && this.controller) focusText(this.controller);
+      if (reason === "escape-key" && this.controller) {
+        this.#dismissedOver = JSON.stringify(this.controller.selection);
+        focusText(this.controller);
+      }
     });
   }
 
-  protected update(_controller: EditorController): void {}
+  protected update(controller: EditorController): void {
+    this.#stopWatchingFocus ??= watchFocus(
+      this.ownerDocument,
+      () => this.controller && this.#placePreview(this.controller),
+      (target) => {
+        this.#isPressingText = this.controller !== null && isInText(this.controller, target);
+      },
+    );
+    this.#placePreview(controller);
+  }
+
+  protected override release(): void {
+    this.#stopWatchingFocus?.();
+    this.#stopWatchingFocus = null;
+  }
+
+  /** Shows the preview while the text has focus and the caret is in a link, and hides it when either stops being true. */
+  #placePreview(controller: EditorController): void {
+    const { popover, content } = this.#parts;
+    if (popover.open && this.#mode === "edit") return;
+    const selection = controller.selection;
+    const key = JSON.stringify(selection);
+    if (this.#dismissedOver !== null && this.#dismissedOver !== key) this.#dismissedOver = null;
+    const link = isRangeSelection(selection) ? null : currentLink(controller);
+    const hasFocus = textHasFocus(controller) || content.contains(content.ownerDocument.activeElement);
+    const shows = link?.target != null && this.#dismissedOver === null && hasFocus && screenRectOf(controller, selection) !== null;
+    if (!shows) {
+      if (popover.open) {
+        markInstant(content);
+        popover.api.close();
+      }
+      return;
+    }
+    this.#mode = "preview";
+    content.dataset["mode"] = "preview";
+    content.setAttribute("aria-label", "Link preview");
+    // Opens beside the caret without taking focus from the text.
+    content.setAttribute("initial-focus", "none");
+    this.#showLink(controller);
+    if (!popover.open) markInstant(content);
+    void popover.api.open({ anchor: this.#anchor });
+  }
 
   #apply(): void {
     const controller = this.controller;
@@ -232,6 +327,7 @@ export class MolatLinkPopover extends EditorElement {
   }
 
   #finish(controller: EditorController): void {
+    this.#dismissedOver = JSON.stringify(controller.selection);
     markInstant(this.#parts.content);
     this.#parts.popover.api.close();
     focusText(controller);
@@ -249,6 +345,22 @@ export class MolatLinkPopover extends EditorElement {
       input.removeAttribute("aria-describedby");
     }
   }
+}
+
+/** Calls `onChange` whenever focus moves on the page, once the move has settled, and `onPress` with each pointer press's target (null once it ends). */
+function watchFocus(document: Document, onChange: () => void, onPress: (target: Node | null) => void): () => void {
+  const events = new AbortController();
+  const options = { signal: events.signal, capture: true };
+  // On the window, which ui-sdk's outside-press check may run on before the document sees the press.
+  const top: EventTarget = document.defaultView ?? document;
+  top.addEventListener("pointerdown", (event) => onPress(event.target as Node | null), options);
+  // Cleared after the click that follows, which is when the popover decides.
+  const release = () => setTimeout(() => onPress(null));
+  top.addEventListener("pointerup", release, options);
+  top.addEventListener("pointercancel", release, options);
+  document.addEventListener("focusin", onChange, { signal: events.signal });
+  document.addEventListener("focusout", () => queueMicrotask(onChange), { signal: events.signal });
+  return () => events.abort();
 }
 
 /**

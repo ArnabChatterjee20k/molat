@@ -147,3 +147,110 @@ test("undo in a pane takes back only that pane's edits", async ({ page }) => {
   // Ben's undo had nothing of Ana's to take back, and Ana's undone text stays undone.
   await expect(a.block("start")).toHaveText("Start writing here: ");
 });
+
+/** Puts the caret `offset` characters into the link in pane A's intro paragraph, with the text focused. */
+async function caretInLink(page: Page, offset: number): Promise<void> {
+  await page.evaluate((offset) => {
+    const editor = window.molatDemo.a;
+    const intro = editor.doc.blocks.find((block) => block.id === "intro")!;
+    let start = 0;
+    for (const inline of intro.content ?? []) {
+      if ("text" in inline && inline.marks?.some((mark) => mark.type === "link")) break;
+      start += "text" in inline ? inline.text.length : 1;
+    }
+    (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
+    const point = { blockId: "intro", offset: start + offset };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: point, head: point } });
+  }, offset);
+}
+
+const focusIsIn = (page: Page, selector: string) => page.evaluate((selector) => !!document.activeElement?.closest(selector), selector);
+
+test("Alt+F10 moves focus into the bubble menu, arrows move between buttons, Escape returns with the selection intact", async ({ page }) => {
+  await pane(page, "a").select("title", 0);
+  await expect(page.getByRole("toolbar", { name: "Text formatting" })).toBeVisible();
+  const selection = await page.evaluate(() => window.molatDemo.a.selection);
+
+  await page.keyboard.press("Alt+F10");
+  await expect.poll(() => focusIsIn(page, ".molat-bubble-menu-content")).toBe(true);
+  const first = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+  await page.keyboard.press("ArrowRight");
+  const second = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+  expect(second).not.toBe(first);
+  expect(await focusIsIn(page, ".molat-bubble-menu-content")).toBe(true);
+
+  await page.keyboard.press("Escape");
+  await expect.poll(() => focusIsIn(page, "#pane-a .molat-editor-surface")).toBe(true);
+  expect(await page.evaluate(() => window.molatDemo.a.selection)).toEqual(selection);
+});
+
+test("a button pressed from the bubble menu with the keyboard keeps the selection", async ({ page }) => {
+  await pane(page, "a").select("title", 0);
+  await expect(page.getByRole("toolbar", { name: "Text formatting" })).toBeVisible();
+  const selection = await page.evaluate(() => window.molatDemo.a.selection);
+  await page.keyboard.press("Alt+F10");
+  await expect.poll(() => focusIsIn(page, ".molat-bubble-menu-content")).toBe(true);
+  await page.keyboard.press("Space");
+  await expect(pane(page, "a").block("title").locator("strong, b")).toHaveText("Welcome to Molat");
+  expect(await page.evaluate(() => window.molatDemo.a.selection)).toEqual(selection);
+});
+
+test("the link preview opens when the caret enters a link without taking focus, and hides when it leaves", async ({ page }) => {
+  const preview = page.locator('.molat-link-popover-content[data-mode="preview"]');
+  await caretInLink(page, 2);
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText("https://example.com");
+  expect(await focusIsIn(page, "#pane-a .molat-editor-surface")).toBe(true);
+
+  await pane(page, "a").select("title", 0);
+  await page.keyboard.press("ArrowLeft");
+  await expect(preview).toBeHidden();
+});
+
+test("Alt+F10 reaches the link preview, Escape closes it back to the text, and Remove unlinks", async ({ page }) => {
+  const preview = page.locator('.molat-link-popover-content[data-mode="preview"]');
+  await caretInLink(page, 2);
+  await expect(preview).toBeVisible();
+
+  await page.keyboard.press("Alt+F10");
+  await expect.poll(() => focusIsIn(page, ".molat-link-popover-content")).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(preview).toBeHidden();
+  expect(await focusIsIn(page, "#pane-a .molat-editor-surface")).toBe(true);
+
+  await caretInLink(page, 3);
+  await expect(preview).toBeVisible();
+  await preview.getByRole("button", { name: "Remove link" }).click();
+  await expect(pane(page, "a").block("intro").locator("a")).toHaveCount(0);
+  await expect(preview).toBeHidden();
+});
+
+test("Mod+K with the caret in a link focuses the address field, and Escape returns to the text", async ({ page }) => {
+  await caretInLink(page, 2);
+  await expect(page.locator('.molat-link-popover-content[data-mode="preview"]')).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByRole("textbox", { name: "Link address" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => focusIsIn(page, "#pane-a .molat-editor-surface")).toBe(true);
+});
+
+test("clicking inside the link again keeps the preview open", async ({ page }) => {
+  const preview = page.locator('.molat-link-popover-content[data-mode="preview"]');
+  const link = pane(page, "a").block("intro").locator("a");
+  await link.click({ position: { x: 4, y: 6 } });
+  await expect(preview).toBeVisible();
+  // Count every close of pane A's link popover from here on.
+  await page.evaluate(() => {
+    const closes: string[] = [];
+    (window as unknown as { linkCloses: string[] }).linkCloses = closes;
+    document.querySelector("#pane-a-links ui-popover")!.addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (!value && !event.defaultPrevented) closes.push(String(reason));
+    });
+  });
+  await link.click({ position: { x: 14, y: 6 } });
+  await link.click({ position: { x: 14, y: 6 } });
+  await page.waitForTimeout(400);
+  expect(await page.evaluate(() => (window as unknown as { linkCloses: string[] }).linkCloses)).toEqual([]);
+  await expect(preview).toBeVisible();
+});
