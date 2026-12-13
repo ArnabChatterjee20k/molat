@@ -120,14 +120,15 @@ function withoutUndefined(kind: Actor["kind"], id: string, model: string | undef
 /** The mark of kind `type` that suffix text stands for, or null when it is not valid for that kind. */
 export function readReviewMeta(type: string, meta: string): Mark | null {
   if (type === COMMENT_MARK) {
-    const found = /^t:([A-Za-z0-9_-]+)$/.exec(meta);
-    return found && isReviewId(found[1]) ? mark(COMMENT_MARK, { thread: found[1] }) : null;
+    const thread = /^t:([A-Za-z0-9_-]+)$/.exec(meta)?.[1];
+    return isReviewId(thread) ? mark(COMMENT_MARK, { thread }) : null;
   }
   const found = /^s:([A-Za-z0-9_-]+) a:(.+)$/.exec(meta);
-  if (!found || !isReviewId(found[1])) return null;
+  const suggestion = found?.[1];
+  if (!found || !isReviewId(suggestion)) return null;
   const author = readAuthor(found[2]!);
   // The author is a plain object of strings, which is a JSON value.
-  return author ? mark(type, { suggestion: found[1], author: author as unknown as Record<string, string> }) : null;
+  return author ? mark(type, { suggestion, author: author as unknown as Record<string, string> }) : null;
 }
 
 /** A function that gives the first index at or after `from` where `needle` occurs, or -1. `from` must never go down between calls, which keeps all calls on one text linear. */
