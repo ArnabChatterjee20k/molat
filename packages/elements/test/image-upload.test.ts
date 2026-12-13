@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { imageFileMessages, imageFileProblem, maxImageFileBytes, uploadImage, type ImageUploader } from "../src/image-upload.ts";
+import { imageFileMessages, imageFileProblem, maxImageFileBytes, readLinkedImageSize, uploadImage, type ImageUploader } from "../src/image-upload.ts";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const png = (name = "cat.png") => new File([new Uint8Array(8)], name, { type: "image/png" });
 
@@ -58,5 +61,71 @@ describe("uploadImage", () => {
     });
     expect(await uploadImage(refuse({ name: "BackendError", kind: "too-large" }), "d", png())).toEqual({ ok: false, message: imageFileMessages.tooLarge });
     expect(await uploadImage(refuse(new Error("boom")), "d", png())).toEqual({ ok: false, message: imageFileMessages.failed });
+  });
+});
+
+/** A stand-in for `Image` that loads only when a test says so. */
+class FakeImage {
+  static readonly made: FakeImage[] = [];
+  onload: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  crossOrigin: string | null = null;
+  referrerPolicy = "";
+  naturalWidth = 0;
+  naturalHeight = 0;
+  readonly requested: string[] = [];
+  constructor() {
+    FakeImage.made.push(this);
+  }
+  set src(value: string) {
+    this.requested.push(value);
+  }
+}
+
+describe("readLinkedImageSize", () => {
+  const stubImage = () => {
+    FakeImage.made.length = 0;
+    vi.stubGlobal("Image", FakeImage);
+  };
+
+  test("loads the address without credentials or a referrer and returns its natural size", async () => {
+    stubImage();
+    const size = readLinkedImageSize("https://example.com/cat.png");
+    const image = FakeImage.made[0]!;
+    expect(image.requested).toEqual(["https://example.com/cat.png"]);
+    expect(image.crossOrigin).toBe("anonymous");
+    expect(image.referrerPolicy).toBe("no-referrer");
+    image.naturalWidth = 300;
+    image.naturalHeight = 200;
+    image.onload!();
+    expect(await size).toEqual({ width: 300, height: 200 });
+  });
+
+  test("an image that fails to load, or reports no size, has no size", async () => {
+    stubImage();
+    const failed = readLinkedImageSize("https://example.com/a.png");
+    FakeImage.made[0]!.onerror!();
+    expect(await failed).toBeNull();
+    const empty = readLinkedImageSize("https://example.com/b.png");
+    FakeImage.made[1]!.onload!();
+    expect(await empty).toBeNull();
+  });
+
+  test("gives up after ten seconds and stops the download", async () => {
+    stubImage();
+    vi.useFakeTimers();
+    const size = readLinkedImageSize("https://example.com/slow.png");
+    const image = FakeImage.made[0]!;
+    vi.advanceTimersByTime(9_999);
+    expect(image.requested).toEqual(["https://example.com/slow.png"]);
+    vi.advanceTimersByTime(1);
+    expect(await size).toBeNull();
+    expect(image.requested).toEqual(["https://example.com/slow.png", ""]);
+  });
+
+  test.each(["javascript:alert(1)", "javascript&#58;alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "vbscript:x", ""])("never loads %j", async (src) => {
+    stubImage();
+    expect(await readLinkedImageSize(src)).toBeNull();
+    expect(FakeImage.made).toHaveLength(0);
   });
 });

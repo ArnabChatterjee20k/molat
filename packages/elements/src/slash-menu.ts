@@ -1,14 +1,15 @@
-import type { BlockDefinition, EditorController, RunOptions } from "@molat/engine";
+import { createBlockId, type Attrs, type BlockDefinition, type BlockId, type Block, type EditorController, type RunOptions } from "@molat/engine";
 import "@ui-sdk/web/file-input";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
 import { argsWith, canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
 import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
-import { blockText, findBlock } from "./doc-reading.ts";
+import { followBlock, type BlockFollower } from "./block-follower.ts";
+import { blockPath, blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
-import { imageFileMessages, imageFileTypes, maxImageFileBytes, uploadImage, type ImageUploader } from "./image-upload.ts";
+import { imageFileMessages, imageFileTypes, maxImageFileBytes, sizeLinkedImage, uploadImage, type ImageUploader } from "./image-upload.ts";
 import { markInstant } from "./input-modality.ts";
 import { isNetworkPath, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
@@ -66,7 +67,7 @@ export class MolatSlashMenu extends EditorElement {
   readonly #errorId = uniqueId("molat-slash-prompt-error");
   #assets: ImageUploader | null = null;
   #documentId = "";
-  /** Counts uploads started, so the answer to one that was cancelled or replaced is dropped. */
+  /** Counts uploads started: a chosen file's answer is dropped when the popover closed or another upload started. A pasted image is kept either way. */
   #uploadCount = 0;
   #pasteTarget: HTMLElement | null = null;
   #isComposing = false;
@@ -299,32 +300,68 @@ export class MolatSlashMenu extends EditorElement {
     return asked && blockText(findBlock(controller.doc, asked.blockId)).slice(asked.start, asked.end) === asked.text ? asked : null;
   }
 
-  /** Uploads an image file and inserts the block with its size; a problem shows in the popover, which stays open. */
-  async #insertFile(file: File, asked: TypedQuery | null): Promise<void> {
+  /**
+   * Uploads an image file and inserts the block with its size; a problem shows in the popover, which stays open.
+   * A chosen file is dropped when the popover closes before the upload finishes (and removed from the store
+   * when the uploader can). A pasted image (`pasted` follows its block) keeps uploading and goes in at that
+   * place, even after the popover closed; a problem then reopens the popover with the message.
+   */
+  async #insertFile(file: File, asked: TypedQuery | null, pasted: BlockFollower | null = null): Promise<void> {
     const controller = this.controller;
     const assets = this.#assets;
-    if (!controller || !assets) return;
+    if (!controller || !assets) {
+      pasted?.stop();
+      return;
+    }
+    const documentId = this.#documentId;
     const count = ++this.#uploadCount;
     this.#showError(null);
     this.#setUploading(true);
-    const result = await uploadImage(assets, this.#documentId, file);
-    if (count !== this.#uploadCount) return;
-    this.#setUploading(false);
+    const result = await uploadImage(assets, documentId, file);
+    const anchorId = pasted?.blockId ?? null;
+    pasted?.stop();
+    // Whether the popover still waits for this upload.
+    const isShown = count === this.#uploadCount;
+    if (isShown) this.#setUploading(false);
     if (!result.ok) {
-      this.#showError(result.message);
+      if (isShown) this.#showError(result.message);
+      else if (pasted) this.#reportBackgroundFailure(result.message);
       return;
     }
     const { src, width, height } = result.image;
-    const run = controller.run("insertAtom", { type: "image", attrs: { src, width, height } }, removing(this.#queryStillThere(controller, asked)));
-    if (!run.ok) {
-      this.#showError(messages.refused);
+    if (!isShown && !pasted) {
+      forgetUpload(assets, src, documentId);
       return;
     }
+    const attrs = { src, width, height };
+    const isInserted = pasted ? this.#insertPasted(controller, anchorId, attrs) : controller.run("insertAtom", { type: "image", attrs }, removing(this.#queryStillThere(controller, asked))).ok;
+    if (!isInserted) {
+      forgetUpload(assets, src, documentId);
+      if (isShown) this.#showError(messages.refused);
+      else this.#reportBackgroundFailure(messages.refused);
+      return;
+    }
+    if (!isShown) return;
     this.#asking = null;
     this.#askedQuery = null;
     markInstant(this.#prompt.content);
     this.#prompt.popover.api.close();
     focusText(controller);
+  }
+
+  /** Puts a pasted image where it was pasted: at the caret while it is still there, else after the block it was pasted into (or the nearest left). */
+  #insertPasted(controller: EditorController, anchorId: BlockId | null, attrs: Attrs): boolean {
+    const selection = controller.selection;
+    if (anchorId !== null && selection.kind === "text" && selection.head.blockId === anchorId) return controller.run("insertAtom", { type: "image", attrs }).ok;
+    return insertImageAfter(controller, anchorId, attrs);
+  }
+
+  /** Shows why an upload that finished after the popover closed failed, by opening the Image popover with the message. */
+  #reportBackgroundFailure(message: string): void {
+    const choice = this.#choices.find((candidate) => candidate.value === "image");
+    if (!choice?.input) return;
+    this.#ask(choice, null);
+    this.#showError(message);
   }
 
   /**
@@ -347,7 +384,9 @@ export class MolatSlashMenu extends EditorElement {
     event.preventDefault();
     event.stopImmediatePropagation();
     this.#ask(choice, null);
-    void this.#insertFile(file, null);
+    const selection = controller.selection;
+    const anchorId = selection.kind === "text" ? selection.head.blockId : (selection.blockIds[selection.blockIds.length - 1] ?? null);
+    void this.#insertFile(file, null, followBlock(controller, anchorId));
   };
 
   readonly #onCompositionStart = (): void => {
@@ -379,11 +418,15 @@ export class MolatSlashMenu extends EditorElement {
       }
       // The "/query" goes with the value, unless someone changed it while the field was open.
       const query = this.#queryStillThere(controller, this.#askedQuery);
+      const insertedImage = choice.value === "image" ? watchInsertedImage(controller) : null;
       const result = controller.run(choice.command, args, removing(query));
+      const imageId = insertedImage?.stop() ?? null;
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
         return;
       }
+      // The page doesn't wait for the size: it is set on the block once the picture has loaded.
+      if (imageId) void sizeLinkedImage(controller, imageId);
     }
     this.#asking = null;
     this.#askedQuery = null;
@@ -484,6 +527,42 @@ function typedQuery(controller: EditorController, range: { readonly start: numbe
   const blockId = selection.head.blockId;
   const text = blockText(findBlock(controller.doc, blockId)).slice(range.start, range.end);
   return text.length === range.end - range.start ? { blockId, start: range.start, end: range.end, text } : null;
+}
+
+/** Starts listening for the image block the next change inserts; `stop` ends it and returns that block's id, if any. */
+function watchInsertedImage(controller: EditorController): { stop(): BlockId | null } {
+  let imageId: BlockId | null = null;
+  const unsubscribe = controller.subscribe((change) => {
+    for (const op of change.transaction.ops) if (imageId === null && op.type === "insert_block" && op.block.type === "image") imageId = op.block.id;
+  });
+  return {
+    stop() {
+      unsubscribe();
+      return imageId;
+    },
+  };
+}
+
+/** Inserts an image block after the block `anchorId` (or after its nearest ancestor that takes one), else at the end of the document. */
+function insertImageAfter(controller: EditorController, anchorId: BlockId | null, attrs: Attrs): boolean {
+  const doc = controller.doc;
+  const path = anchorId === null ? null : blockPath(doc, anchorId);
+  const block: Block = { id: createBlockId((candidate) => findBlock(doc, candidate) !== undefined), type: "image", attrs };
+  const places: { parentId: BlockId | null; index: number }[] = [];
+  for (let level = (path?.length ?? 0) - 1; level >= 0; level--) {
+    const parent = level === 0 ? null : path![level - 1]!;
+    places.push({ parentId: parent?.id ?? null, index: (parent ? (parent.children ?? []) : doc.blocks).indexOf(path![level]!) + 1 });
+  }
+  places.push({ parentId: null, index: doc.blocks.length });
+  return places.some((place) => controller.apply({ ops: [{ type: "insert_block", ...place, block }], actor: controller.actor, selectionBefore: controller.selection }).ok);
+}
+
+/** Asks the store to delete an upload that no document refers to. A store that can't, or a failure, leaves it there. */
+function forgetUpload(assets: ImageUploader, url: string, documentId: string): void {
+  if (!assets.remove) return;
+  void Promise.resolve()
+    .then(() => assets.remove!(url, { documentId }))
+    .catch(() => {});
 }
 
 /** Run options that remove the typed query first, in the same undo step. */
