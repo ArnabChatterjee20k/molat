@@ -7,6 +7,7 @@ import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { schemaProblems, testSchema } from "./support/schema.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 const p = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 const quote = (id: string, children: Block[] = []): Block => ({ id, type: "quote", children });
@@ -272,6 +273,60 @@ describe("a block entry without a type", () => {
     expect(readDoc(ownDoc, defaultSchemaSpec)).toEqual(editor.doc);
     binding.destroy();
     peer.destroy();
+  });
+
+  it("a child's inferred type follows its parent's type when that lands, so the editor accepts every remote change", () => {
+    const peerDoc = new Y.Doc();
+    peerDoc.clientID = 1;
+    const ownDoc = new Y.Doc();
+    ownDoc.clientID = 2;
+    const peer = bindYDoc(peerDoc, { schema: defaultSchemaSpec, onRemoteTransaction: () => {} });
+    const updates: Uint8Array[] = [];
+    peerDoc.on("update", (update: Uint8Array) => updates.push(update));
+    peer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "z", type: "paragraph", content: [{ text: "z" }] } }]);
+    Y.applyUpdate(ownDoc, updates[0]!);
+    const editor = createEditor({ doc: readDoc(ownDoc, defaultSchemaSpec) });
+    const refused: string[] = [];
+    const binding = bindEditor(ownDoc, editor, { schema: defaultSchemaSpec, onRemoteRefused: (error) => refused.push(`${error.code}: ${error.message}`) });
+    peer.applyOperations([
+      { type: "insert_block", parentId: null, index: 1, block: { id: "l", type: "task_list", children: [{ id: "t", type: "task_item", attrs: { checked: false }, children: [{ id: "k", type: "paragraph", content: [{ text: "kid" }] }] }] } },
+    ]);
+    peer.applyOperations([{ type: "insert_inline", blockId: "z", offset: 1, inlines: [{ text: "a" }] }]);
+    peer.applyOperations([{ type: "set_block", blockId: "l", attrs: {} }]);
+    peer.applyOperations([{ type: "insert_inline", blockId: "z", offset: 2, inlines: [{ text: "b" }] }]);
+    peer.applyOperations([{ type: "set_block", blockId: "t", attrs: { checked: true } }]);
+
+    // Both retypes wait; the insert lands with `l` and `t` typeless; then `l`'s type lands, then `t`'s.
+    for (const i of [3, 5, 1, 2, 4]) {
+      Y.applyUpdate(ownDoc, updates[i]!);
+      expect(editor.doc).toEqual(readDoc(ownDoc, defaultSchemaSpec));
+    }
+    expect(refused).toEqual([]);
+    expect(editor.doc.blocks.map((block) => [block.type, block.children?.map((child) => child.type)])).toEqual([["paragraph", undefined], ["task_list", ["task_item"]]]);
+    expect(findBlock(editor.doc, "t")?.attrs).toEqual({ checked: true });
+    binding.destroy();
+    peer.destroy();
+  });
+
+  it("a deep chain of typeless containers reads within the time budget", () => {
+    const ydoc = new Y.Doc();
+    ydoc.transact(() => {
+      for (let i = 0; i < 2000; i++) {
+        const entry = new Y.Map<unknown>();
+        entry.set(field.kind, "container");
+        entry.set(field.parent, i === 0 ? null : `b${i - 1}`);
+        entry.set(field.order, "a");
+        blocksOf(ydoc).set(`b${i}`, entry);
+      }
+    });
+    const read = (): void => {
+      readDoc(ydoc, defaultSchemaSpec);
+      bindYDoc(ydoc, { schema: defaultSchemaSpec, onRemoteTransaction: () => {} }).destroy();
+    };
+    read();
+    const start = performance.now();
+    read();
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 
   it("readDoc gives a typeless block a type its parent allows", () => {
