@@ -1,6 +1,6 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
+import { blocksOf, hasType, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, placementOf, type StoredPosition } from "./placement.ts";
 import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
 
@@ -20,6 +20,8 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const positions = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();
   for (const [id, entry] of entries) {
+    // Without a type the block is not shown yet, like a block that is not stored (see hasType).
+    if (!hasType(entry)) continue;
     positions.set(id, { parent: readParent(entry), order: readOrder(entry) });
     const place = readKind(entry) === "text" ? readTextPlace(entry) : undefined;
     const segment = place === undefined ? undefined : texts.get(place.text)?.segmentOf(place.token);

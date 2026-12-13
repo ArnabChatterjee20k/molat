@@ -43,6 +43,14 @@ export function readKind(entry: Y.Map<unknown>): BlockKind {
   return kind === "text" || kind === "container" ? kind : "atom";
 }
 
+/**
+ * Whether a block's entry holds its type. Every write stores one, so an entry without it is
+ * waiting for an update (or comes from a broken peer); readers do not show such a block.
+ */
+export function hasType(entry: Y.Map<unknown>): boolean {
+  return entry.has(field.type);
+}
+
 export function readType(entry: Y.Map<unknown>): string {
   const type = entry.get(field.type);
   return typeof type === "string" ? type : "";

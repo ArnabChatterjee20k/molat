@@ -190,3 +190,24 @@ describe("where a new text block's text goes", () => {
     expectInStep(a, b);
   });
 });
+
+describe("a block whose type has not landed yet", () => {
+  it("is not shown until it does, so a local split cannot copy an empty type", () => {
+    const { net, a, b } = pair([p("x", "hello"), p("y", "other")]);
+    a.edit([{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n", newBlockType: "paragraph", newBlockAttrs: {} }]);
+    a.edit([{ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "!" }] }]);
+    a.edit([{ type: "set_block", blockId: "n", blockType: "heading", attrs: { level: 1 } }]);
+    // The retype arrives first and waits for the update before it; then the split lands without its type.
+    net.deliver(2);
+    net.deliver(0);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    expect(storedDoc(b).blocks.map((block) => block.id)).toEqual(["x", "y"]);
+    expectInStep(b);
+    b.edit([{ type: "split_block", blockId: "x", offset: 1, newBlockId: "m" }]);
+
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.map((block) => [block.id, block.type])).toEqual([["x", "paragraph"], ["m", "paragraph"], ["n", "heading"], ["y", "paragraph"]]);
+  });
+});

@@ -20,6 +20,7 @@ import {
   readShallowBlock,
   readTextPlace,
   readType,
+  hasType,
   sameMarks,
   segmentInlines,
   textsOf,
@@ -184,6 +185,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const readStored = (id: BlockId): void => {
     const entry = entries.get(id);
     if (entry === undefined) return setStored(id, undefined);
+    // A block first seen without a type (a peer's change of its type deleted the old value and
+    // the new one has not landed yet) waits as if not stored, so nothing copies an empty type.
+    if (!typesAndAttrs.has(id) && !hasType(entry)) return setStored(id, undefined);
     // An update that arrives before one it depends on can delete a key's old value while its new
     // value waits, so a key can be missing for a while. Keep the last value seen until it lands.
     const known = positions.get(id);
@@ -762,7 +766,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousPlaces = new Map<BlockId, TextPlace | undefined>();
     for (const id of [...structural, ...retyped, ...touched]) previousPlaces.set(id, places.get(id));
-    for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
+    for (const id of previousPlaces.keys()) {
+      if (!positions.has(id) && !entries.has(id)) continue;
+      const wasStored = positions.has(id);
+      readStored(id);
+      // A block whose type just landed appears; placement decides where.
+      if (positions.has(id) !== wasStored) structural.add(id);
+    }
 
     // 3. A shown text block whose text is now somewhere else (its entry names another boundary,
     // or its boundary appeared or went) leaves and comes back as a new block. The others whose
