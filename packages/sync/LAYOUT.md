@@ -15,7 +15,8 @@ Y.Doc
 │       ├── parent:   BlockId | null            null = top level
 │       ├── order:    string                    fractional order key among siblings
 │       ├── text:     string                    text blocks only: key of the shared text holding its content
-│       └── boundary: string                    text blocks only: token of its boundary in that text
+│       ├── boundary: string                    text blocks only: token of its boundary in that text
+│       └── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
 └── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
 ```
 
@@ -98,10 +99,23 @@ block always stays in its text. Moving a block never touches its text.
 
 Siblings sort by `order` (plain string comparison). Equal keys are ordered by where the blocks'
 segments are (shared text key, then position in it); blocks without a segment come after, by id.
-A block split off another **takes the original's key**, so blocks split from one block sort by
-their text and stay in reading order however their splits interleave (two people pressing Enter
-in one paragraph at once). A split at the end of a block whose shared text is full puts the new,
-empty block in a new text with a key of its own instead.
+A block split off another is stored with the original's key and **`sortsByText: true`**. Such a
+block sorts by the key of the nearest block before it in the same shared text, under the same
+parent, that has no `sortsByText` (its own key when there is none), so blocks split from one block
+sort by their text and stay in reading order however their splits interleave (two people pressing
+Enter in one paragraph at once). Deriving the key from the text, not copying it once, keeps that
+true when a concurrent merge joins two blocks' texts: one replica merges B into A and splits
+after the join, another splits B at its start; both new blocks now sort by A's key, in text order
+(#145). A split at the end of a block whose shared text is full puts the new, empty block in a
+new text with a key of its own instead, without `sortsByText`.
+Only a boolean `true` counts; any other value a peer writes there reads as absent. It is a plain
+JSON value, so `isSafePeerUpdate` needs no rule of its own for it.
+
+A local edit never reorders blocks it did not touch. When a local move, merge or removal would
+change the key a `sortsByText` block derives (it moved, merged or removed the block the key came
+from), the binding writes the block's current key as its `order` and deletes `sortsByText` in the
+same transaction. A local `move_block` of a `sortsByText` block deletes the flag too. A remote
+change that changes a derived key comes out as a `move_block`.
 Keys are base-62 strings with a length-prefixed integer part and an optional fraction
 (`src/order-key.ts`, our own, ~100 lines): appending or prepending only bumps the integer (4
 characters cover millions of appends), and there is always a key between two different keys.
@@ -256,9 +270,17 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   the merged block at the same time. Replicas still converge. One relay that holds the whole document
   and forwards each client's updates in order (a star, as apps/server) guarantees the order; peers that
   forward each other's updates (mesh setups) do not.
-- A split-off block shares the original's key, so a concurrent insert between them makes the next
-  local insert re-key that run; if a peer splits one of them at the same time, its new block can
-  sort by key rather than by text.
+- A split-off block derives the original's key, so a concurrent insert between them makes the next
+  local insert re-key that run, which writes the run's keys and clears their `sortsByText`; if a
+  peer splits one of them at the same time, its new block can sort by key rather than by text.
+  The same holds once a local move or merge has written a split-off block's key as its own.
+- Replicas running a version from before `sortsByText` ignore it and sort split-off blocks by
+  their stored key, so they can show a different block order than newer replicas after
+  concurrent splits and merges. They also never clear the flag: when such a replica moves a
+  split-off block (it writes only `parent` and `order`), the flag stays, newer replicas keep
+  deriving the block's key from its text and ignore the move, and the two versions show a
+  different order from then on, after one ordinary edit. Deploy server and clients together.
+  Documents stored by that version read the same as before (no block has the flag).
 - Concurrent inserts at one spot from two replicas interleave by block id, not by author.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can

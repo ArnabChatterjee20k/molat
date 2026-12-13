@@ -116,11 +116,45 @@ export function createPlacer(positionOf: PositionLookup): Placer {
  */
 export type RankLookup = (id: BlockId) => { readonly text: string; readonly ordinal: number } | undefined;
 
+/** A shown text block in a shared text, as `textSortKeys` reads it. */
+export interface TextBlockPosition {
+  readonly id: BlockId;
+  /** The parent it is shown under. */
+  readonly parent: BlockId | null;
+  readonly order: string;
+  /** Split off another block: it sorts by its text, not by its own key. */
+  readonly sortsByText: boolean;
+}
+
 /**
- * Sibling order: by order key. Equal keys (a block split off another takes its key, and two
- * replicas inserting at one place pick the same key) are ordered by where the blocks' text sits
- * in the shared texts, so split-off blocks stay in reading order; blocks with no text there come
- * after, by id.
+ * Sort keys of the blocks that sort by their text, given the shown blocks of one shared text in
+ * text order. Each takes the key of the nearest block before it in the text, under the same
+ * parent, that does not sort by its text; with none, it keeps its own key. Equal keys then order
+ * by text (see `comesBefore`), so split-off blocks follow their text even after a concurrent merge
+ * joined two blocks' texts. `pin` can hold a block at another key (it returns that key, or
+ * undefined to take the derived one); a pinned block counts as having its own key from then on.
+ */
+export function textSortKeys(blocks: Iterable<TextBlockPosition>, pin?: (id: BlockId, derived: string) => string | undefined): Map<BlockId, string> {
+  const keys = new Map<BlockId, string>();
+  const lastKey = new Map<BlockId | null, string>();
+  for (const block of blocks) {
+    if (!block.sortsByText) {
+      lastKey.set(block.parent, block.order);
+      continue;
+    }
+    const derived = lastKey.get(block.parent) ?? block.order;
+    const pinned = pin?.(block.id, derived);
+    keys.set(block.id, pinned ?? derived);
+    if (pinned !== undefined) lastKey.set(block.parent, pinned);
+  }
+  return keys;
+}
+
+/**
+ * Sibling order: by sort key (the order key, or for a split-off block the key `textSortKeys`
+ * gives it). Equal keys (split-off blocks, and two replicas inserting at one place picking the
+ * same key) are ordered by where the blocks' text sits in the shared texts, so split-off blocks
+ * stay in reading order; blocks with no text there come after, by id.
  */
 export function comesBefore(a: { order: string; id: BlockId }, b: { order: string; id: BlockId }, rankOf: RankLookup): boolean {
   if (a.order !== b.order) return a.order < b.order;
