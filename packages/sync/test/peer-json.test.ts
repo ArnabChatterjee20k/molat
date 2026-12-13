@@ -954,3 +954,70 @@ describe("isSafePeerUpdate and pending structs", () => {
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 });
+
+describe("waiting updates and nested Y types, delete ranges", () => {
+  const roomCap = 2 * 1024 * 1024;
+  const waiting = { maxPendingBytes: roomCap, maxBytes: Infinity };
+
+  /** A v1 update with no structs and one delete range, written by hand. */
+  const rangeOnly = (client: number, clock: number, len: number): Uint8Array => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0); // clients with structs
+    encoding.writeVarUint(encoder, 1); // clients in the delete set
+    encoding.writeVarUint(encoder, client);
+    encoding.writeVarUint(encoder, 1); // ranges
+    encoding.writeVarUint(encoder, clock);
+    encoding.writeVarUint(encoder, len);
+    return encoding.toUint8Array(encoder);
+  };
+
+  it("a deep chain of nested Y types next to a delete of an unseen client's clock is refused (#127)", () => {
+    const { update } = chainUpdate(20_000);
+    const merged = Y.mergeUpdates([update, deleteOnly({ client: 1, clock: 0 } as Y.ID)]);
+    expect(isSafePeerUpdate(merged, { doc: new Y.Doc(), ...waiting })).toBe(false);
+  });
+
+  it("the same chain is refused while the room already holds pending bytes", () => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, rangeOnly(1, 0, 1));
+    expect(pendingBytesOf(doc)).toBeGreaterThan(0);
+    const { update } = chainUpdate(20_000);
+    expect(isSafePeerUpdate(update, { doc, ...waiting })).toBe(false);
+  });
+
+  it("a type placed by a neighbour that hasn't arrived is still accepted within the limit", () => {
+    const source = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    const list = source.getArray<unknown>("blocks");
+    list.insert(0, [1]);
+    list.insert(1, [new Y.Map()]);
+    const [, second] = updates;
+    const doc = new Y.Doc();
+    expect(isSafePeerUpdate(second!, { doc, ...waiting })).toBe(true);
+    expect(isSafePeerUpdate(second!, { doc, maxBytes: Infinity })).toBe(false);
+  });
+
+  it("a delete range that reaches far past the clocks known is refused, however few bytes it takes", () => {
+    const doc = new Y.Doc();
+    const huge = rangeOnly(99, 0, 2 ** 50);
+    expect(huge.byteLength).toBeLessThan(20);
+    expect(isSafePeerUpdate(huge, { doc, ...waiting })).toBe(false);
+    // A client the room knows, from its current clock on.
+    const peer = new Y.Doc();
+    peer.clientID = 12;
+    peer.getMap("m").set("a", 1);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+    expect(isSafePeerUpdate(rangeOnly(12, 1, 2 ** 50), { doc, ...waiting })).toBe(false);
+    expect(isSafePeerUpdate(rangeOnly(12, 2 ** 50, 1), { doc, ...waiting })).toBe(false);
+  });
+
+  it("a delete range is held while it ends within the pending limit above the known clocks", () => {
+    const doc = new Y.Doc();
+    const within = rangeOnly(99, 0, 1000);
+    const limit = { doc, maxBytes: Infinity, maxPendingBytes: 1000 };
+    expect(isSafePeerUpdate(within, limit)).toBe(true);
+    expect(isSafePeerUpdate(rangeOnly(99, 0, 1001), limit)).toBe(false);
+    expect(isSafePeerUpdate(rangeOnly(99, 1, 1000), limit)).toBe(false);
+  });
+});

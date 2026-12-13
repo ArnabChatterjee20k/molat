@@ -341,3 +341,37 @@ describe("the cost of the check", () => {
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 });
+
+describe("delete ranges for clocks that haven't arrived", () => {
+  /** A v1 update with no structs and one delete range, written by hand. */
+  function rangeOnly(client: number, clock: number, len: number): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0); // clients with structs
+    encoding.writeVarUint(encoder, 1); // clients in the delete set
+    encoding.writeVarUint(encoder, client);
+    encoding.writeVarUint(encoder, 1); // ranges
+    encoding.writeVarUint(encoder, clock);
+    encoding.writeVarUint(encoder, len);
+    return encoding.toUint8Array(encoder);
+  }
+
+  it("a range reaching far past the clocks known closes that connection with 4510, and the room keeps nothing pending", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    room.receive(alice, syncMessage(rangeOnly(99, 0, 2 ** 50)));
+    expect(alice.closedWith).toEqual({ code: 4510, reason: "update out of sync" });
+    expect(room.doc.store.pendingDs).toBeNull();
+    await room.close();
+  });
+
+  it("a range within the cap is held", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    room.receive(alice, syncMessage(rangeOnly(99, 0, 10)));
+    expect(alice.closedWith).toBeNull();
+    expect(room.doc.store.pendingDs).not.toBeNull();
+    await room.close();
+  });
+});
