@@ -69,6 +69,7 @@ export class MolatSlashMenu extends EditorElement {
   /** Counts uploads started, so the answer to one that was cancelled or replaced is dropped. */
   #uploadCount = 0;
   #pasteTarget: HTMLElement | null = null;
+  #isComposing = false;
   #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement; file: HTMLElement; status: HTMLElement };
 
   /** Where image files are uploaded (a backend's `assets`). Without it, Image takes a link only. */
@@ -148,7 +149,7 @@ export class MolatSlashMenu extends EditorElement {
           <p class="molat-prompt-error" id="${this.#errorId}" role="alert" hidden></p>
           <div class="molat-image-file" hidden>
             <ui-file-input accept="${imageFileTypes.join(",")}" max-size="${maxImageFileBytes}">
-              <ui-file-input-dropzone class="molat-image-dropzone">
+              <ui-file-input-dropzone class="molat-image-dropzone" paste-target=".molat-prompt-input">
                 <ui-file-input-trigger><button type="button" class="molat-image-choose">Upload an image</button></ui-file-input-trigger>
                 <span class="molat-image-hint">or drop or paste one here</span>
               </ui-file-input-dropzone>
@@ -326,55 +327,36 @@ export class MolatSlashMenu extends EditorElement {
     focusText(controller);
   }
 
-  /** An image pasted into the editor is uploaded and inserted at the caret, when there is somewhere to upload it. */
+  /**
+   * An image pasted into the editor is uploaded and inserted at the caret. The paste is left alone (the
+   * view handles it as usual) unless there is somewhere to upload to, an image block can go at the caret,
+   * and the clipboard holds a picture and no text. The view's own guards apply too: no composition, and
+   * not from a field inside the editor, like an input in a custom block.
+   */
   readonly #onPaste = (event: Event): void => {
     const data = (event as ClipboardEvent).clipboardData;
     const controller = this.controller;
-    if (!this.#assets || !controller || !data) return;
+    const surface = this.#pasteTarget;
+    if (!this.#assets || !controller || !data || !surface || this.#isComposing) return;
+    if (isInsideField(event.target, surface)) return;
     const file = [...(data.files ?? [])].find((candidate) => candidate.type.startsWith("image/"));
     // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.
     if (!file || data.getData("text/plain")) return;
+    const choice = this.#choices.find((candidate) => candidate.value === "image");
+    if (!choice || !controller.can("insertAtom", { type: "image", attrs: { src: "https://example.com/image" } })) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    const choice = this.#choices.find((candidate) => candidate.value === "image");
-    if (!choice) return;
     this.#ask(choice, null);
     void this.#insertFile(file, null);
   };
 
-  /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
-  #submit(): void {
-    const controller = this.controller;
-    const choice = this.#asking;
-    if (!controller || !choice?.input) return;
-    const typed = this.#prompt.input.value.trim();
-    // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? normalizeHref(typed) : typed;
-    // An address the link rules refuse never reaches the command, which may not check it again.
-    if (value === null) {
-      this.#showError(messages.invalid);
-      return;
-    }
-    if (value !== "") {
-      const args = argsWith(choice, value);
-      if (!args) {
-        this.#showError(choice.refusedValueMessage ?? messages.invalid);
-        return;
-      }
-      // The "/query" goes with the value, unless someone changed it while the field was open.
-      const query = this.#queryStillThere(controller, this.#askedQuery);
-      const result = controller.run(choice.command, args, removing(query));
-      if (!result.ok) {
-        this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
-        return;
-      }
-    }
-    this.#asking = null;
-    this.#askedQuery = null;
-    markInstant(this.#prompt.content);
-    this.#prompt.popover.api.close();
-    focusText(controller);
-  }
+  readonly #onCompositionStart = (): void => {
+    this.#isComposing = true;
+  };
+
+  readonly #onCompositionEnd = (): void => {
+    this.#isComposing = false;
+  };
 
   #showError(message: string | null): void {
     const { input, error } = this.#prompt;
@@ -392,8 +374,16 @@ export class MolatSlashMenu extends EditorElement {
   protected override release(): void {
     const menu = this.#menu();
     if (menu) menu.editor = undefined;
-    this.#pasteTarget?.removeEventListener("paste", this.#onPaste, true);
+    this.#unwatchPaste();
+  }
+
+  #unwatchPaste(): void {
+    const surface = this.#pasteTarget;
+    surface?.removeEventListener("paste", this.#onPaste, true);
+    surface?.removeEventListener("compositionstart", this.#onCompositionStart, true);
+    surface?.removeEventListener("compositionend", this.#onCompositionEnd, true);
     this.#pasteTarget = null;
+    this.#isComposing = false;
   }
 
   #connectEditor(controller: EditorController): void {
@@ -401,8 +391,10 @@ export class MolatSlashMenu extends EditorElement {
     const menu = this.#menu();
     if (!surface || !menu) return;
     if (this.#pasteTarget !== surface) {
-      this.#pasteTarget?.removeEventListener("paste", this.#onPaste, true);
+      this.#unwatchPaste();
       surface.addEventListener("paste", this.#onPaste, true);
+      surface.addEventListener("compositionstart", this.#onCompositionStart, true);
+      surface.addEventListener("compositionend", this.#onCompositionEnd, true);
       this.#pasteTarget = surface;
     }
     menu.editor = editorTextAdapter(controller, surface);
@@ -428,6 +420,14 @@ function imageSource(typed: string): string {
   // and the image check refuses it with the image message.
   if (isNetworkPath(typed)) return withHttps(typed.slice(2)) ?? typed;
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
+}
+
+/** Whether a paste came from a form field or editable element inside the surface, which takes the paste itself. */
+function isInsideField(target: EventTarget | null, surface: HTMLElement): boolean {
+  for (let node = target instanceof Element ? target : null; node && node !== surface; node = node.parentElement) {
+    if (node.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
+  }
+  return false;
 }
 
 /** The text at `range` in the caret's block, when the caret is in one text block. */

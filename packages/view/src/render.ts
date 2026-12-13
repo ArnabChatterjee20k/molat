@@ -146,7 +146,7 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
     if (typeof b.attrs?.height === "number") img.height = b.attrs.height;
     // With its size known, the image's space is held before it loads, so nothing below it moves.
     const { width, height } = b.attrs ?? {};
-    if (typeof width === "number" && typeof height === "number" && width > 0 && height > 0) img.style.setProperty("aspect-ratio", `${width} / ${height}`);
+    if (typeof width === "number" && typeof height === "number" && width > 0 && height > 0) img.style.setProperty("aspect-ratio", `auto ${width} / ${height}`);
     figure.append(img);
     return { dom: figure };
   },
