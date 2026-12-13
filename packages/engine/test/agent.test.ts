@@ -411,10 +411,10 @@ describe("error messages", () => {
 
 describe("search snippets", () => {
   it("do not start or end inside a surrogate pair", () => {
-    const text = `${"😀".repeat(30)}needle${"😀".repeat(30)}`;
+    const text = `${"😀".repeat(30)}aneedleb${"😀".repeat(30)}`;
     const state = stateOf({ blocks: [{ id: "e", type: "paragraph", content: [{ text }] }] });
     const hit = valueOf(searchDoc(state.doc, { query: "needle" })).hits[0]!;
-    expect(hit.snippet).toMatch(/^(?:[\uD800-\uDBFF][\uDC00-\uDFFF])+needle(?:[\uD800-\uDBFF][\uDC00-\uDFFF])+$/);
+    expect(hit.snippet).toMatch(/^(?:[\uD800-\uDBFF][\uDC00-\uDFFF])+aneedleb(?:[\uD800-\uDBFF][\uDC00-\uDFFF])+$/);
   });
 });
 
