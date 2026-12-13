@@ -127,6 +127,106 @@ describe("createCollabServer", () => {
     expect(store.documents.get("doc-1")?.snapshot).toBeTruthy();
   });
 
+  describe("a room that Yjs threw in", () => {
+    /** The text "boom" in the body makes the server's document throw when a transaction is cleaned up, as Yjs can. */
+    function throwOnBoom(isClientDoc: (doc: Y.Doc) => boolean) {
+      const prototype = Y.Doc.prototype as unknown as { emit(name: string, args: unknown[]): void };
+      const original = prototype.emit;
+      const state = { isArmed: false };
+      const spy = vi.spyOn(prototype, "emit").mockImplementation(function (this: Y.Doc, name: string, args: unknown[]) {
+        if (state.isArmed && name === "afterTransactionCleanup" && !isClientDoc(this) && this.share.has("body") && this.getText("body").toString().includes("boom")) {
+          throw new Error("boom");
+        }
+        return original.call(this, name, args);
+      });
+      return { state, spy };
+    }
+
+    function syncUpdateMessage(update: Uint8Array): Uint8Array {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      syncProtocol.writeUpdate(encoder, update);
+      return encoding.toUint8Array(encoder);
+    }
+
+    async function within<T>(promise: Promise<T>, ms = 3000): Promise<T> {
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        return await Promise.race([promise, new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("timed out")), ms)))]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    it("closes its clients with 4510, and a client that reconnects gets a freshly loaded room that answers it", async () => {
+      const { base } = await startWith(createMemoryStore());
+      const alice = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+      const bob = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "edit", "bob")}`);
+      await Promise.all([alice.synced, bob.synced]);
+      alice.doc.getText("body").insert(0, "hello");
+      await confirm(alice);
+      const raw = new Y.Doc();
+      Y.applyUpdate(raw, Y.encodeStateAsUpdate(alice.doc));
+      const updates: Uint8Array[] = [];
+      raw.on("update", (update: Uint8Array) => updates.push(update));
+      raw.getText("body").insert(5, "boom");
+      const { state, spy } = throwOnBoom((doc) => doc === alice.doc || doc === bob.doc || doc === raw);
+      try {
+        state.isArmed = true;
+        alice.send(syncUpdateMessage(updates[0]!));
+        expect((await within(alice.closed)).code).toBe(closeCode.outOfSync);
+        expect((await within(bob.closed)).code).toBe(closeCode.outOfSync);
+        state.isArmed = false;
+        const carol = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "edit", "carol")}`);
+        await within(carol.synced);
+        expect(carol.doc.getText("body").toString()).toContain("hello");
+        const dave = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "edit", "dave")}`);
+        await within(dave.synced);
+        carol.doc.getText("body").insert(0, "!");
+        await waitFor(() => dave.doc.getText("body").toString().startsWith("!"));
+        await Promise.all([carol.close(), dave.close()]);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    it("also closes a connection that was waiting for the room to load when it stopped", async () => {
+      const durable = createMemoryStore();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => (release = resolve));
+      const store: DocumentStore = {
+        ...durable,
+        load: async (documentId) => {
+          await gate;
+          return durable.load(documentId);
+        },
+      };
+      const { base } = await startWith(store);
+      const raw = new Y.Doc();
+      const updates: Uint8Array[] = [];
+      raw.on("update", (update: Uint8Array) => updates.push(update));
+      raw.getText("body").insert(0, "boom");
+      const { state, spy } = throwOnBoom((doc) => doc === raw);
+      try {
+        state.isArmed = true;
+        // Bob's first message is held while the room loads, and makes the room stop as soon as he joins it.
+        const bob = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "edit", "bob")}`);
+        bob.on("error", () => {});
+        const bobClosed = new Promise<number>((resolve) => bob.on("close", (code) => resolve(code)));
+        await new Promise<void>((resolve) => bob.once("open", () => resolve()));
+        bob.send(syncUpdateMessage(updates[0]!));
+        const carol = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "edit", "carol")}`);
+        await new Promise<void>((resolve) => carol.ws.once("open", () => resolve()));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        release();
+        expect(await within(bobClosed)).toBe(closeCode.outOfSync);
+        expect((await within(carol.closed)).code).toBe(closeCode.outOfSync);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
   it("accepts the token in an Authorization header", async () => {
     const { base } = await start();
     expect(await upgradeStatus(`ws://${base}/collab/doc-1`, { authorization: `Bearer ${token("doc-1")}` })).toBe(101);

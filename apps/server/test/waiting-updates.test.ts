@@ -382,6 +382,76 @@ describe("waiting rows that were not settled before a reload", () => {
     await reloaded.close();
   });
 
+  it("a row whose write is still pending when the room stops is kept, not deleted by that write", async () => {
+    const [first, second] = appends(["a", "b"]);
+    const store = createMemoryStore();
+    const room = await reload(store);
+    const [alice, bob] = [fakePeer("alice"), fakePeer("bob")];
+    room.join(alice);
+    room.join(bob);
+    // The row of the waiting update is queued for the store, and not written yet.
+    room.receive(alice, syncMessage(second!));
+    let applies = 0;
+    room.doc.on("update", () => {
+      if (++applies === 2) throw new Error("boom");
+    });
+    room.receive(bob, syncMessage(first!));
+    expect(bob.closedWith?.code).toBe(closeCode.outOfSync);
+    await room.close();
+    expect(store.documents.get("doc")?.waitingUpdates ?? []).toHaveLength(1);
+    const reloaded = await reload(store);
+    expect(reloaded.doc.getText("t").toString()).toBe("ab");
+    await reloaded.close();
+  });
+
+  it("a compaction queued behind a store write does not snapshot a room that stopped meanwhile", async () => {
+    const [first, second] = appends(["a", "b"]);
+    const store = createMemoryStore();
+    const room = await reload(store);
+    const [alice, bob] = [fakePeer("alice"), fakePeer("bob")];
+    room.join(alice);
+    room.join(bob);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const append = store.appendUpdate.bind(store);
+    const appendSpy = vi.spyOn(store, "appendUpdate").mockImplementation(async (...args) => {
+      await gate;
+      return append(...args);
+    });
+    const compactSpy = vi.spyOn(store, "compact");
+    room.receive(alice, syncMessage(first!));
+    const flushing = room.flush();
+    await vi.waitFor(() => expect(appendSpy).toHaveBeenCalled());
+    const compacting = (room as unknown as { compact(): Promise<void> }).compact();
+    room.doc.on("update", () => {
+      throw new Error("boom");
+    });
+    room.receive(bob, syncMessage(second!));
+    expect(bob.closedWith?.code).toBe(closeCode.outOfSync);
+    release();
+    await flushing.catch(() => {});
+    await compacting;
+    expect(compactSpy).not.toHaveBeenCalled();
+    await room.close();
+  });
+
+  it("a connection that joins a room after it stopped is closed with 4510, and a restore of it is refused", async () => {
+    const [first] = appends(["a"]);
+    const room = await reload(createMemoryStore());
+    const alice = fakePeer("alice");
+    room.join(alice);
+    room.doc.on("update", () => {
+      throw new Error("boom");
+    });
+    room.receive(alice, syncMessage(first!));
+    const late = fakePeer("late");
+    room.join(late);
+    expect(late.closedWith).toEqual({ code: closeCode.outOfSync, reason: "update failed" });
+    expect(room.peerCount).toBe(0);
+    await expect(room.restore(Y.encodeStateAsUpdate(new Y.Doc()))).rejects.toThrow();
+    await room.close();
+  });
+
   it("a store keeps a settled row where it was written", async () => {
     const store = createMemoryStore();
     const [a, b, c] = [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])];
