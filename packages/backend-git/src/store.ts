@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, open, rename, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { BackendError, isBackendError, type DocumentStore, type LoadedDocument } from "@molat/backend";
-import { defaultSchemaSpec, type Actor, type Doc, type SchemaSpec } from "@molat/engine";
+import { defaultSchemaSpec, type Actor, type Block, type Doc, type SchemaSpec } from "@molat/engine";
 import { fromMarkdown, toMarkdown } from "@molat/format";
 import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-message.ts";
 import { leadingPartOf } from "./front-matter.ts";
@@ -23,7 +23,7 @@ export interface GitLimits {
 }
 
 export const defaultGitLimits: GitLimits = {
-  maxFileBytes: 1024 * 1024,
+  maxFileBytes: 256 * 1024,
   maxFiles: 10_000,
   maxTotalBytes: 256 * 1024 * 1024,
   gitTimeoutMs: 30_000,
@@ -103,6 +103,24 @@ function backendErrorForFile(error: unknown): BackendError {
   if (code === "ENAMETOOLONG") return new BackendError("invalid", "a document path is too long");
   if (code === "ENOSPC" || code === "EDQUOT") return new BackendError("unavailable", `the disk is full (${code})`);
   return new BackendError("unavailable", `the file system failed${typeof code === "string" ? ` (${code})` : ""}`);
+}
+
+/**
+ * The Markdown reader leaves out an attr that equals the schema's default, so a level 1 heading comes back without
+ * `level`, which the writer then can't write as `# `. Giving every heading its level keeps the file as it was.
+ * Depth is already capped by the reader (200 levels), so this recursion is bounded.
+ */
+function withHeadingLevels(blocks: readonly Block[]): readonly Block[] {
+  return blocks.map((block) => {
+    const children = block.children === undefined ? undefined : withHeadingLevels(block.children);
+    const needsLevel = block.type === "heading" && block.attrs?.level === undefined;
+    if (children === undefined && !needsLevel) return block;
+    return {
+      ...block,
+      ...(needsLevel ? { attrs: { ...block.attrs, level: 1 } } : {}),
+      ...(children === undefined ? {} : { children }),
+    };
+  });
 }
 
 /** Every failure leaves as a BackendError, never as a raw git, file system or parser error. */
@@ -200,7 +218,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       const kind = result.error.code === "too_large" ? "too-large" : "invalid";
       throw new BackendError(kind, `the document file can't be read as Molat Markdown (${result.error.code})`);
     }
-    return { doc: result.value, leading };
+    return { doc: { blocks: withHeadingLevels(result.value.blocks) }, leading };
   }
 
   async function locate(documentId: string): Promise<{ readonly root: string; readonly location: DocumentLocation }> {
