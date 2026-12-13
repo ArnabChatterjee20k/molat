@@ -72,7 +72,7 @@ describe("network paths", () => {
     },
   );
 
-  it.each(["/", "/a", "/a//b", "a//b", "\\a", "a\\\\b", "./\\host", "#//host", "?//host", "%2F%2Fhost", "%5C%5Chost", "%5c/host", "/%5Chost", "https://host//x", "&#47;a", "&#92;a"])(
+  it.each(["/", "/a", "/a//b", "a//b", "\\a", "a\\\\b", "./\\host", "#//host", "?//host", "%2F%2Fhost", "%5C%5Chost", "%5c/host", "/%5Chost", "https://host//x", "&#47;a", "&#92;a", "/ /host", "\u007f//host", "\uff0f\uff0fhost"])(
     "keeps %j: one separator, or one that is not first",
     (url) => {
       expect(isSafeLinkUrl(url)).toBe(true);
@@ -87,17 +87,29 @@ describe("network paths", () => {
     for (const url of NETWORK_PATHS.filter((u) => u !== "//")) {
       expect(new URL(url, "https://base.example/").host, JSON.stringify(url)).not.toBe("base.example");
     }
-    for (const url of ["%5C%5Chost/x", "/%5Chost", "%2F%2Fhost", "a//b", "/a//b"]) {
+    for (const url of ["%5C%5Chost/x", "/%5Chost", "%2F%2Fhost", "a//b", "/a//b", "/ /host", "\u007f//host", "\uff0f\uff0fhost"]) {
       expect(new URL(url, "https://base.example/").host, JSON.stringify(url)).toBe("base.example");
     }
   });
 
   it("stays linear on a long run of separators and padding", () => {
-    for (const url of ["/\\".repeat(200_000), " ".repeat(400_000) + "//host", "\t".repeat(400_000) + "x"]) {
-      const started = performance.now();
+    const inputs = [
+      "/\\".repeat(200_000),
+      " ".repeat(400_000) + "//host",
+      "\t".repeat(400_000) + "x",
+      "&#9;".repeat(100_000) + "//host",
+      "&Tab;".repeat(80_000) + "x",
+    ];
+    const run = (url: string) => {
       isSafeLinkUrl(url);
       isSafeImageUrl(url);
       isSafeHref(url);
+      isSafeSrc(url);
+    };
+    for (const url of inputs) {
+      run(url); // warm-up
+      const started = performance.now();
+      run(url);
       expect(performance.now() - started).toBeLessThan(timeBudgetMs());
     }
   });
