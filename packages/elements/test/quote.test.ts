@@ -129,11 +129,9 @@ describe("Quote on a real <molat-editor> is announced, like the list toggles bes
     expect(region.textContent).toBe("Quote off");
   });
 
-  test("choosing Quote from the slash menu is treated as choosing a list there", async () => {
-    // Removing the typed "/query" moves the caret in the same change, and #281's rule says nothing when
-    // the selection moved, so a list from the slash menu isn't announced either (#339). Quote matches it.
-    const said: Record<string, string> = {};
-    for (const [query, value] of [["/bul", "bullet_list"], ["/quo", "blockquote"]] as const) {
+  test("choosing Quote from the slash menu says Quote on, as a list chosen there does", async () => {
+    // Removing the typed "/query" moves the caret within the block, which still counts as a toggle there (#327).
+    for (const [query, value, said] of [["/bul", "bullet_list", "Bulleted list on"], ["/quo", "blockquote", "Quote on"]] as const) {
       const { editor, root, region } = await page({ blocks: [{ id: "p1", type: "paragraph", content: [] }] });
       for (const char of query) {
         editor.run("insertText", { text: char });
@@ -143,10 +141,9 @@ describe("Quote on a real <molat-editor> is announced, like the list toggles bes
       expect(menu.api.choose(value)).toBe(true);
       await settle();
       expect(editor.isActive(value)).toBe(true);
-      said[value] = region.textContent!;
+      expect(region.textContent).toBe(said);
       await cleanup();
     }
-    expect(said.blockquote).toBe(said.bullet_list);
   });
 
   test("undoing it says Quote off, and Bulleted list beside it is still announced", async () => {

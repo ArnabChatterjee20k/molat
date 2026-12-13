@@ -203,6 +203,56 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** Type and attrs of a shown block, as the editor's Doc has them. */
   const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
 
+  /** Whether the schema lets a block of `parentType` (null: the top level) hold a `childType`. Types it doesn't know hold and go anywhere. */
+  const allowsChild = (parentType: string | null, childType: string): boolean => {
+    const blocks = options.schema?.blocks;
+    if (blocks === undefined || !Object.hasOwn(blocks, childType)) return true;
+    if (parentType === null) return options.schema!.topLevel.includes(childType);
+    if (!Object.hasOwn(blocks, parentType)) return true;
+    const allowed = blocks[parentType]!.children;
+    return allowed === undefined || allowed.includes(childType);
+  };
+
+  /**
+   * A shown block whose stored type is missing (a peer's newer type waits for an earlier update,
+   * see readStored) keeps its last type only while that type fits its shown parent and children.
+   * Otherwise it shows as stored, with no type, which the editor takes anywhere. Checks the blocks
+   * among `changed`, their parents and their children; returns the type each one showed before.
+   */
+  const settleUntyped = (changed: Iterable<BlockId>): Map<BlockId, TypeAndAttrs> => {
+    const candidates = new Set<BlockId>();
+    const consider = (id: BlockId): void => {
+      if (shownParent.has(id) && entries.get(id)?.has(field.type) === false) candidates.add(id);
+    };
+    for (const id of changed) {
+      if (!shownParent.has(id)) continue;
+      consider(id);
+      const parent = shownParent.get(id) ?? null;
+      if (parent !== null) consider(parent);
+      for (const child of childrenOf.get(id) ?? []) consider(child.id);
+    }
+    const depths = new Map<BlockId, number>();
+    for (const id of candidates) {
+      let depth = 0;
+      for (let above = shownParent.get(id) ?? null; above !== null && depth <= MAX_BLOCK_DEPTH; above = shownParent.get(above) ?? null) depth++;
+      depths.set(id, depth);
+    }
+    const settled = new Map<BlockId, TypeAndAttrs>();
+    // Parents first: a parent that shows no type takes any child.
+    for (const id of [...candidates].sort((a, b) => depths.get(a)! - depths.get(b)!)) {
+      const kept = typeAndAttrsOf(id);
+      const parent = shownParent.get(id) ?? null;
+      const fits =
+        allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, kept.type) &&
+        (childrenOf.get(id) ?? []).every((child) => allowsChild(kept.type, typeAndAttrsOf(child.id).type));
+      if (fits) continue;
+      const entry = entries.get(id)!;
+      typesAndAttrs.set(id, { type: readType(entry), attrs: readAttrs(entry) });
+      settled.set(id, kept);
+    }
+    return settled;
+  };
+
   const siblingsOf = (parent: BlockId | null): Sibling[] => {
     let list = childrenOf.get(parent);
     if (list === undefined) childrenOf.set(parent, (list = []));
@@ -1026,13 +1076,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       ops.push({ type: "move_block", blockId: id, parentId: parent, index, from });
     }
 
-    // 5. Type and attrs, then text, for blocks that were shown before and still are.
-    for (const id of retyped) {
-      if (!shownParent.has(id) || inserted.has(id)) continue;
-      const before = previousTypes.get(id);
+    // 5. Type and attrs, then text, for blocks that were shown before and still are. A block
+    // whose kept type no longer fits also changes type, new blocks included (after their insert).
+    const settled = settleUntyped([...retyped, ...inserted, ...moved]);
+    const setBlock = (id: BlockId, before: TypeAndAttrs | undefined): void => {
       const after = typesAndAttrs.get(id);
-      if (before === undefined || after === undefined) continue;
-      if (before.type === after.type && canonicalJson(before.attrs ?? {}) === canonicalJson(after.attrs ?? {})) continue;
+      if (before === undefined || after === undefined) return;
+      if (before.type === after.type && canonicalJson(before.attrs ?? {}) === canonicalJson(after.attrs ?? {})) return;
       ops.push({
         type: "set_block",
         blockId: id,
@@ -1040,6 +1090,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         attrs: after.attrs ?? {},
         previous: { blockType: before.type, ...attrsField(before.attrs) },
       });
+    };
+    for (const id of retyped) {
+      if (shownParent.has(id) && !inserted.has(id)) setBlock(id, previousTypes.get(id));
+    }
+    for (const [id, kept] of settled) {
+      if (!retyped.has(id) || inserted.has(id)) setBlock(id, kept);
     }
     for (const [id, { before, after }] of textChanges) {
       if (!shownParent.has(id) || inserted.has(id)) continue;
