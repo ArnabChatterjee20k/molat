@@ -25,6 +25,7 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
+import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
 import { canEdit, type Authorization, type Authorize } from "./auth.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
@@ -262,6 +263,12 @@ const blockInputSchema = {
   required: ["type"],
 } as const;
 
+const slideOptionsSchema = {
+  headingLevel: { type: "integer", minimum: 1, maximum: 6, description: "Headings at this level or above start a slide. Default 1." },
+  splitOnRule: { type: "boolean", description: "Whether a horizontal rule starts a slide. Default true." },
+  notesType: { type: "string", description: 'Top-level blocks of this type are speaker notes. Default "notes".' },
+} as const;
+
 function makeTools(schema: Schema, options: McpOptions): Tool[] {
   const readState = (room: Room): Doc => readSyncedDoc(room.doc, schema.spec);
 
@@ -398,6 +405,50 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
         required: ["blockId", "expectedBlocks"],
       },
       call: (context, args) => edit(context, "replace_text", planOf("replace", args)),
+    },
+    {
+      name: "slides_outline",
+      description:
+        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes.",
+      access: "read",
+      inputSchema: { type: "object", properties: { ...slideOptionsSchema, from: { type: "integer", minimum: 0, description: "Page: first slide index (the next of the previous page)." }, limit: { type: "integer", minimum: 1, maximum: 500 } } },
+      call: (context, args) => {
+        const result = slidesOutline(readState(context.room), args);
+        return result.ok ? success(result.value) : failure(result.error);
+      },
+    },
+    {
+      name: "slides_read",
+      description: "Reads one slide by index: its title, body and notes blocks with hashes, and the expectedBlocks to pass to slides_update.",
+      access: "read",
+      inputSchema: { type: "object", properties: { index: { type: "integer", minimum: 0 }, ...slideOptionsSchema }, required: ["index"] },
+      call: (context, args) => {
+        const result = readSlide(readState(context.room), args);
+        return result.ok ? success(result.value) : failure(result.error);
+      },
+    },
+    {
+      name: "slides_update",
+      description:
+        "Replaces one slide's title text, its body blocks, or both, in one undoable step. Notes and rules of the slide stay. Pass the expectedBlocks of slides_read. Body blocks may not be a heading at the split level, a horizontal rule or notes.",
+      access: "edit",
+      inputSchema: {
+        type: "object",
+        properties: {
+          index: { type: "integer", minimum: 0 },
+          title: { type: "string", maxLength: 1000, description: "New title text. Adds a heading when the slide has none." },
+          body: { type: "array", items: blockInputSchema, description: "The slide's new body blocks (empty to clear it)." },
+          ...slideOptionsSchema,
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["index", "expectedBlocks"],
+      },
+      call: (context, args) =>
+        edit(context, "slides_update", (doc) => {
+          const request = planSlideUpdate(doc, args);
+          return request.ok ? { ok: true, value: { state: createState({ schema, doc }), request: request.value } } : request;
+        }),
     },
     {
       name: "patch_document",

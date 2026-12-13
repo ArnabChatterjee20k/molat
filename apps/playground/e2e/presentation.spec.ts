@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
 async function openDeck(page: Page, path = "/present.html"): Promise<void> {
@@ -171,4 +172,13 @@ test("an image that loads after the slide is shown is fitted again", async ({ pa
   const slideBox = (await slide(page).boundingBox())!;
   const image = (await page.getByAltText("A tall picture").boundingBox())!;
   expect(image.y + image.height).toBeLessThanOrEqual(slideBox.y + slideBox.height + 1);
+});
+
+test("Download PDF saves one page for each slide", async ({ page }) => {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download PDF" }).click()]);
+  expect(download.suggestedFilename()).toBe("deck.pdf");
+  const bytes = readFileSync((await download.path())!);
+  expect(bytes.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+  // The demo deck has four slides, and the PDF has a page for each.
+  expect(bytes.toString("latin1").match(/\/Type \/Page[^s]/g)).toHaveLength(4);
 });

@@ -171,4 +171,17 @@ describe("selection mapping", () => {
     document.dispatchEvent(new Event("selectionchange"));
     expect(controller.selection).toEqual({ kind: "text", anchor: { blockId: "p2", offset: 1 }, head: { blockId: "p2", offset: 3 } });
   });
+
+  it("ignores the DOM selection moving while focus is on a control outside the text", () => {
+    const { controller, el } = mount(paragraphs("hello", "world"));
+    const outside = document.createElement("button");
+    document.body.append(outside);
+    el.focus();
+    const before = controller.selection;
+    outside.focus();
+    const text = el.children[1]!.firstChild!;
+    document.getSelection()!.setBaseAndExtent(text, 1, text, 3);
+    document.dispatchEvent(new Event("selectionchange"));
+    expect(controller.selection).toEqual(before);
+  });
 });

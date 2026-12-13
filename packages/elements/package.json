@@ -13,6 +13,7 @@
     "./styles.css": "./styles.css"
   },
   "dependencies": {
+    "@molat/charts": "*",
     "@molat/engine": "*",
     "@molat/format": "*",
     "@molat/present": "*",

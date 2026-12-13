@@ -2,7 +2,8 @@
 // by passing every Yjs update straight to the other copy (what a server would relay).
 import "@molat/elements";
 import "@molat/elements/styles.css";
-import type { MolatEditor, MolatSlashMenu } from "@molat/elements";
+import { chartBlock } from "@molat/charts";
+import type { MolatEditor, MolatSlashMenu, MolatSyncStatus, SyncStatusSource, SyncStatusValue } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import type { InputMode } from "@molat/view";
@@ -68,14 +69,16 @@ const input = (new URLSearchParams(location.search).get("input") as InputMode | 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
 function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   const element = document.getElementById(id) as MolatEditor;
-  const editor = createEditor({ doc: readDoc(ydoc), actor });
+  const editor = createEditor({ doc: readDoc(ydoc), actor, blocks: [chartBlock] });
   bindEditor(ydoc, editor);
-  element.viewOptions = { actor, input };
+  element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   const pane = element.closest(".pane")!;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover")) {
     control.controller = editor;
   }
+  // The slash menu offers "Chart" (a sample CSV drawn as a chart).
+  pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
   return editor;
 }
 
@@ -89,3 +92,40 @@ window.molatDemo = {
   b: mountPane("pane-b", ydocB, { kind: "user", id: "ben" }),
 };
 document.getElementById("mode")!.textContent = document.querySelector<MolatEditor>("#pane-a")!.view?.inputMode ?? "";
+
+/** Stands in for an OfflineProvider on Ana's copy: while "offline", her edits are only counted. */
+class DemoSyncSource implements SyncStatusSource {
+  status: SyncStatusValue = "synced";
+  pendingChanges = 0;
+  lastSyncedAt: number | null = Date.now();
+  error = null;
+  #listeners = new Set<() => void>();
+
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  update(patch: Partial<Pick<DemoSyncSource, "status" | "pendingChanges" | "lastSyncedAt">>): void {
+    Object.assign(this, patch);
+    for (const listener of [...this.#listeners]) listener();
+  }
+}
+
+const syncSource = new DemoSyncSource();
+const syncToggle = document.getElementById("sync-toggle") as HTMLButtonElement;
+(document.getElementById("sync-status") as MolatSyncStatus).provider = syncSource;
+ydocA.on("update", (_update: Uint8Array, origin: unknown) => {
+  if (origin === fromPeer) return;
+  if (syncSource.status === "offline") syncSource.update({ pendingChanges: syncSource.pendingChanges + 1 });
+});
+syncToggle.addEventListener("click", () => {
+  if (syncSource.status === "offline") {
+    syncToggle.textContent = "Go offline";
+    syncSource.update({ status: "syncing" });
+    setTimeout(() => syncSource.update({ status: "synced", pendingChanges: 0, lastSyncedAt: Date.now() }), 800);
+  } else {
+    syncToggle.textContent = "Go online";
+    syncSource.update({ status: "offline" });
+  }
+});
