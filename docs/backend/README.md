@@ -41,6 +41,10 @@ When `updates` is present, the editor loads and saves content through it, and `d
 
 The TypeScript doc comments in `packages/backend/src` say the same as these pages. If they ever disagree, that's a bug: report it.
 
+## Checking an adapter
+
+[`@molat/backend-conformance`](../../packages/backend-conformance/README.md) runs every rule in these pages as a Vitest test against your adapter. It covers which roles and hooks to provide, which rules a hosted backend has to skip, and how to set timeouts for a backend over the network.
+
 ## Numbers the editor uses
 
 | Name | Value | Meaning |

@@ -5,7 +5,11 @@ let pointerIsDown = false;
 const pointerUpListeners = new Set<() => void>();
 let listening = false;
 
-function listen(): void {
+/**
+ * Starts following keyboard and pointer input on the page, once. Elements call it when they join the
+ * page, so the first key pressed (a Mod+K that opens a popup) is already counted.
+ */
+export function trackInput(): void {
   if (listening || typeof document === "undefined") return;
   listening = true;
   const options = { capture: true, passive: true };
@@ -28,7 +32,7 @@ function listen(): void {
 }
 
 export function lastInputWasKeyboard(): boolean {
-  listen();
+  trackInput();
   return lastInput === "keyboard";
 }
 
@@ -42,13 +46,13 @@ export function markInstant(popup: Element, isInstant: boolean = lastInputWasKey
 
 /** Whether a pointer is pressed right now, like while dragging out a selection. */
 export function isPointerDown(): boolean {
-  listen();
+  trackInput();
   return pointerIsDown;
 }
 
 /** Calls `listener` whenever a pressed pointer is released. Returns an unsubscribe function. */
 export function onPointerRelease(listener: () => void): () => void {
-  listen();
+  trackInput();
   pointerUpListeners.add(listener);
   return () => pointerUpListeners.delete(listener);
 }

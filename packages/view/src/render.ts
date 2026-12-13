@@ -1,5 +1,6 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { gridOf, layoutOf, type TableLayout } from "./table.ts";
 
 /** The DOM of one rendered block. `contentDOM` holds the inlines (text block) or the children (container). */
 export interface BlockView {
@@ -44,8 +45,17 @@ export interface RenderedBlock {
 export const ATOM_ATTR = "data-atom";
 export const FILLER_ATTR = "data-molat-filler";
 export const BLOCK_ATTR = "data-block-id";
-/** Set on a block whose type neither the schema nor any renderer knows: it is shown read-only. */
+/** Set on a block or inline atom whose type neither the schema nor any renderer knows: it is shown read-only. */
 export const UNKNOWN_BLOCK_ATTR = "data-molat-unknown";
+/** At most this much of an unknown type name is shown (names come from untrusted documents). */
+export const MAX_SHOWN_TYPE_LENGTH = 60;
+/** At most this much of an unknown block's text is shown in its placeholder. */
+export const MAX_SHOWN_TEXT_LENGTH = 300;
+/** Set on a placeholder cell drawn where a table's grid has empty slots (a row and a column inserted at once). */
+export const GAP_ATTR = "data-molat-gap";
+/** Widest a column is drawn, in CSS pixels (as `setColumnWidth` allows). */
+const MAX_COLUMN_WIDTH = 100_000;
+const ALIGNMENTS: ReadonlySet<string> = new Set(["left", "center", "right"]);
 /** Stands for an inline atom in the flat text of a block (one UTF-16 unit, like the atom's length). */
 export const ATOM_CHAR = "￼";
 
@@ -53,7 +63,7 @@ const TEXT_BLOCK_TYPES = new Set(["paragraph", "heading", "code_block"]);
 
 /** Whether a block holds text, other blocks, or nothing. Uses the schema when given, else the block's shape. */
 export function blockKind(block: Block, schema: SchemaSpec | undefined): BlockKind {
-  const kind = schema?.blocks[block.type]?.kind;
+  const kind = schema && Object.hasOwn(schema.blocks, block.type) ? schema.blocks[block.type]?.kind : undefined;
   if (kind) return kind;
   if (block.content !== undefined || TEXT_BLOCK_TYPES.has(block.type)) return "text";
   if (block.children !== undefined) return "container";
@@ -108,6 +118,24 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
     return { dom: pre, contentDOM: code };
   },
   horizontal_rule: (_b, d) => ({ dom: nonEditable(element(d, "hr")) }),
+  // A table's children are laid out by BlockTree from its grid: caption, columns, then rows.
+  table: (_b, d) => {
+    const wrapper = element(d, "div");
+    wrapper.className = "molat-table";
+    const table = element(d, "table");
+    wrapper.append(table);
+    return { dom: wrapper, contentDOM: table };
+  },
+  table_caption: (_b, d) => ({ dom: element(d, "caption") }),
+  table_column: (b, d) => {
+    const col = element(d, "col");
+    const width = b.attrs?.width;
+    if (typeof width === "number" && Number.isFinite(width) && width > 0) col.style.width = `${Math.min(width, MAX_COLUMN_WIDTH)}px`;
+    return { dom: col };
+  },
+  table_row: (_b, d) => ({ dom: element(d, "tr") }),
+  table_cell: (_b, d) => ({ dom: element(d, "td") }),
+  table_header: (_b, d) => ({ dom: element(d, "th") }),
   image: (b, d) => {
     const figure = nonEditable(element(d, "figure"));
     const img = element(d, "img");
@@ -167,11 +195,21 @@ function wrapInMarks(node: Node, marks: readonly Mark[] | undefined, doc: Docume
   return wrapped;
 }
 
-function renderAtom(atom: InlineAtom, doc: Document, renderers: Renderers): HTMLElement {
-  const el = (Object.hasOwn(renderers.atoms, atom.type) ? renderers.atoms[atom.type] : undefined)?.(atom, doc) ?? element(doc, "span");
+function renderAtom(atom: InlineAtom, doc: Document, renderers: Renderers, schema: SchemaSpec | undefined): HTMLElement {
+  const el = (Object.hasOwn(renderers.atoms, atom.type) ? renderers.atoms[atom.type] : undefined)?.(atom, doc) ?? unknownAtomView(atom, doc, schema);
   el.setAttribute(ATOM_ATTR, atom.type);
   if (el.tagName !== "BR") el.contentEditable = "false";
   return el;
+}
+
+/** An atom no renderer knows: an empty span, or, when the schema doesn't know it either, a chip with its type. */
+function unknownAtomView(atom: InlineAtom, doc: Document, schema: SchemaSpec | undefined): HTMLElement {
+  const span = element(doc, "span");
+  if (!schema || Object.hasOwn(schema.atoms, atom.type)) return span;
+  span.setAttribute(UNKNOWN_BLOCK_ATTR, "");
+  span.className = "molat-unknown-atom";
+  span.textContent = shownText(atom.type, MAX_SHOWN_TYPE_LENGTH);
+  return span;
 }
 
 /** Length of an inline in units: text in UTF-16 code units, an atom as 1. */
@@ -209,6 +247,7 @@ export function renderInlines(
   inlines: readonly Inline[],
   renderers: Renderers,
   composition?: CompositionPreview,
+  schema?: SchemaSpec,
 ): void {
   const doc = target.ownerDocument;
   const fragment = doc.createDocumentFragment();
@@ -217,7 +256,7 @@ export function renderInlines(
       if (isTextRun(inline)) {
         if (inline.text) fragment.append(wrapInMarks(doc.createTextNode(inline.text), inline.marks, doc, renderers));
       } else {
-        fragment.append(wrapInMarks(renderAtom(inline, doc, renderers), inline.marks, doc, renderers));
+        fragment.append(wrapInMarks(renderAtom(inline, doc, renderers, schema), inline.marks, doc, renderers));
       }
     }
   };
@@ -249,7 +288,7 @@ export function renderInlines(
 /** Creates the DOM for a block, without its children (the caller reconciles those). */
 export function createBlockView(block: Block, kind: BlockKind, renderers: Renderers, doc: Document, schema?: SchemaSpec): RenderedBlock {
   const renderer = Object.hasOwn(renderers.blocks, block.type) ? renderers.blocks[block.type] : undefined;
-  const view = renderer?.(block, doc) ?? unknownBlockView(block, kind, doc, schema);
+  const view = renderer?.(block, doc) ?? unknownBlockView(block, doc, schema);
   const { dom } = view;
   dom.setAttribute(BLOCK_ATTR, block.id);
   dom.dataset.type = block.type;
@@ -257,17 +296,80 @@ export function createBlockView(block: Block, kind: BlockKind, renderers: Render
   return { block, kind, dom, contentDOM: view.contentDOM ?? dom, ...(view.update ? { update: view.update } : {}) };
 }
 
+/** Whether a block is of a type neither the schema nor any renderer knows. Such a block is shown as a read-only placeholder. */
+function isUnknownBlock(block: Block, renderers: Renderers, schema: SchemaSpec | undefined): boolean {
+  return !!schema && !Object.hasOwn(schema.blocks, block.type) && !Object.hasOwn(renderers.blocks, block.type);
+}
+
 /**
- * A block nothing here knows how to show, e.g. a custom block this app hasn't defined: kept in
- * the document and shown read-only with its type, so it is never lost.
+ * A block nothing here knows how to show (from a newer client, or a custom block this app hasn't
+ * defined): kept in the document and shown read-only, as one whole block, with its type and the
+ * start of its text, so it is never lost.
  */
-function unknownBlockView(block: Block, kind: BlockKind, doc: Document, schema: SchemaSpec | undefined): BlockView {
+function unknownBlockView(block: Block, doc: Document, schema: SchemaSpec | undefined): BlockView {
   const dom = element(doc, "div");
   if (!schema || Object.hasOwn(schema.blocks, block.type)) return { dom };
   dom.setAttribute(UNKNOWN_BLOCK_ATTR, "");
-  if (kind === "atom") dom.textContent = `Unsupported block: ${block.type}`;
-  else dom.contentEditable = "false";
+  const label = element(doc, "span");
+  label.className = "molat-unknown-type";
+  label.textContent = `Unsupported block: ${shownText(block.type, MAX_SHOWN_TYPE_LENGTH)}`;
+  dom.append(label);
+  const text = textPreview(block, MAX_SHOWN_TEXT_LENGTH);
+  if (text) {
+    const body = element(doc, "span");
+    body.className = "molat-unknown-text";
+    body.textContent = text;
+    dom.append(body);
+  }
   return { dom };
+}
+
+/** `text` cut to at most `max` characters, with an ellipsis when cut. */
+function shownText(text: unknown, max: number): string {
+  const full = String(text);
+  if (full.length <= max) return full;
+  let end = max;
+  // Don't leave half of a surrogate pair behind.
+  const last = full.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${full.slice(0, end)}…`;
+}
+
+/**
+ * The start of the text in a block and the blocks inside it, at most `max` characters (then an
+ * ellipsis). Stops reading once it has enough, and doesn't trust the block's shape.
+ */
+function textPreview(block: Block, max: number): string {
+  let text = "";
+  const pending: unknown[] = [block];
+  while (pending.length > 0 && text.length <= max) {
+    const current = pending.pop();
+    if (typeof current !== "object" || current === null) continue;
+    const { content, children } = current as { content?: unknown; children?: unknown };
+    if (Array.isArray(content)) {
+      // Text from separate blocks reads as separate words.
+      let needsSpace = text !== "" && !/\s$/.test(text);
+      for (const inline of content) {
+        if (text.length > max) break;
+        const run = (inline as { text?: unknown } | null)?.text;
+        if (typeof run !== "string" || run === "") continue;
+        if (needsSpace) text += " ";
+        needsSpace = false;
+        // At least one character past a separator, so text cut there still gets its ellipsis.
+        text += run.slice(0, Math.max(1, max + 1 - text.length));
+      }
+    }
+    if (Array.isArray(children)) for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+  }
+  return shownText(text.trim(), max);
+}
+
+/** Sets a <td>/<th>'s spans; other elements (a custom renderer's) are left alone. */
+function setCellSpans(el: HTMLElement, rowspan: number, colspan: number): void {
+  if (el.tagName !== "TD" && el.tagName !== "TH") return;
+  const cell = el as HTMLTableCellElement;
+  if (cell.rowSpan !== rowspan) cell.rowSpan = rowspan;
+  if (cell.colSpan !== colspan) cell.colSpan = colspan;
 }
 
 export function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
@@ -285,6 +387,8 @@ export class BlockTree {
   readonly #renderers: Renderers;
   readonly #schema: SchemaSpec | undefined;
   #blocks: readonly Block[] | undefined;
+  /** The colgroup and tbody of each rendered <table>. */
+  readonly #tableParts = new WeakMap<HTMLElement, { readonly colgroup: HTMLElement; readonly tbody: HTMLElement }>();
   /** Blocks re-rendered by the last `update`, for tests and the composition guard. */
   lastRendered: BlockId[] = [];
 
@@ -343,8 +447,14 @@ export class BlockTree {
     const wanted: HTMLElement[] = [];
     for (const block of blocks) wanted.push(this.#renderBlock(block, force, preview, dropped).dom);
     for (const el of wanted) el.classList.toggle("molat-top", isTopLevel);
-    // Place wanted elements in order, moving only those out of place, then drop the rest
-    // (including anything the browser inserted on its own).
+    this.#place(parent, wanted, dropped);
+  }
+
+  /**
+   * Places `wanted` as the children of `parent`, in order, moving only those out of place, then
+   * drops the rest (including anything the browser inserted on its own).
+   */
+  #place(parent: HTMLElement, wanted: readonly HTMLElement[], dropped: RenderedBlock[]): void {
     let cursor: ChildNode | null = parent.firstChild;
     for (const el of wanted) {
       if (cursor === el) cursor = el.nextSibling;
@@ -365,36 +475,150 @@ export class BlockTree {
     force: ReadonlySet<BlockId>,
     preview: { blockId: BlockId; composition: CompositionPreview } | undefined,
     dropped: RenderedBlock[],
+    walksChildren = true,
   ): RenderedBlock {
     let entry = this.#rendered.get(block.id);
     const isForced = force.has(block.id) || preview?.blockId === block.id;
     // A container must be walked when anything inside it may be forced or previewed.
     const mustWalk = entry?.kind === "container" && (force.size > 0 || preview !== undefined);
     if (entry && entry.block === block && !isForced && !mustWalk) return entry;
-    const kind = blockKind(block, this.#schema);
+    const isUnknown = isUnknownBlock(block, this.#renderers, this.#schema);
+    // Shown as one whole block: selected, moved and deleted as a whole, never edited inside.
+    const kind = isUnknown ? "atom" : blockKind(block, this.#schema);
     const isSameShape = !!entry && entry.kind === kind && entry.block.type === block.type;
     const attrsChanged = !!entry && !sameAttrs(entry.block.attrs, block.attrs);
     if (entry && isSameShape && attrsChanged && entry.update?.(block)) {
       // Updated in place: the element keeps its state; only the content below may need drawing.
       this.lastRendered.push(block.id);
       if (kind === "text" && (entry.block.content !== block.content || isForced)) {
-        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview));
+        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview), this.#schema);
       }
-    } else if (!entry || !isSameShape || attrsChanged) {
+    } else if (!entry || !isSameShape || attrsChanged || isUnknown) {
+      // A placeholder shows the block's text, so it is rebuilt whenever the block changes (a remote edit).
       if (entry) dropped.push(entry);
       entry = createBlockView(block, kind, this.#renderers, this.#root.ownerDocument, this.#schema);
       this.#rendered.set(block.id, entry);
       this.lastRendered.push(block.id);
-      if (kind === "text") renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview));
+      if (kind === "text") renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview), this.#schema);
     } else if (kind === "text") {
       if (entry.block.content !== block.content || isForced) {
-        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview));
+        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview), this.#schema);
         this.lastRendered.push(block.id);
       }
     }
     entry.block = block;
-    if (kind === "container") this.#reconcile(entry.contentDOM, block.children ?? [], false, force, preview, dropped);
+    if (kind === "container" && walksChildren) {
+      if (block.type === "table" && entry.contentDOM.tagName === "TABLE") this.#layoutTable(entry.contentDOM, block, force, preview, dropped);
+      else this.#reconcile(entry.contentDOM, block.children ?? [], false, force, preview, dropped);
+    }
     return entry;
+  }
+
+  /**
+   * Lays a table's children out as HTML wants them: the caption first, columns in a <colgroup>,
+   * rows in a <tbody>. Anything else the table holds (a second caption) is kept, hidden, so it
+   * isn't lost. When the grid can't be read (too_large), rows and cells are drawn without spans.
+   */
+  #layoutTable(
+    table: HTMLElement,
+    block: Block,
+    force: ReadonlySet<BlockId>,
+    preview: { blockId: BlockId; composition: CompositionPreview } | undefined,
+    dropped: RenderedBlock[],
+  ): void {
+    let parts = this.#tableParts.get(table);
+    if (!parts) {
+      const doc = table.ownerDocument;
+      parts = { colgroup: element(doc, "colgroup"), tbody: element(doc, "tbody") };
+      this.#tableParts.set(table, parts);
+    }
+    const grid = gridOf(block);
+    const layout = grid.ok ? layoutOf(grid.value) : null;
+    let caption: HTMLElement | null = null;
+    const columns: HTMLElement[] = [];
+    const rows: HTMLElement[] = [];
+    const hidden: HTMLElement[] = [];
+    for (const child of block.children ?? []) {
+      const isRow = child.type === "table_row";
+      const entry = this.#renderBlock(child, force, preview, dropped, !isRow);
+      let isShown = true;
+      if (isRow) {
+        this.#layoutRow(entry, child, layout, force, preview, dropped);
+        rows.push(entry.dom);
+      } else if (child.type === "table_column") columns.push(entry.dom);
+      else if (child.type === "table_caption" && caption === null) caption = entry.dom;
+      else {
+        isShown = false;
+        hidden.push(entry.dom);
+      }
+      if (entry.dom.hidden === isShown) entry.dom.hidden = !isShown;
+    }
+    this.#place(parts.colgroup, columns, dropped);
+    this.#place(parts.tbody, [...rows, ...hidden], dropped);
+    this.#place(table, caption ? [caption, parts.colgroup, parts.tbody] : [parts.colgroup, parts.tbody], dropped);
+  }
+
+  /**
+   * Lays out one row from the grid: shown cells in column order with their (clipped) spans, a
+   * placeholder for each run of gaps, and cells the grid doesn't show (an orphan, an overlap)
+   * hidden at the end, kept until repair moves their content.
+   */
+  #layoutRow(
+    entry: RenderedBlock,
+    row: Block,
+    layout: TableLayout | null,
+    force: ReadonlySet<BlockId>,
+    preview: { blockId: BlockId; composition: CompositionPreview } | undefined,
+    dropped: RenderedBlock[],
+  ): void {
+    const tr = entry.contentDOM;
+    const r = layout?.rowIndex.get(row.id);
+    const isHeaderRow = row.attrs?.header === true;
+    const placed: { column: number; el: HTMLElement }[] = [];
+    const hidden: HTMLElement[] = [];
+    for (const child of row.children ?? []) {
+      const cell = this.#renderBlock(child, force, preview, dropped).dom;
+      if (!layout) {
+        setCellSpans(cell, 1, 1);
+        if (cell.hidden) cell.hidden = false;
+        placed.push({ column: placed.length, el: cell });
+        continue;
+      }
+      const place = layout.grid.placeOfCell(child.id);
+      if (!place || place.row !== r) {
+        if (!cell.hidden) cell.hidden = true;
+        hidden.push(cell);
+        continue;
+      }
+      if (cell.hidden) cell.hidden = false;
+      setCellSpans(cell, place.rowspan, place.colspan);
+      const column = layout.grid.columns[place.column];
+      const align = column?.attrs?.align;
+      const textAlign = typeof align === "string" && ALIGNMENTS.has(align) ? align : "";
+      if (cell.style.textAlign !== textAlign) cell.style.textAlign = textAlign;
+      if (cell.tagName === "TH") {
+        const scope = isHeaderRow ? "col" : column?.attrs?.header === true ? "row" : "";
+        if (scope) cell.setAttribute("scope", scope);
+        else cell.removeAttribute("scope");
+      }
+      placed.push({ column: place.column, el: cell });
+    }
+    if (layout && r !== undefined) {
+      const spare = [...tr.children].filter((el): el is HTMLElement => el.hasAttribute(GAP_ATTR));
+      let next = 0;
+      for (const run of layout.gaps.get(r) ?? []) {
+        let gap = spare[next++];
+        if (!gap) {
+          gap = element(tr.ownerDocument, "td");
+          gap.setAttribute(GAP_ATTR, "");
+          gap.contentEditable = "false";
+        }
+        setCellSpans(gap, 1, run.span);
+        placed.push({ column: run.column, el: gap });
+      }
+    }
+    placed.sort((a, b) => a.column - b.column);
+    this.#place(tr, [...placed.map((item) => item.el), ...hidden], dropped);
   }
 
   #previewFor(

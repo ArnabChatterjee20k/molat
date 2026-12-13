@@ -5,6 +5,7 @@ import { normalizeHref, type MolatLinkPopover } from "../src/index.ts";
 import { button, cleanup, mount, settle } from "./dom.ts";
 import { markAt } from "../src/doc-reading.ts";
 import { caret, createFakeController, paragraph, range } from "./fake-controller.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 afterEach(cleanup);
 
@@ -21,6 +22,11 @@ describe("normalizeHref", () => {
     ["TEL:5551234", "TEL:5551234"],
     ["/docs/intro", "/docs/intro"],
     ["#section-2", "#section-2"],
+    // Protocol-relative: another host, written the way exports and every page will read it.
+    ["//example.com/a", "https://example.com/a"],
+    ["//example.com", "https://example.com"],
+    ["\\\\example.com/a", "https://example.com/a"],
+    ["/\\example.com/a", "https://example.com/a"],
     ["", ""],
   ])("%j becomes %j", (typed, href) => {
     expect(normalizeHref(typed)).toBe(href);
@@ -35,8 +41,65 @@ describe("normalizeHref", () => {
     "vbscript:x",
     "ftp://example.com/file",
     "two words",
+    // Schemes spelled with character references: a page decodes them, so they count as written decoded.
+    "javascript&#58;alert(1)",
+    "javascript&#x3A;alert(1)",
+    "&#106;avascript:alert(1)",
+    "&#x6A;avascript:alert(1)",
+    "javascript&colon;alert(1)",
+    "data&#58;text/html,hi",
+    // Another host only once references are decoded: refused rather than guessed at.
+    "/&#47;example.com",
+    "&#47;&#47;example.com",
+    "/&#9;/example.com",
+    "//",
+    // Protocol-relative with no host before the port or path, also once references are decoded.
+    "//:80",
+    "//&#47;example.com",
+    "//&#92;example.com",
+    "//&#9;/example.com",
   ])("refuses %j", (typed) => {
     expect(normalizeHref(typed)).toBeNull();
+  });
+});
+
+describe("normalizeHref on hostile input", () => {
+  // Shapes an email check can backtrack on: many dots or @ with no valid ending.
+  const worstCases = (length: number) => [
+    "a@" + ".".repeat(length) + "@",
+    "a@" + "a.".repeat(length / 2) + "/",
+    "a@" + ".".repeat(length) + "/",
+    "@".repeat(length),
+    "a".repeat(length) + "@",
+    "a.".repeat(length / 2) + ":",
+    "1".repeat(length) + ":x",
+  ];
+
+  test("a few hundred KB of worst case finishes within the time budget, and is refused", () => {
+    const inputs = worstCases(300_000);
+    for (const input of inputs) normalizeHref(input); // warm-up
+    const start = performance.now();
+    const results = inputs.map((input) => normalizeHref(input));
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(results).toEqual(inputs.map(() => null));
+  });
+
+  test("worst cases just under the length cap finish within the time budget", () => {
+    // These pass the cap and reach the email check. Twenty rounds take about 100 ms in linear
+    // time but several seconds for a check that backtracks quadratically (about 110 ms per
+    // dot-run case per round), so a regression fails here even with the cap in place.
+    const inputs = worstCases(16_000);
+    for (const input of inputs) normalizeHref(input);
+    const start = performance.now();
+    for (let round = 0; round < 20; round++) for (const input of inputs) normalizeHref(input);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+
+  test("a long address under the cap is kept; one over it is refused", () => {
+    const path = "a".repeat(16_000);
+    expect(normalizeHref(`example.com/${path}`)).toBe(`https://example.com/${path}`);
+    expect(normalizeHref(`ada@${"a".repeat(16_000)}.com`)).toBe(`mailto:ada@${"a".repeat(16_000)}.com`);
+    expect(normalizeHref(`https://example.com/${"a".repeat(20_000)}`)).toBeNull();
   });
 });
 
@@ -80,6 +143,19 @@ describe("<molat-link-popover>", () => {
     expect(controller.runs.at(-1)).toEqual({ command: "setMark", args: { type: "link", attrs: { href: "https://molat.dev" } } });
     expect(element.isEditing).toBe(false);
     expect(controller.focusCount).toBe(1);
+  });
+
+  test("an address with a scheme spelled in character references shows the error and changes nothing", async () => {
+    const { controller } = setup();
+    const { element, input, submit, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = "javascript&#58;alert(1)";
+    submit();
+    await settle();
+    expect(controller.runs).toEqual([]);
+    expect(element.isEditing).toBe(true);
+    expect(content.querySelector<HTMLElement>(".molat-link-error")!.hidden).toBe(false);
   });
 
   test("an address it can't use shows an error and changes nothing", async () => {

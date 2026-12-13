@@ -1,7 +1,7 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, markEncodingFor, missingTypesFor, readTypeAndAttrs, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
-import { comesBefore, placementOf, type StoredPosition } from "./placement.ts";
+import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
+import { comesBefore, createPlacer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
 
 /**
@@ -12,8 +12,6 @@ import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
 export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const entries = blocksOf(ydoc);
   const encoding = markEncodingFor(schema);
-  const missingTypes = missingTypesFor(schema);
-  const inferredTypes = new Map<BlockId, string>();
   const texts = new Map<string, SegmentedText>();
   for (const [key, text] of textsOf(ydoc)) {
     // A peer can put anything in the map; only Y.Texts hold content.
@@ -32,18 +30,10 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     return found === undefined ? undefined : { text: found.text, ordinal: texts.get(found.text)!.ordinal(found.segment) };
   };
 
-  const storedChildren = new Map<BlockId, BlockId[]>();
-  for (const [id, position] of positions) {
-    if (position.parent === null) continue;
-    const list = storedChildren.get(position.parent);
-    if (list === undefined) storedChildren.set(position.parent, [id]);
-    else list.push(id);
-  }
-  const storedChildrenOf = (id: BlockId): BlockId[] => storedChildren.get(id) ?? [];
-
   const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
+  const placer = createPlacer((other) => positions.get(other));
   for (const [id, position] of positions) {
-    const placement = placementOf(id, (other) => positions.get(other));
+    const placement = placer.placementOf(id);
     if (!placement.isShown) continue;
     const siblings = childrenOf.get(placement.parent) ?? [];
     siblings.push({ id, order: position.order });
@@ -54,7 +44,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     const siblings = childrenOf.get(parent) ?? [];
     siblings.sort((a, b) => (comesBefore(a, b, rankOf) ? -1 : comesBefore(b, a, rankOf) ? 1 : 0));
     return siblings.map(({ id }) => {
-      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding), readTypeAndAttrs(id, entries, missingTypes, inferredTypes, storedChildrenOf));
+      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding));
       return block.children !== undefined ? { ...block, children: build(id) } : block;
     });
   };

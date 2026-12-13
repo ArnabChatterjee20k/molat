@@ -43,115 +43,9 @@ export function readKind(entry: Y.Map<unknown>): BlockKind {
   return kind === "text" || kind === "container" ? kind : "atom";
 }
 
-/**
- * How a block entry with no type is read. Honest writes always store one, but an out-of-order
- * update can delete the old type while the new one waits for an earlier update, and a broken
- * peer can delete it for good. The block then reads as the first type of its kind that its
- * stored parent allows (`topLevel` at the top level) and that allows every child whose type is
- * stored. With no such type it reads as the schema's first type of that kind (`defaultBlock` for
- * text) when no child has a stored type, or else as unknown (""), which the editor accepts. It depends on stored state and the schema alone, so readers
- * that never saw the block's type agree, and the result fits under its parent.
- */
-export interface MissingTypes {
-  readonly schema: SchemaSpec | undefined;
-  /** For each kind, the type used when the parent allows none of that kind. Empty when the schema has none. */
-  readonly anyOfKind: Readonly<Record<BlockKind, string>>;
-}
-
-export function missingTypesFor(schema: SchemaSpec | undefined): MissingTypes {
-  const firstOf = (kind: BlockKind): string => {
-    for (const [type, spec] of Object.entries(schema?.blocks ?? {})) if (spec.kind === kind) return type;
-    return "";
-  };
-  const defaultBlock = schema === undefined ? undefined : specOf(schema, schema.defaultBlock);
-  return {
-    schema,
-    anyOfKind: { text: defaultBlock?.kind === "text" ? schema!.defaultBlock : firstOf("text"), container: firstOf("container"), atom: firstOf("atom") },
-  };
-}
-
-/** Whether the entry holds a type (otherwise readers infer one, see MissingTypes). */
-export function hasStoredType(entry: Y.Map<unknown>): boolean {
-  return typeof entry.get(field.type) === "string";
-}
-
-/**
- * Types already settled for blocks with no stored type, by id: inferred earlier in the same read,
- * or (in the binding) the last type seen for a shown block whose new type is waiting.
- */
-export interface InferredTypes {
-  get(id: BlockId): string | undefined;
-  set(id: BlockId, type: string): void;
-}
-
-/**
- * The type and attrs of stored block `id`, or for an entry with no type the one MissingTypes
- * infers, without attrs. Walks up through parents that have no type either, and a parent cycle
- * stops the walk. `inferred` remembers the types inferred so far; pass one for every block read
- * from one unchanged Y.Doc state, so a chain of typeless blocks is walked once (linear overall).
- */
-export function readTypeAndAttrs(
-  id: BlockId,
-  entries: Y.Map<Y.Map<unknown>>,
-  missing: MissingTypes,
-  inferred: InferredTypes = new Map(),
-  childrenOf: (id: BlockId) => Iterable<BlockId> = () => [],
-): { type: string; attrs: Attrs | undefined } {
-  const entry = entries.get(id);
-  if (entry === undefined) return { type: "", attrs: undefined };
-  const stored = entry.get(field.type);
-  if (typeof stored === "string") return { type: stored, attrs: readAttrs(entry) };
-  const known = inferred.get(id);
-  if (known !== undefined) return { type: known, attrs: undefined };
-  const allowedUnder = (type: string): readonly string[] | undefined => (missing.schema === undefined ? undefined : specOf(missing.schema, type)?.children);
-  const chain: { id: BlockId; entry: Y.Map<unknown> }[] = [{ id, entry }];
-  const seen = new Set<BlockId>([id]);
-  let allowed: readonly string[] | undefined;
-  for (let current = entry; ; ) {
-    const parent = readParent(current);
-    if (parent === null) {
-      allowed = missing.schema?.topLevel;
-      break;
-    }
-    const parentEntry = entries.get(parent);
-    if (parentEntry === undefined || seen.has(parent)) break;
-    const parentType = parentEntry.get(field.type);
-    const parentInferred = typeof parentType === "string" ? parentType : inferred.get(parent);
-    if (parentInferred !== undefined) {
-      allowed = allowedUnder(parentInferred);
-      break;
-    }
-    seen.add(parent);
-    chain.push({ id: parent, entry: parentEntry });
-    current = parentEntry;
-  }
-  const schema = missing.schema;
-  let type = "";
-  for (let i = chain.length - 1; i >= 0; i--) {
-    const { id: blockId, entry: blockEntry } = chain[i]!;
-    const kind = readKind(blockEntry);
-    // Children that have their type must fit under the inferred one.
-    const childTypes = new Set<string>();
-    for (const child of childrenOf(blockId)) {
-      const childType = entries.get(child)?.get(field.type);
-      if (typeof childType === "string") childTypes.add(childType);
-    }
-    const fits = (candidate: string): boolean => {
-      const spec = schema === undefined ? undefined : specOf(schema, candidate);
-      return spec?.kind === kind && [...childTypes].every((child) => spec.children?.includes(child) === true);
-    };
-    const found = (allowed ?? Object.keys(schema?.blocks ?? {})).find(fits);
-    // No type fits both: unknown (""), which every reader shows as is and the editor accepts from a peer.
-    type = found ?? (childTypes.size === 0 ? missing.anyOfKind[kind] : "");
-    inferred.set(blockId, type);
-    allowed = allowedUnder(type);
-  }
-  return { type, attrs: undefined };
-}
-
-/** A block type's spec; names come from stored data, so only the schema's own keys count. */
-function specOf(schema: SchemaSpec, type: string): SchemaSpec["blocks"][string] | undefined {
-  return Object.hasOwn(schema.blocks, type) ? schema.blocks[type] : undefined;
+export function readType(entry: Y.Map<unknown>): string {
+  const type = entry.get(field.type);
+  return typeof type === "string" ? type : "";
 }
 
 /** A block's attrs, or undefined when it has none. */
@@ -369,9 +263,9 @@ export function sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
 }
 
 /** A block as stored, without children. `content` is its segment's inlines for a text block. */
-export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[], typed: { type: string; attrs: Attrs | undefined }): Block {
-  const { type, attrs } = typed;
-  const block: { id: BlockId; type: string; attrs?: Attrs; content?: Inline[]; children?: Block[] } = { id, type };
+export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[]): Block {
+  const block: { id: BlockId; type: string; attrs?: Attrs; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
+  const attrs = readAttrs(entry);
   if (attrs !== undefined) block.attrs = attrs;
   const kind = readKind(entry);
   if (kind === "text") block.content = [...content];

@@ -11,10 +11,10 @@ import { normalizeContent } from "./inline.ts";
 import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
-import { isTooDeep, MAX_NESTING } from "./json.ts";
+import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
-import { checkTouched, validateDoc } from "./validate.ts";
+import { checkTouched, validateReadableDoc } from "./validate.ts";
 import { checkLocalOperation, unknownNamesOf } from "./unknown.ts";
 
 /** Everything an editor knows at one moment. Immutable: applying a transaction returns a new state. */
@@ -52,12 +52,29 @@ function isObjectOrAbsent(value: unknown): boolean {
   return value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value));
 }
 
-/** Whether an inline (and its marks) can be normalized: objects, with attrs and extra objects when present. */
+/**
+ * Whether an inline (and its marks) can be normalized: a { text } run or { type } atom, marks a
+ * list of { type } objects, all plain objects (the same rule validateDoc applies), and attrs and
+ * extra objects when present. Anything else is left as it is for validateDoc to report.
+ */
 function isInlineShaped(inline: unknown): boolean {
-  if (typeof inline !== "object" || inline === null) return false;
-  const { marks, attrs, extra } = inline as { marks?: unknown; attrs?: unknown; extra?: unknown };
+  if (!isPlainObject(inline)) return false;
+  const { text, type, marks, attrs, extra } = inline as { text?: unknown; type?: unknown; marks?: unknown; attrs?: unknown; extra?: unknown };
+  if (typeof text !== "string" && typeof type !== "string") return false;
   if (!isObjectOrAbsent(attrs) || !isObjectOrAbsent(extra)) return false;
-  return marks === undefined || (Array.isArray(marks) && marks.every((mark) => typeof mark === "object" && mark !== null && isObjectOrAbsent((mark as { attrs?: unknown }).attrs) && isObjectOrAbsent((mark as { extra?: unknown }).extra)));
+  return marks === undefined || (Array.isArray(marks) && isListOf(marks, isMarkShaped));
+}
+
+/** Whether every item of a list passes; by index, so a hole reads as undefined and fails. */
+function isListOf(list: readonly unknown[], passes: (item: unknown) => boolean): boolean {
+  for (let i = 0; i < list.length; i++) if (!passes(list[i])) return false;
+  return true;
+}
+
+function isMarkShaped(mark: unknown): boolean {
+  if (!isPlainObject(mark)) return false;
+  const { type, attrs, extra } = mark as { type?: unknown; attrs?: unknown; extra?: unknown };
+  return typeof type === "string" && isObjectOrAbsent(attrs) && isObjectOrAbsent(extra);
 }
 
 /** Canonical form of a block tree: normalized content, no empty attrs. Leaves malformed parts for validateDoc to report. */
@@ -69,14 +86,26 @@ function canonicalBlock(block: Block): Block {
   if (block.extra !== null && typeof block.extra === "object" && Object.keys(block.extra).length > 0) out.extra = block.extra;
   else if (block.extra !== undefined && (block.extra === null || typeof block.extra !== "object")) out.extra = block.extra;
   // Content with items that aren't objects is left for validateDoc to report.
-  if (block.content !== undefined) out.content = Array.isArray(block.content) && block.content.every(isInlineShaped) ? normalizeContent(block.content) : block.content;
+  if (block.content !== undefined) out.content = Array.isArray(block.content) && isListOf(block.content, isInlineShaped) ? normalizeContent(block.content) : block.content;
   if (block.children !== undefined) out.children = Array.isArray(block.children) ? block.children.map(canonicalBlock) : block.children;
   return out;
 }
 
+/** Throws too_deep for a document nested too deeply and schema_violation for one with a list with a hole, before anything walks it. */
+function throwIfUnreadable(doc: Doc): void {
+  const problem = nestingProblem(doc);
+  if (problem === "too_deep") throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
+  if (problem === "hole") throw errorOf({ code: "schema_violation", message: "The document has a list with a hole (a missing item).", fix: "Pass lists with every item set, as JSON has." });
+}
+
 /** A doc in canonical form (normalized text runs and marks, no empty attrs). Operations keep docs canonical. */
 export function normalizeDoc(doc: Doc): Doc {
-  if (isTooDeep(doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
+  throwIfUnreadable(doc);
+  return canonicalDoc(doc);
+}
+
+/** normalizeDoc without the nesting check, for a document already known to pass it. */
+function canonicalDoc(doc: Doc): Doc {
   return { blocks: doc.blocks.map(canonicalBlock) };
 }
 
@@ -98,9 +127,11 @@ export function createState(options: StateOptions = {}): EditorState {
   if (options.doc !== undefined && (typeof options.doc !== "object" || options.doc === null || !Array.isArray(options.doc.blocks))) {
     throw errorOf({ code: "schema_violation", message: "A document is { blocks: Block[] }.", fix: "Pass an object with a blocks array." });
   }
-  if (options.doc !== undefined && isTooDeep(options.doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
-  const doc = options.doc ? normalizeDoc(options.doc) : createDoc(schema);
-  const valid = validateDoc(doc, schema);
+  // The one nesting check of a load: normalizing makes a copy that nests no deeper, so neither
+  // normalizing nor validating checks again.
+  if (options.doc !== undefined) throwIfUnreadable(options.doc);
+  const doc = options.doc ? canonicalDoc(options.doc) : createDoc(schema);
+  const valid = validateReadableDoc(doc, schema);
   if (!valid.ok) throw errorOf(valid.error);
   let selection = options.selection ?? startSelection(doc);
   const run = startRun(doc, schema);
@@ -125,6 +156,11 @@ export interface Draft {
    * "remote" (ApplyOptions.origin): carried as it is.
    */
   origin?: "local" | "restore" | "remote";
+  /**
+   * How many of the first ops are logged but left out of the actor's undo step: changes of form
+   * that keep the doc's meaning (anchoring a table), which undo must not take back from under other actors.
+   */
+  unrecordedOps?: number;
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
@@ -199,7 +235,12 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   });
   const mode: HistoryMode = options.mode ?? (addToHistory && changedSomething ? "record" : "skip");
   // Dry runs (previews, can()) never touch history: it is shared with the state they started from.
-  const history = options.dryRun ? state.history : recordHistory(state.history, actor, mode, run.applied, base?.selectionBefore ?? state.selection, options.time ?? Date.now(), options.mirrors);
+  const time = options.time ?? Date.now();
+  const selectionBefore = base?.selectionBefore ?? state.selection;
+  const lead = mode === "record" ? Math.min(draft.unrecordedOps ?? 0, run.applied.length) : 0;
+  const history = options.dryRun
+    ? state.history
+    : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors);
 
 
   const docChanged = ops.length > 0;

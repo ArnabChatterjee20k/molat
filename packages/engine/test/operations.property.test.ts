@@ -224,6 +224,7 @@ describe("commands (property)", () => {
     setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
+    setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
   };
 
   function randomSelection(doc: Doc, r: Random): Selection {

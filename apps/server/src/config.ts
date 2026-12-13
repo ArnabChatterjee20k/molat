@@ -30,8 +30,12 @@ export interface Config {
   reauthorizeIntervalMs: number;
   /** How long failing re-authorizations keep a connection open; 0 keeps it open. */
   reauthorizeMaxStaleMs: number;
-  /** When set, serves `POST /admin/reauthorize` behind it. */
+  /** When set, serves `POST /admin/reauthorize` and the restore endpoints behind it. */
   adminToken: string | undefined;
+  /** A snapshot of an edited document is written, and kept as a restore point, at most this far apart. */
+  restorePointIntervalMs: number;
+  /** How long restore points are kept. */
+  restorePointKeepMs: number;
 }
 
 const minimumSecretLength = 32;
@@ -156,6 +160,8 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     reauthorizeIntervalMs,
     reauthorizeMaxStaleMs,
     adminToken,
+    restorePointIntervalMs: integer("MOLAT_RESTORE_POINT_INTERVAL_MS", 60 * 60_000, 60_000, 7 * 24 * 60 * 60_000),
+    restorePointKeepMs: integer("MOLAT_RESTORE_POINT_DAYS", 30, 1, 3650) * 24 * 60 * 60_000,
   };
   if (problems.length > 0) throw new Error(`Invalid configuration:\n- ${problems.join("\n- ")}`);
   return config;

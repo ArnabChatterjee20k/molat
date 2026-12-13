@@ -272,7 +272,7 @@ function seamPos(edge: TextPos, blockId: BlockId, offset: number, bias: -1 | 1):
 }
 
 /** Maps a range. Text inserted, or a split, strictly inside it splits it in two, so the operation never covers new content. */
-function mapRange(range: Range, link: ChainLink): Range[] {
+function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): Range[] {
   const op = link.applied.op;
   const { start, end } = range;
   // Text inserted (or a block split) where the range's start waits for removed text to come back
@@ -283,7 +283,9 @@ function mapRange(range: Range, link: ChainLink): Range[] {
   if (waiting?.kind === "inline" && waiting.at && (op.type === "insert_inline" || op.type === "split_block")) {
     // The new piece ends where the start's removed text ends once it is back.
     const restoredEnd = copyPos(start, op.blockId, op.offset, -1);
-    restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset ? { ...r, delta: r.length } : r));
+    // Text removed by a link that joined pieces of this range sat between them, never inside the
+    // range: the new piece ends before it, or redoing it would bring it back inside (#252).
+    restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset && !joiners.has(r.link) ? { ...r, delta: r.length } : r));
     const before: Range = { start, end: restoredEnd, splitBy: link.id };
     const afterStart = op.type === "insert_inline" ? followedPos(op.blockId, op.offset + contentLength(op.inlines), 1) : followedPos(op.newBlockId, 0, 1);
     mapText(start, link);
@@ -390,6 +392,8 @@ class Tracked {
   readonly blocks: BlockPos[] = [];
   readonly places: PlacePos[] = [];
   ranges: Range[] = [];
+  /** Links that joined pieces of a range back together: they removed text that sat between the pieces. */
+  private readonly joiners = new Set<number>();
 
   readonly op: Operation;
 
@@ -454,8 +458,12 @@ class Tracked {
     for (const pos of this.blocks) mapBlock(pos, link);
     for (const pos of this.texts) mapText(pos, link);
     if (this.ranges.length) {
-      this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
-      if (link.mirror !== undefined) this.ranges = joinRanges(this.ranges, link.mirror);
+      this.ranges = this.ranges.flatMap((range) => mapRange(range, link, this.joiners));
+      if (link.mirror !== undefined) {
+        const count = this.ranges.length;
+        this.ranges = joinRanges(this.ranges, link.mirror);
+        if (this.ranges.length < count) this.joiners.add(link.id);
+      }
     }
   }
 
