@@ -233,7 +233,8 @@ function dependenciesOf(struct: Struct): Y.ID[] {
 /**
  * Whether every delete range of the update is for clocks that exist once the update is applied:
  * at or below the larger of the document's state for that client and the end of that client's
- * block in the update. Linear in the number of ranges.
+ * block in the update. A range of length zero is refused too: Yjs throws while applying it, and
+ * never writes one. Linear in the number of ranges.
  */
 function deletesKnownClocks(
   deletes: ReturnType<typeof Y.decodeUpdate>["ds"],
@@ -244,7 +245,7 @@ function deletesKnownClocks(
     const list = byClient.get(client);
     const last = list?.[list.length - 1];
     const known = Math.max(Y.getState(doc.store, client), last === undefined ? 0 : last.id.clock + last.length);
-    for (const range of ranges) if (range.clock + range.len > known) return false;
+    for (const range of ranges) if (range.len === 0 || range.clock + range.len > known) return false;
   }
   return true;
 }

@@ -197,6 +197,9 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
     fills the gap, so a struct that was checked is not necessarily the one that ends up in the
     document. A gated room therefore never holds pending structs. Linear: each struct is visited
     once;
+  - with the document, a delete range that ends above the clocks the document and the update's own
+    block of that client hold (Yjs would park it as a pending delete set), or a delete range of
+    length zero (Yjs throws while applying it, after its listeners have run, and never writes one);
   - a client listed twice in one update, or whose clocks don't run on (Yjs keeps only one block);
   - a subdocument.
 
