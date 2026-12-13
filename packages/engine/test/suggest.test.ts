@@ -70,7 +70,7 @@ describe("typing in suggestion mode", () => {
     expect(suggestion!.author).toEqual(agent);
     expect(suggestion!.insertions).toEqual([{ blockId: "b1", from: 2, to: 3 }]);
     expect(suggestion!.deletions).toEqual([]);
-    expect(render(editor.doc, editor.selection)).toContain("c|");
+    expect(editor.selection).toEqual(caretAt("b1", 3));
   });
 
   it("joins consecutive typing into one suggestion", () => {

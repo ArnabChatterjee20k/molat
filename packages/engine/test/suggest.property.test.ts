@@ -88,7 +88,7 @@ function ownInsertionUnits(block: Block, from: number, to: number): number {
  * The ops of an edit on one block. `visible` maps the edit's positions (in the text as it reads once
  * suggestions are accepted) to offsets in this document; for a plain document that is the identity.
  */
-function opsFor(edit: Edit, block: Block, visible: readonly number[]): Operation[] {
+function opsFor(edit: Edit, block: Block, visible: readonly number[], isSuggestion: boolean): Operation[] {
   const count = visible.length;
   // A position as an offset: right after the unit before it.
   const place = (position: number) => (position === 0 ? 0 : visible[position - 1]! + 1);
@@ -103,8 +103,8 @@ function opsFor(edit: Edit, block: Block, visible: readonly number[]): Operation
     const offset = visible[from]!;
     const end = visible[to - 1]! + 1;
     ops.push({ type: "remove_inline", blockId: block.id, offset, length: end - offset });
-    // The new text goes after what was removed or struck; the units removed for real are gone by then.
-    insertAt = end - ownInsertionUnits(block, offset, end);
+    // The new text goes after what was struck (a suggestion) or where the text was (a direct edit); the units removed for real are gone by then.
+    insertAt = isSuggestion ? end - ownInsertionUnits(block, offset, end) : offset;
   }
   if (edit.kind === "replace") ops.push({ type: "insert_inline", blockId: block.id, offset: insertAt, inlines: edit.inlines });
   return ops;
@@ -127,9 +127,9 @@ describe("suggestion mode (property)", () => {
         for (const edit of edits) {
           const index = edit.block % original.blocks.length;
           const plain = direct.doc.blocks[index]!;
-          applyOps(direct, opsFor(edit, plain, Array.from({ length: plain.content!.reduce((n, inline) => n + lengthOf(inline), 0) }, (_, i) => i)));
+          applyOps(direct, opsFor(edit, plain, Array.from({ length: plain.content!.reduce((n, inline) => n + lengthOf(inline), 0) }, (_, i) => i), false));
           const block = suggested.doc.blocks[index]!;
-          applyOps(suggested, opsFor(edit, block, visibleOffsets(block)));
+          applyOps(suggested, opsFor(edit, block, visibleOffsets(block), true));
           expect(validateDoc(suggested.doc, suggested.schema).ok).toBe(true);
         }
         const ids = findSuggestions(suggested.doc).map((suggestion) => suggestion.id);
