@@ -10,6 +10,7 @@ import { blocksOf, createEntry, writePosition } from "../src/layout.ts";
 import { keyBetween } from "../src/order-key.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { applyOperations, canonicalDoc } from "./support/reference-applier.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
 
@@ -42,6 +43,36 @@ function timed<T>(run: () => T): { result: T; ms: number } {
   const start = performance.now();
   const result = run();
   return { result, ms: performance.now() - start };
+}
+
+/**
+ * How long the binding adds to receiving one peer update: the update applied to a bound, empty
+ * Y.Doc, less the same update applied to an unbound one (Yjs alone). Both run once as a warm-up,
+ * then three times each, and the fastest run of each counts, so a garbage collection in one run
+ * does not decide the result. Also returns the receiving editor's Doc and its Y.Doc.
+ */
+function bindingTimeOfUpdate(update: Uint8Array): { ms: number; doc: Doc; ydoc: Y.Doc } {
+  const receive = (): { ms: number; doc: Doc; ydoc: Y.Doc } => {
+    const ydoc = new Y.Doc();
+    let doc: Doc = { blocks: [] };
+    const binding = bindYDoc(ydoc, { schema: testSchema, onRemoteTransaction: (transaction) => (doc = applyOperations(doc, transaction.ops, testSchema)) });
+    const start = performance.now();
+    Y.applyUpdate(ydoc, update);
+    const ms = performance.now() - start;
+    binding.destroy();
+    return { ms, doc, ydoc };
+  };
+  const integrate = (): number => {
+    const start = performance.now();
+    Y.applyUpdate(new Y.Doc(), update);
+    return performance.now() - start;
+  };
+  receive();
+  integrate();
+  // Interleaved, so both see the same load on the machine.
+  const runs = [0, 1, 2].map(() => ({ ...receive(), yjs: integrate() }));
+  const fastest = runs.reduce((best, run) => (run.ms < best.ms ? run : best));
+  return { ...fastest, ms: fastest.ms - Math.min(...runs.map((run) => run.yjs)) };
 }
 
 function expectInStep(...replicas: Replica[]): void {
@@ -78,21 +109,26 @@ describe("deep parent chains from a peer", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
-  it("one peer update that builds the chain keeps every replica in step, within the time budget", () => {
-    const net = new Network();
-    const [a, b] = [net.add("a", 1), net.add("b", 2)];
-    // Warm-up: the same chain of a shallower depth, then removed.
-    b.ydoc.transact(() => storeChain(b.ydoc, depth / 4));
-    net.settle();
-    b.ydoc.transact(() => { for (let i = 0; i < depth / 4; i++) blocksOf(b.ydoc).delete(`q${i}`); });
-    net.settle();
-    b.ydoc.transact(() => storeChain(b.ydoc, depth));
-    // Only what the receiving replica does with the update.
-    const start = performance.now();
-    net.settle();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
-    expectInStep(a, b);
-    expect(levels(a.doc)).toBe(MAX_BLOCK_DEPTH);
+  it("one peer update that builds the chain: the binding stays within the time budget and in step", () => {
+    const peer = new Y.Doc();
+    storeChain(peer, depth);
+    const { ms, doc, ydoc } = bindingTimeOfUpdate(Y.encodeStateAsUpdate(peer));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(canonicalDoc(doc)).toEqual(canonicalDoc(readDoc(ydoc, testSchema)));
+    expect(levels(doc)).toBe(MAX_BLOCK_DEPTH);
+  });
+
+  it("one peer update that builds the chain below a parent cycle: the binding stays within the time budget and in step", () => {
+    const peer = new Y.Doc();
+    peer.transact(() => {
+      blocksOf(peer).set("c0", createEntry(quote("c0"), "c1", "a", undefined));
+      blocksOf(peer).set("c1", createEntry(quote("c1"), "c0", "a", undefined));
+    });
+    storeChain(peer, depth, 0, "c0");
+    const { ms, doc, ydoc } = bindingTimeOfUpdate(Y.encodeStateAsUpdate(peer));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(canonicalDoc(doc)).toEqual(canonicalDoc(readDoc(ydoc, testSchema)));
+    expect(levels(doc)).toBe(MAX_BLOCK_DEPTH);
   });
 
   it("moving a chain deeper hides what passes the limit, and moving it back shows it again", () => {
