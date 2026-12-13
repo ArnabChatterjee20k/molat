@@ -200,10 +200,11 @@ describe("stored data over the peer limits", () => {
     });
   });
 
-  it("a stored log with an update ahead of the one it builds on reloads to the full document, without a warning", async () => {
+  it("stored waiting rows with an update ahead of the one it builds on reload to the full document, without a warning", async () => {
     const rows = threeEdits(4);
     const store = createMemoryStore();
-    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [rows[2]!, rows[0]!, rows[1]!] });
+    const waitingUpdates = [rows[2]!, rows[0]!, rows[1]!].map((update, index) => ({ id: String(index + 1), update }));
+    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [], waitingUpdates });
     const metrics = createMetrics();
     const events = await errorEvents(async () => {
       const room = await Room.load("doc", store, options, metrics);
@@ -216,10 +217,10 @@ describe("stored data over the peer limits", () => {
     expect(metrics.messagesRejected.get("unsafe-stored-update")).toBeUndefined();
   });
 
-  it("a stored log that ends with an update still waiting reloads with nothing pending in Yjs, and the update completes when its missing part arrives", async () => {
+  it("stored waiting rows that end with an update still waiting reload with nothing pending in Yjs, and the update completes when its missing part arrives", async () => {
     const [first, second, third] = threeEdits();
     const store = createMemoryStore();
-    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [third!, first!] });
+    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [], waitingUpdates: [{ id: "1", update: third! }, { id: "2", update: first! }] });
     const room = await Room.load("doc", store, options, createMetrics());
     expect(room.doc.getText("t").toString()).toBe("aaaaa");
     expect(room.doc.store.pendingStructs).toBeNull();
@@ -336,8 +337,11 @@ describe("peer updates that depend on state the room lacks", () => {
     const bob = fakePeer("edit", "bob");
     room.join(alice);
     room.join(bob);
-    for (let i = 1; i <= 256; i++) room.receive(alice, syncMessage(updates[i]!));
-    expect(alice.closedWith).toBeNull();
+    // One connection may hold a quarter of the queue, so four of them fill it.
+    const holders = [alice, ...[1, 2, 3].map((index) => fakePeer("edit", `holder${index}`))];
+    for (const holder of holders.slice(1)) room.join(holder);
+    for (let i = 1; i <= 256; i++) room.receive(holders[Math.floor((i - 1) / 64)]!, syncMessage(updates[i]!));
+    for (const holder of holders) expect(holder.closedWith).toBeNull();
     room.receive(bob, syncMessage(updates[257]!));
     expect(bob.closedWith?.code).toBe(4510);
     expect(alice.closedWith).toBeNull();
@@ -350,19 +354,19 @@ describe("peer updates that depend on state the room lacks", () => {
   });
 
   it("an update that would take the waiting bytes past 2 MiB is refused with 4510 and closes only its connection", async () => {
-    const [first, second, third, fourth] = appends(["a", "b".repeat(1_000_000), "c".repeat(1_000_000), "d".repeat(1_000_000)]);
+    const [first, ...chunks] = appends(["a", ...["b", "c", "d", "e", "f"].map((letter) => letter.repeat(500_000))]);
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);
     const alice = fakePeer();
     const bob = fakePeer("edit", "bob");
-    room.join(alice);
+    const holders = [alice, ...[1, 2, 3].map((index) => fakePeer("edit", `holder${index}`))];
+    for (const holder of holders) room.join(holder);
     room.join(bob);
-    room.receive(alice, syncMessage(second!));
-    room.receive(alice, syncMessage(third!));
-    expect(alice.closedWith).toBeNull();
-    room.receive(bob, syncMessage(fourth!));
+    for (const [index, holder] of holders.entries()) room.receive(holder, syncMessage(chunks[index]!));
+    for (const holder of holders) expect(holder.closedWith).toBeNull();
+    room.receive(bob, syncMessage(chunks[4]!));
     expect(bob.closedWith?.code).toBe(4510);
-    expect(alice.closedWith).toBeNull();
+    for (const holder of holders) expect(holder.closedWith).toBeNull();
     expect(metrics.messagesRejected.get("wait-queue-full")).toBe(1);
     room.receive(alice, syncMessage(first!));
     expect(room.doc.getText("t").length).toBe(2_000_001);

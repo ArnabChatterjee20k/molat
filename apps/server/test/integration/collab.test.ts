@@ -250,6 +250,32 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     await roomA.close();
   });
 
+  it("compaction leaves waiting rows alone; settling turns an applied one into an ordinary row and deletes a dropped one (#127)", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const written = (text: string): Uint8Array => {
+      const doc = new Y.Doc();
+      doc.getText("body").insert(0, text);
+      return Y.encodeStateAsUpdate(doc);
+    };
+    await store.appendUpdate(documentId, written("applied"));
+    const keptId = (await store.appendUpdate(documentId, written("waiting one"), { isWaiting: true })) as string;
+    const droppedId = (await store.appendUpdate(documentId, written("waiting two"), { isWaiting: true })) as string;
+    const snapshot = await store.compact(documentId, written("applied"), null);
+    const inSnapshot = new Y.Doc();
+    Y.applyUpdate(inSnapshot, snapshot.state);
+    expect(inSnapshot.getText("body").toString()).not.toContain("waiting");
+
+    const stored = await store.load(documentId);
+    expect(stored.updates).toHaveLength(0);
+    expect(stored.waitingUpdates?.map((row) => row.id)).toEqual([keptId, droppedId]);
+
+    await store.settleWaitingUpdates(documentId, { applied: [keptId], dropped: [droppedId] });
+    const settled = await store.load(documentId);
+    expect(settled.waitingUpdates).toEqual([]);
+    expect(settled.updates).toHaveLength(1);
+  });
+
   it("keeps a waiting update out of the snapshot, so it still waits after a reload and completes when its missing part arrives (#127)", async () => {
     const documentId = `it-${randomUUID()}`;
     const store = createPersistentStore(sql, s3, bucket);

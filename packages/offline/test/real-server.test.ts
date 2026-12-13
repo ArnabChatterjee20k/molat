@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { createServer } from "node:net";
-import { createCollabServer, createTokenAuthorizer, signToken, type CollabServer, type DocumentStore } from "@molat/server";
+import { createCollabServer, createTokenAuthorizer, signToken, type CollabServer, type DocumentStore, type StoredDocument } from "@molat/server";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { OfflineProvider, type OfflineProviderOptions } from "../src/index.ts";
@@ -37,22 +37,37 @@ function token(access: "edit" | "read" = "edit"): string {
 
 /** Keeps documents across server restarts, like Postgres and S3 would. */
 function memoryStore(): DocumentStore & { text(documentId: string): string } {
-  const documents = new Map<string, { snapshot: Uint8Array | null; snapshotVersion: number | null; updates: Uint8Array[] }>();
+  const documents = new Map<string, StoredDocument>();
+  let nextRowId = 1;
   return {
     async load(documentId) {
       const stored = documents.get(documentId);
-      return { snapshot: stored?.snapshot ?? null, snapshotVersion: stored?.snapshotVersion ?? null, updates: [...(stored?.updates ?? [])] };
+      return {
+        snapshot: stored?.snapshot ?? null,
+        snapshotVersion: stored?.snapshotVersion ?? null,
+        updates: [...(stored?.updates ?? [])],
+        waitingUpdates: [...(stored?.waitingUpdates ?? [])],
+      };
     },
-    async appendUpdate(documentId, update) {
+    async appendUpdate(documentId, update, options) {
       const stored = documents.get(documentId) ?? { snapshot: null, snapshotVersion: null, updates: [] };
-      stored.updates.push(update);
+      const id = String(nextRowId++);
+      if (options?.isWaiting) stored.waitingUpdates = [...(stored.waitingUpdates ?? []), { id, update }];
+      else stored.updates.push(update);
       documents.set(documentId, stored);
+      return id;
+    },
+    async settleWaitingUpdates(documentId, { applied, dropped }) {
+      const stored = documents.get(documentId);
+      if (!stored?.waitingUpdates) return;
+      for (const row of stored.waitingUpdates) if (applied.includes(row.id)) stored.updates.push(row.update);
+      stored.waitingUpdates = stored.waitingUpdates.filter((row) => !applied.includes(row.id) && !dropped.includes(row.id));
     },
     async compact(documentId, state) {
       const stored = documents.get(documentId);
       const merged = Y.mergeUpdates([...(stored?.snapshot ? [stored.snapshot] : []), ...(stored?.updates ?? []), state]);
       const version = (stored?.snapshotVersion ?? 0) + 1;
-      documents.set(documentId, { snapshot: merged, snapshotVersion: version, updates: [] });
+      documents.set(documentId, { snapshot: merged, snapshotVersion: version, updates: [], waitingUpdates: stored?.waitingUpdates ?? [] });
       return { version, state: merged };
     },
     async isReady() {

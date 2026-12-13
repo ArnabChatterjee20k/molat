@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
-import type { DocumentStore, RestoreRecord, StoredDocument } from "../src/document-store.ts";
+import type { DocumentStore, RestoreRecord, StoredDocument, WaitingUpdateOutcome } from "../src/document-store.ts";
 import { messageType } from "../src/room.ts";
 
 const fromServer = Symbol("from server");
@@ -93,6 +93,7 @@ export function createMemoryStore(): DocumentStore & {
   /** Every snapshot is a restore point, oldest first. */
   const restorePoints = new Map<string, { version: number; createdAt: Date; state: Uint8Array }[]>();
   const audit: ({ documentId: string } & RestoreRecord)[] = [];
+  let nextRowId = 1;
   const store = {
     documents,
     snapshotsWritten: 0,
@@ -100,19 +101,38 @@ export function createMemoryStore(): DocumentStore & {
     audit,
     async load(documentId: string): Promise<StoredDocument> {
       const stored = documents.get(documentId);
-      return { snapshot: stored?.snapshot ?? null, snapshotVersion: stored?.snapshotVersion ?? null, updates: [...(stored?.updates ?? [])] };
+      return {
+        snapshot: stored?.snapshot ?? null,
+        snapshotVersion: stored?.snapshotVersion ?? null,
+        updates: [...(stored?.updates ?? [])],
+        waitingUpdates: [...(stored?.waitingUpdates ?? [])],
+      };
     },
-    async appendUpdate(documentId: string, update: Uint8Array) {
+    async appendUpdate(documentId: string, update: Uint8Array, options?: { isWaiting?: boolean }) {
       const stored = documents.get(documentId) ?? { snapshot: null, snapshotVersion: null, updates: [] };
-      stored.updates.push(update);
+      const id = String(nextRowId++);
+      if (options?.isWaiting) stored.waitingUpdates = [...(stored.waitingUpdates ?? []), { id, update }];
+      else stored.updates.push(update);
       documents.set(documentId, stored);
+      return id;
     },
-    async compact(documentId: string, state: Uint8Array) {
-      const snapshotVersion = (documents.get(documentId)?.snapshotVersion ?? 0) + 1;
-      documents.set(documentId, { snapshot: state, snapshotVersion, updates: [] });
+    /** Like the Postgres store: the snapshot merges the applied rows, deletes them, and leaves the waiting rows alone. */
+    async compact(documentId: string, state: Uint8Array, basedOnVersion: number | null) {
+      const stored = documents.get(documentId);
+      const parts = [state, ...(stored?.updates ?? [])];
+      if (stored?.snapshot && stored.snapshotVersion !== basedOnVersion) parts.push(stored.snapshot);
+      const merged = parts.length === 1 ? state : Y.mergeUpdates(parts);
+      const snapshotVersion = (stored?.snapshotVersion ?? 0) + 1;
+      documents.set(documentId, { snapshot: merged, snapshotVersion, updates: [], waitingUpdates: stored?.waitingUpdates ?? [] });
       store.snapshotsWritten += 1;
-      restorePoints.set(documentId, [...(restorePoints.get(documentId) ?? []), { version: snapshotVersion, createdAt: new Date(), state }]);
-      return { version: snapshotVersion, state };
+      restorePoints.set(documentId, [...(restorePoints.get(documentId) ?? []), { version: snapshotVersion, createdAt: new Date(), state: merged }]);
+      return { version: snapshotVersion, state: merged };
+    },
+    async settleWaitingUpdates(documentId: string, { applied, dropped }: WaitingUpdateOutcome) {
+      const stored = documents.get(documentId);
+      if (!stored?.waitingUpdates) return;
+      for (const row of stored.waitingUpdates) if (applied.includes(row.id)) stored.updates.push(row.update);
+      stored.waitingUpdates = stored.waitingUpdates.filter((row) => !applied.includes(row.id) && !dropped.includes(row.id));
     },
     async listRestorePoints(documentId: string) {
       return (restorePoints.get(documentId) ?? []).map(({ version, createdAt }) => ({ version, createdAt })).reverse();

@@ -33,10 +33,11 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
     async load(documentId) {
       for (let attempt = 1; ; attempt++) {
         const { version, rows } = await readPointerAndRows(documentId);
-        const updates = rows.map((row) => row.payload);
-        if (version === null) return { snapshot: null, snapshotVersion: null, updates } satisfies StoredDocument;
+        const updates = rows.filter((row) => !row.isWaiting).map((row) => row.payload);
+        const waitingUpdates = rows.filter((row) => row.isWaiting).map((row) => ({ id: row.id, update: row.payload }));
+        if (version === null) return { snapshot: null, snapshotVersion: null, updates, waitingUpdates } satisfies StoredDocument;
         try {
-          return { snapshot: await readSnapshot(documentId, version), snapshotVersion: version, updates } satisfies StoredDocument;
+          return { snapshot: await readSnapshot(documentId, version), snapshotVersion: version, updates, waitingUpdates } satisfies StoredDocument;
         } catch (error) {
           // Another writer replaced this snapshot after we read the pointer: read the pointer again.
           if (attempt >= 3 || (error as { name?: string }).name !== "NoSuchKey") throw error;
@@ -44,21 +45,26 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
       }
     },
 
-    async appendUpdate(documentId, update) {
-      await sql`
+    async appendUpdate(documentId, update, options) {
+      const [row] = await sql<{ id: string }[]>`
         with document as (
           insert into documents (id) values (${documentId})
           on conflict (id) do update set updated_at = now()
           returning id
         )
-        insert into document_updates (document_id, payload) select id, ${asBuffer(update)} from document`;
+        insert into document_updates (document_id, payload, is_waiting)
+        select id, ${asBuffer(update)}, ${options?.isWaiting === true} from document
+        returning id::text`;
+      return row!.id;
     },
 
     async compact(documentId, state, basedOnVersion) {
       const { exists, version: previous, rows } = await readPointerAndRows(documentId);
       if (!exists) throw new Error(`cannot compact unknown document ${documentId}`);
       // Fold in what the caller may not hold: rows another writer appended, and a snapshot another writer made.
-      const parts = [state, ...rows.map((row) => row.payload)];
+      // Waiting rows are not part of any document yet: they stay as rows, for the room that loads them to check.
+      const applied = rows.filter((row) => !row.isWaiting);
+      const parts = [state, ...applied.map((row) => row.payload)];
       if (previous !== null && previous !== basedOnVersion) parts.push(await readSnapshot(documentId, previous));
       const snapshot = parts.length === 1 ? state : Y.mergeUpdates(parts);
       const [next] = await sql<{ version: string }[]>`select nextval('document_snapshot_versions')::text as version`;
@@ -72,7 +78,7 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
             where id = ${documentId} and snapshot_version is not distinct from ${previous}`;
           if (updated.count !== 1) throw new Error(`snapshot of ${documentId} changed during compaction`);
           // Exactly the rows merged above; rows committed since then stay for the next snapshot.
-          await tx`delete from document_updates where id = any(${rows.map((row) => row.id)}::bigint[])`;
+          await tx`delete from document_updates where id = any(${applied.map((row) => row.id)}::bigint[])`;
           await tx`
             insert into document_restore_points (document_id, version)
             select ${documentId}, ${version}
@@ -90,6 +96,14 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
       if (previous !== null && !(await isRestorePoint(documentId, previous))) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
       await pruneRestorePoints(documentId, version).catch((error: unknown) => logEvent("warn", "restore_points.prune_failed", { documentId, error }));
       return { version, state: snapshot };
+    },
+
+    async settleWaitingUpdates(documentId, { applied, dropped }) {
+      if (applied.length === 0 && dropped.length === 0) return;
+      await sql.begin(async (tx) => {
+        await tx`update document_updates set is_waiting = false where document_id = ${documentId} and is_waiting and id = any(${applied}::bigint[])`;
+        await tx`delete from document_updates where document_id = ${documentId} and is_waiting and id = any(${dropped}::bigint[])`;
+      });
     },
 
     async listRestorePoints(documentId) {
@@ -132,9 +146,9 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
     return sql.begin("isolation level repeatable read read only", async (tx) => {
       const [document] = await tx<{ snapshot_version: string | null }[]>`
         select snapshot_version::text from documents where id = ${documentId}`;
-      if (!document) return { exists: false, version: null, rows: [] as { id: string; payload: Uint8Array }[] };
-      const rows = await tx<{ id: string; payload: Uint8Array }[]>`
-        select id::text, payload from document_updates where document_id = ${documentId} order by id`;
+      if (!document) return { exists: false, version: null, rows: [] as { id: string; payload: Uint8Array; isWaiting: boolean }[] };
+      const rows = await tx<{ id: string; payload: Uint8Array; isWaiting: boolean }[]>`
+        select id::text, payload, is_waiting as "isWaiting" from document_updates where document_id = ${documentId} order by id`;
       const version = document.snapshot_version === null ? null : Number(document.snapshot_version);
       return { exists: true, version, rows: [...rows] };
     });

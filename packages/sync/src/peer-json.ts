@@ -273,7 +273,43 @@ export function classifyPeerUpdate(update: Uint8Array, check: PeerUpdateCheck & 
   return classify(update, check);
 }
 
-function classify(update: Uint8Array, check: PeerUpdateCheck): PeerUpdateVerdict {
+/** What `assessPeerUpdate` found out about an update. */
+export interface PeerUpdateAssessment {
+  readonly verdict: PeerUpdateVerdict;
+  /**
+   * For a `wait` verdict: the state the document must reach before the update can be classified differently. Each
+   * entry is a client and the clock its state must have reached (`Y.getState(doc.store, client) >= clock`). Every
+   * entry is unmet now. Empty for `apply` and `refuse`.
+   */
+  readonly needs: ReadonlyMap<number, number>;
+  /** The clients that have structs in the update: the clients whose state applying it advances. */
+  readonly clients: readonly number[];
+}
+
+/**
+ * `classifyPeerUpdate`, plus what a `wait` verdict waits for, so a relay can classify the update again only when the
+ * document has reached that state instead of after every change. An update that waits is applicable (or refused) once
+ * every need is met; classifying it earlier can only answer `wait` again, or `refuse` sooner. Linear in the update's
+ * size.
+ */
+export function assessPeerUpdate(update: Uint8Array, check: PeerUpdateCheck & { readonly doc: Y.Doc }): PeerUpdateAssessment {
+  const details = { needs: new Map<number, number>(), clients: [] as number[] };
+  const verdict = classify(update, check, details);
+  if (verdict !== "wait") details.needs.clear();
+  return { verdict, needs: details.needs, clients: details.clients };
+}
+
+/** Where `classify` reports what a waiting update needs. */
+interface AssessmentDetails {
+  readonly needs: Map<number, number>;
+  clients: number[];
+}
+
+function addNeed(needs: Map<number, number> | undefined, client: number, clock: number): void {
+  if (needs !== undefined && clock > (needs.get(client) ?? 0)) needs.set(client, clock);
+}
+
+function classify(update: Uint8Array, check: PeerUpdateCheck, details?: AssessmentDetails): PeerUpdateVerdict {
   if (update.byteLength > (check.maxBytes ?? jsonLimits.maxUpdateBytes)) return "refuse";
   let structs: ReturnType<typeof Y.decodeUpdate>["structs"];
   let deletes: ReturnType<typeof Y.decodeUpdate>["ds"];
@@ -284,12 +320,13 @@ function classify(update: Uint8Array, check: PeerUpdateCheck): PeerUpdateVerdict
   }
   const byClient = structsByClient(structs);
   if (byClient === undefined) return "refuse";
+  if (details !== undefined) details.clients = [...byClient.keys()];
   if (hasEmptyDeleteRange(deletes)) return "refuse";
   const { doc } = check;
-  const integration = doc === undefined ? "ok" : integrationOf(structs, byClient, doc);
+  const integration = doc === undefined ? "ok" : integrationOf(structs, byClient, doc, details?.needs);
   if (integration === "never") return "refuse";
   let isWaiting = integration === "waits";
-  if (doc !== undefined && !deletesKnownClocks(deletes, byClient, doc, integration === "ok")) isWaiting = true;
+  if (doc !== undefined && !deletesKnownClocks(deletes, byClient, doc, integration === "ok", details?.needs)) isWaiting = true;
   const placement = rootPlacement(byClient, doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
   // an atom embed `{ type, attrs }` adds two levels and three values.
@@ -377,14 +414,24 @@ function deletesKnownClocks(
   byClient: ReadonlyMap<number, readonly Struct[]>,
   doc: Y.Doc,
   countsUpdate: boolean,
+  needs?: Map<number, number>,
 ): boolean {
+  let isKnown = true;
   for (const [client, ranges] of deletes.clients) {
-    const list = countsUpdate ? byClient.get(client) : undefined;
+    const list = byClient.get(client);
     const last = list?.[list.length - 1];
-    const known = Math.max(Y.getState(doc.store, client), last === undefined ? 0 : last.id.clock + last.length);
-    for (const range of ranges) if (range.clock + range.len > known) return false;
+    const blockEnd = last === undefined ? 0 : last.id.clock + last.length;
+    const state = Y.getState(doc.store, client);
+    const known = Math.max(state, countsUpdate ? blockEnd : 0);
+    for (const range of ranges) {
+      const end = range.clock + range.len;
+      if (end <= known) continue;
+      isKnown = false;
+      // A range inside the update's own block is met by applying the update, so it is not something to wait for.
+      if (end > Math.max(state, blockEnd)) addNeed(needs, client, end);
+    }
   }
-  return true;
+  return isKnown;
 }
 
 /**
@@ -396,35 +443,45 @@ function deletesKnownClocks(
  * gap the sender announced). Each struct and dependency is visited once, so the work is linear in
  * the update.
  */
-function integrationOf(structs: readonly Struct[], byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc): "ok" | "waits" | "never" {
+function integrationOf(
+  structs: readonly Struct[],
+  byClient: ReadonlyMap<number, readonly Struct[]>,
+  doc: Y.Doc,
+  needs?: Map<number, number>,
+): "ok" | "waits" | "never" {
   let waits = false;
   const previous = new Map<Struct, Struct>();
   for (const [client, list] of byClient) {
-    if (list[0]!.id.clock > Y.getState(doc.store, client)) waits = true;
+    if (list[0]!.id.clock > Y.getState(doc.store, client)) {
+      waits = true;
+      addNeed(needs, client, list[0]!.id.clock);
+    }
     for (let i = 1; i < list.length; i++) previous.set(list[i]!, list[i - 1]!);
   }
   // 1: being visited, 2: done. A struct met again while visiting is part of a circle.
   const progress = new Map<Struct, 1 | 2>();
-  const needsOf = (struct: Struct): Struct[] | undefined => {
+  const requiredBy = (struct: Struct): Struct[] | undefined => {
     if (!(struct instanceof Y.Item) && !(struct instanceof Y.GC)) return undefined;
-    const needs: Struct[] = [];
+    const required: Struct[] = [];
     // Yjs integrates a client's structs in clock order.
     const before = previous.get(struct);
-    if (before !== undefined) needs.push(before);
+    if (before !== undefined) required.push(before);
     for (const id of dependenciesOf(struct)) {
       if (Y.getState(doc.store, id.client) > id.clock) continue;
       const found = structAt(byClient.get(id.client) ?? [], id.clock);
-      if (found === undefined) waits = true;
-      else needs.push(found);
+      if (found === undefined) {
+        waits = true;
+        addNeed(needs, id.client, id.clock + 1);
+      } else required.push(found);
     }
-    return needs;
+    return required;
   };
   const stack: Array<{ struct: Struct; needs: Struct[]; next: number }> = [];
   const enter = (struct: Struct): boolean => {
-    const needs = needsOf(struct);
-    if (needs === undefined) return false;
+    const required = requiredBy(struct);
+    if (required === undefined) return false;
     progress.set(struct, 1);
-    stack.push({ struct, needs, next: 0 });
+    stack.push({ struct, needs: required, next: 0 });
     return true;
   };
   for (const root of structs) {

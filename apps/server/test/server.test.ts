@@ -92,12 +92,15 @@ function crashableStore() {
   let isCrashed = false;
   const store: DocumentStore = {
     load: (documentId) => durable.load(documentId),
-    appendUpdate: async (documentId, update) => {
-      if (!isCrashed) await durable.appendUpdate(documentId, update);
+    appendUpdate: async (documentId, update, options) => {
+      if (!isCrashed) return durable.appendUpdate(documentId, update, options);
     },
     compact: async (documentId, state, basedOnVersion) => {
       if (isCrashed) throw new Error("crashed");
       return durable.compact(documentId, state, basedOnVersion);
+    },
+    settleWaitingUpdates: async (documentId, outcome) => {
+      if (!isCrashed) await durable.settleWaitingUpdates(documentId, outcome);
     },
     isReady: async () => !isCrashed,
   };

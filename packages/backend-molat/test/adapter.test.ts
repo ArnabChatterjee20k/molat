@@ -171,8 +171,9 @@ function lossyStore(): { store: DocumentStore; lose(): void } {
   let current = createMemoryStore();
   const store: DocumentStore = {
     load: (documentId) => current.load(documentId),
-    appendUpdate: (documentId, update) => current.appendUpdate(documentId, update),
+    appendUpdate: (documentId, update, options) => current.appendUpdate(documentId, update, options),
     compact: (documentId, state, basedOnVersion) => current.compact(documentId, state, basedOnVersion),
+    settleWaitingUpdates: (documentId, outcome) => current.settleWaitingUpdates(documentId, outcome),
     isReady: () => current.isReady(),
   };
   return { store, lose: () => (current = createMemoryStore()) };
