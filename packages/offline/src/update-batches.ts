@@ -1,3 +1,4 @@
+import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
 import { LocalStoreError } from "./local-store.ts";
 
@@ -115,4 +116,97 @@ function mergeUnderLimit(run: Uint8Array[], maxUpdateBytes: number): Uint8Array[
   if (merged.byteLength <= maxUpdateBytes) return [merged];
   const middle = Math.ceil(run.length / 2);
   return [...mergeUnderLimit(run.slice(0, middle), maxUpdateBytes), ...mergeUnderLimit(run.slice(middle), maxUpdateBytes)];
+}
+
+/** Bytes a piece of `splitUnderLimit` may spend on its framing: counts, client, clock and the empty delete set. */
+const pieceFramingBytes = 32;
+/** What one delete-set range, and one client's entry in a delete set, can take at most. */
+const deleteRangeBytes = 18;
+const deleteClientBytes = 14;
+
+/**
+ * Splits one update into updates of at most `maxUpdateBytes` that together say the same, so a whole document
+ * can be stored as records a catch-up can send. Structs go in consecutive runs per client, in the order they
+ * were in, then the delete set in pieces of its own; applied in that order nothing stays pending.
+ * Work and memory are linear in the update. A piece is only over the limit when one struct is: a struct is
+ * the smallest part of an update.
+ */
+export function splitUnderLimit(update: Uint8Array, maxUpdateBytes: number): Uint8Array[] {
+  if (!Number.isSafeInteger(maxUpdateBytes) || maxUpdateBytes <= 0) throw new RangeError("maxUpdateBytes must be a positive integer");
+  if (update.byteLength <= maxUpdateBytes) return [update];
+  const budget = Math.max(1, maxUpdateBytes - pieceFramingBytes);
+  const { structs, ds } = Y.decodeUpdate(update);
+  const pieces: Uint8Array[] = [];
+
+  let run: Uint8Array[] = [];
+  let runBytes = 0;
+  let runClient = 0;
+  let runClock = 0;
+  let nextClock = 0;
+  const flushRun = (): void => {
+    if (run.length === 0) return;
+    const out = encoding.createEncoder();
+    encoding.writeVarUint(out, 1);
+    encoding.writeVarUint(out, run.length);
+    encoding.writeVarUint(out, runClient);
+    encoding.writeVarUint(out, runClock);
+    for (const bytes of run) encoding.writeUint8Array(out, bytes);
+    encoding.writeVarUint(out, 0);
+    pieces.push(encoding.toUint8Array(out));
+    run = [];
+    runBytes = 0;
+  };
+  for (const struct of structs) {
+    const encoder = new Y.UpdateEncoderV1();
+    struct.write(encoder, 0);
+    const bytes = encoder.toUint8Array();
+    const isContinuation = runClient === struct.id.client && nextClock === struct.id.clock;
+    if (run.length > 0 && (!isContinuation || runBytes + bytes.byteLength > budget)) flushRun();
+    if (run.length === 0) {
+      runClient = struct.id.client;
+      runClock = struct.id.clock;
+    }
+    run.push(bytes);
+    runBytes += bytes.byteLength;
+    nextClock = struct.id.clock + struct.length;
+  }
+  flushRun();
+
+  let chunk: { client: number; ranges: { clock: number; len: number }[] }[] = [];
+  let chunkBytes = 0;
+  const flushDeletes = (): void => {
+    if (chunk.length === 0) return;
+    const out = encoding.createEncoder();
+    encoding.writeVarUint(out, 0);
+    encoding.writeVarUint(out, chunk.length);
+    for (const { client, ranges } of chunk) {
+      encoding.writeVarUint(out, client);
+      encoding.writeVarUint(out, ranges.length);
+      for (const range of ranges) {
+        encoding.writeVarUint(out, range.clock);
+        encoding.writeVarUint(out, range.len);
+      }
+    }
+    pieces.push(encoding.toUint8Array(out));
+    chunk = [];
+    chunkBytes = 0;
+  };
+  for (const [client, ranges] of ds.clients) {
+    let entry: { client: number; ranges: { clock: number; len: number }[] } | null = null;
+    for (const { clock, len } of ranges) {
+      if (chunk.length > 0 && chunkBytes + deleteRangeBytes + (entry ? 0 : deleteClientBytes) > budget) {
+        flushDeletes();
+        entry = null;
+      }
+      if (!entry) {
+        entry = { client, ranges: [] };
+        chunk.push(entry);
+        chunkBytes += deleteClientBytes;
+      }
+      entry.ranges.push({ clock, len });
+      chunkBytes += deleteRangeBytes;
+    }
+  }
+  flushDeletes();
+  return pieces;
 }

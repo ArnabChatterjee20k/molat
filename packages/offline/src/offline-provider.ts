@@ -690,12 +690,12 @@ export class OfflineProvider {
   private async writeWholeState(store: LocalStore): Promise<boolean> {
     try {
       await store.compact(Y.encodeStateAsUpdate(this.doc));
+      this.recordCount = await store.recordCount();
     } catch (error) {
       if (error instanceof LocalStoreError && error.code === "cleared") this.onLocalCopyCleared();
       return false;
     }
-    this.recordCount = 1;
-    this.recordsAfterCompaction = 1;
+    this.recordsAfterCompaction = this.recordCount;
     this.isLocalCopyBehind = false;
     this.wholeStateFailures = 0;
     this.clearStorageError();
