@@ -430,7 +430,7 @@ describe("Room", () => {
     return encoding.toUint8Array(encoder);
   }
 
-  it("refuses a state vector naming far more clients than the document has, before decoding it (reviewer's probe)", async () => {
+  it("reads at most the document's clients plus a few of a state vector naming far more, without closing (reviewer's probe)", async () => {
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);
     const editor = fakePeer("edit");
@@ -454,15 +454,13 @@ describe("Room", () => {
     room.receive(fresh, stepOneWith(new Uint8Array([1, 57, 1])));
     const heapBefore = process.memoryUsage().heapUsed;
     const started = performance.now();
-    let sent = 0;
-    // The server stops reading a connection once it closes it; so does this loop.
-    for (; sent < 31 && fresh.closedWith === null; sent++) room.receive(fresh, message);
+    for (let sent = 0; sent < 31; sent++) room.receive(fresh, message);
     expect(performance.now() - started).toBeLessThan(timeBudgetMs());
-    expect(fresh.closedWith?.code).toBe(closeCode.malformedMessage);
-    expect(sent).toBe(1);
+    expect(fresh.closedWith).toBeNull();
     expect(room.waitingRequests).toBeLessThanOrEqual(2);
     expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(16 * 1024 * 1024);
-    expect(metrics.messagesRejected.get("state-vector-too-long")).toBe(2);
+    await settle();
+    expect(fresh.sent.some((sentMessage) => sentMessage[0] === messageType.sync && sentMessage[1] === syncProtocol.messageYjsSyncStep2)).toBe(true);
     // A vector within the document's clients plus the slack is still answered.
     const honest = fakePeer("read", "bob");
     room.join(honest);
@@ -476,6 +474,46 @@ describe("Room", () => {
     await settle();
     expect(honest.closedWith).toBeNull();
     expect(honest.sent.some((sentMessage) => sentMessage[0] === messageType.sync && sentMessage[1] === syncProtocol.messageYjsSyncStep2)).toBe(true);
+  });
+
+  it("syncs a client that has made many offline sessions, and takes its edits", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const first = fakePeer("edit", "bob");
+    room.join(first);
+    room.receive(first, updateMessage(textEdit("server text")));
+    // A document built over 70 sessions, each a new Y.Doc (a new client id) that inserted one character.
+    let local = new Y.Doc();
+    for (let session = 0; session < 70; session++) {
+      const next = new Y.Doc();
+      Y.applyUpdate(next, Y.encodeStateAsUpdate(local));
+      next.getText("offline").insert(0, "x");
+      local = next;
+    }
+    const client = fakePeer("edit", "carol");
+    room.join(client);
+    // As @molat/offline and y-websocket do: step 1 as the socket opens, step 2 only after the server's step 1.
+    const stepOne = encoding.createEncoder();
+    encoding.writeVarUint(stepOne, messageType.sync);
+    syncProtocol.writeSyncStep1(stepOne, local);
+    const mark = client.sent.length;
+    room.receive(client, encoding.toUint8Array(stepOne));
+    await settle();
+    expect(client.closedWith).toBeNull();
+    applyReplies(client, mark, local);
+    expect(local.getText("body").toString()).toBe("server text");
+    const upload = encoding.createEncoder();
+    encoding.writeVarUint(upload, messageType.sync);
+    syncProtocol.writeSyncStep2(upload, local);
+    room.receive(client, encoding.toUint8Array(upload));
+    await settle();
+    expect(client.closedWith).toBeNull();
+    const replica = new Y.Doc();
+    const watcher = fakePeer("read", "dave");
+    room.join(watcher);
+    room.receive(watcher, stepOneWith(Y.encodeStateVector(replica)));
+    await settle();
+    applyReplies(watcher, 0, replica);
+    expect(replica.getText("offline").toString()).toBe("x".repeat(70));
   });
 
   it("keeps one waiting request per peer, its latest, and still answers every request in order", async () => {
