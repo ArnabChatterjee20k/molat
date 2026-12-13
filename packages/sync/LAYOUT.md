@@ -119,7 +119,6 @@ stored state into the same tree on every replica:
 
 | Stored state | Shown as | Why |
 |---|---|---|
-| Entry has no `type` yet | Not shown, with everything below it | Its type is waiting for an out-of-order update (see below). |
 | Parent chain reaches a block that no longer exists | Not shown | A delete of a container wins over a concurrent insert or move into it. |
 | Parent pointers form a cycle (A moved into B while B moved into A) | The cycle's smallest id is shown at the top level; the rest hang below it | No block is lost, and every replica breaks the cycle at the same block. The next local edit writes `parent: null` for that block so storage matches what is shown. |
 | Anything else | Under its stored parent | |
@@ -149,10 +148,12 @@ gets `set_block` plus a full text replace for that block.
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
-  the last value it saw until the new one arrives. A block that arrives with its `type` already
-  missing (a peer created it, then changed its type, and only the creation has landed) has no
-  last value: it is not shown, by the binding or by `readDoc`, until its type lands. Otherwise a
-  local split of it would store the empty type for good.
+  the last value it saw until the new one arrives. A block's type and attrs are the exception:
+  they are always read from the stored state. An entry with no type (the old one deleted, the
+  new one still waiting, or deleted for good by a broken peer) reads as the schema's default
+  block type for a text block, or the schema's first container or atom type, with no attrs, in
+  the binding and in `readDoc` alike. So every reader shows the same valid block, its content
+  stays where it is, and a local split of it copies a valid type.
 
 ## Known limits of this layout
 

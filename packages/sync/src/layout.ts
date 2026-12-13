@@ -44,16 +44,32 @@ export function readKind(entry: Y.Map<unknown>): BlockKind {
 }
 
 /**
- * Whether a block's entry holds its type. Every write stores one, so an entry without it is
- * waiting for an update (or comes from a broken peer); readers do not show such a block.
+ * The type a block reads as, for each kind, when its entry holds no type. Honest writes always
+ * store one, but an out-of-order update can delete the old type while the new one waits for an
+ * earlier update, and a broken peer can delete it for good. Every reader then shows the block
+ * with the same schema-valid type, chosen from the schema alone, so replicas agree and a local
+ * split copies a valid type. Empty when the schema has no block of that kind (or there is none).
  */
-export function hasType(entry: Y.Map<unknown>): boolean {
-  return entry.has(field.type);
+export type MissingTypes = Readonly<Record<BlockKind, string>>;
+
+export function missingTypesFor(schema: SchemaSpec | undefined): MissingTypes {
+  const firstOf = (kind: BlockKind): string => {
+    for (const [type, spec] of Object.entries(schema?.blocks ?? {})) if (spec.kind === kind) return type;
+    return "";
+  };
+  const defaultBlock = schema === undefined ? undefined : schema.blocks[schema.defaultBlock];
+  return {
+    text: defaultBlock?.kind === "text" ? schema!.defaultBlock : firstOf("text"),
+    container: firstOf("container"),
+    atom: firstOf("atom"),
+  };
 }
 
-export function readType(entry: Y.Map<unknown>): string {
+/** A block's type and attrs as stored, or its kind's missing type (without attrs) when the entry holds no type. */
+export function readTypeAndAttrs(entry: Y.Map<unknown>, missing: MissingTypes): { type: string; attrs: Attrs | undefined } {
   const type = entry.get(field.type);
-  return typeof type === "string" ? type : "";
+  if (typeof type !== "string") return { type: missing[readKind(entry)], attrs: undefined };
+  return { type, attrs: readAttrs(entry) };
 }
 
 /** A block's attrs, or undefined when it has none. */
@@ -271,9 +287,9 @@ export function sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
 }
 
 /** A block as stored, without children. `content` is its segment's inlines for a text block. */
-export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[]): Block {
-  const block: { id: BlockId; type: string; attrs?: Attrs; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
-  const attrs = readAttrs(entry);
+export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[], missing: MissingTypes): Block {
+  const { type, attrs } = readTypeAndAttrs(entry, missing);
+  const block: { id: BlockId; type: string; attrs?: Attrs; content?: Inline[]; children?: Block[] } = { id, type };
   if (attrs !== undefined) block.attrs = attrs;
   const kind = readKind(entry);
   if (kind === "text") block.content = [...content];

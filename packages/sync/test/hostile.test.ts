@@ -229,7 +229,9 @@ describe("a block entry without a type", () => {
     expect(storedDoc(b)).toEqual(storedDoc(a));
     const n = storedDoc(a).blocks.find((block) => block.id === "n");
     expect([n?.type, text(n)]).toEqual(["heading", "lo"]);
-    expect(storedDoc(a).blocks.map(text).join("|")).toBe("hel!other|lo");
+    // `n` sits between `x` and `y`, so `y`'s text is copied rather than joined, and the "!" typed
+    // into `y` meanwhile goes with `y`, the same as on main.
+    expect(storedDoc(a).blocks.map(text).join("|")).toBe("helother|lo");
   });
 
   it("a type deleted from a shown block: the editor, readDoc and a replica joining later agree", () => {

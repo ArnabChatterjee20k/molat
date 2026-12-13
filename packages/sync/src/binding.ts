@@ -13,14 +13,13 @@ import {
   markKey,
   marksToAttributes,
   markTypeOfKey,
-  readAttrs,
   readKind,
   readOrder,
   readParent,
   readShallowBlock,
   readTextPlace,
-  readType,
-  hasType,
+  readTypeAndAttrs,
+  missingTypesFor,
   sameMarks,
   segmentInlines,
   textsOf,
@@ -122,6 +121,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const entries = blocksOf(ydoc);
   const textsMap = textsOf(ydoc);
   const encoding = markEncodingFor(options.schema);
+  const missingTypes = missingTypesFor(options.schema);
   const remoteActor = options.remoteActor ?? defaultRemoteActor;
   const textCapacity = options.textCapacity ?? defaultTextCapacity;
   const ownTransactions = new WeakSet<Y.Transaction>();
@@ -185,9 +185,6 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const readStored = (id: BlockId): void => {
     const entry = entries.get(id);
     if (entry === undefined) return setStored(id, undefined);
-    // A block first seen without a type (a peer's change of its type deleted the old value and
-    // the new one has not landed yet) waits as if not stored, so nothing copies an empty type.
-    if (!typesAndAttrs.has(id) && !hasType(entry)) return setStored(id, undefined);
     // An update that arrives before one it depends on can delete a key's old value while its new
     // value waits, so a key can be missing for a while. Keep the last value seen until it lands.
     const known = positions.get(id);
@@ -197,11 +194,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const place = entry.has(field.boundary) || !places.has(id) ? readTextPlace(entry) : places.get(id);
     if (place !== undefined && readKind(entry) === "text") places.set(id, place);
     else places.delete(id);
-    const typed = typesAndAttrs.get(id);
-    typesAndAttrs.set(id, {
-      type: entry.has(field.type) || typed === undefined ? readType(entry) : typed.type,
-      attrs: entry.has(field.attrs) || typed === undefined ? readAttrs(entry) : typed.attrs,
-    });
+    // Type and attrs come from the stored state alone (a missing type reads as its kind's
+    // missing type, see MissingTypes), so the editor, readDoc and late joiners agree.
+    typesAndAttrs.set(id, readTypeAndAttrs(entry, missingTypes));
   };
 
   /** Type and attrs of a shown block, as the editor's Doc has them. */
@@ -766,13 +761,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousPlaces = new Map<BlockId, TextPlace | undefined>();
     for (const id of [...structural, ...retyped, ...touched]) previousPlaces.set(id, places.get(id));
-    for (const id of previousPlaces.keys()) {
-      if (!positions.has(id) && !entries.has(id)) continue;
-      const wasStored = positions.has(id);
-      readStored(id);
-      // A block whose type just landed appears; placement decides where.
-      if (positions.has(id) !== wasStored) structural.add(id);
-    }
+    for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
 
     // 3. A shown text block whose text is now somewhere else (its entry names another boundary,
     // or its boundary appeared or went) leaves and comes back as a new block. The others whose
@@ -846,8 +835,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const list of newChildren.values()) list.sort(sortSiblings);
     const snapshot = (id: BlockId): Block => {
       const { type, attrs } = typeAndAttrsOf(id);
-      // Stored attrs may be briefly missing (see readStored), so use the last known ones.
-      const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
+      // Type and attrs as readStored read them (a missing type reads as its kind's missing type).
+      const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding), missingTypes);
       const block: Block = { ...shallow, type, ...attrsField(attrs) };
       if (block.children === undefined) return block;
       const children = (newChildren.get(id) ?? []).map((child) => {
