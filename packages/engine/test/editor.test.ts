@@ -280,6 +280,15 @@ describe("run with ops before the command", () => {
     expect(editor.doc.blocks).toEqual([{ id: "p", type: "paragraph", content: [{ text: "Q /poll" }] }]);
   });
 
+  it("undoes the step in place after a remote edit in the same block", () => {
+    const { editor, removal } = typedQuery();
+    editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }, { before: removal });
+    expect(editor.applyRemote({ ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: ">> " }] }], actor: { kind: "system", id: "sync" }, addToHistory: false }).ok).toBe(true);
+    editor.run("undo");
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: ">> Plan /h2" }] });
+    expect(editor.selection).toEqual(caretAt("p", 11));
+  });
+
   it("changes nothing when an op before the command or the command fails", () => {
     const { editor, removal } = typedQuery();
     const doc = editor.doc;

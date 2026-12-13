@@ -13,7 +13,7 @@ import type { Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { checkSelectionIn, selectionsEqual } from "./selection.ts";
 import { addOperation, applyTransaction, createState, finishDraft, startDraft } from "./state.ts";
-import type { AppliedTransaction, EditorState } from "./state.ts";
+import type { AppliedTransaction, Draft, EditorState } from "./state.ts";
 
 export interface EditorOptions {
   readonly schema?: Schema;
@@ -98,15 +98,13 @@ export function createEditor(options: EditorOptions = {}): Editor {
    */
   function runBlockCommand(command: BlockCommand, name: string, args: Readonly<Record<string, unknown>> | undefined, dryRun: boolean, before?: RunOptions["before"]) {
     const current = state;
-    let start = { doc: current.doc, selection: current.selection };
-    if (before !== undefined) {
-      const draft = startDraft(current, actor);
+    // With `before`, one draft holds those ops and then the command's: the command reads the doc between.
+    const draft = before === undefined ? null : startDraft(current, actor);
+    if (draft) {
       const applied = applyBefore(draft, before);
       if (!applied.ok) return applied;
-      const after = finishDraft(draft, { dryRun: true });
-      if (!after.ok) return after;
-      start = { doc: after.value.state.doc, selection: after.value.state.selection };
     }
+    const start = draft ? { doc: draft.run.view.doc, selection: draft.selection ?? current.selection } : { doc: current.doc, selection: current.selection };
     const context = {
       doc: start.doc,
       selection: start.selection,
@@ -124,23 +122,20 @@ export function createEditor(options: EditorOptions = {}): Editor {
     if (!edit.ok) return edit;
     if (typeof edit.value !== "object" || edit.value === null) return fail("command_failed", `Command "${name}" returned no edit.`, "Return ok({ ops }), with an empty ops list for no change.", { command: name });
     try {
-      if (before === undefined) {
+      if (!draft) {
         const transaction: Transaction = { ops: edit.value.ops, actor, ...(edit.value.selectionAfter ? { selectionAfter: edit.value.selectionAfter } : {}) };
         return applyTransaction(current, transaction, { time: now(), dryRun });
       }
-      return applyAfter(current, before, edit.value.ops, edit.value.selectionAfter, dryRun);
+      return finishWith(draft, edit.value.ops, edit.value.selectionAfter, dryRun);
     } catch (error) {
       // Ops built by app code can hold values the engine never meant to see; nothing escapes run().
       return fail("command_failed", `Command "${name}" produced ops that could not be applied: ${error instanceof Error ? error.message : "unknown error"}.`, "Fix the command's ops.", { command: name });
     }
   }
 
-  /** `before`, then a custom command's ops, as one transaction from `current`. */
-  function applyAfter(current: EditorState, before: NonNullable<RunOptions["before"]>, ops: unknown, selectionAfter: Selection | undefined, dryRun: boolean) {
+  /** Adds a custom command's ops to the draft that already holds `before`, and finishes it as one transaction. */
+  function finishWith(draft: Draft, ops: unknown, selectionAfter: Selection | undefined, dryRun: boolean) {
     if (!Array.isArray(ops)) return fail("invalid_transaction", "A transaction is { ops, actor }.", "Pass an object with an ops array and an actor.");
-    const draft = startDraft(current, actor);
-    const applied = applyBefore(draft, before);
-    if (!applied.ok) return applied;
     for (let i = 0; i < ops.length; i++) {
       const result = addOperation(draft, ops[i]);
       if (!result.ok) return { ok: false as const, error: { ...result.error, details: { ...result.error.details, opIndex: i } } };

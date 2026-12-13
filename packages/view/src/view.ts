@@ -44,7 +44,7 @@ export interface ViewOptions {
   readonly blocks?: Readonly<Record<string, BlockRenderer>>;
   readonly marks?: Readonly<Record<string, MarkRenderer>>;
   readonly atoms?: Readonly<Record<string, AtomRenderer>>;
-  /** Who local edits are attributed to. Default: `{ kind: "user", id: "local" }`. */
+  /** Who local edits are attributed to. Default: the controller's actor. */
   readonly actor?: Actor;
   /** "auto" (default) uses EditContext where the browser has it, else contenteditable + beforeinput. */
   readonly input?: "auto" | InputMode;
@@ -74,8 +74,6 @@ export interface EditorView {
 export function mountView(element: HTMLElement, controller: EditorController, options: ViewOptions = {}): EditorView {
   return new View(element, controller, options);
 }
-
-const DEFAULT_ACTOR: Actor = { kind: "user", id: "local" };
 
 /** Input types whose effect we can't express as one command: delete the browser's target range instead. */
 const RANGE_DELETES = new Set([
@@ -180,7 +178,7 @@ class View implements EditorView, InputHost {
   constructor(element: HTMLElement, controller: EditorController, options: ViewOptions) {
     this.dom = this.root = element;
     this.controller = controller;
-    this.#actor = options.actor ?? DEFAULT_ACTOR;
+    this.#actor = options.actor ?? controller.actor;
     const win = element.ownerDocument.defaultView;
     this.#isApple = isApplePlatform(win?.navigator);
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
