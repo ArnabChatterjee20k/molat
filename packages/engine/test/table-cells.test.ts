@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createState, findBlock, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, EditorState, Selection } from "../src/index.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { anchoredTable, docWith, expectWellFormed, layout, mustGrid } from "./table-doc.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
@@ -29,6 +30,25 @@ function refused(state: EditorState, command: string, args?: Record<string, unkn
 function texts(state: EditorState, cellId: string): string[] {
   return findBlock(state.doc, cellId)!.children!.map((child) => child.content!.map((inline) => ("text" in inline ? inline.text : "")).join(""));
 }
+
+describe("mergeCells on many cells", () => {
+  it("stays within budget and refuses with its own error, for many and repeated cellIds", () => {
+    const rows = Array.from({ length: 130 }, (_, r) => Array.from({ length: 1000 }, (_, c) => `x${r}_${c}`));
+    const state = createState({ doc: docWith(anchoredTable(rows)) });
+    const all = rows.flat();
+    const repeated = Array.from({ length: 200_000 }, (_, i) => `x${i % 2}_0`);
+    for (const [cellIds, code] of [
+      [all, "command_not_applicable"],
+      [repeated, null],
+    ] as const) {
+      runCommand(state, "mergeCells", { cellIds }, user);
+      const start = performance.now();
+      const result = runCommand(state, "mergeCells", { cellIds }, user);
+      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+      expect(result.ok ? null : result.error.code).toBe(code);
+    }
+  });
+});
 
 describe("mergeCells", () => {
   it("merges selected cells into the first, moving their content in reading order", () => {
@@ -71,6 +91,13 @@ describe("splitCell", () => {
     expect(findBlock(state.doc, "a")!.attrs).toEqual({ column: "c0" });
   });
 
+  it("makes header cells when it splits a header cell", () => {
+    const doc = docWith(anchoredTable([["a/c2"], ["b", "c"]]));
+    const header = { blocks: doc.blocks.map((block) => (block.id === "t" ? { ...block, children: block.children!.map((child) => (child.id === "tr0" ? { ...child, children: child.children!.map((c) => ({ ...c, type: "table_header" })) } : child)) } : block)) };
+    const state = run(createState({ doc: header, selection: caretIn("a") }), "splitCell");
+    expect(findBlock(state.doc, "tr0")!.children!.map((c) => c.type)).toEqual(["table_header", "table_header"]);
+  });
+
   it("refuses a cell that isn't merged", () => {
     expect(refused(stateWith([["a", "b"]], caretIn("a")), "splitCell")).toBe("command_not_applicable");
   });
@@ -98,7 +125,7 @@ describe("headers, widths and caption", () => {
     expect(findBlock(state.doc, "c1")!.attrs).toBeUndefined();
     // A merged cell sets its first column.
     expect(findBlock(run(stateWith([["a/c2"], ["b", "c"]], caretIn("a")), "setColumnWidth", { width: 90 }).doc, "c0")!.attrs).toEqual({ width: 90 });
-    for (const width of [0, -5, 1e9, "wide", undefined]) expect(refused(stateWith([["a"]], caretIn("a")), "setColumnWidth", { width })).toBe("invalid_arguments");
+    for (const width of [0, 0.5, 1e-9, -5, 1e9, "wide", undefined]) expect(refused(stateWith([["a"]], caretIn("a")), "setColumnWidth", { width })).toBe("invalid_arguments");
   });
 
   it("adds a caption with the caret in it, and removes it", () => {

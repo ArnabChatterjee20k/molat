@@ -1,8 +1,9 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { createState, findBlock, repairTables, tableGrid, undo, validateDoc } from "../src/index.ts";
-import type { Block, Doc, EditorState } from "../src/index.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { applyTransaction, createState, findBlock, MAX_REPAIRED_BLOCKS, redo, repairTables, runCommand, tableGrid, undo, validateDoc } from "../src/index.ts";
+import type { Actor, Block, Doc, EditorState, Selection } from "../src/index.ts";
 import { anchoredTable, docWith, expectWellFormed, layout, mustGrid, positionalTable, randomFrom, randomTable } from "./table-doc.ts";
 import type { Random } from "./table-doc.ts";
 
@@ -29,11 +30,18 @@ function cell(id: string, column: string, text = id, spans: Record<string, numbe
 }
 
 describe("repairTables", () => {
-  it("removes the cells of a deleted column (an inserted row's cell for it)", () => {
+  it("removes the cells of a deleted column, moving their text into the cell before them in the row", () => {
     const table = edit(anchoredTable([["a", "b"], ["c", "d"]]), (block) => (block.id === "c1" ? null : block));
     const state = repaired(docWith(table));
     expect(layout(state.doc)).toEqual(["a", "c"]);
+    expect(texts(state, "a")).toEqual(["a", "b"]);
+    expect(texts(state, "c")).toEqual(["c", "d"]);
     expectWellFormed(findBlock(state.doc, "t")!);
+  });
+
+  it("moves an orphan before every shown cell of its row into the first shown cell after it", () => {
+    const table = edit(anchoredTable([["a", "b"]]), (block) => (block.id === "tr0" ? { ...block, children: [cell("o", "gone"), ...block.children!] } : block));
+    expect(texts(repaired(docWith(table)), "a")).toEqual(["a", "o"]);
   });
 
   it("moves a cell inserted inside a merged area into the merged cell", () => {
@@ -70,10 +78,34 @@ describe("repairTables", () => {
     expect(findBlock(state.doc, "a")!.attrs).toEqual({ column: "c0", rowspan: 2 });
   });
 
-  it("replaces a table whose columns are all gone with an empty paragraph", () => {
-    const table = edit(anchoredTable([["a", "b"]]), (block) => (block.type === "table_column" ? null : block));
+  it("replaces a table whose columns are all gone with its cells' text, and its caption as a paragraph", () => {
+    const table = edit(anchoredTable([["a", "b"], ["c", "e"]]), (block) => (block.type === "table_column" ? null : block.id === "pe" ? { ...block, content: [] } : block));
     const state = repaired(docWith(table));
-    expect(state.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "paragraph", "paragraph"]);
+    expect(state.doc.blocks.map((block) => block.id)).toEqual(["above", "pa", "pb", "pc", "below"]);
+    const captioned = edit(table, (block) => (block.id === "t" ? { ...block, children: [{ id: "cap", type: "table_caption", content: [{ text: "Sales" }] }, ...block.children!] } : block));
+    const kept = repaired(docWith(captioned));
+    expect(kept.doc.blocks.map((block) => block.id)).toEqual(["above", "cap", "pa", "pb", "pc", "below"]);
+    expect(findBlock(kept.doc, "cap")).toEqual({ id: "cap", type: "paragraph", content: [{ text: "Sales" }] });
+  });
+
+  it("replaces an empty table with a paragraph whose id comes from the table's, so replicas repairing at once agree", () => {
+    const empty = edit(anchoredTable([["e", "f"]]), (block) => (block.type === "table_column" ? null : block.type === "paragraph" ? { ...block, content: [] } : block));
+    const at = (doc: Doc, actor: Actor) => {
+      const result = repairTables(createState({ doc }), actor);
+      if (!result.ok) throw new Error(result.error.message);
+      return result.value.state.doc;
+    };
+    expect(at(docWith(empty), { kind: "user", id: "a" }).blocks.map((block) => block.id)).toEqual(["above", "tp", "below"]);
+    expect(at(docWith(empty), { kind: "user", id: "b" })).toEqual(at(docWith(empty), { kind: "user", id: "a" }));
+    const taken: Doc = { blocks: [...docWith(empty).blocks, { id: "tp", type: "paragraph", content: [] }] };
+    expect(at(taken, { kind: "user", id: "a" }).blocks.map((block) => block.id)).toEqual(["above", "tp.1", "below", "tp"]);
+  });
+
+  it("puts an overlapping cell of an older table where its row's cells so far end", () => {
+    // w starts at column 2 (after v and u) and runs into z, which spans down from the row above.
+    const state = repaired(docWith(positionalTable([["x", "y", "q", "z/r2"], ["v", "u", "w/c2"]])));
+    expect(texts(state, "u")).toEqual(["u", "w"]);
+    expect(texts(state, "v")).toEqual(["v"]);
   });
 
   it("anchors a table written without columns, and leaves well-formed tables alone", () => {
@@ -88,6 +120,97 @@ describe("repairTables", () => {
     const state = repaired(docWith(table));
     const undone = undo(state, { kind: "system", id: "table-repair" });
     expect(!undone.ok && undone.error.code).toBe("nothing_to_undo");
+  });
+});
+
+/** The text of each paragraph in a block. */
+function texts(state: EditorState, id: string): string[] {
+  return findBlock(state.doc, id)!.children!.map((child) => child.content!.map((inline) => ("text" in inline ? inline.text : "")).join(""));
+}
+
+function allText(doc: Doc): string {
+  return JSON.stringify(doc.blocks);
+}
+
+describe("repairTables after concurrent edits and undo", () => {
+  const ann: Actor = { kind: "user", id: "ann" };
+  const bob: Actor = { kind: "user", id: "bob" };
+  const caretIn = (id: string): Selection => ({ kind: "text", anchor: { blockId: id, offset: 0 }, head: { blockId: id, offset: 0 } });
+  const must = (result: ReturnType<typeof repairTables>): EditorState => {
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+    return result.value.state;
+  };
+  const expectOnlyGaps = (state: EditorState) => {
+    const grid = tableGrid(findBlock(state.doc, "t")!);
+    expect(grid.ok && grid.value.problems.filter((problem) => problem.kind !== "gap")).toEqual([]);
+  };
+
+  it("keeps the text of a row inserted while its column was deleted, through the delete's undo", () => {
+    const start = createState({ doc: docWith(anchoredTable([["a", "b"], ["c", "d"]])), selection: caretIn("pb") });
+    const deleted = must(runCommand(start, "deleteColumn", undefined, ann));
+    const row: Block = { id: "tr2", type: "table_row", children: [cell("x0", "c0", "B0"), cell("x1", "c1", "B important")] };
+    const table = findBlock(deleted.doc, "t")!;
+    const remote = must(applyTransaction(deleted, { ops: [{ type: "insert_block", parentId: "t", index: table.children!.length, block: row }], actor: bob, addToHistory: false }, { origin: "remote" }));
+    const fixed = must(repairTables(remote));
+    expect(allText(fixed.doc)).toContain("B important");
+    expectOnlyGaps(fixed);
+    const undone = must(undo(fixed, ann));
+    expect(allText(undone.doc)).toContain("B important");
+    expectOnlyGaps(must(repairTables(undone)));
+  });
+
+  it("repairs what two actors' undo leaves: a gap after deleteColumn / insertRowBefore / undo", () => {
+    let state = createState({ doc: docWith(anchoredTable([["a", "b"], ["c", "d"]])), selection: caretIn("pb") });
+    state = must(runCommand(state, "deleteColumn", undefined, ann));
+    state = must(runCommand(state, "insertRowBefore", { cellId: "c" }, bob));
+    state = must(undo(state, ann));
+    const fixed = must(repairTables(state));
+    expectOnlyGaps(fixed);
+    for (const label of ["a", "b", "c", "d"]) expect(findBlock(fixed.doc, `p${label}`)).toBeDefined();
+  });
+
+  it("repairs what two actors' undo and redo leave: an orphan after insertRowAfter / insertColumnAfter / undo / undo / redo", () => {
+    let state = createState({ doc: docWith(anchoredTable([["a", "b"], ["c", "d"]])), selection: caretIn("pd") });
+    state = must(runCommand(state, "insertRowAfter", undefined, ann));
+    state = must(runCommand(state, "insertColumnAfter", { cellId: "d" }, bob));
+    state = must(undo(state, ann));
+    state = must(undo(state, bob));
+    state = must(redo(state, ann));
+    const fixed = must(repairTables(state));
+    expectOnlyGaps(fixed);
+    expect(must(repairTables(fixed)).doc).toBe(fixed.doc);
+  });
+});
+
+describe("repairTables on hostile documents", () => {
+  const paragraph = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+  const rowOf = (cells: Block[]): Doc => ({ blocks: [{ id: "t", type: "table", children: [{ id: "c0", type: "table_column" }, { id: "c1", type: "table_column" }, { id: "r", type: "table_row", children: cells }] }, paragraph("after")] });
+  const timed = (doc: Doc) => {
+    const state = createState({ doc });
+    repairTables(state);
+    const start = performance.now();
+    const result = repairTables(state);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    return result;
+  };
+
+  it("stays within budget on many orphans and overlaps, and leaves a table past the cap alone", () => {
+    const under = Math.floor(MAX_REPAIRED_BLOCKS / 2) - 2;
+    const orphans = [cell("a", "c0"), cell("b", "c1"), ...Array.from({ length: under }, (_, i) => cell(`o${i}`, "gone", "x"))];
+    const fixed = timed(rowOf(orphans));
+    expect(fixed.ok && findBlock(fixed.value.state.doc, "b")!.children!.length).toBe(1 + under);
+    const overlaps = [cell("a", "c0", "a", { colspan: 2 }), ...Array.from({ length: under }, (_, i) => cell(`v${i}`, "c1", "x"))];
+    const merged = timed(rowOf(overlaps));
+    expect(merged.ok && findBlock(merged.value.state.doc, "a")!.children!.length).toBe(1 + under);
+    const past = [cell("a", "c0"), cell("b", "c1"), ...Array.from({ length: 60_000 }, (_, i) => cell(`o${i}`, "gone", ""))];
+    const skipped = timed(rowOf(past));
+    expect(skipped.ok && skipped.value.transaction.ops).toEqual([]);
+  });
+
+  it("walks a container with more children than a call takes arguments", () => {
+    const wide: Doc = { blocks: [{ id: "q", type: "blockquote", children: Array.from({ length: 130_000 }, (_, i) => paragraph(`p${i}`)) }] };
+    const result = timed(wide);
+    expect(result.ok && result.value.transaction.ops).toEqual([]);
   });
 });
 

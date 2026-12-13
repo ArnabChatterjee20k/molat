@@ -111,6 +111,8 @@ export function tableGrid(table: Block): Result<TableGrid> {
       if (typeof anchor === "string") {
         const index = columnIndex.get(anchor);
         if (index === undefined) {
+          // Counted like a slot, so a row of countless orphans is capped too.
+          if (++work > MAX_TABLE_SLOTS) return tooLarge();
           problems.push({ kind: "orphan", cellId: cell.id });
           continue;
         }

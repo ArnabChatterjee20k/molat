@@ -45,4 +45,4 @@ export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
 // Tables.
 export { isTableCellType, isTableStructureType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
 export type { GridCell, TableGrid, TableProblem } from "./table.ts";
-export { MAX_COLUMN_WIDTH, MAX_INSERTED_TABLE_CELLS, repairTables } from "./table-commands.ts";
+export { MAX_COLUMN_WIDTH, MAX_INSERTED_TABLE_CELLS, MAX_MERGED_BLOCKS, MAX_REPAIRED_BLOCKS, repairTables } from "./table-commands.ts";
