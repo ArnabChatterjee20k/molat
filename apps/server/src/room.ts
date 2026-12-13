@@ -3,7 +3,7 @@ import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
-import { isSafePeerUpdate } from "@molat/sync";
+import { isSafePeerUpdate, jsonLimits } from "@molat/sync";
 import { canEdit, type Authorization } from "./auth.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
@@ -24,8 +24,8 @@ export const closeCode = {
   /** Too many messages, bytes or connections: back off before reconnecting. */
   rateLimited: 4429,
   /**
-   * The update can't be applied to the room's document as it is now (a gap, or something it builds on is
-   * missing), or makes Yjs throw. The client may retry later with backoff: it resyncs (sync step 1 and 2) and
+   * The update can't be applied to the room's document as it is now (more is waiting than the pending cap, or it deletes clocks
+   * that don't exist), or makes Yjs throw. The client may retry later with backoff: it resyncs (sync step 1 and 2) and
    * sends again. 4500-4599 is the "retry later" range; names for it are settled in #177.
    */
   outOfSync: 4510,
@@ -84,7 +84,17 @@ export interface RoomOptions {
   encodeIntervalMs?: number;
   /** Also write one once the last is this old and updates have come since, so restore points keep up with edits. */
   snapshotIntervalMs?: number;
+  /**
+   * How many bytes of updates that arrived ahead of what they build on a room holds back at once, waiting for
+   * the rest (clients send out of order, and a client that reconnects may hold structs of its own that wait).
+   * Past it the update is refused and its connection closed with 4510. Default: four times the 512 KiB update
+   * limit of `@molat/sync`.
+   */
+  maxPendingBytes?: number;
 }
+
+/** Default for `RoomOptions.maxPendingBytes`. */
+const defaultMaxPendingBytes = 4 * jsonLimits.maxUpdateBytes;
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
 export class Room {
@@ -164,7 +174,8 @@ export class Room {
     // everyone, and an agent that reads the document would act on a partial one. Data that fails the peer check
     // (written before the limits, or by another server) is only reported, so an operator can repair it.
     const overLimits: string[] = [];
-    const check = { doc, maxBytes: Number.POSITIVE_INFINITY };
+    // Stored rows can sit in any order, so structs may wait for one that comes later in the log.
+    const check = { doc, maxBytes: Number.POSITIVE_INFINITY, maxPendingBytes: Number.POSITIVE_INFINITY };
     if (stored.snapshot) {
       // Stored snapshots can be far bigger than one message, so no byte cap.
       if (!isSafePeerUpdate(stored.snapshot, check)) overLimits.push("snapshot");
@@ -355,9 +366,11 @@ export class Room {
     // Checked against the document as it is now, and applied in this same synchronous step: two updates checked
     // against the same state and applied later could each pass and still leave pending structs together.
     // No byte cap here: the WebSocket's maxPayload already bounds a message.
-    if (!isSafePeerUpdate(update, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) {
+    const maxPendingBytes = this.options.maxPendingBytes ?? defaultMaxPendingBytes;
+    if (!isSafePeerUpdate(update, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY, maxPendingBytes })) {
       // Unsafe on its own (too deep, too big, not JSON): resending won't help, so the close is final (4400).
-      // Unsafe only for this document's state (a gap, a missing dependency): the client resyncs (4510) and sends again.
+      // Unsafe only for this document's state (more waiting than the cap, a delete for clocks that don't exist):
+      // the client resyncs (4510) and sends again.
       if (isSafePeerUpdate(update, { maxBytes: Number.POSITIVE_INFINITY })) this.refuse(peer, "unsafe-update", closeCode.outOfSync, "update out of sync");
       else this.refuse(peer, "unsafe-update", closeCode.malformedMessage);
       return;
@@ -717,7 +730,7 @@ export class Room {
         this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
         // It is stored data, so it is taken in as it is; one that fails the peer check is only reported.
-        if (!isSafePeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) this.warnOverLimits(["compacted snapshot"]);
+        if (!isSafePeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY, maxPendingBytes: Number.POSITIVE_INFINITY })) this.warnOverLimits(["compacted snapshot"]);
         Y.applyUpdate(this.doc, snapshot.state, fromStore);
       });
       this.metrics.snapshotsWritten += 1;
