@@ -68,7 +68,11 @@ export interface Span {
 
 /** The records of a Y.Doc: their id runs by client, each list sorted by where it starts. */
 export class ReviewIndex {
-  private constructor(private readonly byClient: ReadonlyMap<number, readonly Span[]>) {}
+  private readonly byClient: ReadonlyMap<number, readonly Span[]>;
+
+  private constructor(byClient: ReadonlyMap<number, readonly Span[]>) {
+    this.byClient = byClient;
+  }
 
   static readonly none = new ReviewIndex(new Map());
 

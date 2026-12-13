@@ -92,7 +92,7 @@ function run(editor: Editor, ...args: Parameters<Editor["run"]>): void {
 
 /** Each character of a block with its review marks, as "type:id" keys. */
 function reviewMarksByChar(doc: Doc, blockId: string): [string, string[]][] {
-  const block = textBlocks(doc).find((each) => each.id === blockId)!;
+  const block = [...textBlocks(doc)].find((each) => each.id === blockId)!;
   const chars: [string, string[]][] = [];
   for (const inline of block.content ?? []) {
     if (!isTextRun(inline)) continue;
@@ -320,7 +320,7 @@ describe("review mark records from peers", () => {
       records.push({ key: commentKey(`t${r % 40}`), value: r % 3 === 0 ? null : { thread: `t${r % 40}` }, runs });
     }
     reviewMarksOf(ydoc).push(records);
-    expect(textBlocks(readDoc(ydoc, schema))[0]!.content!.map((inline) => (isTextRun(inline) ? inline.text : "")).join("")).toBe(text);
+    expect([...textBlocks(readDoc(ydoc, schema))][0]!.content!.map((inline) => (isTextRun(inline) ? inline.text : "")).join("")).toBe(text);
     const { ms } = timeFastest(() => readDoc(ydoc, schema));
     expect(ms).toBeLessThan(timeBudgetMs());
   });
