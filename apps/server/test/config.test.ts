@@ -142,8 +142,8 @@ describe("readConfig", () => {
   });
 
   it("turns the MCP endpoint off with MOLAT_MCP=off, and refuses other values", () => {
-    expect(readConfig({ ...minimal, MOLAT_MCP: "off" }).mcp).toEqual({ isEnabled: false });
-    expect(readConfig({ ...minimal, MOLAT_MCP: "on" }).mcp).toEqual({ isEnabled: true });
+    expect((readConfig({ ...minimal, MOLAT_MCP: "off" }) as unknown as { mcp?: unknown }).mcp).toEqual({ isEnabled: false });
+    expect((readConfig({ ...minimal, MOLAT_MCP: "on" }) as unknown as { mcp?: unknown }).mcp).toEqual({ isEnabled: true });
     expect(() => readConfig({ ...minimal, MOLAT_MCP: "maybe" })).toThrowError(/MOLAT_MCP must be "on" or "off"/);
   });
 
