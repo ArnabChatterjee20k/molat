@@ -1,0 +1,310 @@
+// The insertContent command: puts a slice of blocks (a paste) at the caret. See insertContentAt.
+import { createBlockId } from "./block-id.ts";
+import { abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { lastTextIn, placeOf } from "./doc-index.ts";
+import { contentLength, sliceContent } from "./inline.ts";
+import { isPlainObject } from "./json.ts";
+import { isTextRun } from "./model.ts";
+import type { Block, BlockId, Inline, Point } from "./model.ts";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK } from "./review.ts";
+import type { BlockSpec } from "./schema.ts";
+import { caret } from "./selection.ts";
+import { isIdTaken } from "./state.ts";
+import type { Draft } from "./state.ts";
+import { isTableStructureType } from "./table.ts";
+
+/** Most blocks, counting nested ones, a slice may hold. */
+export const MAX_INSERT_BLOCKS = 5_000;
+/** Deepest nesting a slice may have: 1 for blocks without children. */
+export const MAX_INSERT_DEPTH = 32;
+/** Most text a slice may hold, in UTF-16 code units; each inline atom counts as 1. */
+export const MAX_INSERT_TEXT = 1_000_000;
+const MAX_MARKS_PER_INLINE = 64;
+
+/** A checked slice, plus whether it holds table structure (rows, cells), which can't go inside a table. */
+export interface Slice {
+  readonly blocks: readonly Block[];
+  readonly hasTableStructure: boolean;
+}
+
+/**
+ * Checks the `blocks` argument's shape and size in one pass without recursion, so hostile input fails
+ * with a code (invalid_arguments, too_large, too_deep) and never a TypeError or a stack overflow.
+ */
+export function readSlice(args: Record<string, unknown>): Slice {
+  const blocks = args.blocks;
+  const fix = "Pass { blocks: [{ id, type, content | children }] }.";
+  if (!Array.isArray(blocks)) return badArgs("insertContent", "blocks must be an array of blocks.", fix);
+  if (blocks.length > MAX_INSERT_BLOCKS) return tooLarge(`blocks holds more than ${MAX_INSERT_BLOCKS} blocks.`);
+  let count = 0;
+  let text = 0;
+  let hasTableStructure = false;
+  const stack: { value: unknown; depth: number }[] = [];
+  for (let i = blocks.length - 1; i >= 0; i--) stack.push({ value: blocks[i], depth: 1 });
+  while (stack.length > 0) {
+    const { value, depth } = stack.pop()!;
+    if (!isPlainObject(value) || typeof value.type !== "string") return badArgs("insertContent", "a block is not an object with a type.", fix);
+    if (depth > MAX_INSERT_DEPTH) return abort("too_deep", `blocks nest deeper than ${MAX_INSERT_DEPTH} levels.`, "Insert a flatter slice.", { limit: MAX_INSERT_DEPTH });
+    if (++count > MAX_INSERT_BLOCKS) return tooLarge(`blocks holds more than ${MAX_INSERT_BLOCKS} blocks.`);
+    if (isTableStructureType(value.type)) hasTableStructure = true;
+    if (value.attrs !== undefined && !isPlainObject(value.attrs)) return badArgs("insertContent", `block "${value.type}" has attrs that are not an object.`, fix);
+    const content = value.content;
+    if (content !== undefined) {
+      if (!Array.isArray(content)) return badArgs("insertContent", `block "${value.type}" has content that is not an array.`, fix);
+      if (content.length > MAX_INSERT_TEXT) return tooLarge(`a block holds more than ${MAX_INSERT_TEXT} inline items.`);
+      for (const inline of content) {
+        if (!isPlainObject(inline) || (typeof inline.text !== "string" && typeof inline.type !== "string")) return badArgs("insertContent", "content has an item that is neither a { text } run nor a { type } atom.", fix);
+        const marks = inline.marks;
+        if (marks !== undefined) {
+          if (!Array.isArray(marks) || marks.length > MAX_MARKS_PER_INLINE || marks.some((mark) => !isPlainObject(mark) || typeof mark.type !== "string")) {
+            return badArgs("insertContent", `content has marks that are not a list of at most ${MAX_MARKS_PER_INLINE} { type } objects.`, fix);
+          }
+        }
+        text += typeof inline.text === "string" ? inline.text.length : 1;
+        if (text > MAX_INSERT_TEXT) return tooLarge(`blocks holds more than ${MAX_INSERT_TEXT} characters of text.`);
+      }
+    }
+    const children = value.children;
+    if (children !== undefined) {
+      if (!Array.isArray(children)) return badArgs("insertContent", `block "${value.type}" has children that are not an array.`, fix);
+      if (count + children.length + stack.length > MAX_INSERT_BLOCKS) return tooLarge(`blocks holds more than ${MAX_INSERT_BLOCKS} blocks.`);
+      for (let i = children.length - 1; i >= 0; i--) stack.push({ value: children[i], depth: depth + 1 });
+    }
+  }
+  return { blocks: blocks as Block[], hasTableStructure };
+}
+
+function tooLarge(message: string): never {
+  return abort("too_large", message, "Insert a smaller slice.", { maxBlocks: MAX_INSERT_BLOCKS, maxText: MAX_INSERT_TEXT });
+}
+
+function doesNotFit(message: string, fix: string, details: Record<string, unknown>): never {
+  return abort("schema_violation", message, fix, details);
+}
+
+/** A block id free in the document and among the blocks this command has already made. */
+function freshId(d: Draft, used: Set<BlockId>): BlockId {
+  const id = createBlockId((candidate) => used.has(candidate) || isIdTaken(d, candidate));
+  used.add(id);
+  return id;
+}
+
+function isReviewMark(type: string): boolean {
+  return type === COMMENT_MARK || type === INSERTION_MARK || type === DELETION_MARK;
+}
+
+/**
+ * Content as it can sit in a block of `spec`: marks and atoms the schema knows but the block doesn't allow
+ * are left out (the text stays), like typing there. Pasted content also loses review marks: comment
+ * threads and suggestions belong to the document they were made in, and their authors can't be vouched for.
+ */
+function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | undefined, isPasted: boolean): Inline[] {
+  const schema = d.state.schema;
+  const allowedMarks = spec?.marks ? new Set(spec.marks) : null;
+  const allowedAtoms = spec?.atoms ? new Set(spec.atoms) : null;
+  const out: Inline[] = [];
+  for (const inline of content) {
+    if (!isTextRun(inline) && allowedAtoms && !allowedAtoms.has(inline.type) && schema.atoms.has(inline.type)) continue;
+    const kept = (inline.marks ?? []).filter((mark) => !(isPasted && isReviewMark(mark.type)) && !(allowedMarks && !allowedMarks.has(mark.type) && schema.marks.has(mark.type)));
+    const marks = kept.length > 0 ? { marks: kept } : {};
+    const extra = inline.extra ? { extra: inline.extra } : {};
+    if (isTextRun(inline)) {
+      if (inline.text.length > 0) out.push({ text: inline.text, ...marks, ...extra });
+    } else {
+      out.push({ type: inline.type, ...(inline.attrs ? { attrs: inline.attrs } : {}), ...marks, ...extra });
+    }
+  }
+  return out;
+}
+
+/** A copy of a pasted block with new ids all the way down, its content fitted to its own type. `as` changes the type of the top block. */
+function cloneBlock(d: Draft, used: Set<BlockId>, source: Block, as?: string): Block {
+  const schema = d.state.schema;
+  const sourceSpec = schema.blocks.get(source.type);
+  if (!sourceSpec) return doesNotFit(`Block type "${source.type}" is not in the schema.`, "Insert only block types the schema has.", { type: source.type });
+  const type = as ?? source.type;
+  const hasContent = source.content !== undefined;
+  const hasChildren = source.children !== undefined && source.children.length > 0;
+  if ((sourceSpec.kind === "text" && hasChildren) || (sourceSpec.kind === "container" && hasContent) || (sourceSpec.kind === "atom" && (hasContent || hasChildren))) {
+    return doesNotFit(`Block "${source.type}" is a ${sourceSpec.kind} block but has content or children it can't hold.`, "Give text blocks content and container blocks children.", { type: source.type });
+  }
+  const attrs = type === source.type && source.attrs ? { attrs: source.attrs } : {};
+  const extra = source.extra ? { extra: source.extra } : {};
+  const id = freshId(d, used);
+  if (sourceSpec.kind === "text") return { id, type, ...attrs, content: fitContent(d, source.content ?? [], schema.blocks.get(type), true), ...extra };
+  if (sourceSpec.kind === "container") return { id, type, ...attrs, children: (source.children ?? []).map((child) => cloneBlock(d, used, child)), ...extra };
+  return { id, type, ...attrs, ...extra };
+}
+
+/** The text of a slice's text blocks in reading order, one line each, for places that hold only plain text. */
+function plainLines(blocks: readonly Block[]): string[] {
+  const lines: string[] = [];
+  const stack: Block[] = [...blocks].reverse();
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.content) {
+      let line = "";
+      for (const inline of current.content) line += isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : "";
+      lines.push(line);
+    } else if (current.children) {
+      for (let i = current.children.length - 1; i >= 0; i--) stack.push(current.children[i]!);
+    }
+  }
+  return lines;
+}
+
+function setCaret(d: Draft, point: Point): void {
+  d.selection = caret(point);
+}
+
+/**
+ * Puts a slice of blocks at a caret (the selection has already been replaced).
+ * - Into a code block or a caption: the slice's text only, joined by line breaks (a caption: spaces).
+ * - A single text block: its content goes in at the caret, marks kept.
+ * - Several blocks: the first text block joins the text before the caret, the last text block the text
+ *   after it, and the blocks between go after the caret's block, each with a new id. Into an empty text
+ *   block the first block's type is taken.
+ * - Into a list item, a pasted list's items join the list as items of its type; other blocks become items.
+ * Content that doesn't fit where it lands fails with `schema_violation` and nothing changes.
+ */
+export function insertContentAt(d: Draft, slice: Slice, point: Point): void {
+  const schema = d.state.schema;
+  const pieces = slice.blocks;
+  const target = block(d, point.blockId);
+  if (!target.content) return notApplicable("The caret is not in a text block.");
+  const targetSpec = schema.blocks.get(target.type);
+  const used = new Set<BlockId>();
+  for (const piece of pieces) {
+    const spec = schema.blocks.get(piece.type);
+    if (!spec) return doesNotFit(`Block type "${piece.type}" is not in the schema.`, "Insert only block types the schema has.", { type: piece.type });
+    if (spec.kind === "text" && piece.children !== undefined && piece.children.length > 0) return doesNotFit(`Text block "${piece.type}" has children.`, "Give text blocks content and container blocks children.", { type: piece.type });
+  }
+
+  if (targetSpec?.code || target.type === "table_caption") {
+    const lines = plainLines(pieces);
+    const text = targetSpec?.code ? lines.join("\n") : lines.join(" ").replace(/\r\n|\r|\n/g, " ");
+    if (text.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines: [{ text }] });
+    setCaret(d, { blockId: target.id, offset: point.offset + text.length });
+    return;
+  }
+
+  const kindOf = (piece: Block) => schema.blocks.get(piece.type)?.kind;
+  const only = pieces[0]!;
+  if (pieces.length === 1 && kindOf(only) === "text") {
+    const inlines = fitContent(d, only.content ?? [], targetSpec, true);
+    if (inlines.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines });
+    setCaret(d, { blockId: target.id, offset: point.offset + contentLength(inlines) });
+    return;
+  }
+
+  const place = placeOf(view(d), target.id)!;
+  const parentId = place.parentId;
+  if (slice.hasTableStructure) {
+    for (let id: BlockId | null = parentId; id !== null; id = placeOf(view(d), id)?.parentId ?? null) {
+      if (block(d, id).type === "table") return doesNotFit("A table's rows and cells can't be pasted into a table.", "Paste them outside the table.", { blockId: target.id });
+    }
+  }
+  const canHold = (containerId: BlockId | null, type: string) => (containerId === null ? schema.topLevel.has(type) : (schema.blocks.get(block(d, containerId).type)?.children?.includes(type) ?? false));
+  const grandparentId = parentId === null ? null : (placeOf(view(d), parentId)?.parentId ?? null);
+  const itemId = grandparentId !== null && schema.blocks.get(block(d, grandparentId).type)?.list === true ? parentId : null;
+  const isListMode = itemId !== null && pieces.some((piece) => schema.blocks.get(piece.type)?.list === true);
+
+  const targetLength = contentLength(target.content);
+  const wasEmpty = targetLength === 0;
+  const isHeadMerged = kindOf(only) === "text";
+  const rest = isHeadMerged ? pieces.slice(1) : pieces;
+
+  // The text after the caret waits until the pasted blocks are in.
+  const tail = sliceContent(target.content, point.offset, targetLength);
+  if (tail.length > 0) step(d, { type: "remove_inline", blockId: target.id, offset: point.offset, length: targetLength - point.offset });
+
+  let caretPoint: Point = { blockId: target.id, offset: point.offset };
+  if (isHeadMerged) {
+    let spec = targetSpec;
+    if (wasEmpty && (only.type !== target.type || only.attrs !== undefined) && canHold(parentId, only.type)) {
+      step(d, { type: "set_block", blockId: target.id, blockType: only.type, attrs: only.attrs ?? {} });
+      spec = schema.blocks.get(only.type);
+    }
+    const inlines = fitContent(d, only.content ?? [], spec, true);
+    if (inlines.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: point.offset, inlines });
+    caretPoint = { blockId: target.id, offset: point.offset + contentLength(inlines) };
+  }
+
+  // Place the blocks, each with new ids.
+  const inserted: Block[] = [];
+  let containerId: BlockId | null = parentId;
+  let index = place.index + 1;
+  const itemTypeOfList = (listId: BlockId) => schema.listItems.get(block(d, listId).type)!;
+  let hostType = "";
+  if (isListMode) {
+    containerId = placeOf(view(d), itemId!)!.parentId;
+    index = placeOf(view(d), itemId!)!.index + 1;
+    hostType = itemTypeOfList(containerId!);
+  }
+  const insert = (clone: Block) => {
+    step(d, { type: "insert_block", parentId: containerId, index: index++, block: clone });
+    inserted.push(clone);
+  };
+  for (const piece of rest) {
+    const spec = schema.blocks.get(piece.type);
+    if (!spec) return doesNotFit(`Block type "${piece.type}" is not in the schema.`, "Insert only block types the schema has.", { type: piece.type });
+    if (isListMode) {
+      if (spec.list) {
+        for (const item of piece.children ?? []) insert(cloneBlock(d, used, item, hostType));
+      } else {
+        insert({ id: freshId(d, used), type: hostType, children: [cloneBlock(d, used, piece)] });
+      }
+    } else {
+      if (!canHold(containerId, piece.type)) {
+        return doesNotFit(`A "${piece.type}" block can't go ${containerId === null ? "at the top level" : `inside a "${block(d, containerId).type}"`}.`, "Paste it where the schema allows it, or insert other blocks.", { type: piece.type, parentId: containerId });
+      }
+      insert(cloneBlock(d, used, piece));
+    }
+  }
+
+  const laterSiblings = isListMode ? block(d, itemId!).children!.slice(placeOf(view(d), target.id)!.index + 1) : [];
+  if (inserted.length === 0) {
+    // Nothing to place (an empty list): the text after the caret goes back where it was.
+    const back = fitContent(d, tail, targetSpec, false);
+    if (back.length > 0) step(d, { type: "insert_inline", blockId: target.id, offset: caretPoint.offset, inlines: back });
+    setCaret(d, caretPoint);
+    return;
+  }
+
+  const last = inserted[inserted.length - 1]!;
+  const lastPiece = rest[rest.length - 1]!;
+  const lastTextBlock = lastTextIn(block(d, last.id));
+  const mergesTail = kindOf(lastPiece) === "text" && lastTextBlock !== undefined;
+  const hasTailWork = tail.length > 0 || laterSiblings.length > 0;
+  let after: Point;
+  if (mergesTail || (!hasTailWork && lastTextBlock !== undefined)) {
+    const lastText = lastTextBlock!;
+    const end = contentLength(lastText.content!);
+    const back = fitContent(d, tail, schema.blocks.get(lastText.type), false);
+    if (back.length > 0) step(d, { type: "insert_inline", blockId: lastText.id, offset: end, inlines: back });
+    for (const sibling of laterSiblings) step(d, { type: "move_block", blockId: sibling.id, parentId: last.id, index: block(d, last.id).children!.length });
+    after = { blockId: lastText.id, offset: end };
+  } else {
+    // The text after the caret starts a block of its own after the pasted ones.
+    const textId = freshId(d, used);
+    const keepsType = tail.length > 0 && (isListMode ? (schema.blocks.get(hostType)?.children?.includes(target.type) ?? false) : canHold(containerId, target.type));
+    const tailBlock: Block = keepsType
+      ? { id: textId, type: target.type, ...(target.attrs ? { attrs: target.attrs } : {}), content: fitContent(d, tail, targetSpec, false) }
+      : { id: textId, type: schema.defaultBlock, content: fitContent(d, tail, schema.blocks.get(schema.defaultBlock), false) };
+    if (isListMode) {
+      const newItemId = freshId(d, used);
+      step(d, { type: "insert_block", parentId: containerId, index: index++, block: { id: newItemId, type: hostType, children: [tailBlock] } });
+      laterSiblings.forEach((sibling, i) => step(d, { type: "move_block", blockId: sibling.id, parentId: newItemId, index: 1 + i }));
+    } else {
+      step(d, { type: "insert_block", parentId: containerId, index: index++, block: tailBlock });
+    }
+    after = { blockId: textId, offset: 0 };
+  }
+
+  // A block that held nothing and was not joined to the first pasted block gives way to the pasted ones.
+  if (wasEmpty && !isHeadMerged) {
+    const holder = isListMode && block(d, itemId!).children!.length === 1 ? itemId! : target.id;
+    step(d, { type: "remove_block", blockId: holder });
+  }
+  setCaret(d, after);
+}
