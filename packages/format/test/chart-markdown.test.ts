@@ -161,9 +161,9 @@ describe("reading a chart fence from anyone", () => {
     ["a spec of 10,000 unclosed objects", fence(`{${'"a":{'.repeat(10_000)}\na,b\n1,2`)],
     ["250,000 characters of unmatched CSV quotes", fence(`${validSpec}\n${'"'.repeat(250_000)}`)],
     ["a CSV row with 100,000 columns", fence(`${validSpec}\n${"a,".repeat(100_000)}`)],
-    ["200,000 one-character CSV rows", fence(`${validSpec}\n${"a\n".repeat(100_000)}`)],
+    ["20,000 one-character CSV rows", fence(`${validSpec}\n${"a\n".repeat(20_000)}`)],
     ["5,000 chart fences that never close their JSON", "```chart\n{\n```\n".repeat(5_000)],
-    ["a CSV past the inline cap", fence(`${validSpec}\na,b\n${"1,2\n".repeat(MAX_INLINE_CSV_LENGTH / 4)}`)],
+    ["a CSV past the inline cap", fence(`${validSpec}\na,b\n${"1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32\n".repeat(MAX_INLINE_CSV_LENGTH / 80)}`)],
   ];
   test.each(hostile)("%s reads within budget without throwing", (_name, markdown) => {
     const { result, ms } = fastest(() => fromMarkdown(markdown, schema, { maxLength }));

@@ -1,7 +1,7 @@
 // The chart block as a fenced block in Markdown: the opening fence names `chart`, the first line inside is
 // `JSON.stringify(spec)` and the rest is the data as CSV (`writeCsv`). The reader takes text from anyone: it caps
 // the spec's size and nesting before parsing it and reads the CSV with the charts package's own limits.
-import { ChartError, MAX_INLINE_CSV_LENGTH, parseChartSpec, readCsv, writeCsv } from "@molat/charts";
+import { ChartError, MAX_INLINE_CSV_LENGTH, parseChartSpec, readCsv, readCsvRows, writeCsv } from "@molat/charts";
 import type { Attrs, Block, JsonValue } from "@molat/engine";
 import { hasAttrs } from "../inline.ts";
 
@@ -44,7 +44,8 @@ export function readChartFence(body: string): Attrs | null {
     parseChartSpec(spec);
     // The reader hands over the code without its last line break, which the writer's CSV ends with.
     const text = `${csv}\n`;
-    readCsv(text, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+    // Rows and columns within the charts package's limits; the rows become a table when the chart is drawn.
+    if (readCsvRows(text, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } }).length === 0) return null;
     return { spec, csv: text };
   } catch (error) {
     if (error instanceof ChartError || error instanceof SyntaxError) return null;

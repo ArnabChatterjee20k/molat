@@ -44,7 +44,7 @@ export function chartFallbackText(block: Block): string {
 
 /**
  * The chart as paint: the picture scaled by `scale` points per pixel, its left edge at `x`, its top at the fragment's
- * top. Shapes come first, as artifacts, then the text, which is the figure's content.
+ * top. Shapes come first, then the text, so labels sit on top of marks.
  */
 export function chartPaints(picture: ChartPicture, scale: number, x: number, fonts: FontSet): Paint[] {
   const shapes: Paint[] = [];
@@ -149,7 +149,8 @@ function shape(steps: readonly ShapeStep[], attrs: Map<string, string>, scale: n
     lineWidth: (Number.isFinite(lineWidth) ? lineWidth : 1) * scale,
     isRound: attrs.get("stroke-linejoin") === "round" || attrs.get("stroke-linecap") === "round",
     isEvenOdd: attrs.get("fill-rule") === "evenodd",
-    isArtifact: true,
+    // Part of the figure, so a chart drawn without any text (a sparkline) still has content to tag.
+    isArtifact: false,
   };
 }
 
