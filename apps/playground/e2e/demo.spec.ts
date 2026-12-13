@@ -241,14 +241,16 @@ test("clicking inside the link again keeps the preview open", async ({ page }) =
   await expect(preview).toBeVisible();
   // Count every close of pane A's link popover from here on.
   await page.evaluate(() => {
-    (window as unknown as { linkCloses: number }).linkCloses = 0;
+    const closes: string[] = [];
+    (window as unknown as { linkCloses: string[] }).linkCloses = closes;
     document.querySelector("#pane-a-links ui-popover")!.addEventListener("openchange", (event) => {
-      if (!(event as CustomEvent).detail.value) (window as unknown as { linkCloses: number }).linkCloses++;
+      const { value, reason } = (event as CustomEvent).detail;
+      if (!value) closes.push(`${reason}${event.defaultPrevented ? " (prevented)" : ""}`);
     });
   });
   await link.click({ position: { x: 14, y: 6 } });
   await link.click({ position: { x: 14, y: 6 } });
   await page.waitForTimeout(400);
+  expect(await page.evaluate(() => (window as unknown as { linkCloses: string[] }).linkCloses)).toEqual([]);
   await expect(preview).toBeVisible();
-  expect(await page.evaluate(() => (window as unknown as { linkCloses: number }).linkCloses)).toBe(0);
 });
