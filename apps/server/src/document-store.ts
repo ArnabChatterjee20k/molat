@@ -73,7 +73,11 @@ export interface DocumentStore {
    * applies so it holds everything the snapshot holds.
    */
   compact(documentId: string, state: Uint8Array, basedOnVersion: number | null): Promise<Snapshot>;
-  /** Ends waiting rows: an applied one becomes an ordinary row, a dropped one is deleted. Unknown ids are ignored. */
+  /**
+   * Ends waiting rows: an applied one becomes an ordinary row where it was written (it keeps its position among the
+   * rows, so a later load replays it at the same place), a dropped one is deleted. Unknown ids are ignored. A row the
+   * room could not apply because Yjs threw is in neither list: it stays waiting, and the next load classifies it again.
+   */
   settleWaitingUpdates(documentId: string, outcome: WaitingUpdateOutcome): Promise<void>;
   /** True when the backing services answer. Used by /readyz. */
   isReady(): Promise<boolean>;

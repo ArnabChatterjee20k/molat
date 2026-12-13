@@ -501,9 +501,23 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       holders: 1,
       room: previousClose.then(() => Room.load(documentId, store, roomOptions, metrics)),
     };
-    entry.room.catch(() => {
-      if (rooms.get(documentId) === entry) rooms.delete(documentId);
-    });
+    entry.room.then(
+      (room) => {
+        // Yjs threw in this room: it has closed its peers, so it is dropped now and the next connection loads the
+        // document again from the store.
+        room.onBroken = () => {
+          if (rooms.get(documentId) !== entry) return;
+          rooms.delete(documentId);
+          clearTimeout(entry.idleTimer);
+          entry.idleTimer = undefined;
+          idleRooms.delete(entry);
+          void closeRoom(entry);
+        };
+      },
+      () => {
+        if (rooms.get(documentId) === entry) rooms.delete(documentId);
+      },
+    );
     rooms.set(documentId, entry);
     return entry;
   }

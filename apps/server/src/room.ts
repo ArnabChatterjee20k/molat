@@ -41,6 +41,15 @@ export const closeCode = {
   outOfSync: 4510,
 } as const;
 
+/** Yjs threw while a stored waiting row was applied on load. */
+class WaitingRowThrew extends Error {
+  readonly rowId: string;
+  constructor(rowId: string) {
+    super(`applying waiting row ${rowId} threw`);
+    this.rowId = rowId;
+  }
+}
+
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
 /**
@@ -142,8 +151,9 @@ export interface RoomOptions {
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
 export class Room {
-  /** Called once if the room stops because Yjs threw while applying an update (stub: not called yet). */
+  /** Called once if the room stops because Yjs threw while applying an update; the owner drops the room (see `fail`). */
   onBroken: (() => void) | undefined;
+  private isBroken = false;
   readonly documentId: string;
   readonly doc: Y.Doc;
   readonly awareness: awarenessProtocol.Awareness;
@@ -234,7 +244,30 @@ export class Room {
 
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
+    // A waiting row whose apply makes Yjs throw leaves the document it was applied to unusable, so the load starts over
+    // from the stored rows without that row, which is then dropped and deleted. Each pass drops one more row at most.
+    const thrown = new Set<string>();
+    for (;;) {
+      try {
+        return Room.build(documentId, store, options, metrics, stored, thrown);
+      } catch (error) {
+        if (!(error instanceof WaitingRowThrew) || thrown.has(error.rowId)) throw error;
+        thrown.add(error.rowId);
+      }
+    }
+  }
+
+  private static build(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics, stored: StoredDocument, thrown: ReadonlySet<string>): Room {
     const doc = new Y.Doc();
+    try {
+      return Room.replay(documentId, store, options, metrics, stored, thrown, doc);
+    } catch (error) {
+      doc.destroy();
+      throw error;
+    }
+  }
+
+  private static replay(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics, stored: StoredDocument, thrown: ReadonlySet<string>, doc: Y.Doc): Room {
     // Stored data that was applied to the document when it was written is loaded as it is: skipping it would hide
     // content from everyone, and an agent that reads the document would act on a partial one. Data that fails the
     // peer check (written before the limits, or by another server) is only reported, so an operator can repair it.
@@ -249,36 +282,32 @@ export class Room {
       Y.applyUpdate(doc, stored.snapshot);
     }
     const refusedRows: { id: string; reason: string }[] = [];
-    const appliedWithError: (string | undefined)[] = [];
     const dropRow = (rowId: string | undefined, reason: string): void => {
       if (rowId === undefined) return;
       unsettled.dropped.push(rowId);
       refusedRows.push({ id: rowId, reason });
     };
-    // A waiting row is applied under the same two limits as a live update: the document's size limit, and Yjs throwing.
-    const applyWaiting = (update: Uint8Array): "applied" | "applied-with-error" | "too-large" | "failed" => {
+    // A waiting row is applied under the same two limits as a live update: the document's size limit, and Yjs throwing,
+    // which abandons this pass (see `load`).
+    const applyWaiting = (update: Uint8Array, rowId: string | undefined): "applied" | "too-large" => {
       const max = options.maxDocumentBytes;
       if (max !== undefined && Y.encodeStateAsUpdate(doc).byteLength + update.byteLength > max) return "too-large";
-      const before = Y.encodeStateVector(doc);
       try {
         Y.applyUpdate(doc, update);
-        return "applied";
       } catch {
-        // Yjs integrates before it throws (a listener, the delete set): content that is in the document is applied.
-        return sameBytes(before, Y.encodeStateVector(doc)) ? "failed" : "applied-with-error";
+        throw new WaitingRowThrew(rowId ?? "");
       }
+      return "applied";
     };
     const drain = (advanced: Iterable<number>): void =>
       waiting.drain(
         doc,
         advanced,
         (entry) => {
-          const outcome = applyWaiting(entry.update);
-          if (outcome === "too-large" || outcome === "failed") {
-            dropRow(entry.rowId, outcome);
+          if (applyWaiting(entry.update, entry.rowId) === "too-large") {
+            dropRow(entry.rowId, "too-large");
             return false;
           }
-          if (outcome === "applied-with-error") appliedWithError.push(entry.rowId);
           if (entry.rowId !== undefined) unsettled.applied.push(entry.rowId);
           return true;
         },
@@ -295,12 +324,14 @@ export class Room {
     const replayWaitingRows = (appliedBefore: number): void => {
       for (; nextWaitingRow < waitingRows.length && waitingRows[nextWaitingRow]!.after <= appliedBefore; nextWaitingRow++) {
         const row = waitingRows[nextWaitingRow]!;
+        if (thrown.has(row.id)) {
+          dropRow(row.id, "failed");
+          continue;
+        }
         const assessment = assessPeerUpdate(row.update, check);
         if (assessment.verdict === "apply") {
-          const outcome = applyWaiting(row.update);
-          if (outcome === "too-large" || outcome === "failed") dropRow(row.id, outcome);
+          if (applyWaiting(row.update, row.id) === "too-large") dropRow(row.id, "too-large");
           else {
-            if (outcome === "applied-with-error") appliedWithError.push(row.id);
             unsettled.applied.push(row.id);
             drain(assessment.clients);
           }
@@ -323,9 +354,6 @@ export class Room {
     if (refusedRows.length > 0) {
       for (let i = 0; i < refusedRows.length; i++) countRejection(metrics, "refused-waiting-row");
       logEvent("warn", "stored-data.refused-waiting-row", { documentId, rows: refusedRows.slice(0, 20), rowCount: refusedRows.length });
-    }
-    if (appliedWithError.length > 0) {
-      logEvent("warn", "stored-data.waiting-row-applied-with-error", { documentId, rowIds: appliedWithError.slice(0, 20), rowCount: appliedWithError.length });
     }
     if (isOverBound) {
       // Rows this server stored are kept, not dropped, even past the bounds a live connection is held to.
@@ -400,7 +428,7 @@ export class Room {
 
   /** Handles one binary message from a peer. Refused messages close the peer's connection. */
   receive(peer: Peer, message: Uint8Array): void {
-    if (this.isClosed || !this.peers.has(peer)) return;
+    if (this.isClosed || this.isBroken || !this.peers.has(peer)) return;
     try {
       const decoder = decoding.createDecoder(message);
       const type = decoding.readVarUint(decoder);
@@ -490,7 +518,7 @@ export class Room {
   private async finishClose(): Promise<void> {
     try {
       await this.flushUntilSaved();
-      if (this.updatesSinceSnapshot > 0) await this.compact();
+      if (this.updatesSinceSnapshot > 0 && !this.isBroken) await this.compact();
       await this.settleWaitingRows();
     } finally {
       clearTimeout(this.flushTimer);
@@ -603,30 +631,45 @@ export class Room {
       }
       return this.waiting.add(update, peer, assessment.needs);
     }
-    if (this.applyChecked(update, peer, peer)) this.drainWaiting(assessment.clients);
+    if (this.applyChecked(update, peer, peer) === "applied") this.drainWaiting(assessment.clients);
     return undefined;
   }
 
-  /** Applies an update that classified as `apply`. When it can't be (past the size limit, or Yjs throws), closes `sender` if it is still connected. */
-  private applyChecked(update: Uint8Array, sender: Peer | undefined, origin: Peer | typeof fromWaitQueue): boolean {
+  /**
+   * Applies an update that classified as `apply`. When it can't be (past the size limit), closes `sender` if it is still
+   * connected. When Yjs throws, the room stops (`fail`).
+   */
+  private applyChecked(update: Uint8Array, sender: Peer | undefined, origin: Peer | typeof fromWaitQueue): "applied" | "refused" | "threw" {
+    if (this.isBroken) return "refused";
     const connected = sender !== undefined && this.peers.has(sender) ? sender : undefined;
     if (this.wouldExceedSizeLimit(update)) {
       countLimitHit(this.metrics, "document-size");
       if (connected) this.refuse(connected, "document-too-large", closeCode.documentTooLarge, "document too large");
-      return false;
+      return "refused";
     }
-    // An update from the queue was stored as a waiting row and writes nothing more, so if Yjs integrated it before it threw,
-    // it counts as applied: dropping it would delete the only stored copy of content the document holds.
-    const before = origin === fromWaitQueue ? Y.encodeStateVector(this.doc) : undefined;
     try {
       Y.applyUpdate(this.doc, update, origin);
-      return true;
+      return "applied";
     } catch (error) {
-      // Yjs can throw after its listeners ran. Only this connection is closed; the room goes on.
-      logEvent("warn", "update.apply_failed", { documentId: this.documentId, error });
-      if (connected) this.refuse(connected, "update-apply-failed", closeCode.outOfSync, "update failed");
-      return before !== undefined && !sameBytes(before, Y.encodeStateVector(this.doc));
+      this.fail(error);
+      return "threw";
     }
+  }
+
+  /**
+   * Yjs threw while applying an update. It can throw after it integrated part of the update, or from inside its own
+   * cleanup, which leaves the document unusable (it stops announcing updates), so the room stops instead of going on:
+   * every peer is closed with 4510 and told to retry, nothing more is snapshotted, and the owner of the room drops it
+   * (`onBroken`), so the next connection loads the document again from the store. The update was classified `apply`, so
+   * if it was stored (as an applied row, or as a waiting row, which stays marked) the load replays it; if not, its
+   * sender sends it again after reconnecting.
+   */
+  private fail(error: unknown): void {
+    if (this.isBroken) return;
+    this.isBroken = true;
+    logEvent("error", "update.apply_failed", { documentId: this.documentId, error });
+    for (const peer of [...this.peers.keys()]) this.refuse(peer, "update-apply-failed", closeCode.outOfSync, "update failed");
+    this.onBroken?.();
   }
 
   /**
@@ -640,11 +683,13 @@ export class Room {
       this.doc,
       advanced,
       (entry) => {
-        const isApplied = this.applyChecked(entry.update, entry.sender, fromWaitQueue);
-        if (isApplied) this.finish(entry, "applied");
-        return isApplied;
+        const outcome = this.applyChecked(entry.update, entry.sender, fromWaitQueue);
+        if (outcome === "applied") this.finish(entry, "applied");
+        return outcome === "applied";
       },
       (entry) => {
+        // The room stopped: this row stays as it is stored, and the next load classifies it again.
+        if (this.isBroken) return;
         this.finish(entry, "dropped");
         if (entry.sender !== undefined && this.peers.has(entry.sender)) this.refuse(entry.sender, "unsafe-update", closeCode.malformedMessage);
       },
@@ -1093,6 +1138,7 @@ export class Room {
   }
 
   private async compact(): Promise<void> {
+    if (this.isBroken) return;
     try {
       await this.enqueue(async () => {
         // The snapshot is the room's own document, which holds only what was checked: updates that wait are not in
