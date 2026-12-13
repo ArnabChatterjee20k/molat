@@ -1073,10 +1073,13 @@ describe("classifyPeerUpdate: apply, wait or refuse", () => {
   it("classifies a few hundred KB of waiting structs within budget", () => {
     const doc = new Y.Doc();
     const source = new Y.Doc();
-    const updates: Uint8Array[] = [];
-    source.on("update", (update: Uint8Array) => updates.push(update));
-    for (let i = 0; i < 20_000; i++) source.getMap("m").set(`k${i}`, i);
-    const tail = Y.mergeUpdates(updates.slice(1));
+    source.getMap("m").set("first", 0);
+    const known = Y.encodeStateVector(source);
+    source.transact(() => {
+      for (let i = 0; i < 20_000; i++) source.getMap("m").set(`k${i}`, i);
+    });
+    // Everything after the first struct, which the document lacks: all of it waits.
+    const tail = Y.encodeStateAsUpdate(source, known);
     expect(tail.byteLength).toBeGreaterThan(100_000);
     classifyPeerUpdate(tail, { doc });
     const start = performance.now();
