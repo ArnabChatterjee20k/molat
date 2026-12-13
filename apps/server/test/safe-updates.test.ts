@@ -126,6 +126,18 @@ async function errorEvents(run: () => Promise<void>): Promise<Array<Record<strin
   return lines.map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** Three edits of one client, in order, each a separate update. */
+function threeEdits(textLength = 5): Uint8Array[] {
+  const doc = new Y.Doc();
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array) => updates.push(update));
+  const text = doc.getText("t");
+  text.insert(0, "a".repeat(textLength));
+  text.insert(textLength, "b".repeat(textLength));
+  text.insert(2 * textLength, "c".repeat(textLength));
+  return updates;
+}
+
 describe("stored data over the peer limits", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -189,23 +201,35 @@ describe("stored data over the peer limits", () => {
   });
 
   it("a stored log with an update ahead of the one it builds on reloads to the full document, without a warning", async () => {
-    const doc = new Y.Doc();
-    const rows: Uint8Array[] = [];
-    doc.on("update", (update: Uint8Array) => rows.push(update));
-    doc.getText("t").insert(0, "one ");
-    doc.getText("t").insert(4, "two ");
-    doc.getText("t").insert(8, "three");
+    const rows = threeEdits(4);
     const store = createMemoryStore();
     store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [rows[2]!, rows[0]!, rows[1]!] });
     const metrics = createMetrics();
     const events = await errorEvents(async () => {
       const room = await Room.load("doc", store, options, metrics);
-      expect(room.doc.getText("t").toString()).toBe("one two three");
+      expect(room.doc.getText("t").toString()).toBe("aaaabbbbcccc");
       expect(room.doc.store.pendingStructs).toBeNull();
+      expect(room.doc.store.pendingDs).toBeNull();
       await room.close();
     });
     expect(events).not.toContainEqual(expect.objectContaining({ event: "stored-data.over-limits" }));
     expect(metrics.messagesRejected.get("unsafe-stored-update")).toBeUndefined();
+  });
+
+  it("a stored log that ends with an update still waiting reloads with nothing pending in Yjs, and the update completes when its missing part arrives", async () => {
+    const [first, second, third] = threeEdits();
+    const store = createMemoryStore();
+    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [third!, first!] });
+    const room = await Room.load("doc", store, options, createMetrics());
+    expect(room.doc.getText("t").toString()).toBe("aaaaa");
+    expect(room.doc.store.pendingStructs).toBeNull();
+    expect(room.doc.store.pendingDs).toBeNull();
+    const alice = fakePeer();
+    room.join(alice);
+    room.receive(alice, syncMessage(second!));
+    expect(alice.closedWith).toBeNull();
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
+    await room.close();
   });
 
   it("a snapshot the store returns at compaction that fails the check is applied, with a warning", async () => {
@@ -229,56 +253,260 @@ describe("stored data over the peer limits", () => {
 });
 
 describe("peer updates that depend on state the room lacks", () => {
-  /** Three edits of one client, in order, each a separate update. */
-  function threeEdits(textLength = 5): Uint8Array[] {
+  /** The updates one client writes by appending `text`, one per entry. */
+  function appends(texts: string[], client = 7): Uint8Array[] {
     const doc = new Y.Doc();
+    doc.clientID = client;
     const updates: Uint8Array[] = [];
     doc.on("update", (update: Uint8Array) => updates.push(update));
-    const text = doc.getText("t");
-    text.insert(0, "a".repeat(textLength));
-    text.insert(textLength, "b".repeat(textLength));
-    text.insert(2 * textLength, "c".repeat(textLength));
+    for (const text of texts) doc.getText("t").insert(doc.getText("t").length, text);
     return updates;
   }
 
-  it.each([["an update message", false], ["sync step 2", true]])("%s that arrives before the update it builds on is held, and the document is whole once that arrives", async (_, step2) => {
+  /** Nothing the room holds is kept inside Yjs's own pending store. */
+  function expectNothingPendingInYjs(room: Room): void {
+    expect(room.doc.store.pendingStructs).toBeNull();
+    expect(room.doc.store.pendingDs).toBeNull();
+  }
+
+  it.each([["an update message", false], ["sync step 2", true]])("%s that arrives before the update it builds on is held outside Yjs, and the document is whole once that arrives", async (_, step2) => {
     const [first, second, third] = threeEdits();
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const alice = fakePeer();
     room.join(alice);
     room.receive(alice, syncMessage(third!, step2));
+    expectNothingPendingInYjs(room);
     room.receive(alice, syncMessage(first!, step2));
     expect(room.doc.getText("t").toString()).toBe("aaaaa");
+    expectNothingPendingInYjs(room);
     room.receive(alice, syncMessage(second!, step2));
     expect(alice.closedWith).toBeNull();
     expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
-    expect(room.doc.store.pendingStructs).toBeNull();
+    expectNothingPendingInYjs(room);
     await room.close();
   });
 
-  it.each([["an update message", false], ["sync step 2", true]])("%s past the pending cap is refused with a retry-later code, and only that connection is closed", async (_, step2) => {
-    const [first, second, third] = threeEdits(100);
-    const metrics = createMetrics();
-    // Room for one of these updates held back, not two.
-    const room = await Room.load("doc", createMemoryStore(), { ...options, maxPendingBytes: third!.byteLength + 20 }, metrics);
+  it("updates that arrive in reverse order are applied together once the first arrives", async () => {
+    const updates = threeEdits();
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    for (const update of [...updates].reverse()) {
+      room.receive(alice, syncMessage(update));
+      expectNothingPendingInYjs(room);
+    }
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
+    expect(alice.closedWith).toBeNull();
+    await room.close();
+  });
+
+  it("duplicate and out-of-order sends end with the same document, and nothing pending in Yjs", async () => {
+    const [first, second, third] = threeEdits();
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    for (const update of [third!, first!, second!, first!, third!]) room.receive(alice, syncMessage(update));
+    expect(alice.closedWith).toBeNull();
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  it("an update another connection sent completes what a connection that has left was waiting on", async () => {
+    const [first, second, third] = threeEdits();
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const alice = fakePeer();
     const bob = fakePeer("edit", "bob");
     room.join(alice);
     room.join(bob);
-    room.receive(alice, syncMessage(third!, step2));
-    expect(alice.closedWith).toBeNull();
-    room.receive(bob, syncMessage(second!, step2));
-    expect(bob.closedWith).toEqual({ code: 4510, reason: "update out of sync" });
-    expect(alice.closedWith).toBeNull();
-    expect(metrics.messagesRejected.get("unsafe-update")).toBe(1);
-    // The refused update was not kept: the one held back still waits for the update it needs.
-    room.receive(alice, syncMessage(first!, step2));
-    expect(room.doc.getText("t").toString()).toBe("a".repeat(100));
+    room.receive(alice, syncMessage(third!));
+    room.leave(alice);
+    room.receive(bob, syncMessage(first!));
+    room.receive(bob, syncMessage(second!));
+    expect(bob.closedWith).toBeNull();
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
     await room.close();
   });
 
-  it("a client that holds pending structs of its own gets its other edits into the room (#388)", async () => {
-    const [, second, third] = threeEdits();
+  it("the 257th waiting update is refused with 4510 and closes only its connection; the 256 held still complete", async () => {
+    const updates = appends(Array.from({ length: 300 }, () => "x"));
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const alice = fakePeer();
+    const bob = fakePeer("edit", "bob");
+    room.join(alice);
+    room.join(bob);
+    for (let i = 1; i <= 256; i++) room.receive(alice, syncMessage(updates[i]!));
+    expect(alice.closedWith).toBeNull();
+    room.receive(bob, syncMessage(updates[257]!));
+    expect(bob.closedWith?.code).toBe(4510);
+    expect(alice.closedWith).toBeNull();
+    expect(metrics.messagesRejected.get("wait-queue-full")).toBe(1);
+    expectNothingPendingInYjs(room);
+    room.receive(alice, syncMessage(updates[0]!));
+    expect(room.doc.getText("t").toString()).toBe("x".repeat(257));
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  it("an update that would take the waiting bytes past 2 MiB is refused with 4510 and closes only its connection", async () => {
+    const [first, second, third, fourth] = appends(["a", "b".repeat(1_000_000), "c".repeat(1_000_000), "d".repeat(1_000_000)]);
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const alice = fakePeer();
+    const bob = fakePeer("edit", "bob");
+    room.join(alice);
+    room.join(bob);
+    room.receive(alice, syncMessage(second!));
+    room.receive(alice, syncMessage(third!));
+    expect(alice.closedWith).toBeNull();
+    room.receive(bob, syncMessage(fourth!));
+    expect(bob.closedWith?.code).toBe(4510);
+    expect(alice.closedWith).toBeNull();
+    expect(metrics.messagesRejected.get("wait-queue-full")).toBe(1);
+    room.receive(alice, syncMessage(first!));
+    expect(room.doc.getText("t").length).toBe(2_000_001);
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  it("a waiting update that turns out to put a Y type inside another one is dropped, and its sender closed with 4400", async () => {
+    const array = new Y.Array<unknown>();
+    const doc = new Y.Doc();
+    doc.clientID = 8;
+    const updates: Uint8Array[] = [];
+    doc.on("update", (update: Uint8Array) => updates.push(update));
+    doc.getArray("blocks").insert(0, [array]);
+    array.insert(0, [1]);
+    array.insert(1, [new Y.Map()]);
+    const [outer, inner, nested] = updates;
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const alice = fakePeer();
+    const bob = fakePeer("edit", "bob");
+    room.join(alice);
+    room.join(bob);
+    // Placed by a neighbour that hasn't arrived, so it can only wait.
+    room.receive(alice, syncMessage(nested!));
+    expect(alice.closedWith).toBeNull();
+    room.receive(bob, syncMessage(Y.mergeUpdates([outer!, inner!])));
+    expect(bob.closedWith).toBeNull();
+    expect(alice.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(room.doc.getArray("blocks").length).toBe(1);
+    expect((room.doc.getArray("blocks").get(0) as Y.Array<unknown>).length).toBe(1);
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  /** A struct of a client the room hasn't heard of, at clock 5: it waits. */
+  function missingStruct(): Uint8Array {
+    const [, second] = appends(["a", "b"], 11);
+    return second!;
+  }
+
+  /** `levels` Y.Arrays nested under root "x", each built by `insert(0, [0, inner])`. */
+  function arrayChainUpdate(levels: number): Uint8Array {
+    const doc = new Y.Doc();
+    doc.clientID = 9;
+    doc.transact(() => {
+      let array = new Y.Array<unknown>();
+      doc.getArray("x").insert(0, [array]);
+      for (let i = 1; i < levels; i++) {
+        const inner = new Y.Array<unknown>();
+        array.insert(0, [0, inner]);
+        array = inner;
+      }
+    });
+    return Y.encodeStateAsUpdate(doc);
+  }
+
+  it("a deep chain of nested Y.Arrays next to another client's missing struct is refused and never applied, also while the room holds waiting updates", async () => {
+    const [first, second, third] = threeEdits();
+    const chain = Y.mergeUpdates([arrayChainUpdate(20_000), missingStruct()]);
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    const bob = fakePeer("edit", "bob");
+    room.join(alice);
+    room.join(bob);
+    // The room holds a waiting update first, so anything that relied on "nothing is waiting" would be on.
+    room.receive(alice, syncMessage(third!));
+    room.receive(bob, syncMessage(chain));
+    expect(bob.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(alice.closedWith).toBeNull();
+    expect(room.doc.getArray("x").length).toBe(0);
+    expectNothingPendingInYjs(room);
+    // What was waiting is untouched and still completes.
+    room.receive(alice, syncMessage(first!));
+    room.receive(alice, syncMessage(second!));
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
+    expect(() => Y.encodeStateAsUpdate(room.doc)).not.toThrow();
+    await room.close();
+  });
+
+  /** A v1 update with one struct of `client` at `clock` (a plain value in root map "far") and one delete range. */
+  function farStructWithRange(client: number, clock: number, range: { clock: number; len: number }): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 1); // clients with structs
+    encoding.writeVarUint(encoder, 1); // structs of this client
+    encoding.writeVarUint(encoder, client);
+    encoding.writeVarUint(encoder, clock);
+    encoding.writeUint8(encoder, 8 | 32); // ContentAny, with a parent key
+    encoding.writeVarUint(encoder, 1); // the parent is a root name
+    encoding.writeVarString(encoder, "far");
+    encoding.writeVarString(encoder, "k");
+    encoding.writeVarUint(encoder, 1); // one value
+    encoding.writeAny(encoder, 1);
+    encoding.writeVarUint(encoder, 1); // clients in the delete set
+    encoding.writeVarUint(encoder, client);
+    encoding.writeVarUint(encoder, 1);
+    encoding.writeVarUint(encoder, range.clock);
+    encoding.writeVarUint(encoder, range.len);
+    return encoding.toUint8Array(encoder);
+  }
+
+  it("a struct at clock 2^40 with a delete range up to it waits, and never deletes what that client writes later", async () => {
+    const writer = new Y.Doc();
+    writer.clientID = 12;
+    const updates: Uint8Array[] = [];
+    writer.on("update", (update: Uint8Array) => updates.push(update));
+    writer.getText("t").insert(0, "a");
+    writer.getText("t").insert(1, "b");
+    writer.getText("t").insert(2, "c");
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    room.receive(alice, syncMessage(updates[0]!));
+    const hostile = farStructWithRange(12, 2 ** 40, { clock: 1, len: 2 ** 40 - 1 });
+    expect(hostile.byteLength).toBeLessThan(64);
+    room.receive(alice, syncMessage(hostile));
+    expect(alice.closedWith).toBeNull();
+    expectNothingPendingInYjs(room);
+    room.receive(alice, syncMessage(updates[1]!));
+    room.receive(alice, syncMessage(updates[2]!));
+    expect(room.doc.getText("t").toString()).toBe("abc");
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  it("a delete range far past the clocks known waits like any other, and holds nothing in Yjs", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    encoding.writeVarUint(encoder, 1);
+    encoding.writeVarUint(encoder, 99);
+    encoding.writeVarUint(encoder, 1);
+    encoding.writeVarUint(encoder, 0);
+    encoding.writeVarUint(encoder, 2 ** 50);
+    room.receive(alice, syncMessage(encoding.toUint8Array(encoder)));
+    expect(alice.closedWith).toBeNull();
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  it("a client that holds pending structs of its own is not closed, and all its edits reach the room once the missing part has (#388)", async () => {
+    const [first, second, third] = threeEdits();
     const client = new Y.Doc();
     Y.applyUpdate(client, second!);
     Y.applyUpdate(client, third!);
@@ -288,10 +516,42 @@ describe("peer updates that depend on state the room lacks", () => {
     Y.applyUpdate(client, Y.encodeStateAsUpdate(own));
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const alice = fakePeer();
+    const bob = fakePeer("edit", "bob");
     room.join(alice);
+    room.join(bob);
     room.receive(alice, syncMessage(Y.encodeStateAsUpdate(client, Y.encodeStateVector(room.doc)), true));
     expect(alice.closedWith).toBeNull();
+    expectNothingPendingInYjs(room);
+    room.receive(bob, syncMessage(first!));
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
     expect(room.doc.getText("u").toString()).toBe("mine");
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  it("keeps the room's own Yjs free of pending content through a compaction while an update waits, and completes it later", async () => {
+    const [first, second, third] = threeEdits();
+    const store = createMemoryStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    room.receive(alice, syncMessage(third!));
+    await room.flush();
+    expect(store.snapshotsWritten).toBe(1);
+    expectNothingPendingInYjs(room);
+    room.receive(alice, syncMessage(first!));
+    room.receive(alice, syncMessage(second!));
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
+    expectNothingPendingInYjs(room);
+    await room.close();
+  });
+
+  it("answers a read-only connection with 4403 before any safety check", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const viewer = fakePeer("read", "vera");
+    room.join(viewer);
+    room.receive(viewer, syncMessage(deepMarkUpdate()));
+    expect(viewer.closedWith?.code).toBe(closeCode.readOnly);
     await room.close();
   });
 
@@ -339,39 +599,5 @@ describe("the cost of the check", () => {
     const start = performance.now();
     expect(isSafePeerUpdate(update, check)).toBe(true);
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
-  });
-});
-
-describe("delete ranges for clocks that haven't arrived", () => {
-  /** A v1 update with no structs and one delete range, written by hand. */
-  function rangeOnly(client: number, clock: number, len: number): Uint8Array {
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, 0); // clients with structs
-    encoding.writeVarUint(encoder, 1); // clients in the delete set
-    encoding.writeVarUint(encoder, client);
-    encoding.writeVarUint(encoder, 1); // ranges
-    encoding.writeVarUint(encoder, clock);
-    encoding.writeVarUint(encoder, len);
-    return encoding.toUint8Array(encoder);
-  }
-
-  it("a range reaching far past the clocks known closes that connection with 4510, and the room keeps nothing pending", async () => {
-    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
-    const alice = fakePeer();
-    room.join(alice);
-    room.receive(alice, syncMessage(rangeOnly(99, 0, 2 ** 50)));
-    expect(alice.closedWith).toEqual({ code: 4510, reason: "update out of sync" });
-    expect(room.doc.store.pendingDs).toBeNull();
-    await room.close();
-  });
-
-  it("a range within the cap is held", async () => {
-    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
-    const alice = fakePeer();
-    room.join(alice);
-    room.receive(alice, syncMessage(rangeOnly(99, 0, 10)));
-    expect(alice.closedWith).toBeNull();
-    expect(room.doc.store.pendingDs).not.toBeNull();
-    await room.close();
   });
 });

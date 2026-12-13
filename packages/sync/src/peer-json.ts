@@ -560,3 +560,10 @@ export function canonicalJson(value: unknown): string {
   }
   return out.join("");
 }
+
+/** What a relay does with an update: apply it, keep it until what it builds on arrives, or refuse it. */
+export type PeerUpdateVerdict = "apply" | "wait" | "refuse";
+
+export function classifyPeerUpdate(update: Uint8Array, check: PeerUpdateCheck & { readonly doc: Y.Doc }): PeerUpdateVerdict {
+  return isSafePeerUpdate(update, check) ? "apply" : "refuse";
+}
