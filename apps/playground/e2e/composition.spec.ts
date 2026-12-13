@@ -81,10 +81,15 @@ test("composing over a selected block replaces it, like typing (Chromium, CDP)",
     await cdp.send("Input.imeSetComposition", { text: step, selectionStart: step.length, selectionEnd: step.length });
   }
   await cdp.send("Input.insertText", { text: "日本" });
-  await expect.poll(() => page.evaluate(() => window.molat.controller.doc.blocks.map((b) => b.id))).toEqual(["title", "intro", "empty", "list", "last"]);
-  // The engine types over a removed block at the end of the text before it, as typing does (#265).
-  await expect.poll(() => docText(page)).toContain("\nSecond item日本\nLast paragraph.");
-  await expect(page.locator('[data-block-id="li2p"]')).toHaveText("Second item日本");
+  // The divider is replaced by a new paragraph holding the text, where the divider was (#265).
+  await expect.poll(() => page.evaluate(() => window.molat.controller.doc.blocks.map((b) => b.type))).toEqual(["heading", "paragraph", "paragraph", "bullet_list", "paragraph", "paragraph"]);
+  const typed = await page.evaluate(() => window.molat.controller.doc.blocks[4]!);
+  expect(typed.content).toEqual([{ text: "日本" }]);
+  expect(await page.evaluate(() => window.molat.controller.doc.blocks[5]!.id)).toBe("last");
+  await expect.poll(() => docText(page)).toContain("\nSecond item\n日本\nLast paragraph.");
+  await expect(page.locator('[data-block-id="li2p"]')).toHaveText("Second item");
+  await expect(page.locator(`[data-block-id="${typed.id}"]`)).toHaveText("日本");
+  expect(await modelSelection(page)).toEqual({ kind: "text", anchor: { blockId: typed.id, offset: 2 }, head: { blockId: typed.id, offset: 2 } });
   await expect(page.locator("#editor hr")).toHaveCount(0);
   const ran = (await commands(page)).filter((c) => c.command === "insertText");
   expect(ran).toEqual([{ command: "insertText", args: { text: "日本" } }]);
