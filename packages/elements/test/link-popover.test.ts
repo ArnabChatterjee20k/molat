@@ -53,6 +53,11 @@ describe("normalizeHref", () => {
     "&#47;&#47;example.com",
     "/&#9;/example.com",
     "//",
+    // Protocol-relative with no host before the port or path, also once references are decoded.
+    "//:80",
+    "//&#47;example.com",
+    "//&#92;example.com",
+    "//&#9;/example.com",
   ])("refuses %j", (typed) => {
     expect(normalizeHref(typed)).toBeNull();
   });
