@@ -1,5 +1,5 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
+import { blockOf, compareBlocks, firstTextIn, isWithin, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
@@ -428,10 +428,47 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
   setCaret(d, from);
 }
 
-function deleteSelectionCommand(d: Draft): void {
+/** The outermost block of unknown type that holds `id` (or is it), if any. */
+function unknownAround(d: Draft, id: BlockId): BlockId | null {
+  let found: BlockId | null = null;
+  for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
+    if (!specOf(d, block(d, current).type)) found = current;
+  }
+  return found;
+}
+
+/** The nearest text block after (or before) `id`, not inside it, that isn't inside content the schema doesn't know. */
+function editableTextNear(d: Draft, id: BlockId, side: "after" | "before"): Block | undefined {
+  let text = side === "after" ? nextTextBlock(view(d), id) : previousTextBlock(view(d), id);
+  while (text) {
+    const unknown = unknownAround(d, text.id);
+    if (unknown === null) return text;
+    text = side === "after" ? nextTextBlock(view(d), unknown) : previousTextBlock(view(d), unknown);
+  }
+  return undefined;
+}
+
+/**
+ * Removes the selected blocks. Backspace leaves the caret at the start of the editable text after
+ * them, where it was before the block was selected, as when Backspace removes an atom block; Delete
+ * (and deleteSelection) at the end of the editable text before them. Falls back to the other side.
+ */
+function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" | "before"): void {
+  const existing = ids.filter((id) => blockOf(view(d), id));
+  const ordered = [...existing].sort((a, b) => compareBlocks(view(d), a, b));
+  const after = ordered.length > 0 ? editableTextNear(d, ordered[ordered.length - 1]!, "after") : undefined;
+  const before = ordered.length > 0 ? editableTextNear(d, ordered[0]!, "before") : undefined;
+  removeBlocks(d, existing);
+  const startOf = (text: Block | undefined): Point | null => (text && blockOf(view(d), text.id) ? { blockId: text.id, offset: 0 } : null);
+  const endOf = (text: Block | undefined): Point | null => (text && blockOf(view(d), text.id) ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
+  const point = side === "after" ? startOf(after) ?? endOf(before) : endOf(before) ?? startOf(after);
+  if (point) setCaret(d, point);
+}
+
+function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): void {
   const selection = d.selection;
   if (!selection) return notApplicable("Nothing is selected.");
-  if (selection.kind === "blocks") return removeBlocks(d, selection.blockIds);
+  if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
   deleteRange(d, from, to);
@@ -528,7 +565,7 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
 }
 
 function deleteBackwardCommand(d: Draft): void {
-  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d);
+  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d, "after");
   const point = requireCaret(d);
   if (point.offset === 0) return joinBackwardCommand(d);
   const text = textOf(d, point.blockId);
@@ -550,6 +587,29 @@ function deleteForwardCommand(d: Draft): void {
   setCaret(d, { blockId: point.blockId, offset: start });
 }
 
+/**
+ * The text block a join reaches at the first or last edge of `start`, or the outermost block of
+ * unknown type met first on the way there. Content this schema doesn't know can't be joined into
+ * or out of, and the user can't see what it holds, so the join selects it whole instead; a second
+ * Backspace or Delete then removes it.
+ */
+function edgeOf(d: Draft, start: Block, edge: "first" | "last"): Block | undefined {
+  const stack: Block[] = [start];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!specOf(d, current.type) || current.content) return current;
+    const children = current.children ?? [];
+    // Pushed so the child at the edge is visited first.
+    if (edge === "first") for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+    else for (const child of children) stack.push(child);
+  }
+  return undefined;
+}
+
+function selectBlock(d: Draft, id: BlockId): void {
+  d.selection = { kind: "blocks", blockIds: [id] };
+}
+
 function joinBackwardCommand(d: Draft): void {
   const point = requireCaret(d);
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
@@ -562,7 +622,8 @@ function joinBackwardCommand(d: Draft): void {
       step(d, { type: "remove_block", blockId: previous.id });
       return;
     }
-    const target = lastTextIn(previous);
+    const target = edgeOf(d, previous, "last");
+    if (target && !specOf(d, target.type)) return selectBlock(d, target.id);
     if (!target) return notApplicable("There is no text block before the caret to join with.");
     const offset = joinText(d, id, target.id);
     setCaret(d, { blockId: target.id, offset });
@@ -591,7 +652,8 @@ function joinForwardCommand(d: Draft): void {
     step(d, { type: "remove_block", blockId: next.id });
     return;
   }
-  const source = firstTextIn(next);
+  const source = edgeOf(d, next, "first");
+  if (source && !specOf(d, source.type)) return selectBlock(d, source.id);
   if (!source) return notApplicable("There is no text block after the caret to join with.");
   joinText(d, source.id, point.blockId);
   setCaret(d, point);
@@ -809,7 +871,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   insertText: insertTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
-  deleteSelection: deleteSelectionCommand,
+  deleteSelection: (d: Draft) => deleteSelectionCommand(d),
   splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
   joinForward: joinForwardCommand,
