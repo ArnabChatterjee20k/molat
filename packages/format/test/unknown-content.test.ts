@@ -1,6 +1,6 @@
 // Content the schema doesn't know, and `extra` fields, survive every format's round trip (#123).
 import { describe, expect, test } from "vitest";
-import { createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, MAX_NESTING, validateDoc as validateForEngine } from "@molat/engine";
+import { createEditor, createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, MAX_NESTING, validateDoc as validateForEngine } from "@molat/engine";
 import type { Block, Doc, JsonValue, SchemaSpec } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
@@ -312,6 +312,40 @@ describe("validateDoc ok means the engine loads the document", () => {
     const shallow = { blocks: [{ id: "p", type: "paragraph", content: [], foo: deepValue(200) }] };
     expect(validateForEngine(shallow as unknown as Doc, engineSchema)).toEqual({ ok: true });
     expect(codesOf(shallow)).toEqual([]);
+  });
+
+  test("a list with a hole is a problem, as in the engine: in blocks, children, content, marks and unknown fields", () => {
+    const holeAt = (list: unknown[], index: number): unknown[] => {
+      delete list[index];
+      return list;
+    };
+    const cases: unknown[] = [
+      { blocks: new Array(1) },
+      { blocks: holeAt([{ id: "a", type: "paragraph", content: [] }, { id: "b", type: "paragraph", content: [] }], 1) },
+      { blocks: [{ id: "q", type: "blockquote", children: holeAt([{ id: "a", type: "paragraph", content: [] }, { id: "b", type: "paragraph", content: [] }], 0) }] },
+      { blocks: [{ id: "p", type: "paragraph", content: holeAt([{ text: "a" }, { text: "b", marks: [{ type: "bold" }] }], 1) }] },
+      { blocks: [{ id: "p", type: "paragraph", content: [{ text: "a", marks: holeAt([{ type: "bold" }, { type: "italic" }], 0) }] }] },
+      { blocks: [{ id: "x", type: "x-box", content: holeAt([{ text: "a" }, { text: "b" }], 1) }] },
+      { blocks: [{ id: "x", type: "x-box", children: holeAt([{ id: "y", type: "x-box", content: [] }, { id: "z", type: "x-box", content: [] }], 1) }] },
+      { blocks: [{ id: "p", type: "paragraph", content: [] }], meta: new Array(2) },
+    ];
+    for (const d of cases) {
+      expect(validateForEngine(d as Doc, engineSchema).ok).toBe(false);
+      expect(validateDoc(d, schema).ok).toBe(false);
+    }
+  });
+
+  test("what the engine tidies away on load is a problem here (SPEC §5): empty text runs and empty or falsy block attrs", () => {
+    const cases: unknown[] = [
+      { blocks: [{ id: "p", type: "paragraph", content: [{ text: "" }, { text: "a" }] }] },
+      ...[null, [], 0, "", false].map((attrs) => ({ blocks: [{ id: "p", type: "paragraph", attrs, content: [] }] })),
+    ];
+    for (const d of cases) {
+      expect(() => createEditor({ doc: structuredClone(d) as Doc })).not.toThrow();
+      expect(validateDoc(d, schema).ok).toBe(false);
+    }
+    const first = validateDoc({ blocks: [{ id: "p", type: "paragraph", attrs: { align: "bogus", other: [] }, content: [] }] }, schema);
+    expect(first.ok).toBe(false);
   });
 
   test("attrs and extra the engine loads are not problems: a value that is undefined, and a value reached twice", () => {
