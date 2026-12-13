@@ -6,7 +6,7 @@ A `DocumentStore` over a local Git working tree: a document id is a path without
 
 - Reads the file, checks the base version (the SHA-256 of the file's bytes), and writes the new bytes through a temporary file and a rename.
 - Commits with Git's plumbing, so no clean, smudge or process filter, no hook and no editor ever runs: `hash-object --no-filters` stores the bytes as they are, a temporary index that starts from HEAD gets that one path changed, `commit-tree` writes the commit (author and committer are the actor, the trailers name it), and `update-ref` moves the branch only if it is still where the save started.
-- The user's staged work is never part of the commit. The user's own index gets the one path updated, as `git commit --only` did.
+- The user's staged work is never part of the commit. The user's own index gets the one path updated, as `git commit --only` did, except in a repository whose config defines a clean, smudge or process filter: writing the index can run those filters on recently written files, so the index is left as it was and `git status` shows the document as a staged change until the user's next `git add` or `git reset`.
 - A save whose content equals HEAD (the working file was edited outside the editor and the save puts it back) writes the file and makes no commit.
 
 ## Several processes

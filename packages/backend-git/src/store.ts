@@ -383,7 +383,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       if (parent !== undefined) {
         const parentTree = (await git(root, ["rev-parse", `${parent}^{tree}`])).toString("utf8").trim();
         if (tree === parentTree) {
-          await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
+          if (!(await hasFilterDrivers(root))) await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
           return;
         }
       }
@@ -395,7 +395,21 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       await unlink(temporaryIndex).catch(() => undefined);
     }
     // The branch has moved. If the user's index can't take the entry now, the file shows as a staged change: not worth failing the save.
-    await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
+    if (!(await hasFilterDrivers(root))) await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
+  }
+
+  /**
+   * Whether the repository's config (any level) defines a clean, smudge or process filter. Writing the user's index can
+   * re-read recently written files through those filters (Git's check for entries as new as the index itself), so the
+   * index is left alone when there are any.
+   */
+  async function hasFilterDrivers(root: string): Promise<boolean> {
+    try {
+      return (await git(root, ["config", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"])).length > 0;
+    } catch (error) {
+      if (error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1) return false;
+      throw error;
+    }
   }
 
   /** Puts the file back as it was after a failed commit. Best effort: the error that follows is the one that matters. */
