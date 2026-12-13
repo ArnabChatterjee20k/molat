@@ -238,7 +238,7 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 
 | code | when |
 |---|---|
-| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread) |
+| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or, for Markdown, needs more parsing work than the `maxWork` read option allows (default 120000: roughly a few thousand list items, table rows or paragraphs, or 70 KB of prose with a link or emphasis every few words; plain text is not limited by it) |
 | `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included) |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |

@@ -35,6 +35,12 @@ export function consumeInPlace(this: EditMap, events: unknown[]): void {
     return;
   }
   state.map.sort((a, b) => a[0] - b[0]);
+  if (tailsCostMoreThanRebuild(state.map, events.length)) {
+    rebuildInPlace(state.map, events);
+    state.map.length = 0;
+    state.index.clear();
+    return;
+  }
   let next = Number.POSITIVE_INFINITY;
   for (let i = state.map.length - 1; i >= 0; i--) {
     const [at, remove, add] = state.map[i]!;
@@ -43,6 +49,36 @@ export function consumeInPlace(this: EditMap, events: unknown[]): void {
   }
   state.map.length = 0;
   state.index.clear();
+}
+
+/**
+ * Whether splicing the edits one by one would move more events (each splice shifts the events
+ * after it) than copying the whole list once. Edits spread through a long list, such as one hard
+ * break per line of a paragraph, would otherwise cost the list length times the edit count.
+ */
+function tailsCostMoreThanRebuild(map: readonly Edit[], length: number): boolean {
+  let moved = 0;
+  for (const [at] of map) {
+    moved += Math.max(0, length - at);
+    if (moved > length) return true;
+  }
+  return false;
+}
+
+/** Applies sorted edits in one pass over `events`, with the same clamping as the splice loop. */
+function rebuildInPlace(map: readonly Edit[], events: unknown[]): void {
+  const out: unknown[] = [];
+  let from = 0;
+  for (let i = 0; i < map.length; i++) {
+    const [at, remove, add] = map[i]!;
+    const next = i + 1 < map.length ? map[i + 1]![0] : Number.POSITIVE_INFINITY;
+    for (; from < at && from < events.length; from++) out.push(events[from]);
+    for (const event of add) out.push(event);
+    from = Math.max(from, Math.min(at + Math.max(0, Math.min(remove, next - at, events.length - at)), events.length));
+  }
+  for (; from < events.length; from++) out.push(events[from]);
+  events.length = 0;
+  for (const event of out) events.push(event);
 }
 
 /** Whether EditMap still has the private fields consumeInPlace relies on. */
