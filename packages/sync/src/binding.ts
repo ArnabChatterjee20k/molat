@@ -29,7 +29,7 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { readPeerAttrs } from "./peer-json.ts";
+import { isHighSurrogate, isLowSurrogate, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
@@ -804,11 +804,100 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     placedLocally = [];
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
-      for (const op of ops) applyOne(op);
+      // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
+      for (const op of ops) applyOne(wellFormedOperation(op));
+      settleSurrogates(transaction);
     }, origin ?? null);
     const moved = placedLocally;
     placedLocally = [];
     revealBelow(moved, origin ?? null);
+  };
+
+  /**
+   * Whether Yjs will join `left` and `right` into one string item when `transaction` ends, so it
+   * encodes their text as one string. It joins adjacent string items this client wrote in the
+   * transaction when the second was inserted right after the first (Yjs's `Item.mergeWith`).
+   */
+  const isJoinedAtEnd = (left: Y.Item | null, right: Y.Item | null, before: number): boolean =>
+    left !== null &&
+    right !== null &&
+    left.right === right &&
+    left.id.clock >= before &&
+    left.id.client === right.id.client &&
+    left.id.clock + left.length === right.id.clock &&
+    Y.compareIDs(right.origin, left.lastId) &&
+    Y.compareIDs(left.rightOrigin, right.rightOrigin) &&
+    !left.deleted &&
+    !right.deleted &&
+    left.redone === null &&
+    right.redone === null &&
+    left.content instanceof Y.ContentString &&
+    right.content instanceof Y.ContentString;
+
+  /**
+   * Replaces each surrogate half this transaction wrote that Yjs will encode alone with U+FFFD,
+   * as peers will read it. `wellFormedOperation` leaves only an inserted text's first low half
+   * and last high half; one of those stays only when Yjs joins its item with the neighbour that
+   * holds the other half, as when one batch inserts the two halves of a pair one after the other.
+   * Visits only the items this transaction wrote, plus one walk and one edit of a shared text that
+   * needs a fix.
+   */
+  const settleSurrogates = (transaction: Y.Transaction): void => {
+    const before = transaction.beforeState.get(ydoc.clientID) ?? 0;
+    const structs = (ydoc.store.clients.get(ydoc.clientID) ?? []) as ReadonlyArray<Y.Item | Y.GC>;
+    const lone = new Map<SharedText, Map<Y.Item, number[]>>();
+    for (let i = structs.length - 1; i >= 0 && structs[i]!.id.clock >= before; i--) {
+      const item = structs[i]!;
+      if (!(item instanceof Y.Item) || item.deleted || !(item.content instanceof Y.ContentString)) continue;
+      const shared = item.parent instanceof Y.Text ? byYText.get(item.parent) : undefined;
+      if (shared === undefined) continue;
+      const { str } = item.content;
+      const offsets: number[] = [];
+      if (isLowSurrogate(str.charCodeAt(0))) {
+        const left = item.left;
+        const isPaired = isJoinedAtEnd(left, item, before) && isHighSurrogate((left!.content as Y.ContentString).str.charCodeAt(left!.length - 1));
+        if (!isPaired) offsets.push(0);
+      }
+      const last = str.length - 1;
+      if (isHighSurrogate(str.charCodeAt(last))) {
+        const right = item.right;
+        const isPaired = isJoinedAtEnd(item, right, before) && isLowSurrogate((right!.content as Y.ContentString).str.charCodeAt(0));
+        if (!isPaired) offsets.push(last);
+      }
+      if (offsets.length === 0) continue;
+      const items = lone.get(shared) ?? new Map<Y.Item, number[]>();
+      items.set(item, offsets);
+      lone.set(shared, items);
+    }
+    for (const [shared, items] of lone) {
+      // Where each lone half is in the shared text, and the formatting it has there.
+      const fixes: Array<{ at: number; attributes: Attributes }> = [];
+      const attributes = new Map<string, unknown>();
+      let index = 0;
+      for (let item = shared.text._start; item !== null; item = item.right) {
+        if (item.deleted) continue;
+        if (item.content instanceof Y.ContentFormat) {
+          if (item.content.value === null) attributes.delete(item.content.key);
+          else attributes.set(item.content.key, item.content.value);
+          continue;
+        }
+        for (const offset of items.get(item) ?? []) fixes.push({ at: index + offset, attributes: Object.fromEntries(attributes) });
+        if (item.countable) index += item.length;
+      }
+      if (fixes.length === 0) continue;
+      // One edit for all of them: each replaces one code unit with one, so the offsets stay valid.
+      const delta: DeltaOp[] = [];
+      let done = 0;
+      for (const { at, attributes: formatting } of fixes) {
+        if (at > done) delta.push({ retain: at - done });
+        delta.push({ delete: 1 }, { insert: "\uFFFD", attributes: formatting });
+        done = at + 1;
+      }
+      // `applyDelta` walks the text once; `edit` would find each position from the start, since
+      // Yjs does not use its position cache for an insert with attributes.
+      shared.text.applyDelta(delta);
+      shared.segments.apply(delta);
+    }
   };
 
   // ---- Y.Doc events → operations ------------------------------------------------------------
@@ -1138,13 +1227,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Anchors for presence -----------------------------------------------------------------
 
   const anchorPoint = (point: Point): unknown => {
-    const found = shownParent.has(point.blockId) ? segmentOf(point.blockId) : undefined;
+    const blockId = wellFormed(point.blockId);
+    const found = shownParent.has(blockId) ? segmentOf(blockId) : undefined;
     let position: unknown = null;
     if (found !== undefined) {
       const index = found.shared.segments.indexIn(found.segment, Math.min(Math.max(point.offset, 0), found.segment.length));
       position = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(found.shared.text, index));
     }
-    const anchor: Anchor = { blockId: point.blockId, offset: point.offset, position };
+    const anchor: Anchor = { blockId, offset: point.offset, position };
     return anchor;
   };
 
@@ -1181,7 +1271,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     applyOperations,
     anchorPoint,
     resolveAnchor,
-    isShown: (id) => shownParent.has(id),
+    isShown: (id) => shownParent.has(wellFormed(id)),
     destroy: () => {
       entries.unobserveDeep(entriesObserver);
       textsMap.unobserveDeep(textsObserver);
