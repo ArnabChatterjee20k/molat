@@ -1,7 +1,7 @@
 import type { BlockDefinition, EditorController, RunOptions } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
-import { canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
+import { argsWith, canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
 import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
 import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
@@ -207,7 +207,7 @@ export class MolatSlashMenu extends EditorElement {
     content.setAttribute("aria-label", choice.label);
     input.setAttribute("aria-label", label);
     input.placeholder = label;
-    input.inputMode = choice.input!.name === "url" ? "url" : "text";
+    input.inputMode = isAddress(choice) ? "url" : "text";
     input.value = "";
     this.#showError(null);
     void popover.api.open({ anchor: this.#anchor });
@@ -220,12 +220,17 @@ export class MolatSlashMenu extends EditorElement {
     if (!controller || !choice?.input) return;
     const typed = this.#prompt.input.value.trim();
     // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = choice.input.name === "url" ? (normalizeHref(typed) ?? typed) : typed;
+    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? (normalizeHref(typed) ?? typed) : typed;
     if (value !== "") {
+      const args = argsWith(choice, value);
+      if (!args) {
+        this.#showError(choice.refusedValueMessage ?? messages.invalid);
+        return;
+      }
       // The "/query" goes with the value, unless someone changed it while the field was open.
       const asked = this.#askedQuery;
       const query = asked && blockText(findBlock(controller.doc, asked.blockId)).slice(asked.start, asked.end) === asked.text ? asked : null;
-      const result = controller.run(choice.command, { ...choice.args, [choice.input.name]: value }, removing(query));
+      const result = controller.run(choice.command, args, removing(query));
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
         return;
@@ -265,6 +270,20 @@ export class MolatSlashMenu extends EditorElement {
   #menu(): TriggerMenuElement {
     return this.querySelector("ui-trigger-menu") as TriggerMenuElement;
   }
+}
+
+/** Whether the value a choice asks for is an address: a link ("url"), or the built-in Image's source. */
+function isAddress(choice: BlockChoice): boolean {
+  return choice.input?.name === "url" || choice.value === "image";
+}
+
+/**
+ * An image source with https:// added when it starts with a host and a path ("example.com/cat.png",
+ * "localhost:3000/cat.png"). Anything else stays as typed: "images/cat.png" and "cat.png" name a
+ * file next to the page far more often than a host.
+ */
+function imageSource(typed: string): string {
+  return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
 }
 
 /** The text at `range` in the caret's block, when the caret is in one text block. */

@@ -158,7 +158,7 @@ export function createFakeController(options: FakeControllerOptions = {}): FakeC
       const blockType = block.type === type ? "paragraph" : String(type);
       return commit([{ type: "set_block", blockId: block.id, blockType, attrs: {} }], selection);
     },
-    insertBlock: ({ type, attrs }) => {
+    insertAtom: ({ type, attrs }) => {
       const block = currentBlock();
       const index = block ? doc.blocks.indexOf(block) + 1 : doc.blocks.length;
       const inserted: Block = { id: newId(), type: String(type), ...(attrs ? { attrs: attrs as Attrs } : {}) };

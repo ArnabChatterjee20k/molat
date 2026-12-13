@@ -93,7 +93,6 @@ test("Quote from the toolbar in one pane shows up in the other, and toggles off"
 });
 
 test("a block chosen from the slash menu in one pane shows up in the other", async ({ page }) => {
-  // A heading: the menu disables Divider and Image until the engine has insertBlock (#40).
   await expect(page.locator("#pane-b h2")).toHaveCount(0);
   await pane(page, "a").select("start");
   await page.keyboard.press("Enter");
