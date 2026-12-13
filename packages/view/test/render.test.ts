@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
-import type { Block, Doc } from "@molat/engine";
+import { applyOperation, defaultSchema, type Block, type Doc, type Operation } from "@molat/engine";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { mountView, type EditorView } from "../src/index.ts";
-import { BlockTree, defaultAtomRenderers, defaultBlockRenderers, defaultMarkRenderers } from "../src/render.ts";
+import { BLOCK_ATTR, BlockTree, defaultAtomRenderers, defaultBlockRenderers, defaultMarkRenderers } from "../src/render.ts";
 import { createTestEditor, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;
@@ -179,4 +180,166 @@ describe("rendering", () => {
     expect(view.rectOf("missing")).toBeNull();
     expect(view.rectOf({ kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p1", offset: 3 } })).not.toBeNull();
   });
+});
+
+const para = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+const cellOf = (id: string, column: string, ...children: Block[]): Block => ({ id, type: "table_cell", attrs: { column }, children });
+
+/** Ids in depth-first order: the order the rendered `[data-block-id]` elements must have. */
+function depthFirstIds(blocks: readonly Block[], out: string[] = []): string[] {
+  for (const block of blocks) {
+    out.push(block.id);
+    if (block.children) depthFirstIds(block.children, out);
+  }
+  return out;
+}
+
+const renderedIds = (el: Element) => [...el.querySelectorAll(`[${BLOCK_ATTR}]`)].map((node) => node.getAttribute(BLOCK_ATTR));
+
+describe("block order after moves", () => {
+  it("moves a block down without disturbing the others", () => {
+    const { el, controller } = mount(paragraphs("a", "b", "c"));
+    const [a, b, c] = [...el.children];
+    controller.apply({ ops: [{ type: "move_block", blockId: "p1", parentId: null, index: 2 }], actor: controller.actor });
+    expect([...el.children]).toEqual([b, c, a]);
+    expect(renderedIds(el)).toEqual(["p2", "p3", "p1"]);
+  });
+
+  it("moves a paragraph out of a list item to the top level, before the list", () => {
+    const doc: Doc = {
+      blocks: [
+        { id: "ul", type: "bullet_list", children: [{ id: "li", type: "list_item", children: [para("x"), para("y")] }] },
+        para("tail"),
+      ],
+    };
+    const { el, controller } = mount(doc);
+    const [ul, tail] = [...el.children];
+    const y = el.querySelector(`[${BLOCK_ATTR}="y"]`)!;
+    const li = el.querySelector(`[${BLOCK_ATTR}="li"]`)!;
+    const result = controller.apply({ ops: [{ type: "move_block", blockId: "y", parentId: null, index: 0 }], actor: controller.actor });
+    expect(result.ok).toBe(true);
+    expect([...el.children]).toEqual([y, ul, tail]);
+    expect(el.querySelector(`[${BLOCK_ATTR}="li"]`)).toBe(li);
+    expect([...li.children].map((child) => child.getAttribute(BLOCK_ATTR))).toEqual(["x"]);
+    expect(renderedIds(el)).toEqual(["y", "ul", "li", "x", "tail"]);
+  });
+});
+
+/** A small seeded generator, so a failing seed reproduces exactly. */
+function randomFrom(seed: number) {
+  let state = seed >>> 0 || 1;
+  const next = () => {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    return (state >>> 0) / 4294967296;
+  };
+  return {
+    int: (max: number) => Math.floor(next() * (max + 1)),
+    pick: <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!,
+  };
+}
+
+/** A nested doc: lists in lists, a quote, a table with cells, and loose paragraphs. */
+function nestedDoc(): Doc {
+  return {
+    blocks: [
+      para("a"),
+      {
+        id: "ul",
+        type: "bullet_list",
+        children: [
+          { id: "li1", type: "list_item", children: [para("b"), { id: "ul2", type: "ordered_list", children: [{ id: "li2", type: "list_item", children: [para("c")] }] }] },
+          { id: "li3", type: "list_item", children: [para("d")] },
+        ],
+      },
+      { id: "q", type: "blockquote", children: [para("e"), para("f")] },
+      para("g"),
+      {
+        id: "t",
+        type: "table",
+        children: [
+          { id: "c0", type: "table_column" },
+          { id: "c1", type: "table_column" },
+          { id: "r0", type: "table_row", children: [cellOf("x0", "c0", para("h")), cellOf("x1", "c1", para("i"))] },
+          { id: "r1", type: "table_row", children: [cellOf("x2", "c0", para("j")), cellOf("x3", "c1", para("k"))] },
+        ],
+      },
+      para("l"),
+    ],
+  };
+}
+
+const tablePartTypes = new Set(["table", "table_column", "table_row", "table_caption", "table_cell", "table_header"]);
+
+function flatten(blocks: readonly Block[], out: Block[] = []): Block[] {
+  for (const block of blocks) {
+    out.push(block);
+    if (block.children) flatten(block.children, out);
+  }
+  return out;
+}
+
+/**
+ * Up to `count` random insert, remove and move operations, each checked against the engine on a
+ * working copy so the whole list is valid in order. Moves go anywhere a block may sit: the top
+ * level, list items, quotes and table cells.
+ */
+function randomOperations(random: ReturnType<typeof randomFrom>, doc: Doc, count: number, nextId: () => string): Operation[] {
+  const ops: Operation[] = [];
+  let working = doc;
+  for (let attempt = 0; attempt < count * 4 && ops.length < count; attempt++) {
+    const blocks = flatten(working.blocks);
+    const containers = blocks.filter((block) => ["list_item", "blockquote", "table_cell"].includes(block.type));
+    const movable = blocks.filter((block) => !tablePartTypes.has(block.type));
+    const parent = random.pick<Block | null>([null, null, ...containers]);
+    const index = random.int(parent ? (parent.children?.length ?? 0) : working.blocks.length);
+    const kind = random.pick(["insert", "move", "move", "remove"] as const);
+    let op: Operation;
+    if (kind === "insert") op = { type: "insert_block", parentId: parent?.id ?? null, index, block: para(nextId()) };
+    else if (kind === "remove") op = { type: "remove_block", blockId: random.pick(movable).id };
+    else op = { type: "move_block", blockId: random.pick(movable).id, parentId: parent?.id ?? null, index };
+    const applied = applyOperation(working, op, defaultSchema);
+    if (!applied.ok) continue;
+    working = applied.value.doc;
+    ops.push(op);
+  }
+  return ops;
+}
+
+describe("block order under random edits", () => {
+  const runs = propertyRuns();
+  const perBatch = 40;
+  for (let first = 0; first < runs; first += perBatch) {
+    it(`keeps rendered order, elements and no stray nodes (runs ${first + 1} to ${Math.min(runs, first + perBatch)})`, () => {
+      for (let run = first; run < Math.min(runs, first + perBatch); run++) {
+        const seed = run + 1;
+        const random = randomFrom(seed * 2654435761);
+        let counter = 0;
+        const { el, controller, view: mounted } = mount(nestedDoc());
+        for (let step = 0; step < 4; step++) {
+          const label = `seed ${seed}, transaction ${step + 1}`;
+          const before = new Map([...el.querySelectorAll(`[${BLOCK_ATTR}]`)].map((node) => [node.getAttribute(BLOCK_ATTR)!, node]));
+          const ops = randomOperations(random, controller.doc, 1 + random.int(3), () => `n${++counter}`);
+          const result = controller.apply({ ops, actor: controller.actor });
+          if (!result.ok) continue;
+          const expected = depthFirstIds(controller.doc.blocks);
+          expect(renderedIds(el), label).toEqual(expected);
+          // Every container holds only block elements: nothing the render left behind.
+          for (const node of el.querySelectorAll("ul, ol, blockquote, li")) {
+            for (const child of node.children) if (!child.hasAttribute("data-molat-filler")) expect(child.hasAttribute(BLOCK_ATTR), `${label}: stray <${child.tagName}> in <${node.tagName}>`).toBe(true);
+          }
+          for (const child of el.children) expect(child.hasAttribute(BLOCK_ATTR), `${label}: stray top-level <${child.tagName}>`).toBe(true);
+          // A block that survives keeps its element, whichever parent it moved to.
+          for (const id of expected) {
+            const was = before.get(id);
+            if (was) expect(el.querySelector(`[${BLOCK_ATTR}="${id}"]`), `${label}: ${id}`).toBe(was);
+          }
+        }
+        mounted.destroy();
+        view = undefined;
+        document.body.replaceChildren();
+      }
+    });
+  }
 });

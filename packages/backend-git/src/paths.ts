@@ -12,9 +12,18 @@ export const temporaryPrefix = ".molat-";
 // Control characters, backslash and colon (Windows separators and drive letters).
 const forbiddenCharacter = /[\u0000-\u001f\u007f\\:]/;
 
+// What Git's own checks for a `.git` path component see through: code points that HFS+ ignores, trailing dots and
+// spaces and the 8.3 short name `git~1` on Windows, and letter case.
+const ignorableCodePoints = /[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/g;
+
+function isGitDirectoryName(segment: string): boolean {
+  const name = segment.replace(ignorableCodePoints, "").replace(/[. ]+$/, "").toLowerCase();
+  return name === ".git" || name === "git~1";
+}
+
 /**
  * The folders and file name (without `.md`) a document id stands for: "notes/ideas" is `notes/ideas.md`.
- * Rejects an empty id, an absolute path, `.` and `..`, `.git`, backslashes, drive letters and control characters.
+ * Rejects an empty id, an absolute path, `.` and `..`, `.git` in any spelling Git itself treats as `.git` (case, `git~1`, trailing dots, ignorable code points), backslashes, drive letters and control characters.
  */
 export function segmentsOfDocumentId(documentId: unknown): readonly string[] {
   if (typeof documentId !== "string" || documentId.length === 0 || documentId.length > maxIdLength) {
@@ -30,7 +39,7 @@ export function segmentsOfDocumentId(documentId: unknown): readonly string[] {
       segment.length > maxSegmentLength ||
       segment !== segment.trim() ||
       segment.endsWith(".") ||
-      segment.toLowerCase() === ".git" ||
+      isGitDirectoryName(segment) ||
       segment.startsWith(temporaryPrefix);
     if (isUnsafe) throw new BackendError("invalid", "a document id has an empty, absolute, parent (..), hidden Git or otherwise unsafe path segment");
   }
