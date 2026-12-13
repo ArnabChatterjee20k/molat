@@ -215,11 +215,11 @@ export class MolatSlashMenu extends EditorElement {
     if (!controller || !choice?.input) return;
     const typed = this.#prompt.input.value.trim();
     // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = isAddress(choice) ? (normalizeHref(typed) ?? typed) : typed;
+    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? (normalizeHref(typed) ?? typed) : typed;
     if (value !== "") {
       const args = argsWith(choice, value);
       if (!args) {
-        this.#showError(messages.invalid);
+        this.#showError(choice.refusedValueMessage ?? messages.invalid);
         return;
       }
       const result = controller.run(choice.command, args);
@@ -266,6 +266,15 @@ export class MolatSlashMenu extends EditorElement {
 /** Whether the value a choice asks for is an address: a link ("url"), or the built-in Image's source. */
 function isAddress(choice: BlockChoice): boolean {
   return choice.input?.name === "url" || choice.value === "image";
+}
+
+/**
+ * An image source with https:// added when it starts with a host and a path ("example.com/cat.png",
+ * "localhost:3000/cat.png"). Anything else stays as typed: "images/cat.png" and "cat.png" name a
+ * file next to the page far more often than a host.
+ */
+function imageSource(typed: string): string {
+  return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
 }
 
 /** One item's markup. Labels, keywords and icons come from app code, so all of it is escaped. */

@@ -18,6 +18,8 @@ export interface BlockChoice {
   readonly inputIsAttr?: true;
   /** Whether a value typed for `input` can be used. Without it, any value goes to the command. */
   readonly accepts?: (value: string) => boolean;
+  /** Shown when `accepts` refuses a value: what would work instead. */
+  readonly refusedValueMessage?: string;
 }
 
 const heading = (level: 1 | 2 | 3): BlockChoice => ({
@@ -83,8 +85,19 @@ export const slashChoices: readonly BlockChoice[] = [
   ...textBlockChoices,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
-  { ...inserted("image", "Image", "▣", ["picture", "photo", "img"]), input: { name: "src", label: "Paste an image link" }, inputIsAttr: true, accepts: isSafeImageUrl },
+  {
+    ...inserted("image", "Image", "▣", ["picture", "photo", "img"]),
+    input: { name: "src", label: "Paste an image link" },
+    inputIsAttr: true,
+    accepts: isImageLink,
+    refusedValueMessage: "Enter an image link, like example.com/cat.png.",
+  },
 ];
+
+/** A source that can be shown as it is: no spaces or control characters (a browser drops them, so a scheme could hide behind them), and safe to load. */
+function isImageLink(value: string): boolean {
+  return !/[\s\u0000-\u001f\u007f]/.test(value) && isSafeImageUrl(value);
+}
 
 /** Slash menu choices for custom blocks that declare a menu entry, in the order given. */
 export function customBlockChoices(blocks: readonly BlockDefinition[]): BlockChoice[] {

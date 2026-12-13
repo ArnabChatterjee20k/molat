@@ -588,7 +588,22 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
     expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src: "https://example.com/cat.png" });
   });
 
-  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com"])("Image refuses the source %s: the field stays open with a message and nothing is inserted", async (src) => {
+  test.each([
+    ["images/cat.png", "images/cat.png"],
+    ["cat.png", "cat.png"],
+    ["/media/cat.png", "/media/cat.png"],
+    ["localhost:3000/cat.png", "https://localhost:3000/cat.png"],
+    ["data:image/png;base64,AAAA", "data:image/png;base64,AAAA"],
+  ])("Image keeps a path relative and adds https:// only before a host: %s", async (typed, src) => {
+    const { editor, menu, type, submit } = await mountWithEngine("");
+    await type("/img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    await submit(typed);
+    expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src });
+  });
+
+  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com", "example.com/my cat.png", "javascript&#58;x y", "cat\u0007.png"])("Image refuses the source %j: the field stays open with a message and nothing is inserted", async (src) => {
     const { editor, element, menu, error, type, submit } = await mountWithEngine("");
     await type("/img");
     expect(menu.api.choose("image")).toBe(true);
@@ -598,6 +613,41 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
     expect(editor.doc).toBe(before);
     expect(element.isAsking).toBe(true);
     expect(error.hidden).toBe(false);
-    expect(error.textContent).toBe("That doesn't work here. Check what you entered and try again.");
+    expect(error.textContent).toBe("Enter an image link, like example.com/cat.png.");
+  });
+
+  test("a custom block's input named src gets no https://: only the built-in Image's source is an address", async () => {
+    const received: unknown[] = [];
+    const figure = defineBlock({
+      type: "figure",
+      spec: { kind: "atom", attrs: { src: { default: "", validate: (value) => typeof value === "string" } } },
+      menu: { label: "Figure", keywords: ["figure"], command: "insertFigure", input: { name: "src", label: "Figure file" } },
+      commands: {
+        insertFigure: (context, args) => {
+          received.push(args);
+          if (context.selection.kind !== "text") return fail("command_not_applicable", "insertFigure needs a caret.");
+          const place = findPlace(context.doc, context.selection.head.blockId)!;
+          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "figure", attrs: { src: String(args.src) } } }] });
+        },
+      },
+    });
+    const editor = createEditor({ blocks: [figure], doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] } });
+    const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
+    root.querySelector("molat-slash-menu")!.blocks = [figure];
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    for (const char of "/figure") {
+      editor.run("insertText", { text: char });
+      await settle();
+    }
+    expect((root.querySelector("ui-trigger-menu") as TriggerMenu).api.choose("block:figure")).toBe(true);
+    await settle();
+    const content = document.querySelector(".molat-slash-prompt-content") as HTMLElement;
+    const input = content.querySelector("input")!;
+    expect(input.inputMode).toBe("text");
+    input.value = "example.com/cat.png";
+    content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(received).toEqual([{ src: "example.com/cat.png" }]);
   });
 });
