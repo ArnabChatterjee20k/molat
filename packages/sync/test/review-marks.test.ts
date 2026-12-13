@@ -284,9 +284,13 @@ function act(room: Room, replica: Replica, seed: number, profile: Profile, ledge
     case "backspace":
       result = editor.run("deleteBackward", undefined, at(caret));
       break;
-    case "comment":
-      result = editor.run("addComment", { thread: threads[pick(threads.length)]! }, at(range));
+    case "comment": {
+      // addComment stays out of undo, so it takes no `before`: select first.
+      const selected = editor.apply({ ops: [], actor: editor.actor, selectionAfter: range, addToHistory: false });
+      if (!selected.ok) throw new Error(`selecting on r${replica.index} failed: ${selected.error.code}`);
+      result = editor.run("addComment", { thread: threads[pick(threads.length)]! });
       break;
+    }
     case "uncomment": {
       const anchored = findCommentThreads(editor.doc);
       if (anchored.length === 0) return;
