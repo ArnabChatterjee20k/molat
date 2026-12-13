@@ -4,7 +4,7 @@ import { lstat, mkdir, open, rename, unlink, type FileHandle } from "node:fs/pro
 import { join } from "node:path";
 import { BackendError, isBackendError, type DocumentStore, type LoadedDocument } from "@molat/backend";
 import { defaultSchemaSpec, type Actor, type Block, type Doc, type SchemaSpec } from "@molat/engine";
-import { fromMarkdown, toMarkdown } from "@molat/format";
+import { fromMarkdown, markdownWorkOf, toMarkdown } from "@molat/format";
 import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-message.ts";
 import { leadingPartOf } from "./front-matter.ts";
 import { backendErrorForGit, GitFailure, runGit } from "./git.ts";
@@ -14,6 +14,12 @@ import { assertPlainPath, locateDocument, resolveWorkspaceFolder, segmentsOfDocu
 export interface GitLimits {
   /** The largest document file, in bytes. */
   readonly maxFileBytes: number;
+  /**
+   * The most parsing work one document file may need (`maxWork` of `fromMarkdown`). Saves over it are
+   * refused, so every document the store saves can be loaded again. The default fits 256 KiB of
+   * ordinary paragraphs with their id comments.
+   */
+  readonly maxMarkdownWork: number;
   /** The most files in the workspace (tracked, plus untracked and not ignored). */
   readonly maxFiles: number;
   /** The most bytes in all those files together. */
@@ -24,6 +30,7 @@ export interface GitLimits {
 
 export const defaultGitLimits: GitLimits = {
   maxFileBytes: 256 * 1024,
+  maxMarkdownWork: 300_000,
   maxFiles: 10_000,
   maxTotalBytes: 256 * 1024 * 1024,
   gitTimeoutMs: 30_000,
@@ -224,6 +231,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     const leading = leadingPartOf(text);
     const result = fromMarkdown(text.slice(leading.length), schema, {
       maxLength: limits.maxFileBytes,
+      maxWork: limits.maxMarkdownWork,
       ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
     });
     if (!result.ok) {
@@ -321,6 +329,13 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       } catch {
         throw new BackendError("invalid", "the document can't be written as Markdown");
       }
+      let work = 0;
+      try {
+        work = markdownWorkOf(markdown);
+      } catch {
+        // Too deep to read back: parse() reports it the same way when the file is loaded.
+      }
+      if (work > limits.maxMarkdownWork) throw new BackendError("too-large", `the document needs more parsing work than the limit of ${limits.maxMarkdownWork} to read back`);
       const existingText = existing === null ? "" : existing.toString("utf8");
       const bytes = Buffer.from(leadingPartOf(existingText) + markdown, "utf8");
       if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);

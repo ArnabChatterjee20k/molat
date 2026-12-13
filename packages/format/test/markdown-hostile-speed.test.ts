@@ -4,7 +4,7 @@
 // emphasis, link or code mark, so the reader refuses more than `maxWork` of them (markdown/work.ts).
 import { afterEach, describe, expect, test } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { fromMarkdown } from "../src/index.ts";
+import { defaultMarkdownMaxWork, fromMarkdown, markdownWorkOf } from "../src/index.ts";
 import { markdownWork } from "../src/markdown/work.ts";
 import { schema } from "./schema.ts";
 
@@ -38,6 +38,19 @@ const shapes: [name: string, unit: string][] = [
   ["padded pipe tables", "| a | b |\n| - | - |\n| 1 | 2 |\n"],
   ["pipes in one line", "|a"],
   ["short lines", "a\n"],
+  ["short lines ended by CR", "a\r"],
+  ["short lines ended by CRLF", "a\r\n"],
+  ["hard breaks ended by CR", "a  \r"],
+  ["list items ended by CR", "- a\r"],
+  ["nested ordered markers", "1. ".repeat(40) + "a\n"],
+  ["nested ordered parens", "1) ".repeat(40) + "a\n"],
+  ["nested quotes", "> ".repeat(40) + "a\n"],
+  ["quote markers without spaces", ">".repeat(80) + " a\n"],
+  ["mixed containers", "> - 1. ".repeat(10) + "a\n"],
+  ["tab-indented markers", "\t- ".repeat(30) + "a\n"],
+  ["marker then tab", "-\t".repeat(30) + "a\n"],
+  ["deep indentation", " ".repeat(118) + "b\n"],
+  ["closed inline tags", "<b>a</b> "],
   ["blank-separated paragraphs", "a\n\n"],
   ["hard breaks", "a  \n"],
   ["list items", "- a\n"],
@@ -53,14 +66,13 @@ const shapes: [name: string, unit: string][] = [
   ["definitions", "[a]: b\n"],
 ];
 
-/** The longest repetition of `unit` (at most 250 KB) that the reader does not turn away as `too_large`. */
+/** The longest repetition of `unit` (at most 250 KB) whose estimated work is within the default limit. */
 const largestAccepted = (unit: string): string => {
   let low = 0;
   let high = Math.ceil(250_000 / unit.length);
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    const result = fromMarkdown(unit.repeat(middle), schema);
-    if (result.ok) low = middle;
+    if (markdownWorkOf(unit.repeat(middle)) <= defaultMarkdownMaxWork) low = middle;
     else high = middle - 1;
   }
   return unit.repeat(low);
@@ -81,6 +93,24 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
     const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
     expect(ms).toBeLessThan(budget);
     expect(result.ok).toBe(true);
+  });
+
+  test("a 60-deep list followed by lines indented 118 spaces: the most the reader accepts reads within budget", () => {
+    const list = "- ".repeat(60) + "a\n";
+    const lines = (count: number): string => list + (" ".repeat(118) + "b\n").repeat(count);
+    let low = 0;
+    let high = 2_100;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (markdownWorkOf(lines(middle)) <= defaultMarkdownMaxWork) low = middle;
+      else high = middle - 1;
+    }
+    const markdown = lines(low);
+    fromMarkdown(markdown, schema);
+    const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
+    expect(fromMarkdown(lines(2_100), schema)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
   test("a refusal says the limit and how to raise it", () => {

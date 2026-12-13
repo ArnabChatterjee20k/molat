@@ -11,6 +11,7 @@ export const defaultMaxWork = 120_000;
 
 const lineCost = 10;
 const blockStartCost = 30;
+const prefixCost = 5;
 const delimiterCost = 8;
 const characterCost = 0.1;
 
@@ -20,31 +21,52 @@ const isDelimiter = (code: number): boolean =>
   code === 62 /* > */ || code === 126 /* ~ */ || code === 124 /* | */ || code === 33 /* ! */ || code === 92 /* \ */ || code === 38 /* & */ || code === 40 /* ( */ || code === 96 /* ` */;
 
 /**
- * A cost estimate for parsing `text` with micromark, from one pass over it: every line, every line
- * that starts with something other than a letter (a list marker, heading, quote, table row, fence,
- * indentation, reference), and every inline delimiter. Each costs micromark a roughly fixed time,
- * whatever the text around it, so the estimate is linear and cannot be dodged by a shape.
+ * Whether a character can be part of what opens a line: indentation, quote and list markers
+ * (`> `, `- `, `1. `, `1) `), heading and table marks. micromark tests every open container
+ * against each line, so each of them costs on every line it is written on or carried over.
+ */
+const isLinePrefix = (code: number): boolean =>
+  code === 32 || code === 9 || code === 62 || code === 45 || code === 43 || code === 42 || code === 46 || code === 41 || code === 35 || code === 61 || (code >= 48 && code <= 57);
+
+/**
+ * A cost estimate for parsing `text` with micromark, from one pass over it: every line (ended by
+ * `\n`, `\r` or `\r\n`, as micromark ends them), every line that starts with something other than
+ * a letter (a list marker, heading, quote, table row, fence, indentation, reference), every
+ * character of the prefix of such a line (indentation and container markers), and every inline
+ * delimiter. Each costs micromark a roughly fixed time, whatever the text around it, so the
+ * estimate is linear in the text.
  */
 export function markdownWork(text: string): number {
   let lines = 1;
   let blockStarts = 0;
+  let prefixes = 0;
   let delimiters = 0;
   let isLineStart = true;
+  let isPrefix = true;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
-    if (code === 10) {
+    if (code === 10 || code === 13) {
+      if (code === 13 && text.charCodeAt(i + 1) === 10) i++;
       lines++;
       isLineStart = true;
+      isPrefix = true;
       continue;
     }
-    if (isDelimiter(code)) delimiters++;
-    if (isLineStart && code !== 32) {
+    if (isLineStart && code !== 32 && code !== 9) {
       isLineStart = false;
       const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code > 127;
-      if (!isLetter && code !== 13) blockStarts++;
+      if (!isLetter) blockStarts++;
     }
+    if (isPrefix) {
+      if (isLinePrefix(code)) {
+        prefixes += code === 9 ? 4 : 1;
+        continue;
+      }
+      isPrefix = false;
+    }
+    if (isDelimiter(code)) delimiters++;
   }
-  return lines * lineCost + blockStarts * blockStartCost + delimiters * delimiterCost + text.length * characterCost;
+  return lines * lineCost + blockStarts * blockStartCost + prefixes * prefixCost + delimiters * delimiterCost + text.length * characterCost;
 }
 
 /** Stops the read with `too_large` when `text` is more parsing work than `maxWork` allows. */

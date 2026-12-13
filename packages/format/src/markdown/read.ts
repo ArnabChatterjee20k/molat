@@ -12,7 +12,7 @@ import { readColumnsComment, readIdComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark } from "./dense.ts";
 import { withLinearEdits } from "./linear-edits.ts";
-import { checkMarkdownWork, defaultMaxWork } from "./work.ts";
+import { checkMarkdownWork, defaultMaxWork, markdownWork } from "./work.ts";
 import { mergeData } from "./merge-data.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
@@ -51,6 +51,16 @@ export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideT
   };
   root.children.forEach(collect);
   return new MarkdownReader(text, definitions, schema, tags).flow(root.children);
+}
+
+/**
+ * The parsing work `fromMarkdown` counts against `maxWork` for `markdown`: the estimate over the
+ * text micromark reads, after inline tags are set aside. Callers that write Markdown they will read
+ * back use it to refuse what could not be read.
+ */
+export function markdownWorkOf(markdown: string): number {
+  checkLineNesting(markdown);
+  return markdownWork(escapeDenseMarkdown(markdown, false, true).text);
 }
 
 /** The inline content of one line of Markdown, without schema checks. Used to check the writer. */
