@@ -57,7 +57,10 @@ export interface GitHistoryEntry {
   /** Author date, ISO 8601. */
   readonly date: string;
   readonly subject: string;
-  /** Who made the change, when the commit was made by this store (from its `Molat-Actor`, `Model` and `Run-Id` trailers). */
+  /**
+   * Who made the change, when the commit was made by this store (from its `Molat-Actor`, `Model` and `Run-Id` trailers).
+   * Anyone who can commit to the repository can write those trailers, so this is a label, not a verified identity.
+   */
   readonly actor?: Actor;
 }
 
@@ -80,7 +83,8 @@ export function versionOfBytes(bytes: Uint8Array): string {
 }
 
 // One save at a time per workspace in this process, so the version check and the write are one step.
-// Other processes are kept apart only by git's own index lock.
+// Other processes are kept apart for the commit only: `update-ref` moves the branch only if it is still where the save
+// started. The file write is covered only by a second version check right before the rename (see `replaceFile`).
 const queues = new Map<string, Promise<unknown>>();
 
 function inOrder<T>(key: string, task: () => Promise<T>): Promise<T> {
@@ -136,6 +140,10 @@ async function asBackendError<T>(task: () => Promise<T>): Promise<T> {
 
 interface Workspace {
   readonly root: string;
+  /** The repository's own folder (`.git`, or the linked worktree's folder). */
+  readonly gitDirectory: string;
+  /** The workspace folder's path inside the working tree, with a trailing slash; empty at the top. */
+  readonly prefix: string;
 }
 
 /**
@@ -167,9 +175,9 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
   const workspace = (): Promise<Workspace> => {
     workspaceOpening ??= (async () => {
       const root = await resolveWorkspaceFolder(options.root);
-      const inside = (await git(root, ["rev-parse", "--is-inside-work-tree"])).toString("utf8").trim();
-      if (inside !== "true") throw new BackendError("unavailable", "the workspace folder is not inside a Git working tree");
-      return { root };
+      const [inside, gitDirectory, prefix] = (await git(root, ["rev-parse", "--is-inside-work-tree", "--absolute-git-dir", "--show-prefix"])).toString("utf8").split("\n");
+      if (inside !== "true" || !gitDirectory) throw new BackendError("unavailable", "the workspace folder is not inside a Git working tree");
+      return { root, gitDirectory, prefix: prefix ?? "" };
     })().catch((error: unknown) => {
       workspaceOpening = undefined;
       throw error;
@@ -177,8 +185,8 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     return workspaceOpening;
   };
 
-  const git = (cwd: string, args: readonly string[], environment?: Record<string, string>): Promise<Buffer> =>
-    runGit(args, { cwd, gitPath, timeoutMs: limits.gitTimeoutMs, maxOutputBytes: maxGitOutputBytes, ...(environment ? { environment } : {}) });
+  const git = (cwd: string, args: readonly string[], environment?: Record<string, string>, input?: Uint8Array): Promise<Buffer> =>
+    runGit(args, { cwd, gitPath, timeoutMs: limits.gitTimeoutMs, maxOutputBytes: maxGitOutputBytes, ...(environment ? { environment } : {}), ...(input ? { input } : {}) });
 
   /** The file's bytes, or null when it doesn't exist. Refuses links, other kinds of file and files over the cap. */
   async function readFileCapped(location: DocumentLocation): Promise<Buffer | null> {
@@ -259,7 +267,13 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     if (total - (oldSize ?? 0) + newSize > limits.maxTotalBytes) throw new BackendError("too-large", `the workspace is limited to ${limits.maxTotalBytes} bytes of files`);
   }
 
-  async function replaceFile(location: DocumentLocation, bytes: Buffer): Promise<void> {
+  /**
+   * Writes the bytes next to the file and renames them over it. With `expected`, the file is read again right before
+   * the rename and must still hold those bytes (null: must still not exist), or this throws a `conflict`. That shrinks
+   * the window for an edit by another process to the time between this read and the rename; it can't close it, because
+   * neither git's index lock nor the file system covers the write.
+   */
+  async function replaceFile(location: DocumentLocation, bytes: Buffer, expected?: Buffer | null): Promise<void> {
     const temporary = join(location.directory, `${temporaryPrefix}${randomBytes(6).toString("hex")}.tmp`);
     try {
       const handle = await open(temporary, "wx", 0o644);
@@ -268,6 +282,11 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
         await handle.sync();
       } finally {
         await handle.close();
+      }
+      if (expected !== undefined) {
+        const current = await readFileCapped(location);
+        const isUnchanged = expected === null ? current === null : current !== null && current.equals(expected);
+        if (!isUnchanged) throw new BackendError("conflict", "the document changed while it was being saved");
       }
       await rename(temporary, location.absolute);
     } catch (error) {
@@ -303,38 +322,83 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);
       if (existing !== null && bytes.equals(existing)) return { version: versionOfBytes(existing) };
 
+      // All the slow checks come before the write, so the version is re-checked as late as possible.
+      await assertNotIgnored(root, location);
       await assertRoomFor(root, location, existing?.length ?? null, bytes.length);
       await mkdir(location.directory, { recursive: true });
       await assertPlainPath(root, location);
-      await replaceFile(location, bytes);
+      await replaceFile(location, bytes, existing);
 
       const verb = existing === null ? "Create" : existingText.includes("<!-- b:") ? "Update" : "Add block ids to";
       const subject = saveOptions.subject ?? singleLine(`${verb} ${documentId}`);
       try {
-        await git(root, ["add", "--", location.relative]);
-        await git(
-          root,
-          ["commit", "--quiet", "--no-verify", "--no-gpg-sign", "--no-edit", "-m", subject, "-m", trailers, "--only", "--", location.relative],
-          commitEnvironment,
-        );
+        await commitFile(await workspace(), location, bytes, subject);
       } catch (error) {
-        await undoWrite(root, location, existing);
+        await undoWrite(location, existing);
         throw error;
       }
       return { version: versionOfBytes(bytes) };
     });
   }
 
-  /** Puts the file and the index back as they were after a failed commit. Best effort: the error that follows is the one that matters. */
-  async function undoWrite(root: string, location: DocumentLocation, before: Buffer | null): Promise<void> {
+  /** Refuses a path that .gitignore ignores, as `git add` would. A tracked file is never ignored. */
+  async function assertNotIgnored(root: string, location: DocumentLocation): Promise<void> {
     try {
-      if (before === null) {
-        await unlink(location.absolute).catch(() => undefined);
-        await git(root, ["rm", "--cached", "--quiet", "--ignore-unmatch", "--", location.relative]);
-      } else {
-        await replaceFile(location, before);
-        await git(root, ["reset", "--quiet", "--", location.relative]);
+      await git(root, ["check-ignore", "--quiet", "--", location.relative]);
+    } catch (error) {
+      if (error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1) return;
+      throw error;
+    }
+    throw new BackendError("forbidden", "the document's path is ignored by .gitignore");
+  }
+
+  /**
+   * Commits the document's new bytes as one commit on the current branch, with git's plumbing and no filters, hooks or
+   * editor: the bytes become a blob as they are (`hash-object --no-filters`), a temporary index that starts from HEAD
+   * gets that one path changed (so the user's staged work never goes into the commit), and `update-ref` moves the
+   * branch only if it is still where it was. Nothing is committed when the result equals HEAD (the file was edited
+   * outside the editor and this save put it back). The user's own index gets the same one path, as `commit --only` did.
+   */
+  async function commitFile(opened: Workspace, location: DocumentLocation, bytes: Buffer, subject: string): Promise<void> {
+    const { root, gitDirectory } = opened;
+    const blob = (await git(root, ["hash-object", "-w", "--no-filters", "--stdin"], undefined, bytes)).toString("utf8").trim();
+    const entry = `100644,${blob},${opened.prefix}${location.relative}`;
+    const temporaryIndex = join(gitDirectory, `molat-index-${randomBytes(6).toString("hex")}`);
+    const indexEnvironment = { GIT_INDEX_FILE: temporaryIndex };
+    try {
+      let parent: string | undefined;
+      try {
+        parent = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).toString("utf8").trim();
+        await git(root, ["read-tree", parent], indexEnvironment);
+      } catch (error) {
+        // A repository with no commits yet has no HEAD to start from.
+        if (!(error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1 && parent === undefined)) throw error;
       }
+      await git(root, ["update-index", "--add", "--cacheinfo", entry], indexEnvironment);
+      const tree = (await git(root, ["write-tree"], indexEnvironment)).toString("utf8").trim();
+      if (parent !== undefined) {
+        const parentTree = (await git(root, ["rev-parse", `${parent}^{tree}`])).toString("utf8").trim();
+        if (tree === parentTree) {
+          await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
+          return;
+        }
+      }
+      const commit = (await git(root, ["commit-tree", tree, ...(parent === undefined ? [] : ["-p", parent]), "-m", subject, "-m", trailers], commitEnvironment))
+        .toString("utf8")
+        .trim();
+      await git(root, ["update-ref", "-m", `commit: ${subject}`, "HEAD", commit, parent ?? ""], commitEnvironment);
+    } finally {
+      await unlink(temporaryIndex).catch(() => undefined);
+    }
+    // The branch has moved. If the user's index can't take the entry now, the file shows as a staged change: not worth failing the save.
+    await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
+  }
+
+  /** Puts the file back as it was after a failed commit. Best effort: the error that follows is the one that matters. */
+  async function undoWrite(location: DocumentLocation, before: Buffer | null): Promise<void> {
+    try {
+      if (before === null) await unlink(location.absolute);
+      else await replaceFile(location, before);
     } catch {
       // Nothing more can be done here.
     }

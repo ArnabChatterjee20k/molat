@@ -51,6 +51,8 @@ export interface GitRunOptions {
   readonly maxOutputBytes: number;
   readonly timeoutMs: number;
   readonly gitPath: string;
+  /** Bytes written to the command's standard input. */
+  readonly input?: Uint8Array;
 }
 
 /** Runs `git <args>` in `options.cwd` and returns its standard output. Rejects with a `GitFailure`. */
@@ -65,7 +67,7 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     ...args,
   ];
   return new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       options.gitPath,
       fullArgs,
       {
@@ -88,6 +90,8 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
         else reject(new GitFailure("exit", command, typeof code === "number" ? code : null, scrubbedLine(stderr.toString("utf8"))));
       },
     );
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(options.input);
   });
 }
 
@@ -106,6 +110,9 @@ export function backendErrorForGit(failure: GitFailure): BackendError {
   const stderr = failure.stderr;
   if (/index\.lock|another git process/i.test(stderr)) {
     return new BackendError("unavailable", "another git process is using the repository", { retryAfterMs: 250 });
+  }
+  if (/cannot lock ref|but expected/i.test(stderr)) {
+    return new BackendError("unavailable", "the repository's branch changed while saving", { retryAfterMs: 250 });
   }
   if (/not a git repository/i.test(stderr)) return new BackendError("unavailable", "the workspace folder is not a Git repository");
   if (/ignored by one of your \.gitignore/i.test(stderr) || /paths are ignored/i.test(stderr)) {
