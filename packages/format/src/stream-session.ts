@@ -1,5 +1,5 @@
-import { fail, findBlock, findPlace, ok } from "@molat/engine";
-import type { Block, BlockId, Doc, EditorController, MolatError, Operation, Result, SchemaSpec } from "@molat/engine";
+import { createBlockId, fail, findBlock, findPlace, INSERTION_MARK, normalizeContent, ok } from "@molat/engine";
+import type { Actor, Attrs, Block, BlockId, Doc, EditorController, Inline, Mark, MolatError, Operation, Result, SchemaSpec } from "@molat/engine";
 import { createMarkdownStreamReader, type MarkdownStreamOptions, type MarkdownStreamReader } from "./markdown/stream.ts";
 
 /** Where the streamed blocks go: after a block (its top-level ancestor, when it is nested), or after the block with the caret. */
@@ -12,6 +12,16 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
   readonly schema: SchemaSpec;
   /** Defaults to the caret. */
   readonly at?: StreamPlace;
+  /**
+   * Insert the answer as a suggestion by `author` (the agent), whether or not the editor is in
+   * suggestion mode. Without it, the answer is a suggestion by `controller.actor` only while the
+   * editor is in suggestion mode (checked at every insert, so toggling mid-stream works).
+   *
+   * Whole new blocks can't be suggested yet (engine #352), so the blocks are inserted directly and
+   * their text carries one insertion suggestion for the whole answer: accepting it keeps the answer,
+   * rejecting it removes the text and leaves the empty blocks. `cancel()` removes the blocks themselves.
+   */
+  readonly asSuggestion?: { readonly author: Actor };
 }
 
 /**
@@ -25,6 +35,7 @@ export type StreamState = "streaming" | "finished" | "cancelled" | "failed";
  * An AI answer arriving as Markdown, inserted into the document as it becomes complete blocks.
  * Only whole, schema-valid blocks are inserted; the unfinished rest is `pending` plain text for the
  * UI to show. All inserts of a session are one undo step, as long as nothing else changes the document in between.
+ * Inserted as suggestions, there is no undo step to join: the user's undo leaves the answer, and `cancel()` takes it out.
  */
 export interface StreamSession {
   readonly state: StreamState;
@@ -59,7 +70,7 @@ export function startStreamSession(options: StreamSessionOptions): Result<Stream
     ...(options.maxPendingLength !== undefined ? { maxPendingLength: options.maxPendingLength } : {}),
     ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
   });
-  return ok(new Session(controller, reader, anchor.value));
+  return ok(new Session(controller, reader, options.schema, anchor.value, options.asSuggestion?.author));
 }
 
 class Session implements StreamSession {
@@ -68,18 +79,47 @@ class Session implements StreamSession {
   readonly blockIds: BlockId[] = [];
   readonly #controller: EditorController;
   readonly #reader: MarkdownStreamReader;
+  readonly #schema: SchemaSpec;
   readonly #listeners = new Set<() => void>();
   /** The top-level block the next inserted block goes after; null for the start of the document. */
   #after: BlockId | null;
-  /** The editor version right after this session's last insert, to tell whether anything else changed the document since. */
-  #versionAfterInsert = -1;
+  /** The document right after this session's last insert, to tell whether anything else changed it since (a selection change keeps the same document). */
+  #docAfterInsert: Doc | null = null;
   /** Whether every insert joined the one undo step. */
   #isOneStep = true;
+  /** The author when the answer is always a suggestion. */
+  readonly #author: Actor | undefined;
+  /** The one suggestion id of every insertion this session made. */
+  readonly #suggestion = "s" + createBlockId();
+  /** Whether some insert was a suggestion, so the user's undo does not hold the whole answer. */
+  #hasSuggested = false;
+  /** The actor of inserts and removals made while suggesting: not the editor's own actor, whose edits suggestion mode would rewrite. */
+  readonly #streamActor: Actor;
 
-  constructor(controller: EditorController, reader: MarkdownStreamReader, after: BlockId | null) {
+  constructor(controller: EditorController, reader: MarkdownStreamReader, schema: SchemaSpec, after: BlockId | null, author: Actor | undefined) {
     this.#controller = controller;
+    this.#schema = schema;
     this.#reader = reader;
     this.#after = after;
+    this.#author = author;
+    this.#streamActor = { kind: "system", id: `stream-${this.#suggestion}` };
+  }
+
+  /** Whether the next edit is a suggestion. */
+  #isSuggesting(): boolean {
+    return this.#author !== undefined || this.#controller.isActive("suggesting");
+  }
+
+  /** Who the suggestion is by. */
+  #suggestionAuthor(): Actor {
+    return this.#author ?? this.#controller.actor;
+  }
+
+  /** The actor to apply an edit as: the editor's own, unless suggesting, when an edit by it would be rewritten. */
+  #actorFor(isSuggesting: boolean): Actor {
+    if (!isSuggesting) return this.#controller.actor;
+    const author = this.#suggestionAuthor();
+    return author.kind === this.#controller.actor.kind && author.id === this.#controller.actor.id ? this.#streamActor : author;
   }
 
   get pending(): string {
@@ -150,23 +190,26 @@ class Session implements StreamSession {
   /** Inserts the blocks a reader call finished, or fails the session with its error. */
   #insert(read: Result<readonly Block[]>): Result {
     if (!read.ok) return this.#fail(read.error);
-    const blocks = read.value;
-    if (blocks.length > 0) {
+    const finished = read.value;
+    if (finished.length > 0) {
       const doc = this.#controller.doc;
       let index = 0;
       if (this.#after !== null) {
-        const place = findPlace(doc, this.#after);
-        if (!place) return this.#fail({ code: "block_not_found", message: "The block the answer was being inserted after is gone.", fix: "Cancel the stream and start it again.", details: { blockId: this.#after } });
-        index = place.index + 1;
+        const top = topIndexOf(doc, this.#after);
+        if (top === undefined) return this.#fail({ code: "block_not_found", message: "The block the answer was being inserted after is gone.", fix: "Cancel the stream and start it again.", details: { blockId: this.#after } });
+        index = top + 1;
       }
+      const isSuggesting = this.#isSuggesting();
+      const blocks = isSuggesting ? finished.map((block) => this.#suggested(block)) : finished;
       const ops: Operation[] = blocks.map((block, i) => ({ type: "insert_block", parentId: null, index: index + i, block }));
-      // Joins the undo step only when the last insert is the newest change.
-      const joins = this.blockIds.length > 0 && this.#controller.version === this.#versionAfterInsert;
+      // Joins the undo step only when the last insert left the document as it is now.
+      const joins = !isSuggesting && this.blockIds.length > 0 && this.#docAfterInsert === doc;
       const before = this.#controller.version;
-      const applied = this.#controller.apply({ ops, actor: this.#controller.actor, ...(joins ? { joinPreviousStep: true } : {}) });
+      const applied = this.#controller.apply({ ops, actor: this.#actorFor(isSuggesting), ...(joins ? { joinPreviousStep: true } : {}) });
       if (!applied.ok) return this.#fail(applied.error);
-      if (this.blockIds.length > 0 && !joins) this.#isOneStep = false;
-      this.#versionAfterInsert = this.#controller.version === before + 1 ? this.#controller.version : -1;
+      if (isSuggesting) this.#hasSuggested = true;
+      else if (this.blockIds.length > 0 && !joins) this.#isOneStep = false;
+      this.#docAfterInsert = this.#controller.version === before + 1 ? this.#controller.doc : null;
       for (const block of blocks) this.blockIds.push(block.id);
       this.#after = blocks[blocks.length - 1]!.id;
     }
@@ -174,19 +217,41 @@ class Session implements StreamSession {
     return ok();
   }
 
-  /** Undoes the session's one step when it is still the newest change, else removes the blocks it inserted. */
+  /** The block with its text marked as this session's suggested insertion, where the block's schema allows the mark. */
+  #suggested(block: Block): Block {
+    const mark: Mark = { type: INSERTION_MARK, attrs: { suggestion: this.#suggestion, author: authorAttrs(this.#suggestionAuthor()) } };
+    const allowed = Object.hasOwn(this.#schema.blocks, block.type) ? this.#schema.blocks[block.type]!.marks : undefined;
+    const content = block.content && (allowed === undefined || allowed.includes(INSERTION_MARK))
+      ? normalizeContent(block.content.map((inline): Inline => ("text" in inline ? { ...inline, marks: [...(inline.marks ?? []), mark] } : inline)))
+      : block.content;
+    const { children, ...rest } = block;
+    return { ...rest, ...(content ? { content } : {}), ...(children ? { children: children.map((child) => this.#suggested(child)) } : {}) };
+  }
+
+  /** Undoes the session's one step when it is still the newest change, else removes the blocks it inserted. Removed directly, even in suggestion mode. */
   #removeInserted(): Result {
     if (this.blockIds.length === 0) return ok();
     const controller = this.#controller;
-    if (this.#isOneStep && controller.version === this.#versionAfterInsert) {
+    if (this.#isOneStep && !this.#hasSuggested && controller.doc === this.#docAfterInsert) {
       const undone = controller.run("undo");
       if (undone.ok) return undone;
     }
     const ops: Operation[] = this.blockIds.filter((id) => findBlock(controller.doc, id) !== undefined).map((blockId) => ({ type: "remove_block", blockId }));
     if (ops.length === 0) return ok();
-    const removed = controller.apply({ ops, actor: controller.actor });
+    const removed = controller.apply({ ops, actor: this.#actorFor(controller.isActive("suggesting")) });
     return removed.ok ? ok() : removed;
   }
+}
+
+/** The index in the document's top-level blocks of the block, or of the top-level block that holds it; undefined when it is not in the document. */
+function topIndexOf(doc: Doc, id: BlockId): number | undefined {
+  let place = findPlace(doc, id);
+  while (place && place.parentId !== null) place = findPlace(doc, place.parentId);
+  return place?.index;
+}
+
+function authorAttrs(actor: Actor): Attrs {
+  return { kind: actor.kind, id: actor.id, ...(actor.model !== undefined ? { model: actor.model } : {}), ...(actor.runId !== undefined ? { runId: actor.runId } : {}) };
 }
 
 function notStreaming(state: StreamState): Result<never> {
