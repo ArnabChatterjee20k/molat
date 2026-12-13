@@ -3,14 +3,26 @@ import type { Block, Inline } from "@molat/engine";
 import { own } from "./own.ts";
 
 // URL checks for documents, using the engine's allowlist. Readers drop unsafe URLs, writers never
-// output them, validateDoc reports them. Both readers hand these checks URLs whose character
-// references are already decoded: mdast decodes them in link destinations, htmlparser2 in attributes.
+// output them, validateDoc reports them. The parsers decode most character references before a
+// check (mdast in link destinations, htmlparser2 in attributes), but some stay literal: Markdown
+// leaves numeric ones without a `;`, block comments and JSON leave all of them. A browser would
+// still decode those, so a URL must pass both as written and with references decoded.
+
+/** Whether a link href may be kept: safe as written and with character references decoded. */
+export function isSafeHref(href: string): boolean {
+  return isSafeLinkUrl(href) && isSafeLinkUrl(decodeCharacterReferences(href));
+}
+
+/** Whether an image src may be kept: safe as written and with character references decoded. */
+export function isSafeSrc(src: string): boolean {
+  return isSafeImageUrl(src) && isSafeImageUrl(decodeCharacterReferences(src));
+}
 
 /**
  * Attr names that hold a URL, and the check for each. The schema has no way to declare an attr as a
  * URL, so any block, mark or atom attr with one of these names is checked.
  */
-export const urlAttrs: Readonly<Record<string, (url: string) => boolean>> = { href: isSafeLinkUrl, url: isSafeLinkUrl, src: isSafeImageUrl };
+export const urlAttrs: Readonly<Record<string, (url: string) => boolean>> = { href: isSafeHref, url: isSafeHref, src: isSafeSrc };
 
 /** Whether attrs hold a URL (by `urlAttrs`) that its check rejects. */
 export function hasUnsafeUrl(attrs: Readonly<Record<string, unknown>> | undefined): boolean {
@@ -41,3 +53,28 @@ export function withSafeUrls(blocks: readonly Block[]): Block[] {
     return [{ ...block, content }];
   });
 }
+
+/**
+ * Numeric and the named character references that can spell a scheme or a separator, decoded the way
+ * a browser does in an attribute: any letter case, `;` optional, any number of digits (so leading
+ * zeros cannot hide one), and zero, surrogate or out-of-range code points as U+FFFD. One pass.
+ */
+function decodeCharacterReferences(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(/&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(colon|sol|bsol|tab|newline|amp|plus|period|num|quest|percnt));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
+    if (name) return namedReferences.get(name.toLowerCase()) ?? whole;
+    const code = codePointOf(hex ?? decimal!, hex ? 16 : 10);
+    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
+  });
+}
+
+/** The value of a run of digits, or Infinity when it has more significant digits than any code point needs. */
+function codePointOf(digits: string, radix: 16 | 10): number {
+  const significant = digits.replace(/^0+/, "");
+  return significant.length > 7 ? Infinity : significant === "" ? 0 : parseInt(significant, radix);
+}
+
+const namedReferences = new Map([
+  ["colon", ":"], ["sol", "/"], ["bsol", "\\"], ["tab", "\t"], ["newline", "\n"], ["amp", "&"],
+  ["plus", "+"], ["period", "."], ["num", "#"], ["quest", "?"], ["percnt", "%"],
+]);
