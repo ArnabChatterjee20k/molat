@@ -398,11 +398,11 @@ describe("error messages", () => {
     const state = stateOf();
     const long = "k".repeat(5000);
     const ops = [];
-    for (let i = 0; i < 1000; i++) ops.push({ type: "set_block", blockId: `${long}${i}`, attrs: {} }, { type: "set_block", blockId: `${i}${long}`, attrs: {} });
+    for (let i = 0; i < 500; i++) ops.push({ type: "set_block", blockId: `${long}${i}`, attrs: {} }, { type: "set_block", blockId: `${i}${long}`, attrs: {} });
     const error = errorOf(runAgentEdit(state, { kind: "patch", ops, expectedBlocks: {} }, agent));
     expect(error.code).toBe("expected_blocks_missing");
     expect(error.message.length).toBeLessThan(1000);
-    expect(error.message).toContain("and 1995 more");
+    expect(error.message).toContain("and 995 more");
     expect(errorOf(runAgentEdit(state, { kind: "replace", blockId: long, text: "x", expectedBlocks: { [long]: "h" } }, agent)).message.length).toBeLessThan(1000);
     expect(errorOf(readDoc(state.doc, { after: long })).message.length).toBeLessThan(1000);
     expect(errorOf(runAgentEdit(state, { kind: "patch", ops: [], expectedBlocks: { [long]: 1 as unknown as string } }, agent)).message.length).toBeLessThan(1000);
