@@ -113,7 +113,9 @@ local schema lacks is stored like any other, and `extra` (fields from a newer cl
 **Names that come from input cannot collide with the binding's own.** Extra and attrs are always
 stored as one JSON object under a fixed key, so their field names (`type`, `parent`, `constructor`,
 ...) are never entry keys; readers copy them into objects with own properties, so `constructor`,
-`toString` and the like stay plain data. A `__proto__` key is dropped everywhere (Yjs decodes it as
+`toString` and the like stay plain data. Yjs reads `value.constructor` of an object it stores in a Y.Map, so
+in the entry's `attrs` and `extra` objects (top-level keys only) a key named `constructor`, or one that
+starts with `U+001E`, is stored with one more `U+001E` in front; readers take it off. A `__proto__` key is dropped everywhere (Yjs decodes it as
 a prototype). Formatting keys that start with a single `U+001E` belong to the binding (`"\u001eextra"`
 today) and are never read as marks. A mark type that starts with, or contains, `U+001D`..`U+001F`, or is
 `__proto__`, is stored as `"\u001e\u001e"` + the type with each of those characters written as

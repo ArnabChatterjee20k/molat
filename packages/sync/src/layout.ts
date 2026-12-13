@@ -56,14 +56,38 @@ export function readType(entry: Y.Map<unknown>): string {
   return typeof type === "string" ? type : "";
 }
 
+/**
+ * Attrs and extra are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
+ * of an object it stores in a Y.Map, so an own key called "constructor" would make it throw.
+ * The names of the object's own keys (top level only) therefore get a "\u001e" in front when they
+ * are "constructor" or already start with one; readers take it off again.
+ */
+export function toStoredFields(fields: Attrs | undefined): Record<string, unknown> {
+  const stored: Record<string, unknown> = {};
+  for (const key of Object.keys(fields ?? {})) {
+    const name = key === "constructor" || key.startsWith("\u001e") ? "\u001e" + key : key;
+    Object.defineProperty(stored, name, { value: (fields as Record<string, unknown>)[key], enumerable: true, writable: true, configurable: true });
+  }
+  return stored;
+}
+
+function fromStoredFields(value: unknown): unknown {
+  if (!isPlainObject(value)) return value;
+  const fields: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    Object.defineProperty(fields, key.startsWith("\u001e") ? key.slice(1) : key, { value: value[key], enumerable: true, writable: true, configurable: true });
+  }
+  return fields;
+}
+
 /** A block's `extra`, or undefined when it has none. */
 export function readExtra(entry: Y.Map<unknown>): Attrs | undefined {
-  return readPeerAttrs(entry.get(field.extra));
+  return readPeerAttrs(fromStoredFields(entry.get(field.extra)));
 }
 
 /** A block's attrs, or undefined when it has none. */
 export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
-  return readPeerAttrs(entry.get(field.attrs));
+  return readPeerAttrs(fromStoredFields(entry.get(field.attrs)));
 }
 
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
@@ -102,7 +126,7 @@ export function writeTextPlace(entry: Y.Map<unknown>, place: TextPlace): void {
 export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: Attrs | undefined): void {
   entry.set(field.type, type);
   // Stored as every reader reads it (see peer-json.ts), so the writer and its peers agree.
-  entry.set(field.attrs, { ...(readPeerAttrs(attrs) ?? {}) });
+  entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
 }
 
 /** Parent and order are always written together, so concurrent moves keep a matching pair. */
@@ -116,7 +140,7 @@ export function createEntry(block: Block, parent: BlockId | null, order: string,
   const entry = new Y.Map<unknown>();
   if (storesType) writeTypeAndAttrs(entry, block.type, block.attrs);
   const extra = readPeerAttrs(block.extra);
-  if (extra !== undefined) entry.set(field.extra, { ...extra });
+  if (extra !== undefined) entry.set(field.extra, toStoredFields(extra));
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);

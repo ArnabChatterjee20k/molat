@@ -29,13 +29,14 @@ import {
   segmentInlines,
   textRun,
   textsOf,
+  toStoredFields,
   writePosition,
   writeTextPlace,
   writeTypeAndAttrs,
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { isHighSurrogate, isLowSurrogate, wellFormed, wellFormedOperation } from "./peer-json.ts";
+import { isHighSurrogate, isLowSurrogate, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, createPlacer, textSortKeys, type Placement, type Placer, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
@@ -848,7 +849,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
         // The type shown for it was never stored (see isTypeUnseen): writing it would
         // outrank the peer's type that is still on its way.
-        if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, { ...(attrs ?? {}) });
+        if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
         else writeTypeAndAttrs(entry, type, attrs);
         typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
         return;
