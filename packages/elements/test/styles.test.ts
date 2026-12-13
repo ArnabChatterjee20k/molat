@@ -36,6 +36,15 @@ describe("styles.css", () => {
     for (const ms of css.matchAll(/(\d+)ms/g)) expect(Number(ms[1])).toBeLessThanOrEqual(300);
   });
 
+  test("the unknown-content notice never animates, and takes no space while empty", () => {
+    const notices = rules().filter(({ selector }) => selector.includes("molat-unknown-notice"));
+    expect(notices.length).toBeGreaterThan(0);
+    for (const { selector, body } of notices) expect(body, selector).not.toMatch(/\b(transition|animation)\s*:/);
+    const empty = notices.find(({ selector }) => selector === ".molat-unknown-notice:empty")!;
+    expect(empty.body).toMatch(/padding:\s*0/);
+    expect(empty.body).toMatch(/border:\s*0/);
+  });
+
   test("the slash menu never animates", () => {
     const slash = rules().find(({ selector }) => selector === ".molat-slash-menu-content")!;
     expect(slash.body).toMatch(/transition:\s*none/);

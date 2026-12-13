@@ -663,3 +663,22 @@ molat-toolbar .molat-bar {
 molat-editor {
   display: block;
 }
+
+/* Content the schema doesn't know: a quiet, static note above the text box. It never animates
+   (it appears on load, and a keyboard edit can change it). Empty, it takes no space but stays
+   in the page as a live region. */
+.molat-unknown-notice {
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-hover);
+  color: var(--molat-text-muted);
+  font: 13px/1.4 var(--molat-font);
+}
+
+.molat-unknown-notice:empty {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
