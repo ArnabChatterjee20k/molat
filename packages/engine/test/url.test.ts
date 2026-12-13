@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { decodeCharacterReferences, isSafeHref, isSafeImageUrl, isSafeLinkUrl, isSafeSrc } from "../src/index.ts";
 
 describe("isSafeLinkUrl", () => {
@@ -12,8 +13,10 @@ describe("isSafeLinkUrl", () => {
     "docs/intro",
     "#heading",
     "?q=1",
-    "//molat.dev/x",
     "path/with:colon",
+    "/docs//intro",
+    "docs\\intro",
+    "%5C%5Chost/x",
     "",
   ])("accepts %j", (url) => expect(isSafeLinkUrl(url)).toBe(true));
 
@@ -31,6 +34,72 @@ describe("isSafeLinkUrl", () => {
     "blob:https://molat.dev/1",
     "ftp://molat.dev",
   ])("refuses %j", (url) => expect(isSafeLinkUrl(url)).toBe(false));
+});
+
+// A scheme-less target that starts with two slashes or backslashes is a network path: a browser reads
+// "\\host" and "/\host" as "//host", another host. A stored target is either relative to the page or has
+// a scheme, so every mix of the two separators is refused, after dropping what the URL parser drops
+// (leading and trailing C0 controls and spaces, tabs and newlines anywhere). Percent-encoded
+// backslashes ("%5C%5Chost") are not decoded by the parser before it reads the separator, so they stay
+// a relative path and are accepted.
+const NETWORK_PATHS = [
+  "//host/x",
+  "//host",
+  "//",
+  "\\\\host\\share\\x.png",
+  "\\\\host",
+  "/\\host/x",
+  "\\/host/x",
+  " //host/x",
+  "\u0001\u0000 //host/x",
+  "\t\\\\host",
+  "/\t/host",
+  "\\\n/host",
+  "/\r\n\\host",
+];
+
+describe("network paths", () => {
+  it.each(NETWORK_PATHS)("refuses %j as a link and as an image", (url) => {
+    expect(isSafeLinkUrl(url)).toBe(false);
+    expect(isSafeImageUrl(url)).toBe(false);
+  });
+
+  it.each(["&#92;&#92;host/x", "&#x5c;&#x5C;host", "&bsol;&bsol;host", "&sol;&sol;host", "/&#92;host", "&#47;&#47;host/x", "&#9;//host", "/&Tab;/host", "&#32;//host"])(
+    "refuses %j once references are decoded",
+    (url) => {
+      expect(isSafeHref(url)).toBe(false);
+      expect(isSafeSrc(url)).toBe(false);
+    },
+  );
+
+  it.each(["/", "/a", "/a//b", "a//b", "\\a", "a\\\\b", "./\\host", "#//host", "?//host", "%2F%2Fhost", "%5C%5Chost", "%5c/host", "/%5Chost", "https://host//x", "&#47;a", "&#92;a"])(
+    "keeps %j: one separator, or one that is not first",
+    (url) => {
+      expect(isSafeLinkUrl(url)).toBe(true);
+      expect(isSafeImageUrl(url)).toBe(true);
+      expect(isSafeHref(url)).toBe(true);
+      expect(isSafeSrc(url)).toBe(true);
+    },
+  );
+
+  it("agrees with the WHATWG URL parser on where each form points", () => {
+    for (const url of NETWORK_PATHS.filter((u) => u !== "//") // "//" alone has no host: the parser throws) {
+      expect(new URL(url, "https://base.example/").host, JSON.stringify(url)).not.toBe("base.example");
+    }
+    for (const url of ["%5C%5Chost/x", "/%5Chost", "%2F%2Fhost", "a//b", "/a//b"]) {
+      expect(new URL(url, "https://base.example/").host, JSON.stringify(url)).toBe("base.example");
+    }
+  });
+
+  it("stays linear on a long run of separators and padding", () => {
+    for (const url of ["/\\".repeat(200_000), " ".repeat(400_000) + "//host", "\t".repeat(400_000) + "x"]) {
+      const started = performance.now();
+      isSafeLinkUrl(url);
+      isSafeImageUrl(url);
+      isSafeHref(url);
+      expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    }
+  });
 });
 
 describe("isSafeImageUrl", () => {
