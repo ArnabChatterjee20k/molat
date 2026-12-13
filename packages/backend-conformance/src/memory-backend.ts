@@ -150,7 +150,8 @@ export type Flaw =
   | "details-alternative-cap-ignored"
   | "details-bad-id-accepted"
   | "details-stored-before-checks"
-  | "details-reader-may-write";
+  | "details-reader-may-write"
+  | "details-skill-dropped";
 
 export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryBackend {
   return createFlawedMemoryBackend(options, undefined);
@@ -766,7 +767,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
           suggestion: suggestionId,
           ...(input.reason === undefined ? (has("details-put-merges") && before?.reason !== undefined ? { reason: before.reason } : {}) : { reason: input.reason }),
           alternatives: [...(input.alternatives ?? (has("details-put-merges") ? before?.alternatives : undefined) ?? [])],
-          ...(input.skill === undefined ? (has("details-put-merges") && before?.skill !== undefined ? { skill: before.skill } : {}) : { skill: input.skill }),
+          ...(input.skill === undefined || has("details-skill-dropped") ? (has("details-put-merges") && before?.skill !== undefined ? { skill: before.skill } : {}) : { skill: input.skill }),
           createdAt: clock.now(),
         };
         if (has("details-stored-before-checks")) details.set(suggestionId, stored);

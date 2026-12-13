@@ -87,6 +87,7 @@ const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
   ["no-access-as-unauthorized", "comments", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
   ["signed-out-as-forbidden", "comments", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
   ["details-ids-in-plain-object", "suggestions", "missing-details", 'get("constructor") without details returned'],
+  ["details-skill-dropped", "suggestions", "stores-details", "returned {"],
   ["details-missing-is-error", "suggestions", "missing-details", "without details should succeed here, but rejected with BackendError: no details for this suggestion"],
   ["details-put-merges", "suggestions", "put-replaces", "a second put without alternatives and skill kept"],
   ["details-shared-across-documents", "suggestions", "per-document", "details put in one document were returned for another"],
