@@ -829,6 +829,62 @@ describe("Room", () => {
     expect(replica.getText("body").toString()).toBe("one two");
   });
 
+  it("stores a delete of content the room doesn't have yet, and confirms the next one only once it is stored", async () => {
+    const { store, durable, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, createMetrics());
+    const editor = Object.assign(fakePeer("edit"), { wantsSavedCount: true });
+    room.join(editor);
+    const joined = editor.sent.length;
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "abc");
+    const insert = Y.encodeStateAsUpdate(source);
+    const local = new Y.Doc();
+    Y.applyUpdate(local, insert);
+    const deleteAt = (index: number) => {
+      const before = Y.encodeStateVector(local);
+      local.getText("body").delete(index, 1);
+      return Y.encodeStateAsUpdate(local, before);
+    };
+    // Two adjacent deletes of text the room doesn't have: Yjs merges them into one pending range of the same byte length.
+    room.receive(editor, updateMessage(deleteAt(2)));
+    await waitFor(() => writes.length === 1);
+    writes[0]!.settle(true);
+    await waitFor(() => received(editor, joined).includes("saved 1"));
+    room.receive(editor, updateMessage(deleteAt(1)));
+    room.receive(editor, stepOneMessage());
+    await waitFor(() => writes.length === 2);
+    // The second delete is being written, so it isn't confirmed yet.
+    expect(received(editor, joined)).not.toContain("saved 2");
+    expect(received(editor, joined).filter((type) => type === "sync 1")).toHaveLength(0);
+    writes[1]!.settle(true);
+    await waitFor(() => received(editor, joined).includes("saved 2") && received(editor, joined).includes("sync 1"));
+    // After a crash, replaying what was stored and then the missing text leaves only "a".
+    const replica = new Y.Doc();
+    for (const update of (await durable.load("doc")).updates) Y.applyUpdate(replica, update);
+    Y.applyUpdate(replica, insert);
+    expect(replica.getText("body").toString()).toBe("a");
+  });
+
+  it("keeps an update Yjs can't integrate yet through a compaction and a reload, and completes it when the missing part arrives", async () => {
+    const store = createMemoryStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "one");
+    const first = Y.encodeStateAsUpdate(local);
+    const afterFirst = Y.encodeStateVector(local);
+    local.getText("body").insert(3, " two");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, afterFirst)));
+    await room.flush();
+    expect(store.snapshotsWritten).toBe(1);
+    expect(store.documents.get("doc")!.updates).toHaveLength(0);
+    const reloaded = await Room.load("doc", store, options, createMetrics());
+    expect(reloaded.doc.getText("body").toString()).toBe("");
+    Y.applyUpdate(reloaded.doc, first);
+    expect(reloaded.doc.getText("body").toString()).toBe("one two");
+  });
+
   it("does not send a saved count for a corrupt update before closing the connection", async () => {
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const editor = Object.assign(fakePeer("edit"), { wantsSavedCount: true });
