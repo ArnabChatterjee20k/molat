@@ -194,7 +194,7 @@ describe("a text range across a block of unknown type", () => {
   });
 });
 
-describe("no command over a text range removes or changes an unknown block", () => {
+describe("no command over a text range removes or changes an unknown block or unknown atom", () => {
   // Top-level shapes: a paragraph, an unknown block, a quote holding paragraphs and an unknown block, an unknown block holding a quote, tables (with and without an unknown block in a cell) and a list with an unknown block in an item.
   const shape = (kind: number, n: number): Block => {
     switch (kind) {
@@ -210,6 +210,10 @@ describe("no command over a text range removes or changes an unknown block", () 
         return table(`t${n}`, [p(`tbp${n}`, "known")]);
       case 6:
         return { id: `l${n}`, type: "bullet_list", children: [{ id: `i${n}`, type: "list_item", children: [p(`la${n}`, "item"), callout(`x${n}`)] }, { id: `j${n}`, type: "list_item", children: [p(`lb${n}`, "next")] }] };
+      case 8:
+        return { id: `a${n}`, type: "paragraph", content: [{ text: "ab" }, { type: "poll_v9", attrs: { n } }, { text: "cd" }, { type: "poll_v9", attrs: { n: n + 100 } }] };
+      case 9:
+        return { id: `qq${n}`, type: "blockquote", children: [p(`qx${n}`, "alpha"), { id: `ay${n}`, type: "paragraph", content: [{ type: "poll_v9", attrs: { n } }, { text: "beta" }] }, p(`qz${n}`, "gamma")] };
       default:
         return { id: `o${n}`, type: "panel_v9", children: [{ id: `i${n}`, type: "blockquote", children: [p(`ip${n}`, "deep")] }] };
     }
@@ -220,6 +224,23 @@ describe("no command over a text range removes or changes an unknown block", () 
       else outermostUnknown(b.children ?? [], out);
     }
     return out;
+  };
+  /** Every inline atom of an unknown type, in document order, outside blocks of unknown type (those are compared whole). */
+  const unknownAtoms = (blocks: readonly Block[], out: unknown[] = []): unknown[] => {
+    for (const b of blocks) {
+      if (b.type.endsWith("_v9")) continue;
+      for (const inline of b.content ?? []) if (!("text" in inline) && inline.type.endsWith("_v9")) out.push(inline);
+      unknownAtoms(b.children ?? [], out);
+    }
+    return out;
+  };
+  const block = (blocks: readonly Block[], id: string): Block | undefined => {
+    for (const b of blocks) {
+      if (b.id === id) return b;
+      const inner = block(b.children ?? [], id);
+      if (inner) return inner;
+    }
+    return undefined;
   };
   const editableTexts = (blocks: readonly Block[], out: Block[] = []): Block[] => {
     for (const b of blocks) {
@@ -232,18 +253,30 @@ describe("no command over a text range removes or changes an unknown block", () 
 
   it("keeps every unknown block exactly, whatever the range and command", () => {
     fc.assert(
-      fc.property(fc.array(fc.integer({ min: 0, max: 7 }), { minLength: 1, maxLength: 6 }), fc.nat(), fc.nat(), fc.nat(), fc.nat(), fc.nat(), (kinds, a, b, x, y, c) => {
+      fc.property(fc.array(fc.integer({ min: 0, max: 9 }), { minLength: 1, maxLength: 6 }), fc.nat(), fc.nat(), fc.nat(), fc.nat(), fc.nat(), (kinds, a, b, x, y, c) => {
         const doc = { blocks: kinds.map((kind, n) => shape(kind, n)) };
         const texts = editableTexts(doc.blocks);
         if (texts.length === 0) return;
         const first = texts[a % texts.length]!;
         const second = texts[b % texts.length]!;
-        const lengthOf = (t: Block) => textOf(t).length;
+        const lengthOf = (t: Block) => (t.content ?? []).reduce((n, inline) => n + ("text" in inline ? inline.text.length : 1), 0);
         const editor = createEditor({ doc, selection: range(point(first.id, x % (lengthOf(first) + 1)), point(second.id, y % (lengthOf(second) + 1))) });
         const before = structuredClone(outermostUnknown(doc.blocks));
         const [name, args] = commands[c % commands.length]!;
+        const atomsBefore = structuredClone(unknownAtoms(doc.blocks));
+        // The one explicit removal: a selection that is exactly one atom, with Backspace or Delete.
+        const selection = editor.selection as Extract<Selection, { kind: "text" }>;
+        const isExactAtom =
+          selection.anchor.blockId === selection.head.blockId &&
+          Math.abs(selection.anchor.offset - selection.head.offset) === 1 &&
+          (name === "deleteBackward" || name === "deleteForward" || name === "deleteSelection") &&
+          (block(doc.blocks, first.id)?.content ?? []).some((inline, i, all) => {
+            const start = all.slice(0, i).reduce((n, other) => n + ("text" in other ? other.text.length : 1), 0);
+            return !("text" in inline) && start === Math.min(selection.anchor.offset, selection.head.offset);
+          });
         const result = editor.run(name, args);
         expect(outermostUnknown(editor.doc.blocks)).toEqual(before);
+        if (!isExactAtom) expect(unknownAtoms(editor.doc.blocks)).toEqual(atomsBefore);
         expect(tableProblems(editor.doc.blocks)).toEqual([]);
         if (result.ok && JSON.stringify(editor.doc) !== JSON.stringify(doc)) {
           expect(editor.run("undo").ok).toBe(true);
