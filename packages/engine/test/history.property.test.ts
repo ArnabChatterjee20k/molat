@@ -337,6 +337,8 @@ describe("diagnose #512", () => {
       "emptyJoin+precise": { ...off, emptyJoin: true, mirrorWaitingSplit: "precise" },
       "neverJoin+precise": { ...off, neverJoin: true, mirrorWaitingSplit: "precise" },
       "neverJoin+precise+splitMoves": { ...off, neverJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: true },
+      "emptyJoin+precise+splitMoves": { ...off, emptyJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: true },
+      "neverJoin+splitMoves": { ...off, neverJoin: true, mirrorSplitMoves: true },
     };
     const saved = { ...rebaseExperiment };
     const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split("\n")[0]!.slice(0, 160);
@@ -383,7 +385,7 @@ describe("diagnose #512", () => {
         lines.push(`property: ${failures.length} of 4000 fail`);
         failures.sort((a, b) => a.steps - b.steps);
         for (const f of failures.slice(0, 12)) lines.push(`    (${f.seed}, ${f.steps}) auto: ${f.message} | mapped: ${f.mapped ?? "ok"}`);
-        if (name === "neverJoin+precise") {
+        if (name === "neverJoin+precise+splitMoves") {
           for (const f of failures.slice(0, 10)) {
             const trace: string[] = [];
             fails(() => checkUndoPerActor(f.seed, f.steps, "wide", "later", trace));

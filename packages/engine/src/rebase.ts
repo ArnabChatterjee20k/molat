@@ -63,7 +63,7 @@ function canKeep(link: ChainLink): boolean {
 let workLeft = Infinity;
 
 // TEMPORARY (#512 diagnosis, removed before review): switches for the fixes under test.
-export const rebaseExperiment: { emptyJoin: boolean; neverJoin: boolean; mirrorWaitingSplit: false | "past" | "both" | "precise"; mirrorSplitMoves: boolean } = { emptyJoin: true, neverJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: false };
+export const rebaseExperiment: { emptyJoin: boolean; neverJoin: boolean; mirrorWaitingSplit: false | "past" | "both" | "precise"; mirrorSplitMoves: boolean } = { emptyJoin: true, neverJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: true };
 
 /** Thrown, and caught by `withReplayLimits`, when a replay runs out of work. */
 class WorkExhausted extends Error {}
