@@ -583,7 +583,10 @@ function connectionFilter(body: string): ConnectionFilter | null {
 /** `/admin/documents/<id>/restore-points` or `/admin/documents/<id>/restore`. */
 const restorePath = /^\/admin\/documents\/([^/]+)\/(restore-points|restore)$/;
 
-/** The body of a restore request: `{"version": number, "requestedBy"?: string}`. Null otherwise. */
+/**
+ * The body of a restore request: `{"version": number, "requestedBy"?: string}`. Null otherwise. `requestedBy` is the name
+ * the caller claims: it is not verified (anyone with the admin token can send any name) until real auth (#65).
+ */
 function restoreRequest(body: string): { version: number; requestedBy: string | null } | null {
   let parsed: unknown;
   try {

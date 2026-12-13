@@ -22,7 +22,10 @@ export interface RestorePoint {
 export interface RestoreRecord {
   /** The restore point the document was brought back to. */
   version: number;
-  /** Who asked for it, as the caller named them; null when not named. */
+  /**
+   * Who asked for it, as the caller claims: free text from the request, not verified (anyone with the admin token can
+   * put any name). Null when not named. Stays unverified until real auth (#65).
+   */
   requestedBy: string | null;
 }
 
