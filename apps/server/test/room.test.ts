@@ -753,20 +753,120 @@ describe("Room", () => {
     expect(replica.getText("body").toString()).toBe("first");
   });
 
-  it("closes a connection that has more sync requests waiting for the store than the per-connection limit", async () => {
+  it("keeps a connection that sends a sync request every 100 ms through a long storage stall, and replies to each once stored", async () => {
+    const { store, writes } = gatedStore();
+    const metrics = createMetrics();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const joined = editor.sent.length;
+    room.receive(editor, updateMessage(textEdit("a")));
+    // Replaced requests cost no memory, so a typing client's steady stream is not a reason to close it.
+    for (let request = 0; request < 300; request++) room.receive(editor, stepOneMessage());
+    expect(editor.closedWith).toBeNull();
+    expect(metrics.limitsHit.get("held-replies")).toBeUndefined();
+    await tick();
+    writes[0]?.settle(true);
+    await waitFor(() => received(editor, joined).filter((type) => type === "sync 1").length === 300);
+  });
+
+  it("counts a peer's many replaced requests once against the room's limit of held sync requests", async () => {
+    const { store, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000, maxHeldReplies: 3 }, createMetrics());
+    const editors = ["alice", "bob", "carol"].map((actor) => fakePeer("edit", actor));
+    for (const editor of editors) room.join(editor);
+    for (const editor of editors) {
+      room.receive(editor, updateMessage(textEdit(editor.authorization.actor)));
+      for (let request = 0; request < 100; request++) room.receive(editor, stepOneMessage());
+    }
+    expect(editors.map((editor) => editor.closedWith)).toEqual([null, null, null]);
+    await tick();
+    writes[0]?.settle(true);
+  });
+
+  it("closes a connection whose replaced requests pile up without bound", async () => {
     const { store, writes } = gatedStore();
     const metrics = createMetrics();
     const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, metrics);
     const editor = fakePeer("edit");
     room.join(editor);
     room.receive(editor, updateMessage(textEdit("a")));
-    for (let request = 0; request < 64; request++) room.receive(editor, stepOneMessage());
-    expect(editor.closedWith).toBeNull();
-    room.receive(editor, stepOneMessage());
+    for (let request = 0; request < 100_000 && editor.closedWith === null; request++) room.receive(editor, stepOneMessage());
     expect(editor.closedWith?.code).toBe(closeCode.rateLimited);
     expect(metrics.limitsHit.get("held-replies")).toBe(1);
     await tick();
     writes[0]?.settle(true);
+  });
+
+  it("keeps an update Yjs can't integrate yet unconfirmed until its missing part arrives and both are stored", async () => {
+    const { store, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, createMetrics());
+    const editor = Object.assign(fakePeer("edit"), { wantsSavedCount: true });
+    room.join(editor);
+    const joined = editor.sent.length;
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "one");
+    const first = Y.encodeStateAsUpdate(local);
+    const afterFirst = Y.encodeStateVector(local);
+    local.getText("body").insert(3, " two");
+    const second = Y.encodeStateAsUpdate(local, afterFirst);
+    // The second update starts after clocks the room doesn't have: Yjs keeps it aside, and nothing is queued for storage.
+    room.receive(editor, updateMessage(second));
+    room.receive(editor, stepOneMessage());
+    await tick();
+    await tick();
+    expect(room.doc.getText("body").toString()).toBe("");
+    expect(writes).toHaveLength(0);
+    expect(received(editor, joined)).toEqual([]);
+    // The missing part arrives: both integrate, are stored, and only then are confirmed.
+    room.receive(editor, updateMessage(first));
+    await tick();
+    expect(room.doc.getText("body").toString()).toBe("one two");
+    expect(received(editor, joined)).toEqual([]);
+    await waitFor(() => writes.length === 1);
+    writes[0]!.settle(true);
+    await waitFor(() => received(editor, joined).includes("saved 2") && received(editor, joined).includes("sync 1"));
+    expect(received(editor, joined).filter((type) => type.startsWith("saved"))).toEqual(["saved 2"]);
+  });
+
+  it("does not send a saved count for a corrupt update before closing the connection", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = Object.assign(fakePeer("edit"), { wantsSavedCount: true });
+    room.join(editor);
+    const joined = editor.sent.length;
+    room.receive(editor, updateMessage(new Uint8Array([200, 1])));
+    expect(editor.closedWith?.code).toBe(closeCode.malformedMessage);
+    expect(received(editor, joined)).toEqual([]);
+  });
+
+  it("keeps saved counts rising and ends at the total when more updates wait than the list holds", async () => {
+    const { store, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 100_000 }, createMetrics());
+    const editor = Object.assign(fakePeer("edit"), { wantsSavedCount: true });
+    room.join(editor);
+    const joined = editor.sent.length;
+    const local = new Y.Doc();
+    const type = () => {
+      const before = Y.encodeStateVector(local);
+      local.getText("body").insert(local.getText("body").length, "x");
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    };
+    type();
+    await tick();
+    expect(writes).toHaveLength(1);
+    for (let update = 1; update < 300; update++) type();
+    writes[0]!.settle(true);
+    await waitFor(() => received(editor, joined).includes("saved 1"));
+    void room.flush().catch(() => {});
+    await waitFor(() => writes.length === 2);
+    writes[1]!.settle(true);
+    await waitFor(() => received(editor, joined).includes("saved 300"));
+    const counts = received(editor, joined)
+      .filter((message) => message.startsWith("saved"))
+      .map((message) => Number(message.slice(6)));
+    expect(counts).toEqual([...counts].sort((a, b) => a - b));
+    expect(new Set(counts).size).toBe(counts.length);
+    expect(counts.at(-1)).toBe(300);
   });
 
   it("closes the connection that would take the room past its limit of held sync requests, and answers the others once stored", async () => {
