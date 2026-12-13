@@ -438,6 +438,17 @@ describe("undo per actor", () => {
       expect(render(state.doc)).toBe("<p>xa</p><p>Zbcy</p>");
       for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, time + 1000)).toEqual(["<p>x</p><p>Zy</p>"]);
     });
+
+    it("keeps the agent's redone text after another writer removed the start of the user's typing (#519)", () => {
+      // Bob removes "a" for good, so the piece before "Z" is empty when the agent undoes and redoes "Z".
+      const bob: Actor = { kind: "user", id: "bob" };
+      let state = typedWithAgentZ();
+      state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "b1", offset: 1, length: 1 }], actor: bob }, { time: 1500 })).state;
+      state = must(undo(state, agent, { time: 2000 })).state;
+      state = must(redo(state, agent, { time: 3000 })).state;
+      expect(render(state.doc)).toBe("<p>xZbcy</p>");
+      for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, 4000)).toEqual(["<p>xZy</p>"]);
+    });
   });
 
   it("drops the user's step when the agent removed its block", () => {
