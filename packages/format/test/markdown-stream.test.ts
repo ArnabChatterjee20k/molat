@@ -12,8 +12,11 @@ const spec = defaultSchemaSpec;
 /** Blocks with their ids left out, since a stream makes its own. */
 function withoutIds(blocks: readonly Block[]): unknown[] {
   return blocks.map((block) => {
-    const { id: _id, children, ...rest } = block;
-    return children ? { ...rest, children: withoutIds(children) } : rest;
+    const { id: _id, children, attrs, ...rest } = block;
+    // A cell's column is the id of a column, so it goes with the ids.
+    const { column: _column, ...otherAttrs } = attrs ?? {};
+    const kept = Object.keys(otherAttrs).length ? { attrs: otherAttrs } : {};
+    return children ? { ...rest, ...kept, children: withoutIds(children) } : { ...rest, ...kept };
   });
 }
 

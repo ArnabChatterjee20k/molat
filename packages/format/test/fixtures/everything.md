@@ -35,14 +35,16 @@ return a;
 
 <img src="b.png" alt="Sized" width="320" height="200"> <!-- b:xv -->
 
-| Name <!-- b:x1b/x10/xx/xw --> | Role <!-- b:xz/xy --> |
+<!-- b:x1d -->
+<!-- cols:x1b x1c -->
+| Name <!-- b:x10/xx/xw --> | Role <!-- b:xz/xy --> |
 | --- | --- |
 | Ann <!-- b:x15/x12/x11 --> | Editor <!-- b:x14/x13 --> |
 | Bob <!-- b:x1a/x17/x16 --> | <p></p> <!-- b:x19/x18 --> |
 
-<!-- block:callout b:x1d {"tone":"warning"} -->
-Heads up <!-- b:x1c -->
+<!-- block:callout b:x1f {"tone":"warning"} -->
+Heads up <!-- b:x1e -->
 
 <!-- /block:callout -->
 
-<!-- block:embed b:x1e {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
+<!-- block:embed b:x1g {"url":"https://example.com/v?a=1&b=--\u003e"} /-->
