@@ -121,6 +121,7 @@ describe("undo per actor (property)", () => {
     [565026580, 21], // undo_conflict
     [2130617626, 27], // agent text lost
   ])("seed %i, %i steps, wide user edits (#193)", (seed, steps) => checkUndoPerActor(seed, steps));
+  it.each([[-1447817203, 30]])("seed %i, %i steps, wide user edits (#252)", (seed, steps) => checkUndoPerActor(seed, steps));
 });
 
 describe("history performance", () => {
