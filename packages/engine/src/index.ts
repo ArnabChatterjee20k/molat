@@ -32,7 +32,7 @@ export type { History, HistoryStep } from "./history.ts";
 
 // Commands and the headless editor.
 export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
-export type { CommandArgs, CommandName } from "./commands.ts";
+export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
 // Comments and suggestions.
 export { COMMENT_MARK, DELETION_MARK, findCommentThreads, findSuggestions, INSERTION_MARK, isAuthor, isReviewId, MAX_AUTHOR_FIELD_LENGTH, MAX_REVIEW_ID_LENGTH } from "./review.ts";
 export type { AnchoredThread, Suggestion, TextRange } from "./review.ts";
@@ -42,6 +42,10 @@ export type { Editor, EditorOptions } from "./editor.ts";
 export { ATTRS_CHANGE_EVENT, defineBlock, isCustomElementName, isJsonValue, schemaWithBlocks, textFormOf } from "./custom-block.ts";
 export { fail, ok } from "./result.ts";
 export type { BlockCommand, BlockCommandContext, BlockMenuEntry, BlockMenuInput, BlockDefinition, BlockDefinitionInput, BlockEdit } from "./custom-block.ts";
-export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING } from "./json.ts";
+export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, nestingProblem } from "./json.ts";
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
+// Tables.
+export { isTableCellType, isTableStructureType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
+export type { GridCell, TableGrid, TableProblem } from "./table.ts";
+export { MAX_COLUMN_WIDTH, MAX_INSERTED_TABLE_CELLS, MAX_MERGED_BLOCKS, MAX_REPAIRED_BLOCKS, repairTables } from "./table-commands.ts";

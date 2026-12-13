@@ -244,6 +244,7 @@ describe("commands (property)", () => {
     rejectSuggestions: (r) => ({ suggestions: [r.pick(["s1", "s2", "s3"]), r.pick(["s1", "s2", "s3"])] }),
     addComment: (r) => ({ thread: r.pick(["t1", "t2"]) }),
     removeComment: (r) => ({ thread: r.pick(["t1", "t2"]) }),
+    setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
   };
 
   /** The start doc with suggestions s1 (a replacement), s2 and s3, and comment t1, on its text. */
