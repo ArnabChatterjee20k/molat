@@ -119,6 +119,17 @@ function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean 
   return false;
 }
 
+/** The outermost block of unknown type that holds `id` (or is it), or null when `id` is in content the schema knows. */
+export function outermostUnknownBlock(view: DocView, schema: Schema, id: BlockId): BlockId | null {
+  let found: BlockId | null = null;
+  for (let current: BlockId | null = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
+    const block = blockOf(view, current);
+    if (!block) break;
+    if (!schema.blocks.has(block.type)) found = current;
+  }
+  return found;
+}
+
 function readOnly(blockId: BlockId): MolatError {
   return {
     code: "read_only_content",

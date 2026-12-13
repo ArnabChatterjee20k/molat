@@ -5,18 +5,18 @@ import { blockHash, topLevelHash } from "./block-hash.ts";
 import { createBlockId } from "./block-id.ts";
 import type { Schema } from "./create-schema.ts";
 import { defaultSchema } from "./default-schema.ts";
-import { entryOf, findBlock } from "./doc-index.ts";
+import { blockOf, entryOf, findBlock, firstTextIn, nextTextBlock, previousTextBlock } from "./doc-index.ts";
 import { createHistory, recordHistory } from "./history.ts";
 import type { History, HistoryMode } from "./history.ts";
-import { normalizeContent } from "./inline.ts";
-import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
+import { contentLength, normalizeContent } from "./inline.ts";
+import type { Actor, Block, BlockId, Doc, Mark, Point, Selection } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
-import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
+import { caret, checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateReadableDoc } from "./validate.ts";
-import { checkLocalOperation, unknownNamesOf } from "./unknown.ts";
+import { checkLocalOperation, outermostUnknownBlock, unknownNamesOf } from "./unknown.ts";
 
 /** Everything an editor knows at one moment. Immutable: applying a transaction returns a new state. */
 export interface EditorState {
@@ -214,9 +214,51 @@ export interface FinishOptions extends ApplyOptions {
   readonly transaction?: Omit<Transaction, "ops">;
 }
 
+/** The nearest text block before (or after) `id` that is not inside content the schema doesn't know. */
+function editableTextNear(run: OperationRun, id: BlockId, side: "before" | "after"): Block | undefined {
+  let text = side === "before" ? previousTextBlock(run.view, id) : nextTextBlock(run.view, id);
+  while (text) {
+    const unknown = outermostUnknownBlock(run.view, run.schema, text.id);
+    if (unknown === null) return text;
+    text = side === "before" ? previousTextBlock(run.view, unknown) : nextTextBlock(run.view, unknown);
+  }
+  return undefined;
+}
+
+/**
+ * After a transaction that removed blocks, the caret may have moved into content the schema
+ * doesn't know, which is read-only: it moves to the nearest editable text instead (before, else
+ * after), or, when none is left, the nearest unknown block is selected whole. A caret that lost
+ * its block with no text left anywhere gets a new empty paragraph to sit in.
+ */
+function repairSelectionAfterRemoval(draft: Draft): void {
+  const { run, state } = draft;
+  const removal = run.applied.find((applied) => applied.op.type === "remove_block");
+  if (!removal) return;
+  const selection = draft.selection;
+  if (selection === null) {
+    if (state.selection.kind !== "text") return;
+    if (run.view.doc.blocks.some((block) => firstTextIn(block))) return;
+    const removedFrom = removal.op.type === "remove_block" ? removal.op.removed : undefined;
+    const top = removedFrom?.parentId === null ? removedFrom.index : run.view.doc.blocks.length;
+    const id = createBlockId((candidate) => !!blockOf(run.view, candidate));
+    const inserted = addOperation(draft, { type: "insert_block", parentId: null, index: Math.min(top, run.view.doc.blocks.length), block: { id, type: state.schema.defaultBlock, content: [] } });
+    if (inserted.ok) draft.selection = caret({ blockId: id, offset: 0 });
+    return;
+  }
+  if (selection.kind !== "text" || selectionsEqual(selection, state.selection)) return;
+  const unknown = [selection.head, selection.anchor].map((point) => outermostUnknownBlock(run.view, run.schema, point.blockId)).find((id) => id !== null);
+  if (unknown === undefined || unknown === null) return;
+  const before = editableTextNear(run, unknown, "before");
+  const after = before ? undefined : editableTextNear(run, unknown, "after");
+  const point: Point | null = before ? { blockId: before.id, offset: before.content ? contentLength(before.content) : 0 } : after ? { blockId: after.id, offset: 0 } : null;
+  draft.selection = point ? caret(point) : { kind: "blocks", blockIds: [unknown] };
+}
+
 /** Checks the draft against the schema and turns it into the next state. */
 export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<AppliedTransaction> {
   const { state, run } = draft;
+  if (!options.mirrors && !options.preferredSelection) repairSelectionAfterRemoval(draft);
   const doc = run.view.doc;
   const touchedError = checkTouched(state.schema, run.view, run.touched);
   if (touchedError) return { ok: false, error: touchedError };
