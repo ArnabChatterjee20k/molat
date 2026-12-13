@@ -7,7 +7,7 @@ import type { Actor } from "@molat/engine";
  * - `editor`: signed in, may read and write;
  * - `reader`: signed in, may read only;
  * - `outsider`: signed in with valid credentials, but no access to the document. Expects `forbidden` (or
- *   `not-found`, for a backend that doesn't reveal whether a document exists);
+ *   `not-found`, for a backend that doesn't reveal whether a document exists; its `DocumentStore.load` may return null instead);
  * - `signed-out`: no credentials, or invalid or expired ones. Expects `unauthorized`.
  */
 export type Role = "editor" | "reader" | "outsider" | "signed-out";

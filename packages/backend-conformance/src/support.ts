@@ -120,7 +120,10 @@ export class Replica {
   extraLiveArguments = 0;
   private unsubscribe: (() => void) | undefined;
 
-  constructor(readonly channel: UpdateChannel) {
+  readonly channel: UpdateChannel;
+
+  constructor(channel: UpdateChannel) {
+    this.channel = channel;
     this.doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin !== fromBackend) this.made.push(update);
     });

@@ -1,4 +1,5 @@
 export { mountView, type EditorView, type InputMode, type ViewOptions } from "./view.ts";
+export { renderReadOnly, type ReadOnlyBlocks, type ReadOnlyBlocksOptions } from "./read-only.ts";
 export {
   defaultAtomRenderers,
   defaultBlockRenderers,
@@ -8,6 +9,8 @@ export {
   type BlockView,
   type MarkRenderer,
 } from "./render.ts";
+export { UNKNOWN_BLOCK_ATTR } from "./render.ts";
+export type { CustomBlockElement } from "./custom-blocks.ts";
 export type { DOMPosition } from "./selection.ts";
 export {
   blockCommandRule,
