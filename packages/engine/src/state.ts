@@ -11,7 +11,7 @@ import { normalizeContent } from "./inline.ts";
 import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
-import { isTooDeep, MAX_NESTING } from "./json.ts";
+import { isPlainObject, isTooDeep, MAX_NESTING } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateDoc } from "./validate.ts";
@@ -54,11 +54,11 @@ function isObjectOrAbsent(value: unknown): boolean {
 
 /**
  * Whether an inline (and its marks) can be normalized: a { text } run or { type } atom, marks a
- * list of { type } objects, and attrs and extra objects when present. Anything else is left as it
- * is for validateDoc to report.
+ * list of { type } objects, all plain objects (the same rule validateDoc applies), and attrs and
+ * extra objects when present. Anything else is left as it is for validateDoc to report.
  */
 function isInlineShaped(inline: unknown): boolean {
-  if (typeof inline !== "object" || inline === null || Array.isArray(inline)) return false;
+  if (!isPlainObject(inline)) return false;
   const { text, type, marks, attrs, extra } = inline as { text?: unknown; type?: unknown; marks?: unknown; attrs?: unknown; extra?: unknown };
   if (typeof text !== "string" && typeof type !== "string") return false;
   if (!isObjectOrAbsent(attrs) || !isObjectOrAbsent(extra)) return false;
@@ -72,7 +72,7 @@ function isListOf(list: readonly unknown[], passes: (item: unknown) => boolean):
 }
 
 function isMarkShaped(mark: unknown): boolean {
-  if (typeof mark !== "object" || mark === null || Array.isArray(mark)) return false;
+  if (!isPlainObject(mark)) return false;
   const { type, attrs, extra } = mark as { type?: unknown; attrs?: unknown; extra?: unknown };
   return typeof type === "string" && isObjectOrAbsent(attrs) && isObjectOrAbsent(extra);
 }
