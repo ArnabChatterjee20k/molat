@@ -642,6 +642,22 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
     expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src: "https://example.com/cat.png" });
   });
 
+  test("Image removes the typed \"/img\" with the insert, so one undo brings both back; a refused link leaves it", async () => {
+    const { editor, menu, type, submit } = await mountWithEngine("Plan");
+    await type(" /img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan /img");
+    await submit("javascript&#58;alert(1)");
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan /img");
+    await submit("example.com/cat.png");
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "image", "paragraph"]);
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan ");
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan /img");
+  });
+
   test.each([
     ["images/cat.png", "images/cat.png"],
     ["cat.png", "cat.png"],
