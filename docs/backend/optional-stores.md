@@ -87,6 +87,28 @@ Rules:
 - Over your size limit, reject with `too-large`.
 - On your backend, the file's bytes, type and name are untrusted. Check the type from the bytes, cap the size, and don't serve uploads from your app's own origin.
 
+### In the editor
+
+Set `assets` and `documentId` on `<molat-editor>`, once. A `<molat-slash-menu>` pointed at that editor reads them: the Image popover then offers a file, and an image pasted into the editor is uploaded and inserted.
+
+```ts
+editor.assets = backend.assets;
+editor.documentId = "doc-1";
+```
+
+Both are plain properties (set again, or `null`, at any time). Setting `assets` or `documentId` on the `<molat-slash-menu>` itself wins over the editor's.
+
+### With molat-server
+
+`createMolatBackend` returns an `assets` store, and `createMolatAssetStore({ url, identity })` from `@molat/backend-molat` makes one on its own. It talks to the server's upload endpoint:
+
+- `POST /assets/<documentId>` with `Authorization: Bearer <token>` and the image bytes as the body. The token needs `edit` access to the document. Answers `201 {"url": "/assets/<documentId>/<name>"}`; the store returns that address made absolute on the server's origin.
+- `GET /assets/<documentId>/<name>` serves it back. An `<img>` can't send a token, so the 128-bit random `<name>` is what grants reading: treat the address as a secret link. The response carries `Content-Type` from the bytes sniffed at upload, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline; filename="<name>"` and a sandboxing `Content-Security-Policy`.
+- Only PNG, JPEG, GIF, WebP and AVIF are taken, checked by their first bytes (`415` otherwise; SVG is refused). The name and content type the client gives are ignored.
+- The size cap is `MOLAT_ASSETS_MAX_BYTES` (default 10 MiB). A declared length over it is refused with `413` before any of the body is read, and a body that grows past it is cut off. A body that takes longer than 30 s is refused with `408`.
+- Uploads are limited per actor (`429`) and in number at once (`503`). Images are stored in the server's S3 bucket under `assets/`. `MOLAT_ASSETS=off` removes both routes. Embedding the server yourself, pass `assets: { storage }` to `createCollabServer`.
+- Serve the server from an origin of its own, not your app's.
+
 ## UnfurlService
 
 ```ts

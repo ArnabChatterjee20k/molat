@@ -3,6 +3,7 @@
 import type { CommentStore } from "@molat/backend";
 import type { Doc, EditorController, Schema } from "@molat/engine";
 import type { ViewOptions } from "@molat/view";
+import type { ImageUploader } from "../image-upload.ts";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatCommentPanel } from "../comment-panel.ts";
 import type { MolatCommentPopover } from "../comment-popover.ts";
@@ -24,6 +25,10 @@ export interface MolatEditorProps {
   /** Read when the view mounts. */
   viewOptions?: ViewOptions;
   docChangeDelay?: number;
+  /** Where image files are uploaded (a backend's `assets`). The slash menu for this editor then offers a file and uploads pasted images. */
+  assets?: ImageUploader | null;
+  /** The document's id, passed to `assets` with each upload. */
+  documentId?: string | null;
   "doc-change-delay"?: number | string;
 }
 
@@ -49,6 +54,9 @@ export interface CommentsProps extends ChromeProps {
 export interface SlashMenuProps extends ChromeProps {
   /** The element people type in, or its id. */
   surface?: HTMLElement | string | null;
+  /** Wins over the `assets` of the `<molat-editor>` the menu is pointed at. */
+  assets?: ImageUploader | null;
+  documentId?: string | null;
 }
 
 /** Each tag with its element class, properties and events. */
