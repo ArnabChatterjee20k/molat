@@ -12,7 +12,7 @@ import { readColumnsComment, readIdComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark } from "./dense.ts";
 import { withLinearEdits } from "./linear-edits.ts";
-import { checkMarkdownWork, defaultMaxWork, markdownWork } from "./work.ts";
+import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { mergeData } from "./merge-data.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
@@ -41,7 +41,7 @@ function parse(text: string) {
 export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideTags = true, maxWork = defaultMaxWork): Draft[] {
   checkLineNesting(input);
   const { text, tags } = escapeDenseMarkdown(input, false, setAsideTags);
-  checkMarkdownWork(text, maxWork);
+  checkMarkdownWork(text, maxWork, input);
   const root = parse(text);
   if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
   const definitions = new Map<string, Definition>();
@@ -60,7 +60,7 @@ export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideT
  */
 export function markdownWorkOf(markdown: string): number {
   checkLineNesting(markdown);
-  return markdownWork(escapeDenseMarkdown(markdown, false, true).text);
+  return markdownWork(escapeDenseMarkdown(markdown, false, true).text) + tagWork(markdown);
 }
 
 /** The inline content of one line of Markdown, without schema checks. Used to check the writer. */

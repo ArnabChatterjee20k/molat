@@ -14,6 +14,7 @@ const blockStartCost = 30;
 const prefixCost = 5;
 const delimiterCost = 8;
 const characterCost = 0.1;
+const tagCost = 4;
 
 /** Characters that start or end inline constructs (emphasis, links, images, code, tags, tables, escapes). */
 const isDelimiter = (code: number): boolean =>
@@ -69,10 +70,20 @@ export function markdownWork(text: string): number {
   return lines * lineCost + blockStarts * blockStartCost + prefixes * prefixCost + delimiters * delimiterCost + text.length * characterCost;
 }
 
+/**
+ * The work of the inline tags `escapeDenseMarkdown` sets aside before micromark runs (`<b>`, `</b>`,
+ * `<span ...>`): the reader still tracks each one, so each `<` of the original text costs a little.
+ */
+export function tagWork(original: string): number {
+  let count = 0;
+  for (let at = original.indexOf("<"); at !== -1; at = original.indexOf("<", at + 1)) count++;
+  return count * tagCost;
+}
+
 /** Stops the read with `too_large` when `text` is more parsing work than `maxWork` allows. */
-export function checkMarkdownWork(text: string, maxWork: number): void {
+export function checkMarkdownWork(text: string, maxWork: number, original = ""): void {
   if (maxWork === Number.POSITIVE_INFINITY) return;
-  const work = markdownWork(text);
+  const work = markdownWork(text) + tagWork(original);
   if (work <= maxWork) return;
   throw new ReadFailure({
     code: "too_large",
