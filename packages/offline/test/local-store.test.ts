@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { batchUnderLimit } from "../src/update-batches.ts";
 import { clearLocalCopy, defaultMaxRecordBytes, LocalStore, LocalStoreError } from "../src/local-store.ts";
 
 let databaseCount = 0;
@@ -208,6 +209,105 @@ describe("LocalStore", () => {
     expect(oversized).toEqual([largeUpdate]);
     expect(textOf(loaded)).toBe(texts.join(""));
     store.close();
+  });
+
+  describe("whole-document write", () => {
+    /** A document of a few MB made of many structs: chunks go to the front and the back alternately, some are deleted. */
+    function largeDocument(): Y.Doc {
+      const doc = new Y.Doc();
+      const body = doc.getText("body");
+      for (let i = 0; i < 3_500; i++) {
+        const chunk = `${i}:`.padEnd(1_000, String.fromCharCode(97 + (i % 26)));
+        body.insert(i % 2 === 0 ? body.length : 0, chunk);
+      }
+      for (let i = 0; i < 200; i++) body.delete(i * 7_000, 1_500);
+      return doc;
+    }
+
+    it("stores a document of a few MB as records under the limit that a catch-up can send", async () => {
+      const databaseName = newDatabaseName();
+      const store = await LocalStore.open("doc", { indexedDB, databaseName });
+      const doc = largeDocument();
+      const whole = Y.encodeStateAsUpdate(doc);
+      expect(whole.byteLength).toBeGreaterThan(3 * 1024 * 1024);
+      await store.compact(whole);
+      const { updates } = await store.load();
+      expect(updates.length).toBeGreaterThan(1);
+      for (const update of updates) expect(update.byteLength).toBeLessThanOrEqual(defaultMaxRecordBytes);
+      const { batches, tooLarge, unreadable } = batchUnderLimit(updates, defaultMaxRecordBytes);
+      expect(tooLarge).toBeNull();
+      expect(unreadable).toBeNull();
+      for (const batch of batches) expect(batch.byteLength).toBeLessThanOrEqual(defaultMaxRecordBytes);
+      expect(textOf(batches)).toBe(doc.getText("body").toString());
+      expect(textOf(updates)).toBe(doc.getText("body").toString());
+      store.close();
+
+      const reopened = await LocalStore.open("doc", { indexedDB, databaseName });
+      const loaded = new Y.Doc();
+      for (const update of (await reopened.load()).updates) Y.applyUpdate(loaded, update);
+      expect(loaded.getText("body").toString()).toBe(doc.getText("body").toString());
+      expect(Y.encodeStateVector(loaded)).toEqual(Y.encodeStateVector(doc));
+      expect(loaded.store.pendingStructs).toBeNull();
+      expect(loaded.store.pendingDs).toBeNull();
+      reopened.close();
+    });
+
+    it("merges the records already stored with the whole document", async () => {
+      const databaseName = newDatabaseName();
+      const maxRecordBytes = 4_000;
+      const store = await LocalStore.open("doc", { indexedDB, databaseName, maxRecordBytes });
+      const doc = new Y.Doc();
+      const updates: Uint8Array[] = [];
+      doc.on("update", (update: Uint8Array) => updates.push(update));
+      const body = doc.getText("body");
+      for (let i = 0; i < 300; i++) body.insert(i % 2 === 0 ? body.length : 0, `edit ${i} `);
+      body.delete(10, 200);
+      for (const update of updates.slice(0, 100)) await store.append(update);
+      await store.compact(Y.encodeStateAsUpdate(doc));
+      const stored = (await store.load()).updates;
+      for (const update of stored) expect(update.byteLength).toBeLessThanOrEqual(maxRecordBytes);
+      expect(batchUnderLimit(stored, maxRecordBytes).tooLarge).toBeNull();
+      expect(textOf(stored)).toBe(body.toString());
+      store.close();
+    });
+
+    it("still reports a single struct over the limit as too large", async () => {
+      const databaseName = newDatabaseName();
+      const store = await LocalStore.open("doc", { indexedDB, databaseName });
+      const doc = new Y.Doc();
+      const body = doc.getText("body");
+      body.insert(0, "x".repeat(defaultMaxRecordBytes + 1_000));
+      for (let i = 0; i < 50; i++) body.insert(0, `small ${i} `);
+      await store.compact(Y.encodeStateAsUpdate(doc));
+      const { updates } = await store.load();
+      const { tooLarge } = batchUnderLimit(updates, defaultMaxRecordBytes);
+      expect(tooLarge).not.toBeNull();
+      expect(tooLarge!.byteLength).toBeGreaterThan(defaultMaxRecordBytes);
+      expect(textOf(updates)).toBe(body.toString());
+      store.close();
+    });
+
+    it("leaves the previous records readable when the write dies part-way", async () => {
+      const databaseName = newDatabaseName();
+      const maxRecordBytes = 4_000;
+      const store = await LocalStore.open("doc", { indexedDB, databaseName, maxRecordBytes });
+      const originals = textUpdates(["one ", "two ", "three"]);
+      for (const update of originals) await store.append(update);
+      const doc = new Y.Doc();
+      const body = doc.getText("body");
+      for (let i = 0; i < 300; i++) body.insert(i % 2 === 0 ? body.length : 0, `edit ${i} `);
+      let adds = 0;
+      patchObjectStore("add", (original, objectStore, args) => {
+        const request = (original as (...a: unknown[]) => IDBRequest).apply(objectStore, args);
+        if (++adds === 2) objectStore.transaction.abort();
+        return request;
+      });
+      await expect(store.compact(Y.encodeStateAsUpdate(doc))).rejects.toBeTruthy();
+      expect(adds).toBeGreaterThanOrEqual(2);
+      restorers.pop()?.();
+      expect((await store.load()).updates).toEqual(originals);
+      store.close();
+    });
   });
 
   it("keeps the default record limit equal to the backend's default update limit", async () => {
