@@ -128,8 +128,11 @@ describe("learning a skill through a model", () => {
     const long = "x".repeat(95);
     const sample = `${long} ${long} ${long} ${"We tend the garden today. ".repeat(10)}`;
     const markdown = deriveSkillMarkdown(sample);
-    expect(parseSkill(markdown).ok).toBe(true);
-    expect(markdown).not.toContain(long);
+    const skill = parseSkill(markdown);
+    expect(skill.ok).toBe(true);
+    // The long words are not picked as favourite words (the example pair may still quote the sentence).
+    expect(skill.ok && skill.value.description).not.toContain(long);
+    expect(markdown).not.toContain("Prefer these words: xxx");
   });
 
   test("unfenced strips one code fence and nothing else", () => {
