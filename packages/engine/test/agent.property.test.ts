@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { blockHash, createState, findBlock, readDocument, runAgentEdit, undo } from "../src/index.ts";
+import { blockHash, createState, findBlock, readDoc, runAgentEdit, undo } from "../src/index.ts";
 import type { AgentBlock, Block, Doc, EditorState } from "../src/index.ts";
 
 const agent = { kind: "agent", id: "agent", model: "m", runId: "r" } as const;
@@ -30,7 +30,7 @@ function pick<T>(items: readonly T[], at: number): T {
 
 /** An edit an agent could compute from a fresh read: a replace, an insert after a block, or a patch. */
 function editFrom(state: EditorState, [kind, a, b, c, newText]: Picks): Record<string, unknown> {
-  const read = readDocument(state.doc);
+  const read = readDoc(state.doc);
   if (!read.ok) throw new Error(read.error.message);
   const blocks = read.value.blocks;
   const textBlocks = blocks.filter((block) => block.text !== undefined);

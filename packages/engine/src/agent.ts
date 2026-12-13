@@ -141,6 +141,11 @@ function tooLarge(field: string, max: number) {
   return fail("too_large", `"${field}" holds more than ${max} items.`, `Split the request so "${field}" holds at most ${max}.`, { field, max });
 }
 
+/** A value from input, for a message: numbers as they are, anything else by its type (never calls its toString). */
+function shown(value: unknown): string {
+  return typeof value === "number" ? String(value) : typeof value;
+}
+
 function isIntegerIn(value: unknown, min: number, max: number): value is number {
   return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 }
@@ -148,7 +153,8 @@ function isIntegerIn(value: unknown, min: number, max: number): value is number 
 /** The checks every request gets first: a plain object, nested no deeper than a document may be. */
 function checkRequest(request: unknown, name: string): Result<Record<string, unknown>> {
   if (!isPlainObject(request)) return invalidRequest(`A ${name} request must be a JSON object.`, `Pass an object with the fields of ${name}.`);
-  if (isTooDeep(request)) return fail("too_deep", `The request nests deeper than ${MAX_NESTING} levels.`, "Send a flatter request: fewer nested blocks or simpler attrs.");
+  // Two levels more than a document: the request object and its list (blocks or ops) wrap the blocks.
+  if (isTooDeep(request, MAX_NESTING + 2)) return fail("too_deep", `The request nests deeper than ${MAX_NESTING + 2} levels.`, "Send a flatter request: fewer nested blocks or simpler attrs.");
   return ok(request);
 }
 
@@ -190,7 +196,7 @@ function* blocksInOrder(doc: Doc): Generator<{ block: Block; parentId: BlockId |
 }
 
 /** Reads blocks with their hashes: the ones named in `blockIds`, or a page in document order. */
-export function readDocument(doc: Doc, request: AgentRead | Readonly<Record<string, unknown>> = {}): Result<AgentReadResult> {
+export function readDoc(doc: Doc, request: AgentRead | Readonly<Record<string, unknown>> = {}): Result<AgentReadResult> {
   const checked = checkRequest(request, "read");
   if (!checked.ok) return checked;
   const { blockIds, after, limit } = checked.value;
@@ -257,7 +263,7 @@ function prefixTable(pattern: string): Int32Array {
 const SNIPPET_CONTEXT = 40;
 
 /** Finds plain text in the document's text blocks. Linear in the document's text plus the query. */
-export function searchDocument(doc: Doc, request: AgentSearch | Readonly<Record<string, unknown>>): Result<AgentSearchResult> {
+export function searchDoc(doc: Doc, request: AgentSearch | Readonly<Record<string, unknown>>): Result<AgentSearchResult> {
   const checked = checkRequest(request, "search");
   if (!checked.ok) return checked;
   const { query, caseSensitive, limit } = checked.value;
@@ -370,18 +376,21 @@ function withIds(input: unknown, newId: () => BlockId): unknown {
   return out;
 }
 
+/** Whether the block trees hold at most `max` blocks in all. Stops as soon as they hold more. */
 function countBlocks(blocks: readonly unknown[], max: number): boolean {
   let count = 0;
   const stack: unknown[] = [...blocks];
   while (stack.length > 0) {
     const item = stack.pop();
     if (++count > max) return false;
-    if (isPlainObject(item) && Array.isArray(item.children)) for (let i = 0; i < item.children.length; i++) stack.push(item.children[i]);
+    if (!isPlainObject(item) || !Array.isArray(item.children)) continue;
+    if (count + stack.length + item.children.length > max) return false;
+    for (let i = 0; i < item.children.length; i++) stack.push(item.children[i]);
   }
   return true;
 }
 
-function planInsert(doc: Doc, request: Record<string, unknown>): Result<{ ops: Operation[]; addressed: string[] }> {
+function planInsert(doc: Doc, request: Record<string, unknown>): Result<Operation[]> {
   const { at, blocks } = request;
   if (!isPlainObject(at)) return invalidRequest("at must say where to insert.", 'Pass { after: id }, { before: id } or { parentId, index } (parentId null for the top level).');
   if (!Array.isArray(blocks) || blocks.length === 0) return invalidRequest("blocks must be a non-empty list of blocks.", "Pass the blocks to insert.");
@@ -390,13 +399,11 @@ function planInsert(doc: Doc, request: Record<string, unknown>): Result<{ ops: O
   if (forms.length !== 1) return invalidRequest("at must have exactly one of after, before or parentId.", 'Pass { after: id }, { before: id } or { parentId, index }.');
   let parentId: BlockId | null;
   let index: number;
-  let addressed: string;
   if (forms[0] === "parentId") {
     if (at.parentId !== null && typeof at.parentId !== "string") return invalidRequest("parentId must be a block id or null.", "Pass null for the top level.");
     if (!Number.isInteger(at.index)) return invalidRequest("index must be an integer.", "Pass the index among the parent's children.");
     parentId = at.parentId;
     index = at.index as number;
-    addressed = parentId ?? ROOT_KEY;
   } else {
     const anchor = forms[0] === "after" ? at.after : at.before;
     if (typeof anchor !== "string") return invalidRequest(`${forms[0]} must be a block id.`, "Pass the id of an existing block.");
@@ -404,7 +411,6 @@ function planInsert(doc: Doc, request: Record<string, unknown>): Result<{ ops: O
     if (!place) return fail("block_not_found", `No block with id "${anchor}".`, "Read the document again to get current block ids.", { blockId: anchor });
     parentId = place.parentId;
     index = forms[0] === "after" ? place.index + 1 : place.index;
-    addressed = anchor;
   }
   const taken = new Set<string>();
   for (const block of blocks) treeIds(block, taken);
@@ -414,10 +420,10 @@ function planInsert(doc: Doc, request: Record<string, unknown>): Result<{ ops: O
     return id;
   };
   const ops = blocks.map((block, i): Operation => ({ type: "insert_block", parentId, index: index + i, block: withIds(block, newId) as Block }));
-  return ok({ ops, addressed: [addressed] });
+  return ok(ops);
 }
 
-function planReplace(doc: Doc, request: Record<string, unknown>): Result<{ ops: Operation[]; addressed: string[] }> {
+function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operation[]> {
   const { blockId, from, to, text, content } = request;
   if (typeof blockId !== "string") return invalidRequest("blockId must be a block id.", "Pass the id of the text block to change.");
   if ((text === undefined) === (content === undefined)) return invalidRequest("Pass exactly one of text or content.", "Use text for plain text, or content for inlines with marks and atoms.");
@@ -430,7 +436,7 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<{ ops: 
   const start = from ?? 0;
   const end = to ?? length;
   if (!isIntegerIn(start, 0, length) || !isIntegerIn(end, start, length)) {
-    return fail("offset_out_of_range", `The range [${String(start)}, ${String(end)}) is outside block "${blockId}" (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
+    return fail("offset_out_of_range", `The range [${shown(start)}, ${shown(end)}) is outside block "${blockId}" (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
   }
   let inlines: readonly Inline[];
   if (typeof text === "string") {
@@ -442,7 +448,7 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<{ ops: 
   const ops: Operation[] = [];
   if (end > start) ops.push({ type: "remove_inline", blockId, offset: start, length: end - start });
   if (inlines.length > 0) ops.push({ type: "insert_inline", blockId, offset: start, inlines });
-  return ok({ ops, addressed: [blockId] });
+  return ok(ops);
 }
 
 /**
@@ -475,9 +481,9 @@ export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Rec
     if (!current.ok) return current;
     const planned = request.kind === "insert" ? planInsert(state.doc, request) : planReplace(state.doc, request);
     if (!planned.ok) return planned;
-    ops = planned.value.ops;
+    ops = planned.value;
   } else {
-    return invalidRequest(`Unknown edit kind ${JSON.stringify(request.kind)}.`, 'Use kind "insert", "replace" or "patch".');
+    return invalidRequest(`Unknown edit kind ${typeof request.kind === "string" ? JSON.stringify(request.kind) : shown(request.kind)}.`, 'Use kind "insert", "replace" or "patch".');
   }
   return ok({ ops, actor, expectedBlocks: expected.value });
 }

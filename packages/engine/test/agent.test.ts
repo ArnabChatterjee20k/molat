@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { agentLimits, blockHash, createEditor, createState, findBlock, planAgentEdit, readDocument, runAgentEdit, searchDocument, topLevelHash, undo } from "../src/index.ts";
+import { agentLimits, blockHash, createEditor, createState, findBlock, planAgentEdit, readDoc, runAgentEdit, searchDoc, topLevelHash, undo } from "../src/index.ts";
 import type { Block, Doc, EditorState, MolatError, Result } from "../src/index.ts";
 
 const agent = { kind: "agent", id: "writer", model: "test-model", runId: "run-1" } as const;
@@ -48,10 +48,10 @@ function timed<T>(run: () => T): { value: T; ms: number } {
   return { value, ms: performance.now() - start };
 }
 
-describe("readDocument", () => {
+describe("readDoc", () => {
   it("reads every block in document order with its place, hash and text", () => {
     const state = stateOf();
-    const read = valueOf(readDocument(state.doc));
+    const read = valueOf(readDoc(state.doc));
     expect(read.blocks.map((block) => block.id)).toEqual(["h1", "p1", "list", "li1", "lp1", "li2", "lp2", "p2"]);
     expect(read.next).toBeUndefined();
     expect(read.rootHash).toBe(topLevelHash(state.doc));
@@ -63,73 +63,73 @@ describe("readDocument", () => {
 
   it("pages with after and limit", () => {
     const doc = sampleDoc();
-    const first = valueOf(readDocument(doc, { limit: 3 }));
+    const first = valueOf(readDoc(doc, { limit: 3 }));
     expect(first.blocks.map((block) => block.id)).toEqual(["h1", "p1", "list"]);
     expect(first.next).toBe("list");
-    const second = valueOf(readDocument(doc, { after: first.next!, limit: 3 }));
+    const second = valueOf(readDoc(doc, { after: first.next!, limit: 3 }));
     expect(second.blocks.map((block) => block.id)).toEqual(["li1", "lp1", "li2"]);
-    const last = valueOf(readDocument(doc, { after: second.next!, limit: 3 }));
+    const last = valueOf(readDoc(doc, { after: second.next!, limit: 3 }));
     expect(last.blocks.map((block) => block.id)).toEqual(["lp2", "p2"]);
     expect(last.next).toBeUndefined();
   });
 
   it("reads blocks by id and lists the ids it did not find, including built-in object names", () => {
-    const read = valueOf(readDocument(sampleDoc(), { blockIds: ["p2", "gone", "constructor", "__proto__"] }));
+    const read = valueOf(readDoc(sampleDoc(), { blockIds: ["p2", "gone", "constructor", "__proto__"] }));
     expect(read.blocks.map((block) => block.id)).toEqual(["p2"]);
     expect(read.missing).toEqual(["gone", "constructor", "__proto__"]);
   });
 
   it("refuses malformed reads with invalid_request, too_large or block_not_found", () => {
     const doc = sampleDoc();
-    expect(errorOf(readDocument(doc, { blockIds: ["p1"], limit: 2 })).code).toBe("invalid_request");
-    expect(errorOf(readDocument(doc, { limit: 0 })).code).toBe("invalid_request");
-    expect(errorOf(readDocument(doc, { limit: 1.5 })).code).toBe("invalid_request");
-    expect(errorOf(readDocument(doc, { blockIds: [1] })).code).toBe("invalid_request");
-    expect(errorOf(readDocument(doc, null as never)).code).toBe("invalid_request");
-    expect(errorOf(readDocument(doc, { after: "gone" })).code).toBe("block_not_found");
+    expect(errorOf(readDoc(doc, { blockIds: ["p1"], limit: 2 })).code).toBe("invalid_request");
+    expect(errorOf(readDoc(doc, { limit: 0 })).code).toBe("invalid_request");
+    expect(errorOf(readDoc(doc, { limit: 1.5 })).code).toBe("invalid_request");
+    expect(errorOf(readDoc(doc, { blockIds: [1] })).code).toBe("invalid_request");
+    expect(errorOf(readDoc(doc, null as never)).code).toBe("invalid_request");
+    expect(errorOf(readDoc(doc, { after: "gone" })).code).toBe("block_not_found");
     const tooMany = Array.from({ length: agentLimits.readBlocks + 1 }, (_, i) => `b${i}`);
-    expect(errorOf(readDocument(doc, { blockIds: tooMany })).code).toBe("too_large");
+    expect(errorOf(readDoc(doc, { blockIds: tooMany })).code).toBe("too_large");
   });
 });
 
-describe("searchDocument", () => {
+describe("searchDoc", () => {
   it("finds text in either case by default, with offsets, hashes and a snippet", () => {
     const state = stateOf();
-    const { hits, truncated } = valueOf(searchDocument(state.doc, { query: "FAST" }));
+    const { hits, truncated } = valueOf(searchDoc(state.doc, { query: "FAST" }));
     expect(truncated).toBe(false);
     expect(hits).toEqual([
       { blockId: "lp1", from: 0, to: 4, hash: hashOf(state, "lp1"), snippet: "Fast" },
       { blockId: "lp2", from: 9, to: 13, hash: hashOf(state, "lp2"), snippet: "Safe and fast" },
     ]);
-    expect(valueOf(searchDocument(state.doc, { query: "Fast", caseSensitive: true })).hits.map((hit) => hit.blockId)).toEqual(["lp1"]);
+    expect(valueOf(searchDoc(state.doc, { query: "Fast", caseSensitive: true })).hits.map((hit) => hit.blockId)).toEqual(["lp1"]);
   });
 
   it("counts an inline atom as one unit and finds text across marks", () => {
     const doc = sampleDoc();
-    expect(valueOf(searchDocument(doc, { query: "for a demo" })).hits[0]).toMatchObject({ blockId: "p2", from: 6, to: 16 });
-    expect(valueOf(searchDocument(doc, { query: "is here." })).hits[0]).toMatchObject({ blockId: "p1", from: 13, to: 21 });
+    expect(valueOf(searchDoc(doc, { query: "for a demo" })).hits[0]).toMatchObject({ blockId: "p2", from: 6, to: 16 });
+    expect(valueOf(searchDoc(doc, { query: "is here." })).hits[0]).toMatchObject({ blockId: "p1", from: 13, to: 21 });
   });
 
   it("keeps offsets right after a letter whose lower case is longer", () => {
     const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "İİ x" }] }] };
-    expect(valueOf(searchDocument(doc, { query: "X" })).hits[0]).toMatchObject({ from: 3, to: 4 });
+    expect(valueOf(searchDoc(doc, { query: "X" })).hits[0]).toMatchObject({ from: 3, to: 4 });
   });
 
   it("returns hits that do not overlap, and stops at the limit", () => {
     const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "aaaaa" }] }] };
-    expect(valueOf(searchDocument(doc, { query: "aa" })).hits.map((hit) => hit.from)).toEqual([0, 2]);
-    const limited = valueOf(searchDocument(doc, { query: "a", limit: 2 }));
+    expect(valueOf(searchDoc(doc, { query: "aa" })).hits.map((hit) => hit.from)).toEqual([0, 2]);
+    const limited = valueOf(searchDoc(doc, { query: "a", limit: 2 }));
     expect(limited.hits).toHaveLength(2);
     expect(limited.truncated).toBe(true);
   });
 
   it("refuses empty, long or malformed queries", () => {
     const doc = sampleDoc();
-    expect(errorOf(searchDocument(doc, { query: "" })).code).toBe("invalid_request");
-    expect(errorOf(searchDocument(doc, { query: 3 })).code).toBe("invalid_request");
-    expect(errorOf(searchDocument(doc, { query: "x", caseSensitive: "yes" })).code).toBe("invalid_request");
-    expect(errorOf(searchDocument(doc, { query: "x", limit: agentLimits.searchHits + 1 })).code).toBe("invalid_request");
-    expect(errorOf(searchDocument(doc, { query: "x".repeat(agentLimits.searchQuery + 1) })).code).toBe("too_large");
+    expect(errorOf(searchDoc(doc, { query: "" })).code).toBe("invalid_request");
+    expect(errorOf(searchDoc(doc, { query: 3 })).code).toBe("invalid_request");
+    expect(errorOf(searchDoc(doc, { query: "x", caseSensitive: "yes" })).code).toBe("invalid_request");
+    expect(errorOf(searchDoc(doc, { query: "x", limit: agentLimits.searchHits + 1 })).code).toBe("invalid_request");
+    expect(errorOf(searchDoc(doc, { query: "x".repeat(agentLimits.searchQuery + 1) })).code).toBe("too_large");
   });
 });
 
@@ -239,7 +239,7 @@ describe("replace", () => {
 
   it("chains from a search hit without another read", () => {
     const state = stateOf();
-    const hit = valueOf(searchDocument(state.doc, { query: "demo" })).hits[0]!;
+    const hit = valueOf(searchDoc(state.doc, { query: "demo" })).hits[0]!;
     const result = valueOf(runAgentEdit(state, { kind: "replace", blockId: hit.blockId, from: hit.from, to: hit.to, text: "walkthrough", expectedBlocks: { [hit.blockId]: hit.hash } }, agent));
     expect(findBlock(result.state.doc, "p2")!.content!.at(-1)).toEqual({ text: " for a walkthrough." });
   });
@@ -371,7 +371,7 @@ describe("hostile agent requests", () => {
     const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "a".repeat(300_000) }] }] };
     const query = "a".repeat(agentLimits.searchQuery - 1) + "b";
     for (const caseSensitive of [true, false]) {
-      const { value, ms } = timed(() => searchDocument(doc, { query, caseSensitive }));
+      const { value, ms } = timed(() => searchDoc(doc, { query, caseSensitive }));
       expect(valueOf(value).hits).toEqual([]);
       expect(ms).toBeLessThan(budget);
     }
@@ -379,7 +379,7 @@ describe("hostile agent requests", () => {
 
   it("stops at the hit limit on text that matches at every unit", () => {
     const doc: Doc = { blocks: Array.from({ length: 300 }, (_, i): Block => ({ id: `p${i}`, type: "paragraph", content: [{ text: "a".repeat(1000) }] })) };
-    const { value, ms } = timed(() => searchDocument(doc, { query: "a", limit: agentLimits.searchHits }));
+    const { value, ms } = timed(() => searchDoc(doc, { query: "a", limit: agentLimits.searchHits }));
     expect(valueOf(value)).toMatchObject({ truncated: true });
     expect(valueOf(value).hits).toHaveLength(agentLimits.searchHits);
     expect(ms).toBeLessThan(budget);
@@ -392,7 +392,7 @@ describe("hostile agent requests", () => {
     const insert = timed(() => runAgentEdit(state, { kind: "insert", at: { after: "p1" }, blocks: [deep], expectedBlocks: { p1: hashOf(state, "p1") } }, agent));
     expect(errorOf(insert.value).code).toBe("too_deep");
     expect(insert.ms).toBeLessThan(budget);
-    const read = timed(() => readDocument(state.doc, { blockIds: [deep] } as never));
+    const read = timed(() => readDoc(state.doc, { blockIds: [deep] } as never));
     expect(errorOf(read.value).code).toBe("too_deep");
     expect(read.ms).toBeLessThan(budget);
   });
@@ -413,7 +413,7 @@ describe("hostile agent requests", () => {
   it("applies the largest allowed patch on a 2,000-block document within the time budget", () => {
     const doc: Doc = { blocks: Array.from({ length: 2000 }, (_, i): Block => ({ id: `p${i}`, type: "paragraph", content: [{ text: `line ${i}` }] })) };
     const state = stateOf(doc);
-    const read = valueOf(readDocument(state.doc, { limit: agentLimits.readBlocks }));
+    const read = valueOf(readDoc(state.doc, { limit: agentLimits.readBlocks }));
     const expectedBlocks = Object.fromEntries(read.blocks.map((block) => [block.id, block.hash]));
     const ops = Array.from({ length: agentLimits.patchOps }, (_, i) => ({ type: "insert_inline", blockId: `p${i % agentLimits.readBlocks}`, offset: 0, inlines: [{ text: "x" }] }));
     const { value, ms } = timed(() => runAgentEdit(state, { kind: "patch", ops, expectedBlocks }, agent));
