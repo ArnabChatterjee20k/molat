@@ -10,7 +10,7 @@ import { Connection } from "../src/connection.ts";
 import { createMolatBackend, type WebSocketConstructor, type WebSocketLike } from "../src/index.ts";
 import { MolatPresenceChannel, systemClock } from "../src/presence-channel.ts";
 import { MolatUpdateChannel } from "../src/update-channel.ts";
-import { messageType, syncMessage, syncStep } from "../src/wire.ts";
+import { messageType, readMessage, syncMessage, syncStep } from "../src/wire.ts";
 import { startServer, type TestServer } from "./molat-server.ts";
 
 const servers: TestServer[] = [];
@@ -381,5 +381,112 @@ describe("document connections", () => {
     const again = new MolatUpdateChannel(connections.connectionFor(ids[0]!), ids[0]!, 1000);
     channels.push(again);
     expect(connections.size).toBe(1);
+  });
+});
+
+/**
+ * A scripted molat-server for one adapter: `onMessage` gets each sync message the adapter sends, and `reply` puts a
+ * message on the wire (on a later tick, as a network would).
+ */
+function scriptedServer(onMessage: (step: number, payload: Uint8Array, reply: (step: number, payload: Uint8Array) => void, close: (code: number) => void) => void): WebSocketConstructor {
+  return function (): WebSocketLike {
+    const socket: WebSocketLike = {
+      binaryType: "arraybuffer",
+      readyState: 1,
+      onopen: null,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+      send(data: Uint8Array) {
+        const message = readMessage(data);
+        if (message?.kind !== "sync") return;
+        const reply = (step: number, payload: Uint8Array) => {
+          const bytes = syncMessage(step, payload);
+          setTimeout(() => socket.onmessage?.({ data: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }), 0);
+        };
+        onMessage(message.step, message.payload, reply, (code) => setTimeout(() => socket.onclose?.({ code }), 0));
+      },
+      close() {},
+    };
+    setTimeout(() => socket.onopen?.({}), 0);
+    return socket;
+  } as unknown as WebSocketConstructor;
+}
+
+function openScripted(WebSocket: WebSocketConstructor): UpdateChannel {
+  const who = actor();
+  const channel = createMolatBackend({ url: "ws://127.0.0.1:1", identity: { actor: who, token: async () => "token" }, timeoutMs: 2000, WebSocket }).updates!(documentId());
+  channels.push(channel);
+  return channel;
+}
+
+const textOf = (updates: readonly Uint8Array[]): string => {
+  const doc = new Y.Doc();
+  for (const update of updates) Y.applyUpdate(doc, update);
+  return doc.getText("t").toString();
+};
+
+describe("requests on one connection", () => {
+  it("sends the next sync step 1 only after the previous one was answered, so loadSince racing send still returns the full state", async () => {
+    const stored = new Y.Doc();
+    stored.getText("t").insert(0, "hello");
+    // Like molat-server: a step 1 that a newer step 1 replaces before its answer is encoded gets an empty step 2.
+    let waiting: ((step: number, payload: Uint8Array) => void) | null = null;
+    const channel = openScripted(
+      scriptedServer((step, payload, reply) => {
+        if (step === syncStep.update) return void Y.applyUpdate(stored, payload);
+        if (step !== syncStep.stateVector) return;
+        if (waiting) waiting(syncStep.missing, Y.encodeStateAsUpdate(new Y.Doc()));
+        const answer = Y.encodeStateAsUpdate(stored, payload);
+        const mine = reply;
+        waiting = mine;
+        setTimeout(() => {
+          if (waiting !== mine) return;
+          waiting = null;
+          mine(syncStep.missing, answer);
+        }, 20);
+      }),
+    );
+    const loaded = channel.loadSince(null);
+    const sent = channel.send(edit(new Y.Doc(), "x"));
+    const { updates } = await loaded;
+    await sent;
+    expect(textOf(updates)).toContain("hello");
+  });
+
+  it("merges the updates that arrive before a step 2 into the answer to that request", async () => {
+    const first = new Y.Doc();
+    first.getText("t").insert(0, "one");
+    const second = new Y.Doc();
+    second.getText("t").insert(0, "two");
+    const channel = openScripted(
+      scriptedServer((step, _payload, reply) => {
+        if (step !== syncStep.stateVector) return;
+        reply(syncStep.update, Y.encodeStateAsUpdate(first));
+        reply(syncStep.missing, Y.encodeStateAsUpdate(second));
+      }),
+    );
+    const { updates } = await channel.loadSince(null);
+    const text = textOf(updates);
+    expect(text).toContain("one");
+    expect(text).toContain("two");
+  });
+});
+
+describe("close codes of the server's limits", () => {
+  it("reports a 4413 close (the document would grow past its limit) as too-large and never goes offline for it", async () => {
+    const channel = openScripted(scriptedServer((step, _payload, _reply, close) => step === syncStep.update && close(4413)));
+    const statuses: ChannelStatus[] = [];
+    channel.onStatus((status) => statuses.push(status));
+    const error = await rejection(channel.send(edit(new Y.Doc(), "x")));
+    expect(isBackendError(error) && error.kind).toBe("too-large");
+    expect(statuses.map((status) => status.state)).not.toContain("offline");
+  });
+
+  it("reports a 4429 close (a rate or connection limit) as rate-limited", async () => {
+    // #177 renames this code to 4529 and must update the adapter's mapping and this test.
+    const channel = openScripted(scriptedServer((step, _payload, _reply, close) => step === syncStep.update && close(4429)));
+    const error = await rejection(channel.send(edit(new Y.Doc(), "x")));
+    expect(isBackendError(error) && error.kind).toBe("rate-limited");
   });
 });
