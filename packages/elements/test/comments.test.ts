@@ -143,6 +143,122 @@ describe("starting a thread", () => {
   });
 });
 
+/** A store whose `create` waits until `release()`, so a test can edit the document while the request is in flight. */
+function slowStore(): { store: CommentStore; release: () => void } {
+  const real = storeFor();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  const store: CommentStore = {
+    ...real,
+    list: real.list.bind(real),
+    get: real.get.bind(real),
+    reply: real.reply.bind(real),
+    resolve: real.resolve.bind(real),
+    create: async (...args) => {
+      const created = await real.create(...args);
+      await gate;
+      return created;
+    },
+  };
+  return { store, release };
+}
+
+const ben = { kind: "user", id: "ben" } as const;
+const editedBy = (controller: TestEditor, ops: Parameters<TestEditor["apply"]>[0]["ops"]) => controller.apply({ ops, actor: ben, addToHistory: false });
+
+describe("words that move while a comment is written", () => {
+  test("an edit by someone else earlier in the paragraph moves the mark with the words", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    composeForm().querySelector("textarea")!.value = "Is this the right word?";
+
+    expect(editedBy(controller, [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Oh, " }] }]).ok).toBe(true);
+    await settle();
+    expect(popover.isComposing).toBe(true);
+    submitForm(composeForm());
+
+    await until(() => expect(findCommentThreads(controller.doc)).toHaveLength(1));
+    const [thread] = await store.list(documentId);
+    expect(findCommentThreads(controller.doc)[0]).toEqual({ thread: thread!.id, ranges: [{ blockId: "p1", from: 10, to: 15 }] });
+    expect(thread!.anchor.quote).toBe("brave");
+  });
+
+  test("an edit that arrives while the request is in flight moves the mark too", async () => {
+    const { store, release } = slowStore();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    composeForm().querySelector("textarea")!.value = "Why?";
+    submitForm(composeForm());
+    editedBy(controller, [{ type: "insert_inline", blockId: "p1", offset: 2, inlines: [{ text: "XX" }] }]);
+    release();
+
+    await until(() => expect(findCommentThreads(controller.doc)).toHaveLength(1));
+    expect(findCommentThreads(controller.doc)[0]!.ranges).toEqual([{ blockId: "p1", from: 8, to: 13 }]);
+  });
+
+  test("the form stays beside the words that moved", async () => {
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, storeFor());
+    popover.compose();
+    await settle();
+    editedBy(controller, [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Oh, " }] }]);
+    await settle();
+    expect(popover.isOpen).toBe(true);
+    expect(controller.selection).toEqual(range("p1", 6, 11));
+  });
+
+  test("words changed under the comment are not marked: the thread is saved and the form says so", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    composeForm().querySelector("textarea")!.value = "Why?";
+    // Someone replaces "brave" with other words.
+    editedBy(controller, [
+      { type: "remove_inline", blockId: "p1", offset: 6, length: 5 },
+      { type: "insert_inline", blockId: "p1", offset: 6, inlines: [{ text: "other" }] },
+    ]);
+    await settle();
+    submitForm(composeForm());
+
+    await until(() => expect(visibleError(composeForm())?.textContent).toContain("words it belongs to changed"));
+    expect(findCommentThreads(controller.doc)).toEqual([]);
+    expect(controller.runs.some((run) => run.command === "addComment")).toBe(false);
+    expect(await store.list(documentId)).toHaveLength(1);
+    expect(composeForm().querySelector("textarea")!.value).toBe("Why?");
+  });
+});
+
+describe("a request that finishes after the person moved on", () => {
+  test("the mark goes on, and the caret and focus stay where they are", async () => {
+    const { store, release } = slowStore();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover, root } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    composeForm().querySelector("textarea")!.value = "Why?";
+    submitForm(composeForm());
+    await settle();
+
+    // The person clicks elsewhere in the text: the form closes and the caret moves.
+    (root.querySelector("ui-popover") as HTMLElement & { api: { setOpen(open: boolean, options: { reason: string }): boolean } }).api.setOpen(false, { reason: "outside-press" });
+    controller.select(caret("p2", 3));
+    const focusBefore = controller.focusCount;
+    release();
+
+    await until(() => expect(findCommentThreads(controller.doc)).toHaveLength(1));
+    expect(findCommentThreads(controller.doc)[0]!.ranges).toEqual([{ blockId: "p1", from: 6, to: 11 }]);
+    expect(controller.selection).toEqual(caret("p2", 3));
+    expect(controller.focusCount).toBe(focusBefore);
+  });
+});
+
 describe("a thread popover", () => {
   test("opens beside commented words when the caret is in them, showing who said what and when", async () => {
     const store = storeFor();

@@ -1,5 +1,5 @@
 import type { CommentAnchor, CommentStore, CommentThread } from "@molat/backend";
-import type { EditorChange, EditorController, Selection } from "@molat/engine";
+import { mapSelection, type EditorChange, type EditorController, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { authorLabel, textElement, timeElement } from "./comment-view.ts";
 import { commentThreadsAt, quoteSelection, threadSelection } from "./comment-text.ts";
@@ -19,9 +19,17 @@ type PopoverElement = HTMLElement & {
 const PLACEHOLDER_THREAD = "new-thread";
 
 /** What the popover shows: a form for a new thread on the selected words, or the threads at the caret. */
-type Shown =
-  | { readonly kind: "compose"; readonly selection: Selection; readonly anchor: CommentAnchor }
-  | { readonly kind: "threads"; readonly caretKey: string };
+type Shown = Composing | { readonly kind: "threads"; readonly caretKey: string };
+
+/**
+ * A new thread being written. `selection` follows the words through every edit made meanwhile, by anyone,
+ * so the mark lands on the words the comment was written for; null once they are gone.
+ */
+interface Composing {
+  readonly kind: "compose";
+  selection: Selection | null;
+  readonly anchor: CommentAnchor;
+}
 
 /** A new thread being written. It outlives the popover closing, so words typed are never lost; `created` is set once the store has the thread. */
 interface Draft {
@@ -74,6 +82,8 @@ export class MolatCommentPopover extends EditorElement {
   #documentId: string | null = null;
   #source: { readonly list: DocumentThreads; readonly stop: () => void } | null = null;
   #shown: Shown | null = null;
+  /** The newest form for a new thread, kept following edits until its mark is on, even after the popover closed. */
+  #composing: Composing | null = null;
   #draft: Draft | null = null;
   /** The threads at the caret the person dismissed the popover over, so it stays closed until the caret moves to other text. */
   #dismissedFor: string | null = null;
@@ -168,7 +178,9 @@ export class MolatCommentPopover extends EditorElement {
       composeInput.value = "";
     }
     this.#showError(composeError, null);
-    this.#shown = { kind: "compose", selection, anchor };
+    const composing: Composing = { kind: "compose", selection, anchor };
+    this.#shown = composing;
+    this.#composing = composing;
     this.#target = selection;
     this.#showView("compose");
     this.#open(true);
@@ -242,7 +254,25 @@ export class MolatCommentPopover extends EditorElement {
 
   protected update(controller: EditorController, change?: EditorChange): void {
     this.#listen();
+    if (change?.docChanged) this.#followEdits(change);
     if (change) this.#place(controller, change.docChanged ? "typing" : "selection");
+  }
+
+  /** Moves the words a new comment is being written for along with an edit made meanwhile. */
+  #followEdits(change: EditorChange): void {
+    const composing = this.#composing;
+    if (!composing?.selection) return;
+    let selection: Selection | null = composing.selection;
+    for (const op of change.transaction.ops) {
+      selection = mapSelection(selection, { op });
+      if (!selection) break;
+    }
+    if (selection === composing.selection) return;
+    composing.selection = selection;
+    if (this.#shown !== composing) return;
+    this.#target = selection;
+    // The form stays beside the words, wherever they moved to.
+    if (selection && this.#parts?.popover.open) void this.#parts.popover.api.open({ anchor: this.#anchor });
   }
 
   protected override release(): void {
@@ -496,11 +526,20 @@ export class MolatCommentPopover extends EditorElement {
       if (draft.created === null) draft.created = await store.create(documentId, shown.anchor, body);
       const created = draft.created;
       documentThreads(store, documentId).change(created);
-      if (!this.#markWords(controller, shown.selection, created.id)) {
-        this.#showError(composeError, messages.notAnchored);
+      // The person may have dismissed the form or moved on while the store worked: then the mark goes on
+      // quietly, and the caret and focus stay where they are now.
+      const isStillHere = this.#shown === shown;
+      // The words must still be the ones that were quoted; otherwise the thread stays unmarked (listed as detached in the panel).
+      const words = shown.selection;
+      const isSame = words !== null && quoteSelection(controller.doc, words)?.quote === shown.anchor.quote;
+      if (!words || !isSame || !this.#markWords(controller, words, created.id, !isStillHere)) {
+        if (isStillHere) this.#showError(composeError, messages.notAnchored);
+        else this.#draft = null;
         return;
       }
+      this.#composing = null;
       this.#draft = null;
+      if (!isStillHere) return;
       composeInput.value = "";
       this.#close();
       focusText(controller);
@@ -513,9 +552,12 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   /** Puts the thread's mark on the words the comment was written for. */
-  #markWords(controller: EditorController, selection: Selection, thread: string): boolean {
-    const selected = controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: selection, addToHistory: false });
-    return selected.ok && controller.run("addComment", { thread }).ok;
+  #markWords(controller: EditorController, selection: Selection, thread: string, keepCaret: boolean): boolean {
+    const before = controller.selection;
+    const selected = controller.apply({ ops: [], actor: controller.actor, selectionBefore: before, selectionAfter: selection, addToHistory: false });
+    const isMarked = selected.ok && controller.run("addComment", { thread }).ok;
+    if (keepCaret) controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: before, addToHistory: false });
+    return isMarked;
   }
 
   async #reply(section: ThreadSection): Promise<void> {
