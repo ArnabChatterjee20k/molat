@@ -120,6 +120,7 @@ export function tableGrid(table: Block): Result<TableGrid> {
         start = cursor;
         while (start < limit && own[start] !== undefined) start++;
         work += start - cursor + 1;
+        if (work > MAX_TABLE_SLOTS) return tooLarge();
         if (start >= limit) {
           problems.push({ kind: "outside", cellId: cell.id });
           continue;

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createState, findBlock, runCommand, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc, EditorState, Point, Selection } from "../src/index.ts";
-import { anchoredTable, docWith, expectWellFormed, layout } from "./table-doc.ts";
+import { anchoredTable, docWith, expectWellFormed, layout, mustGrid } from "./table-doc.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
 
@@ -155,5 +155,42 @@ describe("other text commands keep the table", () => {
     const state = run(stateOf(grid(), { kind: "text", anchor: at("pab", 0), head: at("pcd", 1) }), "toggleList", { type: "bullet_list" });
     expect(findBlock(state.doc, "ab")!.children!.map((b) => b.type)).toEqual(["bullet_list"]);
     expect(findBlock(state.doc, "cd")!.children!.map((b) => b.type)).toEqual(["bullet_list"]);
+  });
+});
+
+describe("an imported table (header cells, no columns), as the #287 review ran it", () => {
+  // | h1 | h2 | / | a | b | / | c | d |, as @molat/format reads it, between "above" and "below".
+  const imported = (): Doc => {
+    const row = (id: string, type: string, labels: string[]): Block => ({
+      id,
+      type: "table_row",
+      children: labels.map((label) => ({ id: label, type, children: [{ id: `p${label}`, type: "paragraph", content: [{ text: label }] }] })),
+    });
+    return {
+      blocks: [
+        { id: "above", type: "paragraph", content: [{ text: "above" }] },
+        { id: "t", type: "table", children: [row("r0", "table_header", ["h1", "h2"]), row("r1", "table_cell", ["a", "b"]), row("r2", "table_cell", ["c", "d"])] },
+        { id: "below", type: "paragraph", content: [{ text: "below" }] },
+      ],
+    };
+  };
+
+  it("Delete at the end of the paragraph above does not pull in the first header cell", () => {
+    expect(refused(stateOf(imported(), caretAt(at("above", 5))), "deleteForward")).toBe("command_not_applicable");
+  });
+
+  it("Delete at the end of a cell does not join the next cell", () => {
+    expect(refused(stateOf(imported(), caretAt(at("pa", 1))), "deleteForward")).toBe("command_not_applicable");
+  });
+
+  it("Backspace at the start of the paragraph below does not merge it into the last cell", () => {
+    expect(refused(stateOf(imported(), caretAt(at("below", 0))), "deleteBackward")).toBe("command_not_applicable");
+  });
+
+  it("a range from one cell into another clears text and keeps every cell", () => {
+    const result = runCommand(stateOf(imported(), { kind: "text", anchor: at("pa", 0), head: at("pd", 1) }), "deleteBackward", undefined, user);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(layout(result.value.state.doc)).toEqual(["h1 h2", ". .", ". ."]);
+    expect(mustGrid(findBlock(result.value.state.doc, "t")!).problems).toEqual([]);
   });
 });

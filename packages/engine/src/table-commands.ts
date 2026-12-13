@@ -99,6 +99,7 @@ function anchoredGrid(d: Draft, tableId: BlockId): TableGrid {
   const grid = gridOf(d, tableId);
   if (grid.isAnchored) return grid;
   if (grid.columnCount === 0) return notApplicable("The table has no cells.");
+  const opsBefore = d.run.applied.length;
   let columns = grid.columns;
   if (columns.length === 0) {
     const children = block(d, tableId).children!;
@@ -118,6 +119,8 @@ function anchoredGrid(d: Draft, tableId: BlockId): TableGrid {
     const columnId = columns[cell.column]!.id;
     if (ownValue(cell.block.attrs, "column") !== columnId) patchAttrs(d, cell.block.id, { column: columnId });
   }
+  // Anchoring keeps the table's meaning, so undo leaves it: other actors may have built on the columns since.
+  if (opsBefore === 0) d.unrecordedOps = d.run.applied.length;
   return gridOf(d, tableId);
 }
 

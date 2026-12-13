@@ -271,3 +271,41 @@ describe("table commands", () => {
     }
   });
 });
+
+describe("anchoring an older table", () => {
+  it("is not part of the command's undo step, so another actor's edits on the anchored table survive the undo", () => {
+    const ann: Actor = { kind: "user", id: "ann" };
+    const bob: Actor = { kind: "user", id: "bob" };
+    let state = stateAt(docWith(positionalTable([["a", "b"], ["c", "d"]])), "pa");
+    const step = (actor: Actor, command: string, args?: Record<string, unknown>) => {
+      const result = runCommand(state, command, args, actor);
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+      state = result.value.state;
+    };
+    step(ann, "insertRowAfter");
+    step(bob, "insertColumnAfter", { cellId: "b" });
+    const undone = undo(state, ann);
+    if (!undone.ok) throw new Error(undone.error.message);
+    const table = findBlock(undone.value.state.doc, "t")!;
+    expectWellFormed(table);
+    expect(layout(undone.value.state.doc)).toEqual(["a b .", "c d ."]);
+  });
+});
+
+describe("tableGrid work cap", () => {
+  it("counts the slots scanned for cells past the last column", () => {
+    // One cell covering a 1000 × 500 area, and ten cells without a column in every row under it.
+    const columns: Block[] = Array.from({ length: MAX_TABLE_COLUMNS }, (_, c) => ({ id: `c${c}`, type: "table_column" }));
+    const paragraph = (id: string): Block => ({ id: `p${id}`, type: "paragraph", content: [] });
+    const rows: Block[] = Array.from({ length: 500 }, (_, r) => ({
+      id: `r${r}`,
+      type: "table_row",
+      children:
+        r === 0
+          ? [{ id: "big", type: "table_cell", attrs: { column: "c0", colspan: MAX_TABLE_COLUMNS, rowspan: 500 }, children: [paragraph("big")] }]
+          : Array.from({ length: 10 }, (_, i): Block => ({ id: `x${r}-${i}`, type: "table_cell", children: [paragraph(`x${r}-${i}`)] })),
+    }));
+    const result = tableGrid({ id: "t", type: "table", children: [...columns, ...rows] });
+    expect(!result.ok && result.error.code).toBe("too_large");
+  });
+});
