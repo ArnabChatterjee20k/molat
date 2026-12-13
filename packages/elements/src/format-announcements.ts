@@ -10,6 +10,8 @@ export function createAnnouncementRegion(owner: Document): HTMLElement {
   region.setAttribute("role", "status");
   region.setAttribute("aria-live", "polite");
   region.setAttribute("aria-atomic", "true");
+  // Hidden without styles.css too: a page may use <molat-editor> without the elements' stylesheet.
+  Object.assign(region.style, { position: "absolute", width: "1px", height: "1px", margin: "-1px", overflow: "hidden", clipPath: "inset(50%)", whiteSpace: "nowrap" });
   return region;
 }
 

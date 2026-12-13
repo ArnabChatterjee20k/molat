@@ -60,6 +60,9 @@ describe("formatting announcements", () => {
     expect(region.getAttribute("aria-atomic")).toBe("true");
     expect(surface.contains(region)).toBe(false);
     expect(region.textContent).toBe("");
+    // Visually hidden even on a page without the elements' stylesheet.
+    expect(region.style.position).toBe("absolute");
+    expect(region.style.clipPath).toBe("inset(50%)");
   });
 
   test("Mod+B in the text box says Bold on, then Bold off", () => {
