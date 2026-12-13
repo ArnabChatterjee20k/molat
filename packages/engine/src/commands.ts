@@ -556,7 +556,6 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
   // them, and known containers that hold one are kept, with their known blocks removed.
   const between: BlockId[] = [];
   const cleared: BlockId[] = [];
-  const emptied: BlockId[] = [];
   let keepsUnknown = false;
   let current = nextBlock(view(d), from.blockId);
   while (current && current.id !== to.blockId) {
@@ -565,7 +564,8 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
       keepsUnknown = true;
       current = nextBlock(view(d), current.id, true);
     } else if (unknownBlockIn(d, current)) {
-      if (current.content && lengthOf(d, current.id) > 0) emptied.push(current.id);
+      // A table kept for what it holds is a table the range only partly covers: its columns, rows and cells stay, and cells are emptied.
+      if (current.type === "table") partTables.add(current.id);
       keepsUnknown = true;
       current = nextBlock(view(d), current.id);
     } else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
@@ -576,7 +576,6 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
       current = nextBlock(view(d), current.id, true);
     }
   }
-  for (const id of emptied) step(d, { type: "remove_inline", blockId: id, offset: 0, length: lengthOf(d, id) });
   for (const id of between) {
     const parentId = parentOf(d, id);
     step(d, { type: "remove_block", blockId: id });
