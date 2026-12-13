@@ -2,6 +2,7 @@ import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, 
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing } from "./shown-views.ts";
+import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 
 // On the server there is no HTMLElement; the class still loads and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -12,11 +13,14 @@ export const DEFAULT_DOC_CHANGE_DELAY = 300;
 /** The longest `value` the element parses, in characters (JSON from a page or a server is untrusted). */
 export const MAX_VALUE_LENGTH = 4 * 1024 * 1024;
 
-/** Labels set on `<molat-editor>` that belong on the text box inside it. */
 /** How many of the own editor's reports a host can send back out of order and still have them read as echoes. */
 export const REMEMBERED_REPORTS = 8;
 
+/** Labels set on `<molat-editor>` that belong on the text box inside it. */
 const SURFACE_LABELS = ["aria-label", "aria-labelledby", "aria-describedby"];
+
+/** The text box's accessible name while the page gives it none. */
+export const DEFAULT_SURFACE_LABEL = "Editor";
 
 /**
  * How long after mounting the notice is first filled: a live region filled right after it is
@@ -87,6 +91,7 @@ export interface MolatEditorEventMap {
  * inside itself with @molat/view, then reports changes as DOM events. The controller is the one
  * you set, or else its own editor (with history), made from `doc` or `value` (with neither, it
  * shows nothing). A document set before the element first joins the page loads when it does.
+ * Formatting toggles made in the text box ("Bold on") are read out from a polite status beside it.
  * The element's own attributes stay with whoever renders it (a framework, a template).
  */
 export class MolatEditor extends ElementBase {
@@ -125,6 +130,9 @@ export class MolatEditor extends ElementBase {
   /** The document the view was mounted in: its listeners and styles live there. */
   #mountedIn: Document | null = null;
   #unsubscribe: (() => void) | null = null;
+  /** Where formatting toggles are announced to screen readers, beside the text box. */
+  #announcements: HTMLElement | null = null;
+  #announce: ((change: EditorChange) => void) | null = null;
   #docChangeTimer: ReturnType<typeof setTimeout> | undefined;
   #docChangeDelay: number | undefined;
 
@@ -318,6 +326,18 @@ export class MolatEditor extends ElementBase {
     if (!surface) return;
     if (value === null) surface.removeAttribute(name);
     else surface.setAttribute(name, value);
+    this.#nameSurface(surface);
+  }
+
+  /**
+   * Names the text box DEFAULT_SURFACE_LABEL while the element gives it neither aria-label nor
+   * aria-labelledby. An empty or blank one names nothing, as in the accessible name computation.
+   */
+  #nameSurface(surface: HTMLElement): void {
+    const names = (attribute: string) => (this.getAttribute(attribute) ?? "").trim() !== "";
+    if (names("aria-label")) return;
+    if (names("aria-labelledby")) surface.removeAttribute("aria-label");
+    else surface.setAttribute("aria-label", DEFAULT_SURFACE_LABEL);
   }
 
   /** Shows the controller in use, if it isn't shown already. `dropPending`: forget an unreported change. */
@@ -403,12 +423,14 @@ export class MolatEditor extends ElementBase {
       const value = this.getAttribute(name);
       if (value !== null) surface.setAttribute(name, value);
     }
+    this.#nameSurface(surface);
     const notice = this.ownerDocument.createElement("p");
     notice.className = "molat-unknown-notice";
     notice.setAttribute("role", "status");
     this.#notice = notice;
+    const announcements = createAnnouncementRegion(this.ownerDocument);
     // Below the text box: appearing or going moves none of the text being read or typed.
-    this.replaceChildren(surface, notice);
+    this.replaceChildren(surface, notice, announcements);
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const options = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
@@ -416,6 +438,8 @@ export class MolatEditor extends ElementBase {
     this.#view = mountView(surface, controller, options);
     // Menus given this controller measure and focus through this view, whoever made the controller.
     startShowing(controller, this.#view);
+    this.#announcements = announcements;
+    this.#announce = formattingAnnouncer(controller, surface, announcements);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }
@@ -453,6 +477,9 @@ export class MolatEditor extends ElementBase {
     this.#unsubscribe?.();
     this.#unsubscribe = null;
     if (this.#controller) stopShowing(this.#controller, this.#view);
+    this.#announce = null;
+    this.#announcements?.remove();
+    this.#announcements = null;
     this.#view.destroy();
     this.#view.dom.remove();
     this.#view = null;
@@ -467,6 +494,7 @@ export class MolatEditor extends ElementBase {
   }
 
   #onChange(change: EditorChange): void {
+    this.#announce?.(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
       // Checked once the document settles, not on every keystroke: it reads the whole document.

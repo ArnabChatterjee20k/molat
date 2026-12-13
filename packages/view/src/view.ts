@@ -255,6 +255,8 @@ class View implements EditorView, InputHost {
     clearTimeout(this.#commitTimer);
     for (const fn of this.#cleanup.splice(0)) fn();
     this.root.removeAttribute("contenteditable");
+    this.root.removeAttribute("role");
+    this.root.removeAttribute("aria-multiline");
     this.root.classList.remove("molat-view");
   }
 
