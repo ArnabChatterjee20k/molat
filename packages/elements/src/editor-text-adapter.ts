@@ -3,6 +3,7 @@
 import type { Actor, EditorController, Operation, Selection } from "@molat/engine";
 import type { EditorChange as TextChange, TextEditorAdapter } from "@ui-sdk/web/trigger-menu";
 import { blockText, findBlock } from "./doc-reading.ts";
+import { screenRectOf } from "./shown-views.ts";
 
 /** The text block the caret is in, when the selection is a caret or a range inside one block. */
 function caretBlockId(selection: Selection): string | null {
@@ -44,7 +45,7 @@ export function editorTextAdapter(controller: EditorController, surface: HTMLEle
       const blockId = caretBlockId(controller.selection);
       if (!blockId) return null;
       const point = { blockId, offset };
-      return controller.rectOf({ kind: "text", anchor: point, head: point });
+      return screenRectOf(controller, { kind: "text", anchor: point, head: point });
     },
     replace(range, content) {
       const blockId = caretBlockId(controller.selection);

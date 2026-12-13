@@ -11,7 +11,8 @@ function selectInAna(page: Page): Promise<string> {
   return page.evaluate(() => {
     const editor = window.molatDemo.a;
     const first = editor.doc.blocks.find((block) => block.type === "paragraph" && (block.content ?? []).some((inline) => "text" in inline && inline.text.length > 3))!;
-    editor.focus();
+    // The headless editor can't take focus; the <molat-editor> showing it can.
+    (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
     editor.apply({
       ops: [],
       actor: editor.actor,
