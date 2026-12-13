@@ -58,9 +58,60 @@ export interface ChartPlan {
   draw(box: Box): string;
 }
 
+/** One line of a hover tooltip: text, and the colour of the series it names when it has one. */
+export interface HoverLine {
+  text: string;
+  color?: string;
+}
+
+/** A mark a tooltip can describe: where it is in viewBox units, and what to say about it. */
+export interface HoverMark {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  heading?: string;
+  lines: HoverLine[];
+  /** A ring sector (slices): a pointer is over the mark when it is inside the sector, not just the box. Angles run clockwise from 12 o'clock. */
+  sector?: { cx: number; cy: number; inner: number; outer: number; from: number; to: number };
+}
+
+/** The values at one x on a line or area chart: `y` is where each series' point is drawn. */
+export interface HoverColumn {
+  x: number;
+  heading: string;
+  lines: (HoverLine & { y: number })[];
+}
+
+/**
+ * What a tooltip layer needs, worked out while the chart is laid out, so hovering never draws again.
+ * Marks and columns are capped at MAX_HOVER_ITEMS each; coordinates are in the SVG's viewBox.
+ */
+export interface ChartHover {
+  /** The plot area of a line or area chart, where the crosshair runs. */
+  plot: Box | null;
+  /** Line and area charts: one entry per x (every nth x when there are more than MAX_HOVER_ITEMS). */
+  columns: HoverColumn[];
+  /** Bars, dots, cells and slices, in reading order. */
+  marks: HoverMark[];
+}
+
+/** The most marks, and the most columns, a chart records for tooltips. */
+export const MAX_HOVER_ITEMS = 2_000;
+
+const tenth = (value: number): number => (Number.isFinite(value) ? Math.round(value * 10) / 10 : 0);
+
+/** Records a mark for the tooltip layer, rounding its box; marks past the cap are dropped. */
+export function addHoverMark(context: ChartContext, mark: HoverMark): void {
+  if (context.hover.marks.length >= MAX_HOVER_ITEMS) return;
+  context.hover.marks.push({ ...mark, x: tenth(mark.x), y: tenth(mark.y), width: tenth(mark.width), height: tenth(mark.height) });
+}
+
 /** The context every chart type draws with. */
 export interface ChartContext {
   spec: ChartSpec;
+  /** Filled by the chart's draw step, for the tooltip layer. */
+  hover: ChartHover;
   theme: ChartTheme;
   width: number;
   height: number;
@@ -78,6 +129,7 @@ export function createContext(spec: ChartSpec, theme: ChartTheme, width: number,
     theme,
     width,
     height,
+    hover: { plot: null, columns: [], marks: [] },
     colorOf(series, seriesCount) {
       const own = custom.get(series.name);
       if (own) return own;

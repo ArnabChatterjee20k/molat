@@ -21,7 +21,7 @@ import {
   valueTicks,
   verticalGrid,
 } from "./axes.ts";
-import { type Box, type ChartContext, type ChartPlan, emptyPlot, type LegendItem, MAX_TABLE_ROWS, TABULAR, type TableView } from "./frame.ts";
+import { addHoverMark, type Box, type ChartContext, type ChartPlan, emptyPlot, type HoverMark, type LegendItem, MAX_HOVER_ITEMS, MAX_TABLE_ROWS, TABULAR, type TableView } from "./frame.ts";
 
 const MAX_BAR = 24;
 const GAP = 2;
@@ -189,6 +189,7 @@ function drawBars(box: Box, data: GroupedData, stack: NonNullable<ChartSpec["sta
 
   const marks: string[] = [];
   const labels: string[] = [];
+  const hoverMarks: { c: number; s: number; mark: HoverMark }[] = [];
   data.series.forEach((series, s) => {
     const color = context.colorOf(series, seriesCount);
     extents[s]!.forEach(({ from, to, value }, c) => {
@@ -209,6 +210,19 @@ function drawBars(box: Box, data: GroupedData, stack: NonNullable<ChartSpec["sta
       const share = stack === "percent" ? ` (${context.formatValue(to - from, { type: "percent" })})` : "";
       const text = `${category}${seriesCount > 1 ? `, ${series.name}` : ""}: ${context.formatValue(value, data.valueKind)}${share}`;
       marks.push(el("path", { d, fill: color }, tooltip(text)));
+      const valueText = `${context.formatValue(value, data.valueKind)}${share}`;
+      const length = Math.abs(end - start);
+      if (hoverMarks.length < MAX_HOVER_ITEMS) {
+        hoverMarks.push({
+          c,
+          s,
+          mark: {
+            ...(vertical ? { x: cross - thickness / 2, y: Math.min(start, end), width: thickness, height: length } : { x: Math.min(start, end), y: cross - thickness / 2, width: length, height: thickness }),
+            heading: category,
+            lines: [{ text: seriesCount > 1 ? `${series.name}: ${valueText}` : valueText, color }],
+          },
+        });
+      }
       // A stack's total is labelled once, at the end it points to.
       const total = stack === "stacked" ? stackTotal(data, c) : value;
       const isTotalEnd = stack === "stacked" && s === (total >= 0 ? outermost[c]!.top : outermost[c]!.bottom);
@@ -228,6 +242,9 @@ function drawBars(box: Box, data: GroupedData, stack: NonNullable<ChartSpec["sta
     });
   });
   parts.push(el("g", {}, ...marks));
+  // Reading order for keyboard users: category by category, series within each.
+  hoverMarks.sort((a, b) => a.c - b.c || a.s - b.s);
+  for (const { mark } of hoverMarks) addHoverMark(context, mark);
   parts.push(el("line", vertical ? { x1: plot.x, x2: plot.x + plot.width, y1: zero, y2: zero, stroke: theme.axis, "stroke-width": 1, "shape-rendering": "crispEdges" } : { x1: zero, x2: zero, y1: plot.y, y2: plot.y + plot.height, stroke: theme.axis, "stroke-width": 1, "shape-rendering": "crispEdges" }));
   if (labels.length > 0) parts.push(el("g", { "aria-hidden": "true" }, ...labels));
 
@@ -319,6 +336,7 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
       const parts: string[] = [];
       const labels = data.categories.map((category) => context.formatX(category.value, data.xKind));
       let lastPlot: Box = box;
+      const hoverMarks: HoverMark[] = [];
       panels.forEach((panel, p) => {
         const plot: Box = { x: left, y: panel.box.y + 6, width, height: panel.box.height - 6 };
         lastPlot = plot;
@@ -334,7 +352,10 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
             if (value == null) return;
             const cross = centers[c]! - ((n - 1) * (thickness + GAP)) / 2 + s * (thickness + GAP);
             const d = barPath(true, zero, scale.map(value), cross, thickness, true);
-            if (d) parts.push(el("path", { d, fill: color }, tooltip(`${labels[c]}, ${series.name}: ${context.formatValue(value, columnKind)}`)));
+            if (!d) return;
+            parts.push(el("path", { d, fill: color }, tooltip(`${labels[c]}, ${series.name}: ${context.formatValue(value, columnKind)}`)));
+            const end = scale.map(value);
+            if (hoverMarks.length < MAX_HOVER_ITEMS) hoverMarks.push({ x: cross - thickness / 2, y: Math.min(zero, end), width: thickness, height: Math.abs(end - zero), heading: labels[c]!, lines: [{ text: `${series.name}: ${context.formatValue(value, columnKind)}`, color }] });
           });
         });
         for (const series of panel.lines) {
@@ -342,10 +363,16 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
           const points = series.values.map((value, c) => (value == null ? null : { x: centers[c]!, y: scale.map(value) }));
           parts.push(strokePath(linePath(points), color));
           series.values.forEach((value, c) => {
-            if (value != null) parts.push(dot(centers[c]!, scale.map(value), 4, color, context, `${labels[c]}, ${series.name}: ${context.formatValue(value, panel.kind)}`));
+            if (value == null) return;
+            const y = scale.map(value);
+            parts.push(dot(centers[c]!, y, 4, color, context, `${labels[c]}, ${series.name}: ${context.formatValue(value, panel.kind)}`));
+            if (hoverMarks.length < MAX_HOVER_ITEMS) hoverMarks.push({ x: centers[c]! - 4, y: y - 4, width: 8, height: 8, heading: labels[c]!, lines: [{ text: `${series.name}: ${context.formatValue(value, panel.kind)}`, color }] });
           });
         }
       });
+      // Left to right, top to bottom.
+      hoverMarks.sort((a, b) => a.x + a.width / 2 - (b.x + b.width / 2) || a.y - b.y);
+      for (const mark of hoverMarks) addHoverMark(context, mark);
       parts.push(bandLabels(labels, centers, band, lastPlot.y + lastPlot.height + 16, context));
       parts.push(axisTitles({ ...lastPlot, y: box.y, height: lastPlot.y + lastPlot.height - box.y }, box, context, xTitle, spec.axes?.y?.title));
       return parts.join("");
@@ -450,6 +477,8 @@ export function histogramPlan(table: Table, spec: ChartSpec, context: ChartConte
         // Touching bins keep a 2px surface gap.
         const d = barPath(true, base, yScale.map(count), plot.x + width * (i + 0.5), Math.max(0.5, width - GAP), true);
         parts.push(el("path", { d, fill: color }, tooltip(`${range(i)}: ${count}`)));
+        const top = yScale.map(count);
+        addHoverMark(context, { x: plot.x + width * i + GAP / 2, y: top, width: Math.max(0.5, width - GAP), height: Math.abs(base - top), heading: range(i), lines: [{ text: `Count: ${count}`, color }] });
       });
       parts.push(el("line", { x1: plot.x, x2: plot.x + plot.width, y1: base, y2: base, stroke: theme.axis, "stroke-width": 1, "shape-rendering": "crispEdges" }));
       parts.push(axisTitles(plot, box, context, xTitle, yTitle));
