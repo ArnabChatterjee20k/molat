@@ -142,6 +142,8 @@ export interface RoomOptions {
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
 export class Room {
+  /** Called once if the room stops because Yjs threw while applying an update (stub: not called yet). */
+  onBroken: (() => void) | undefined;
   readonly documentId: string;
   readonly doc: Y.Doc;
   readonly awareness: awarenessProtocol.Awareness;

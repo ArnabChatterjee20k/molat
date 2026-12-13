@@ -298,16 +298,15 @@ describe("waiting rows that were not settled before a reload", () => {
     await room.close();
   });
 
-  it("a waiting row whose apply throws on load, after Yjs integrated it, is settled as applied, and the room opens", async () => {
+  it("a row that throws every time it is applied is dropped, deleted and logged by the load that meets it, and the room opens without it", async () => {
     const [first, second] = appends(["a", "b"]);
     const store = createMemoryStore();
     store.documents.set("doc", { snapshot: first!, snapshotVersion: 1, updates: [], waitingUpdates: [{ id: "1", update: second!, after: 0 }] });
-    // `afterTransactionCleanup` is emitted whatever the observers: the first is the snapshot's apply, the second the row's.
+    // `afterTransactionCleanup` is emitted whatever the observers. Any document that holds "ab" throws when it is cleaned up.
     const prototype = Y.Doc.prototype as unknown as { emit(name: string, args: unknown[]): void };
     const original = prototype.emit;
-    let cleanups = 0;
     const spy = vi.spyOn(prototype, "emit").mockImplementation(function (this: Y.Doc, name: string, args: unknown[]) {
-      if (name === "afterTransactionCleanup" && ++cleanups === 2) throw new Error("boom");
+      if (name === "afterTransactionCleanup" && this.share.has("t") && this.getText("t").toString() === "ab") throw new Error("boom");
       return original.call(this, name, args);
     });
     const lines: string[] = [];
@@ -322,22 +321,23 @@ describe("waiting rows that were not settled before a reload", () => {
       spy.mockRestore();
       write.mockRestore();
     }
-    expect(cleanups).toBeGreaterThanOrEqual(2);
-    expect(reloaded.doc.getText("t").toString()).toBe("ab");
+    expect(reloaded.doc.getText("t").toString()).toBe("a");
     expect(lines.map((line) => JSON.parse(line) as Record<string, unknown>)).toContainEqual(
-      expect.objectContaining({ level: "warn", event: "stored-data.waiting-row-applied-with-error", documentId: "doc" }),
+      expect.objectContaining({ level: "warn", event: "stored-data.refused-waiting-row", documentId: "doc", rows: [{ id: "1", reason: "failed" }] }),
     );
     await reloaded.flush();
     const stored = store.documents.get("doc")!;
     expect(stored.waitingUpdates ?? []).toHaveLength(0);
-    expect(stored.updates).toEqual([second]);
+    expect(stored.updates).toHaveLength(0);
     await reloaded.close();
   });
 
-  it("a queued update whose apply throws after Yjs integrated it is settled as applied, and its sender is closed with 4510", async () => {
+  it("an update that makes Yjs throw stops the room: every peer is closed with 4510, the row stays stored, and the next load has the whole document and takes further edits to peers and the store", async () => {
     const [first, second] = appends(["a", "b"]);
     const store = createMemoryStore();
     const room = await reload(store);
+    let isBroken = 0;
+    room.onBroken = () => (isBroken += 1);
     const [alice, bob] = [fakePeer("alice"), fakePeer("bob")];
     room.join(alice);
     room.join(bob);
@@ -350,14 +350,36 @@ describe("waiting rows that were not settled before a reload", () => {
     };
     room.doc.on("update", fail);
     room.receive(bob, syncMessage(first!));
-    room.doc.off("update", fail);
+    expect(isBroken).toBe(1);
     expect(alice.closedWith?.code).toBe(closeCode.outOfSync);
-    expect(room.doc.getText("t").toString()).toBe("ab");
-    await room.flush();
-    const stored = store.documents.get("doc")!;
-    expect(stored.waitingUpdates ?? []).toHaveLength(0);
-    expect(stored.updates).toHaveLength(2);
+    expect(bob.closedWith?.code).toBe(closeCode.outOfSync);
     await room.close();
+    // Nothing was written over the stored rows: the queued update is still there for the next load.
+    expect(store.documents.get("doc")!.snapshot).toBeNull();
+
+    const reloaded = await reload(store);
+    expect(reloaded.doc.getText("t").toString()).toBe("ab");
+    expectNothingPendingInYjs(reloaded);
+    const [carol, dave] = [fakePeer("carol"), fakePeer("dave")];
+    reloaded.join(carol);
+    reloaded.join(dave);
+    const before = dave.sent.length;
+    const edit = new Y.Doc();
+    Y.applyUpdate(edit, Y.encodeStateAsUpdate(reloaded.doc));
+    edit.clientID = 99;
+    const edits: Uint8Array[] = [];
+    edit.on("update", (update: Uint8Array) => edits.push(update));
+    edit.getText("t").insert(2, "c");
+    reloaded.receive(carol, syncMessage(edits[0]!));
+    expect(carol.closedWith).toBeNull();
+    expect(dave.sent.length).toBeGreaterThan(before);
+    expect(reloaded.doc.getText("t").toString()).toBe("abc");
+    await reloaded.flush();
+    const rows = (await store.load("doc")).updates;
+    const replica = new Y.Doc();
+    for (const row of rows) Y.applyUpdate(replica, row);
+    expect(replica.getText("t").toString()).toContain("c");
+    await reloaded.close();
   });
 
   it("a store keeps a settled row where it was written", async () => {
