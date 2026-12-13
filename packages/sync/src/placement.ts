@@ -30,7 +30,7 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  *   the chain. The usual cause is a container at MAX_BLOCK_DEPTH whose children all sit past the
  *   limit: the editor's schema refuses a container with no children, so the container goes
  *   with them and every replica (and `readDoc`) agrees on one tree the editor accepts. It shows
- *   again as soon as one of its children does. A block that never had a stored child is not
+ *   again as soon as one of its children does. A block with no stored child is not
  *   affected, and a cycle's smallest block (shown at the top level, so not its stored parent's
  *   child) does not count as a child of that parent.
  * - Otherwise a block is shown under its stored parent.

@@ -147,7 +147,7 @@ decided from the stored state alone, so `readDoc`, every live replica and a repl
 agree, and the editor never gets a container the schema would refuse for this reason. The blocks
 stay stored; as soon as a child shows (a move brings them within the limit, or a shown child is
 added) the container and its subtree are inserted again, like any block that placement reveals.
-A block that never had a stored child is not affected, and neither is the smallest block of a
+A block with no stored child is not affected, and neither is the smallest block of a
 parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).
 The engine refuses a local change that would leave a shown container with no children, so a local
 edit never needs the binding to hide a container; only a peer's change can. Placement stays linear: each block is worked out once from its parent's
