@@ -584,9 +584,11 @@ function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode)
       nesting: place.nesting + 1,
       isBold: isHeader,
     };
-    const inner: Flow = { input: { ...flow.input, x, width }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount };
+    const inner: Flow = { input: { ...flow.input, x, width }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount, chartCount: flow.chartCount, chartSvgLength: flow.chartSvgLength };
     for (const block of cell.block.children ?? []) layoutBlock(block, cellPlace, inner, cellNode);
     flow.quoteCount = inner.quoteCount;
+    flow.chartCount = inner.chartCount;
+    flow.chartSvgLength = inner.chartSvgLength;
     let top = 0;
     const items = inner.fragments.map((fragment, index) => {
       const space = index === 0 ? 0 : fragment.spaceBefore;

@@ -9,7 +9,7 @@ import { countingIds, schema as baseSchema } from "./schema.ts";
 // The test schema plus the chart block, at the top level and inside quotes.
 const schema: SchemaSpec = {
   ...baseSchema,
-  blocks: { ...baseSchema.blocks, chart: chartBlock.spec, blockquote: { kind: "container", children: [...(baseSchema.blocks.blockquote as { children: string[] }).children, "chart"] } },
+  blocks: { ...baseSchema.blocks, chart: chartBlock.spec, blockquote: { kind: "container", children: [...(baseSchema.blocks.blockquote as unknown as { children: readonly string[] }).children, "chart"] } },
   topLevel: [...baseSchema.topLevel!, "chart"],
 };
 
