@@ -353,6 +353,45 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
   });
 });
 
+describe("fallback comments, data-extra and their JSON stay linear on hostile input", () => {
+  // Read with a limit that lets them in. Markdown cases are 200 KB: parsing that much plain
+  // Markdown already takes a good part of the budget; HTML cases are 300 KB.
+  const options = { maxLength: 1 << 20 };
+  const fill = (unit: string, length = 200_000): string => unit.repeat(Math.ceil(length / unit.length));
+  const deepJson = (length: number): string => `{"a":${"[".repeat(length / 2)}${"]".repeat(length / 2)}}`;
+
+  /** The read finishes within budget and gives a document or one of the package's own errors. */
+  const expectBounded = (read: () => { ok: boolean; error?: { code: string } }): void => {
+    const { result, ms } = timed(read);
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok ? "ok" : result.error!.code).toMatch(/^(ok|too_deep)$/);
+  };
+
+  test.each([
+    ["openers whose JSON never closes", fill(`<!-- block:x extra:{"a":[[{"b":"}]] -->\n\n`)],
+    ["openers whose JSON string never closes", fill(`<!-- block:x {"a":"\\"}}} -->\n\n`)],
+    ["one opener with JSON nested 50k deep, twice", `<!-- block:x text ${deepJson(100_000)} extra:${deepJson(100_000)} -->\nx\n<!-- /block:x -->\n`],
+    ["text openers of many types, never closed", Array.from({ length: 8_000 }, (_, i) => `<!-- block:t${i} text -->\n`).join("\n")],
+    ["closers with no opener", fill("<!-- /block:x -->\n\n")],
+    ["openers nested in openers of another type", fill("<!-- block:a -->\n<!-- block:b -->\n", 100_000) + fill("<!-- /block:a -->\n", 100_000)],
+    ["a quoted type that never ends", `<!-- block:"${"\\".repeat(200_000)} -->\n`],
+    ["spaces where the opener's parts go", `<!-- block:x${" ".repeat(200_000)}{} -->\n`],
+    ["unclosed data-extra spans in one paragraph", fill(`<span data-extra='{"k":"v"}'>a`)],
+    ["data-extra spans holding deep JSON", fill(`<span data-extra='{"k":${"[".repeat(80)}1${"]".repeat(80)}}'>a</span>`)],
+  ])("Markdown: %s", (_name, markdown) => {
+    expectBounded(() => fromMarkdown(markdown, schema, options));
+  });
+
+  test.each([
+    ["an element whose data-extra nests 150k deep", `<p data-block-id="p" data-extra='${deepJson(300_000)}'>x</p>`],
+    ["many unknown typed blocks with data-extra", fill(`<div data-block-id="d" data-type="x" data-extra='{"a":1}'><p data-type="y" data-block-id="e">t</p></div>`, 300_000)],
+    ["unclosed data-extra spans", fill(`<span data-extra='{"k":"v"}'>a`, 300_000)],
+    ["data-extra values that are not JSON", fill(`<p data-block-id="p" data-extra='{"a":[[[[[['>x</p>`, 300_000)],
+  ])("HTML: %s", (_name, html) => {
+    expectBounded(() => fromHTML(html, schema, options));
+  });
+});
+
 describe("reader errors say how to recover", () => {
   test("a createId that keeps repeating itself is the caller's error, not the input's", () => {
     const result = fromMarkdown("a\n\nb\n", schema, { createId: () => "same" });

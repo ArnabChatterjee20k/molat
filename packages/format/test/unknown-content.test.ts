@@ -1,0 +1,162 @@
+// Content the schema doesn't know, and `extra` fields, survive every format's round trip (#123).
+import { describe, expect, test } from "vitest";
+import { createSchema, validateDoc as validateForEngine } from "@molat/engine";
+import type { Doc } from "@molat/engine";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { fromHTML, fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
+import { unwrap } from "./docs.ts";
+import { randomDocWithUnknown, seeded } from "./random.ts";
+import { countingIds, schema } from "./schema.ts";
+
+const engineSchema = createSchema(schema);
+
+/** Runs `roundTrip` on random documents with unknown content; fails with the first one that changes. */
+function expectRoundTrips(seed: number, roundTrip: (d: Doc) => { written: string; back: Doc }): void {
+  const random = seeded(seed);
+  for (let i = 0; i < propertyRuns(); i++) {
+    const d = randomDocWithUnknown(random);
+    // The generator only makes documents the engine loads.
+    expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+    const { written, back } = roundTrip(d);
+    if (JSON.stringify(back) !== JSON.stringify(d)) expect({ written, back }).toEqual({ written, back: d });
+  }
+}
+
+describe("random documents with unknown content and extra fields round-trip", () => {
+  test("through JSON", () => {
+    expectRoundTrips(123, (d) => {
+      const written = JSON.stringify(d);
+      return { written, back: unwrap(validateDoc(JSON.parse(written), schema)) };
+    });
+  }, 120_000);
+
+  test("through Molat Markdown", () => {
+    expectRoundTrips(124, (d) => {
+      const written = toMarkdown(d, { ids: true });
+      return { written, back: unwrap(fromMarkdown(written, schema)) };
+    });
+  }, 120_000);
+
+  test("through HTML", () => {
+    expectRoundTrips(125, (d) => {
+      const written = toHTML(d);
+      return { written, back: unwrap(fromHTML(written, schema)) };
+    });
+  }, 120_000);
+});
+
+describe("the forms unknown content and extra fields are written in", () => {
+  const d: Doc = {
+    blocks: [
+      { id: "a1", type: "aside", attrs: { tone: "info" }, extra: { rev: 2 }, content: [{ text: "hi ", extra: { by: "ann" } }, { type: "spark", attrs: { label: "S" }, extra: { n: 1 } }, { text: "x", marks: [{ type: "glow", extra: { k: "v" } }] }] },
+      { id: "b1", type: "x-box", children: [] },
+      { id: "c1", type: "my embed", attrs: { url: "https://e.x/?a=1&b=-->" } },
+      { id: "p1", type: "paragraph", extra: { pinned: true }, content: [{ text: "bold", marks: [{ type: "bold", extra: { since: 3 } }] }] },
+    ],
+  };
+
+  test("Markdown: the fallback comment marks text blocks and carries extra; marks, atoms and runs carry data-extra", () => {
+    expect(toMarkdown(d, { ids: true })).toBe(
+      [
+        `<!-- block:aside text b:a1 {"tone":"info"} extra:{"rev":2} -->`,
+        `<span data-extra='{"by":"ann"}'>hi </span><span data-atom="spark" data-attrs='{"label":"S"}' data-extra='{"n":1}'>S</span><span data-mark="glow" data-extra='{"k":"v"}'>x</span>`,
+        `<!-- /block:aside -->`,
+        ``,
+        `<!-- block:x-box b:b1 -->`,
+        `<!-- /block:x-box -->`,
+        ``,
+        `<!-- block:"my embed" b:c1 {"url":"https://e.x/?a=1&b=--\\u003e"} /-->`,
+        ``,
+        `<!-- block:paragraph text b:p1 extra:{"pinned":true} -->`,
+        `<strong data-extra='{"since":3}'>bold</strong>`,
+        `<!-- /block:paragraph -->`,
+        ``,
+      ].join("\n"),
+    );
+  });
+
+  test("HTML: data-type with the element saying the shape, data-container on an empty container, data-extra everywhere", () => {
+    expect(toHTML(d)).toBe(
+      `<p data-block-id="a1" data-type="aside" data-attrs='{"tone":"info"}' data-extra='{"rev":2}'><span data-extra='{"by":"ann"}'>hi </span><span data-atom="spark" data-attrs='{"label":"S"}' data-extra='{"n":1}'>S</span><span data-mark="glow" data-extra='{"k":"v"}'>x</span></p>` +
+        `<div data-block-id="b1" data-type="x-box" data-container></div>` +
+        `<div data-block-id="c1" data-type="my embed" data-attrs='{"url":"https://e.x/?a=1&amp;b=-->"}'></div>` +
+        `<p data-block-id="p1" data-extra='{"pinned":true}'><strong data-extra='{"since":3}'>bold</strong></p>`,
+    );
+  });
+
+  test("both read back to the same document", () => {
+    expect(unwrap(fromMarkdown(toMarkdown(d, { ids: true }), schema))).toEqual(d);
+    expect(unwrap(fromHTML(toHTML(d), schema))).toEqual(d);
+  });
+
+  test("a block type cannot end the Markdown comment early", () => {
+    const tricky: Doc = { blocks: [{ id: "t1", type: "x --><img src=x onerror=alert(1)><!--", content: [] }] };
+    const markdown = toMarkdown(tricky, { ids: true });
+    // Each comment ends only at the end of its own line.
+    expect(markdown.split("\n").map((line) => line.indexOf("-->"))).toEqual([markdown.indexOf("\n") - 3, markdown.split("\n")[1]!.length - 3, -1]);
+    expect(unwrap(fromMarkdown(markdown, schema))).toEqual(tricky);
+  });
+});
+
+describe("readers keep what the schema doesn't know", () => {
+  const read = (markdown: string) => unwrap(fromMarkdown(markdown, schema, { createId: countingIds() }));
+
+  test("Markdown: an unknown block's shape comes from its opener: text, container or atom", () => {
+    const d = read("<!-- block:aside text -->\nb\n<!-- /block:aside -->\n\n<!-- block:aside -->\nc\n<!-- /block:aside -->\n\n<!-- block:aside /-->\n");
+    expect(d).toEqual({
+      blocks: [
+        { id: "n1", type: "aside", content: [{ text: "b" }] },
+        { id: "n2", type: "aside", children: [{ id: "n3", type: "paragraph", content: [{ text: "c" }] }] },
+        { id: "n4", type: "aside" },
+      ],
+    });
+    expect(validateDoc(d, schema).ok).toBe(true);
+  });
+
+  test("Markdown: unknown marks, atoms and attrs on known blocks are kept, known ones still fit the schema", () => {
+    const d = read(`<span data-mark="glow">a</span> <span data-atom="spark" data-attrs='{"n":1}'></span> <code data-extra='{"x":1}'>c</code>\n\n<!-- block:heading text {"level":2,"anchor":"h"} -->\nT\n<!-- /block:heading -->\n`);
+    expect(d.blocks).toEqual([
+      { id: "n1", type: "paragraph", content: [{ text: "a", marks: [{ type: "glow" }] }, { text: " " }, { type: "spark", attrs: { n: 1 } }, { text: " " }, { text: "c", marks: [{ type: "code", extra: { x: 1 } }] }] },
+      { id: "n2", type: "heading", attrs: { level: 2, anchor: "h" }, content: [{ text: "T" }] },
+    ]);
+  });
+
+  test("names that match Object.prototype are kept as unknown content, never resolved to built-ins", () => {
+    const markdown = `<!-- block:constructor {"valueOf":1,"__proto__":{"x":1}} /-->\n\n<span data-mark="__proto__">a</span> <span data-atom="toString">b</span> <span data-mark="constructor">c</span>\n`;
+    const expected = {
+      blocks: [
+        { id: "n1", type: "constructor", attrs: JSON.parse(`{"valueOf":1,"__proto__":{"x":1}}`) },
+        { id: "n2", type: "paragraph", content: [{ text: "a", marks: [{ type: "__proto__" }] }, { text: " " }, { type: "toString" }, { text: " " }, { text: "c", marks: [{ type: "constructor" }] }] },
+      ],
+    };
+    const d = read(markdown);
+    expect(d).toEqual(expected);
+    expect(Object.keys(d.blocks[0]!.attrs!)).toEqual(["valueOf", "__proto__"]);
+    expect(validateDoc(d, schema).ok).toBe(true);
+    const html = unwrap(fromHTML(`<div data-block-id="c1" data-type="constructor"></div><p data-block-id="p1"><span data-mark="__proto__">a</span></p>`, schema));
+    expect(html).toEqual({ blocks: [{ id: "c1", type: "constructor" }, { id: "p1", type: "paragraph", content: [{ text: "a", marks: [{ type: "__proto__" }] }] }] });
+  });
+
+  test("HTML: an unknown data-type without a block id (another editor's HTML) is read as its contents", () => {
+    const d = unwrap(fromHTML(`<div data-type="taskItem"><p>a</p></div><p data-type="note">b</p><div data-type="widget"></div>`, schema, { createId: countingIds() }));
+    expect(d).toEqual({ blocks: [{ id: "n1", type: "paragraph", content: [{ text: "a" }] }, { id: "n2", type: "paragraph", content: [{ text: "b" }] }] });
+  });
+
+  test("extra or attrs past the engine's limits are left out, so the document still loads", () => {
+    const deep = `${"[".repeat(70)}1${"]".repeat(70)}`;
+    const d = read(`<!-- block:aside text {"ok":1} extra:{"deep":${deep}} -->\nx\n<!-- /block:aside -->\n\n<span data-extra='{"deep":${deep}}'>y</span>\n`);
+    expect(d.blocks).toEqual([
+      { id: "n1", type: "aside", attrs: { ok: 1 }, content: [{ text: "x" }] },
+      { id: "n2", type: "paragraph", content: [{ text: "y" }] },
+    ]);
+    expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+  });
+});
+
+describe("validateDoc checks extra", () => {
+  test("extra must be an object of JSON values", () => {
+    const result = validateDoc({ blocks: [{ id: "a", type: "paragraph", extra: [1], content: [{ text: "x", extra: { n: Number.NaN }, marks: [{ type: "bold", extra: "no" }] }] }] }, schema);
+    const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
+    expect(codes).toEqual(["blocks[0].extra invalid_extra", "blocks[0].content[0].extra invalid_extra", "blocks[0].content[0].marks[0].extra invalid_extra"]);
+  });
+});

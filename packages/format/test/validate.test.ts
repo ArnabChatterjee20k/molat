@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { fromHTML, fromMarkdown, validateDoc, type SchemaProblem } from "../src/index.ts";
+import { validateDoc, type SchemaProblem } from "../src/index.ts";
 import { everything } from "./docs.ts";
-import { countingIds, schema } from "./schema.ts";
+import { schema } from "./schema.ts";
 
 const problems = (doc: unknown): Pick<SchemaProblem, "path" | "code">[] => {
   const result = validateDoc(doc, schema);
@@ -21,6 +21,7 @@ describe("validateDoc", () => {
     expect(problems({ blocks: {} })).toEqual([{ path: "", code: "not_a_doc" }]);
   });
 
+  // Unknown names (the "glow" mark, the "align" attr, the "spark" atom, the "nope" block) are not problems.
   test("lists every problem with a path an agent can follow", () => {
     const d = {
       blocks: [
@@ -34,15 +35,15 @@ describe("validateDoc", () => {
         { id: "g", type: "callout", attrs: { tone: Number.NaN }, children: [{ id: "h", type: "heading", content: [{ type: "spark" }] }] },
         { id: "i", type: "nope" },
         { id: "$j", type: "paragraph", content: [] },
+        { id: "k", type: 7 },
+        { id: "l", type: "nope", content: [{ text: "" }], children: [] },
       ],
     };
     expect(problems(d)).toEqual([
       { path: "blocks[0].content[0].text", code: "empty_text" },
-      { path: "blocks[0].content[1].marks[0].type", code: "unknown_mark" },
       { path: "blocks[0].content[1].marks[2]", code: "duplicate_mark" },
       { path: "blocks[1].id", code: "duplicate_id" },
       { path: "blocks[1].attrs.level", code: "invalid_attr" },
-      { path: "blocks[1].attrs.align", code: "unknown_attr" },
       { path: "blocks[2].id", code: "missing_id" },
       { path: "blocks[2].type", code: "block_not_allowed" },
       { path: "blocks[3].content[0].marks[0].type", code: "mark_not_allowed" },
@@ -54,9 +55,10 @@ describe("validateDoc", () => {
       { path: "blocks[7].attrs.tone", code: "invalid_attr" },
       { path: "blocks[7].children[0].type", code: "block_not_allowed" },
       { path: "blocks[7].children[0].attrs.level", code: "missing_attr" },
-      { path: "blocks[7].children[0].content[0].type", code: "unknown_atom" },
-      { path: "blocks[8].type", code: "unknown_block" },
       { path: "blocks[9].id", code: "invalid_id" },
+      { path: "blocks[10].type", code: "missing_type" },
+      { path: "blocks[11]", code: "unexpected_children" },
+      { path: "blocks[11].content[0].text", code: "empty_text" },
     ]);
   });
 
@@ -73,26 +75,13 @@ describe("validateDoc", () => {
 });
 
 describe("names that match Object.prototype", () => {
-  test("validateDoc reports them as unknown", () => {
+  test("validateDoc accepts them as unknown content, not as built-ins", () => {
     const doc = {
       blocks: [
         { id: "a", type: "constructor" },
         { id: "b", type: "paragraph", attrs: { toString: "x" }, content: [{ text: "t", marks: [{ type: "__proto__" }] }, { type: "hasOwnProperty" }] },
       ],
     };
-    expect(problems(doc)).toEqual([
-      { path: "blocks[0].type", code: "unknown_block" },
-      { path: "blocks[1].attrs.toString", code: "unknown_attr" },
-      { path: "blocks[1].content[0].marks[0].type", code: "unknown_mark" },
-      { path: "blocks[1].content[1].type", code: "unknown_atom" },
-    ]);
-  });
-
-  test("readers drop them", () => {
-    const markdown = `<!-- block:constructor {"valueOf":1} /-->\n\n<span data-mark="__proto__">a</span> <span data-atom="toString">b</span> <span data-mark="constructor">c</span>\n`;
-    const read = fromMarkdown(markdown, schema, { createId: countingIds() });
-    expect(read).toEqual({ ok: true, value: { blocks: [{ id: "n1", type: "paragraph", content: [{ text: "a  c" }] }] } });
-    const html = fromHTML(`<div data-type="constructor"></div><p><span data-mark="__proto__">a</span></p>`, schema, { createId: countingIds() });
-    expect(html).toEqual({ ok: true, value: { blocks: [{ id: "n1", type: "paragraph", content: [{ text: "a" }] }] } });
+    expect(validateDoc(doc, schema)).toEqual({ ok: true, value: doc });
   });
 });
