@@ -5,7 +5,7 @@ import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts"
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
-import { focusText, screenRectOf, textHasFocus } from "./shown-views.ts";
+import { focusText, isInText, screenRectOf, textHasFocus } from "./shown-views.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -105,6 +105,8 @@ export class MolatLinkPopover extends EditorElement {
   /** The selection the person closed the preview over, so it stays closed until the selection moves. */
   #dismissedOver: string | null = null;
   #stopWatchingFocus: (() => void) | null = null;
+  /** Whether a pointer press that started in the text is still going on. */
+  #isPressingText = false;
 
   readonly #anchor = selectionAnchor(() => this.controller);
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
@@ -148,8 +150,9 @@ export class MolatLinkPopover extends EditorElement {
     this.#showLink(controller);
     this.#showError(null);
     markInstant(content);
-    // Already open as the preview, which didn't take focus: the field gets it now.
-    void popover.api.open({ anchor: this.#anchor }).then(() => wasPreview && input.focus());
+    void popover.api.open({ anchor: this.#anchor });
+    // Already open as the preview, which didn't take focus, so opening doesn't focus the field: it gets it now.
+    if (wasPreview) input.focus();
   }
 
   /** Fills the popover from the link at the selection. */
@@ -210,6 +213,11 @@ export class MolatLinkPopover extends EditorElement {
     this.#parts.content.dataset["mode"] = "edit";
     this.#parts.popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
+      // A press in the text is the person placing the caret, not leaving the preview: it follows the caret.
+      if (!value && reason === "outside-press" && this.#mode === "preview" && this.#isPressingText) {
+        event.preventDefault();
+        return;
+      }
       if (value || reason === "imperative") return;
       markInstant(this.#parts.content);
       if (reason === "escape-key" && this.controller) {
@@ -220,7 +228,13 @@ export class MolatLinkPopover extends EditorElement {
   }
 
   protected update(controller: EditorController): void {
-    this.#stopWatchingFocus ??= watchFocus(this.ownerDocument, () => this.controller && this.#placePreview(this.controller));
+    this.#stopWatchingFocus ??= watchFocus(
+      this.ownerDocument,
+      () => this.controller && this.#placePreview(this.controller),
+      (target) => {
+        this.#isPressingText = this.controller !== null && isInText(this.controller, target);
+      },
+    );
     this.#placePreview(controller);
   }
 
@@ -333,9 +347,15 @@ export class MolatLinkPopover extends EditorElement {
   }
 }
 
-/** Calls `onChange` whenever focus moves on the page, once the move has settled. */
-function watchFocus(document: Document, onChange: () => void): () => void {
+/** Calls `onChange` whenever focus moves on the page, once the move has settled, and `onPress` with each pointer press's target (null once it ends). */
+function watchFocus(document: Document, onChange: () => void, onPress: (target: Node | null) => void): () => void {
   const events = new AbortController();
+  const options = { signal: events.signal, capture: true };
+  document.addEventListener("pointerdown", (event) => onPress(event.target as Node | null), options);
+  // Cleared after the click that follows, which is when the popover decides.
+  const release = () => setTimeout(() => onPress(null));
+  document.addEventListener("pointerup", release, options);
+  document.addEventListener("pointercancel", release, options);
   document.addEventListener("focusin", onChange, { signal: events.signal });
   document.addEventListener("focusout", () => queueMicrotask(onChange), { signal: events.signal });
   return () => events.abort();
