@@ -451,6 +451,57 @@ describe("undo per actor", () => {
     });
   });
 
+  describe("text the agent undoes and redoes after the user edited around it (#512)", () => {
+    const edit = (state: EditorState, actor: Actor, op: Operation, time: number) => must(applyTransaction(state, { ops: [op], actor }, { time })).state;
+    const undoAll = (state: EditorState, path: "auto" | "mapped") => {
+      const steps: string[] = [];
+      for (let time = 100_000; ; time += 1000) {
+        const result = replay(state, ann, "undo", { time }, path);
+        if (!result.ok) {
+          expect(result.error.code).toBe("nothing_to_undo");
+          return steps;
+        }
+        state = result.value.state;
+        steps.push(render(state.doc));
+      }
+    };
+
+    it.each(["auto", "mapped"] as const)("keeps the redone text when the user deleted the rest of their typing after it (%s)", (path) => {
+      // The user types "abc", the agent writes "Z" inside it, the user deletes "bc", and the agent
+      // undoes and redoes "Z": the piece of the typing after "Z" is empty when "Z" is undone.
+      let state = edit(stateOf("<p>xy</p>"), ann, { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "abc" }] }, 0);
+      state = edit(state, agent, { type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Z" }] }, 1000);
+      state = edit(state, ann, { type: "remove_inline", blockId: "b1", offset: 3, length: 2 }, 5000);
+      state = must(undo(state, agent, { time: 6000 })).state;
+      state = must(redo(state, agent, { time: 7000 })).state;
+      expect(render(state.doc)).toBe("<p>xaZy</p>");
+      expect(undoAll(state, path)).toEqual(["<p>xaZbcy</p>", "<p>xZy</p>"]);
+    });
+
+    it.each(["auto", "mapped"] as const)("keeps the redone text that lands where the user deleted across the start of their typing (%s)", (path) => {
+      // The agent writes "Z" just before the user's typing, undoes it, the user deletes "xa" across
+      // that point, and the agent redoes "Z". Undoing the deletion puts "xa" back before "Z".
+      let state = edit(stateOf("<p>xy</p>"), agent, { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "Z" }] }, 0);
+      state = edit(state, ann, { type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "abc" }] }, 1000);
+      state = must(undo(state, agent, { time: 2000 })).state;
+      state = edit(state, ann, { type: "remove_inline", blockId: "b1", offset: 0, length: 2 }, 5000);
+      state = must(redo(state, agent, { time: 6000 })).state;
+      expect(render(state.doc)).toBe("<p>Zbcy</p>");
+      expect(undoAll(state, path)).toEqual(["<p>xaZbcy</p>", "<p>xZy</p>"]);
+    });
+
+    it.each(["auto", "mapped"] as const)("keeps the redone text that lands where the user deleted up to their typing, past it (%s)", (path) => {
+      // As above, with "w" between "Z" and the typing: the typing's start was past "Z", not at it.
+      let state = edit(stateOf("<p>xwy</p>"), agent, { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "Z" }] }, 0);
+      state = edit(state, ann, { type: "insert_inline", blockId: "b1", offset: 3, inlines: [{ text: "abc" }] }, 1000);
+      state = must(undo(state, agent, { time: 2000 })).state;
+      state = edit(state, ann, { type: "remove_inline", blockId: "b1", offset: 1, length: 2 }, 5000);
+      state = must(redo(state, agent, { time: 6000 })).state;
+      expect(render(state.doc)).toBe("<p>xZbcy</p>");
+      expect(undoAll(state, path)).toEqual(["<p>xwaZbcy</p>", "<p>xwZy</p>"]);
+    });
+  });
+
   it("drops the user's step when the agent removed its block", () => {
     let state = stateOf("<p>ab|</p><p>cd</p>");
     state = type(state, "Z", 0);

@@ -332,9 +332,8 @@ describe("diagnose #512", () => {
     const variants: Record<string, typeof rebaseExperiment> = {
       main: { emptyJoin: false, mirrorWaitingSplit: false, mirrorSplitMoves: false },
       emptyJoin: { emptyJoin: true, mirrorWaitingSplit: false, mirrorSplitMoves: false },
-      mirrorWaitingSplit: { emptyJoin: false, mirrorWaitingSplit: true, mirrorSplitMoves: false },
-      mirrorSplitMoves: { emptyJoin: false, mirrorWaitingSplit: false, mirrorSplitMoves: true },
-      all: { emptyJoin: true, mirrorWaitingSplit: true, mirrorSplitMoves: true },
+      "emptyJoin+splitMoves": { emptyJoin: true, mirrorWaitingSplit: false, mirrorSplitMoves: true },
+      "emptyJoin+pastSplit": { emptyJoin: true, mirrorWaitingSplit: "past", mirrorSplitMoves: false },
     };
     const saved = { ...rebaseExperiment };
     const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split("\n")[0]!.slice(0, 160);
@@ -381,8 +380,8 @@ describe("diagnose #512", () => {
         lines.push(`property: ${failures.length} of 4000 fail`);
         failures.sort((a, b) => a.steps - b.steps);
         for (const f of failures.slice(0, 12)) lines.push(`    (${f.seed}, ${f.steps}) auto: ${f.message} | mapped: ${f.mapped ?? "ok"}`);
-        if (name === "all") {
-          for (const f of failures.slice(0, 8)) {
+        if (name === "emptyJoin") {
+          for (const f of failures.slice(0, 10)) {
             const trace: string[] = [];
             fails(() => checkUndoPerActor(f.seed, f.steps, "wide", "later", trace));
             lines.push(`  trace (${f.seed}, ${f.steps}):${trace.map((t) => `\n      ${t}`).join("")}`);

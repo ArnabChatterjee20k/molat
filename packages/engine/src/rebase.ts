@@ -63,7 +63,7 @@ function canKeep(link: ChainLink): boolean {
 let workLeft = Infinity;
 
 // TEMPORARY (#512 diagnosis, removed before review): switches for the fixes under test.
-export const rebaseExperiment = { emptyJoin: true, mirrorWaitingSplit: true, mirrorSplitMoves: true };
+export const rebaseExperiment: { emptyJoin: boolean; mirrorWaitingSplit: false | "past" | "both"; mirrorSplitMoves: boolean } = { emptyJoin: true, mirrorWaitingSplit: false, mirrorSplitMoves: false };
 
 /** Thrown, and caught by `withReplayLimits`, when a replay runs out of work. */
 class WorkExhausted extends Error {}
@@ -287,7 +287,7 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   const isNewToRange = link.mirror === undefined || joiners.has(link.mirror);
   // A redo of text the start was already past: text that other removals put back at that point
   // goes before it, and the start with it, so the redone text is new to the range as well.
-  const isPastRedone = !isNewToRange && rebaseExperiment.mirrorWaitingSplit && link.mirror !== undefined && op.type === "insert_inline" && isPast(start, link.mirror);
+  const isPastRedone = !isNewToRange && rebaseExperiment.mirrorWaitingSplit !== false && link.mirror !== undefined && op.type === "insert_inline" && isPast(start, link.mirror);
   // Text inserted (or a block split) where the range's start waits for removed text to come back
   // lands after that text once it does, so inside the range: split the range around it.
   const waiting = (isNewToRange || isPastRedone) && (op.type === "insert_inline" || op.type === "split_block") && !start.gone && !end.gone && start.blockId === op.blockId && start.offset === op.offset && (end.blockId !== start.blockId || end.offset > start.offset)
@@ -334,7 +334,7 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
 
 /** Whether a position was past the text a link removed: that text sat before it. */
 function isPast(pos: TextPos, removal: number): boolean {
-  return pos.removedBefore?.has(removal) === true || pos.recoveries.some((r) => r.kind === "inline" && r.link === removal && r.delta >= r.length);
+  return pos.removedBefore?.has(removal) === true || (rebaseExperiment.mirrorWaitingSplit === "both" && pos.recoveries.some((r) => r.kind === "inline" && r.link === removal && r.delta >= r.length));
 }
 
 /** Drops what a position remembers of a removal. */
