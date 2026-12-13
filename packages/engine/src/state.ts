@@ -1,3 +1,4 @@
+import { quotedId } from "./quoted-id.ts";
 import { commitRun, invertOperation, runOperation, startRun } from "./apply-operation.ts";
 import type { AppliedOperation, OperationRun } from "./apply-operation.ts";
 import { blockHash, topLevelHash } from "./block-hash.ts";
@@ -179,7 +180,8 @@ export function addOperation(draft: Draft, op: Operation): Result<AppliedOperati
   return result;
 }
 
-function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, string>>): Result {
+/** Fails with `version_conflict` when a block (or the top-level order, under ROOT_KEY) no longer has the expected hash. */
+export function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, string>>): Result {
   for (const [id, hash] of Object.entries(expected)) {
     if (id === ROOT_KEY) {
       const actual = topLevelHash(doc);
@@ -194,10 +196,10 @@ function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, string>
       continue;
     }
     const block = findBlock(doc, id);
-    if (!block) return fail("version_conflict", `Block "${id}" no longer exists.`, "Read the document again and recompute the operations.", { blockId: id, expected: hash, actual: null });
+    if (!block) return fail("version_conflict", `Block ${quotedId(id)} no longer exists.`, "Read the document again and recompute the operations.", { blockId: id, expected: hash, actual: null });
     const actual = blockHash(block);
     if (actual !== hash) {
-      return fail("version_conflict", `Block "${id}" changed since the transaction was computed.`, "Use the current block in details.block and recompute the operations.", { blockId: id, expected: hash, actual, block });
+      return fail("version_conflict", `Block ${quotedId(id)} changed since the transaction was computed.`, "Use the current block in details.block and recompute the operations.", { blockId: id, expected: hash, actual, block });
     }
   }
   return ok();
