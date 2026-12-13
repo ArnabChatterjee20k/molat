@@ -261,7 +261,7 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
     // A block of another type in a list (only an unknown type can be there) is written as an item holding it.
     const children = isListItem(item) ? item.children ?? [] : [item];
     const first = children[0];
-    const checked = kind === "task" ? isListItem(item) && item.attrs?.checked === true : undefined;
+    const checked = kind === "task" ? item.type === "task_item" && item.attrs?.checked === true : undefined;
     // The item's first paragraph or heading carries the number; anything else follows an empty numbered paragraph.
     const firstIsText = first !== undefined && (first.type === "paragraph" || first.type === "heading");
     const style = firstIsText && first.type === "heading" ? styleIds.heading(headingLevel(first)) : styleIds.listParagraph;
