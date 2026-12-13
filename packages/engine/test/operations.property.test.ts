@@ -53,7 +53,21 @@ const length = (block: Block) => (block.content ?? []).reduce((sum, inline) => s
 let idCounter = 0;
 const freshId = () => `n${++idCounter}`;
 
-const markChoices: Mark[] = [{ type: "bold" }, { type: "italic" }, { type: "code" }, { type: "link", attrs: { href: "a" } }, { type: "link", attrs: { href: "b" } }, { type: "subscript" }, { type: "superscript" }];
+const agent = { kind: "agent", id: "a1", model: "m1", runId: "r1" } as const;
+const markChoices: Mark[] = [
+  { type: "bold" },
+  { type: "italic" },
+  { type: "code" },
+  { type: "link", attrs: { href: "a" } },
+  { type: "link", attrs: { href: "b" } },
+  { type: "subscript" },
+  { type: "superscript" },
+  { type: "comment", attrs: { thread: "t1" } },
+  { type: "comment", attrs: { thread: "t2" } },
+  { type: "insertion", attrs: { suggestion: "s1", author: agent } },
+  { type: "deletion", attrs: { suggestion: "s1", author: agent } },
+  { type: "deletion", attrs: { suggestion: "s2", author: { kind: "user", id: "u2" } } },
+];
 
 function randomInlines(r: Random): Inline[] {
   const out: Inline[] = [];
@@ -224,7 +238,37 @@ describe("commands (property)", () => {
     setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
+    acceptSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
+    rejectSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
+    acceptSuggestions: (r) => ({ suggestions: [r.pick(["s1", "s2", "s3"]), r.pick(["s1", "s2", "s3"])] }),
+    rejectSuggestions: (r) => ({ suggestions: [r.pick(["s1", "s2", "s3"]), r.pick(["s1", "s2", "s3"])] }),
+    addComment: (r) => ({ thread: r.pick(["t1", "t2"]) }),
+    removeComment: (r) => ({ thread: r.pick(["t1", "t2"]) }),
   };
+
+  /** The start doc with suggestions s1 (a replacement), s2 and s3, and comment t1, on its text. */
+  function reviewedStartDoc(): Doc {
+    const doc = startDoc();
+    const texts = allBlocks(doc).filter((block) => block.content);
+    const [title, para, item, , , quote] = texts.map((block) => block.id);
+    return applyAll(doc, [
+      { type: "add_mark", blockId: title!, from: 0, to: 5, mark: { type: "insertion", attrs: { suggestion: "s1", author: agent } } },
+      { type: "add_mark", blockId: para!, from: 4, to: 7, mark: { type: "deletion", attrs: { suggestion: "s1", author: agent } } },
+      { type: "add_mark", blockId: para!, from: 0, to: 7, mark: { type: "comment", attrs: { thread: "t1" } } },
+      { type: "add_mark", blockId: item!, from: 0, to: 4, mark: { type: "deletion", attrs: { suggestion: "s2", author: { ...user } } } },
+      { type: "add_mark", blockId: quote!, from: 1, to: 4, mark: { type: "insertion", attrs: { suggestion: "s3", author: { ...user } } } },
+    ]);
+  }
+
+  /** The doc without comment anchors, which undo leaves alone. */
+  function withoutComments(doc: Doc): Doc {
+    const strip = (block: Block): Block => ({
+      ...block,
+      ...(block.content ? { content: block.content.map((inline) => ({ ...inline, marks: (inline.marks ?? []).filter((mark) => mark.type !== "comment") })) } : {}),
+      ...(block.children ? { children: block.children.map(strip) } : {}),
+    });
+    return normalizeDoc({ blocks: doc.blocks.map(strip) });
+  }
 
   function randomSelection(doc: Doc, r: Random): Selection {
     const texts = allBlocks(doc).filter((block) => block.content);
@@ -240,7 +284,7 @@ describe("commands (property)", () => {
     fc.assert(
       fc.property(fc.integer(), fc.integer({ min: 1, max: 30 }), (seed, steps) => {
         const r = randomFrom(seed);
-        const start = createState({ doc: startDoc() });
+        const start = createState({ doc: reviewedStartDoc() });
         let state = start;
         let time = 0;
         for (let i = 0; i < steps; i++) {
@@ -255,7 +299,7 @@ describe("commands (property)", () => {
           const result = runCommand(state, name, args, user, { time });
           expect(result.ok, `${name} ${JSON.stringify(args)}: ${result.ok ? "" : result.error.code + " " + result.error.message}`).toBe(possible);
           if (!result.ok) {
-            expect(["command_not_applicable", "schema_violation"]).toContain(result.error.code);
+            expect(["command_not_applicable", "schema_violation", "suggestion_not_found", "thread_not_found"]).toContain(result.error.code);
             continue;
           }
           state = result.value.state;
@@ -273,7 +317,8 @@ describe("commands (property)", () => {
           }
           state = undone.value.state;
         }
-        expect(state.doc).toEqual(start.doc);
+        // Comment anchors are outside undo, so they may differ; everything else is back.
+        expect(withoutComments(state.doc)).toEqual(withoutComments(start.doc));
       }),
       { numRuns: propertyRuns() },
     );
