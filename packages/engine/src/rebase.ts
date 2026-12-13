@@ -63,7 +63,7 @@ function canKeep(link: ChainLink): boolean {
 let workLeft = Infinity;
 
 // TEMPORARY (#512 diagnosis, removed before review): switches for the fixes under test.
-export const rebaseExperiment: { emptyJoin: boolean; mirrorWaitingSplit: false | "past" | "both"; mirrorSplitMoves: boolean } = { emptyJoin: true, mirrorWaitingSplit: false, mirrorSplitMoves: false };
+export const rebaseExperiment: { emptyJoin: boolean; neverJoin: boolean; mirrorWaitingSplit: false | "past" | "both" | "precise"; mirrorSplitMoves: boolean } = { emptyJoin: true, neverJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: false };
 
 /** Thrown, and caught by `withReplayLimits`, when a replay runs out of work. */
 class WorkExhausted extends Error {}
@@ -287,12 +287,24 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   const isNewToRange = link.mirror === undefined || joiners.has(link.mirror);
   // A redo of text the start was already past: text that other removals put back at that point
   // goes before it, and the start with it, so the redone text is new to the range as well.
-  const isPastRedone = !isNewToRange && rebaseExperiment.mirrorWaitingSplit !== false && link.mirror !== undefined && op.type === "insert_inline" && isPast(start, link.mirror);
+  const isPastRedone = !isNewToRange && (rebaseExperiment.mirrorWaitingSplit === "past" || rebaseExperiment.mirrorWaitingSplit === "both") && link.mirror !== undefined && op.type === "insert_inline" && isPast(start, link.mirror);
   // Text inserted (or a block split) where the range's start waits for removed text to come back
   // lands after that text once it does, so inside the range: split the range around it.
   const waiting = (isNewToRange || isPastRedone) && (op.type === "insert_inline" || op.type === "split_block") && !start.gone && !end.gone && start.blockId === op.blockId && start.offset === op.offset && (end.blockId !== start.blockId || end.offset > start.offset)
     ? start.recoveries.find((r) => r.kind === "inline" && r.at !== null && r.at.blockId === op.blockId && r.at.offset === op.offset && (isNewToRange || r.link !== link.mirror))
-    : undefined;
+    : rebaseExperiment.mirrorWaitingSplit === "precise" && !isNewToRange ? waitingBeforeRedone(range, link) : undefined;
+  if (waiting?.kind === "inline" && waiting.at && rebaseExperiment.mirrorWaitingSplit === "precise" && !isNewToRange && link.mirror !== undefined) {
+    // A redo landing where the start waits for other removed text that comes back before it,
+    // while the start itself goes past it: the redone text would end up inside the range.
+    const restoredEnd = copyPos(start, op.blockId, op.offset, -1);
+    forget(restoredEnd, link.mirror);
+    restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset ? { ...r, delta: r.length } : r));
+    const before: Range = { start, end: restoredEnd, splitBy: link.id };
+    const afterStart = followedPos(op.blockId, op.offset + (op.type === "insert_inline" ? contentLength(op.inlines) : 0), 1);
+    mapText(start, link);
+    mapText(end, link);
+    return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
+  }
   if (waiting?.kind === "inline" && waiting.at && (op.type === "insert_inline" || op.type === "split_block")) {
     // The start stays with the other removed text, not past the redone text.
     if (isPastRedone && link.mirror !== undefined) forget(start, link.mirror);
@@ -330,6 +342,28 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   mapText(start, link);
   mapText(end, link);
   return [range];
+}
+
+/**
+ * For a redo inserting text where a range starts: the removal the start waits for there whose
+ * text comes back before the redone text, when the start itself goes past the redone text.
+ */
+function waitingBeforeRedone(range: Range, link: ChainLink): Recovery | undefined {
+  const op = link.applied.op;
+  const { start, end } = range;
+  if (op.type !== "insert_inline" || start.gone || end.gone || start.blockId !== op.blockId || start.offset !== op.offset || end.blockId !== start.blockId || end.offset <= start.offset) return undefined;
+  const after = (pos: TextPos) => {
+    const probe = copyPos(pos, pos.blockId, pos.offset, pos.bias);
+    mapText(probe, link);
+    return probe;
+  };
+  const startAfter = after(start);
+  if (startAfter.gone || startAfter.blockId !== op.blockId || startAfter.offset < op.offset + contentLength(op.inlines)) return undefined;
+  return start.recoveries.find((r) => {
+    if (r.kind !== "inline" || r.link === link.mirror || r.at === null || r.at.gone || r.at.blockId !== op.blockId || r.at.offset !== op.offset) return false;
+    const anchor = after(r.at);
+    return !anchor.gone && anchor.blockId === op.blockId && anchor.offset === op.offset;
+  });
 }
 
 /** Whether a position was past the text a link removed: that text sat before it. */
@@ -497,7 +531,7 @@ class Tracked {
     for (const pos of this.texts) mapText(pos, link);
     if (this.ranges.length) {
       this.ranges = this.ranges.flatMap((range) => mapRange(range, link, this.joiners));
-      if (link.mirror !== undefined) {
+      if (link.mirror !== undefined && !rebaseExperiment.neverJoin) {
         const count = this.ranges.length;
         this.ranges = joinRanges(this.ranges, link.mirror, link.id);
         if (this.ranges.length < count) this.joiners.add(link.id);
