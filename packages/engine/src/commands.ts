@@ -1,5 +1,5 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, firstTextIn, isWithin, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
+import { blockOf, compareBlocks, firstTextIn, isWithin, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
@@ -428,10 +428,47 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
   setCaret(d, from);
 }
 
-function deleteSelectionCommand(d: Draft): void {
+/** The outermost block of unknown type that holds `id` (or is it), if any. */
+function unknownAround(d: Draft, id: BlockId): BlockId | null {
+  let found: BlockId | null = null;
+  for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
+    if (!specOf(d, block(d, current).type)) found = current;
+  }
+  return found;
+}
+
+/** The nearest text block after (or before) `id`, not inside it, that isn't inside content the schema doesn't know. */
+function editableTextNear(d: Draft, id: BlockId, side: "after" | "before"): Block | undefined {
+  let text = side === "after" ? nextTextBlock(view(d), id) : previousTextBlock(view(d), id);
+  while (text) {
+    const unknown = unknownAround(d, text.id);
+    if (unknown === null) return text;
+    text = side === "after" ? nextTextBlock(view(d), unknown) : previousTextBlock(view(d), unknown);
+  }
+  return undefined;
+}
+
+/**
+ * Removes the selected blocks. Backspace leaves the caret at the start of the editable text after
+ * them, where it was before the block was selected, as when Backspace removes an atom block; Delete
+ * (and deleteSelection) at the end of the editable text before them. Falls back to the other side.
+ */
+function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" | "before"): void {
+  const existing = ids.filter((id) => blockOf(view(d), id));
+  const ordered = [...existing].sort((a, b) => compareBlocks(view(d), a, b));
+  const after = ordered.length > 0 ? editableTextNear(d, ordered[ordered.length - 1]!, "after") : undefined;
+  const before = ordered.length > 0 ? editableTextNear(d, ordered[0]!, "before") : undefined;
+  removeBlocks(d, existing);
+  const startOf = (text: Block | undefined): Point | null => (text && blockOf(view(d), text.id) ? { blockId: text.id, offset: 0 } : null);
+  const endOf = (text: Block | undefined): Point | null => (text && blockOf(view(d), text.id) ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
+  const point = side === "after" ? startOf(after) ?? endOf(before) : endOf(before) ?? startOf(after);
+  if (point) setCaret(d, point);
+}
+
+function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): void {
   const selection = d.selection;
   if (!selection) return notApplicable("Nothing is selected.");
-  if (selection.kind === "blocks") return removeBlocks(d, selection.blockIds);
+  if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
   deleteRange(d, from, to);
@@ -528,7 +565,7 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
 }
 
 function deleteBackwardCommand(d: Draft): void {
-  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d);
+  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d, "after");
   const point = requireCaret(d);
   if (point.offset === 0) return joinBackwardCommand(d);
   const text = textOf(d, point.blockId);
@@ -834,7 +871,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   insertText: insertTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
-  deleteSelection: deleteSelectionCommand,
+  deleteSelection: (d: Draft) => deleteSelectionCommand(d),
   splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
   joinForward: joinForwardCommand,
