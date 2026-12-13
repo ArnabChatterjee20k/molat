@@ -381,9 +381,9 @@ describe("limits", () => {
     const repo = newRepo();
     const store = storeFor(repo, editor, { maxMarkdownWork: 150_000 });
     const paragraphs = (count: number): Doc => ({ blocks: Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: [{ text: "Short line." }] })) });
-    // About 47 work per short paragraph with its id comment: 3000 is 141k, 3400 is 160k.
-    const saved = await store.save("under", paragraphs(3_000), null);
-    expect((await store.load("under"))?.doc.blocks).toHaveLength(3_000);
+    // About 51 work per short paragraph with its id comment: 2700 is 138k, 3400 is 173k.
+    const saved = await store.save("under", paragraphs(2_700), null);
+    expect((await store.load("under"))?.doc.blocks).toHaveLength(2_700);
     expect(saved.version).toBeTruthy();
     expect((await rejection(store.save("over", paragraphs(3_400), null))).kind).toBe("too-large");
     expect(existsSync(join(repo.root, "over.md"))).toBe(false);
