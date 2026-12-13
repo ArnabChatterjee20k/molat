@@ -2,7 +2,6 @@ import { findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, M
 import type { AttrSpec, BlockSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { stableJson } from "./inline.ts";
 import { urlAttrs } from "./url.ts";
-import { isJson, maxDepth } from "./draft.ts";
 import { own } from "./own.ts";
 
 /** One way a document breaks its schema. `path` points at the value, e.g. `blocks[2].children[0].attrs.level`. */
@@ -13,7 +12,8 @@ export interface SchemaProblem {
   readonly blockId?: string;
 }
 
-const limitsText = `JSON values nested at most ${MAX_ATTR_NESTING} levels, ${MAX_ATTR_VALUES} values in all.`;
+const limitsText = `JSON values nested at most ${MAX_ATTR_NESTING} levels, ${MAX_ATTR_VALUES} values in all`;
+const problemText = { too_deep: "nested too deep", too_large: "past the size limit", not_json: "not plain JSON" } as const;
 
 /**
  * Checks that `doc` is a well-formed document for `schema`, by the rules the engine loads a document
@@ -43,38 +43,38 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
   const seenIds = new Set<string>();
   const exclusions = exclusionsOf(schema);
 
-  const checkAttrs = (value: unknown, specs: Readonly<Record<string, AttrSpec>> | undefined, path: string, what: string, blockId?: string): void => {
+  /** Reports what the engine refuses in one node's attrs; true when they are JSON within the engine's limits. */
+  const checkAttrs = (value: unknown, specs: Readonly<Record<string, AttrSpec>> | undefined, path: string, what: string, blockId?: string): boolean => {
     if (value !== undefined && !isPlainRecord(value)) {
       report(path, "invalid_attrs", `${what} attrs must be a plain object.`, blockId);
-      return;
+      return false;
     }
     const attrs = (value ?? {}) as Record<string, unknown>;
-    const reported = new Set<string>();
+    // The engine's own check, so ok here means the engine loads the document: plain JSON, nested and
+    // sized within its limits, an attr whose value is undefined being absent. Bounded work on any value.
+    const problem = findAttrsProblem(attrs);
+    if (problem) report(`${path}.${problem.attr}`, "invalid_attr", `${what} attrs must hold ${limitsText} (attr "${problem.attr}" is ${problemText[problem.reason]}).`, blockId);
     for (const [key, attr] of Object.entries(attrs)) {
       const isSafe = own(urlAttrs, key);
       if (isSafe && typeof attr === "string" && !isSafe(attr)) {
         report(`${path}.${key}`, "unsafe_url", `${what} has a URL whose scheme is not allowed (links: http, https, mailto, tel or relative; images also blob: and base64 raster data:).`, blockId);
       }
+      // As in the engine, a known attr's validator sees only values within the limits, undefined included.
       const spec = own(specs, key);
-      if (!isJson(attr)) {
-        report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value, or nests more than ${maxDepth} levels.`, blockId);
-        reported.add(key);
-      } else if (spec?.validate && !spec.validate(attr as never)) {
-        report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${JSON.stringify(attr)}.`, blockId);
-        reported.add(key);
-      }
+      if (!problem && spec?.validate && !spec.validate(attr as never)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${String(JSON.stringify(attr))}.`, blockId);
     }
-    // The engine's own limit on one node's attrs, so ok here means the engine loads the document.
-    const problem = findAttrsProblem(attrs);
-    if (problem && !reported.has(problem.attr)) report(`${path}.${problem.attr}`, "invalid_attr", `${what} attrs must hold ${limitsText}`, blockId);
     // As in the engine: an attr without a default is required, and only an own property counts.
     for (const [key, spec] of Object.entries(specs ?? {})) {
       if (spec.default === undefined && own(attrs, key) === undefined) report(`${path}.${key}`, "missing_attr", `${what} needs attr "${key}".`, blockId);
     }
+    return problem === null;
   };
 
-  const checkExtra = (value: unknown, path: string, what: string, blockId?: string): void => {
-    if (value !== undefined && (!isPlainRecord(value) || !isJson(value) || findAttrsProblem(value) !== null)) report(path, "invalid_extra", `${what} extra must be an object of ${limitsText}`, blockId);
+  /** Reports `extra` the engine refuses; true when it is absent or an object within the engine's limits. */
+  const checkExtra = (value: unknown, path: string, what: string, blockId?: string): boolean => {
+    if (value === undefined || (isPlainRecord(value) && findAttrsProblem(value) === null)) return true;
+    report(path, "invalid_extra", `${what} extra must be an object of ${limitsText}.`, blockId);
+    return false;
   };
 
   /** `allowed` is null inside a block of unknown type, which holds whatever it holds. */
@@ -159,13 +159,14 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
       }
       const markType = m.type;
       const markSpec = own(schema.marks, markType);
-      checkExtra(m.extra, `${markPath}.extra`, `Mark "${markType}"`, blockId);
+      const isExtraClean = checkExtra(m.extra, `${markPath}.extra`, `Mark "${markType}"`, blockId);
       if (markSpec && spec.marks && !spec.marks.includes(markType)) report(`${markPath}.type`, "mark_not_allowed", `"${blockType}" does not allow "${markType}" marks.`, blockId);
-      checkAttrs(m.attrs, markSpec?.attrs, `${markPath}.attrs`, `Mark "${markType}"`, blockId);
-      const key = `${markType} ${isJson(m.attrs ?? {}) && isJson(m.extra ?? {}) ? `${stableJson(m.attrs ?? {})} ${stableJson(m.extra ?? {})}` : "?"}`;
-      if (keys.has(key)) report(markPath, "duplicate_mark", `The same "${markType}" mark is on this run twice.`, blockId);
+      const isClean = checkAttrs(m.attrs, markSpec?.attrs, `${markPath}.attrs`, `Mark "${markType}"`, blockId) && isExtraClean;
+      // Keyed only when attrs and extra are within the limits, so the key costs at most their size.
+      const key = isClean ? `${markType} ${stableJson(m.attrs ?? {})} ${stableJson(m.extra ?? {})}` : undefined;
+      if (key !== undefined && keys.has(key)) report(markPath, "duplicate_mark", `The same "${markType}" mark is on this run twice.`, blockId);
       else if (markSpec && !markSpec.allowsOverlap && seenTypes.has(markType)) report(markPath, "overlapping_mark", `Only one "${markType}" mark can be on a run.`, blockId);
-      keys.add(key);
+      if (key !== undefined) keys.add(key);
       if (!markSpec) return;
       // The schema bounds each type's exclusions, so this is constant work per mark.
       for (const other of exclusions.get(markType) ?? []) {
