@@ -685,17 +685,88 @@ describe("updates that would leave pending structs", () => {
     expect(other.getMap("blocks").toJSON()).toEqual({ b1: 3 });
   });
 
-  it("checking a long dependency chain stays linear, within budget", () => {
+  it("checking a long dependency chain across many clients, listed against integration order, stays linear", () => {
+    // Each item comes from its own client and has the previous client's item as its origin.
+    // Yjs writes higher client ids first, so the first struct visited depends on all the others
+    // and the explicit stack holds the whole chain.
     const sender = new Y.Doc();
-    sender.clientID = 3;
     const list = sender.getArray<unknown>("a");
-    for (let i = 0; i < 40_000; i++) list.insert(0, [i]);
+    const length = 40_000;
+    for (let i = 0; i < length; i++) {
+      sender.clientID = i + 1;
+      list.insert(i, [i]);
+    }
     const update = Y.encodeStateAsUpdate(sender);
+    expect(Y.decodeUpdate(update).structs[0]!.id.client).toBe(length);
     const check = () => isSafePeerUpdate(update, { doc: new Y.Doc(), maxBytes: Infinity });
     check();
     const start = performance.now();
-    expect(check()).toBe(true);
+    let isSafe: boolean | undefined;
+    expect(() => {
+      isSafe = check();
+    }).not.toThrow();
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(isSafe).toBe(true);
+  });
+});
+
+describe("updates with a delete set that would stay pending", () => {
+  const relay = (room: Y.Doc, update: Uint8Array): boolean => {
+    const isSafe = isSafePeerUpdate(update, { doc: room });
+    if (isSafe) Y.applyUpdate(room, update);
+    return isSafe;
+  };
+  /** An update holding only the delete of `key` (no structs), after `peer` wrote and then deleted it. */
+  const deleteOnly = (peer: Y.Doc, key: string): Uint8Array => {
+    const written = Y.encodeStateVector(peer);
+    peer.getMap("m").delete(key);
+    return Y.encodeStateAsUpdate(peer, written);
+  };
+
+  it("a delete-only update for clocks of an unknown client is refused, and the room keeps no pending deletes", () => {
+    const room = new Y.Doc();
+    const peer = new Y.Doc();
+    peer.clientID = 41;
+    peer.getMap("m").set("a", 1);
+    const update = deleteOnly(peer, "a");
+    expect(Y.decodeUpdate(update).structs).toHaveLength(0);
+    const probe = new Y.Doc();
+    Y.applyUpdate(probe, update);
+    expect(probe.store.pendingDs).not.toBeNull();
+    expect(relay(room, update)).toBe(false);
+    expect(room.store.pendingDs).toBeNull();
+  });
+
+  it("a delete for a future clock of another client is refused", () => {
+    const room = new Y.Doc();
+    room.clientID = 7;
+    room.getMap("m").set("a", 1);
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, Y.encodeStateAsUpdate(room));
+    peer.clientID = 7;
+    peer.getMap("m").set("b", 2); // clock 1, which the room lacks
+    const update = deleteOnly(peer, "b");
+    expect(relay(room, update)).toBe(false);
+    expect(room.store.pendingDs).toBeNull();
+    expect(room.getMap("m").toJSON()).toEqual({ a: 1 });
+  });
+
+  it("an honest delete of a known clock, or of one written in the same update, passes", () => {
+    const room = new Y.Doc();
+    const peer = new Y.Doc();
+    peer.clientID = 12;
+    peer.getMap("m").set("a", 1);
+    expect(relay(room, Y.encodeStateAsUpdate(peer))).toBe(true);
+    expect(relay(room, deleteOnly(peer, "a"))).toBe(true);
+    expect(room.getMap("m").toJSON()).toEqual({});
+    // Insert and delete in one update.
+    const writer = new Y.Doc();
+    writer.clientID = 13;
+    writer.getMap("m").set("x", 1);
+    writer.getMap("m").delete("x");
+    expect(relay(room, Y.encodeStateAsUpdate(writer))).toBe(true);
+    expect(room.store.pendingDs).toBeNull();
+    expect(room.store.pendingStructs).toBeNull();
   });
 });
 
