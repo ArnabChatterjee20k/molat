@@ -46,6 +46,7 @@ describe("validateDoc", () => {
       { path: "blocks[1].attrs.level", code: "invalid_attr" },
       { path: "blocks[2].id", code: "missing_id" },
       { path: "blocks[2].type", code: "block_not_allowed" },
+      { path: "blocks[2].children", code: "empty_container" },
       { path: "blocks[3].content[0].marks[0].type", code: "mark_not_allowed" },
       { path: "blocks[3].content[1].type", code: "atom_not_allowed" },
       { path: "blocks[4].content", code: "unexpected_content" },

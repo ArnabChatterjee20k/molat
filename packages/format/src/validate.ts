@@ -1,4 +1,4 @@
-import { findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES } from "@molat/engine";
+import { findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH } from "@molat/engine";
 import type { AttrSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { stableJson } from "./inline.ts";
 import { urlAttrs } from "./url.ts";
@@ -68,8 +68,8 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
 
   /** `allowed` is null inside a block of unknown type, which holds whatever it holds. */
   const checkBlock = (block: unknown, path: string, allowed: readonly string[] | null, parent: string, depth = 1): void => {
-    if (depth > maxDepth) {
-      report(path, "too_deep", `Blocks nest more than ${maxDepth} levels deep here; nothing below is checked.`);
+    if (depth > MAX_BLOCK_DEPTH) {
+      report(path, "too_deep", `Blocks nest more than ${MAX_BLOCK_DEPTH} levels deep here, more than the engine allows; nothing below is checked.`);
       return;
     }
     if (!isObject(block)) {
@@ -109,6 +109,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     } else if (spec.kind === "container") {
       if (hasContent) report(`${path}.content`, "unexpected_content", `"${type}" is a container: it has children, not content.`, id);
       if (!Array.isArray(block.children)) report(`${path}.children`, "missing_children", `"${type}" is a container and needs a children array.`, id);
+      else if (block.children.length === 0) report(`${path}.children`, "empty_container", `"${type}" is a container and needs at least one child.`, id);
       else block.children.forEach((child, i) => checkBlock(child, `${path}.children[${i}]`, spec.children ?? [], `"${type}"`, depth + 1));
     } else if (hasContent || hasChildren) {
       report(path, "unexpected_content", `"${type}" is an atom block: it has neither content nor children.`, id);
@@ -158,6 +159,7 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     });
   };
 
+  if (doc.blocks.length === 0) report("blocks", "empty_doc", "A document needs at least one block, e.g. an empty paragraph.");
   doc.blocks.forEach((block, i) => checkBlock(block, `blocks[${i}]`, schema.topLevel, "The document"));
   return problems.length ? failure(problems) : { ok: true, value: doc as unknown as Doc };
 }

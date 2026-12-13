@@ -304,11 +304,12 @@ class HtmlReader {
         continue;
       }
       if (child.type === "text" && !child.data.trim()) continue;
-      // Google Docs puts nested lists directly in the list, not in an item: they belong to the item before.
+      // Google Docs puts nested lists directly in the list, not in an item: they belong to the item
+      // before, unless that is a block of unknown type, which is kept as it was written.
       const nested = this.blocks([child], marks);
       if (!nested.length) continue;
       const last = items[items.length - 1];
-      if (last) last.draft.children!.push(...nested);
+      if (last && !last.isTyped) last.draft.children!.push(...nested);
       else items.push({ draft: { type: "list_item", children: nested }, checked: undefined });
     }
     const isTask = element.attribs["data-type"] === "task_list" || items.some((item) => item.checked !== undefined);
