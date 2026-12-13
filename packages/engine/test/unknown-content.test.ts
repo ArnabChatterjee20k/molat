@@ -315,10 +315,49 @@ describe("Backspace after and Delete before a block of unknown type", () => {
     expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
     expect(codeOfRun(editor.run("deleteBackward"))).toBe("ok");
     expect(editor.doc.blocks.map((b) => b.id)).toEqual(["p1", "p2"]);
-    expect(editor.selection).toEqual(at("p1", 3));
+    // Back where the user was, as after Backspace removes an atom block.
+    expect(editor.selection).toEqual(at("p2", 0));
     expect(codeOfRun(editor.run("undo"))).toBe("ok");
     expect(editor.doc).toEqual({ blocks });
     expect(editor.doc.blocks[1]).toEqual(callout);
+  });
+
+  it("a third Backspace joins the block with the one before, a third Delete pulls the next one in", () => {
+    const back = editorOf([p("p1", "one"), unknownBlock(), p("p2", "two")], at("p2", 0));
+    for (let i = 0; i < 3; i++) expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.doc.blocks).toEqual([p("p1", "onetwo")]);
+    expect(back.selection).toEqual(at("p1", 3));
+    const forward = editorOf([p("p1", "one"), unknownBlock(), p("p2", "two")], at("p1", 3));
+    for (let i = 0; i < 3; i++) expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.doc.blocks).toEqual([p("p1", "onetwo")]);
+    expect(forward.selection).toEqual(at("p1", 3));
+  });
+
+  it("puts the caret after a removed block in text the user can edit, never inside another unknown block", () => {
+    const ahead: Block = { id: "a", type: "callout_v9", children: [p("ap", "x")] };
+    const embed: Block = { id: "e", type: "embed_v9" };
+    const back = editorOf([ahead, embed, p("p2", "two")], at("p2", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["e"] });
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual(at("p2", 0));
+    expect(codeOfRun(back.run("insertText", { text: "!" }))).toBe("ok");
+
+    const behind: Block = { id: "b", type: "callout_v9", children: [p("bp", "y")] };
+    const forward = editorOf([p("p1", "one"), { id: "e", type: "embed_v9" }, behind], at("p1", 3));
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.selection).toEqual(at("p1", 3));
+
+    // Backspace with only unknown content after the removed block: back to the editable text before it.
+    const tail = editorOf([p("p1", "one"), { id: "e", type: "embed_v9" }, structuredClone(behind)], { kind: "blocks", blockIds: ["e"] });
+    expect(codeOfRun(tail.run("deleteBackward"))).toBe("ok");
+    expect(tail.selection).toEqual(at("p1", 3));
+
+    // deleteSelection of a selected block skips text inside unknown blocks too.
+    const plain = editorOf([structuredClone(ahead), { id: "e", type: "embed_v9" }, p("p2", "two")], { kind: "blocks", blockIds: ["e"] });
+    expect(codeOfRun(plain.run("deleteSelection"))).toBe("ok");
+    expect(plain.selection).toEqual(at("p2", 0));
   });
 
   it("Delete at the end of the block before it selects it whole, a second Delete removes it, undo brings it back unchanged", () => {
