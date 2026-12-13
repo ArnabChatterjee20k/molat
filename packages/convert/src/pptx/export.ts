@@ -198,6 +198,7 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
   const lines: TextLine[] = [];
   const images: Block[] = [];
   const stack: Frame[] = [];
+  const visited: Block[] = [];
   const pushAll = (children: readonly Block[], frame: Omit<Frame, "block" | "bullet">) => {
     for (let i = children.length - 1; i >= 0; i--) stack.push({ ...frame, block: children[i]!, bullet: null });
   };
@@ -205,6 +206,8 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
   const deeper = (left: number, step: number) => Math.min(left + step, maxIndent);
   while (stack.length > 0) {
     const { block, left, level, isQuote, bullet } = stack.pop()!;
+    if (visited.some((seen) => seen === block)) throw new Error("cycle");
+    visited.push(block);
     const line = (content: readonly Inline[], extra: Partial<TextLine> = {}) =>
       lines.push({ content, left, level, bullet, size: baseSize, isBold: false, isCode: false, isQuote, ...extra });
     switch (block.type) {

@@ -38,6 +38,15 @@ function paragraphs(xml: string): string[] {
 
 const slidePart = (parts: Record<string, string>, n: number) => parts[`ppt/slides/slide${n}.xml`]!;
 
+/** `levels` lists and quotes nested around one paragraph, "deep". */
+function nestedBlock(levels: number): Block {
+  let nested: Block = p(text("deep"));
+  for (let i = 0; i < levels; i++) {
+    nested = i % 2 === 0 ? list("bullet_list", [item(p(text("x")), nested)]) : { id: `q${i}`, type: "blockquote", children: [nested] };
+  }
+  return nested;
+}
+
 describe("PPTX export", () => {
   it("writes one slide per H1 and rule, in order, with every part the package names", async () => {
     const file = await exportPptx(doc(h(1, text("Intro")), p(text("Hello")), h(1, text("Plan")), p(text("Step one")), hr(), p(text("Questions?"))));
@@ -266,10 +275,7 @@ describe("PPTX export", () => {
 
   it("deep nesting and large documents finish in time, without overflowing the stack", async () => {
     // 20,000 nested lists and quotes, and 100 slides of heavily marked-up text (a few hundred KB).
-    let nested: Block = p(text("deep"));
-    for (let i = 0; i < 20_000; i++) {
-      nested = i % 2 === 0 ? list("bullet_list", [item(p(text("x")), nested)]) : { id: `q${i}`, type: "blockquote", children: [nested] };
-    }
+    const nested = nestedBlock(20_000);
     const many: Block[] = [];
     for (let i = 0; i < 100; i++) many.push(h(1, text(`S${i}`)), p(...Array.from({ length: 100 }, (_, j) => text(` <&> ${j}`, j % 2 ? bold : link(`https://example.com/${i}/${j}`)))));
     // Each document is timed alone, so each gets the whole budget. This process's CPU time, not wall-clock time: on a
@@ -296,5 +302,30 @@ describe("PPTX export", () => {
     for (const match of slide.matchAll(/marL="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(342900 * 9);
     for (const match of slide.matchAll(/lvl="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(8);
     expect(paragraphs(slide).at(-1)).toBe("deep");
+  });
+
+  it("exports a document nested 40,000 levels deep in under 12 times the CPU time of one nested 5,000 levels deep", async () => {
+    // The absolute budget above is loose on purpose (runners differ), so it can't tell a slow runner from a quadratic
+    // step. Work linear in the depth takes 8 times as long for 8 times the depth (about 7 measured); a step that scans
+    // what it has already visited takes 17 or more, on any runner. This process's CPU time, the sizes take turns after
+    // one warm-up each, and the fastest of three is compared.
+    const small: Doc = { blocks: [nestedBlock(5_000)] };
+    const large: Doc = { blocks: [nestedBlock(40_000)] };
+    await exportPptx(small);
+    await exportPptx(large);
+    const ms = async (hostile: Doc) => {
+      const start = process.cpuUsage();
+      await exportPptx(hostile);
+      const spent = process.cpuUsage(start);
+      return (spent.user + spent.system) / 1000;
+    };
+    let smallMs = Infinity;
+    let largeMs = Infinity;
+    for (let run = 0; run < 3; run++) {
+      smallMs = Math.min(smallMs, await ms(small));
+      largeMs = Math.min(largeMs, await ms(large));
+    }
+    console.log(`pptx export, nested 5,000 vs 40,000 levels: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time, fastest of 3`);
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(12);
   });
 });
