@@ -151,19 +151,27 @@ export interface PeerUpdateCheck {
  *   Yjs would park such structs and later merge them with whatever fills the gap, so what was
  *   checked here is not what ends up in the document. A refused sender resyncs (sync step 1 and 2)
  *   and sends again;
+ * - with `doc`, a delete range that ends above both the document's state for that client and the
+ *   end of that client's block in the update: Yjs would keep it as a pending delete set that never
+ *   clears, is re-read on every later update, is copied into every state encoding, and deletes
+ *   what that client writes later;
  * - subdocuments, which the binding never writes.
+ *
+ * The answer holds only for the document state it was checked against: check and apply in the
+ * same synchronous step, and check again after any other update has been applied.
  */
 export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}): boolean {
   if (update.byteLength > (check.maxBytes ?? jsonLimits.maxUpdateBytes)) return false;
   let structs: ReturnType<typeof Y.decodeUpdate>["structs"];
+  let deletes: ReturnType<typeof Y.decodeUpdate>["ds"];
   try {
-    structs = Y.decodeUpdate(update).structs;
+    ({ structs, ds: deletes } = Y.decodeUpdate(update));
   } catch {
     return false;
   }
   const byClient = structsByClient(structs);
   if (byClient === undefined) return false;
-  if (check.doc !== undefined && !isFullyIntegrable(structs, byClient, check.doc)) return false;
+  if (check.doc !== undefined && !(isFullyIntegrable(structs, byClient, check.doc) && deletesKnownClocks(deletes, byClient, check.doc))) return false;
   const isUnderRoot = rootPlacement(byClient, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
   // an atom embed `{ type, attrs }` adds two levels and three values.
@@ -220,6 +228,25 @@ function dependenciesOf(struct: Struct): Y.ID[] {
   if (struct.rightOrigin !== null) ids.push(struct.rightOrigin);
   if (struct.parent instanceof Y.ID) ids.push(struct.parent);
   return ids;
+}
+
+/**
+ * Whether every delete range of the update is for clocks that exist once the update is applied:
+ * at or below the larger of the document's state for that client and the end of that client's
+ * block in the update. Linear in the number of ranges.
+ */
+function deletesKnownClocks(
+  deletes: ReturnType<typeof Y.decodeUpdate>["ds"],
+  byClient: ReadonlyMap<number, readonly Struct[]>,
+  doc: Y.Doc,
+): boolean {
+  for (const [client, ranges] of deletes.clients) {
+    const list = byClient.get(client);
+    const last = list?.[list.length - 1];
+    const known = Math.max(Y.getState(doc.store, client), last === undefined ? 0 : last.id.clock + last.length);
+    for (const range of ranges) if (range.clock + range.len > known) return false;
+  }
+  return true;
 }
 
 /**

@@ -686,7 +686,8 @@ describe("updates that would leave pending structs", () => {
   });
 
   it("checking a long dependency chain across many clients, listed against integration order, stays linear", () => {
-    // Each item comes from its own client and has the previous client's item as its origin.
+    // Each item comes from its own client and has the previous client's item as its right origin.
+    // (Inserting at the front keeps building the update fast.)
     // Yjs writes higher client ids first, so the first struct visited depends on all the others
     // and the explicit stack holds the whole chain.
     const sender = new Y.Doc();
@@ -694,7 +695,7 @@ describe("updates that would leave pending structs", () => {
     const length = 40_000;
     for (let i = 0; i < length; i++) {
       sender.clientID = i + 1;
-      list.insert(i, [i]);
+      list.insert(0, [i]);
     }
     const update = Y.encodeStateAsUpdate(sender);
     expect(Y.decodeUpdate(update).structs[0]!.id.client).toBe(length);
