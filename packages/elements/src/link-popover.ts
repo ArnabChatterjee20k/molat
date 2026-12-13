@@ -5,6 +5,7 @@ import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts"
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
+import { focusText } from "./shown-views.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -25,6 +26,7 @@ const messages = {
 export function normalizeHref(text: string): string | null {
   const href = text.trim();
   if (!href) return "";
+  if (href.length > MAX_LINK_LENGTH) return null;
   // Spaces or control characters inside: not an address (browsers drop them from schemes).
   if (/[\s\u0000-\u001f\u007f]/.test(href)) return null;
   // Safe as written but not once character references are decoded: they spell a scheme.
@@ -38,12 +40,19 @@ export function normalizeHref(text: string): string | null {
   return isSafeLinkUrl(href) && (hasScheme(href) || isRelative(href)) ? href : withScheme(href);
 }
 
+/** The longest address the field takes, in UTF-16 code units: well past real links, and bounds the work on a paste. */
+const MAX_LINK_LENGTH = 16_384;
+
 /** Whether the address starts with two slashes or backslashes: another host, with no scheme. */
 function isNetworkPath(href: string): boolean {
   return /^[\\/]{2}/.test(href);
 }
 
-/** A protocol-relative address's host and path with https:, or null when no host follows. */
+/**
+ * A protocol-relative address's host and path with https:, or null when no host follows. The host is
+ * read the way a page reads it, with references decoded and control characters dropped, so "//:80" or
+ * "//&#47;x.com" (no host, then a port or a path) is refused.
+ */
 function withHttps(hostAndPath: string): string | null {
   if (hostAndPath === "" || /^[\\/]/.test(hostAndPath)) return null;
   const candidate = `https://${hostAndPath}`;
@@ -62,8 +71,23 @@ function isRelative(href: string): boolean {
 function withScheme(href: string): string | null {
   // "localhost:3000/docs" reads as a scheme to a URL parser; it's a host and port.
   if (hasScheme(href) && !/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(href)) return null;
-  const candidate = /^[^@/:]+@[^@/]+\.[^@/]+$/.test(href) ? `mailto:${href}` : `https://${href}`;
+  const candidate = isEmailAddress(href) ? `mailto:${href}` : `https://${href}`;
   return isSafeHref(candidate) ? candidate : null;
+}
+
+/**
+ * Whether text reads as an email address: one "@", a name before it with no "/" or ":", and a domain
+ * after it with no "/" and a "." that has text on both sides. Each test is one scan, so the work is
+ * linear (a regex for this backtracks quadratically on a run of dots).
+ */
+function isEmailAddress(text: string): boolean {
+  const at = text.indexOf("@");
+  if (at <= 0 || text.indexOf("@", at + 1) !== -1) return false;
+  const name = text.slice(0, at);
+  const domain = text.slice(at + 1);
+  if (name.includes("/") || name.includes(":") || domain.includes("/")) return false;
+  const dot = domain.indexOf(".", 1);
+  return dot !== -1 && dot < domain.length - 1;
 }
 
 /**
@@ -144,7 +168,7 @@ export class MolatLinkPopover extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       if (value || reason === "imperative") return;
       markInstant(this.#parts.content);
-      if (reason === "escape-key") this.controller?.focus();
+      if (reason === "escape-key" && this.controller) focusText(this.controller);
     });
   }
 
@@ -209,7 +233,7 @@ export class MolatLinkPopover extends EditorElement {
   #finish(controller: EditorController): void {
     markInstant(this.#parts.content);
     this.#parts.popover.api.close();
-    controller.focus();
+    focusText(controller);
   }
 
   #showError(message: string | null): void {
