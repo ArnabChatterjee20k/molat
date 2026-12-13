@@ -241,6 +241,15 @@ function repairSelectionAfterRemoval(draft: Draft): void {
     if (run.view.doc.blocks.some((block) => firstTextIn(block))) return;
     const removedFrom = removal.op.type === "remove_block" ? removal.op.removed : undefined;
     const top = removedFrom?.parentId === null ? removedFrom.index : run.view.doc.blocks.length;
+    if (draft.origin === "remote") {
+      // A peer's change is never written back, so it must not add operations: only the selection moves.
+      const blocks = run.view.doc.blocks;
+      if (blocks.length === 0) return;
+      const unknownTop = blocks.map((block) => outermostUnknownBlock(run.view, run.schema, block.id)).find((id) => id !== null && id !== undefined);
+      const nearest = blocks[Math.min(top, blocks.length - 1)]!;
+      draft.selection = { kind: "blocks", blockIds: [unknownTop ?? nearest.id] };
+      return;
+    }
     const id = createBlockId((candidate) => !!blockOf(run.view, candidate));
     const inserted = addOperation(draft, { type: "insert_block", parentId: null, index: Math.min(top, run.view.doc.blocks.length), block: { id, type: state.schema.defaultBlock, content: [] } });
     if (inserted.ok) draft.selection = caret({ blockId: id, offset: 0 });
