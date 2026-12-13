@@ -1,0 +1,315 @@
+import type { EditorController, Suggestion } from "@molat/engine";
+import "@ui-sdk/web/popover";
+import { isRangeSelection } from "./doc-reading.ts";
+import { define, EditorElement, setMarkup } from "./editor-element.ts";
+import { markInstant } from "./input-modality.ts";
+import { screenRectOf } from "./shown-views.ts";
+import {
+  authorLabel,
+  changeOf,
+  rangeSelectionOf,
+  shortened,
+  suggestionAtCaret,
+  suggestionsIn,
+  swapInsertionOperations,
+  type SuggestionDetailsLookup,
+  type SuggestionDetailsView,
+} from "./suggestion-reading.ts";
+
+type PopoverElement = HTMLElement & {
+  open: boolean;
+  api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
+};
+
+/** How long the pointer may be off a suggestion and its card before the card goes. */
+const HOVER_LEAVE_DELAY = 250;
+
+/** The most alternative wordings a card lists (a backend keeps at most this many). */
+const MAX_ALTERNATIVES = 8;
+
+/** Where the card sits: the suggestion's own element when the pointer is over one, else the suggestion's text. */
+interface CardTarget {
+  readonly id: string;
+  readonly element: Element | null;
+}
+
+/**
+ * `<molat-suggestion-card>`: a small card beside the suggestion the caret is in or the pointer is over.
+ * It says who suggested what, why and with which other wordings (when `details` can find them), and
+ * has Accept and Reject. It never takes focus from the text. Set `controller`, and `details` to look
+ * up a suggestion's details (for example `(id) => backend.suggestionDetails.get(documentId, id)`).
+ * Mod+Alt+Enter and Mod+Alt+Backspace in the text accept and reject the suggestion at the caret.
+ */
+export class MolatSuggestionCard extends EditorElement {
+  protected static override readonly earlyProperties: readonly string[] = ["controller", "details"];
+
+  #details: SuggestionDetailsLookup | null = null;
+  /** Details already found, by suggestion id; `null` when there were none. Forgotten when the document changes the suggestion's text. */
+  readonly #found = new Map<string, SuggestionDetailsView | null>();
+  #hovered: CardTarget | null = null;
+  #leaveTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What the card was dismissed over, so it stays closed until the caret or pointer moves to another suggestion. */
+  #dismissedOver: string | null = null;
+  /** The suggestion the card shows now, and the anchor it sits at. */
+  #shown: { readonly id: string; readonly element: Element | null } | null = null;
+  /** What the card body was last drawn from, so an unchanged card isn't redrawn. */
+  #drawnKey = "";
+  /** Suggestions whose details are being looked up. */
+  readonly #pending = new Set<string>();
+  #stopHoverEvents: (() => void) | null = null;
+  #content!: HTMLElement;
+  #body!: HTMLElement;
+
+  /** Finds a suggestion's reason and alternatives. Without it the card shows only the author and the change. */
+  get details(): SuggestionDetailsLookup | null {
+    return this.#details;
+  }
+
+  set details(lookup: SuggestionDetailsLookup | null) {
+    this.#details = lookup;
+    this.#found.clear();
+    if (this.controller && this.isConnected) this.update(this.controller);
+  }
+
+  /** The suggestion the card is showing, or null while it's closed. */
+  get suggestion(): string | null {
+    return this.#popover()?.open ? (this.#shown?.id ?? null) : null;
+  }
+
+  protected build(): void {
+    setMarkup(this, `
+      <ui-popover class="molat-suggestion-card">
+        <ui-popover-content class="molat-popup molat-suggestion-card-content" aria-label="Suggestion"
+          initial-focus="none" final-focus="none" side="bottom" align="start" side-offset="8" collision-padding="8">
+          <div class="molat-suggestion-card-body"></div>
+        </ui-popover-content>
+      </ui-popover>
+    `);
+    this.#content = this.querySelector("ui-popover-content")!;
+    this.#body = this.querySelector(".molat-suggestion-card-body")!;
+
+    // Pressing a button with a pointer keeps focus, and so the caret, in the text.
+    this.#content.addEventListener("mousedown", (event) => event.preventDefault());
+    this.#content.addEventListener("click", (event) => this.#onClick(event));
+    this.#popover().addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (value || reason === "imperative") return;
+      markInstant(this.#content);
+      this.#dismissedOver = this.#shown?.id ?? null;
+    });
+  }
+
+  protected update(controller: EditorController): void {
+    this.#stopHoverEvents ??= this.#listenForPointer();
+    this.#place(controller);
+  }
+
+  protected override release(): void {
+    this.#stopHoverEvents?.();
+    this.#stopHoverEvents = null;
+    clearTimeout(this.#leaveTimer);
+    this.#hovered = null;
+  }
+
+  #popover(): PopoverElement {
+    return this.querySelector("ui-popover") as PopoverElement;
+  }
+
+  /** Follows the pointer over suggestions in the page, and over the card itself. */
+  #listenForPointer(): () => void {
+    const events = new AbortController();
+    const doc = this.ownerDocument;
+    doc.addEventListener(
+      "pointerover",
+      (event) => {
+        const target = event.target as Element | null;
+        if (!target || typeof target.closest !== "function") return;
+        if (this.#content.contains(target)) {
+          clearTimeout(this.#leaveTimer);
+          return;
+        }
+        const element = target.closest("ins[data-suggestion], del[data-suggestion]");
+        const id = element?.getAttribute("data-suggestion");
+        const controller = this.controller;
+        if (element && id && controller && suggestionsIn(controller.doc).some((suggestion) => suggestion.id === id)) {
+          clearTimeout(this.#leaveTimer);
+          if (this.#hovered?.id === id && this.#hovered.element === element) return;
+          this.#hovered = { id, element };
+          this.#update();
+          return;
+        }
+        if (!this.#hovered) return;
+        clearTimeout(this.#leaveTimer);
+        this.#leaveTimer = setTimeout(() => {
+          this.#hovered = null;
+          this.#update();
+        }, HOVER_LEAVE_DELAY);
+      },
+      { signal: events.signal },
+    );
+    return () => events.abort();
+  }
+
+  #update(): void {
+    if (this.controller) this.update(this.controller);
+  }
+
+  /** The suggestion to show: the hovered one, else the one at the caret. */
+  #targetFor(controller: EditorController): { suggestion: Suggestion; element: Element | null } | null {
+    const suggestions = suggestionsIn(controller.doc);
+    if (this.#hovered) {
+      const hovered = suggestions.find((suggestion) => suggestion.id === this.#hovered!.id);
+      if (hovered) return { suggestion: hovered, element: this.#hovered.element };
+      this.#hovered = null; // accepted, rejected or gone
+    }
+    if (suggestions.length === 0) return null;
+    const suggestion = suggestionAtCaret(controller.doc, controller.selection);
+    return suggestion ? { suggestion, element: null } : null;
+  }
+
+  #place(controller: EditorController): void {
+    const popover = this.#popover();
+    const target = this.#targetFor(controller);
+    if (this.#dismissedOver !== null && this.#dismissedOver !== target?.suggestion.id) this.#dismissedOver = null;
+    const close = () => {
+      if (!popover.open) return;
+      markInstant(this.#content);
+      popover.api.close();
+    };
+    if (!target || this.#dismissedOver !== null || (this.#hovered === null && isRangeSelection(controller.selection))) return close();
+    const anchor = target.element
+      ? { getBoundingClientRect: () => target.element!.getBoundingClientRect() }
+      : this.#anchorAtText(controller, target.suggestion);
+    if (!target.element && !anchor) return close();
+    this.#shown = { id: target.suggestion.id, element: target.element };
+    this.#render(controller, target.suggestion);
+    // Opened by hovering: it animates in. Opened by moving the caret with keys: it doesn't.
+    markInstant(this.#content, target.element ? false : undefined);
+    void popover.api.open({ anchor });
+    void this.#loadDetails(controller, target.suggestion);
+  }
+
+  /** Something the popover can sit beside: the suggestion's text, as the view measures it. Null while it's off screen. */
+  #anchorAtText(controller: EditorController, suggestion: Suggestion): { getBoundingClientRect(): DOMRect } | null {
+    const measure = () => {
+      try {
+        return screenRectOf(controller, rangeSelectionOf(suggestion, controller.doc)) ?? screenRectOf(controller, controller.selection);
+      } catch {
+        return null; // the suggestion went away between two measurements
+      }
+    };
+    let last = measure();
+    if (!last) return null;
+    return {
+      getBoundingClientRect() {
+        last = measure() ?? last;
+        return new DOMRect(last!.x, last!.y, last!.width, last!.height);
+      },
+    };
+  }
+
+  /** Looks the details up once per suggestion, then draws them if the card still shows it. */
+  async #loadDetails(controller: EditorController, suggestion: Suggestion): Promise<void> {
+    const lookup = this.#details;
+    if (!lookup || this.#found.has(suggestion.id) || this.#pending.has(suggestion.id)) return;
+    this.#pending.add(suggestion.id);
+    let details: SuggestionDetailsView | null = null;
+    try {
+      details = (await lookup(suggestion.id)) ?? null;
+    } catch {
+      details = null; // the card works without them
+    }
+    this.#pending.delete(suggestion.id);
+    if (this.#details !== lookup) return; // a new lookup was set meanwhile
+    this.#found.set(suggestion.id, details);
+    const current = this.controller;
+    if (current === controller && this.#shown?.id === suggestion.id && this.#popover().open) {
+      const again = suggestionsIn(controller.doc).find((candidate) => candidate.id === suggestion.id);
+      if (again) this.#render(controller, again);
+    }
+  }
+
+  #render(controller: EditorController, suggestion: Suggestion): void {
+    const doc = this.ownerDocument;
+    const make = (tag: string, className: string, text?: string): HTMLElement => {
+      const element = doc.createElement(tag);
+      element.className = className;
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    const { inserted, deleted } = changeOf(controller.doc, suggestion);
+    const details = this.#found.get(suggestion.id) ?? null;
+
+    const author = make("p", "molat-suggestion-author");
+    author.append("Suggested by ", make("strong", "", authorLabel(suggestion.author)));
+    if (details?.skill) author.append(` · ${shortened(details.skill, 60)}`);
+
+    const change = make("p", "molat-suggestion-change");
+    if (deleted) change.append(make("del", "molat-suggestion-deleted", shortened(deleted)));
+    if (deleted && inserted) change.append(" ");
+    if (inserted) change.append(make("ins", "molat-suggestion-inserted", shortened(inserted)));
+
+    const parts: HTMLElement[] = [author, change];
+    if (details?.reason) parts.push(make("p", "molat-suggestion-reason", shortened(details.reason, 400)));
+    const alternatives = suggestion.insertions.length > 0 ? (details?.alternatives ?? []).slice(0, MAX_ALTERNATIVES).filter((wording) => wording !== "") : [];
+    if (alternatives.length > 0) {
+      const list = make("ul", "molat-suggestion-alternatives");
+      for (const [index, wording] of alternatives.entries()) {
+        const item = doc.createElement("li");
+        const pick = make("button", "molat-button molat-suggestion-alternative", shortened(wording));
+        pick.setAttribute("type", "button");
+        pick.setAttribute("data-alternative", String(index));
+        pick.setAttribute("aria-label", `Use "${shortened(wording, 80)}" instead`);
+        item.append(pick);
+        list.append(item);
+      }
+      parts.push(make("p", "molat-suggestion-heading", "Other wordings"), list);
+    }
+
+    const actions = make("div", "molat-suggestion-actions");
+    for (const [action, label] of [["reject", "Reject"], ["accept", "Accept"]] as const) {
+      const button = make("button", "molat-button molat-suggestion-action", label);
+      button.setAttribute("type", "button");
+      button.setAttribute("data-action", action);
+      button.setAttribute("aria-label", `${label} suggestion`);
+      actions.append(button);
+    }
+    parts.push(actions);
+
+    // Written only when it changes: a card redrawn on every keystroke would lose the button under the pointer.
+    const key = parts.map((part) => part.outerHTML).join("");
+    if (this.#drawnKey === key && this.#body.getAttribute("data-suggestion") === suggestion.id) return;
+    this.#drawnKey = key;
+    this.#body.setAttribute("data-suggestion", suggestion.id);
+    this.#body.replaceChildren(...parts);
+  }
+
+  #onClick(event: Event): void {
+    const controller = this.controller;
+    const id = this.#shown?.id;
+    const button = (event.target as Element).closest?.("button");
+    if (!controller || !id || !button) return;
+    const action = button.getAttribute("data-action");
+    if (action === "accept") controller.run("acceptSuggestion", { suggestion: id });
+    else if (action === "reject") controller.run("rejectSuggestion", { suggestion: id });
+    else if (button.hasAttribute("data-alternative")) this.#useAlternative(controller, id, Number(button.getAttribute("data-alternative")));
+  }
+
+  /** Swaps the suggested text for another wording and accepts, in one transaction and one undo step. */
+  #useAlternative(controller: EditorController, id: string, index: number): void {
+    const wording = this.#found.get(id)?.alternatives?.[index];
+    const suggestion = suggestionsIn(controller.doc).find((candidate) => candidate.id === id);
+    if (wording === undefined || !suggestion) return;
+    const ops = swapInsertionOperations(controller.doc, suggestion, wording);
+    if (!ops) return;
+    controller.run("acceptSuggestion", { suggestion: id }, { before: { ops } });
+  }
+}
+
+define("molat-suggestion-card", MolatSuggestionCard);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-suggestion-card": MolatSuggestionCard;
+  }
+}

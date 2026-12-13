@@ -1,0 +1,44 @@
+// Mod+Alt+S turns suggestion mode on or off; Mod+Alt+Enter accepts and Mod+Alt+Backspace rejects the suggestion at the caret.
+import type { EditorController } from "@molat/engine";
+import { suggestionAtCaret } from "./suggestion-reading.ts";
+
+/** The suggestion shortcuts, for tooltips: the keys `listenForSuggestionShortcuts` takes. */
+export const suggestionShortcuts = {
+  toggle: "mod+alt+s",
+  accept: "mod+alt+enter",
+  reject: "mod+alt+backspace",
+} as const;
+
+function isApple(): boolean {
+  return typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform ?? "");
+}
+
+/** The command a keydown asks for: Mod and Alt, no Shift, and the physical key (Alt changes the character a letter gives). */
+function wantedAction(event: KeyboardEvent): "toggle" | "accept" | "reject" | null {
+  const hasMod = isApple() ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+  if (!hasMod || !event.altKey || event.shiftKey) return null;
+  if (event.code === "KeyS") return "toggle";
+  if (event.code === "Enter" || event.code === "NumpadEnter") return "accept";
+  if (event.code === "Backspace") return "reject";
+  return null;
+}
+
+/** Runs the suggestion shortcuts in `surface`. Accept and reject leave the key to the browser when the caret is in no suggestion. */
+export function listenForSuggestionShortcuts(surface: HTMLElement, controller: EditorController): void {
+  surface.addEventListener("keydown", (event) => {
+    // Only from the text itself: a field inside a custom block keeps its own keys.
+    if (event.target !== surface || event.isComposing) return;
+    const action = wantedAction(event);
+    if (!action) return;
+    if (action === "toggle") {
+      event.preventDefault();
+      const next = !controller.isActive("suggesting");
+      if (controller.can("setSuggesting", { on: next })) controller.run("setSuggesting", { on: next });
+      return;
+    }
+    const suggestion = suggestionAtCaret(controller.doc, controller.selection);
+    if (!suggestion) return;
+    event.preventDefault();
+    controller.run(action === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: suggestion.id });
+  });
+}

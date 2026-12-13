@@ -15,6 +15,7 @@ export const icons = {
   taskList: icon('<rect x="2" y="2.75" width="3.25" height="3.25" rx=".75"/><path d="m2.5 11.6.8.8 1.6-1.9M7.25 4.4h6M7.25 11.6h6"/>'),
   undo: icon('<path d="M5.25 3.75 2.5 6.5l2.75 2.75M2.5 6.5h6.75a3.75 3.75 0 0 1 0 7.5H7.5"/>'),
   redo: icon('<path d="M10.75 3.75 13.5 6.5l-2.75 2.75M13.5 6.5H6.75a3.75 3.75 0 0 0 0 7.5H8.5"/>'),
+  suggest: icon('<path d="M2.75 13.25 3.4 10.2l7-7a1.2 1.2 0 0 1 1.7 0l.7.7a1.2 1.2 0 0 1 0 1.7l-7 7zM9.5 4.1l2.4 2.4"/>'),
   chevronDown: icon('<path d="m4.5 6.25 3.5 3.5 3.5-3.5"/>'),
   check: icon('<path d="m3.25 8.5 3 3 6.5-7"/>'),
   openLink: icon('<path d="M9.25 2.75h4v4M13.25 2.75 7.5 8.5M11.25 9.75v3.5h-8.5v-8.5h3.5"/>'),
