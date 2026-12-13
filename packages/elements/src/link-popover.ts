@@ -25,12 +25,16 @@ const messages = {
 export function normalizeHref(text: string): string | null {
   const href = text.trim();
   if (!href) return "";
+  if (href.length > MAX_LINK_LENGTH) return null;
   // Spaces or control characters inside: not an address (browsers drop them from schemes).
   if (/[\s\u0000-\u001f\u007f]/.test(href)) return null;
   // Safe as written but not once character references are decoded: they spell a scheme.
   if (isSafeLinkUrl(href) && !isSafeHref(href)) return null;
   return isSafeLinkUrl(href) && (hasScheme(href) || isRelative(href)) ? href : withScheme(href);
 }
+
+/** The longest address the field takes, in UTF-16 code units: well past real links, and bounds the work on a paste. */
+const MAX_LINK_LENGTH = 16_384;
 
 function hasScheme(href: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(href);
@@ -44,8 +48,23 @@ function isRelative(href: string): boolean {
 function withScheme(href: string): string | null {
   // "localhost:3000/docs" reads as a scheme to a URL parser; it's a host and port.
   if (hasScheme(href) && !/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(href)) return null;
-  const candidate = /^[^@/:]+@[^@/]+\.[^@/]+$/.test(href) ? `mailto:${href}` : `https://${href}`;
+  const candidate = isEmailAddress(href) ? `mailto:${href}` : `https://${href}`;
   return isSafeHref(candidate) ? candidate : null;
+}
+
+/**
+ * Whether text reads as an email address: one "@", a name before it with no "/" or ":", and a domain
+ * after it with no "/" and a "." that has text on both sides. Each test is one scan, so the work is
+ * linear (a regex for this backtracks quadratically on a run of dots).
+ */
+function isEmailAddress(text: string): boolean {
+  const at = text.indexOf("@");
+  if (at <= 0 || text.indexOf("@", at + 1) !== -1) return false;
+  const name = text.slice(0, at);
+  const domain = text.slice(at + 1);
+  if (name.includes("/") || name.includes(":") || domain.includes("/")) return false;
+  const dot = domain.indexOf(".", 1);
+  return dot !== -1 && dot < domain.length - 1;
 }
 
 /**
