@@ -49,9 +49,12 @@ export class MolatPresenceChannel implements PresenceChannel {
     connection.holders += 1;
     this.stops.push(
       connection.onAwareness((entries) => this.receive(entries)),
-      // The server forgets a connection's presence when it drops, so it is sent again on every connect.
+      // The server forgets a connection's presence when it drops, so it is sent again on every connect, with a newer
+      // clock: the server still remembers the old one and ignores a state that doesn't move past it.
       connection.onOpen(() => {
-        if (this.local) this.sendLocal();
+        if (!this.local) return;
+        this.clock += 1;
+        this.sendLocal();
       }),
       time.every(presenceTiming.republishMs, () => {
         if (this.local && connection.isOpen) {

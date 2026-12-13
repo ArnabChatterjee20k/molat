@@ -1,7 +1,8 @@
 // What the adapter does on molat-server's wire, beyond the kit's rules: token transport, close codes, one message per
 // send, and noticing that the server lost updates.
-import { isBackendError, type ChannelStatus, type UpdateChannel } from "@molat/backend";
+import { isBackendError, type ChannelStatus, type PresenceChannel, type PresencePeer, type UpdateChannel } from "@molat/backend";
 import type { Actor } from "@molat/engine";
+import { createManualClock } from "@molat/backend-conformance";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createMolatBackend, type WebSocketConstructor, type WebSocketLike } from "../src/index.ts";
@@ -9,7 +10,7 @@ import { messageType, syncStep } from "../src/wire.ts";
 import { startServer, type TestServer } from "./molat-server.ts";
 
 const servers: TestServer[] = [];
-const channels: UpdateChannel[] = [];
+const channels: (UpdateChannel | PresenceChannel)[] = [];
 afterEach(async () => {
   for (const channel of channels.splice(0)) channel.close();
   await Promise.all(servers.splice(0).map((server) => server.close()));
@@ -192,5 +193,44 @@ describe("document ids", () => {
     const error = await rejection(channel.loadSince(null));
     expect(isBackendError(error) && error.kind).toBe("invalid");
     expect(recording.opened).toEqual([]);
+  });
+});
+
+describe("presence", () => {
+  it("is shown to others again as soon as it reconnects, without waiting for the next republish", async () => {
+    const target = await server();
+    const id = documentId();
+    // A manual clock that never moves, so no republish can hide a state the server ignored after the reconnect.
+    const clock = createManualClock(Date.now());
+    const sockets: WebSocketLike[] = [];
+    const Native = (globalThis as unknown as { WebSocket: WebSocketConstructor }).WebSocket;
+    const Tracked = function (url: string, protocols: string[]): WebSocketLike {
+      const socket = new Native(url, protocols);
+      sockets.push(socket);
+      return socket;
+    } as unknown as WebSocketConstructor;
+    const presenceOf = (who: Actor, WebSocket?: WebSocketConstructor) => {
+      const channel = createMolatBackend({
+        url: target.url,
+        identity: { actor: who, token: async () => target.token(who, "edit") },
+        clock,
+        timeoutMs: 2000,
+        ...(WebSocket ? { WebSocket } : {}),
+      }).presence!(id);
+      channels.push(channel);
+      return channel;
+    };
+    const alice = actor();
+    const alicePresence = presenceOf(alice, Tracked);
+    let seen: readonly PresencePeer[] = [];
+    presenceOf(actor()).subscribe((peers) => (seen = peers));
+    const seesAlice = () => seen.some((peer) => peer.actor.id === alice.id);
+    await alicePresence.publish({ cursor: 1 });
+    await waitFor(seesAlice);
+    // Alice's connection drops; the server forgets her presence, and her channel reconnects.
+    sockets[0]!.close();
+    await waitFor(() => !seesAlice());
+    await waitFor(() => sockets.length === 2 && sockets[1]!.readyState === 1);
+    await waitFor(seesAlice, 1500);
   });
 });
