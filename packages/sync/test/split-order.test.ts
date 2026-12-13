@@ -60,9 +60,12 @@ describe("blocks split off another", () => {
   it("a block hidden past the depth limit sorts by its text when a local move shows it again", () => {
     const net = new Network();
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
-    // A chain c0 > c1 > … holding MAX_BLOCK_DEPTH - 1 levels, and a quote Q at the top level with A and Z in it.
+    // A chain c0 > c1 > … holding MAX_BLOCK_DEPTH - 1 levels (c97 also holds a quote `keep`, so the chain stays
+    // shown when what is below it is not), and a quote Q at the top level with A and Z in it.
     let chain: Block = { id: `c${MAX_BLOCK_DEPTH - 2}`, type: "quote", children: [] };
-    for (let i = MAX_BLOCK_DEPTH - 3; i >= 0; i--) chain = { id: `c${i}`, type: "quote", children: [chain] };
+    for (let i = MAX_BLOCK_DEPTH - 3; i >= 0; i--) {
+      chain = { id: `c${i}`, type: "quote", children: i === MAX_BLOCK_DEPTH - 3 ? [chain, { id: "keep", type: "quote", children: [] }] : [chain] };
+    }
     a.edit([
       { type: "insert_block", parentId: null, index: 0, block: chain },
       {
@@ -85,14 +88,14 @@ describe("blocks split off another", () => {
     b.edit([{ type: "move_block", blockId: "A", parentId: "Q", index: 1 }]);
     net.settle();
     expectAllMatch([a, b]);
-    // A peer moves Q into the last level of the chain: Q shows, its children pass the limit and are hidden.
+    // A peer moves Q into the last level of the chain: its children pass the limit, so Q (left without a shown child) is hidden with them.
     b.ydoc.transact(() => writePosition(blocksOf(b.ydoc).get("Q")!, `c${MAX_BLOCK_DEPTH - 2}`, keyBetween(null, null)));
     net.settle();
-    expect(a.binding.isShown("Q")).toBe(true);
+    expect(a.binding.isShown("Q")).toBe(false);
     expect(a.binding.isShown("S")).toBe(false);
     expectAllMatch([a, b]);
-    // The replica that split moves Q back to the top level, which shows the children again.
-    a.edit([{ type: "move_block", blockId: "Q", parentId: null, index: 1 }]);
+    // The replica that split moves the chain up a level (c1 to the top level), which shows Q and its children again.
+    a.edit([{ type: "move_block", blockId: "c1", parentId: null, index: 1 }]);
     expect(a.binding.isShown("S")).toBe(true);
     expect(editorDoc(a), "a: editor Doc vs Y.Doc right after the move").toEqual(storedDoc(a));
     net.settle();

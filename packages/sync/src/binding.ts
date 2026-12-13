@@ -1243,13 +1243,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousPlaces = new Map<BlockId, TextPlace | undefined>();
     for (const id of [...structural, ...retyped, ...touched]) previousPlaces.set(id, places.get(id));
-    // A block that leaves or joins a parent can leave it without shown children (see createPlacer).
-    const formerParents = new Set<BlockId>();
+    // A block that leaves or joins a parent (shown or not) can leave it without shown children, or give it one (see createPlacer).
+    const affectedParents = new Set<BlockId>();
     for (const id of previousPlaces.keys()) {
       const parent = positions.get(id)?.parent;
-      if (parent !== undefined && parent !== null) formerParents.add(parent);
+      if (parent !== undefined && parent !== null) affectedParents.add(parent);
     }
     for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
+    // A new child, even one that is hidden, can keep a parent from being left without shown children, or the reverse.
+    for (const id of previousPlaces.keys()) {
+      const parent = positions.get(id)?.parent;
+      if (parent !== undefined && parent !== null) affectedParents.add(parent);
+    }
 
     // 3. A shown text block whose text is now somewhere else (its entry names another boundary,
     // or its boundary appeared or went) leaves and comes back as a new block. The others whose
@@ -1282,7 +1287,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // Stored positions and the shown tree do not change in this loop, so levels are worked out
     // once per block from its parent's (see createPlacer).
     const next = new Map<BlockId, Placement>();
-    const queue = [...structural, ...hoisted, ...formerParents];
+    const queue = [...structural, ...hoisted, ...affectedParents];
     const placer = placerOfStored();
     // A cycle's members are queued once, not once for every block below the cycle.
     const queuedCycles = new Set<readonly BlockId[]>();

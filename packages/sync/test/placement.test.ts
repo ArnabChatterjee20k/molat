@@ -84,7 +84,11 @@ describe("createPlacer", () => {
     /** The stored children of each block, as a placer is given them. */
     const withChildren = (positions: ReadonlyMap<string, StoredPosition>) => {
       const children = new Map<string | null, string[]>();
-      for (const [id, position] of positions) children.set(position.parent, [...(children.get(position.parent) ?? []), id]);
+      for (const [id, position] of positions) {
+        const siblings = children.get(position.parent);
+        if (siblings === undefined) children.set(position.parent, [id]);
+        else siblings.push(id);
+      }
       return createPlacer((id) => positions.get(id), (id) => children.get(id) ?? []);
     };
 
