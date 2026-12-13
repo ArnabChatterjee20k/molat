@@ -111,11 +111,11 @@ function suggestInsertion(d: Draft, mode: SuggestionMode, op: Extract<Operation,
   const target = typeof op.blockId === "string" ? blockOf(d.run.view, op.blockId) : undefined;
   const content = target?.content;
   // Whatever the edit lacks to be a suggestion is reported by the plain apply.
-  if (!content || !Number.isInteger(op.offset) || !Array.isArray(op.inlines) || op.inlines.length === 0 || !op.inlines.every((inline) => isPlainObject(inline) && isMarkList(inline.marks))) return plain(d, op);
+  if (!content || !Number.isInteger(op.offset) || !Array.isArray(op.inlines) || op.inlines.length === 0 || !op.inlines.every((inline: Inline) => isPlainObject(inline) && isMarkList(inline.marks))) return plain(d, op);
   const id = joinedSuggestion(mode, content, op.blockId, op.offset) ?? newSuggestionId();
   const mark: Mark = { type: INSERTION_MARK, attrs: { suggestion: id, author: authorOf(mode.actor) } };
   // Inserted text never brings suggestion marks of its own: it would forge another suggestion or author.
-  const inlines = op.inlines.map((inline) => withMarks(inline, [...(inline.marks ?? []).filter((m) => !isSuggestionMark(m.type)), mark]));
+  const inlines = op.inlines.map((inline: Inline) => withMarks(inline, [...(inline.marks ?? []).filter((m: Mark) => !isSuggestionMark(m.type)), mark]));
   const result = plain(d, { ...op, inlines });
   if (result.ok) mode.run = { suggestion: id, blockId: op.blockId, offset: op.offset + contentLength(op.inlines), isInsertion: true };
   return result;
