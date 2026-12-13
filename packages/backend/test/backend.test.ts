@@ -4,20 +4,28 @@ import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   BackendError,
   backendErrorKinds,
+  commentLimits,
   defaultMaxUpdateBytes,
   defaultTimeoutMs,
+  isAnchorId,
   isBackendError,
   maxPresenceStateBytes,
   presenceTiming,
   recoveryFor,
   replacedUpdateRetentionMs,
+  suggestionDetailsLimits,
   type Backend,
   type BackendErrorKind,
   type ChannelLimits,
   type ChannelStatus,
+  type CommentAnchor,
+  type CommentStore,
   type DocumentStore,
   type PresenceChannel,
   type PresencePeer,
+  type SuggestionDetails,
+  type SuggestionDetailsInput,
+  type SuggestionDetailsStore,
   type UpdateChannel,
 } from "../src/index.ts";
 
@@ -78,6 +86,33 @@ describe("the docs match the code", () => {
       replacedUpdateRetentionMs,
       defaultMaxUpdateBytes,
     });
+  });
+});
+
+describe("the optional stores", () => {
+  it("states the limits the docs list", () => {
+    const rows = tableRows(readFileSync(join(docs, "optional-stores.md"), "utf8"), "Name");
+    expect(Object.fromEntries(rows.map(([name, value]) => [name, Number(value)]))).toEqual({
+      ...Object.fromEntries(Object.entries(commentLimits).map(([name, value]) => [`commentLimits.${name}`, value])),
+      ...Object.fromEntries(Object.entries(suggestionDetailsLimits).map(([name, value]) => [`suggestionDetailsLimits.${name}`, value])),
+    });
+  });
+
+  it("accepts an id a mark can carry: 1 to 64 of A-Z a-z 0-9 _ -", () => {
+    for (const id of ["a", "T-1_x", "A".repeat(64), "constructor"]) expect(isAnchorId(id), id).toBe(true);
+    for (const id of ["", "a".repeat(65), "has space", "a/b", "a\n", "é", 5, null, undefined]) expect(isAnchorId(id), String(id)).toBe(false);
+  });
+
+  it("anchors a comment thread by its quoted text and starting block, not by editor positions", () => {
+    expectTypeOf<keyof CommentAnchor>().toEqualTypeOf<"quote" | "blockId">();
+    expectTypeOf<CommentStore["get"]>().toEqualTypeOf<(threadId: string) => Promise<import("../src/index.ts").CommentThread | null>>();
+  });
+
+  it("keeps suggestion details beside the document, by suggestion id", () => {
+    expectTypeOf<keyof SuggestionDetails>().toEqualTypeOf<"suggestion" | "reason" | "alternatives" | "skill" | "createdAt">();
+    expectTypeOf<keyof SuggestionDetailsInput>().toEqualTypeOf<"reason" | "alternatives" | "skill">();
+    expectTypeOf<SuggestionDetailsStore["get"]>().toEqualTypeOf<(documentId: string, suggestionId: string) => Promise<SuggestionDetails | null>>();
+    expectTypeOf<Backend["suggestionDetails"]>().toEqualTypeOf<SuggestionDetailsStore | undefined>();
   });
 });
 

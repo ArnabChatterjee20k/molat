@@ -9,6 +9,7 @@ The kit also ships `createMemoryBackend`, an in-memory backend that keeps every 
 ```ts
 // my-backend.conformance.test.ts
 import { describeDocumentStore, describePresenceChannel, describeUpdateChannel } from "@molat/backend-conformance";
+// For the optional (experimental) stores: describeCommentStore, describeSuggestionDetailsStore
 
 describeUpdateChannel("my backend", {
   open: (documentId, role) => backendFor(role).updates!(documentId),
@@ -21,6 +22,13 @@ describePresenceChannel("my backend", {
   isIdentityVerified: true,
 });
 describeDocumentStore("my backend", { open: (role) => backendFor(role).documents! });
+```
+
+If your backend has the optional comment or suggestion-details store (both experimental, see [optional stores](../../docs/backend/optional-stores.md)), check them the same way. They use the same roles, and the rules cover a missing thread or missing details (`null`, not an error), the size caps, and access:
+
+```ts
+describeCommentStore("my backend", { open: (role) => backendFor(role).comments!, roles: ["reader", "outsider", "signed-out"] });
+describeSuggestionDetailsStore("my backend", { open: (role) => backendFor(role).suggestionDetails!, roles: ["reader", "outsider", "signed-out"] });
 ```
 
 Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vitest 3.

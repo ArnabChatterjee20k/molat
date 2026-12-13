@@ -1,8 +1,19 @@
 // Registers the rules as Vitest tests, one test per rule.
 import { describe, it } from "vitest";
+import { commentStoreRules } from "./comment-store-rules.ts";
 import { documentStoreRules } from "./document-store-rules.ts";
 import { presenceChannelRules } from "./presence-channel-rules.ts";
-import { defaultSettleMs, type DocumentStoreSubject, type PresenceChannelSubject, type Rule, type RuleContext, type UpdateChannelSubject } from "./subject.ts";
+import { suggestionDetailsStoreRules } from "./suggestion-details-rules.ts";
+import {
+  defaultSettleMs,
+  type CommentStoreSubject,
+  type DocumentStoreSubject,
+  type PresenceChannelSubject,
+  type Rule,
+  type RuleContext,
+  type SuggestionDetailsStoreSubject,
+  type UpdateChannelSubject,
+} from "./subject.ts";
 import { RuleSkipped, seededRandom } from "./support.ts";
 import { updateChannelRules } from "./update-channel-rules.ts";
 
@@ -110,4 +121,14 @@ export function describePresenceChannel(name: string, subject: PresenceChannelSu
 /** Checks a DocumentStore adapter against every DocumentStore rule. */
 export function describeDocumentStore(name: string, subject: DocumentStoreSubject, options: KitOptions = {}): void {
   describeRules(`DocumentStore: ${name}`, documentStoreRules, subject, options);
+}
+
+/** Checks a CommentStore adapter against every CommentStore rule (experimental, like the store). */
+export function describeCommentStore(name: string, subject: CommentStoreSubject, options: KitOptions = {}): void {
+  describeRules(`CommentStore: ${name}`, commentStoreRules, subject, options);
+}
+
+/** Checks a SuggestionDetailsStore adapter against every SuggestionDetailsStore rule (experimental, like the store). */
+export function describeSuggestionDetailsStore(name: string, subject: SuggestionDetailsStoreSubject, options: KitOptions = {}): void {
+  describeRules(`SuggestionDetailsStore: ${name}`, suggestionDetailsStoreRules, subject, options);
 }

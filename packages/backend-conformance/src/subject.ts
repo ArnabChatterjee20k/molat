@@ -1,5 +1,5 @@
 // What an adapter hands the kit: a way to open its contracts as different clients, and optional hooks.
-import type { DocumentStore, PresenceChannel, UpdateChannel } from "@molat/backend";
+import type { CommentStore, DocumentStore, PresenceChannel, SuggestionDetailsStore, UpdateChannel } from "@molat/backend";
 import type { Actor } from "@molat/engine";
 
 /**
@@ -79,6 +79,18 @@ export interface DocumentStoreSubject extends Settling {
   readonly roles?: readonly Role[];
   /** Crashes the backend and starts it again, as `UpdateChannelSubject.restart` describes. */
   restart?(): Promise<void>;
+}
+
+/** An adapter's CommentStore, opened as clients the kit asks for. Experimental, like the store. */
+export interface CommentStoreSubject extends Settling {
+  open(role: Role): CommentStore | Promise<CommentStore>;
+  readonly roles?: readonly Role[];
+}
+
+/** An adapter's SuggestionDetailsStore, opened as clients the kit asks for. Experimental, like the store. */
+export interface SuggestionDetailsStoreSubject extends Settling {
+  open(role: Role): SuggestionDetailsStore | Promise<SuggestionDetailsStore>;
+  readonly roles?: readonly Role[];
 }
 
 /** What a rule gets besides its subject. */
