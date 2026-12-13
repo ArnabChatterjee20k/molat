@@ -23,6 +23,12 @@ export const closeCode = {
   documentTooLarge: 4413,
   /** Too many messages, bytes or connections: back off before reconnecting. */
   rateLimited: 4429,
+  /**
+   * The update can't be applied to the room's document as it is now (a gap, or something it builds on is
+   * missing), or makes Yjs throw. The client may retry later with backoff: it resyncs (sync step 1 and 2) and
+   * sends again. 4500-4599 is the "retry later" range; names for it are settled in #177.
+   */
+  outOfSync: 4510,
 } as const;
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
@@ -110,12 +116,8 @@ export class Room {
   private compactFailures = 0;
   /** Epoch ms before which a failed compaction isn't retried on flush. */
   private compactRetryAt = 0;
-  /**
-   * Set when stored data failed the check and was left out of `doc`. The store still holds it, so the room
-   * never compacts: a snapshot of `doc` would replace stored content the room never loaded. Edits are still
-   * saved as update rows. An operator finds the document by the `stored-update.skipped` log event.
-   */
-  private hasSkippedStoredData = false;
+  /** Whether the operator warning for stored data over the peer limits has been logged, so it is not repeated on every compaction. */
+  private hasWarnedOverLimits = false;
   /** The document's encoded size: exact after a measure, then an upper bound grown by each applied update. */
   private documentBytes: number;
   private isDocumentBytesExact = true;
@@ -158,21 +160,22 @@ export class Room {
   static async load(documentId: string, store: DocumentStore, options: RoomOptions, metrics: Metrics): Promise<Room> {
     const stored = await store.load(documentId);
     const doc = new Y.Doc();
-    // Anything that fails the check is skipped, so one bad row can't make the room unusable. It stays in the
-    // store, and the room then never compacts (see `hasSkippedStoredData`), so nothing is written over it.
-    let isSnapshotSkipped = false;
-    let skippedUpdates = 0;
+    // Stored data was accepted when it was written, so it is loaded as it is: skipping it would hide content from
+    // everyone, and an agent that reads the document would act on a partial one. Data that fails the peer check
+    // (written before the limits, or by another server) is only reported, so an operator can repair it.
+    const overLimits: string[] = [];
+    const check = { doc, maxBytes: Number.POSITIVE_INFINITY };
     if (stored.snapshot) {
       // Stored snapshots can be far bigger than one message, so no byte cap.
-      if (isSafePeerUpdate(stored.snapshot, { doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(doc, stored.snapshot);
-      else isSnapshotSkipped = true;
+      if (!isSafePeerUpdate(stored.snapshot, check)) overLimits.push("snapshot");
+      Y.applyUpdate(doc, stored.snapshot);
     }
-    for (const update of stored.updates) {
-      if (isSafePeerUpdate(update, { doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(doc, update);
-      else skippedUpdates += 1;
-    }
+    stored.updates.forEach((update, index) => {
+      if (!isSafePeerUpdate(update, check)) overLimits.push(`row ${index}`);
+      Y.applyUpdate(doc, update);
+    });
     const room = new Room(documentId, doc, store, options, metrics, stored);
-    if (isSnapshotSkipped || skippedUpdates > 0) room.skipStoredData(isSnapshotSkipped, skippedUpdates);
+    if (overLimits.length > 0) room.warnOverLimits(overLimits);
     return room;
   }
 
@@ -342,10 +345,14 @@ export class Room {
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
-    // Checked before anything applies it: Yjs could not apply or encode the room's document again.
+    // Checked against the document as it is now, and applied in this same synchronous step: two updates checked
+    // against the same state and applied later could each pass and still leave pending structs together.
     // No byte cap here: the WebSocket's maxPayload already bounds a message.
     if (!isSafePeerUpdate(update, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) {
-      this.refuse(peer, "unsafe-update", closeCode.malformedMessage);
+      // Unsafe on its own (too deep, too big, not JSON): resending won't help, so the close is final (4400).
+      // Unsafe only for this document's state (a gap, a missing dependency): the client resyncs (4510) and sends again.
+      if (isSafePeerUpdate(update, { maxBytes: Number.POSITIVE_INFINITY })) this.refuse(peer, "unsafe-update", closeCode.outOfSync, "update out of sync");
+      else this.refuse(peer, "unsafe-update", closeCode.malformedMessage);
       return;
     }
     if (!canEdit(peer.authorization.access)) {
@@ -359,7 +366,13 @@ export class Room {
       this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
       return;
     }
-    Y.applyUpdate(this.doc, update, peer);
+    try {
+      Y.applyUpdate(this.doc, update, peer);
+    } catch (error) {
+      // Yjs can throw after its listeners ran. Only this connection is closed; the room goes on.
+      logEvent("warn", "update.apply_failed", { documentId: this.documentId, error });
+      this.refuse(peer, "update-apply-failed", closeCode.outOfSync, "update failed");
+    }
   }
 
   private receiveAwareness(peer: Peer, update: Uint8Array): void {
@@ -678,20 +691,20 @@ export class Room {
     }, this.options.flushIntervalMs);
   }
 
-  /** Records stored data left out of the room's document, and stops compaction so it is never written over. */
-  private skipStoredData(isSnapshotSkipped: boolean, skippedUpdates: number): void {
-    this.hasSkippedStoredData = true;
-    for (let i = 0; i < Number(isSnapshotSkipped) + skippedUpdates; i++) countRejection(this.metrics, "unsafe-stored-update");
-    logEvent("error", "stored-update.skipped", {
+  /** Logs, once per room, that stored data fails the peer limits. It is loaded anyway; see `load`. */
+  private warnOverLimits(sources: string[]): void {
+    for (let i = 0; i < sources.length; i++) countRejection(this.metrics, "unsafe-stored-update");
+    if (this.hasWarnedOverLimits) return;
+    this.hasWarnedOverLimits = true;
+    logEvent("warn", "stored-data.over-limits", {
       documentId: this.documentId,
       snapshotVersion: this.snapshotVersion,
-      isSnapshotSkipped,
-      skippedUpdates,
+      sources: sources.slice(0, 20),
+      sourceCount: sources.length,
     });
   }
 
   private async compact(): Promise<void> {
-    if (this.hasSkippedStoredData) return;
     try {
       await this.enqueue(async () => {
         const state = Y.encodeStateAsUpdate(this.doc);
@@ -702,8 +715,9 @@ export class Room {
         this.updatesSinceSnapshot = 0;
         this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
-        if (isSafePeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(this.doc, snapshot.state, fromStore);
-        else this.skipStoredData(true, 0);
+        // It is stored data, so it is taken in as it is; one that fails the peer check is only reported.
+        if (!isSafePeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) this.warnOverLimits(["compacted snapshot"]);
+        Y.applyUpdate(this.doc, snapshot.state, fromStore);
       });
       this.metrics.snapshotsWritten += 1;
       this.compactFailures = 0;
