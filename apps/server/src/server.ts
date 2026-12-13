@@ -8,7 +8,7 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
-import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
+import { closeCode, Room, RoomStopped, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
 import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
@@ -615,11 +615,17 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     // Shutdown may have started during the awaits above, and no longer tracks new rooms.
     if (isShuttingDown) return void response.writeHead(503).end();
     // Held like a connection, so the room stays loaded until the restore is stored, and closes after if no one is in it.
-    const entry = enterRoom(documentId!);
-    try {
-      await (await entry.room).restore(state);
-    } finally {
-      releaseRoom(entry);
+    // A room that stopped on a failed update is dropped by its owner, so the second try loads the document again.
+    for (let attempt = 0; ; attempt++) {
+      const entry = enterRoom(documentId!);
+      try {
+        await (await entry.room).restore(state);
+        break;
+      } catch (error) {
+        if (!(error instanceof RoomStopped) || attempt > 0) throw error;
+      } finally {
+        releaseRoom(entry);
+      }
     }
     logEvent("info", "admin.restore", { documentId, ...wanted });
     json(200, { version: wanted.version });

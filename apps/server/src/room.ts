@@ -101,6 +101,13 @@ function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
   return true;
 }
 
+/** A room that stopped because Yjs threw (`Room.onBroken`) cannot take more work; the owner loads the document again. */
+export class RoomStopped extends Error {
+  constructor(documentId: string) {
+    super(`room ${documentId} stopped after an update failed`);
+  }
+}
+
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
 export interface Peer {
   readonly authorization: Authorization;
@@ -403,6 +410,8 @@ export class Room {
 
   /** Adds a peer and starts the sync handshake: our state vector, then everyone's presence. */
   join(peer: Peer): void {
+    // A connection that waited for this room while it loaded can arrive after the room stopped: it retries, and reaches a fresh load.
+    if (this.isBroken) return this.refuse(peer, "update-apply-failed", closeCode.outOfSync, "update failed");
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     this.peers.set(peer, new Set());
     this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, counts: [] });
@@ -490,6 +499,7 @@ export class Room {
    * any edit, and it is saved like one. Resolves once it is stored.
    */
   async restore(state: Uint8Array): Promise<void> {
+    if (this.isBroken) throw new RoomStopped(this.documentId);
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     const target = new Y.Doc();
     try {
@@ -688,8 +698,12 @@ export class Room {
         return outcome === "applied";
       },
       (entry) => {
-        // The room stopped: this row stays as it is stored, and the next load classifies it again.
-        if (this.isBroken) return;
+        // The room stopped: this row stays as it is stored, and the next load classifies it again. The queue has marked
+        // it dropped already; that mark is cleared so a write of the row still pending does not delete it afterwards.
+        if (this.isBroken) {
+          entry.outcome = undefined;
+          return;
+        }
         this.finish(entry, "dropped");
         if (entry.sender !== undefined && this.peers.has(entry.sender)) this.refuse(entry.sender, "unsafe-update", closeCode.malformedMessage);
       },
@@ -1141,6 +1155,8 @@ export class Room {
     if (this.isBroken) return;
     try {
       await this.enqueue(async () => {
+        // The room may have stopped while this task waited behind another store write.
+        if (this.isBroken) return;
         // The snapshot is the room's own document, which holds only what was checked: updates that wait are not in
         // it, and the store leaves their rows alone.
         const state = Y.encodeStateAsUpdate(this.doc);
