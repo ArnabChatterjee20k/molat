@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { DocxImportError, importDocx } from "../src/index.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { buildDocx, entryCount, expandingDeflateBlock, pngBytes, sharedEntries, withoutIds, withZip64End, zipWithDeflatedEntry } from "./kit.ts";
 
 // Styles the way Word 365 writes them: built-in ids, localized names, outline levels, and a numbered heading style.
@@ -317,9 +318,11 @@ describe("DOCX import of untrusted or damaged files", () => {
     const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
     // 8 MiB of spaces deflate to a few KiB; 300 more directory records point at the same data.
     const file = sharedEntries(base, 8 * 1024 * 1024, 300, 9);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
     await expect(importDocx(base)).resolves.toBeDefined();
   });
 
@@ -327,27 +330,33 @@ describe("DOCX import of untrusted or damaged files", () => {
     const base = buildDocx({ body: `<w:p><w:r><w:t>hi</w:t></w:r></w:p>` });
     const shared = sharedEntries(base, 8 * 1024 * 1024, 300, 9);
     const file = withZip64End(shared, entryCount(base) + 1);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
 
   it("finds the end record with 65 536 bytes after it, as far back as any zip reader looks", async () => {
     const shared = sharedEntries(buildDocx({ body: `<w:p/>` }), 8 * 1024 * 1024, 300, 9);
     const file = new Uint8Array(shared.length + 65536);
     file.set(shared);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
 
   it("stops inflating an entry as soon as it passes its declared size", async () => {
     // About 1 MB of deflate data that decodes to about 1 GB, declaring 1 byte.
     const file = zipWithDeflatedEntry(buildDocx({ body: `<w:p/>` }), "word/big.xml", expandingDeflateBlock(4 * 1024 * 1024), 1);
     expect(file.length).toBeGreaterThan(1_000_000);
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
     const started = performance.now();
     await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
 
   for (const name of ["constructor", "toString", "__proto__"]) {
@@ -404,6 +413,44 @@ describe("DOCX import of untrusted or damaged files", () => {
       rels: { rJs: ["hyperlink", "JavaScript:alert(1)", true], rFile: ["hyperlink", "file:///C:/secret.docx", true], rOk: ["hyperlink", "mailto:a@example.com", true] },
     });
     expect(withoutIds(await importDocx(file))).toEqual([{ type: "paragraph", content: [{ text: "abd" }, { text: "c", marks: [{ type: "link", attrs: { href: "mailto:a@example.com" } }] }] }]);
+  });
+
+  it("keeps no network-path, file or encoded link targets, and still keeps https, mailto and in-document links", async () => {
+    const refused = ["//host/share", "\\\\host\\share", "file:///x", "file&amp;colon;///x", "java&amp;#115;cript&amp;colon;alert(1)", "&amp;sol;/host/share"];
+    const links = refused.map((_, i) => `<w:hyperlink r:id="rBad${i}"><w:r><w:t>${i}</w:t></w:r></w:hyperlink>`).join("");
+    const file = buildDocx({
+      body: `<w:p>${links}<w:hyperlink r:id="rWeb"><w:r><w:t>w</w:t></w:r></w:hyperlink><w:hyperlink r:id="rMail"><w:r><w:t>m</w:t></w:r></w:hyperlink><w:hyperlink w:anchor="_Toc1"><w:r><w:t>t</w:t></w:r></w:hyperlink></w:p>`,
+      rels: {
+        ...Object.fromEntries(refused.map((target, i) => [`rBad${i}`, ["hyperlink", target, true] as const])),
+        rWeb: ["hyperlink", "https://example.com/a", true],
+        rMail: ["hyperlink", "mailto:a@example.com", true],
+      },
+    });
+    const link = (href: string) => [{ type: "link", attrs: { href } }];
+    expect(withoutIds(await importDocx(file))).toEqual([
+      {
+        type: "paragraph",
+        content: [{ text: "012345" }, { text: "w", marks: link("https://example.com/a") }, { text: "m", marks: link("mailto:a@example.com") }, { text: "t", marks: link("#_Toc1") }],
+      },
+    ]);
+  });
+
+  it("drops linked pictures whose target is a network path, a file or an encoded scheme, and keeps https and embedded ones", async () => {
+    const refused = ["//host/share/a.png", "\\\\host\\share\\a.png", "file:///x.png", "file&amp;colon;///x.png", "java&amp;#115;cript&amp;colon;alert(1)"];
+    const linked = (relId: string) =>
+      `<w:p><w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="p"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:link="${relId}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+    const vml = (relId: string) => `<w:p><w:r><w:pict><v:shape><v:imagedata r:id="${relId}"/></v:shape></w:pict></w:r></w:p>`;
+    const file = buildDocx({
+      body: [...refused.map((_, i) => linked(`rBad${i}`) + vml(`rBad${i}`)), linked("rWeb"), drawing("rEmbed", "", 9525, 9525).replace(/^/, "<w:p>") + "</w:p>"].join(""),
+      rels: {
+        ...Object.fromEntries(refused.map((target, i) => [`rBad${i}`, ["image", target, true] as const])),
+        rWeb: ["image", "https://example.com/a.png", true],
+        rEmbed: ["image", "media/image1.png"],
+      },
+      media: { "word/media/image1.png": pngBytes },
+    });
+    const images = (await importDocx(file, { uploadImage: () => "stored" })).blocks.filter((block) => block.type === "image").map((block) => block.attrs?.src);
+    expect(images).toEqual(["https://example.com/a.png", "stored"]);
   });
 
   it("reads a malformed list level as level 0", async () => {

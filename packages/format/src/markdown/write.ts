@@ -1,0 +1,493 @@
+import { isTextRun } from "@molat/engine";
+import type { Attrs, Block, BlockId, Doc, Inline, Mark } from "@molat/engine";
+import { writeIdComment } from "../ids.ts";
+import { hasAttrs, markKey, normalizeInlines, sameMarkSet, stableJson } from "../inline.ts";
+import { dataAttrs, escapeHtmlAttr, markHtml } from "../tags.ts";
+import { readInlineMarkdown } from "./read.ts";
+import { countDelimiters, maxDelimiters } from "./dense.ts";
+import { withSafeUrls } from "../url.ts";
+import { own } from "../own.ts";
+
+export interface MarkdownWriteOptions {
+  /** Write each block's id as an HTML comment (Molat Markdown). Default false: plain Markdown. */
+  readonly ids?: boolean;
+}
+
+/** Writes a document as Markdown; with `ids`, as Molat Markdown that `fromMarkdown` reads back exactly. */
+export function toMarkdown(doc: Doc, options: MarkdownWriteOptions = {}): string {
+  const lines = new MarkdownWriter(options.ids ?? false).blocks(withSafeUrls(doc.blocks), null, []);
+  return lines.length ? `${lines.join("\n")}\n` : "";
+}
+
+type ListKind = "bullet" | "ordered";
+
+const listItemType: Readonly<Record<string, string>> = { bullet_list: "list_item", ordered_list: "list_item", task_list: "task_item" };
+const noAttrs: readonly string[] = [];
+/** Attrs each block type can write natively; any other attr means the fallback syntax. */
+const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
+  paragraph: noAttrs,
+  heading: ["level"],
+  blockquote: noAttrs,
+  bullet_list: noAttrs,
+  ordered_list: ["start"],
+  task_list: noAttrs,
+  list_item: noAttrs,
+  task_item: ["checked"],
+  code_block: ["language"],
+  horizontal_rule: noAttrs,
+  image: ["src", "alt", "title", "width", "height"],
+  table: noAttrs,
+  table_row: noAttrs,
+  table_header: noAttrs,
+  table_cell: noAttrs,
+};
+
+class MarkdownWriter {
+  private readonly withIds: boolean;
+
+  constructor(withIds: boolean) {
+    this.withIds = withIds;
+  }
+
+  /**
+   * Lines for sibling blocks. `parentType` is null at the top level and inside a fallback block.
+   * `path` holds the ids of containers that start on the first block's line.
+   */
+  blocks(blocks: readonly Block[], parentType: string | null, path: readonly BlockId[]): string[] {
+    const lines: string[] = [];
+    const isInListItem = parentType === "list_item" || parentType === "task_item";
+    let previousList: { kind: ListKind; alternate: boolean } | undefined;
+    blocks.forEach((block, i) => {
+      const kind = listKind(block);
+      // Two lists of one kind in a row would read as one list, so the second uses the other marker.
+      const alternate = kind !== undefined && previousList?.kind === kind && !previousList.alternate;
+      // A blank line between blocks, except before a list nested under an item's text (keeps lists
+      // tight). `<p></p>` needs the blank line: it starts an HTML block that runs to the next blank line.
+      const previous = blocks[i - 1];
+      const followsText = previous?.type === "paragraph" && previous.content?.length && isNative(previous, parentType);
+      // Only a list starting at 1 can follow text without one (CommonMark's paragraph interruption rule).
+      const canInterrupt = kind === "bullet" || (kind === "ordered" && (block.attrs?.start ?? 1) === 1);
+      if (i > 0 && !(isInListItem && canInterrupt && followsText)) lines.push("");
+      lines.push(...this.block(block, parentType, i === 0 ? path : [], alternate));
+      previousList = kind ? { kind, alternate } : undefined;
+    });
+    return lines;
+  }
+
+  private idComment(path: readonly BlockId[]): string {
+    return this.withIds ? writeIdComment(path) : "";
+  }
+
+  private block(block: Block, parentType: string | null, outer: readonly BlockId[], alternate: boolean): string[] {
+    const path = [...outer, block.id];
+    if (!isNative(block, parentType)) return this.fallback(block, path);
+    const id = this.idComment(path);
+    switch (block.type) {
+      case "paragraph": {
+        if (!block.content!.length) return [joinSpace("<p></p>", id)];
+        return appendToLast(writeInline(block.content!, "block").split("\n"), id);
+      }
+      case "heading": {
+        const text = writeInline(block.content!, "heading").replace(/#$/, "\\#");
+        return [joinSpace(`${"#".repeat(block.attrs!.level as number)}${text ? ` ${text}` : ""}`, id)];
+      }
+      case "code_block": {
+        const code = block.content!.map((inline) => (isTextRun(inline) ? inline.text : "")).join("");
+        const longestRun = Math.max(0, ...(code.match(/`+/g) ?? []).map((run) => run.length));
+        const fence = "`".repeat(Math.max(3, longestRun + 1));
+        const language = typeof block.attrs?.language === "string" ? block.attrs.language : "";
+        return [joinSpace(`${fence}${language}`, id), ...(code === "" ? [] : code.split("\n")), fence];
+      }
+      case "horizontal_rule":
+        return id ? [id, "---"] : ["---"];
+      case "image":
+        return [joinSpace(writeImage(block.attrs ?? {}), id)];
+      case "blockquote":
+        return this.blocks(block.children!, block.type, path).map((line) => (line ? `> ${line}` : ">"));
+      case "bullet_list":
+      case "ordered_list":
+      case "task_list":
+        return this.list(block, path, alternate);
+      case "table":
+        return this.table(block, path);
+      default:
+        return this.fallback(block, path);
+    }
+  }
+
+  private list(list: Block, path: readonly BlockId[], alternate: boolean): string[] {
+    const start = typeof list.attrs?.start === "number" ? list.attrs.start : 1;
+    const lines: string[] = [];
+    list.children!.forEach((item, i) => {
+      let marker: string;
+      if (list.type === "ordered_list") marker = `${start + i}${alternate ? ")" : "."} `;
+      else marker = `${alternate ? "*" : "-"} `;
+      const indent = " ".repeat(marker.length);
+      const itemPath = i === 0 ? [...path, item.id] : [item.id];
+      if (list.type === "task_list") marker += item.attrs?.checked === true ? "[x] " : "[ ] ";
+      const body = this.blocks(item.children!, item.type, itemPath);
+      // "- ---" would read as a rule rather than an item holding one.
+      if (body[0] === "---") body[0] = "___";
+      body.forEach((line, j) => lines.push(j === 0 ? `${marker}${line}`.trimEnd() : line ? `${indent}${line}` : ""));
+    });
+    return lines;
+  }
+
+  private table(table: Block, path: readonly BlockId[]): string[] {
+    const rows = table.children!.map((row, r) => {
+      const cells = row.children!.map((cell, c) => {
+        let cellPath = [...(r === 0 && c === 0 ? path : []), ...(c === 0 ? [row.id] : []), cell.id];
+        let content = cell.content;
+        if (!content) {
+          const paragraph = cell.children![0]!;
+          cellPath = [...cellPath, paragraph.id];
+          content = paragraph.content!;
+        }
+        return { content, idComment: this.idComment(cellPath) };
+      });
+      // The reader caps delimiters per row, so a row over the cap is written in its dense form.
+      const write = (isDense: boolean): string[] =>
+        cells.map(({ content, idComment }) => joinSpace(content.length ? writeInline(content, "cell", isDense) : this.withIds ? "<p></p>" : "", idComment));
+      const written = write(false);
+      return countDelimiters(written.join("")) > maxDelimiters ? write(true) : written;
+    });
+    const line = (cells: readonly string[]): string => `| ${cells.join(" | ")} |`;
+    return [line(rows[0]!), line(rows[0]!.map(() => "---")), ...rows.slice(1).map(line)];
+  }
+
+  /** The comment-delimited syntax for blocks Markdown cannot express. */
+  private fallback(block: Block, path: readonly BlockId[]): string[] {
+    const ids = this.idComment(path).replace(/^<!-- (b:\S+) -->$/, " $1");
+    const json = hasAttrs(block.attrs) ? ` ${JSON.stringify(block.attrs).replace(/>/g, "\\u003e")}` : "";
+    const head = `<!-- block:${block.type}${ids}${json}`;
+    if (block.children) {
+      const body = this.blocks(block.children, null, []);
+      return [`${head} -->`, ...body, ...(body.length ? [""] : []), `<!-- /block:${block.type} -->`];
+    }
+    if (block.content) {
+      // Plain multi-line text (code, math) goes in a fence, which keeps its newlines exactly.
+      const isPlainText = block.content.every((inline) => isTextRun(inline) && !inline.marks?.length);
+      const text = isPlainText ? block.content.map((inline) => (inline as { text: string }).text).join("") : "";
+      if (text.includes("\n")) {
+        const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+        const fence = "`".repeat(Math.max(3, longestRun + 1));
+        return [`${head} -->`, fence, ...text.split("\n"), fence, `<!-- /block:${block.type} -->`];
+      }
+      const body = block.content.length ? writeInline(block.content, "block").split("\n") : [];
+      return [`${head} -->`, ...body, `<!-- /block:${block.type} -->`];
+    }
+    return [`${head} /-->`];
+  }
+}
+
+function listKind(block: Block): ListKind | undefined {
+  if (block.type === "bullet_list" || block.type === "task_list") return "bullet";
+  if (block.type === "ordered_list") return "ordered";
+  return undefined;
+}
+
+/** Whether Markdown can express this block exactly, in this parent. */
+function isNative(block: Block, parentType: string | null): boolean {
+  const allowed = own(nativeAttrs, block.type);
+  if (!allowed || Object.keys(block.attrs ?? {}).some((key) => !allowed.includes(key))) return false;
+  const itemOf = Object.entries(listItemType).filter(([, item]) => item === block.type).map(([list]) => list);
+  if (itemOf.length && !itemOf.includes(parentType ?? "")) return false;
+  if ((block.type === "table_row" || block.type === "table_header" || block.type === "table_cell") && parentType !== "table") return false;
+  const attrs = block.attrs ?? {};
+  switch (block.type) {
+    case "paragraph":
+      return Array.isArray(block.content) && !block.children;
+    case "heading":
+      return Array.isArray(block.content) && !block.children && Number.isInteger(attrs.level) && (attrs.level as number) >= 1 && (attrs.level as number) <= 6;
+    case "code_block":
+      return (
+        Array.isArray(block.content) &&
+        block.content.every((inline) => isTextRun(inline) && !inline.marks?.length) &&
+        (attrs.language === undefined || attrs.language === null || (typeof attrs.language === "string" && /^[^\s`]+$/.test(attrs.language)))
+      );
+    case "horizontal_rule":
+      return !block.content && !block.children;
+    case "image":
+      return !block.content && !block.children && typeof attrs.src === "string";
+    case "blockquote":
+      return hasChildren(block);
+    case "bullet_list":
+    case "ordered_list":
+    case "task_list":
+      return (
+        hasChildren(block) &&
+        block.children!.every((item) => item.type === own(listItemType, block.type)) &&
+        (block.type !== "ordered_list" || attrs.start === undefined || (Number.isInteger(attrs.start) && (attrs.start as number) >= 0 && (attrs.start as number) < 1e9)) &&
+        (block.type !== "task_list" || block.children!.every((item) => item.children?.[0]?.type === "paragraph" && isNative(item.children[0], item.type)))
+      );
+    case "list_item":
+      return hasChildren(block);
+    case "task_item":
+      return hasChildren(block) && (attrs.checked === undefined || typeof attrs.checked === "boolean");
+    case "table":
+      return isGfmTable(block);
+    default:
+      return false;
+  }
+}
+
+function hasChildren(block: Block): boolean {
+  return Array.isArray(block.children) && block.children.length > 0 && !block.content;
+}
+
+/** A table GFM can hold: a header row, then body rows, all the same width, one line of text per cell. */
+function isGfmTable(table: Block): boolean {
+  const rows = table.children;
+  if (!rows?.length || table.content) return false;
+  const width = rows[0]!.children?.length ?? 0;
+  if (width === 0) return false;
+  return rows.every((row, r) => {
+    if (row.type !== "table_row" || hasAttrs(row.attrs) || row.content || row.children?.length !== width) return false;
+    return row.children.every((cell) => {
+      if (cell.type !== (r === 0 ? "table_header" : "table_cell") || hasAttrs(cell.attrs)) return false;
+      if (cell.content) return !cell.children;
+      const paragraph = cell.children?.[0];
+      return cell.children?.length === 1 && paragraph!.type === "paragraph" && !hasAttrs(paragraph!.attrs) && Array.isArray(paragraph!.content) && !paragraph!.children;
+    });
+  });
+}
+
+function joinSpace(text: string, id: string): string {
+  return id ? (text ? `${text} ${id}` : id) : text;
+}
+
+function appendToLast(lines: string[], id: string): string[] {
+  if (!id) return lines;
+  return [...lines.slice(0, -1), joinSpace(lines[lines.length - 1]!, id)];
+}
+
+function writeImage(attrs: Attrs): string {
+  const { src, alt, title, width, height, ...rest } = attrs;
+  const isText = (value: unknown): value is string => typeof value === "string" && value !== "" && !/[\n\r]/.test(value);
+  const isPlain = isText(src) && width === undefined && height === undefined && !hasAttrs(rest);
+  if (isPlain && (alt === undefined || isText(alt)) && (title === undefined || isText(title))) {
+    const altText = isText(alt) ? escapeText(alt, false, false) : "";
+    const titlePart = isText(title) ? ` "${escapeReferences(title.replace(/["\\]/g, "\\$&"))}"` : "";
+    return `![${altText}](${writeDestination(src as string)}${titlePart})`;
+  }
+  // The <img> form; values an attribute would not give back exactly go in data-attrs.
+  const extra: Record<string, unknown> = { ...rest };
+  let tag = `<img src="${escapeHtmlAttr(src as string)}"`;
+  for (const [key, value] of Object.entries({ alt, title })) {
+    if (isText(value)) tag += ` ${key}="${escapeHtmlAttr(value)}"`;
+    else if (value !== undefined) extra[key] = value;
+  }
+  for (const [key, value] of Object.entries({ width, height })) {
+    if (typeof value === "number" && Number.isInteger(value) && value >= 0) tag += ` ${key}="${value}"`;
+    else if (isText(value) && !/^\d+$/.test(value)) tag += ` ${key}="${escapeHtmlAttr(value)}"`;
+    else if (value !== undefined) extra[key] = value;
+  }
+  return `${tag}${dataAttrs(extra as Attrs)}>`;
+}
+
+function writeDestination(url: string): string {
+  if (/^[^\s()<>\\]*$/.test(url) && url !== "") return escapeReferences(url);
+  return `<${escapeReferences(url.replace(/[<>\\]/g, "\\$&"))}>`;
+}
+
+/** Escapes each `&` that would start a character reference, so a URL or title is read back as written. */
+function escapeReferences(text: string): string {
+  return text.replace(/&(?=#[0-9]{1,7};|#[xX][0-9a-fA-F]{1,6};|[A-Za-z][A-Za-z0-9]{1,31};)/g, "\\&");
+}
+
+/** How a mark is written: Markdown delimiters, or an HTML tag. Code is handled separately. */
+function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean): { open: string; close: string; isDelimiter: boolean } {
+  const plain = !hasAttrs(m.attrs);
+  if (!emphasisAsHtml && plain) {
+    if (m.type === "bold") return { open: "**", close: "**", isDelimiter: true };
+    if (m.type === "italic") return { open: "*", close: "*", isDelimiter: true };
+    if (m.type === "strike") return { open: "~~", close: "~~", isDelimiter: true };
+  }
+  if (m.type === "link" && !linkOpen && m.attrs) {
+    const { href, title, ...rest } = m.attrs;
+    const isOneLine = (value: unknown): boolean => typeof value === "string" && !/[\n\r]/.test(value);
+    if (isOneLine(href) && !hasAttrs(rest) && (title === undefined || (isOneLine(title) && title !== ""))) {
+      const titlePart = typeof title === "string" ? ` "${escapeReferences(title.replace(/["\\]/g, "\\$&"))}"` : "";
+      return { open: "[", close: `](${writeDestination(href as string)}${titlePart})`, isDelimiter: false };
+    }
+  }
+  const html = markHtml(m);
+  return { ...html, isDelimiter: false };
+}
+
+/**
+ * Inline content as Markdown. Hard breaks become a line break (`\` + newline), or `<br>` in table
+ * cells and at the end. Falls back to HTML tags for bold, italic and strike when the delimiters
+ * would not read back as the same marks.
+ */
+export function writeInline(inlines: readonly Inline[], context: InlineContext, isDense = false): string {
+  const isCell = context === "cell";
+  const content = splitNewlines(normalizeInlines(inlines));
+  const dense = (): string => writeInlineWith(content, context, true, true).text;
+  if (isDense) return dense();
+  const markdown = writeInlineWith(content, context, false, false);
+  // Past the reader's delimiter cap, delimiters would read as literal text: write the dense form,
+  // with HTML tags for emphasis and every `_` escaped.
+  if (countDelimiters(markdown.text) > maxDelimiters) return dense();
+  if (!markdown.usesDelimiters) return markdown.text;
+  const readBack = readInlineMarkdown(isCell ? markdown.text.replace(/\\\|/g, "|") : markdown.text);
+  if (sameInlines(readBack, content)) return markdown.text;
+  return writeInlineWith(content, context, true, false).text;
+}
+
+function splitNewlines(inlines: readonly Inline[]): Inline[] {
+  return inlines.flatMap((inline): Inline[] => {
+    if (!isTextRun(inline) || !inline.text.includes("\n")) return [inline];
+    return inline.text.split("\n").flatMap((text, i): Inline[] => {
+      const parts: Inline[] = i > 0 ? [inline.marks?.length ? { type: "hard_break", marks: inline.marks } : { type: "hard_break" }] : [];
+      if (text) parts.push({ ...inline, text });
+      return parts;
+    });
+  });
+}
+
+function sameInlines(a: readonly Inline[], b: readonly Inline[]): boolean {
+  const left = normalizeInlines(a);
+  const right = normalizeInlines(b);
+  return (
+    left.length === right.length &&
+    left.every((inline, i) => {
+      const other = right[i]!;
+      if (!sameMarkSet(inline.marks, other.marks)) return false;
+      if (isTextRun(inline) || isTextRun(other)) return isTextRun(inline) && isTextRun(other) && inline.text === other.text;
+      return inline.type === other.type && stableJson(inline.attrs ?? {}) === stableJson(other.attrs ?? {});
+    })
+  );
+}
+
+/** Where inline content goes: a block's lines, one heading line, or one table cell. */
+type InlineContext = "block" | "heading" | "cell";
+
+function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emphasisAsHtml: boolean, escapesEveryUnderscore: boolean): { text: string; usesDelimiters: boolean } {
+  const isCell = context === "cell";
+  let out = "";
+  let usesDelimiters = false;
+  const stack: { key: string; isLink: boolean; close: string }[] = [];
+  const keySets = inlines.map((inline) => new Set((inline.marks ?? []).filter((m) => m.type !== "code").map(markKey)));
+  const keysAt = (i: number): Set<string> => keySets[i] ?? new Set();
+  const runLength = (key: string, from: number): number => {
+    let n = 0;
+    while (from + n < inlines.length && keysAt(from + n).has(key)) n++;
+    return n;
+  };
+
+  inlines.forEach((inline, i) => {
+    const keys = keysAt(i);
+    let keep = 0;
+    while (keep < stack.length && keys.has(stack[keep]!.key)) keep++;
+    while (stack.length > keep) out += stack.pop()!.close;
+    const open = new Set(stack.map((entry) => entry.key));
+    const toOpen = (inline.marks ?? [])
+      .filter((m) => m.type !== "code" && !open.has(markKey(m)))
+      .sort((a, b) => runLength(markKey(b), i) - runLength(markKey(a), i) || markKey(a).localeCompare(markKey(b)));
+    for (const m of toOpen) {
+      const syntax = markSyntax(m, emphasisAsHtml, stack.some((entry) => entry.isLink));
+      usesDelimiters ||= syntax.isDelimiter;
+      out += syntax.open;
+      stack.push({ key: markKey(m), isLink: syntax.open === "[", close: syntax.close });
+    }
+    const isCode = inline.marks?.some((m) => m.type === "code" && !hasAttrs(m.attrs)) ?? false;
+    const codeWithAttrs = inline.marks?.find((m) => m.type === "code" && hasAttrs(m.attrs));
+    let piece: string;
+    if (isTextRun(inline)) {
+      const atLineStart = out === "" || out.endsWith("\n");
+      piece = isCode ? writeCodeSpan(inline.text, isCell) : escapeText(inline.text, atLineStart, isCell, escapesEveryUnderscore);
+    } else {
+      const isLast = i === inlines.length - 1;
+      if (inline.type === "hard_break" && !hasAttrs(inline.attrs)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
+      else piece = writeAtom(inline.type, inline.attrs, escapesEveryUnderscore);
+      if (isCode) piece = `<code>${piece}</code>`;
+    }
+    if (codeWithAttrs) {
+      const html = markHtml(codeWithAttrs);
+      piece = `${html.open}${isTextRun(inline) ? escapeText(inline.text, false, isCell, escapesEveryUnderscore) : piece}${html.close}`;
+    }
+    out += piece;
+  });
+  while (stack.length) out += stack.pop()!.close;
+  return { text: keepEdgeSpaces(out), usesDelimiters };
+}
+
+/**
+ * An atom as `<span data-atom>`. The label inside is parsed as Markdown, so it is escaped as
+ * Markdown text: a backtick in it must not open a code span across `</span>`.
+ */
+function writeAtom(type: string, attrs: Attrs | undefined, escapesEveryUnderscore: boolean): string {
+  const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), false, true, escapesEveryUnderscore) : "";
+  return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}>${label}</span>`;
+}
+
+/** Markdown drops spaces at the start and end of a line; writes those as `&#32;`/`&#9;`. */
+function keepEdgeSpaces(text: string): string {
+  return text
+    .split("\n")
+    .map((line, i, lines) => {
+      let result = line.replace(/^[ \t]/, (space) => (space === " " ? "&#32;" : "&#9;"));
+      if (i === lines.length - 1) result = result.replace(/[ \t]$/, (space) => (space === " " ? "&#32;" : "&#9;"));
+      return result;
+    })
+    .join("\n");
+}
+
+function writeCodeSpan(text: string, isCell: boolean): string {
+  const runs = (text.match(/`+/g) ?? []).map((run) => run.length);
+  let size = 1;
+  while (runs.includes(size)) size++;
+  const fence = "`".repeat(size);
+  const needsPadding = text.startsWith("`") || text.endsWith("`") || (/^ .*[^ ].* $/s.test(text));
+  const body = isCell ? text.replace(/\|/g, "\\|") : text;
+  return needsPadding ? `${fence} ${body} ${fence}` : `${fence}${body}${fence}`;
+}
+
+const isWordChar = (char: string | undefined): boolean => !!char && /[\p{L}\p{N}]/u.test(char);
+
+/** Escapes text so Markdown reads it back as the same text. */
+function escapeText(text: string, atLineStart: boolean, isCell: boolean, escapesEveryUnderscore = false): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i]!;
+    const after = text[i + 1];
+    switch (char) {
+      case "\\":
+      case "*":
+      case "`":
+      case "[":
+      case "]":
+      case "~":
+      case "|":
+        out += `\\${char}`;
+        break;
+      case "!":
+        // A link may open right after this run: "![" would read as an image.
+        out += after === undefined ? "\\!" : "!";
+        break;
+      case "_":
+        out += !escapesEveryUnderscore && isWordChar(text[i - 1]) && isWordChar(after) ? "_" : "\\_";
+        break;
+      case "<":
+        out += after !== undefined && /[A-Za-z/!?]/.test(after) ? "\\<" : "<";
+        break;
+      case "&":
+        out += /^&(#\d+|#x[0-9a-f]+|[a-z][a-z0-9]*);/i.test(text.slice(i)) ? "&amp;" : "&";
+        break;
+      default:
+        out += char;
+    }
+  }
+  if (atLineStart && !isCell) out = escapeLineStart(out);
+  return out;
+}
+
+/** Escapes what would start a block at the start of a line: headings, lists, quotes, rules. */
+function escapeLineStart(text: string): string {
+  if (/^#{1,6}(?:[ \t]|$)/.test(text)) return `\\${text}`;
+  if (/^[-+=>]/.test(text)) return `\\${text}`;
+  const numbered = /^(\d{1,9})([.)])/.exec(text);
+  if (numbered) return `${numbered[1]}\\${text.slice(numbered[1]!.length)}`;
+  return text;
+}

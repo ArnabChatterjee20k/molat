@@ -5,11 +5,13 @@
   "workspaces": ["packages/*", "apps/*", "examples/backends/*"],
   "engines": { "node": ">=22.18" },
   "scripts": {
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/convert/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit && tsc -p packages/embeds/tsconfig.json --noEmit && tsc -p packages/backend/tsconfig.json --noEmit && tsc -p packages/backend-conformance/tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p packages/engine/tsconfig.json --noEmit && tsc -p packages/convert/tsconfig.json --noEmit && tsc -p apps/server/tsconfig.json --noEmit && tsc -p packages/embeds/tsconfig.json --noEmit && tsc -p packages/backend/tsconfig.json --noEmit && tsc -p packages/backend-conformance/tsconfig.json --noEmit && tsc -p packages/pdf/tsconfig.json --noEmit && tsc -p packages/charts/tsconfig.json --noEmit && svelte-check --workspace packages/elements --tsconfig ./tsconfig.frameworks.json --fail-on-warnings && vue-tsc -p packages/elements/tsconfig.frameworks.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.2.4",
+    "@vitejs/plugin-vue": "^6.0.0",
     "@types/node": "^24.0.0",
     "happy-dom": "^20.0.0",
     "typescript": "^5.9.0",

@@ -155,12 +155,13 @@ const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 200;
 
 class ScimError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-    readonly scimType?: string,
-  ) {
+  readonly status: number;
+  readonly scimType: string | undefined;
+
+  constructor(status: number, message: string, scimType?: string) {
     super(message);
+    this.status = status;
+    this.scimType = scimType;
   }
 }
 

@@ -1,0 +1,220 @@
+{
+  "blocks": [
+    {
+      "id": "n1",
+      "type": "heading",
+      "attrs": {
+        "level": 2
+      },
+      "content": [
+        {
+          "text": "Launch notes"
+        }
+      ]
+    },
+    {
+      "id": "n2",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "Plain text, "
+        },
+        {
+          "text": "bold",
+          "marks": [
+            {
+              "type": "bold"
+            }
+          ]
+        },
+        {
+          "text": ", "
+        },
+        {
+          "text": "italic",
+          "marks": [
+            {
+              "type": "italic"
+            }
+          ]
+        },
+        {
+          "text": ", "
+        },
+        {
+          "text": "underlined",
+          "marks": [
+            {
+              "type": "underline"
+            }
+          ]
+        },
+        {
+          "text": ", "
+        },
+        {
+          "text": "struck",
+          "marks": [
+            {
+              "type": "strike"
+            }
+          ]
+        },
+        {
+          "text": " and "
+        },
+        {
+          "text": "highlighted",
+          "marks": [
+            {
+              "type": "highlight",
+              "attrs": {
+                "color": "#ffff00"
+              }
+            }
+          ]
+        },
+        {
+          "text": ". Read the "
+        },
+        {
+          "text": "launch post",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://molat.dev/launch"
+              }
+            }
+          ]
+        },
+        {
+          "text": "1",
+          "marks": [
+            {
+              "type": "superscript"
+            }
+          ]
+        },
+        {
+          "text": "."
+        }
+      ]
+    },
+    {
+      "id": "n3",
+      "type": "bullet_list",
+      "children": [
+        {
+          "id": "n4",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n5",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Editor"
+                }
+              ]
+            },
+            {
+              "id": "n6",
+              "type": "bullet_list",
+              "children": [
+                {
+                  "id": "n7",
+                  "type": "list_item",
+                  "children": [
+                    {
+                      "id": "n8",
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "text": "Toolbar"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n9",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n10",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Sync"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n11",
+      "type": "task_list",
+      "children": [
+        {
+          "id": "n12",
+          "type": "task_item",
+          "attrs": {
+            "checked": true
+          },
+          "children": [
+            {
+              "id": "n13",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Write docs",
+                  "marks": [
+                    {
+                      "type": "strike"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n14",
+          "type": "task_item",
+          "children": [
+            {
+              "id": "n15",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Ship it"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n16",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "npm i molat",
+          "marks": [
+            {
+              "type": "code"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

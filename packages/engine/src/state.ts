@@ -1,0 +1,261 @@
+import { commitRun, invertOperation, runOperation, startRun } from "./apply-operation.ts";
+import type { AppliedOperation, OperationRun } from "./apply-operation.ts";
+import { blockHash, topLevelHash } from "./block-hash.ts";
+import { createBlockId } from "./block-id.ts";
+import type { Schema } from "./create-schema.ts";
+import { defaultSchema } from "./default-schema.ts";
+import { entryOf, findBlock } from "./doc-index.ts";
+import { createHistory, recordHistory } from "./history.ts";
+import type { History, HistoryMode } from "./history.ts";
+import { normalizeContent } from "./inline.ts";
+import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
+import { ROOT_KEY } from "./operation.ts";
+import type { Operation, Result, Transaction } from "./operation.ts";
+import { isTooDeep, MAX_NESTING } from "./json.ts";
+import { errorOf, fail, ok } from "./result.ts";
+import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
+import { checkTouched, validateDoc } from "./validate.ts";
+import { checkLocalOperation, unknownNamesOf } from "./unknown.ts";
+
+/** Everything an editor knows at one moment. Immutable: applying a transaction returns a new state. */
+export interface EditorState {
+  readonly schema: Schema;
+  readonly doc: Doc;
+  readonly selection: Selection;
+  /** Increases by one with every applied transaction. Local to this copy of the document. */
+  readonly version: number;
+  /** Marks the next typed text gets, set by toggling a mark at a caret. Null: take them from the text. */
+  readonly storedMarks: readonly Mark[] | null;
+  readonly history: History;
+}
+
+/** The result of applying a transaction: the new state and the transaction with its ops filled in. */
+export interface AppliedTransaction {
+  readonly state: EditorState;
+  readonly transaction: Transaction;
+}
+
+export interface ApplyOptions {
+  /** Time in ms used to group typing into one undo step. Defaults to Date.now(). */
+  readonly time?: number;
+  /** Compute the result without handing the block index to the new doc. Use for previews and `can` checks. */
+  readonly dryRun?: boolean;
+  /**
+   * "remote": the transaction comes from another replica (the sync binding's onRemoteTransaction)
+   * and carries content the schema doesn't know as it is. Default "local": it may not edit inside
+   * such content or add new unknown names. Never part of a transaction, so a caller can't send it.
+   */
+  readonly origin?: "local" | "remote";
+}
+
+function isObjectOrAbsent(value: unknown): boolean {
+  return value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value));
+}
+
+/** Whether an inline (and its marks) can be normalized: objects, with attrs and extra objects when present. */
+function isInlineShaped(inline: unknown): boolean {
+  if (typeof inline !== "object" || inline === null) return false;
+  const { marks, attrs, extra } = inline as { marks?: unknown; attrs?: unknown; extra?: unknown };
+  if (!isObjectOrAbsent(attrs) || !isObjectOrAbsent(extra)) return false;
+  return marks === undefined || (Array.isArray(marks) && marks.every((mark) => typeof mark === "object" && mark !== null && isObjectOrAbsent((mark as { attrs?: unknown }).attrs) && isObjectOrAbsent((mark as { extra?: unknown }).extra)));
+}
+
+/** Canonical form of a block tree: normalized content, no empty attrs. Leaves malformed parts for validateDoc to report. */
+function canonicalBlock(block: Block): Block {
+  if (typeof block !== "object" || block === null) return block;
+  const out: { id: string; type: string; attrs?: Block["attrs"]; content?: Block["content"]; children?: Block["children"]; extra?: Block["extra"] } = { id: block.id, type: block.type };
+  if (block.attrs && Object.keys(block.attrs).length > 0) out.attrs = block.attrs;
+  // Forward-compatible fields stay exactly as they came: an empty object is dropped like empty attrs.
+  if (block.extra !== null && typeof block.extra === "object" && Object.keys(block.extra).length > 0) out.extra = block.extra;
+  else if (block.extra !== undefined && (block.extra === null || typeof block.extra !== "object")) out.extra = block.extra;
+  // Content with items that aren't objects is left for validateDoc to report.
+  if (block.content !== undefined) out.content = Array.isArray(block.content) && block.content.every(isInlineShaped) ? normalizeContent(block.content) : block.content;
+  if (block.children !== undefined) out.children = Array.isArray(block.children) ? block.children.map(canonicalBlock) : block.children;
+  return out;
+}
+
+/** A doc in canonical form (normalized text runs and marks, no empty attrs). Operations keep docs canonical. */
+export function normalizeDoc(doc: Doc): Doc {
+  if (isTooDeep(doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
+  return { blocks: doc.blocks.map(canonicalBlock) };
+}
+
+/** An empty document: one empty default block. */
+export function createDoc(schema: Schema = defaultSchema): Doc {
+  return { blocks: [{ id: createBlockId(), type: schema.defaultBlock, content: [] }] };
+}
+
+export interface StateOptions {
+  readonly schema?: Schema;
+  /** Checked against the schema and normalized. Defaults to an empty document. */
+  readonly doc?: Doc;
+  readonly selection?: Selection;
+}
+
+/** A new editor state. Throws (code "schema_violation" or "invalid_selection", with a fix) when the doc or selection is not valid. */
+export function createState(options: StateOptions = {}): EditorState {
+  const schema = options.schema ?? defaultSchema;
+  if (options.doc !== undefined && (typeof options.doc !== "object" || options.doc === null || !Array.isArray(options.doc.blocks))) {
+    throw errorOf({ code: "schema_violation", message: "A document is { blocks: Block[] }.", fix: "Pass an object with a blocks array." });
+  }
+  if (options.doc !== undefined && isTooDeep(options.doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
+  const doc = options.doc ? normalizeDoc(options.doc) : createDoc(schema);
+  const valid = validateDoc(doc, schema);
+  if (!valid.ok) throw errorOf(valid.error);
+  let selection = options.selection ?? startSelection(doc);
+  const run = startRun(doc, schema);
+  const selectionOk = checkSelectionIn(run.view, selection);
+  if (!selectionOk.ok) throw errorOf(selectionOk.error);
+  if (selection.kind === "blocks" && selection.blockIds.length === 0) selection = startSelection(doc);
+  return { schema, doc, selection, version: 0, storedMarks: null, history: createHistory() };
+}
+
+/** A transaction being built against a state: operations apply as they are added. */
+export interface Draft {
+  readonly state: EditorState;
+  readonly actor: Actor;
+  readonly run: OperationRun;
+  /** The selection so far: mapped through each op, or set by the builder. */
+  selection: Selection | null;
+  /** Set to change the stored marks; leave undefined to reset them when the doc or selection changes. */
+  storedMarks?: readonly Mark[] | null;
+  /**
+   * Where the ops come from, for content the schema doesn't know. "local" (default): may not edit
+   * inside it or add new unknown names. "restore" (undo, redo): may bring back unknown names.
+   * "remote" (ApplyOptions.origin): carried as it is.
+   */
+  origin?: "local" | "restore" | "remote";
+}
+
+export function startDraft(state: EditorState, actor: Actor): Draft {
+  return { state, actor, run: startRun(state.doc, state.schema), selection: state.selection };
+}
+
+/** Applies an op to the draft and maps its selection. */
+export function addOperation(draft: Draft, op: Operation): Result<AppliedOperation> {
+  const result = runOperation(draft.run, op);
+  if (!result.ok) return result;
+  if (draft.origin !== "remote") {
+    const error = checkLocalOperation(draft.run.view, draft.state.schema, result.value, draft.origin === "restore", () => unknownNamesOf(draft.state.doc, draft.state.schema));
+    if (error) return { ok: false, error };
+  }
+  if (draft.selection) draft.selection = mapSelection(draft.selection, result.value);
+  return result;
+}
+
+function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, string>>): Result {
+  for (const [id, hash] of Object.entries(expected)) {
+    if (id === ROOT_KEY) {
+      const actual = topLevelHash(doc);
+      if (actual !== hash) {
+        return fail("version_conflict", "The top-level blocks changed since the transaction was computed.", "Read the document again and recompute the operations.", {
+          blockId: ROOT_KEY,
+          expected: hash,
+          actual,
+          blockIds: doc.blocks.map((block) => block.id),
+        });
+      }
+      continue;
+    }
+    const block = findBlock(doc, id);
+    if (!block) return fail("version_conflict", `Block "${id}" no longer exists.`, "Read the document again and recompute the operations.", { blockId: id, expected: hash, actual: null });
+    const actual = blockHash(block);
+    if (actual !== hash) {
+      return fail("version_conflict", `Block "${id}" changed since the transaction was computed.`, "Use the current block in details.block and recompute the operations.", { blockId: id, expected: hash, actual, block });
+    }
+  }
+  return ok();
+}
+
+export interface FinishOptions extends ApplyOptions {
+  readonly mode?: HistoryMode;
+  /** Selection to use if it is valid; otherwise the mapped selection is used (undo/redo). */
+  readonly preferredSelection?: Selection;
+  /** For undo and redo: the log id each applied operation reverts. */
+  readonly mirrors?: readonly number[];
+  readonly transaction?: Omit<Transaction, "ops">;
+}
+
+/** Checks the draft against the schema and turns it into the next state. */
+export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<AppliedTransaction> {
+  const { state, run } = draft;
+  const doc = run.view.doc;
+  const touchedError = checkTouched(state.schema, run.view, run.touched);
+  if (touchedError) return { ok: false, error: touchedError };
+
+  let selection = draft.selection;
+  if (options.preferredSelection && checkSelectionIn(run.view, options.preferredSelection).ok) selection = options.preferredSelection;
+  if (!selection || !checkSelectionIn(run.view, selection).ok) selection = startSelection(doc);
+  if (selection.kind === "blocks" && selection.blockIds.length === 0) selection = state.selection;
+
+  const ops = run.applied.map((applied) => applied.op);
+  const base = options.transaction;
+  const actor = base?.actor ?? draft.actor;
+  const addToHistory = base?.addToHistory !== false;
+  // A change whose ops changed nothing (say, removing a mark nobody had) gets no undo step.
+  const changedSomething = run.applied.some((applied) => {
+    const inverse = invertOperation(applied.op);
+    return !inverse.ok || inverse.value.length > 0;
+  });
+  const mode: HistoryMode = options.mode ?? (addToHistory && changedSomething ? "record" : "skip");
+  // Dry runs (previews, can()) never touch history: it is shared with the state they started from.
+  const history = options.dryRun ? state.history : recordHistory(state.history, actor, mode, run.applied, base?.selectionBefore ?? state.selection, options.time ?? Date.now(), options.mirrors);
+
+
+  const docChanged = ops.length > 0;
+  const selectionChanged = !selectionsEqual(selection, state.selection);
+  const storedMarks = draft.storedMarks !== undefined ? draft.storedMarks : docChanged || selectionChanged ? null : state.storedMarks;
+  if (!options.dryRun) commitRun(run);
+  const transaction: Transaction = {
+    ...base,
+    ops,
+    actor,
+    selectionBefore: base?.selectionBefore ?? state.selection,
+    selectionAfter: selection,
+  };
+  return ok({ state: { schema: state.schema, doc, selection, version: state.version + 1, storedMarks, history }, transaction });
+}
+
+/** Internal form of applyTransaction with a history mode (undo and redo use it). */
+export function applyWithMode(state: EditorState, transaction: Transaction, mode: HistoryMode | undefined, options: ApplyOptions & { preferredSelection?: Selection } = {}): Result<AppliedTransaction> {
+  if (typeof transaction !== "object" || transaction === null || !Array.isArray(transaction.ops)) {
+    return fail("invalid_transaction", "A transaction is { ops, actor }.", "Pass an object with an ops array and an actor.");
+  }
+  if (!transaction.actor || typeof transaction.actor.id !== "string") return fail("invalid_transaction", "A transaction needs an actor.", 'Pass actor: { kind: "user", id }.');
+  if (transaction.expectedBlocks) {
+    const expected = checkExpectedBlocks(state.doc, transaction.expectedBlocks);
+    if (!expected.ok) return expected;
+  }
+  const draft = startDraft(state, transaction.actor);
+  if (options.origin === "remote" && mode === undefined) draft.origin = "remote";
+  for (let i = 0; i < transaction.ops.length; i++) {
+    const result = addOperation(draft, transaction.ops[i]!);
+    if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, opIndex: i } } };
+  }
+  if (transaction.selectionAfter) {
+    const valid = checkSelectionIn(draft.run.view, transaction.selectionAfter);
+    if (!valid.ok) return valid;
+    draft.selection = transaction.selectionAfter;
+  }
+  const { ops: _ops, ...rest } = transaction;
+  return finishDraft(draft, { ...options, transaction: rest, ...(mode ? { mode } : {}) });
+}
+
+/**
+ * Applies a transaction: checks `expectedBlocks`, applies every op, checks the touched blocks
+ * against the schema, maps (or sets) the selection and records the undo step for the actor.
+ * Fails without changing anything when any part fails.
+ */
+export function applyTransaction(state: EditorState, transaction: Transaction, options: ApplyOptions = {}): Result<AppliedTransaction> {
+  return applyWithMode(state, transaction, undefined, options);
+}
+
+/** Whether a block id is free in the draft's current doc. */
+export function isIdTaken(draft: Draft, id: string): boolean {
+  return entryOf(draft.run.view, id) !== undefined;
+}
+
+export function newBlockId(draft: Draft): string {
+  return createBlockId((id) => isIdTaken(draft, id));
+}
+
