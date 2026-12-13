@@ -443,9 +443,12 @@ function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.
     return inUpdate === undefined ? undefined : structAt(inUpdate, id.clock);
   };
   const known = new Map<Struct, string | null>();
-  let rootNames: Map<Y.AbstractType<unknown>, string> | undefined;
-  const nameOf = (root: Y.AbstractType<unknown>): string => {
-    rootNames ??= new Map([...(doc?.share ?? new Map<string, Y.AbstractType<unknown>>())].map(([name, type]) => [type, name]));
+  let rootNames: Map<unknown, string> | undefined;
+  const nameOf = (root: unknown): string => {
+    if (rootNames === undefined) {
+      rootNames = new Map<unknown, string>();
+      for (const [name, type] of doc?.share ?? []) rootNames.set(type, name);
+    }
     return rootNames.get(root) ?? "";
   };
   return (item) => {
