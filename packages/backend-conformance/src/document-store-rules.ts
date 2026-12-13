@@ -1,7 +1,7 @@
 // The DocumentStore rules from docs/backend/document-store.md, as checks.
-import { isBackendError } from "@molat/backend";
+import { isBackendError, type BackendErrorKind } from "@molat/backend";
 import type { Doc } from "@molat/engine";
-import { canOpen, type DocumentStoreSubject, type Rule } from "./subject.ts";
+import { canOpen, type DocumentStoreSubject, type Rule, type RuleContext } from "./subject.ts";
 import { ConformanceFailure, describe, expectBackendError, expectThat, settles, skipRule, succeeds } from "./support.ts";
 
 type DocumentRule = Rule<DocumentStoreSubject>;
@@ -138,32 +138,68 @@ const readOnly: DocumentRule = {
   },
 };
 
+/** The editor's document, which a client without access then tries to load and overwrite. */
+async function someoneElsesDocument(subject: DocumentStoreSubject, context: RuleContext) {
+  const documentId = context.documentId();
+  const editor = await subject.open("editor");
+  const { version } = await succeeds(editor.save(documentId, paragraph("private"), null), "save", context.timeoutMs);
+  return { documentId, version, editor };
+}
+
+/**
+ * A load the client may not see: rejected with one of `kinds`, or null, which is how a backend that hides which documents
+ * exist answers (its 404 becomes null: document-store.md rule 6). Returning the document fails.
+ */
+async function expectHiddenOrRefused(load: Promise<unknown>, kinds: readonly BackendErrorKind[], what: string, ms: number): Promise<void> {
+  const expected = `should reject with ${kinds.map((kind) => `"${kind}"`).join(" or ")}, or return null`;
+  let loaded: unknown;
+  try {
+    loaded = await settles(load, what, ms);
+  } catch (error) {
+    if (error instanceof ConformanceFailure) throw error;
+    expectThat(isBackendError(error), `${what} ${expected}, but rejected with ${describe(error)}`);
+    expectThat(kinds.includes(error.kind), `${what} ${expected}, but rejected with "${error.kind}"`);
+    return;
+  }
+  expectThat(loaded === null, `${what} ${expected}, but returned the document`);
+}
+
 const noAccess: DocumentRule = {
   id: "no-access",
-  title: "a signed-in client without access gets forbidden (or not-found) from load and save, and its save isn't stored",
+  title: "a signed-in client without access can't read or overwrite someone else's document: load is refused or returns null, save gets forbidden (or not-found), and nothing changes",
   appliesTo: (subject) => canOpen(subject, "outsider"),
   async check(subject, context) {
+    const { documentId, version, editor } = await someoneElsesDocument(subject, context);
     const store = await subject.open("outsider");
-    const documentId = context.documentId();
     const refused = ["forbidden", "not-found"] as const;
-    await expectBackendError(store.load(documentId), refused, "load by a signed-in client without access", context.timeoutMs);
-    await expectBackendError(store.save(documentId, paragraph("x"), null), refused, "save by a signed-in client without access", context.timeoutMs);
-    const after = await succeeds((await subject.open("editor")).load(documentId), "load", context.timeoutMs);
-    expectThat(after === null, "a save by a client without access was refused, but the document was stored anyway");
+    await expectHiddenOrRefused(store.load(documentId), refused, "load by a signed-in client without access", context.timeoutMs);
+    await expectBackendError(store.save(documentId, paragraph("x"), version), refused, "save by a signed-in client without access", context.timeoutMs);
+    const after = await succeeds(editor.load(documentId), "load", context.timeoutMs);
+    expectThat(
+      after?.version === version && textOf(after.doc) === textOf(paragraph("private")),
+      "a save by a client without access was refused, but the document changed anyway",
+    );
   },
 };
 
 const signedOut: DocumentRule = {
   id: "signed-out",
-  title: "a client with no or invalid credentials gets unauthorized from load and save, and its save isn't stored",
+  title: "a client with no or invalid credentials gets unauthorized from load, save and create, and changes nothing",
   appliesTo: (subject) => canOpen(subject, "signed-out"),
   async check(subject, context) {
+    const { documentId, version, editor } = await someoneElsesDocument(subject, context);
     const store = await subject.open("signed-out");
-    const documentId = context.documentId();
     await expectBackendError(store.load(documentId), "unauthorized", "load with no or invalid credentials", context.timeoutMs);
-    await expectBackendError(store.save(documentId, paragraph("x"), null), "unauthorized", "save with no or invalid credentials", context.timeoutMs);
-    const after = await succeeds((await subject.open("editor")).load(documentId), "load", context.timeoutMs);
-    expectThat(after === null, "a save with no or invalid credentials was refused, but the document was stored anyway");
+    await expectBackendError(store.save(documentId, paragraph("x"), version), "unauthorized", "save with no or invalid credentials", context.timeoutMs);
+    const fresh = context.documentId();
+    await expectBackendError(store.save(fresh, paragraph("x"), null), "unauthorized", "create with no or invalid credentials", context.timeoutMs);
+    const after = await succeeds(editor.load(documentId), "load", context.timeoutMs);
+    expectThat(
+      after?.version === version && textOf(after.doc) === textOf(paragraph("private")),
+      "a save with no or invalid credentials was refused, but the document changed anyway",
+    );
+    const created = await succeeds(editor.load(fresh), "load", context.timeoutMs);
+    expectThat(created === null, "a create with no or invalid credentials was refused, but the document was stored anyway");
   },
 };
 

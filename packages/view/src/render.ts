@@ -5,6 +5,11 @@ import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
 export interface BlockView {
   readonly dom: HTMLElement;
   readonly contentDOM?: HTMLElement;
+  /**
+   * Shows new attrs of the same block in place. Return true when done; without it (or on false)
+   * the block is rebuilt. Lets a custom element keep its state, e.g. a playing video.
+   */
+  readonly update?: (block: Block) => boolean;
 }
 
 export type BlockRenderer = (block: Block, document: Document) => BlockView;
@@ -33,11 +38,18 @@ export interface RenderedBlock {
   readonly kind: BlockKind;
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement;
+  readonly update?: (block: Block) => boolean;
 }
 
 export const ATOM_ATTR = "data-atom";
 export const FILLER_ATTR = "data-molat-filler";
 export const BLOCK_ATTR = "data-block-id";
+/** Set on a block or inline atom whose type neither the schema nor any renderer knows: it is shown read-only. */
+export const UNKNOWN_BLOCK_ATTR = "data-molat-unknown";
+/** At most this much of an unknown type name is shown (names come from untrusted documents). */
+export const MAX_SHOWN_TYPE_LENGTH = 60;
+/** At most this much of an unknown block's text is shown in its placeholder. */
+export const MAX_SHOWN_TEXT_LENGTH = 300;
 /** Stands for an inline atom in the flat text of a block (one UTF-16 unit, like the atom's length). */
 export const ATOM_CHAR = "￼";
 
@@ -45,7 +57,7 @@ const TEXT_BLOCK_TYPES = new Set(["paragraph", "heading", "code_block"]);
 
 /** Whether a block holds text, other blocks, or nothing. Uses the schema when given, else the block's shape. */
 export function blockKind(block: Block, schema: SchemaSpec | undefined): BlockKind {
-  const kind = schema?.blocks[block.type]?.kind;
+  const kind = schema && Object.hasOwn(schema.blocks, block.type) ? schema.blocks[block.type]?.kind : undefined;
   if (kind) return kind;
   if (block.content !== undefined || TEXT_BLOCK_TYPES.has(block.type)) return "text";
   if (block.children !== undefined) return "container";
@@ -144,7 +156,7 @@ export const defaultAtomRenderers: Readonly<Record<string, AtomRenderer>> = {
 };
 
 function renderMark(mark: Mark, doc: Document, renderers: Renderers): HTMLElement {
-  const el = renderers.marks[mark.type]?.(mark, doc) ?? element(doc, "span");
+  const el = (Object.hasOwn(renderers.marks, mark.type) ? renderers.marks[mark.type] : undefined)?.(mark, doc) ?? element(doc, "span");
   el.dataset.mark = mark.type;
   return el;
 }
@@ -159,11 +171,21 @@ function wrapInMarks(node: Node, marks: readonly Mark[] | undefined, doc: Docume
   return wrapped;
 }
 
-function renderAtom(atom: InlineAtom, doc: Document, renderers: Renderers): HTMLElement {
-  const el = renderers.atoms[atom.type]?.(atom, doc) ?? element(doc, "span");
+function renderAtom(atom: InlineAtom, doc: Document, renderers: Renderers, schema: SchemaSpec | undefined): HTMLElement {
+  const el = (Object.hasOwn(renderers.atoms, atom.type) ? renderers.atoms[atom.type] : undefined)?.(atom, doc) ?? unknownAtomView(atom, doc, schema);
   el.setAttribute(ATOM_ATTR, atom.type);
   if (el.tagName !== "BR") el.contentEditable = "false";
   return el;
+}
+
+/** An atom no renderer knows: an empty span, or, when the schema doesn't know it either, a chip with its type. */
+function unknownAtomView(atom: InlineAtom, doc: Document, schema: SchemaSpec | undefined): HTMLElement {
+  const span = element(doc, "span");
+  if (!schema || Object.hasOwn(schema.atoms, atom.type)) return span;
+  span.setAttribute(UNKNOWN_BLOCK_ATTR, "");
+  span.className = "molat-unknown-atom";
+  span.textContent = shownText(atom.type, MAX_SHOWN_TYPE_LENGTH);
+  return span;
 }
 
 /** Length of an inline in units: text in UTF-16 code units, an atom as 1. */
@@ -201,6 +223,7 @@ export function renderInlines(
   inlines: readonly Inline[],
   renderers: Renderers,
   composition?: CompositionPreview,
+  schema?: SchemaSpec,
 ): void {
   const doc = target.ownerDocument;
   const fragment = doc.createDocumentFragment();
@@ -209,7 +232,7 @@ export function renderInlines(
       if (isTextRun(inline)) {
         if (inline.text) fragment.append(wrapInMarks(doc.createTextNode(inline.text), inline.marks, doc, renderers));
       } else {
-        fragment.append(wrapInMarks(renderAtom(inline, doc, renderers), inline.marks, doc, renderers));
+        fragment.append(wrapInMarks(renderAtom(inline, doc, renderers, schema), inline.marks, doc, renderers));
       }
     }
   };
@@ -239,13 +262,82 @@ export function renderInlines(
 }
 
 /** Creates the DOM for a block, without its children (the caller reconciles those). */
-export function createBlockView(block: Block, kind: BlockKind, renderers: Renderers, doc: Document): RenderedBlock {
-  const view = renderers.blocks[block.type]?.(block, doc) ?? { dom: element(doc, "div") };
+export function createBlockView(block: Block, kind: BlockKind, renderers: Renderers, doc: Document, schema?: SchemaSpec): RenderedBlock {
+  const renderer = Object.hasOwn(renderers.blocks, block.type) ? renderers.blocks[block.type] : undefined;
+  const view = renderer?.(block, doc) ?? unknownBlockView(block, doc, schema);
   const { dom } = view;
   dom.setAttribute(BLOCK_ATTR, block.id);
   dom.dataset.type = block.type;
   if (kind === "atom") dom.contentEditable = "false";
-  return { block, kind, dom, contentDOM: view.contentDOM ?? dom };
+  return { block, kind, dom, contentDOM: view.contentDOM ?? dom, ...(view.update ? { update: view.update } : {}) };
+}
+
+/** Whether a block is of a type neither the schema nor any renderer knows. Such a block is shown as a read-only placeholder. */
+function isUnknownBlock(block: Block, renderers: Renderers, schema: SchemaSpec | undefined): boolean {
+  return !!schema && !Object.hasOwn(schema.blocks, block.type) && !Object.hasOwn(renderers.blocks, block.type);
+}
+
+/**
+ * A block nothing here knows how to show (from a newer client, or a custom block this app hasn't
+ * defined): kept in the document and shown read-only, as one whole block, with its type and the
+ * start of its text, so it is never lost.
+ */
+function unknownBlockView(block: Block, doc: Document, schema: SchemaSpec | undefined): BlockView {
+  const dom = element(doc, "div");
+  if (!schema || Object.hasOwn(schema.blocks, block.type)) return { dom };
+  dom.setAttribute(UNKNOWN_BLOCK_ATTR, "");
+  const label = element(doc, "span");
+  label.className = "molat-unknown-type";
+  label.textContent = `Unsupported block: ${shownText(block.type, MAX_SHOWN_TYPE_LENGTH)}`;
+  dom.append(label);
+  const text = textPreview(block, MAX_SHOWN_TEXT_LENGTH);
+  if (text) {
+    const body = element(doc, "span");
+    body.className = "molat-unknown-text";
+    body.textContent = text;
+    dom.append(body);
+  }
+  return { dom };
+}
+
+/** `text` cut to at most `max` characters, with an ellipsis when cut. */
+function shownText(text: unknown, max: number): string {
+  const full = String(text);
+  if (full.length <= max) return full;
+  let end = max;
+  // Don't leave half of a surrogate pair behind.
+  const last = full.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return `${full.slice(0, end)}…`;
+}
+
+/**
+ * The start of the text in a block and the blocks inside it, at most `max` characters (then an
+ * ellipsis). Stops reading once it has enough, and doesn't trust the block's shape.
+ */
+function textPreview(block: Block, max: number): string {
+  let text = "";
+  const pending: unknown[] = [block];
+  while (pending.length > 0 && text.length <= max) {
+    const current = pending.pop();
+    if (typeof current !== "object" || current === null) continue;
+    const { content, children } = current as { content?: unknown; children?: unknown };
+    if (Array.isArray(content)) {
+      // Text from separate blocks reads as separate words.
+      let needsSpace = text !== "" && !/\s$/.test(text);
+      for (const inline of content) {
+        if (text.length > max) break;
+        const run = (inline as { text?: unknown } | null)?.text;
+        if (typeof run !== "string" || run === "") continue;
+        if (needsSpace) text += " ";
+        needsSpace = false;
+        // At least one character past a separator, so text cut there still gets its ellipsis.
+        text += run.slice(0, Math.max(1, max + 1 - text.length));
+      }
+    }
+    if (Array.isArray(children)) for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
+  }
+  return shownText(text.trim(), max);
 }
 
 export function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
@@ -349,16 +441,27 @@ export class BlockTree {
     // A container must be walked when anything inside it may be forced or previewed.
     const mustWalk = entry?.kind === "container" && (force.size > 0 || preview !== undefined);
     if (entry && entry.block === block && !isForced && !mustWalk) return entry;
-    const kind = blockKind(block, this.#schema);
-    if (!entry || entry.kind !== kind || entry.block.type !== block.type || !sameAttrs(entry.block.attrs, block.attrs)) {
+    const isUnknown = isUnknownBlock(block, this.#renderers, this.#schema);
+    // Shown as one whole block: selected, moved and deleted as a whole, never edited inside.
+    const kind = isUnknown ? "atom" : blockKind(block, this.#schema);
+    const isSameShape = !!entry && entry.kind === kind && entry.block.type === block.type;
+    const attrsChanged = !!entry && !sameAttrs(entry.block.attrs, block.attrs);
+    if (entry && isSameShape && attrsChanged && entry.update?.(block)) {
+      // Updated in place: the element keeps its state; only the content below may need drawing.
+      this.lastRendered.push(block.id);
+      if (kind === "text" && (entry.block.content !== block.content || isForced)) {
+        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview), this.#schema);
+      }
+    } else if (!entry || !isSameShape || attrsChanged || isUnknown) {
+      // A placeholder shows the block's text, so it is rebuilt whenever the block changes (a remote edit).
       if (entry) dropped.push(entry);
-      entry = createBlockView(block, kind, this.#renderers, this.#root.ownerDocument);
+      entry = createBlockView(block, kind, this.#renderers, this.#root.ownerDocument, this.#schema);
       this.#rendered.set(block.id, entry);
       this.lastRendered.push(block.id);
-      if (kind === "text") renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview));
+      if (kind === "text") renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview), this.#schema);
     } else if (kind === "text") {
       if (entry.block.content !== block.content || isForced) {
-        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview));
+        renderInlines(entry.contentDOM, block.content ?? [], this.#renderers, this.#previewFor(block, preview), this.#schema);
         this.lastRendered.push(block.id);
       }
     }

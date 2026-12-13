@@ -1,4 +1,5 @@
-import type { Actor, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT } from "@molat/engine";
+import type { Actor, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
@@ -12,6 +13,7 @@ import {
   type Keymap,
 } from "./keymap.ts";
 import {
+  BLOCK_ATTR,
   BlockTree,
   blockText,
   defaultAtomRenderers,
@@ -21,7 +23,9 @@ import {
   type BlockRenderer,
   type CompositionPreview,
   type MarkRenderer,
+  UNKNOWN_BLOCK_ATTR,
 } from "./render.ts";
+import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import { installStyles } from "./style.ts";
 import { diffText, type TextChange } from "./text-change.ts";
@@ -31,7 +35,12 @@ export type InputMode = "editcontext" | "contenteditable";
 export interface ViewOptions {
   /** Tells text, container and atom blocks apart. Without it the view guesses from each block's shape. */
   readonly schema?: SchemaSpec;
-  /** Renderers by type; they replace the defaults for the same type. */
+  /**
+   * Custom blocks (from `defineBlock`): those with an `element` render as that custom element, which
+   * may change its attrs with ATTRS_CHANGE_EVENT; a pasted line one of them recognizes becomes that block.
+   */
+  readonly customBlocks?: readonly BlockDefinition[];
+  /** Renderers by type; they replace the defaults (and custom blocks' elements) for the same type. */
   readonly blocks?: Readonly<Record<string, BlockRenderer>>;
   readonly marks?: Readonly<Record<string, MarkRenderer>>;
   readonly atoms?: Readonly<Record<string, AtomRenderer>>;
@@ -146,6 +155,9 @@ class View implements EditorView, InputHost {
   readonly #keymap: Map<string, KeyBinding>;
   readonly #inputRules: readonly InputRule[];
   readonly #schema: SchemaSpec | undefined;
+  readonly #customBlocks: readonly BlockDefinition[];
+  /** Custom block types rendered as their own elements. */
+  readonly #customTypes: ReadonlySet<string>;
   readonly #isApple: boolean;
   readonly #cleanup: (() => void)[] = [];
   readonly #editContext: EditContextInput | undefined;
@@ -174,11 +186,13 @@ class View implements EditorView, InputHost {
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
     this.#inputRules = options.inputRules ?? markdownInputRules;
     this.#schema = options.schema;
+    this.#customBlocks = options.customBlocks ?? [];
+    this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
       element,
       {
-        blocks: { ...defaultBlockRenderers, ...options.blocks },
+        blocks: { ...defaultBlockRenderers, ...customBlockRenderers(this.#customBlocks), ...options.blocks },
         marks: { ...defaultMarkRenderers, ...options.marks },
         atoms: { ...defaultAtomRenderers, ...options.atoms },
       },
@@ -201,6 +215,18 @@ class View implements EditorView, InputHost {
     this.#listen(element, "cut", (e) => this.#onCut(e as ClipboardEvent));
     this.#listen(element, "mousedown", (e) => this.#onMouseDown(e as MouseEvent));
     this.#listen(element, "focus", () => this.#onFocus());
+    const customTypes = this.#customTypes;
+    if (customTypes.size > 0) {
+      // Capture phase: an element's event reaches the view whether or not it bubbles.
+      this.#listen(
+        element,
+        ATTRS_CHANGE_EVENT,
+        (e) => {
+          if (e.target instanceof Element && element.contains(e.target)) applyAttrsChange(this.controller, this.#actor, e.target, customTypes, e);
+        },
+        { capture: true },
+      );
+    }
     this.#listen(element.ownerDocument, "selectionchange", () => this.#onSelectionChange());
     if (this.inputMode === "editcontext") {
       this.#editContext = attachEditContext(this);
@@ -209,16 +235,20 @@ class View implements EditorView, InputHost {
       element.contentEditable = "true";
       this.#listen(element, "beforeinput", (e) => this.#onBeforeInput(e as InputEvent));
       this.#listen(element, "input", (e) => this.#onInput(e as InputEvent));
-      this.#listen(element, "compositionstart", () => this.#onCompositionStart());
-      this.#listen(element, "compositionend", (e) => this.#onCompositionEnd(e as CompositionEvent));
+      this.#listen(element, "compositionstart", (e) => {
+        if (!this.#isFromCustomElement(e)) this.#onCompositionStart();
+      });
+      this.#listen(element, "compositionend", (e) => {
+        if (!this.#isFromCustomElement(e)) this.#onCompositionEnd(e as CompositionEvent);
+      });
     }
     const unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#cleanup.push(unsubscribe);
   }
 
-  #listen(target: EventTarget, type: string, handler: (e: Event) => void): void {
-    target.addEventListener(type, handler);
-    this.#cleanup.push(() => target.removeEventListener(type, handler));
+  #listen(target: EventTarget, type: string, handler: (e: Event) => void, options?: { capture: boolean }): void {
+    target.addEventListener(type, handler, options);
+    this.#cleanup.push(() => target.removeEventListener(type, handler, options));
   }
 
   destroy(): void {
@@ -302,10 +332,28 @@ class View implements EditorView, InputHost {
     if (event.button !== 0 || !(event.target instanceof Node)) return;
     const block = this.mapping.blockAt(event.target);
     if (block?.kind !== "atom") return;
+    // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
+    if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
     event.preventDefault();
     if (!this.hasFocus()) this.root.focus({ preventScroll: true });
     this.setSelection({ kind: "blocks", blockIds: [block.block.id] });
     this.mapping.setDOMSelection(this.controller.selection);
+  }
+
+  /**
+   * Whether an event comes from inside an atom custom block's element (its own controls), which
+   * handles it itself. Text and container custom blocks hold editable content: the view handles those.
+   */
+  #isFromCustomElement(event: Event): boolean {
+    if (this.#customTypes.size === 0) return false;
+    for (const target of event.composedPath()) {
+      if (target === this.root) return false;
+      if (!(target instanceof Element)) continue;
+      const id = target.getAttribute(BLOCK_ATTR);
+      const entry = id === null ? undefined : this.tree.get(id);
+      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom";
+    }
+    return false;
   }
 
   pointFromDOM(node: Node, offset: number): Point | null {
@@ -387,6 +435,13 @@ class View implements EditorView, InputHost {
     }
   }
 
+  /** Whether the caret is in code, where pasted text stays literal. */
+  #isCaretInCode(): boolean {
+    const sel = this.controller.selection;
+    const entry = sel.kind === "text" ? this.tree.get(sel.head.blockId) : undefined;
+    return !!entry && this.#isCode(entry.block.type);
+  }
+
   /** Text typed here is literal (code): Markdown shortcuts must not fire. */
   #isCode(blockType: string): boolean {
     if (blockType === "code_block" || this.#schema?.blocks[blockType]?.marks?.length === 0) return true;
@@ -404,6 +459,7 @@ class View implements EditorView, InputHost {
 
   /** Pastes clipboard data; without a "paste" command, inserts the plain text line by line. */
   #paste(html: string, text: string): void {
+    if (this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
     const args = { html, text };
     if (this.controller.can("paste", args)) {
       this.run("paste", args);
@@ -431,14 +487,14 @@ class View implements EditorView, InputHost {
   #onKeyDown(event: KeyboardEvent): void {
     // keyCode 229: the key went to an input method (also how Android keyboards send every key).
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
-    if (this.isComposing || event.isComposing || event.keyCode === 229) return;
+    if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     this.#commitComposition();
     if (this.handleShortcut(event)) return;
     this.#editContext?.onKeyDown(event);
   }
 
   #onPaste(event: ClipboardEvent): void {
-    if (this.isComposing) return;
+    if (this.isComposing || this.#isFromCustomElement(event)) return;
     event.preventDefault();
     this.#commitComposition();
     this.readDOMSelection();
@@ -447,7 +503,7 @@ class View implements EditorView, InputHost {
   }
 
   #onCut(event: ClipboardEvent): void {
-    if (this.isComposing) return;
+    if (this.isComposing || this.#isFromCustomElement(event)) return;
     const sel = this.root.ownerDocument.getSelection();
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
@@ -456,7 +512,22 @@ class View implements EditorView, InputHost {
     holder.append(sel.getRangeAt(0).cloneContents());
     event.clipboardData.setData("text/plain", sel.toString());
     event.clipboardData.setData("text/html", holder.innerHTML);
-    this.run("deleteSelection");
+    // The clipboard holds only what's shown, so a cut over unknown content copies and keeps it.
+    if (!this.#coversUnknownContent()) this.run("deleteSelection");
+  }
+
+  /**
+   * Whether the selection covers content the schema doesn't know (a placeholder block or an atom
+   * chip). Its type, attrs and children aren't on the clipboard, so a cut must leave it in place.
+   */
+  #coversUnknownContent(): boolean {
+    const model = this.controller.selection;
+    if (model.kind === "blocks" && model.blockIds.some((id) => this.tree.get(id)?.dom.hasAttribute(UNKNOWN_BLOCK_ATTR))) return true;
+    const sel = this.root.ownerDocument.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+    const range = sel.getRangeAt(0);
+    for (const el of this.root.querySelectorAll(`[${UNKNOWN_BLOCK_ATTR}]`)) if (range.intersectsNode(el)) return true;
+    return false;
   }
 
   /** The DOM selection, set to the browser's target range for this input if it gave one. */
@@ -473,6 +544,7 @@ class View implements EditorView, InputHost {
   }
 
   #onBeforeInput(event: InputEvent): void {
+    if (this.#isFromCustomElement(event)) return;
     const type = event.inputType;
     if (event.isComposing) return; // The IME owns the DOM until compositionend.
     if (this.isComposing) {
@@ -509,6 +581,8 @@ class View implements EditorView, InputHost {
       this.run("deleteBackward");
     } else if (type === "deleteContentForward") {
       this.run("deleteForward");
+    } else if (type === "deleteByCut" && this.#coversUnknownContent()) {
+      // Like a cut event: content the clipboard can't hold is kept.
     } else if (RANGE_DELETES.has(type)) {
       const before = this.controller.selection;
       this.#selectTargetRange(event);
@@ -710,4 +784,16 @@ function union(rects: DOMRect[]): Rect {
   const right = Math.max(...rects.map((r) => r.right));
   const bottom = Math.max(...rects.map((r) => r.bottom));
   return { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/** Elements that act on a click themselves. */
+const CONTROLS = "a[href], button, input, select, textarea, iframe, summary, [contenteditable=''], [contenteditable='true'], [tabindex]";
+
+/** Whether the event path reaches a control before it reaches `host` (the custom block's element). */
+function hasControlBefore(path: readonly EventTarget[], host: Element): boolean {
+  for (const target of path) {
+    if (target === host) return false;
+    if (target instanceof Element && target.matches(CONTROLS)) return true;
+  }
+  return false;
 }

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { unzipSync } from "fflate";
+import { defineBlock } from "@molat/engine";
+import type { Block } from "@molat/engine";
 import { exportDocx } from "../src/index.ts";
-import { doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
+import { bold, doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 describe("DOCX export", () => {
   it("writes the package parts Word needs, [Content_Types].xml first", async () => {
@@ -97,6 +100,67 @@ describe("DOCX export", () => {
     expect(parts["word/_rels/document.xml.rels"]).not.toMatch(/javascript|file:/);
   });
 
+  it("writes network-path and character-reference-encoded link hrefs as plain text, and still links web, mail and in-document targets", async () => {
+    const refused = ["//host/share", "\\\\host\\share", "&#47;/host/share", "&#92;&#92;host&#92;share", "&#102;ile:///etc/passwd", "&#x66;ile://host/share", "javascript&#58;alert(1)", "javascript&colon;alert(1)"];
+    const allowed = [text(" web", link("https://example.com/a")), text(" mail", link("mailto:a@example.com")), text(" here", link("#top"))];
+    const parts = unzipText(await exportDocx(doc(p(...refused.map((href, i) => text(`r${i} `, link(href))), ...allowed))));
+    const rels = parts["word/_rels/document.xml.rels"]!;
+    const external = [...rels.matchAll(/<Relationship [^>]*TargetMode="External"[^>]*>/g)].map((match) => match[0]);
+    expect(external).toEqual([expect.stringContaining('Target="https://example.com/a"'), expect.stringContaining('Target="mailto:a@example.com"')]);
+    const xml = parts["word/document.xml"]!;
+    expect(xml.match(/<w:hyperlink /g)).toHaveLength(3);
+    expect(xml).toContain('<w:hyperlink w:anchor="top">');
+  });
+
+  it("never writes image sources the engine refuses as external relationships, nor hands them to loadImage", async () => {
+    const refused = [
+      "file:///etc/passwd.png",
+      "file://host/share/x.png",
+      "javascript:alert(1)",
+      "\\\\host\\share\\x.png",
+      "//host/share/x.png",
+      "&#102;ile://host/share/x.png",
+      "&#x66;ile:///x.png",
+      "javascript&#58;alert(1)",
+      "&#92;&#92;host&#92;share&#92;x.png",
+      "&#47;/host/share/x.png",
+      "&#00000102;ile://host/x.png",
+      "&#x0000066;ile://host/x.png",
+      "javascript&#0000000058;alert(1)",
+      "&#X00000000000000000000000000005c;&#x5C;host&#92;share&#92;x.png",
+    ];
+    const loaded: string[] = [];
+    const file = await exportDocx(doc(...refused.map((src) => image(src, null, 10, 10)), image(pngDataUrl, null, 10, 10), image("https://example.com/x.png", null, 10, 10)), {
+      loadImage: (src) => {
+        loaded.push(src);
+        return src.startsWith("data:") ? { bytes: pngBytes, mime: "image/png" } : null;
+      },
+    });
+    const parts = unzipText(file);
+    const rels = parts["word/_rels/document.xml.rels"]!;
+    const external = [...rels.matchAll(/<Relationship [^>]*TargetMode="External"[^>]*>/g)].map((match) => match[0]);
+    expect(external).toEqual([expect.stringContaining('Target="https://example.com/x.png"')]);
+    expect(rels).toContain('Target="media/image1.png"');
+    expect(loaded).toEqual([pngDataUrl, "https://example.com/x.png"]);
+    expect(parts["word/document.xml"]!.match(/<w:drawing>/g)).toHaveLength(2);
+  });
+
+  it("checks a few hundred KB of hostile character references within the time budget", async () => {
+    const hostile = [
+      "&#".repeat(60_000),
+      "&#x".repeat(40_000),
+      "&#" + "0".repeat(200_000) + "102;",
+      "&#x" + "0".repeat(200_000),
+      ("&#9999999999999999;" + "&colon").repeat(10_000),
+    ];
+    const run = () => exportDocx(doc(...hostile.map((junk) => image(junk + "file://host/x.png", null, 10, 10))), { loadImage: () => null });
+    await run();
+    const started = performance.now();
+    const file = await run();
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    expect(unzipText(file)["word/_rels/document.xml.rels"]).not.toContain('TargetMode="External"');
+  });
+
   it("scales images wider than the text column down to fit, keeping the aspect ratio", async () => {
     const xml = unzipText(await exportDocx(doc(image(pngDataUrl, null, 1248, 200))))["word/document.xml"]!;
     expect(xml).toContain(`<wp:extent cx="${624 * 9525}" cy="${100 * 9525}"/>`);
@@ -122,5 +186,36 @@ describe("DOCX export", () => {
   it("drops characters XML 1.0 cannot carry", async () => {
     const xml = unzipText(await exportDocx(doc(p(text("a\u0000b\u000Bc￾d\uD800e")))))["word/document.xml"]!;
     expect(xml).toContain(">abcde</w:t>");
+  });
+});
+
+describe("DOCX export of custom blocks", () => {
+  const card = defineBlock({
+    type: "card",
+    spec: { kind: "atom", attrs: { href: { validate: (value) => typeof value === "string" } } },
+    toInlines: (block) => [{ text: "Card ", marks: [bold] }, { text: String(block.attrs?.href), marks: [link(String(block.attrs?.href))] }],
+  });
+  const cardBlock: Block = { id: "c", type: "card", attrs: { href: "https://example.com/a?b=1&c=<2>" } };
+
+  it("writes a custom block as a paragraph of its text form", async () => {
+    const parts = unzipText(await exportDocx(doc(p(text("before")), cardBlock), { blocks: [card] }));
+    const xml = parts["word/document.xml"]!;
+    expect(xml).toContain("<w:t xml:space=\"preserve\">Card </w:t>");
+    expect(xml).toMatch(/<w:hyperlink r:id="rId\d+">.*https:\/\/example\.com\/a\?b=1&amp;c=&lt;2&gt;.*<\/w:hyperlink>/);
+    expect(parts["word/_rels/document.xml.rels"]).toContain('Target="https://example.com/a?b=1&amp;c=&lt;2&gt;" TargetMode="External"');
+  });
+
+  it("leaves a custom block out when it has no text form, or its toInlines throws, and still links only safe URLs", async () => {
+    const broken = defineBlock({ type: "card", spec: { kind: "atom", attrs: { href: { validate: () => true } } }, toInlines: () => { throw new Error("bug"); } });
+    const unsafe: Block = { id: "u", type: "card", attrs: { href: "javascript:alert(1)" } };
+    expect(unzipText(await exportDocx(doc(cardBlock), { blocks: [broken] }))["word/document.xml"]).not.toContain("Card");
+    for (const output of [[null], [{ text: "Card", marks: "bold" }], [{ text: "Card", marks: [null] }]]) {
+      const malformed = defineBlock({ type: "card", spec: { kind: "atom", attrs: { href: { validate: () => true } } }, toInlines: () => output as never });
+      expect(unzipText(await exportDocx(doc(cardBlock), { blocks: [malformed] }))["word/document.xml"]).not.toContain("Card");
+    }
+    expect(unzipText(await exportDocx(doc(cardBlock)))["word/document.xml"]).not.toContain("Card");
+    const parts = unzipText(await exportDocx(doc(unsafe), { blocks: [card] }));
+    expect(parts["word/document.xml"]).not.toContain("<w:hyperlink");
+    expect(parts["word/_rels/document.xml.rels"]).not.toContain("javascript:");
   });
 });

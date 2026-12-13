@@ -18,6 +18,7 @@ export interface Replica {
 }
 
 interface Message {
+  readonly from: Replica;
   readonly to: Replica;
   readonly update: Uint8Array;
 }
@@ -25,6 +26,13 @@ interface Message {
 export class Network {
   readonly replicas: Replica[] = [];
   readonly inFlight: Message[] = [];
+
+  /** `textCapacity` for every binding; small values put blocks in many shared texts. */
+  private readonly textCapacity: number | undefined;
+
+  constructor(textCapacity?: number) {
+    this.textCapacity = textCapacity;
+  }
 
   add(name: string, clientId: number): Replica {
     const ydoc = new Y.Doc();
@@ -45,6 +53,7 @@ export class Network {
     };
     (replica as { binding: YDocBinding }).binding = bindYDoc(ydoc, {
       schema: testSchema,
+      ...(this.textCapacity === undefined ? {} : { textCapacity: this.textCapacity }),
       onRemoteTransaction: (transaction) => {
         received.push(transaction);
         replica.doc = applyOperations(replica.doc, transaction.ops, testSchema);
@@ -52,23 +61,30 @@ export class Network {
     });
     ydoc.on("update", (update: Uint8Array, origin: unknown) => {
       if (origin === fromNetwork) return;
-      for (const other of this.replicas) if (other !== replica) this.inFlight.push({ to: other, update });
+      for (const other of this.replicas) if (other !== replica) this.inFlight.push({ from: replica, to: other, update });
     });
     this.replicas.push(replica);
     return replica;
   }
 
-  /** Delivers one in-flight update, chosen by `pick`. */
-  deliver(pick: number): void {
+  /**
+   * Delivers one in-flight update, chosen by `pick`. With `inOrder`, only the oldest update from
+   * each sender to each receiver can go, as over one connection; otherwise any can, as Yjs allows.
+   */
+  deliver(pick: number, inOrder = false): void {
     if (this.inFlight.length === 0) return;
-    const [message] = this.inFlight.splice(pick % this.inFlight.length, 1);
-    Y.applyUpdate(message!.to.ydoc, message!.update, fromNetwork);
+    const candidates = inOrder
+      ? this.inFlight.filter((message, i) => this.inFlight.findIndex((other) => other.from === message.from && other.to === message.to) === i)
+      : this.inFlight;
+    const message = candidates[pick % candidates.length]!;
+    this.inFlight.splice(this.inFlight.indexOf(message), 1);
+    Y.applyUpdate(message.to.ydoc, message.update, fromNetwork);
   }
 
   /** Delivers everything, in the order `picks` chooses, until nothing is in flight. */
-  settle(picks: readonly number[] = []): void {
+  settle(picks: readonly number[] = [], inOrder = false): void {
     let i = 0;
-    while (this.inFlight.length > 0) this.deliver(picks[i++ % Math.max(picks.length, 1)] ?? 0);
+    while (this.inFlight.length > 0) this.deliver(picks[i++ % Math.max(picks.length, 1)] ?? 0, inOrder);
   }
 }
 
