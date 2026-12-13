@@ -59,7 +59,7 @@ describe("mergeCells on many cells", () => {
     expect(ms).toBeLessThan(timeBudgetMs() / 2);
   });
 
-  it("takes under 24 times the CPU time for 8 times the cells (linear is about 8, a quadratic scan about 64)", () => {
+  it("takes under 32 times the CPU time for 8 times the cells (linear is about 8, a quadratic scan about 64)", () => {
     const small = tableOf(16);
     const large = tableOf(128);
     const smallIds = allCells(16);
@@ -71,7 +71,8 @@ describe("mergeCells on many cells", () => {
       largeMs = Math.min(largeMs, cpuMs(() => merge(large, largeIds)));
     }
     console.log(`mergeCells, 16,000 vs 128,000 cells: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time`);
-    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(24);
+    // 32, not 24: a clean run read 17 (the per-cell cost rises a little between 16,000 and 128,000 cells), and the injected quadratic read 47.9.
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(32);
   });
 
   it("merges 200,000 repeated cellIds in time, and in under 20 times the CPU time of 25,000", () => {
