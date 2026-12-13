@@ -2,12 +2,14 @@ import { createEditor } from "@molat/engine";
 import type { Attrs, Block, Doc, Editor } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { chartBlock, MAX_INLINE_CSV_LENGTH, SAMPLE_CSV } from "../src/index.ts";
+import { chartBlock, MAX_INLINE_CSV_LENGTH, readCsv, SAMPLE_CSV, writeCsv } from "../src/index.ts";
 import { monthlyCsv } from "./fixtures.ts";
 
 const user = { kind: "user", id: "local" } as const;
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
 const csv = "Region,Sales\nNorth,10\nSouth,20";
+/** The CSV in the form the chart commands store. */
+const normal = (text: string): string => writeCsv(readCsv(text), { newline: "\n" });
 const paragraph = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 const chart = (id: string, attrs: Attrs = { spec, csv }): Block => ({ id, type: "chart", attrs });
 
@@ -93,7 +95,7 @@ describe("insertChart, the command people and agents use", () => {
     expect(editor.run("insertChart", { csv: monthlyCsv, after: "a" }).ok).toBe(true);
     expect(editor.doc.blocks.map((b) => b.type)).toEqual(["paragraph", "chart", "paragraph"]);
     const inserted = editor.doc.blocks[1]!;
-    expect(inserted.attrs!.csv).toBe(monthlyCsv);
+    expect(inserted.attrs!.csv).toBe(normal(monthlyCsv));
     expect(inserted.attrs!.spec).toMatchObject({ version: 1, type: "line" });
     expect(editor.selection).toEqual({ kind: "blocks", blockIds: [inserted.id] });
     editor.run("undo");
@@ -105,11 +107,19 @@ describe("insertChart, the command people and agents use", () => {
   it("takes the spec an agent passes, and the sample from the slash menu", () => {
     const editor = editorWith({ blocks: [paragraph("a")] });
     expect(editor.run("insertChart", { csv, spec: { ...spec, futureField: 1 } }).ok).toBe(true);
-    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: { ...spec, futureField: 1 }, csv });
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: { ...spec, futureField: 1 }, csv: normal(csv) });
     const menu = chartBlock.menu!;
     expect(menu).toMatchObject({ label: "Chart", command: "insertChart" });
     expect(editor.run(menu.command, menu.args).ok).toBe(true);
-    expect(editor.doc.blocks[2]!.attrs!.csv).toBe(SAMPLE_CSV);
+    expect(editor.doc.blocks[2]!.attrs!.csv).toBe(normal(SAMPLE_CSV));
+  });
+
+  it("stores the CSV in the written-out form: line feeds and a closing line feed", () => {
+    const editor = editorWith({ blocks: [paragraph("a")] });
+    expect(editor.run("insertChart", { csv: "Region,Sales\r\nNorth,10\r\nSouth,20", after: "a" }).ok).toBe(true);
+    expect(editor.doc.blocks[1]!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,20\n");
+    expect(editor.run("updateChart", { blockId: editor.doc.blocks[1]!.id, csv: "Region,Sales\r\nEast,5" }).ok).toBe(true);
+    expect(editor.doc.blocks[1]!.attrs!.csv).toBe("Region,Sales\nEast,5\n");
   });
 
   it("refuses bad args with a code and a fix", () => {
@@ -145,12 +155,12 @@ describe("updateChart, the command the editor panel uses", () => {
     const newCsv = "Region,Sales,Costs\nNorth,10,5\nSouth,20,8";
     editor.apply({ ops: [], actor: user, selectionAfter: { kind: "blocks", blockIds: ["c"] }, addToHistory: false });
     expect(editor.run("updateChart", { blockId: "c", spec: other, csv: newCsv }).ok).toBe(true);
-    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: other, csv: newCsv });
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: other, csv: normal(newCsv) });
     expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
     editor.run("undo");
     expect(editor.doc.blocks[1]!.attrs).toEqual({ spec, csv });
     editor.run("redo");
-    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: other, csv: newCsv });
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: other, csv: normal(newCsv) });
   });
 
   it("uses the selected chart, and keeps what it is not given", () => {

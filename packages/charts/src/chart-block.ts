@@ -3,7 +3,7 @@
 import { defineBlock, fail, findBlock, findPlace, ok } from "@molat/engine";
 import type { AttrSpec, Block, JsonValue } from "@molat/engine";
 import { ChartError } from "./error.ts";
-import { readCsv } from "./csv.ts";
+import { readCsv, writeCsv } from "./csv.ts";
 import { renderChart } from "./render.ts";
 import { parseChartSpec } from "./spec.ts";
 import { suggestChart } from "./suggest.ts";
@@ -30,7 +30,9 @@ function isChartSpec(value: JsonValue): boolean {
 
 /**
  * The CSV and spec a command was given, checked: the CSV reads, the spec is accepted (the best
- * suggestion for the data when none is given), and the chart can be drawn from the two.
+ * suggestion for the data when none is given), and the chart can be drawn from the two. The CSV
+ * comes back in writeCsv's normal form (line feeds, a closing line feed), the form the Markdown
+ * fence writes, so a chart saved as Markdown and read again keeps the same attrs.
  */
 function readChartInput(command: string, csv: unknown, given: unknown): { csv: string; spec: JsonValue } | ReturnType<typeof fail> {
   if (typeof csv !== "string") return fail("invalid_arguments", `${command}: csv must be text.`, "Pass { csv: \"a,b\\n1,2\" }.");
@@ -41,7 +43,11 @@ function readChartInput(command: string, csv: unknown, given: unknown): { csv: s
     const table = readCsv(csv);
     const chosen = given === undefined ? suggestChart(table, { limit: 1 })[0]!.spec : parseChartSpec(given);
     renderChart(table, chosen);
-    return { csv, spec: JSON.parse(JSON.stringify(chosen)) as JsonValue };
+    const normal = writeCsv(table, { newline: "\n" });
+    if (normal.length > MAX_INLINE_CSV_LENGTH) {
+      return fail("invalid_arguments", `${command}: the CSV is ${normal.length} characters once written out; a chart block keeps at most ${MAX_INLINE_CSV_LENGTH}.`, "Pass a smaller CSV.");
+    }
+    return { csv: normal, spec: JSON.parse(JSON.stringify(chosen)) as JsonValue };
   } catch (error) {
     if (error instanceof ChartError) return fail("invalid_arguments", `${command}: ${error.message}`, "Pass a CSV with a header row and a spec that follows the chart spec and names columns of the CSV.");
     throw error;
