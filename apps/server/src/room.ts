@@ -479,18 +479,20 @@ export class Room {
     return want === "full" ? this.fullState !== undefined : want === "in-sync" ? this.inSyncFrame !== undefined : false;
   }
 
-  /** Sends a kept reply: its frame, then the logged updates the client may lack. Returns false if the peer was closed. */
+  /**
+   * Sends a kept reply: the logged updates the client may lack, then the frame, so the sync step 2 is the last message
+   * of the reply and a client that treats it as "in sync" (y-websocket's `synced`, a request/response adapter) has
+   * everything by then. Returns false if the peer was closed.
+   */
   private answer(peer: Peer, want: SyncWant, target: Map<number, number>): boolean {
     if (want === "full") {
       const { frame, logIndex } = this.fullState!;
-      if (!this.reply(peer, frame)) return false;
       for (const recent of this.log.slice(logIndex - this.logStart)) if (!this.reply(peer, recent.message)) return false;
-      return true;
+      return this.reply(peer, frame);
     }
-    if (!this.reply(peer, this.inSyncFrame!)) return false;
     // Whole updates, not a diff: a client ignores what it already has, and nothing is merged or copied per request.
     for (const recent of this.log) if (!isAtLeast(target, recent.ends) && !this.reply(peer, recent.message)) return false;
-    return true;
+    return this.reply(peer, this.inSyncFrame!);
   }
 
   private scheduleEncode(): void {

@@ -52,6 +52,8 @@ export interface ConnectionOptions {
 }
 
 interface Pending {
+  /** The updates that arrived since the request was sent and before its answer. */
+  readonly updates: Uint8Array[];
   resolve(reply: Uint8Array): void;
   reject(error: BackendError): void;
 }
@@ -189,6 +191,7 @@ export class Connection {
         return reject(error);
       }
       this.pending.push({
+        updates: [],
         resolve: (reply) => {
           finish();
           resolve(reply);
@@ -304,10 +307,16 @@ export class Connection {
       return;
     }
     if (message.step === syncStep.missing) {
-      this.pending.shift()?.resolve(message.payload);
+      const answered = this.pending.shift();
+      // The updates the server sent before its step 2 are part of the answer: it may be a kept state plus the
+      // updates since. Merged in, they also cover live updates that arrived meanwhile, which only makes it fuller.
+      answered?.resolve(answered.updates.length === 0 ? message.payload : Y.mergeUpdates([...answered.updates, message.payload]));
       return;
     }
-    if (message.step === syncStep.update) for (const listener of this.updateListeners) listener(message.payload);
+    if (message.step === syncStep.update) {
+      this.pending[0]?.updates.push(message.payload);
+      for (const listener of this.updateListeners) listener(message.payload);
+    }
   }
 
   /** Learns how far the server is, from one of its answers. An answer that isn't a Yjs update is refused with `invalid`. */
