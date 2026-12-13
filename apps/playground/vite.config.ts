@@ -44,6 +44,9 @@ export default defineConfig({
     strictPort: true,
     proxy: { "/unfurl": server, "/image": server, "/assets": server },
   },
+  // The preview serves the built app, whose own files live under /assets: proxying that path to the server (as the
+  // dev server does) left every built script unreachable when no server ran, as in the offline e2e project.
+  preview: { proxy: { "/unfurl": server, "/image": server } },
   build: {
     rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), editing: resolve(import.meta.dirname, "editing.html"), embeds: resolve(import.meta.dirname, "embeds.html"), suggestions: resolve(import.meta.dirname, "suggestions.html"), offline: resolve(import.meta.dirname, "offline.html") } },
   },
