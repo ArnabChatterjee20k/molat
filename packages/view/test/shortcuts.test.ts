@@ -59,4 +59,16 @@ describe("list shortcuts", () => {
     const shortcut = new KeyboardEvent("keydown", { key: "*", code: "Digit8", metaKey: true, shiftKey: true });
     expect(keyNameOf(shortcut, true)).toBe("Mod-Shift-8");
   });
+
+  it("leaves AltGr+digit (Ctrl+Alt on Windows) to type its character, like German AltGr+7 for {", () => {
+    const { el, editor } = mount();
+    const event = new KeyboardEvent("keydown", { key: "{", code: "Digit7", ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    expect(keyNameOf(event, false)).toBe("Alt-Mod-7");
+    expect(event.defaultPrevented).toBe(false);
+    expect(listType(editor)).toBe("paragraph");
+    const shifted = new KeyboardEvent("keydown", { key: "}", code: "Digit0", ctrlKey: true, altKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    el.dispatchEvent(shifted);
+    expect(shifted.defaultPrevented).toBe(false);
+  });
 });

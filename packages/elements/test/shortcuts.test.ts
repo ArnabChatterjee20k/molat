@@ -71,6 +71,20 @@ describe("Mod+K", () => {
     expect(popovers.map((popover) => popover.isEditing)).toEqual([false, true]);
   });
 
+  test("is left alone when it comes from a field inside the document (a custom block's input)", async () => {
+    const { b, linksB } = await twoPanes();
+    const holder = document.createElement("span");
+    holder.contentEditable = "false";
+    const field = document.createElement("input");
+    holder.append(field);
+    b.view!.dom.append(holder);
+    field.focus();
+    const event = pressModK(field);
+    await settle();
+    expect(event.defaultPrevented).toBe(false);
+    expect(linksB.isEditing).toBe(false);
+  });
+
   test("with no link popover for the editor, leaves the key to the browser", async () => {
     const root = document.createElement("div");
     root.innerHTML = `<molat-editor></molat-editor>`;
