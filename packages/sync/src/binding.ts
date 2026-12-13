@@ -836,7 +836,6 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         }
       }
     }
-    ops.push(...settleAwaitingTypes());
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
   };
 
@@ -1148,6 +1147,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // A segment this change did not build (a duplicate boundary that became the first): all new.
       ops.push(...textOperations(id, before, rebuilt.get(after) ?? piecesOf(after), encoding));
     }
+    ops.push(...settleAwaitingTypes());
     return ops;
   };
 
