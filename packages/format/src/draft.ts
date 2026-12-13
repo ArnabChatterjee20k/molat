@@ -2,7 +2,7 @@
 import { isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { isPortableId, randomBlockId } from "./ids.ts";
-import { hasAttrs, markKey, normalizeInlines, stableJson, withMarks } from "./inline.ts";
+import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
 import { own } from "./own.ts";
 
@@ -14,6 +14,7 @@ export interface Draft {
   /** Id path read from an id comment, outermost first. This draft is the path's anchor. */
   idPath?: string[];
   id?: BlockId;
+  extra?: Extra;
 }
 
 export interface ReadOptions {
@@ -139,13 +140,14 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
     });
   };
   const build = (draft: Draft): Block => {
-    const block: { id: BlockId; type: string; attrs?: Draft["attrs"]; content?: Inline[]; children?: Block[] } = {
+    const block: { id: BlockId; type: string; attrs?: Draft["attrs"]; content?: Inline[]; children?: Block[]; extra?: Extra } = {
       id: draft.id ?? freshId(),
       type: draft.type,
     };
     if (hasAttrs(draft.attrs)) block.attrs = draft.attrs;
     if (draft.content) block.content = draft.content;
     if (draft.children) block.children = draft.children.map(build);
+    if (hasAttrs(draft.extra)) block.extra = draft.extra;
     return block;
   };
   return fitted.map(build);
@@ -178,12 +180,16 @@ function assignReadIds(drafts: Draft[], used: Set<string>): void {
   for (const draft of drafts) visit(draft, []);
 }
 
-/** Makes a list of sibling drafts fit the schema, where `allowed` are the types the parent accepts. */
-function fitBlocks(drafts: readonly Draft[], allowed: readonly string[], schema: SchemaSpec): Draft[] {
+/**
+ * Makes a list of sibling drafts fit the schema, where `allowed` are the types the parent accepts
+ * (null inside a block of unknown type, which holds whatever it holds). A block of a type the schema
+ * doesn't know fits anywhere, as the engine has it.
+ */
+function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
   const result: Draft[] = [];
   for (const draft of drafts) {
     for (const fitted of fitBlock(draft, schema)) {
-      if (allowed.includes(fitted.type)) {
+      if (allowed === null || allowed.includes(fitted.type) || !own(schema.blocks, fitted.type)) {
         result.push(fitted);
         continue;
       }
@@ -203,15 +209,17 @@ function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
   // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
   if (hasUnsafeUrl(draft.attrs)) return [];
   const spec = own(schema.blocks, draft.type);
-  if (!spec) {
-    if (draft.content && own(schema.blocks, schema.defaultBlock)) return fitBlock({ ...draft, type: schema.defaultBlock, attrs: {} }, schema);
-    if (draft.children) return draft.children.flatMap((child) => fitBlock(child, schema));
-    return [];
-  }
   const fitted: Draft = { type: draft.type };
   if (draft.id !== undefined) fitted.id = draft.id;
-  const attrs = fitAttrs(draft.attrs, spec.attrs);
+  if (hasAttrs(draft.extra)) fitted.extra = draft.extra;
+  const attrs = fitAttrs(draft.attrs, spec?.attrs);
   if (attrs) fitted.attrs = attrs;
+  if (!spec) {
+    // A type the schema doesn't know is kept as it is, in the shape it was read in.
+    if (draft.content) fitted.content = fitInlines(draft.content, anyContent, schema);
+    else if (draft.children) fitted.children = fitBlocks(draft.children, null, schema);
+    return [fitted];
+  }
   if (spec.kind === "text") {
     fitted.content = fitInlines(draft.content ?? textOf(draft.children ?? [], spec, schema), spec, schema);
   } else if (spec.kind === "container") {
@@ -225,6 +233,9 @@ function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
   return [fitted];
 }
 
+/** What a block of unknown type may hold: any marks and atoms. */
+const anyContent: BlockSpec = { kind: "text" };
+
 /** The text of container drafts, for a text block: text blocks joined by hard breaks. */
 function textOf(drafts: readonly Draft[], spec: BlockSpec, schema: SchemaSpec): Inline[] {
   const parts: Inline[][] = [];
@@ -237,55 +248,64 @@ function textOf(drafts: readonly Draft[], spec: BlockSpec, schema: SchemaSpec): 
   return parts.flatMap((part, i) => (i === 0 ? part : [canBreak ? { type: "hard_break" } : { text: " " }, ...part]));
 }
 
+/** The attrs that fit: known ones with a valid value that is not the default, and the ones the schema doesn't know, kept as they are. */
 function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attrs"] | undefined {
-  if (!attrs || !specs) return undefined;
-  const result: Record<string, JsonValue> = {};
+  if (!attrs) return undefined;
+  const kept: [string, JsonValue][] = [];
   for (const [key, value] of Object.entries(attrs)) {
     const spec: AttrSpec | undefined = own(specs, key);
-    if (!spec || value === undefined || !isJson(value) || (spec.validate && !spec.validate(value))) continue;
-    if ("default" in spec && stableJson(spec.default) === stableJson(value)) continue;
-    result[key] = value;
+    if (value === undefined || !isJson(value)) continue;
+    if (spec?.validate && !spec.validate(value)) continue;
+    if (spec && "default" in spec && stableJson(spec.default) === stableJson(value)) continue;
+    kept.push([key, value]);
   }
-  return Object.keys(result).length ? result : undefined;
+  // fromEntries defines each name as its own property, so "__proto__" stays an attr.
+  return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
+/**
+ * Inline content that fits a block of `spec` (anyContent inside a block of unknown type). Atoms
+ * and marks the schema doesn't know are kept as they are; known ones the block doesn't allow are dropped.
+ */
 function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaSpec): Inline[] {
   const fitted: Inline[] = [];
-  for (const inline of inlines) {
+  for (const inline of withRunExtras(inlines)) {
     const marks = fitMarks(inline.marks ?? [], spec, schema);
     if (isTextRun(inline)) {
-      fitted.push(withMarks({ text: inline.text }, marks));
+      fitted.push(withExtra(withMarks({ text: inline.text }, marks), inline.extra));
       continue;
     }
     const atomSpec = own(schema.atoms, inline.type);
-    if (!atomSpec || hasUnsafeUrl(inline.attrs) || (spec.atoms && !spec.atoms.includes(inline.type))) continue;
-    const attrs = fitAttrs(inline.attrs as Draft["attrs"], atomSpec.attrs);
-    fitted.push(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks));
+    if (hasUnsafeUrl(inline.attrs) || (atomSpec && spec.atoms && !spec.atoms.includes(inline.type))) continue;
+    const attrs = fitAttrs(inline.attrs as Draft["attrs"], atomSpec?.attrs);
+    fitted.push(withExtra(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks), inline.extra));
   }
   return normalizeInlines(fitted);
 }
 
 /**
- * Marks the block allows, in schema order. Of two marks of one type, the inner (later) one wins
- * unless the type allows overlap; a mark excluded by one already kept is dropped.
+ * Marks that fit, known types in schema order, then types the schema doesn't know (kept, as many as
+ * there are). Of two known marks of one type, the inner (later) one wins unless the type allows
+ * overlap; a mark excluded by one already kept is dropped, and so is one the block doesn't allow.
  */
 function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): Mark[] {
-  const order = Object.keys(schema.marks);
+  const order = new Map(Object.keys(schema.marks).map((type, i) => [type, i]));
   const byType = new Map<string, Mark[]>();
   for (const m of marks) {
     const markSpec = own(schema.marks, m.type);
-    if (!markSpec || hasUnsafeUrl(m.attrs) || (spec.marks && !spec.marks.includes(m.type))) continue;
-    const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec.attrs);
-    const fitted: Mark = attrs ? { type: m.type, attrs } : { type: m.type };
+    if (hasUnsafeUrl(m.attrs) || (markSpec && spec.marks && !spec.marks.includes(m.type))) continue;
+    const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec?.attrs);
+    const fitted = withExtra<Mark>(attrs ? { type: m.type, attrs } : { type: m.type }, m.extra);
     const sameType = byType.get(m.type) ?? [];
-    byType.set(m.type, markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);
+    byType.set(m.type, !markSpec || markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);
   }
   const kept: Mark[] = [];
-  for (const type of order) {
-    for (const m of byType.get(type) ?? []) {
+  const rank = (type: string): number => order.get(type) ?? order.size;
+  for (const type of [...byType.keys()].sort((a, b) => rank(a) - rank(b))) {
+    for (const m of byType.get(type)!) {
       const clashes = kept.some((k) => own(schema.marks, k.type)?.excludes?.includes(m.type) || own(schema.marks, m.type)?.excludes?.includes(k.type));
       if (!clashes && !kept.some((k) => markKey(k) === markKey(m))) kept.push(m);
     }
   }
-  return kept.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || markKey(a).localeCompare(markKey(b)));
+  return kept.sort((a, b) => rank(a.type) - rank(b.type) || markKey(a).localeCompare(markKey(b)));
 }
