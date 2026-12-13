@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Molat playground: embeds</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: #1a1a1a; }
+      header { display: flex; gap: 12px; align-items: baseline; font-size: 13px; color: #666; }
+      #embeds { display: grid; gap: 16px; }
+      p.note { font-size: 13px; color: #666; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Molat playground</strong>
+      <a href="./">demo</a>
+      <a href="./editing.html">editing</a>
+      <span>embeds</span>
+    </header>
+    <p class="note">
+      Images load through <code>/image</code> and link cards through <code>/unfurl</code>, both proxied by the dev server to molat-server
+      (<code>MOLAT_SERVER_URL</code>, default <code>http://127.0.0.1:8080</code>). Add <code>#token=&lt;token for doc-1&gt;</code> to unfurl links.
+    </p>
+    <div id="embeds"></div>
+    <script type="module" src="/src/embeds.ts"></script>
+  </body>
+</html>

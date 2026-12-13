@@ -27,6 +27,19 @@ function mount(doc: Doc, selection?: Selection) {
 
 const at = (blockId: string, offset: number): Selection => ({ kind: "text", anchor: { blockId, offset }, head: { blockId, offset } });
 
+/** The block the caret is in: after a composition starts over selected blocks, the empty paragraph that replaced them. */
+function caretBlock(el: HTMLElement, controller: { selection: Selection }): HTMLElement {
+  const sel = controller.selection;
+  if (sel.kind !== "text") throw new Error("no caret");
+  return el.querySelector<HTMLElement>(`[data-block-id="${sel.head.blockId}"]`)!;
+}
+
+/** What an IME does to the DOM: the block shows `text`, with the caret at `offset`. */
+function composeInto(block: HTMLElement, text: string, offset: number): void {
+  block.textContent = text;
+  document.getSelection()!.collapse(block.firstChild!, offset);
+}
+
 function beforeInput(el: HTMLElement, inputType: string, init: InputEventInit = {}) {
   const event = new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true, ...init });
   el.dispatchEvent(event);
@@ -150,6 +163,20 @@ describe("paste", () => {
     paste(el, { "text/plain": "x\r\ny" });
     expect(docText(controller.doc)).toBe("ax\nyb");
     expect(controller.calls.map((c) => c.command)).toEqual(["insertText", "splitBlock", "insertText"]);
+  });
+
+  it("stops the fallback at the first refused command (a selected block the editor won't replace)", () => {
+    for (const text of ["x\ny", "\ny"]) {
+      const { el, controller } = mount(paragraphs("ab", "cd"), { kind: "blocks", blockIds: ["p2"] });
+      vi.spyOn(controller, "can").mockImplementation((command) => command !== "paste");
+      const run = controller.run.bind(controller);
+      vi.spyOn(controller, "run").mockImplementation((command, args) =>
+        command === "insertText" || command === "splitBlock" ? { ok: false, error: { code: "read_only_content", message: "refused" } } : run(command, args),
+      );
+      paste(el, { "text/plain": text });
+      expect(docText(controller.doc)).toBe("ab\ncd");
+      expect(vi.mocked(controller.run).mock.calls.map(([command]) => command), text).toEqual([text.startsWith("\n") ? "splitBlock" : "insertText"]);
+    }
   });
 });
 
@@ -288,15 +315,17 @@ describe("composition (contenteditable)", () => {
     };
     const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    expect(controller.selection).toEqual(at("z", 0));
-    const z = el.querySelector('[data-block-id="z"]')!;
-    (z.firstChild as Text).data = "かzz";
-    document.getSelection()!.collapse(z.firstChild!, 1);
+    // The rule gives way to an empty paragraph in its place, which the composition fills.
+    const typed = caretBlock(el, controller);
+    const typedId = typed.getAttribute("data-block-id")!;
+    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", typedId, "z"]);
+    expect(controller.calls.map((c) => c.command)).toEqual(["replaceSelectedBlocks"]);
+    composeInto(typed, "か", 1);
     el.dispatchEvent(new CompositionEvent("compositionend", { data: "か", bubbles: true }));
     vi.runAllTimers();
-    expect(docText(controller.doc)).toBe("ab\nかzz");
-    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", "z"]);
-    expect([...el.children].map((c) => c.textContent)).toEqual(["ab", "かzz"]);
+    expect(docText(controller.doc)).toBe("ab\nか\nzz");
+    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", typedId, "z"]);
+    expect([...el.children].map((c) => c.textContent)).toEqual(["ab", "か", "zz"]);
     expect(el.querySelector("hr")).toBeNull();
   });
 
@@ -317,8 +346,8 @@ describe("composition (contenteditable)", () => {
     Object.defineProperty(end, "data", { value: "か" });
     el.dispatchEvent(end);
     vi.runAllTimers();
-    expect(docText(controller.doc)).toBe("ab\nかzz");
-    expect([...el.childNodes].map((n) => n.textContent)).toEqual(["ab", "かzz"]);
+    expect(docText(controller.doc)).toBe("ab\nか\nzz");
+    expect([...el.childNodes].map((n) => n.textContent)).toEqual(["ab", "か", "zz"]);
   });
 
   it("composes over a selected block when Chromium restarts the composition", () => {
@@ -333,19 +362,18 @@ describe("composition (contenteditable)", () => {
     const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
     el.dispatchEvent(new KeyboardEvent("keydown", { key: "Process", keyCode: 229, bubbles: true, cancelable: true }));
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", "z"]);
-    const z = el.querySelector('[data-block-id="z"]')!;
-    (z.firstChild as Text).data = "nzz";
-    // Removing the rule made Chromium finish "n" and start over; the IME goes on composing.
+    const typed = caretBlock(el, controller);
+    expect(controller.doc.blocks.map((b) => b.id)).toEqual(["p", typed.getAttribute("data-block-id"), "z"]);
+    composeInto(typed, "n", 1);
+    // Replacing the rule made Chromium finish "n" and start over; the IME goes on composing.
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    (z.firstChild as Text).data = "n日本zz";
-    document.getSelection()!.collapse(z.firstChild!, 3);
+    composeInto(caretBlock(el, controller), "n日本", 3);
     const end = new CompositionEvent("compositionend", { bubbles: true });
     Object.defineProperty(end, "data", { value: "日本" });
     el.dispatchEvent(end);
     vi.runAllTimers();
-    expect(docText(controller.doc)).toBe("ab\n日本zz");
-    expect(controller.calls.map((c) => c.command)).toEqual(["deleteSelection", "insertText"]);
+    expect(docText(controller.doc)).toBe("ab\n日本\nzz");
+    expect(controller.calls.map((c) => c.command)).toEqual(["replaceSelectedBlocks", "insertText"]);
   });
 
   it("keeps the selection on an IME keydown that no input follows (Shift, IME mode keys)", () => {
@@ -430,19 +458,17 @@ describe("composition (contenteditable)", () => {
     };
     const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    const z = el.querySelector('[data-block-id="z"]')!;
-    (z.firstChild as Text).data = "かzz";
-    document.getSelection()!.collapse(z.firstChild!, 1);
+    composeInto(caretBlock(el, controller), "か", 1);
     const commit = beforeInput(el, "insertText", { data: "か" });
     expect(commit.defaultPrevented).toBe(true);
-    expect(docText(controller.doc)).toBe("ab\nかzz");
-    expect([...el.children].map((c) => c.textContent)).toEqual(["ab", "かzz"]);
+    expect(docText(controller.doc)).toBe("ab\nか\nzz");
+    expect([...el.children].map((c) => c.textContent)).toEqual(["ab", "か", "zz"]);
     // A late compositionend for the composition already committed changes nothing.
     const late = new CompositionEvent("compositionend", { bubbles: true });
     Object.defineProperty(late, "data", { value: "か" });
     el.dispatchEvent(late);
     beforeInput(el, "insertText", { data: "!" });
-    expect(docText(controller.doc)).toBe("ab\nか!zz");
+    expect(docText(controller.doc)).toBe("ab\nか!\nzz");
   });
 
   it("commits the insertText's data when the DOM holds something else (early commit)", () => {
@@ -464,7 +490,7 @@ describe("composition (contenteditable)", () => {
     const { el, controller } = mount(doc, { kind: "blocks", blockIds: ["hr"] });
     const run = controller.run.bind(controller);
     vi.spyOn(controller, "run").mockImplementation((command, args) =>
-      command === "deleteSelection" ? { ok: false, error: { code: "refused", message: "refused" } } : run(command, args),
+      command === "replaceSelectedBlocks" ? { ok: false, error: { code: "refused", message: "refused" } } : run(command, args),
     );
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
     el.append("か"); // where a browser might put it
