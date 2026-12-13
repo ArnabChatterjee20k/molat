@@ -314,6 +314,19 @@ describe("validateDoc ok means the engine loads the document", () => {
     expect(codesOf(shallow)).toEqual([]);
   });
 
+  test("attrs and extra the engine loads are not problems: a value that is undefined, and a value reached twice", () => {
+    const shared = { a: [1, 2] };
+    const docs = [
+      { blocks: [{ id: "p", type: "paragraph", attrs: { align: undefined }, content: [] }] },
+      { blocks: [{ id: "p", type: "paragraph", extra: { later: undefined }, content: [{ text: "x", marks: [{ type: "glow", attrs: { tone: undefined } }] }] }] },
+      { blocks: [{ id: "p", type: "paragraph", attrs: { pair: [shared, shared] }, extra: { pair: [shared, shared] }, content: [] }] },
+    ];
+    for (const d of docs) {
+      expect(validateForEngine(d as unknown as Doc, engineSchema)).toEqual({ ok: true });
+      expect(codesOf(d)).toEqual([]);
+    }
+  });
+
   test("a required attr counts only as an own property, and an attr whose default is undefined is required", () => {
     const custom: SchemaSpec = {
       ...schema,
