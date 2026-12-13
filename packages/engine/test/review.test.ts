@@ -87,6 +87,12 @@ describe("findSuggestions and findCommentThreads", () => {
     expect(findCommentThreads(doc)).toEqual([{ thread: "t1", ranges: [{ blockId: "b1", from: 11, to: 15 }, { blockId: "b2", from: 9, to: 13 }] }]);
   });
 
+  it("give a null author when the mark has none (a schema that doesn't check review marks)", () => {
+    expect(findSuggestions({ blocks: [p("b1", t("x", { type: "insertion", attrs: { suggestion: "s1" } }))] })).toEqual([
+      { id: "s1", author: null, insertions: [{ blockId: "b1", from: 0, to: 1 }], deletions: [] },
+    ]);
+  });
+
   it("find nothing in a doc without review marks", () => {
     expect(findSuggestions({ blocks: [p("b1", t("plain", bold))] })).toEqual([]);
     expect(findCommentThreads({ blocks: [p("b1", t("plain", bold))] })).toEqual([]);
@@ -198,6 +204,12 @@ describe("comment anchors", () => {
     const undone = undo(added.state, user);
     if (!undone.ok) throw new Error(undone.error.message);
     expect(undone.value.state.doc.blocks).toEqual([p("b1", t("ab", comment("t1")))]);
+  });
+
+  it("refuse ops to apply before them, since those would land outside undo too", () => {
+    const start = stateOf([p("b1", t("text"))], range("b1", 0, 4));
+    const result = runCommand(start, "addComment", { thread: "t1" }, user, { before: { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [t("x")] }] } });
+    expect(result.ok ? "ok" : result.error.code).toBe("invalid_arguments");
   });
 
   it("come back with their text when a deletion is undone", () => {

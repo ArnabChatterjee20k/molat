@@ -67,8 +67,8 @@ export interface TextRange {
 /** A suggestion found in a document: what it would add and remove, and who suggested it. */
 export interface Suggestion {
   readonly id: string;
-  /** The author on its first mark in document order. */
-  readonly author: Actor;
+  /** The author on its first mark in document order; null when that mark has none a schema checked (a schema without the review marks). */
+  readonly author: Actor | null;
   /** Suggested new text, in document order. */
   readonly insertions: readonly TextRange[];
   /** Text suggested for removal, in document order. */
@@ -143,7 +143,7 @@ export function findSuggestions(doc: Doc): Suggestion[] {
       first: start,
       suggestion: {
         id,
-        author: isAuthor(author) ? author : { kind: "system", id: "unknown" },
+        author: isAuthor(author) ? author : null,
         insertions: joinedRanges(insertions.get(id) ?? []),
         deletions: joinedRanges(deletions.get(id) ?? []),
       },

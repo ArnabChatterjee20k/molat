@@ -951,7 +951,7 @@ function reviewIdsArg(command: string, args: Record<string, unknown>): string[] 
 }
 
 /** How much work one review command may do: ops times the runs in the block each op changes. */
-export const REVIEW_WORK_LIMIT = 1_000_000;
+const REVIEW_WORK_LIMIT = 1_000_000;
 
 /** Refuses a review command whose ops would cost more than REVIEW_WORK_LIMIT, so many marks in one long block can't stall it. */
 function checkReviewWork(d: Draft, opsPerBlock: ReadonlyMap<BlockId, number>, fix: string): void {
@@ -1273,7 +1273,8 @@ export function runCommand<N extends CommandName>(state: EditorState, name: N, a
 export function runCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
 export function runCommand(state: EditorState, name: string, args: unknown, actor: Actor, options: ApplyOptions & RunOptions = {}): Result<AppliedTransaction> {
   const { before, ...apply } = options;
-  if (before !== undefined && (name === "undo" || name === "redo")) return fail("invalid_arguments", `${name} can't apply ops before it.`, `Apply the ops with apply(), then run ${name}.`, { command: name });
+  // Commands outside undo can't carry ops that belong in it.
+  if (before !== undefined && (name === "undo" || name === "redo" || outsideHistory.has(name))) return fail("invalid_arguments", `${name} can't apply ops before it.`, `Apply the ops with apply(), then run ${name}.`, { command: name });
   if (name === "undo") return undo(state, actor, apply);
   if (name === "redo") return redo(state, actor, apply);
   const body = Object.prototype.hasOwnProperty.call(bodies, name) ? bodies[name as keyof typeof bodies] : undefined;
