@@ -33,7 +33,8 @@ export const closeCode = {
   rateLimited: 4429,
   /**
    * The room can't take the update now: it would wait for state the room lacks and the room already holds as many
-   * waiting updates as it keeps (256 updates or 2 MiB), or applying it made Yjs throw. The client may retry later with
+   * waiting updates as it keeps (256 updates or 2 MiB), or this connection already holds a quarter of that, or
+   * applying it made Yjs throw. The client may retry later with
    * backoff: it resyncs (sync step 1 and 2) and sends again. 4500-4599 is the "retry later" range; names for it are
    * settled in #177.
    */
