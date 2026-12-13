@@ -38,6 +38,7 @@ export interface CommandArgs {
   removeMark: { readonly type: string; readonly attrs?: Attrs };
   setBlockType: { readonly type: string; readonly attrs?: Attrs };
   toggleList: { readonly type: string };
+  toggleContainer: { readonly type: string };
   indent: undefined;
   outdent: undefined;
   insertHardBreak: undefined;
@@ -984,6 +985,156 @@ function wrapInList(d: Draft, ids: readonly BlockId[], type: string, itemType: s
   });
 }
 
+/** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
+function wrapperTypes(d: Draft): string[] {
+  const schema = d.state.schema;
+  const itemTypes = new Set(schema.listItems.values());
+  // Something that holds the container must also be able to hold one of its children, or there is
+  // nothing to wrap and nowhere to lift to (a table, its rows and cells).
+  const holdersOf = (type: string): (readonly string[])[] => [
+    ...(schema.topLevel.has(type) ? [[...schema.topLevel]] : []),
+    ...[...schema.blocks.values()].filter((spec) => spec.kind === "container" && spec.children?.includes(type)).map((spec) => spec.children!),
+  ];
+  return [...schema.blocks]
+    .filter(([name, spec]) => spec.kind === "container" && !spec.list && !itemTypes.has(name))
+    .filter(([name, spec]) => holdersOf(name).some((held) => spec.children?.some((child) => held.includes(child))))
+    .map(([name]) => name);
+}
+
+/** The blocks a structure command acts on: the selected blocks, or the text blocks a text selection touches. */
+function selectedBlocks(d: Draft): BlockId[] {
+  const selection = d.selection;
+  if (selection?.kind === "blocks") return selection.blockIds.filter((id) => blockOf(view(d), id));
+  return selectedTextBlocks(d);
+}
+
+/** The block itself or its nearest ancestor of this type, or null. */
+function nearestOfType(d: Draft, id: BlockId, type: string): BlockId | null {
+  let current: BlockId | null = id;
+  while (current !== null && block(d, current).type !== type) current = parentOf(d, current);
+  return current;
+}
+
+/** The child of `containerId` that is `id` or holds it. */
+function childUnder(d: Draft, id: BlockId, containerId: BlockId | null): BlockId {
+  let current = id;
+  while (parentOf(d, current) !== containerId) current = parentOf(d, current)!;
+  return current;
+}
+
+/** The first and last index among `containerId`'s children that hold any of `ids` (all of them for the container itself). */
+function childRange(d: Draft, containerId: BlockId | null, ids: readonly BlockId[]): { start: number; end: number } {
+  let start = Number.POSITIVE_INFINITY;
+  let end = -1;
+  const count = siblingsOf(view(d), containerId).length;
+  for (const id of ids) {
+    if (id === containerId) return { start: 0, end: count - 1 };
+    if (containerId !== null && !isWithin(view(d), id, containerId)) continue;
+    const index = placeOf(view(d), childUnder(d, id, containerId))!.index;
+    start = Math.min(start, index);
+    end = Math.max(end, index);
+  }
+  return { start, end };
+}
+
+/**
+ * Moves the children of a container that hold `ids` out to its parent; the children after them stay
+ * in a copy of the container. When the container goes, `replaced` records the blocks that took its place.
+ */
+function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[], replaced: Map<BlockId, BlockId[]>): void {
+  const container = block(d, containerId);
+  const children = container.children!.map((child) => child.id);
+  const { start, end } = childRange(d, containerId, ids);
+  const parentId = parentOf(d, containerId);
+  if (end < children.length - 1) {
+    const tailId = newBlockId(d);
+    const place = placeOf(view(d), containerId)!;
+    step(d, { type: "insert_block", parentId, index: place.index + 1, block: { id: tailId, type: container.type, ...(container.attrs ? { attrs: container.attrs } : {}), ...(container.extra ? { extra: container.extra } : {}), children: [] } });
+    children.slice(end + 1).forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: tailId, index: i }));
+  }
+  const at = placeOf(view(d), containerId)!.index + 1;
+  children.slice(start, end + 1).forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId, index: at + i }));
+  if (block(d, containerId).children!.length === 0) {
+    step(d, { type: "remove_block", blockId: containerId });
+    replaced.set(containerId, children.slice(start, end + 1));
+  }
+}
+
+function canHold(d: Draft, containerId: BlockId | null, type: string): boolean {
+  if (containerId === null) return d.state.schema.topLevel.has(type);
+  return specOf(d, block(d, containerId).type)?.children?.includes(type) ?? false;
+}
+
+/**
+ * Puts the selected blocks in a container of `type`, or, when every one is already in one, moves
+ * them out of it (one level). Wrapping takes the selected children of the deepest container that
+ * may hold `type`; a selected container of `type` among them is merged in rather than nested.
+ */
+function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
+  const type = args.type;
+  const types = wrapperTypes(d);
+  if (typeof type !== "string" || !types.includes(type)) {
+    return badArgs("toggleContainer", `${JSON.stringify(type)} is not a container type it can wrap blocks in.`, `Use one of: ${types.join(", ")}. Lists use toggleList.`);
+  }
+  const ids = selectedBlocks(d);
+  if (ids.length === 0) return notApplicable("No block is selected.");
+  const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
+  const replaced = new Map<BlockId, BlockId[]>();
+  const owners = ids.map((id) => nearestOfType(d, id, type));
+  if (owners.every((owner) => owner !== null)) {
+    // A container inside another one being lifted moves out with it, so each block leaves one level:
+    // group the blocks by the outermost lifted container they are in, and lift each group once.
+    const lifting = new Set(owners as BlockId[]);
+    const groups = new Map<BlockId, BlockId[]>();
+    ids.forEach((id, i) => {
+      let outermost = owners[i]!;
+      for (let current = parentOf(d, outermost); current !== null; current = parentOf(d, current)) if (lifting.has(current)) outermost = current;
+      const group = groups.get(outermost);
+      if (group) group.push(id);
+      else groups.set(outermost, [id]);
+    });
+    for (const [containerId, group] of groups) liftOutOf(d, containerId, group, replaced);
+  } else {
+    // The nearest container that holds every selected block and is not one of them: rank the first
+    // block's ancestors once, then each block walks up to the nearest of them (blocks × depth).
+    const ranks = new Map<BlockId, number>();
+    const chain: BlockId[] = [];
+    for (let current = parentOf(d, ids[0]!); current !== null; current = parentOf(d, current)) {
+      ranks.set(current, chain.length);
+      chain.push(current);
+    }
+    let rank = 0;
+    for (const id of ids) {
+      let current = parentOf(d, id);
+      while (current !== null && !ranks.has(current)) current = parentOf(d, current);
+      rank = Math.max(rank, current === null ? chain.length : ranks.get(current)!);
+      if (rank === chain.length) break;
+    }
+    let container: BlockId | null = chain[rank] ?? null;
+    while (container !== null && !canHold(d, container, type)) container = parentOf(d, container);
+    if (!canHold(d, container, type)) return notApplicable(`A ${type} can't go here.`);
+    const { start, end } = childRange(d, container, ids);
+    const wrapped = siblingsOf(view(d), container).slice(start, end + 1);
+    const wrapperId = newBlockId(d);
+    step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, children: [] } });
+    let index = 0;
+    for (const child of wrapped) {
+      // Only a plain container of the same type merges in; one with attrs or unknown fields stays nested.
+      const merges = child.type === type && attrsEqual(child.attrs, undefined) && child.extra === undefined;
+      if (!merges) {
+        step(d, { type: "move_block", blockId: child.id, parentId: wrapperId, index: index++ });
+        continue;
+      }
+      const grandchildren = block(d, child.id).children!.map((grandchild) => grandchild.id);
+      for (const id of grandchildren) step(d, { type: "move_block", blockId: id, parentId: wrapperId, index: index++ });
+      step(d, { type: "remove_block", blockId: child.id });
+      replaced.set(child.id, grandchildren);
+    }
+  }
+  // A blocks selection keeps covering the same blocks: a container that went is replaced by what it held.
+  if (selected) d.selection = { kind: "blocks", blockIds: [...new Set(selected.flatMap((id) => replaced.get(id) ?? [id]))].filter((id) => blockOf(view(d), id)) };
+}
+
 function indentCommand(d: Draft): void {
   const owner = itemOf(d, focusPoint(d).blockId);
   if (!owner) return notApplicable("The caret is not in a list item.");
@@ -1207,6 +1358,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   },
   setBlockType: setBlockTypeCommand,
   toggleList: toggleListCommand,
+  toggleContainer: toggleContainerCommand,
   indent: indentCommand,
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,

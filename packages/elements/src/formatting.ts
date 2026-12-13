@@ -2,6 +2,7 @@
 // and one tooltip per bar that names each control and shows its shortcut.
 import type { EditorController } from "@molat/engine";
 import { ariaKeyshortcuts, formatShortcut } from "@ui-sdk/web";
+import { choose, containerChoices } from "./block-choices.ts";
 import { findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
@@ -114,15 +115,17 @@ export function connectControls(
     (event) => {
       const toggle = event.target as HTMLElement;
       const editor = controller();
-      if (!editor || !toggle.matches("ui-toggle[data-mark], ui-toggle[data-list]")) return;
+      const container = containerChoices.find((choice) => choice.value === toggle.dataset.container);
+      if (!editor || !(toggle.matches("ui-toggle[data-mark]") || (toggle.matches("ui-toggle[data-container]") && container))) return;
       event.preventDefault();
       const { source } = (event as CustomEvent).detail;
       // ui-sdk drops writes to `pressed` made while its change event is dispatching,
       // so the command (and the editor's update of the toggle) runs once it's done.
       queueMicrotask(() => {
-        if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
-        else editor.run("toggleList", { type: toggle.dataset.list });
+        // A pointer press gives the text focus back first, so the change is announced from there.
         if (source !== "keyboard") focusText(editor);
+        if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
+        else choose(editor, container!);
       });
     },
     { capture: true, signal },
@@ -139,9 +142,10 @@ export function connectControls(
         findLinkPopover(host)?.edit();
         return;
       }
-      if (action) editor.run(action);
-      // A click with detail 0 came from Enter or Space: keep focus in the toolbar.
+      // A click with detail 0 came from Enter or Space: keep focus in the toolbar. A pointer click gives
+      // the text focus back first, so an undo or redo is announced from there.
       if ((event as MouseEvent).detail !== 0) focusText(editor);
+      if (action) editor.run(action);
     },
     { signal },
   );
