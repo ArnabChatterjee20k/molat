@@ -352,10 +352,11 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     let url = new URL(`${base.origin}${basePath}${spec.path}${query}`);
     const body = spec.body === undefined ? undefined : JSON.stringify(spec.body);
     for (let hop = 0; ; hop++) {
-      const token = await tokenValue();
+      // The deadline covers the host's token function too: a token() that never returns fails this call as `offline`.
       const timeout = new AbortController();
       const timer = setTimeout(() => timeout.abort(), limits.requestTimeoutMs);
       try {
+        const token = await untilAborted(tokenValue(), timeout.signal);
         let response: Response;
         try {
           response = await untilAborted(
@@ -504,6 +505,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
       // GitHub also answers 409 when only the branch moved (a commit to another file). If this file is as it was, the save wasn't
       // in conflict: it is `unavailable` with a short wait, and the caller sends it again. The store doesn't retry by itself.
       const current = await readFile(path, branch);
+      if (current === null && existing === null) await assertBranchReachable();
       if ((current?.sha ?? null) === (existing?.sha ?? null)) {
         throw new BackendError("unavailable", "the branch moved while saving; the document is unchanged, so saving again should work", { retryAfterMs: branchMovedRetryMs });
       }
