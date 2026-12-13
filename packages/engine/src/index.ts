@@ -32,7 +32,7 @@ export type { History, HistoryStep } from "./history.ts";
 
 // Commands and the headless editor.
 export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
-export type { CommandArgs, CommandName } from "./commands.ts";
+export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
 // Custom blocks.
@@ -42,3 +42,7 @@ export type { BlockCommand, BlockCommandContext, BlockMenuEntry, BlockMenuInput,
 export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, nestingProblem } from "./json.ts";
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
+// Tables.
+export { isTableCellType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
+export type { GridCell, TableGrid, TableProblem } from "./table.ts";
+export { MAX_INSERTED_TABLE_CELLS } from "./table-commands.ts";
