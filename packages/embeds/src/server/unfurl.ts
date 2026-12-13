@@ -19,25 +19,45 @@ export interface UnfurlOptions extends FetchPolicy {
   ttlSeconds?: number;
   /** oEmbed access tokens by provider name, for providers that rate-limit tokenless calls (threads, instagram). */
   accessTokens?: Readonly<Record<string, string>>;
+  /** Stops the unfurl early, e.g. when the client that asked for it has gone. */
+  signal?: AbortSignal;
 }
 
-/** An in-memory cache that forgets the oldest entry past `maxEntries`. For one process; use a shared store across servers. */
-export function memoryCache(maxEntries = 1000, now: () => number = Date.now): UnfurlCache {
-  const entries = new Map<string, { value: EmbedData; expires: number }>();
+/**
+ * An in-memory cache for one process; use a shared store across servers. It holds at most
+ * `maxEntries` results and about `maxBytes` (each result counted as its JSON in UTF-16), and
+ * forgets the least recently used first. One result can reach about 66 KB, so the byte cap is what
+ * bounds memory.
+ */
+export function memoryCache(maxEntries = 1000, now: () => number = Date.now, maxBytes = 32 * 1024 * 1024): UnfurlCache {
+  const entries = new Map<string, { value: EmbedData; expires: number; bytes: number }>();
+  let total = 0;
+  const remove = (key: string) => {
+    const entry = entries.get(key);
+    if (entry === undefined) return;
+    entries.delete(key);
+    total -= entry.bytes;
+  };
   return {
     get(key) {
       const entry = entries.get(key);
       if (entry === undefined) return undefined;
-      if (entry.expires <= now()) {
-        entries.delete(key);
-        return undefined;
-      }
+      remove(key);
+      if (entry.expires <= now()) return undefined;
+      entries.set(key, entry);
+      total += entry.bytes;
       return entry.value;
     },
     set(key, value, ttlSeconds) {
-      entries.delete(key);
-      entries.set(key, { value, expires: now() + ttlSeconds * 1000 });
-      while (entries.size > maxEntries) entries.delete(entries.keys().next().value!);
+      remove(key);
+      const bytes = (key.length + JSON.stringify(value).length) * 2;
+      if (bytes > maxBytes) return;
+      entries.set(key, { value, expires: now() + ttlSeconds * 1000, bytes });
+      total += bytes;
+      for (const oldKey of entries.keys()) {
+        if (entries.size <= maxEntries && total <= maxBytes) break;
+        remove(oldKey);
+      }
     },
   };
 }
@@ -123,7 +143,8 @@ export async function unfurl(input: string, options: UnfurlOptions = {}): Promis
   const key = url.href;
   const cached = await options.cache?.get(key);
   if (cached !== undefined) return cached;
-  const signal = AbortSignal.timeout(options.timeoutMs ?? 5000);
+  const deadline = AbortSignal.timeout(options.timeoutMs ?? 5000);
+  const signal = options.signal === undefined ? deadline : AbortSignal.any([deadline, options.signal]);
 
   let embed = matchParsedUrl(url, providers);
   let page: PageMeta | null = null;

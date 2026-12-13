@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
-import type { DocumentStore, StoredDocument } from "../src/document-store.ts";
+import type { DocumentStore, RestoreRecord, StoredDocument } from "../src/document-store.ts";
 import { messageType } from "../src/room.ts";
 
 const fromServer = Symbol("from server");
@@ -18,8 +18,8 @@ export class TestClient {
   readonly synced: Promise<void>;
   readonly closed: Promise<{ code: number; reason: string }>;
 
-  constructor(url: string) {
-    this.ws = new WebSocket(url);
+  constructor(url: string, protocols?: string[]) {
+    this.ws = new WebSocket(url, protocols);
     this.ws.binaryType = "nodebuffer";
     let markSynced: () => void;
     this.synced = new Promise((resolve) => (markSynced = resolve));
@@ -83,11 +83,21 @@ export async function waitFor(check: () => boolean, timeoutMs = 5000): Promise<v
 }
 
 /** A DocumentStore kept in memory, for unit tests. */
-export function createMemoryStore(): DocumentStore & { documents: Map<string, StoredDocument>; snapshotsWritten: number } {
+export function createMemoryStore(): DocumentStore & {
+  documents: Map<string, StoredDocument>;
+  snapshotsWritten: number;
+  restorePoints: Map<string, { version: number; createdAt: Date; state: Uint8Array }[]>;
+  audit: ({ documentId: string } & RestoreRecord)[];
+} {
   const documents = new Map<string, StoredDocument>();
+  /** Every snapshot is a restore point, oldest first. */
+  const restorePoints = new Map<string, { version: number; createdAt: Date; state: Uint8Array }[]>();
+  const audit: ({ documentId: string } & RestoreRecord)[] = [];
   const store = {
     documents,
     snapshotsWritten: 0,
+    restorePoints,
+    audit,
     async load(documentId: string): Promise<StoredDocument> {
       const stored = documents.get(documentId);
       return { snapshot: stored?.snapshot ?? null, snapshotVersion: stored?.snapshotVersion ?? null, updates: [...(stored?.updates ?? [])] };
@@ -101,7 +111,17 @@ export function createMemoryStore(): DocumentStore & { documents: Map<string, St
       const snapshotVersion = (documents.get(documentId)?.snapshotVersion ?? 0) + 1;
       documents.set(documentId, { snapshot: state, snapshotVersion, updates: [] });
       store.snapshotsWritten += 1;
+      restorePoints.set(documentId, [...(restorePoints.get(documentId) ?? []), { version: snapshotVersion, createdAt: new Date(), state }]);
       return { version: snapshotVersion, state };
+    },
+    async listRestorePoints(documentId: string) {
+      return (restorePoints.get(documentId) ?? []).map(({ version, createdAt }) => ({ version, createdAt })).reverse();
+    },
+    async loadRestorePoint(documentId: string, version: number) {
+      return restorePoints.get(documentId)?.find((point) => point.version === version)?.state ?? null;
+    },
+    async recordRestore(documentId: string, record: RestoreRecord) {
+      audit.push({ documentId, ...record });
     },
     async isReady() {
       return true;

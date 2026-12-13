@@ -1,7 +1,7 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
 import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
-import { comesBefore, placementOf, type StoredPosition } from "./placement.ts";
+import { comesBefore, createPlacer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
 
 /**
@@ -31,8 +31,9 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   };
 
   const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
+  const placer = createPlacer((other) => positions.get(other));
   for (const [id, position] of positions) {
-    const placement = placementOf(id, (other) => positions.get(other));
+    const placement = placer.placementOf(id);
     if (!placement.isShown) continue;
     const siblings = childrenOf.get(placement.parent) ?? [];
     siblings.push({ id, order: position.order });

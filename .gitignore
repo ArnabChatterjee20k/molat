@@ -7,3 +7,8 @@ dist/
 # Local-only planning files (kept out of the repo)
 /board/
 /docs/PLAN.md
+
+# Next.js smoke test build output (CI only)
+.next/
+test-support/next-smoke/server.log
+test-support/next-smoke/next-env.d.ts

@@ -32,10 +32,13 @@ export class Network {
    * `checksUpdates`, every update a replica sends must pass `isSafePeerUpdate` against the
    * sender's document (a relay that has everything the sender has), or sending throws.
    */
-  constructor(
-    private readonly textCapacity?: number,
-    private readonly checksUpdates = false,
-  ) {}
+  private readonly textCapacity: number | undefined;
+  private readonly checksUpdates: boolean;
+
+  constructor(textCapacity?: number, checksUpdates = false) {
+    this.textCapacity = textCapacity;
+    this.checksUpdates = checksUpdates;
+  }
 
   add(name: string, clientId: number): Replica {
     const ydoc = new Y.Doc();
