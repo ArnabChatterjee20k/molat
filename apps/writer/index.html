@@ -44,6 +44,7 @@
       /* The press scale is for the pointer: a button pressed with Space (focus-visible) does not animate. */
       button:active:not(:disabled):not(:focus-visible) { transform: scale(0.97); }
       button:disabled { opacity: 0.5; cursor: default; }
+      button[aria-busy="true"] { opacity: 0.5; cursor: default; }
       @media (prefers-reduced-motion: reduce) { button { transition: none; } button:active:not(:disabled):not(:focus-visible) { transform: none; } }
       molat-editor { display: block; background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 360px; }
       molat-editor .molat-editor-surface { min-height: 336px; outline: none; }
