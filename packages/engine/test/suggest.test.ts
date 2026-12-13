@@ -338,6 +338,16 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     expect(outline(editor.doc)).toEqual(["a{+1:x}"]);
   });
 
+  it("insertContent: one block's text becomes a suggestion, several blocks are refused", () => {
+    const editor = suggesting("<p>a|b</p>");
+    const block = (id: string, text: string) => ({ id, type: "paragraph", content: [{ text }] });
+    expectOk(editor.run("insertContent", { blocks: [block("x1", "ZZ")] }));
+    expect(outline(editor.doc)).toEqual(["a{+1:ZZ}b"]);
+    const before = editor.doc;
+    expect(codeOf(editor.run("insertContent", { blocks: [block("x2", "one"), block("x3", "two")] }))).toBe("suggestion_unsupported");
+    expect(editor.doc).toBe(before);
+  });
+
   it("can() says what would be refused", () => {
     const editor = suggesting("<p>a|b</p>");
     expect(editor.can("insertText", { text: "x" })).toBe(true);

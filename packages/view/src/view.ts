@@ -58,6 +58,12 @@ export interface ViewOptions {
   readonly keymap?: Keymap;
   /** Default: `markdownInputRules`. Pass `[]` to turn input rules off. */
   readonly inputRules?: readonly InputRule[];
+  /**
+   * Turns pasted HTML into blocks, which the `insertContent` command then puts at the caret. Return
+   * `null` (or throw) when the HTML can't be read, and the plain text is pasted instead. Without it,
+   * only plain text is pasted. @molat/elements sets it to read HTML with @molat/format.
+   */
+  readonly readPastedHtml?: (html: string) => readonly Block[] | null;
 }
 
 /** A document rendered into an element and kept editable through an EditorController. */
@@ -164,6 +170,7 @@ class View implements EditorView, InputHost {
   readonly #inputRules: readonly InputRule[];
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
+  readonly #readPastedHtml: ((html: string) => readonly Block[] | null) | undefined;
   /** Custom block types rendered as their own elements. */
   readonly #customTypes: ReadonlySet<string>;
   readonly #isApple: boolean;
@@ -196,6 +203,7 @@ class View implements EditorView, InputHost {
     this.#inputRules = options.inputRules ?? markdownInputRules;
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
+    this.#readPastedHtml = options.readPastedHtml;
     this.#customTypes = new Set(this.#customBlocks.filter((block) => block.element !== undefined).map((block) => block.type));
     installStyles(element.ownerDocument);
     this.tree = new BlockTree(
@@ -470,7 +478,7 @@ class View implements EditorView, InputHost {
     else if (change.from < change.to) this.run("deleteSelection");
   }
 
-  /** Pastes clipboard data; without a "paste" command, inserts the plain text line by line. */
+  /** Pastes clipboard data: with a "paste" command, through it; else pasted HTML as blocks (when it can be read and fits), else the plain text line by line. */
   #paste(html: string, text: string): void {
     if (this.#customBlocks.length > 0 && !this.#isCaretInCode() && pasteCustomBlock(this.controller, this.#actor, this.#customBlocks, text)) return;
     const args = { html, text };
@@ -478,6 +486,7 @@ class View implements EditorView, InputHost {
       this.run("paste", args);
       return;
     }
+    if (html && this.#readPastedHtml && !this.#isCaretInCode() && this.#pasteBlocks(html)) return;
     // Stops at the first refused command: what follows would land somewhere unintended (or, over a
     // selection the editor won't replace, take its place another way).
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
@@ -485,6 +494,18 @@ class View implements EditorView, InputHost {
       if (i > 0 && !this.run("splitBlock")) return;
       if (line && !this.run("insertText", { text: line })) return;
     }
+  }
+
+  /** Inserts the blocks pasted HTML reads as. False, with the document untouched, when there are none or they don't fit. */
+  #pasteBlocks(html: string): boolean {
+    let blocks: readonly Block[] | null;
+    try {
+      blocks = this.#readPastedHtml!(html);
+    } catch {
+      return false;
+    }
+    if (!blocks || blocks.length === 0) return false;
+    return this.run("insertContent", { blocks });
   }
 
   handleShortcut(event: KeyboardEvent): boolean {

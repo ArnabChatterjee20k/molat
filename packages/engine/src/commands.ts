@@ -18,8 +18,8 @@ import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { insertContentAt, readSlice } from "./insert-content.ts";
 import { directCommands, skipDeletedText, suggestionUnsupported } from "./suggest.ts";
-
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -45,6 +45,8 @@ export interface CommandArgs {
   outdent: undefined;
   insertHardBreak: undefined;
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
+  /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
+  insertContent: { readonly blocks: readonly Block[] };
   selectAll: undefined;
   /** Turns suggestion mode on or off. Only an editor has the mode; see `createEditor`. */
   setSuggesting: { readonly on: boolean };
@@ -557,13 +559,24 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
     for (let id: BlockId | null = end; id !== null; id = parentOf(d, id)) if (block(d, id).type === "table") partTables.add(id);
   }
   const isInPartTable = (id: BlockId): boolean => partTables.has(parentOf(d, id) ?? "");
-  // Remove whole blocks between the two ends; descend into blocks that contain the end.
+  // Remove whole blocks between the two ends; descend into blocks that contain the end. Content the
+  // schema doesn't know is never removed by a range: unknown blocks stay with everything inside
+  // them, and known containers that hold one are kept, with their known blocks removed.
   const between: BlockId[] = [];
   const cleared: BlockId[] = [];
+  let keepsUnknown = false;
   let current = nextBlock(view(d), from.blockId);
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
-    else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
+    else if (!specOf(d, current.type)) {
+      keepsUnknown = true;
+      current = nextBlock(view(d), current.id, true);
+    } else if (unknownBlockIn(d, current)) {
+      // A table kept for what it holds is a table the range only partly covers: its columns, rows and cells stay, and cells are emptied.
+      if (current.type === "table") partTables.add(current.id);
+      keepsUnknown = true;
+      current = nextBlock(view(d), current.id);
+    } else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
     else {
       if (isTableStructureType(current.type) && current.type !== "table" && (isInPartTable(current.id) || isInPartTable(parentOf(d, current.id)!))) {
         if (current.type !== "table_column") cleared.push(current.id);
@@ -577,7 +590,8 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
     removeEmptyAncestors(d, parentId);
   }
   for (const id of cleared) clearRegion(d, id);
-  if (regionOf(d, from.blockId) === regionOf(d, to.blockId)) joinText(d, to.blockId, from.blockId);
+  // The two ends don't join across content the schema doesn't know.
+  if (!keepsUnknown && regionOf(d, from.blockId) === regionOf(d, to.blockId)) joinText(d, to.blockId, from.blockId);
   setCaret(d, from);
 }
 
@@ -1228,6 +1242,15 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   setCaret(d, { blockId: id, offset: 0 });
 }
 
+function insertContentCommand(d: Draft, args: Record<string, unknown>): void {
+  const slice = readSlice(args);
+  if (slice.blocks.length === 0) return;
+  if (d.selection?.kind === "blocks") replaceSelectedBlocks(d, d.selection.blockIds);
+  else deleteSelectionIfAny(d);
+  const point = requireCaret(d);
+  insertContentAt(d, slice, { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) });
+}
+
 /** In a cell or caption, selects its text first; when that is already selected, the whole document. */
 function selectAllCommand(d: Draft): void {
   const selection = d.selection;
@@ -1378,6 +1401,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,
   insertAtom: insertAtomCommand,
+  insertContent: insertContentCommand,
   selectAll: selectAllCommand,
   insertTable: (d, args) => {
     deleteSelectionIfAny(d);
