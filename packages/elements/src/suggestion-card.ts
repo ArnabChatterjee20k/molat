@@ -3,7 +3,7 @@ import "@ui-sdk/web/popover";
 import { isRangeSelection } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { markInstant } from "./input-modality.ts";
-import { screenRectOf } from "./shown-views.ts";
+import { focusText, screenRectOf } from "./shown-views.ts";
 import {
   authorLabel,
   changeOf,
@@ -76,6 +76,14 @@ export class MolatSuggestionCard extends EditorElement {
     return this.#popover()?.open ? (this.#shown?.id ?? null) : null;
   }
 
+  /** Moves focus to the card's Accept button (Alt+F10 in the text), when the card is showing. Returns whether it did. Escape there gives the text focus back. */
+  focusFloatingMenu(): boolean {
+    if (!this.#popover().open) return false;
+    markInstant(this.#content, true);
+    this.#content.querySelector<HTMLElement>('button[data-action="accept"]')?.focus();
+    return true;
+  }
+
   protected build(): void {
     setMarkup(this, `
       <ui-popover class="molat-suggestion-card">
@@ -91,6 +99,10 @@ export class MolatSuggestionCard extends EditorElement {
     // Pressing a button with a pointer keeps focus, and so the caret, in the text.
     this.#content.addEventListener("mousedown", (event) => event.preventDefault());
     this.#content.addEventListener("click", (event) => this.#onClick(event));
+    // Escape from inside the card gives the text focus back; the caret is untouched.
+    this.#content.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented && this.controller) focusText(this.controller);
+    });
     this.#popover().addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
       if (value || reason === "imperative") return;

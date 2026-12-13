@@ -277,6 +277,25 @@ describe("accepting and rejecting from the keyboard", () => {
     expect(textOf(controller, "p1")).toBe("Hello world!");
   });
 
+  test("Alt+F10 moves focus to the card's Accept button, and Escape there gives the text focus back", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    document.body.append(element);
+    const cardElement = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(cardElement);
+    const controller = setup(8);
+    element.controller = cardElement.controller = controller;
+    await settle();
+    expect(cardElement.suggestion).toBe("s1");
+    const surface = element.view!.dom;
+    const event = new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true, cancelable: true });
+    surface.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(cardButton("accept"));
+
+    cardButton("accept").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(surface.contains(document.activeElement)).toBe(true);
+  });
+
   test("with the caret in no suggestion, the keys are left alone", async () => {
     const { controller, press } = await inTextBox(2);
     expect(press("Enter", "Enter").defaultPrevented).toBe(false);
