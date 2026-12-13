@@ -18,6 +18,7 @@ import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { insertContentAt, readSlice } from "./insert-content.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -43,6 +44,8 @@ export interface CommandArgs {
   outdent: undefined;
   insertHardBreak: undefined;
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
+  /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
+  insertContent: { readonly blocks: readonly Block[] };
   selectAll: undefined;
   acceptSuggestion: { readonly suggestion: string };
   rejectSuggestion: { readonly suggestion: string };
@@ -1283,6 +1286,15 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   setCaret(d, { blockId: id, offset: 0 });
 }
 
+function insertContentCommand(d: Draft, args: Record<string, unknown>): void {
+  const slice = readSlice(args);
+  if (slice.blocks.length === 0) return;
+  if (d.selection?.kind === "blocks") replaceSelectedBlocks(d, d.selection.blockIds);
+  else deleteSelectionIfAny(d);
+  const point = requireCaret(d);
+  insertContentAt(d, slice, { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) });
+}
+
 /** In a cell or caption, selects its text first; when that is already selected, the whole document. */
 function selectAllCommand(d: Draft): void {
   const selection = d.selection;
@@ -1433,6 +1445,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,
   insertAtom: insertAtomCommand,
+  insertContent: insertContentCommand,
   selectAll: selectAllCommand,
   insertTable: (d, args) => {
     deleteSelectionIfAny(d);
