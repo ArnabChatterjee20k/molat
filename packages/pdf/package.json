@@ -1,0 +1,15 @@
+{
+  "name": "@molat/pdf",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PDF export for Molat documents: layout, embedded subset fonts, outline, links and tags. Runs in Node, Bun, workers and browsers.",
+  "exports": { ".": "./src/index.ts" },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/engine": "*"
+  },
+  "devDependencies": {
+    "pdfjs-dist": "^6.5.438"
+  }
+}

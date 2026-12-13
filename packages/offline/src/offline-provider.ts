@@ -7,6 +7,7 @@ import {
   ServerConnection,
   type ConnectionState,
   type ConnectionTiming,
+  type RateLimit,
   type TokenSource,
 } from "./connection.ts";
 import {
@@ -32,7 +33,18 @@ import { Leadership, maxReportedTabs, TabChannel, type SharedSyncState, type Tab
 export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "error";
 
 /**
- * - `read-only`: the server refused edits from this client; it stops reconnecting.
+ * - `read-only`: the server lowered this user's role and refused an edit. The provider stays connected read-only:
+ *   it keeps receiving updates, sends no edits, and keeps local edits as pending (they are not on the server).
+ * - `unauthorized`: the server revoked access (4401), and a fresh token was refused too. It no longer connects;
+ *   ask the user to sign in again, then open a new provider. Local edits stay in the local copy.
+ * - `invalid-token`: `token` returned a value with characters a WebSocket subprotocol can't carry (it must use RFC 7230
+ *   token characters; base64url and JWTs are fine). It no longer connects; fix the token source and open a new provider.
+ * - `refused`: the server closed with a code that means "don't retry" (4400-4499) and has no other rule here. It no
+ *   longer connects; local edits stay in the local copy, counted as pending.
+ * - `document-too-large`: the server refused an edit that would make the document too large (4413), or a message
+ *   over its size limit (1009), which an offline backlog sent in one message can be. It stops
+ *   reconnecting and keeps every edit in the local copy, counted as pending. Deleting content (here or in
+ *   another client) and then calling `reconnect()` may make room.
  * - `local-copy-unreadable`: the local copy was written with another encryption key (or none); nothing is written to it.
  * - `local-copy-cleared`: `clearLocalCopy` deleted the local copy (sign-out) while this provider had it open; nothing more is written.
  * - `storage-full`: the storage quota is used up even after compacting; edits are kept in memory and retried on the next one.
@@ -40,6 +52,10 @@ export type SyncStatus = "offline" | "connecting" | "syncing" | "synced" | "erro
  */
 export type SyncErrorCode =
   | "read-only"
+  | "unauthorized"
+  | "invalid-token"
+  | "refused"
+  | "document-too-large"
   | "local-copy-unreadable"
   | "local-copy-cleared"
   | "storage-full"
@@ -55,14 +71,17 @@ export interface OfflineProviderOptions {
   doc: Y.Doc;
   /** molat-server base URL (ws: or wss:). Leave out to keep the document local only. */
   url?: string;
-  /** Sent as `?token=`. A function is called before every connection attempt. Never logged. */
+  /**
+   * Sent as the `molat.token.<token>` subprotocol, so it must use RFC 7230 token characters (base64url and JWTs
+   * do). A function is called before every connection attempt. Never logged.
+   */
   token?: TokenSource;
   /** Presence for this tab. Created for the doc when left out. */
   awareness?: awarenessProtocol.Awareness;
   /** AES-GCM key (e.g. derived from the session) to encrypt the local copy with. */
   encryptionKey?: CryptoKey | null;
   databaseName?: string;
-  /** Merge the stored updates into one snapshot after this many. Default 200. */
+  /** Compact the stored updates after this many new ones since the last compaction. Default 200. */
   compactAfterUpdates?: number;
   /** Also merge them after this long without a write. Default 10 s. */
   compactWhenIdleMs?: number;
@@ -77,6 +96,8 @@ const defaultTiming: ConnectionTiming & { leaderLeaseMs: number } = {
   heartbeatIntervalMs: 15_000,
   replyTimeoutMs: 10_000,
   confirmDelayMs: 100,
+  authorizationRetryWindowMs: 60_000,
+  rateLimitDelayMs: 5_000,
   leaderLeaseMs: 3_000,
 };
 
@@ -113,6 +134,8 @@ export class OfflineProvider {
   /** Writes to the store, one at a time. */
   private writes: Promise<void>;
   private recordCount = 0;
+  /** Records left by the last compaction: a large document compacts into several, each under the record limit. */
+  private recordsAfterCompaction = 0;
   /** A write failed, so the store lacks something `doc` has; the next write stores the whole state. */
   private isLocalCopyBehind = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -140,6 +163,8 @@ export class OfflineProvider {
   /** Called on every confirmation and connection change while `destroy` waits for the server. */
   private readonly confirmationWaiters = new Set<() => void>();
   private closing: Promise<void> | null = null;
+  /** The server's last rate limit, as stored; a new connection waits it out. */
+  private rateLimit: RateLimit | null = null;
   /** Stored uncounted edits seen on load and not folded in by a save yet; counted as pending meanwhile. */
   private unfoldedUncounted = 0;
   private isDestroyed = false;
@@ -202,7 +227,7 @@ export class OfflineProvider {
   get pendingChanges(): number {
     if (this.leadership.isLeader) {
       const counted = Math.max(0, this.progress.editCount - this.progress.confirmedCount);
-      return counted + this.editsWhileTakingOver + this.unfoldedUncounted;
+      return Math.min(Number.MAX_SAFE_INTEGER, counted + this.editsWhileTakingOver + this.unfoldedUncounted);
     }
     const unseenOwnEdits = Math.max(0, this.ownEditCount - this.ownEditsAppliedByLeader);
     return (this.sharedState?.pendingChanges ?? 0) + unseenOwnEdits;
@@ -216,7 +241,16 @@ export class OfflineProvider {
 
   get error(): SyncError | null {
     if (this.localError) return this.localError;
-    if (this.connectionState === "refused") return { code: "read-only", message: "the server does not accept edits from this client" };
+    const state = this.connectionState;
+    if (state === "unauthorized") return { code: "unauthorized", message: "the server no longer accepts this user; sign in again" };
+    if (state === "invalid-token") {
+      return { code: "invalid-token", message: "the token has characters a WebSocket subprotocol can't carry; use base64url" };
+    }
+    if (state === "too-large") {
+      return { code: "document-too-large", message: "the server refused an edit that would make the document too large" };
+    }
+    if (this.isServerReadOnly) return { code: "read-only", message: "the server does not accept edits from this client" };
+    if (state === "refused") return { code: "refused", message: "the server refused this client and asked it not to retry" };
     return null;
   }
 
@@ -229,6 +263,16 @@ export class OfflineProvider {
   onChange(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
+  }
+
+  /**
+   * Connects again after the server refused an edit as too large (`document-too-large`), e.g. once content
+   * was deleted. Works from any tab: the tab that owns the connection retries it. No-op in other states.
+   */
+  reconnect(): void {
+    if (this.closing) return;
+    if (this.isLeading) this.connection?.retry();
+    else this.channel?.post({ type: "reconnect" });
   }
 
   /**
@@ -276,6 +320,13 @@ export class OfflineProvider {
     this.listeners.clear();
   }
 
+  /** The connection is read-only (the server lowered this user's role), as the leader knows it. */
+  private get isServerReadOnly(): boolean {
+    if (this.isLeading) return this.connection?.isReadOnly ?? false;
+    if (this.leadership.isLeader) return false;
+    return this.sharedState?.isReadOnly ?? false;
+  }
+
   private get connectionState(): ConnectionState | null {
     if (this.isLeading) return this.connection?.currentState ?? null;
     if (this.leadership.isLeader) return null;
@@ -300,7 +351,7 @@ export class OfflineProvider {
       this.isLoadedFromStore = true;
       // Content the app put in the doc before attaching never passed through an update event.
       if (hadContent) this.persist(Y.encodeStateAsUpdate(this.doc));
-      if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+      if (this.isCompactionDue) await this.compact();
     } catch (error) {
       this.closeStore();
       if (error instanceof LocalStoreError && error.code === "unreadable") {
@@ -313,8 +364,9 @@ export class OfflineProvider {
 
   private async loadFromStore(): Promise<void> {
     if (!this.store) return;
-    const { updates, progress, uncountedEdits } = await this.store.load();
+    const { updates, progress, uncountedEdits, rateLimit } = await this.store.load();
     if (this.isDestroyed) return;
+    this.rateLimit = rateLimit;
     this.recordCount = updates.length;
     this.progress = progress;
     this.unfoldedUncounted = uncountedEdits;
@@ -339,7 +391,7 @@ export class OfflineProvider {
     if (this.leadership.isLeader && !this.isLeading) {
       this.editsWhileTakingOver += 1;
     } else if (this.isLeading) {
-      this.progress.editCount += 1;
+      this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + 1);
       this.connection?.sendUpdate(update);
       this.scheduleProgressSave();
       this.scheduleStateBroadcast();
@@ -405,6 +457,9 @@ export class OfflineProvider {
       case "sync-state-request":
         if (this.isLeading) this.broadcastState();
         break;
+      case "reconnect":
+        if (this.isLeading) this.connection?.retry();
+        break;
     }
   }
 
@@ -432,11 +487,23 @@ export class OfflineProvider {
       try {
         await this.loadFromStore();
       } catch {
-        // Already loaded once; keep what we have.
+        // Already loaded once; keep the document as it is, but take the counts as stored now: the stale
+        // ones would be saved over what other leaders stored since.
+        try {
+          const stored = await this.store?.readProgress();
+          if (stored) {
+            this.progress = stored.progress;
+            this.unfoldedUncounted = stored.uncountedEdits;
+            this.rateLimit = stored.rateLimit;
+          }
+        } catch {
+          // Storage is failing altogether: count nothing as unfolded; the save will fold what is stored.
+          this.unfoldedUncounted = 0;
+        }
       }
     }
     if (this.isDestroyed || !this.leadership.isLeader) return;
-    this.progress.editCount += this.editsWhileTakingOver;
+    this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + this.editsWhileTakingOver);
     this.editsWhileTakingOver = 0;
     this.isLeading = true;
     const { url, token } = this.options;
@@ -454,6 +521,8 @@ export class OfflineProvider {
         editCount: () => this.progress.editCount,
         localAwarenessClients: () => [this.awareness.clientID, ...this.tabClients],
         onConfirmed: (editCount) => this.onConfirmed(editCount),
+        rateLimit: this.rateLimit,
+        onRateLimited: (rateLimit) => this.onRateLimited(rateLimit),
         onState: () => this.onConnectionState(),
         onRemoteAwareness: (update) => this.channel?.post({ type: "awareness", update, isFromTab: false }),
       });
@@ -488,12 +557,14 @@ export class OfflineProvider {
     let followerTarget: number | null = null;
     const isConfirmed = (): boolean => {
       if (this.isLeading) {
+        // Read-only, nothing is sent, so nothing can be confirmed: don't wait.
+        if (this.connection?.isReadOnly) return true;
         return !isConnected(this.connection?.currentState) || this.progress.confirmedCount >= leaderTarget;
       }
       // Taking over, or no leader heard: nobody can confirm; closing records this tab's edits as uncounted.
       if (this.leadership.isLeader) return true;
       const leader = this.sharedState;
-      if (ownTarget === 0 || !leader || !isConnected(leader.connection)) return true;
+      if (ownTarget === 0 || !leader || leader.isReadOnly || !isConnected(leader.connection)) return true;
       if (this.ownEditsAppliedByLeader < ownTarget) return false;
       followerTarget ??= leader.editCount;
       return leader.confirmedCount >= followerTarget;
@@ -555,6 +626,12 @@ export class OfflineProvider {
     this.wakeConfirmationWaiters();
   }
 
+  private onRateLimited(rateLimit: RateLimit): void {
+    this.rateLimit = rateLimit;
+    const store = this.store;
+    if (store) this.writes = this.writes.then(() => store.saveRateLimit(rateLimit)).catch(() => {});
+  }
+
   private broadcastState(): void {
     if (!this.isLeading || !this.channel) return;
     this.channel.post({
@@ -563,6 +640,7 @@ export class OfflineProvider {
         connection: this.connection?.currentState ?? "closed",
         pendingChanges: this.pendingChanges,
         lastSyncedAt: this.lastSyncedAt,
+        isReadOnly: this.connection?.isReadOnly ?? false,
         editCount: this.progress.editCount,
         confirmedCount: this.progress.confirmedCount,
         appliedEdits: this.appliedEditsReport(),
@@ -586,7 +664,7 @@ export class OfflineProvider {
       await this.recoverFromWriteFailure(store, error);
       return;
     }
-    if (this.recordCount >= this.compactAfterUpdates) await this.compact();
+    if (this.isCompactionDue) await this.compact();
     else this.scheduleIdleCompaction();
   }
 
@@ -617,6 +695,7 @@ export class OfflineProvider {
       return false;
     }
     this.recordCount = 1;
+    this.recordsAfterCompaction = 1;
     this.isLocalCopyBehind = false;
     this.wholeStateFailures = 0;
     this.clearStorageError();
@@ -645,6 +724,7 @@ export class OfflineProvider {
     try {
       await this.store.compact();
       this.recordCount = await this.store.recordCount();
+      this.recordsAfterCompaction = this.recordCount;
     } catch (error) {
       if (error instanceof LocalStoreError && error.code === "cleared") this.onLocalCopyCleared();
       // Otherwise the records are untouched; the next compaction tries again.
@@ -684,10 +764,15 @@ export class OfflineProvider {
   private scheduleIdleCompaction(): void {
     clearTimeout(this.idleTimer);
     if (this.isDestroyed) return;
-    if (this.recordCount <= 1) return;
+    if (this.recordCount <= Math.max(1, this.recordsAfterCompaction)) return;
     this.idleTimer = setTimeout(() => {
       this.writes = this.writes.then(() => this.compact());
     }, this.options.compactWhenIdleMs ?? 10_000);
+  }
+
+  /** `compactAfterUpdates` records were added since the last compaction (or since loading). */
+  private get isCompactionDue(): boolean {
+    return this.recordCount - this.recordsAfterCompaction >= this.compactAfterUpdates;
   }
 
   private get compactAfterUpdates(): number {
@@ -707,13 +792,25 @@ export class OfflineProvider {
     this.progressTimer = undefined;
     const store = this.store;
     if (!store) return;
-    const progress = { ...this.progress };
     this.writes = this.writes
       .then(async () => {
-        const folded = await store.saveProgress(progress);
+        // Taken when the save runs, not when it was queued: an earlier queued save may have folded
+        // uncounted edits into the count since, and an older snapshot would store a count too low.
+        const folded = await store.saveProgress({ ...this.progress });
         if (folded === 0) return;
+        // No longer stored as uncounted, not counted here yet: still pending while their bytes are read.
+        this.unfoldedUncounted = Math.max(this.unfoldedUncounted, folded);
+        this.emitChange();
+        // The tab that stored them may never have reached this one (it closed mid-broadcast, or ran another
+        // build): count them only once their stored bytes are in `doc` and sent, so a confirmation covers them.
+        if (!(await this.applyStoredEdits(store))) {
+          // Unreadable now: leave them uncounted, so nothing claims them confirmed; a later save tries again.
+          await store.addUncountedEdits(folded);
+          return;
+        }
         // Now part of the stored count; count them here instead, and have the server confirm them.
-        this.progress.editCount += folded;
+        // Capped as the store caps it: a count past a safe integer would be refused by every follower.
+        this.progress.editCount = Math.min(Number.MAX_SAFE_INTEGER, this.progress.editCount + folded);
         this.unfoldedUncounted = Math.max(0, this.unfoldedUncounted - folded);
         if (!this.isLeading) return;
         this.connection?.scheduleConfirmation();
@@ -722,6 +819,37 @@ export class OfflineProvider {
       })
       .catch(() => {});
     await this.writes;
+  }
+
+  /**
+   * Applies every stored update `doc` lacks, and sends what it adds to the server and the other tabs.
+   * False when the stored updates can't be read.
+   */
+  private async applyStoredEdits(store: LocalStore): Promise<boolean> {
+    let updates: Uint8Array[];
+    try {
+      updates = await store.loadUpdates();
+    } catch {
+      return false;
+    }
+    if (this.isDestroyed || updates.length === 0) return true;
+    this.recordCount = updates.length;
+    let added: Uint8Array | null = null;
+    const capture = (update: Uint8Array, origin: unknown) => {
+      if (origin === storeOrigin) added = update;
+    };
+    this.doc.on("update", capture);
+    try {
+      Y.applyUpdate(this.doc, Y.mergeUpdates(updates), storeOrigin);
+    } finally {
+      this.doc.off("update", capture);
+    }
+    if (added) {
+      // Sent before the count grows, so the confirmation that covers these edits is asked for after them.
+      this.connection?.sendUpdate(added);
+      this.channel?.post({ type: "update", update: added, isEdit: false });
+    }
+    return true;
   }
 
   private watchNetwork(): void {

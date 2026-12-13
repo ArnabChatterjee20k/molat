@@ -99,12 +99,14 @@ Without step 2, a client whose cursor is past the restored rows would never fetc
 
 ## Molat's own server
 
-The `@molat/backend-molat` adapter (coming later in #104) maps this contract onto molat-server's WebSocket protocol:
+`@molat/backend-molat` maps this contract onto molat-server's WebSocket protocol, with one connection per open document shared by its update and presence channels:
 
-- the cursor is the encoded state vector of everything delivered;
-- `loadSince` is a sync-step-1 / step-2 exchange;
-- `send` is acknowledged by the server's answer to the next sync step 1;
-- compaction happens on the server, so the adapter leaves `compact` out.
-- it states `maxUpdateBytes` as the server's message cap (`MOLAT_MAX_MESSAGE_BYTES`, 1 MiB by default) minus the sync message framing, and reports close code 1009 as `too-large`.
+- the token is offered as the `molat.token.<token>` subprotocol, next to `molat`, never in the URL;
+- the cursor is the document id plus the state vector of everything `loadSince` returned. On each connect the server sends its own state vector. A cursor ahead of it names updates the server no longer has (after a restore, or after losing acknowledged updates), so `loadSince` rejects it with `invalid` and the editor runs restore recovery;
+- `loadSince` is a sync step 1 / step 2 exchange;
+- `send` is one sync update message, acknowledged by the server's answer to the step 1 that follows it. The adapter never merges sends, and never answers the server's step 1 with a merged diff;
+- compaction happens on the server, so the adapter leaves `compact` out;
+- it states `maxUpdateBytes` as the server's message cap (`MOLAT_MAX_MESSAGE_BYTES`, 1 MiB by default) minus 7 bytes of sync framing. It refuses a bigger update before sending it, and reports close code 1009 as `too-large`, 4401 as `unauthorized` and 4403 as `forbidden`;
+- presence peers carry the actor molat-server stamped from its own check of the token, so they are verified.
 
-**Known gap:** today molat-server answers once an update is applied in memory, and writes it to Postgres shortly after (within `MOLAT_FLUSH_INTERVAL_MS`, 200 ms by default). Until issue #106 is fixed, a server crash in that window can lose an update the client was told was saved. The contract keeps the strict meaning of "saved"; the server is being changed to meet it.
+**Durability:** molat-server answers a step 1 from a client that has sent updates only once those updates are stored in Postgres (a reply to a client that has sent nothing since it connected, or whose updates are all stored, is immediate; a client that sends any update message, even an empty step 2, may wait one write while other editors' updates are stored). An update that depends on content the server doesn't have yet (a gap or a missing dependency) is stored as sent, and confirmed once stored. A confirmation can take one store write longer than a reply from memory, and a client that leaves more than 1024 earlier requests unanswered while its edits wait for storage is closed with 4429.

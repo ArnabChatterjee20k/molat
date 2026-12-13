@@ -8,9 +8,17 @@ import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, type Metrics } from "./metrics.ts";
+import { restoreContent } from "./restore.ts";
 
 /** Message types on the wire: a varUint tag, then the y-protocols payload. */
-export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
+/**
+ * Message types. `saved` is Molat's own, sent only to clients that offer the `molat.saved` subprotocol: a varuint
+ * count of this connection's sync update messages (step 2 or update) that are now stored durably.
+ */
+export const messageType = { sync: 0, awareness: 1, queryAwareness: 3, saved: 100 } as const;
+
+/** The subprotocol a client offers to receive `saved` messages. */
+export const savedSubprotocol = "molat.saved";
 
 /**
  * WebSocket close codes the server uses, besides the standard ones. 4400–4499: don't retry without a change (a new
@@ -37,7 +45,6 @@ export const closeReason = {
   unknownSyncType: "unknown sync type",
   binaryMessagesOnly: "binary messages only",
   tooManyPresenceIds: "too many presence ids",
-  stateVectorTooLong: "state vector too long",
   authorizationExpired: "authorization expired",
   authorizationRevoked: "authorization revoked",
   readOnly: "read only",
@@ -47,6 +54,7 @@ export const closeReason = {
   tooManyBytes: "too many bytes",
   tooManyConnections: "too many connections",
   tooManyMessagesBeforeSync: "too many messages before sync",
+  tooManyRequestsWaitingForStorage: "too many requests waiting for storage",
   documentUnavailable: "document unavailable",
   serverRestarting: "server restarting",
 } as const;
@@ -55,6 +63,8 @@ export type CloseReason = (typeof closeReason)[keyof typeof closeReason];
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
+/** Origin of the update a restore makes. */
+const restoreOrigin = Symbol("restore");
 /** Presence client ids one connection may hold. y-protocols uses one per Y.Doc, so a few is plenty. */
 const maxPresenceIdsPerConnection = 4;
 /** Presence client ids a room remembers per actor after their connections leave. */
@@ -79,16 +89,53 @@ const maxRecentClients = 1024;
 const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
 const maxCloseRetryDelayMs = 5_000;
+/**
+ * Most earlier requests one held request may have replaced. A replaced request costs only a counter, and an empty step 2
+ * when it is released, so this is large enough for a client that sends one every 100 ms through a long stall.
+ */
+const maxReplacedRepliesPerPeer = 1024;
+/** Default for `RoomOptions.maxHeldReplies`. */
+const defaultMaxHeldReplies = 4096;
+/** Longest list of saved counts a peer may wait on; past it the newest count absorbs the last entry. */
+const maxPendingCounts = 256;
+
+/** True when two buffers (or two absent buffers) hold the same bytes. */
+function sameBytes(a: Uint8Array | null, b: Uint8Array | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
 
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
 export interface Peer {
   readonly authorization: Authorization;
   send(message: Uint8Array): void;
   close(code: number, reason: string): void;
+  /** True when the client asked for `saved` messages. */
+  readonly wantsSavedCount?: boolean;
   /** Takes one sync reply that must be computed from the document. False answers with the full state. Unlimited when absent. */
   takeSyncComputation?(): boolean;
   /** Takes the bytes of a reply to this peer's request. False refuses it. Unlimited when absent. */
   takeReplyBytes?(bytes: number): boolean;
+}
+
+/** What durability a room owes one peer: a held sync request, and the saved counts it asked for. */
+interface PeerProgress {
+  /** The room's update sequence number once this peer's latest update message was applied. */
+  lastSeq: number;
+  /** Sync update messages received from this peer. */
+  received: number;
+  /** The last count sent in a `saved` message. */
+  savedCount: number;
+  /**
+   * The peer's latest sync step 1, held until every update the peer sent before it (up to `seq`) is stored; at most
+   * one per peer. `replaced` earlier requests it replaced each get an empty step 2, sent only when it is answered,
+   * so no step 2 reaches the peer before what it confirms is stored.
+   */
+  held?: { stateVector: Uint8Array; seq: number; replaced: number };
+  /** Counts to report, each once the saved sequence reaches its `seq`. Only for peers that want them. */
+  counts: { seq: number; count: number }[];
 }
 
 export interface RoomOptions {
@@ -102,6 +149,10 @@ export interface RoomOptions {
   syncRequestRate?: Rate;
   /** Shortest time between two encodes of the whole document for sync replies; requests in between wait. Default 250 ms. */
   encodeIntervalMs?: number;
+  /** Also write one once the last is this old and updates have come since, so restore points keep up with edits. */
+  snapshotIntervalMs?: number;
+  /** Most peers the room holds a sync request for while their edits are stored. Default 4096. */
+  maxHeldReplies?: number;
 }
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
@@ -120,12 +171,25 @@ export class Room {
   private readonly actorPresenceIds = new Map<string, Set<number>>();
   /** The connection currently sending each presence client id. */
   private readonly presencePeers = new Map<number, Peer>();
-  private pendingUpdates: Uint8Array[] = [];
+  /** Updates not yet stored, each with the lowest sequence number it holds. */
+  private pendingUpdates: { update: Uint8Array; seq: number }[] = [];
+  /** Sequence number of the latest update applied from a client; 0 before any. */
+  private updateSeq = 0;
+  /** Every update up to this sequence number is stored durably. */
+  private savedSeq = 0;
+  /** The lowest sequence number in each batch being written. */
+  private readonly writing = new Set<number>();
+  private readonly progress = new Map<Peer, PeerProgress>();
+  /** Sync requests held across peers while their edits are stored, replaced ones included. */
+  private heldReplies = 0;
+  private isFlushRequested = false;
   private flushTimer: NodeJS.Timeout | undefined;
   /** Store writes for this document, run one at a time. */
   private storeQueue: Promise<void> = Promise.resolve();
   private updatesSinceSnapshot: number;
   private snapshotVersion: number | null;
+  /** When the last snapshot was written, or the document loaded. */
+  private snapshotAt = Date.now();
   private isClosed = false;
   private closing: Promise<void> | undefined;
   private closeDeadline = Number.POSITIVE_INFINITY;
@@ -217,6 +281,7 @@ export class Room {
   join(peer: Peer): void {
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     this.peers.set(peer, new Set());
+    this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, counts: [] });
     const sync = encoding.createEncoder();
     encoding.writeVarUint(sync, messageType.sync);
     syncProtocol.writeSyncStep1(sync, this.doc);
@@ -230,6 +295,9 @@ export class Room {
     const clientIds = this.peers.get(peer);
     if (!clientIds) return;
     this.peers.delete(peer);
+    const held = this.progress.get(peer)?.held;
+    if (held) this.heldReplies -= 1;
+    this.progress.delete(peer);
     for (const id of clientIds) if (this.presencePeers.get(id) === peer) this.presencePeers.delete(id);
     if (clientIds.size > 0) awarenessProtocol.removeAwarenessStates(this.awareness, [...clientIds], null);
   }
@@ -256,20 +324,44 @@ export class Room {
     if (this.pendingUpdates.length === 0) return this.storeQueue;
     const updates = this.pendingUpdates;
     this.pendingUpdates = [];
-    const batch = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
+    const batch = updates.length === 1 ? updates[0]!.update : Y.mergeUpdates(updates.map((pending) => pending.update));
+    const seq = Math.min(...updates.map((pending) => pending.seq));
+    this.writing.add(seq);
     try {
       await this.enqueue(() => this.store.appendUpdate(this.documentId, batch));
     } catch (error) {
       // Keep the batch so the next flush retries it; clients still hold the edits too.
-      this.pendingUpdates.unshift(batch);
+      this.writing.delete(seq);
+      this.pendingUpdates.unshift({ update: batch, seq });
       this.metrics.persistFailures += 1;
       logEvent("error", "update.persist_failed", { documentId: this.documentId, error });
       if (!this.isClosed) this.scheduleFlush();
       throw error;
     }
+    this.writing.delete(seq);
     this.metrics.updatesPersisted += 1;
+    this.advanceSaved();
     this.updatesSinceSnapshot += 1;
-    if (this.updatesSinceSnapshot >= this.options.compactAfterUpdates && Date.now() >= this.compactRetryAt) await this.compact();
+    const isSnapshotDue =
+      this.updatesSinceSnapshot >= this.options.compactAfterUpdates ||
+      (this.options.snapshotIntervalMs !== undefined && Date.now() - this.snapshotAt >= this.options.snapshotIntervalMs);
+    if (isSnapshotDue && Date.now() >= this.compactRetryAt) await this.compact();
+  }
+
+  /**
+   * Brings the document back to `state`'s content (a restore point) in one ordinary update: peers receive it like
+   * any edit, and it is saved like one. Resolves once it is stored.
+   */
+  async restore(state: Uint8Array): Promise<void> {
+    if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
+    const target = new Y.Doc();
+    try {
+      Y.applyUpdate(target, state);
+      restoreContent(this.doc, target, restoreOrigin);
+    } finally {
+      target.destroy();
+    }
+    await this.flush();
   }
 
   /**
@@ -320,12 +412,43 @@ export class Room {
 
   private receiveSync(peer: Peer, decoder: decoding.Decoder): void {
     const syncType = decoding.readVarUint(decoder);
+    const progress = this.progress.get(peer)!;
     if (syncType === syncProtocol.messageYjsSyncStep1) return this.receiveStepOne(peer, decoding.readVarUint8Array(decoder));
     if (syncType !== syncProtocol.messageYjsSyncStep2 && syncType !== syncProtocol.messageYjsUpdate) {
       this.refuse(peer, "unknown-sync-type", closeCode.malformedMessage, closeReason.unknownSyncType);
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
+    const store = this.doc.store;
+    // Yjs replaces these buffers when the kept-aside content changes and never edits them in place.
+    const pendingStructsBefore = store.pendingStructs?.update ?? null;
+    const pendingDeletesBefore = store.pendingDs;
+    this.applyFrom(peer, update);
+    // A message that was refused or threw is not counted: only a message the room applied can be confirmed.
+    if (!this.peers.has(peer)) return;
+    progress.received += 1;
+    // Yjs keeps an update with a gap or a missing dependency aside and fires no update event for it, so nothing would
+    // store it. Queue the message itself: it is replayed in order when the room loads, and until it is stored this
+    // peer's confirmations wait like for any other update. A message that changes what is kept aside is such a message.
+    if (
+      (store.pendingStructs !== null || store.pendingDs !== null) &&
+      !(sameBytes(pendingStructsBefore, store.pendingStructs?.update ?? null) && sameBytes(pendingDeletesBefore, store.pendingDs))
+    ) this.queueForStorage(update);
+    progress.lastSeq = this.updateSeq;
+    if (peer.wantsSavedCount) {
+      const last = progress.counts.at(-1);
+      // Messages that changed nothing new share an entry, which keeps the list as short as the unsaved updates.
+      if (last && (last.seq === progress.lastSeq || progress.counts.length >= maxPendingCounts)) {
+        last.seq = progress.lastSeq;
+        last.count = progress.received;
+      } else progress.counts.push({ seq: progress.lastSeq, count: progress.received });
+      if (progress.lastSeq <= this.savedSeq) this.release(peer, progress);
+      else this.requestFlush();
+    }
+  }
+
+  /** Applies a peer's update, or refuses it when the peer may only read and it would change the document. */
+  private applyFrom(peer: Peer, update: Uint8Array): void {
     if (!canEdit(peer.authorization.access)) {
       // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
       // refuse only an update that would change the document.
@@ -466,16 +589,23 @@ export class Room {
    * `encodeIntervalMs`, and every waiting request is answered from it. A peer's replies keep their order.
    */
   private receiveStepOne(peer: Peer, stateVector: Uint8Array): void {
-    // A client knows at most the document's clients and a few of its own, so a longer vector is refused before it is
-    // decoded: decoding and keeping it is the only cost a request has that its size doesn't already pay for.
-    if (decoding.readVarUint(decoding.createDecoder(stateVector)) > this.doc.store.clients.size + stateVectorSlack) {
-      this.refuse(peer, "state-vector-too-long", closeCode.malformedMessage, closeReason.stateVectorTooLong);
-      return;
-    }
-    // Decoded on arrival, so a malformed vector is refused here and never reaches the encode timer; the length check
-    // above bounds the cost.
+    // A client knows at most the document's clients plus a few of its own, so only that many entries are read; the
+    // rest are treated as unknown and the reply is a little larger, never wrong. A client with many past sessions
+    // sends such a vector on connect, before it has uploaded anything, so it is never closed for it.
+    // A malformed vector throws here, before it reaches the encode timer, and the connection is refused as malformed.
+    stateVector = limitStateVector(stateVector, this.doc.store.clients.size + stateVectorSlack);
+    // Read here, before the request is held or replaces another, so a malformed vector is refused at once.
     const target = Y.decodeStateVector(stateVector);
-    const waiting = this.waiters.get(peer);
+    const progress = this.progress.get(peer);
+    // A step 2 tells the client its edits are saved, so a request from a peer with updates still unsaved (or one
+    // already held, which this one replaces) waits for the store, with everything it replaced; the whole reply is
+    // sent then, logged updates first and the step 2 last. A peer with nothing unsaved (a new or read-only client) is answered at once.
+    if (progress && (progress.held || progress.lastSeq > this.savedSeq)) return this.hold(peer, progress, stateVector);
+    this.answerStepOne(peer, stateVector, this.waiters.get(peer), target);
+  }
+
+  /** Answers a request, or queues it for the next encode. `waiting` is the peer's queued earlier request, which this one replaces. */
+  private answerStepOne(peer: Peer, stateVector: Uint8Array, waiting: SyncWaiter | undefined, target = Y.decodeStateVector(stateVector)): void {
     if (waiting) {
       // The client needs only the answer to its latest request; the one it replaces gets an empty reply, sent first.
       waiting.stateVector = stateVector.slice();
@@ -486,6 +616,24 @@ export class Room {
     if (this.isKept(want)) return void this.answer(peer, want, target);
     this.waiters.set(peer, { peer, stateVector: stateVector.slice(), replaced: 0 });
     this.scheduleEncode();
+  }
+
+  /** Holds the peer's latest request until its updates so far are stored; refuses a peer or room over its limit. */
+  private hold(peer: Peer, progress: PeerProgress, stateVector: Uint8Array): void {
+    // An earlier request still waiting for the encode is replaced like a held one: its empty reply must wait too.
+    const waiting = this.waiters.get(peer);
+    if (waiting) this.waiters.delete(peer);
+    const replaced = (progress.held ? 1 + progress.held.replaced : 0) + (waiting ? 1 + waiting.replaced : 0);
+    const maxHeld = this.options.maxHeldReplies ?? defaultMaxHeldReplies;
+    // Only a request actually held counts against the room (one per peer); replaced ones are a counter, bounded per peer.
+    if (replaced > maxReplacedRepliesPerPeer || (!progress.held && this.heldReplies + 1 > maxHeld)) {
+      countLimitHit(this.metrics, "held-replies");
+      this.refuse(peer, "rate-limited", closeCode.rateLimited, closeReason.tooManyRequestsWaitingForStorage);
+      return;
+    }
+    if (!progress.held) this.heldReplies += 1;
+    progress.held = { stateVector: stateVector.slice(), seq: progress.lastSeq, replaced };
+    this.requestFlush();
   }
 
   /** What a reply to `target` needs, before budgets. */
@@ -512,18 +660,20 @@ export class Room {
     return want === "full" ? this.fullState !== undefined : want === "in-sync" ? this.inSyncFrame !== undefined : false;
   }
 
-  /** Sends a kept reply: its frame, then the logged updates the client may lack. Returns false if the peer was closed. */
+  /**
+   * Sends a kept reply: the logged updates the client may lack, then the frame, so the sync step 2 is the last message
+   * of the reply and a client that treats it as "in sync" (y-websocket's `synced`, a request/response adapter) has
+   * everything by then. Returns false if the peer was closed.
+   */
   private answer(peer: Peer, want: SyncWant, target: Map<number, number>): boolean {
     if (want === "full") {
       const { frame, logIndex } = this.fullState!;
-      if (!this.reply(peer, frame)) return false;
       for (const recent of this.log.slice(logIndex - this.logStart)) if (!this.reply(peer, recent.message)) return false;
-      return true;
+      return this.reply(peer, frame);
     }
-    if (!this.reply(peer, this.inSyncFrame!)) return false;
     // Whole updates, not a diff: a client ignores what it already has, and nothing is merged or copied per request.
     for (const recent of this.log) if (!isAtLeast(target, recent.ends) && !this.reply(peer, recent.message)) return false;
-    return true;
+    return this.reply(peer, this.inSyncFrame!);
   }
 
   private scheduleEncode(): void {
@@ -618,8 +768,56 @@ export class Room {
     if (origin === fromStore) return;
     this.metrics.updatesReceived += 1;
     this.metrics.updateBytesReceived += update.byteLength;
-    this.pendingUpdates.push(update);
+    this.queueForStorage(update);
+  }
+
+  /** Numbers an update and queues it for the next write. */
+  private queueForStorage(update: Uint8Array): void {
+    this.updateSeq += 1;
+    this.pendingUpdates.push({ update, seq: this.updateSeq });
     this.scheduleFlush();
+  }
+
+  /** Writes pending updates on the next turn of the event loop, so peers waiting in the same turn share one write. */
+  private requestFlush(): void {
+    if (this.isFlushRequested || this.isClosed) return;
+    this.isFlushRequested = true;
+    setImmediate(() => {
+      this.isFlushRequested = false;
+      this.flush().catch(() => {});
+    });
+  }
+
+  /** Moves the saved sequence number past every update stored, and sends what peers were waiting for. */
+  private advanceSaved(): void {
+    let lowestUnsaved = Number.POSITIVE_INFINITY;
+    for (const pending of this.pendingUpdates) lowestUnsaved = Math.min(lowestUnsaved, pending.seq);
+    for (const seq of this.writing) lowestUnsaved = Math.min(lowestUnsaved, seq);
+    const saved = lowestUnsaved === Number.POSITIVE_INFINITY ? this.updateSeq : lowestUnsaved - 1;
+    if (saved <= this.savedSeq) return;
+    this.savedSeq = saved;
+    for (const [peer, progress] of this.progress) this.release(peer, progress);
+  }
+
+  private release(peer: Peer, progress: PeerProgress): void {
+    const held = progress.held;
+    if (held && held.seq <= this.savedSeq) {
+      progress.held = undefined;
+      this.heldReplies -= 1;
+      // Replies to the replaced requests come first, as they do for requests that never waited, then the latest one's.
+      let isOpen = true;
+      for (let i = 0; i < held.replaced && isOpen; i++) isOpen = this.reply(peer, emptyStepTwo);
+      if (!isOpen) return;
+      this.answerStepOne(peer, held.stateVector, undefined);
+    }
+    let count = progress.savedCount;
+    while (progress.counts.length > 0 && progress.counts[0]!.seq <= this.savedSeq) count = progress.counts.shift()!.count;
+    if (count === progress.savedCount) return;
+    progress.savedCount = count;
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.saved);
+    encoding.writeVarUint(encoder, count);
+    peer.send(encoding.toUint8Array(encoder));
   }
 
   private syncUpdateMessage(update: Uint8Array): Uint8Array {
@@ -667,6 +865,7 @@ export class Room {
         const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion);
         this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
+        this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
         Y.applyUpdate(this.doc, snapshot.state, fromStore);
       });
@@ -729,7 +928,7 @@ interface SyncWaiter {
 /** A sync step 2 carrying an empty update: the answer to a request a newer one replaced. */
 const emptyStepTwo = syncMessage(syncProtocol.messageYjsSyncStep2, new Uint8Array([0, 0]));
 
-/** How many clients a state vector may name beyond the document's own: the client itself, and a few it hasn't sent yet. */
+/** How many clients beyond the document's own a state vector is read for: the client itself, and a few it hasn't sent yet. */
 const stateVectorSlack = 64;
 
 /** A sync message of `syncType` (step 2 or update) carrying `update`, framed once. */
@@ -890,4 +1089,21 @@ function isNestingWithin(text: string, max: number): boolean {
     }
   }
   return true;
+}
+
+/**
+ * The first `limit` entries of an encoded state vector, re-encoded; the work is bounded by `limit`, not by the
+ * vector's length. Throws on a malformed vector. A vector within the limit is returned as it is.
+ */
+function limitStateVector(stateVector: Uint8Array, limit: number): Uint8Array {
+  const decoder = decoding.createDecoder(stateVector);
+  const count = decoding.readVarUint(decoder);
+  if (count <= limit) return stateVector;
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, limit);
+  for (let entry = 0; entry < limit; entry++) {
+    encoding.writeVarUint(encoder, decoding.readVarUint(decoder));
+    encoding.writeVarUint(encoder, decoding.readVarUint(decoder));
+  }
+  return encoding.toUint8Array(encoder);
 }

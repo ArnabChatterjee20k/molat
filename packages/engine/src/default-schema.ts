@@ -1,4 +1,5 @@
 import { createSchema } from "./create-schema.ts";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, reviewMarkSpecs } from "./review.ts";
 import type { AttrSpec, SchemaSpec } from "./schema.ts";
 
 const isString = (value: unknown): boolean => typeof value === "string";
@@ -11,7 +12,15 @@ const optionalString: AttrSpec = { default: null, validate: isStringOrNull };
 // content over one URL; readers, writers and renderers check them with isSafeLinkUrl and
 // isSafeImageUrl before they follow or show one.
 
-const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image"];
+const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table"];
+const isPositiveInteger = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
+const flag: AttrSpec = { default: false, validate: (value) => typeof value === "boolean" };
+// A cell names the table_column it starts in; its place in the row follows that column (see tableGrid).
+const cellAttrs: Record<string, AttrSpec> = {
+  column: optionalString,
+  colspan: { default: 1, validate: isPositiveInteger },
+  rowspan: { default: 1, validate: isPositiveInteger },
+};
 const markTypes = ["bold", "italic", "underline", "strike", "code", "link", "highlight", "subscript", "superscript"];
 
 /** The block, mark and atom types every Molat package agrees on. Other packages rely on these names. */
@@ -34,12 +43,27 @@ export const defaultSchemaSpec: SchemaSpec = {
     list_item: { kind: "container", children: flowBlocks },
     task_list: { kind: "container", children: ["task_item"], list: true },
     task_item: { kind: "container", children: flowBlocks, attrs: { checked: { default: false, validate: (value) => typeof value === "boolean" } } },
-    code_block: { kind: "text", code: true, marks: [], atoms: [], attrs: { language: optionalString }, next: "paragraph" },
+    // Code takes no formatting, but can be commented on and suggested.
+    code_block: { kind: "text", code: true, marks: [COMMENT_MARK, INSERTION_MARK, DELETION_MARK], atoms: [], attrs: { language: optionalString }, next: "paragraph" },
     horizontal_rule: { kind: "atom" },
     image: {
       kind: "atom",
       attrs: { src: requiredString, alt: optionalString, width: { default: null, validate: isSizeOrNull }, height: { default: null, validate: isSizeOrNull } },
     },
+    table: { kind: "container", children: ["table_caption", "table_column", "table_row"] },
+    table_caption: { kind: "text" },
+    table_column: {
+      kind: "atom",
+      attrs: {
+        width: { default: null, validate: isSizeOrNull },
+        header: flag,
+        align: { default: null, validate: (value) => value === null || value === "left" || value === "center" || value === "right" },
+      },
+    },
+    table_row: { kind: "container", children: ["table_cell", "table_header"], attrs: { header: flag } },
+    table_cell: { kind: "container", children: flowBlocks, attrs: cellAttrs },
+    // A header cell outside a header row or column, as HTML's <th> allows.
+    table_header: { kind: "container", children: flowBlocks, attrs: cellAttrs },
   },
   marks: {
     bold: {},
@@ -52,6 +76,8 @@ export const defaultSchemaSpec: SchemaSpec = {
     highlight: { attrs: { color: optionalString } },
     subscript: { excludes: ["superscript"] },
     superscript: { excludes: ["subscript"] },
+    // Comment anchors and suggestions (see review.ts).
+    ...reviewMarkSpecs,
   },
   atoms: {
     hard_break: {},

@@ -21,7 +21,7 @@ describe("<molat-toolbar>", () => {
     const toolbar = root.querySelector("ui-toolbar")!;
     expect(toolbar.getAttribute("role")).toBe("toolbar");
     expect(toolbar.getAttribute("aria-label")).toBe("Formatting");
-    for (const name of ["Undo", "Redo", "Bold", "Italic", "Underline", "Strikethrough", "Code", "Bulleted list", "Numbered list", "To-do list", "Link"]) {
+    for (const name of ["Undo", "Redo", "Bold", "Italic", "Underline", "Strikethrough", "Code", "Bulleted list", "Numbered list", "To-do list", "Quote", "Link"]) {
       expect(button(root, name)).toBeTruthy();
     }
   });
@@ -100,8 +100,9 @@ describe("<molat-toolbar>", () => {
     controller.refused.add("setBlockType");
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
     const select = root.querySelector("ui-select") as HTMLElement & { value: string | null; api: { setValue(value: string): boolean } };
-    select.api.setValue("blockquote");
+    select.api.setValue("heading-1");
     await settle();
+    expect(controller.runs.at(-1)).toEqual({ command: "setBlockType", args: { type: "heading", attrs: { level: 1 } } });
     expect(select.value).toBe("paragraph");
   });
 

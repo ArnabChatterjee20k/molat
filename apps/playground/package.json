@@ -10,8 +10,13 @@
     "e2e": "playwright test"
   },
   "dependencies": {
+    "@molat/elements": "*",
+    "@molat/embeds": "*",
     "@molat/engine": "*",
-    "@molat/view": "*"
+    "@molat/present": "*",
+    "@molat/sync": "*",
+    "@molat/view": "*",
+    "yjs": "^13.6.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",

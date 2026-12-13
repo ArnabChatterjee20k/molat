@@ -8,7 +8,8 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
-import { closeCode, closeReason, Room, type CloseReason, type Peer, type RoomOptions } from "./room.ts";
+import { closeCode, closeReason, Room, savedSubprotocol, type CloseReason, type Peer, type RoomOptions } from "./room.ts";
+import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
 /** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
@@ -47,6 +48,8 @@ export interface CollabServerOptions extends RoomOptions {
   metricsToken?: string;
   /** Serves GET /unfurl with these settings when set. Callers authenticate like WebSocket clients. */
   unfurl?: Omit<UnfurlRouteOptions, "authorize" | "isDocumentId">;
+  /** Serves GET /image with these settings when set: provider images, and images /unfurl answered with. */
+  images?: ImageRouteOptions;
   /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
   trustedProxies?: number;
   /** Accept the deprecated `?token=` query parameter. Default true, until clients send the token as a subprotocol. */
@@ -60,8 +63,13 @@ export interface CollabServerOptions extends RoomOptions {
    * from its last successful check; past it the connection is closed with 4503. 0 keeps it open. Default 15 min.
    */
   reauthorizeMaxStaleMs?: number;
-  /** When set, `POST /admin/reauthorize` is served to requests with `Authorization: Bearer <adminToken>`. */
+  /**
+   * When set, `POST /admin/reauthorize`, `GET /admin/documents/<id>/restore-points` and
+   * `POST /admin/documents/<id>/restore` are served to requests with `Authorization: Bearer <adminToken>`.
+   */
   adminToken?: string;
+  /** Write a snapshot of an edited document at least this often, so restore points keep up. Default none. */
+  snapshotIntervalMs?: number;
 }
 
 /** Which open connections `reauthorize` checks. Absent fields match every connection. */
@@ -121,7 +129,7 @@ const maxBufferedBytes = 64 * 1024 * 1024;
 
 /**
  * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics,
- * and GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set.
+ * GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set, and GET /image?url=<image> when `images` is set.
  * Clients authenticate with `Authorization: Bearer <token>` or `?token=<token>`.
  */
 export function createCollabServer(options: CollabServerOptions): CollabServer {
@@ -132,6 +140,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     maxDocumentBytes: options.maxDocumentBytes ?? defaultLimits.maxDocumentBytes,
     syncRequestRate: options.roomSyncRequestRate ?? defaultLimits.roomSyncRequestRate,
     ...(options.encodeIntervalMs === undefined ? {} : { encodeIntervalMs: options.encodeIntervalMs }),
+    ...(options.snapshotIntervalMs === undefined ? {} : { snapshotIntervalMs: options.snapshotIntervalMs }),
   };
   const messageRate = options.messageRate ?? defaultLimits.messageRate;
   const byteRate = options.byteRate ?? defaultLimits.byteRate;
@@ -169,7 +178,19 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const answeredPing = new WeakMap<WebSocket, boolean>();
   let isShuttingDown = false;
 
-  const unfurl = options.unfurl === undefined ? null : createUnfurlRoute({ ...options.unfurl, authorize, isDocumentId: (id) => documentIdPattern.test(id) });
+  const images = options.images === undefined ? null : createImageRoute(options.images);
+  const unfurl =
+    options.unfurl === undefined
+      ? null
+      : createUnfurlRoute({
+          ...options.unfurl,
+          authorize,
+          isDocumentId: (id) => documentIdPattern.test(id),
+          onAnswer: (data) => {
+            images?.allow(data);
+            options.unfurl?.onAnswer?.(data);
+          },
+        });
   const trustedProxies = options.trustedProxies ?? 0;
 
   const wss = new WebSocketServer({
@@ -185,15 +206,16 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         logEvent("error", "admin.reauthorize_failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
+    } else if (restorePath.test(path)) {
+      void serveRestore(request, response, path).catch((error: unknown) => {
+        logEvent("error", "admin.restore_failed", { error });
+        if (!response.headersSent) response.writeHead(500).end();
+      });
     } else if (path === "/unfurl" && unfurl !== null) {
       const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
-      // Aborts when the client goes away before the answer is written, so its unfurl can be dropped.
-      const gone = new AbortController();
-      response.on("close", () => {
-        if (!response.writableFinished) gone.abort();
-      });
+      const gone = whenGone(response);
       unfurl
-        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone.signal)
+        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone)
         .then(
           (answer) => {
             if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
@@ -203,6 +225,18 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
             if (!response.headersSent) response.writeHead(500).end();
           },
         );
+    } else if (path === "/image" && images !== null) {
+      const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
+      const gone = whenGone(response);
+      images.handle({ method: request.method ?? "GET", url: request.url ?? "/", address }, gone).then(
+        (answer) => {
+          if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
+        },
+        (error: unknown) => {
+          logEvent("error", "image.failed", { error });
+          if (!response.headersSent) response.writeHead(500).end();
+        },
+      );
     } else if (request.method !== "GET") {
       response.writeHead(405).end();
     } else if (path === "/healthz") {
@@ -214,9 +248,10 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     } else if (path === "/metrics" && metricsToken && !isToken(bearerToken(request.headers.authorization), metricsToken)) {
       response.writeHead(401, { "www-authenticate": "Bearer" }).end();
     } else if (path === "/metrics") {
+      const routes = (unfurl === null ? "" : renderUnfurlMetrics(unfurl.results)) + (images === null ? "" : renderImageMetrics(images.results));
       response
         .writeHead(200, { "content-type": "text/plain; version=0.0.4" })
-        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }) + (unfurl === null ? "" : renderUnfurlMetrics(unfurl.results)));
+        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }) + routes);
     } else {
       response.writeHead(404).end();
     }
@@ -278,7 +313,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     if (isShuttingDown) return refuseUpgrade(socket, 503);
     if (socket.destroyed) return;
     if (isQueryToken) metrics.queryTokenConnections += 1;
-    wss.handleUpgrade(request, socket, head, (ws) => void serveConnection(ws, documentId, token, authorization));
+    const wantsSavedCount = offered.includes(savedSubprotocol);
+    wss.handleUpgrade(request, socket, head, (ws) => void serveConnection(ws, documentId, token, authorization, wantsSavedCount));
   }
 
   function refuseUpgrade(socket: Duplex, status: number): void {
@@ -287,7 +323,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   }
 
-  async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization): Promise<void> {
+  async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization, wantsSavedCount: boolean): Promise<void> {
     // Counted here, in the same tick the socket opens, so two upgrades can't both slip under the cap.
     const { actor } = authorization;
     let actorState = actors.get(actor);
@@ -337,6 +373,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         ws.send(message);
       },
       close: closeConnection,
+      wantsSavedCount,
       takeSyncComputation: () => syncRequests.take(1),
       // Capped at the burst, so a full bucket always lets one reply through, however large the document.
       takeReplyBytes: (size) => replyBytes.take(Math.min(size, byteRate.burst)),
@@ -542,6 +579,45 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
   }
 
+  /** `GET …/restore-points` lists a document's restore points; `POST …/restore` brings the document back to one. */
+  async function serveRestore(request: IncomingMessage, response: ServerResponse, path: string): Promise<void> {
+    if (!adminToken) return void response.writeHead(404).end();
+    const [, documentId, action] = restorePath.exec(path)!;
+    const method = action === "restore" ? "POST" : "GET";
+    if (request.method !== method) return void response.writeHead(405, { allow: method }).end();
+    if (!isToken(bearerToken(request.headers.authorization), adminToken)) {
+      return void response.writeHead(401, { "www-authenticate": "Bearer" }).end();
+    }
+    if (!documentIdPattern.test(documentId!)) return void response.writeHead(404).end();
+    if (!store.listRestorePoints || !store.loadRestorePoint || !store.recordRestore) return void response.writeHead(404).end();
+    const json = (status: number, value: unknown): void =>
+      void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (action === "restore-points") {
+      const points = await store.listRestorePoints(documentId!);
+      return json(200, { restorePoints: points.map(({ version, createdAt }) => ({ version, createdAt: createdAt.toISOString() })) });
+    }
+    const body = await readBody(request, maxAdminBodyBytes);
+    if (body === null) return void response.writeHead(413, { connection: "close" }).end();
+    const wanted = restoreRequest(body);
+    if (!wanted) return json(400, { error: 'expected {"version": number, "requestedBy"?: string}' });
+    if (isShuttingDown) return void response.writeHead(503).end();
+    const state = await store.loadRestorePoint(documentId!, wanted.version);
+    if (!state) return json(404, { error: "no such restore point" });
+    // Recorded before it is applied, so no restore goes unaudited; a failed restore leaves a row for one not done.
+    await store.recordRestore(documentId!, wanted);
+    // Shutdown may have started during the awaits above, and no longer tracks new rooms.
+    if (isShuttingDown) return void response.writeHead(503).end();
+    // Held like a connection, so the room stays loaded until the restore is stored, and closes after if no one is in it.
+    const entry = enterRoom(documentId!);
+    try {
+      await (await entry.room).restore(state);
+    } finally {
+      releaseRoom(entry);
+    }
+    logEvent("info", "admin.restore", { documentId, ...wanted });
+    json(200, { version: wanted.version });
+  }
+
   return {
     http,
     metrics,
@@ -613,6 +689,27 @@ function connectionFilter(body: string): ConnectionFilter | null {
   return entries.length > 0 ? filter : null;
 }
 
+/** `/admin/documents/<id>/restore-points` or `/admin/documents/<id>/restore`. */
+const restorePath = /^\/admin\/documents\/([^/]+)\/(restore-points|restore)$/;
+
+/**
+ * The body of a restore request: `{"version": number, "requestedBy"?: string}`. Null otherwise. `requestedBy` is the name
+ * the caller claims: it is not verified (anyone with the admin token can send any name) until real auth (#65).
+ */
+function restoreRequest(body: string): { version: number; requestedBy: string | null } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const { version, requestedBy, ...rest } = parsed as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || !Number.isSafeInteger(version) || (version as number) < 1) return null;
+  if (requestedBy !== undefined && (typeof requestedBy !== "string" || requestedBy.length > 256)) return null;
+  return { version: version as number, requestedBy: requestedBy ?? null };
+}
+
 /** Compares in constant time, so response timing doesn't reveal how much of the token matched. */
 function isToken(given: string | null, expected: Buffer): boolean {
   if (given === null) return false;
@@ -641,4 +738,13 @@ export function onExpiry(authorization: Authorization, expire: () => void, maxDe
 
 function isExpired(authorization: Authorization): boolean {
   return authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt;
+}
+
+/** Aborts when the client goes away before the answer is written, so work done only for it can be dropped. */
+function whenGone(response: ServerResponse): AbortSignal {
+  const gone = new AbortController();
+  response.on("close", () => {
+    if (!response.writableFinished) gone.abort();
+  });
+  return gone.signal;
 }

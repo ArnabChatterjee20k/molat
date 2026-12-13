@@ -1,4 +1,5 @@
 import { defaultLimits, type Rate } from "./limits.ts";
+import { defaultImageLimits, type ImageLimits } from "./image.ts";
 import { defaultUnfurlLimits, type UnfurlLimits } from "./unfurl.ts";
 
 /** Server settings, read from MOLAT_* environment variables. The PR lists each one. */
@@ -30,6 +31,8 @@ export interface Config {
   metricsToken: string | undefined;
   /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
   unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
+  /** GET /image. Off removes the route, so card and thumbnail images load from their own hosts. */
+  images: { isEnabled: boolean; limits: ImageLimits; cacheSeconds: number };
   /** How many proxies in front of the server append to X-Forwarded-For; 0 uses the socket's peer. */
   trustedProxies: number;
   /** Accept the deprecated `?token=` query parameter. */
@@ -38,8 +41,12 @@ export interface Config {
   reauthorizeIntervalMs: number;
   /** How long failing re-authorizations keep a connection open; 0 keeps it open. */
   reauthorizeMaxStaleMs: number;
-  /** When set, serves `POST /admin/reauthorize` behind it. */
+  /** When set, serves `POST /admin/reauthorize` and the restore endpoints behind it. */
   adminToken: string | undefined;
+  /** A snapshot of an edited document is written, and kept as a restore point, at most this far apart. */
+  restorePointIntervalMs: number;
+  /** How long restore points are kept. */
+  restorePointKeepMs: number;
 }
 
 const minimumSecretLength = 32;
@@ -74,6 +81,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const secretAccessKey = optional("MOLAT_S3_SECRET_ACCESS_KEY");
   if (Boolean(accessKeyId) !== Boolean(secretAccessKey)) {
     problems.push("MOLAT_S3_ACCESS_KEY_ID and MOLAT_S3_SECRET_ACCESS_KEY must be set together");
+  }
+  const imagesSwitch = optional("MOLAT_IMAGES");
+  if (imagesSwitch !== undefined && imagesSwitch !== "on" && imagesSwitch !== "off") {
+    problems.push(`MOLAT_IMAGES must be "on" or "off", got "${imagesSwitch}"`);
   }
   const unfurlSwitch = optional("MOLAT_UNFURL");
   if (unfurlSwitch !== undefined && unfurlSwitch !== "on" && unfurlSwitch !== "off") {
@@ -163,11 +174,31 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       cacheBytes: integer("MOLAT_UNFURL_CACHE_BYTES", 32 * 1024 * 1024, 1024 * 1024, 1024 * 1024 * 1024),
       cacheSeconds: integer("MOLAT_UNFURL_CACHE_SECONDS", 86_400, 0, 30 * 86_400),
     },
+    images: {
+      isEnabled: imagesSwitch !== "off",
+      limits: {
+        addressRate: {
+          perSecond: integer("MOLAT_IMAGE_ADDRESS_PER_SECOND", defaultImageLimits.addressRate.perSecond, 1, 10_000),
+          burst: integer("MOLAT_IMAGE_ADDRESS_BURST", defaultImageLimits.addressRate.burst, 1, 100_000),
+        },
+        maxConcurrent: integer("MOLAT_IMAGE_MAX_CONCURRENT", defaultImageLimits.maxConcurrent, 1, 1024),
+        maxRunningPerAddress: integer("MOLAT_IMAGE_MAX_RUNNING_PER_ADDRESS", defaultImageLimits.maxRunningPerAddress, 1, 1024),
+        maxQueued: integer("MOLAT_IMAGE_MAX_QUEUED", defaultImageLimits.maxQueued, 0, 100_000),
+        maxInProgressPerAddress: integer("MOLAT_IMAGE_MAX_IN_PROGRESS_PER_ADDRESS", defaultImageLimits.maxInProgressPerAddress, 1, 100_000),
+        queueTimeoutMs: integer("MOLAT_IMAGE_QUEUE_SECONDS", defaultImageLimits.queueTimeoutMs / 1000, 1, 120) * 1000,
+        maxBytes: integer("MOLAT_IMAGE_MAX_BYTES", defaultImageLimits.maxBytes, 1024, 64 * 1024 * 1024),
+        maxPixels: integer("MOLAT_IMAGE_MAX_PIXELS", defaultImageLimits.maxPixels, 1, 268_435_456),
+        cacheBytes: integer("MOLAT_IMAGE_CACHE_BYTES", defaultImageLimits.cacheBytes, 0, 4 * 1024 * 1024 * 1024),
+      },
+      cacheSeconds: integer("MOLAT_IMAGE_CACHE_SECONDS", 86_400, 60, 30 * 86_400),
+    },
     trustedProxies: integer("MOLAT_TRUSTED_PROXIES", 0, 0, 16),
     acceptQueryToken: acceptQueryToken !== "false",
     reauthorizeIntervalMs,
     reauthorizeMaxStaleMs,
     adminToken,
+    restorePointIntervalMs: integer("MOLAT_RESTORE_POINT_INTERVAL_MS", 60 * 60_000, 60_000, 7 * 24 * 60 * 60_000),
+    restorePointKeepMs: integer("MOLAT_RESTORE_POINT_DAYS", 30, 1, 3650) * 24 * 60 * 60_000,
   };
   if (problems.length > 0) throw new Error(`Invalid configuration:\n- ${problems.join("\n- ")}`);
   return config;

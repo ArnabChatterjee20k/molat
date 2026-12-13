@@ -1,0 +1,260 @@
+{
+  "blocks": [
+    {
+      "id": "n1",
+      "type": "heading",
+      "attrs": {
+        "level": 1
+      },
+      "content": [
+        {
+          "text": "Team wiki"
+        }
+      ]
+    },
+    {
+      "id": "n2",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "Welcome to the "
+        },
+        {
+          "text": "team",
+          "marks": [
+            {
+              "type": "bold"
+            }
+          ]
+        },
+        {
+          "text": " wiki. Questions go to "
+        },
+        {
+          "text": "@Ann",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://www.notion.so/ann-1a2b3c"
+              }
+            }
+          ]
+        },
+        {
+          "text": " or "
+        },
+        {
+          "text": "#help",
+          "marks": [
+            {
+              "type": "code"
+            }
+          ]
+        },
+        {
+          "text": "."
+        }
+      ]
+    },
+    {
+      "id": "n3",
+      "type": "task_list",
+      "children": [
+        {
+          "id": "n4",
+          "type": "task_item",
+          "attrs": {
+            "checked": true
+          },
+          "children": [
+            {
+              "id": "n5",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Read the handbook"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n6",
+          "type": "task_item",
+          "children": [
+            {
+              "id": "n7",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Set up the dev box"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n8",
+      "type": "ordered_list",
+      "children": [
+        {
+          "id": "n9",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n10",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Clone the repo"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n11",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n12",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Run "
+                },
+                {
+                  "text": "npm install",
+                  "marks": [
+                    {
+                      "type": "code"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n13",
+              "type": "ordered_list",
+              "children": [
+                {
+                  "id": "n14",
+                  "type": "list_item",
+                  "children": [
+                    {
+                      "id": "n15",
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "text": "Use Node 22 or newer"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n16",
+      "type": "blockquote",
+      "children": [
+        {
+          "id": "n17",
+          "type": "paragraph",
+          "content": [
+            {
+              "text": "Ship small, ship often."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n18",
+      "type": "code_block",
+      "attrs": {
+        "language": "JavaScript"
+      },
+      "content": [
+        {
+          "text": "import { toMarkdown } from \"@molat/format\";\nconst md = toMarkdown(doc, { ids: true });"
+        }
+      ]
+    },
+    {
+      "id": "n19",
+      "type": "horizontal_rule"
+    },
+    {
+      "id": "n20",
+      "type": "image",
+      "attrs": {
+        "src": "https://images.example.com/team.png",
+        "alt": "The team"
+      }
+    },
+    {
+      "id": "n21",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "Offsite, 2026"
+        }
+      ]
+    },
+    {
+      "id": "n22",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "Red text and "
+        },
+        {
+          "text": "a highlight",
+          "marks": [
+            {
+              "type": "highlight"
+            }
+          ]
+        },
+        {
+          "text": "."
+        }
+      ]
+    },
+    {
+      "id": "n23",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "Toggle"
+        }
+      ]
+    },
+    {
+      "id": "n24",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "Hidden detail"
+        }
+      ]
+    },
+    {
+      "id": "n25",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "not a link"
+        }
+      ]
+    }
+  ]
+}

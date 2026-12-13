@@ -3,12 +3,13 @@ import "@ui-sdk/web/select";
 import "@ui-sdk/web/toggle";
 import "@ui-sdk/web/toolbar";
 import "@ui-sdk/web/tooltip";
-import { canChoose, choose, isCurrent, listChoices, textBlockChoices } from "./block-choices.ts";
+import { canChoose, choose, containerChoices, isCurrent, textBlockChoices } from "./block-choices.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
 import {
   connectControls,
   connectTooltip,
   escapeHtml,
+  keyshortcutsAttribute,
   linkButtonHtml,
   linkHint,
   markHints,
@@ -21,21 +22,29 @@ import {
 } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
+import { focusText } from "./shown-views.ts";
 
-const listIcons: Record<string, string> = {
+const containerIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
   ordered_list: icons.orderedList,
   task_list: icons.taskList,
+  blockquote: icons.quote,
 };
 
-const hints: Record<string, Hint> = {
+/**
+ * Each control's name and shortcut, for its tooltip and `aria-keyshortcuts`. Every shortcut here is
+ * bound: by `defaultKeymap` in @molat/view, or Mod+K by `<molat-editor>` (test/shortcuts.test.ts).
+ */
+export const toolbarHints: Record<string, Hint> = {
   ...markHints,
   link: linkHint,
   undo: { label: "Undo", shortcut: "mod+z" },
-  redo: { label: "Redo", shortcut: "mod+shift+z" },
+  // The tooltip shows the first; aria-keyshortcuts lists both.
+  redo: { label: "Redo", shortcut: "mod+shift+z mod+y" },
   bullet_list: { label: "Bulleted list", shortcut: "mod+shift+8" },
   ordered_list: { label: "Numbered list", shortcut: "mod+shift+7" },
   task_list: { label: "To-do list", shortcut: "mod+shift+9" },
+  blockquote: { label: "Quote" },
 };
 
 type SelectElement = HTMLElement & { value: string | null; disabled: boolean };
@@ -54,14 +63,14 @@ export class MolatToolbar extends EditorElement {
       withTooltip(
         tooltipId,
         command,
-        `<ui-toolbar-button data-action="${command}"><button type="button" class="molat-button" aria-label="${hints[command]!.label}">${icons[command]}</button></ui-toolbar-button>`,
+        `<ui-toolbar-button data-action="${command}"><button type="button" class="molat-button" aria-label="${toolbarHints[command]!.label}"${keyshortcutsAttribute(toolbarHints[command]!)}>${icons[command]}</button></ui-toolbar-button>`,
       );
-    const listToggles = listChoices
+    const containerToggles = containerChoices
       .map((choice) =>
         withTooltip(
           tooltipId,
           choice.value,
-          `<ui-toggle data-list="${choice.value}"><button type="button" class="molat-button" aria-label="${escapeHtml(choice.label)}">${listIcons[choice.value]}</button></ui-toggle>`,
+          `<ui-toggle data-container="${choice.value}"><button type="button" class="molat-button" aria-label="${escapeHtml(choice.label)}"${keyshortcutsAttribute(toolbarHints[choice.value]!)}>${containerIcons[choice.value]}</button></ui-toggle>`,
         ),
       )
       .join("");
@@ -89,13 +98,13 @@ export class MolatToolbar extends EditorElement {
         <ui-toolbar-separator></ui-toolbar-separator>
         ${markTogglesHtml(tooltipId)}
         <ui-toolbar-separator></ui-toolbar-separator>
-        ${listToggles}
+        ${containerToggles}
         <ui-toolbar-separator></ui-toolbar-separator>
         ${linkButtonHtml(tooltipId)}
       </ui-toolbar>
       ${tooltipHtml(tooltipId)}
     `);
-    connectTooltip(this, tooltipId, hints);
+    connectTooltip(this, tooltipId, toolbarHints);
 
     const select = this.querySelector("ui-select")!;
     // Held from the start: without top-layer support ui-sdk moves open content to <body>.
@@ -111,7 +120,7 @@ export class MolatToolbar extends EditorElement {
       // As with toggles, the select ignores a value written while its event dispatches.
       queueMicrotask(() => {
         choose(controller, choice);
-        if (source !== "keyboard") controller.focus();
+        if (source !== "keyboard") focusText(controller);
       });
     });
   }
@@ -120,8 +129,8 @@ export class MolatToolbar extends EditorElement {
     this.#disconnectControls ??= connectControls(this, () => this.controller);
     syncMarkToggles(this, controller);
 
-    for (const toggle of this.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-list]")) {
-      const choice = listChoices.find((candidate) => candidate.value === toggle.dataset.list)!;
+    for (const toggle of this.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-container]")) {
+      const choice = containerChoices.find((candidate) => candidate.value === toggle.dataset.container)!;
       setIfChanged(toggle, "pressed", isCurrent(controller, choice));
       setIfChanged(toggle, "disabled", !canChoose(controller, choice));
     }
