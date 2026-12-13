@@ -352,7 +352,8 @@ describe("text joined into a suggested new block is never removed with it", () =
     const doc = withSuggestedLine();
     const editor = createEditor({ doc, selection: caretAt("b1", 0), actor: user, now: () => 0 });
     expectOk(editor.run("deleteBackward"));
-    expect(outline(editor.doc)).toEqual(["newab"]);
+    // The line's own text is now marked as the suggested insertion; the joined text isn't.
+    expect(outline(editor.doc)).toEqual(["{+1:new}ab"]);
     expect(render(resolveAll(editor.doc, false))).toBe("<p>ab</p>");
     expect(render(resolveAll(editor.doc, true))).toBe("<h1>newab</h1>");
   });
