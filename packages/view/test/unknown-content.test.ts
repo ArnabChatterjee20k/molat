@@ -117,42 +117,80 @@ describe("content the schema doesn't know", () => {
     expect(el.querySelector('[data-block-id="c"]')).toBeNull();
   });
 
-  it("is copied, not deleted, by a cut that covers it, so it is never lost", () => {
-    const { el, editor } = mount();
-    const cut = () => {
+  describe("cut", () => {
+    const select = (editor: Editor, selection: Selection) => editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: selection, addToHistory: false });
+    const range = (a: [string, number], b: [string, number]): Selection => ({ kind: "text", anchor: { blockId: a[0], offset: a[1] }, head: { blockId: b[0], offset: b[1] } });
+    const cut = (el: HTMLElement) => {
       const event = new ClipboardEvent("cut", { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
       el.dispatchEvent(event);
       return event;
     };
-    const select = (selection: Selection) => editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: selection, addToHistory: false });
-    const before = editor.doc;
+    const cutDoc = (): Doc => ({
+      blocks: [
+        { id: "p1", type: "paragraph", content: [{ text: "one" }] },
+        callout,
+        { id: "p2", type: "paragraph", content: [{ text: "two" }] },
+      ],
+    });
+    /** What Backspace over the same selection does. */
+    const deleted = (doc: Doc, selection: Selection): Doc => {
+      const reference = createEditor({ doc, selection });
+      reference.run("deleteSelection");
+      return saved(reference);
+    };
 
-    // The placeholder selected as a whole block.
-    el.querySelector<HTMLElement>('[data-block-id="c"] .molat-unknown-type')!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
-    const event = cut();
-    expect(event.defaultPrevented).toBe(true);
-    expect(event.clipboardData!.getData("text/plain")).toContain("Unsupported block: callout_v9");
-    expect(editor.doc).toBe(before);
+    it("over a range around an unknown block gives the same document as Backspace, and one undo restores it", () => {
+      const { el, editor } = mount(cutDoc(), at("p2", 0));
+      const selection = range(["p1", 1], ["p2", 1]);
+      select(editor, selection);
+      const before = editor.doc;
+      const event = cut(el);
+      expect(event.defaultPrevented).toBe(true);
+      expect(event.clipboardData!.getData("text/plain")).toContain("ne");
+      expect(event.clipboardData!.getData("text/plain")).toContain("Unsupported block: callout_v9");
+      expect(saved(editor)).toEqual(deleted(cutDoc(), selection));
+      expect(editor.doc.blocks.some((b) => b.id === "c")).toBe(true);
+      editor.run("undo");
+      expect(editor.doc).toEqual(before);
+    });
 
-    // A text range from before it to after it.
-    select({ kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p2", offset: 1 } });
-    cut();
-    expect(editor.doc).toBe(before);
+    it("over a range containing an unknown atom keeps the atom", () => {
+      const { el, editor } = mount();
+      const selection = range(["p1", 1], ["p1", 4]);
+      select(editor, selection);
+      const event = cut(el);
+      expect(event.clipboardData!.getData("text/plain")).not.toBe("");
+      expect(saved(editor)).toEqual(deleted(newerDoc(), selection));
+      expect(editor.doc.blocks[0]!.content!.some((n) => "type" in n && n.type === "poll")).toBe(true);
+    });
 
-    // A range over an unknown atom.
-    select({ kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p1", offset: 4 } });
-    cut();
-    expect(editor.doc).toBe(before);
+    it("removes a whole selected unknown block like Backspace does, and one undo restores it", () => {
+      const { el, editor } = mount();
+      const before = editor.doc;
+      el.querySelector<HTMLElement>('[data-block-id="c"] .molat-unknown-type')!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
+      const event = cut(el);
+      expect(event.clipboardData!.getData("text/plain")).toContain("Unsupported block: callout_v9");
+      expect(editor.doc.blocks.map((b) => b.id)).toEqual(["p1", "note", "p2"]);
+      editor.run("undo");
+      expect(editor.doc).toEqual(before);
+    });
 
-    // The browser's own cut, when it wasn't cancelled.
-    select({ kind: "blocks", blockIds: ["c"] });
-    el.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteByCut", bubbles: true, cancelable: true }));
-    expect(editor.doc).toBe(before);
+    it("as the browser's own cut (deleteByCut) does the same deletion", () => {
+      const { el, editor } = mount(cutDoc(), at("p2", 0));
+      const selection = range(["p1", 1], ["p2", 1]);
+      select(editor, selection);
+      el.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteByCut", bubbles: true, cancelable: true }));
+      expect(saved(editor)).toEqual(deleted(cutDoc(), selection));
+      editor.run("undo");
+      expect(saved(editor)).toEqual(cutDoc());
+    });
 
-    // Known text alone is still cut.
-    select({ kind: "text", anchor: { blockId: "p2", offset: 0 }, head: { blockId: "p2", offset: 2 } });
-    cut();
-    expect(editor.doc.blocks[3]!.content).toEqual([{ text: "d" }]);
+    it("still cuts known text alone", () => {
+      const { el, editor } = mount();
+      select(editor, range(["p2", 0], ["p2", 2]));
+      cut(el);
+      expect(editor.doc.blocks[3]!.content).toEqual([{ text: "d" }]);
+    });
   });
 
   it("styles placeholders with the muted text token, falling back to the page's text colour", () => {

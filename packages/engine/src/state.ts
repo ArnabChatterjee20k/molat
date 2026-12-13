@@ -47,6 +47,31 @@ export interface ApplyOptions {
    * such content or add new unknown names. Never part of a transaction, so a caller can't send it.
    */
   readonly origin?: "local" | "remote";
+  /**
+   * Suggestion mode: rewrites the transaction's own edits into suggestions (see suggest.ts). Used by
+   * the editor only; never by undo, redo or a remote transaction.
+   */
+  readonly suggesting?: SuggestionMode;
+}
+
+/** Where typed text would join the suggestion that was just made: at `offset` in `blockId`. */
+export interface SuggestionRun {
+  readonly suggestion: string;
+  readonly blockId: BlockId;
+  readonly offset: number;
+  /** Whether the suggestion is typed text (a run of typing carries on after a break) or a deletion (only a replacement within one transaction joins it). */
+  readonly isInsertion: boolean;
+}
+
+/** One transaction's suggestion mode: whose edits it rewrites, and what it carries from edit to edit. */
+export interface SuggestionMode {
+  readonly actor: Actor;
+  /** Where the next typed text joins a suggestion; null when it starts a new one. Updated by every rewritten edit. */
+  run: SuggestionRun | null;
+  /** How many characters the latest rewritten removal really removed (text of the actor's own pending insertions). */
+  removedCount: number;
+  /** Applies an op as a suggestion. */
+  readonly rewrite: (draft: Draft, op: Operation) => Result;
 }
 
 function isObjectOrAbsent(value: unknown): boolean {
@@ -162,10 +187,22 @@ export interface Draft {
    * that keep the doc's meaning (anchoring a table), which undo must not take back from under other actors.
    */
   unrecordedOps?: number;
+  /** Set to turn the edits added with `addEdit` into suggestions. */
+  suggest?: SuggestionMode;
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
   return { state, actor, run: startRun(state.doc, state.schema), selection: state.selection };
+}
+
+/**
+ * Adds an edit made by the draft's actor: as it is, or, in suggestion mode, as a suggestion.
+ * Undo and redo replay with `addOperation`, which never rewrites.
+ */
+export function addEdit(draft: Draft, op: Operation): Result {
+  if (draft.suggest) return draft.suggest.rewrite(draft, op);
+  const result = addOperation(draft, op);
+  return result.ok ? ok() : result;
 }
 
 /** Applies an op to the draft and maps its selection. */
@@ -322,8 +359,9 @@ export function applyWithMode(state: EditorState, transaction: Transaction, mode
   }
   const draft = startDraft(state, transaction.actor);
   if (options.origin === "remote" && mode === undefined) draft.origin = "remote";
+  else if (options.suggesting && mode === undefined) draft.suggest = options.suggesting;
   for (let i = 0; i < transaction.ops.length; i++) {
-    const result = addOperation(draft, transaction.ops[i]!);
+    const result = addEdit(draft, transaction.ops[i]!);
     if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, opIndex: i } } };
   }
   if (transaction.selectionAfter) {

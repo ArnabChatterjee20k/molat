@@ -18,6 +18,9 @@
       .intro { font-size: 14px; color: var(--page-muted); margin-block: 8px 20px; }
       .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px; }
       .pane { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+      .pane-title { display: flex; align-items: center; gap: 8px; }
+      .pane-title button { font: inherit; font-size: 12px; }
+      .pane-title h2 { margin-inline-end: auto; }
       .pane h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--page-muted); }
       .pane molat-editor { display: block; background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 320px; }
       .pane molat-editor .molat-editor-surface { min-height: 296px; outline: none; }
@@ -37,7 +40,11 @@
     </p>
     <main class="panes">
       <section class="pane" aria-labelledby="pane-a-title">
-        <h2 id="pane-a-title">Ana</h2>
+        <div class="pane-title">
+          <h2 id="pane-a-title">Ana</h2>
+          <molat-sync-status id="sync-status"></molat-sync-status>
+          <button type="button" id="sync-toggle">Go offline</button>
+        </div>
         <button type="button" id="stream-sample" class="molat-button" style="align-self: flex-start; border: 1px solid var(--pane-border); padding-inline: 10px;">Stream sample answer</button>
         <molat-toolbar link-popover="pane-a-links" aria-label="Ana's formatting"></molat-toolbar>
         <molat-editor id="pane-a" aria-labelledby="pane-a-title"></molat-editor>
