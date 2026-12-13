@@ -1,4 +1,4 @@
-import type { BlockId, Point, Selection } from "@molat/engine";
+import type { BlockId, GridCell, Point, Selection } from "@molat/engine";
 import { isTableCellType } from "@molat/engine";
 import { ATOM_ATTR, ATOM_CHAR, BLOCK_ATTR, FILLER_ATTR, type BlockTree, type RenderedBlock } from "./render.ts";
 import { cellsAround, cellsBetween, type CellPlace } from "./table.ts";
@@ -311,6 +311,7 @@ export class SelectionMapping {
       range.startContainer === set.start.node && range.startOffset === set.start.offset &&
       range.endContainer === set.end.node && range.endOffset === set.end.offset
     ) return set.selection;
+    if (sel.rangeCount > 1) return this.#cellRanges(sel);
     const blockIds = this.#blocksFromRange(range);
     if (blockIds) return { kind: "blocks", blockIds };
     if (sel.isCollapsed) {
@@ -346,6 +347,38 @@ export class SelectionMapping {
       return selection;
     }
     return null;
+  }
+
+  /**
+   * Firefox turns a drag across cells into its own cell selection: one range per selected cell, each
+   * around a `<td>`. Cells of one table read as the rectangle around them, from the first range's
+   * cell to the last's; anything else reads as nothing, and the model selection stays as it was.
+   */
+  #cellRanges(sel: globalThis.Selection): Selection | null {
+    let table: CellPlace | undefined;
+    let first: GridCell | undefined;
+    let last: GridCell | undefined;
+    let [top, left, bottom, right] = [Infinity, Infinity, -1, -1];
+    for (let i = 0; i < sel.rangeCount; i++) {
+      for (const id of this.#blocksFromRange(sel.getRangeAt(i)) ?? []) {
+        const block = this.#tree.get(id)?.block;
+        if (!block || !isTableCellType(block.type)) continue;
+        table ??= this.cellsAround(id).find((cell) => cell.place.block.id === id);
+        const place = table?.grid.placeOfCell(id);
+        if (!place) continue;
+        first ??= place;
+        last = place;
+        top = Math.min(top, place.row);
+        left = Math.min(left, place.column);
+        bottom = Math.max(bottom, place.row + place.rowspan - 1);
+        right = Math.max(right, place.column + place.colspan - 1);
+      }
+    }
+    if (!table || !first || !last) return null;
+    const box: GridCell = { ...first, row: top, column: left, rowspan: bottom - top + 1, colspan: right - left + 1 };
+    const selection: Selection = { kind: "blocks", blockIds: cellsBetween(table.grid, box, box) };
+    this.#cellEndsRead = { selection, anchor: first.block.id, head: last.block.id, order: ++this.#cellEndsCount };
+    return selection;
   }
 
   /** Records which cells a cell selection runs from and to. */

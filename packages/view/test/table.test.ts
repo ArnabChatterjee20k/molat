@@ -256,6 +256,37 @@ describe("cell selection", () => {
     expect(view!.selectionFromDOM()).toEqual({ kind: "blocks", blockIds: ["a", "b", "d", "e", "f"] });
   });
 
+  it("reads Firefox's cell selection, one range per cell, as the rectangle around those cells", () => {
+    const { el } = mount(docWith(table(3, [[["a", 0], ["b/c2", 1]], [["d", 0], ["e", 1], ["f", 2]]])));
+    const around = (id: string) => {
+      const td = el.querySelector(`[data-block-id="${id}"]`)!;
+      const range = document.createRange();
+      range.selectNode(td);
+      return range;
+    };
+    const ranges = ["a", "b", "d", "e"].map(around);
+    const real = document.getSelection.bind(document);
+    const fake = {
+      rangeCount: ranges.length,
+      getRangeAt: (i: number) => ranges[i]!,
+      anchorNode: ranges[0]!.startContainer,
+      anchorOffset: ranges[0]!.startOffset,
+      focusNode: ranges[3]!.startContainer,
+      focusOffset: ranges[3]!.endOffset,
+      isCollapsed: false,
+    } as unknown as globalThis.Selection;
+    document.getSelection = () => fake;
+    try {
+      // b spans into column 2, so the rectangle takes f too.
+      expect(view!.selectionFromDOM()).toEqual({ kind: "blocks", blockIds: ["a", "b", "d", "e", "f"] });
+      ranges.splice(1, 3, around("pa"));
+      (fake as { rangeCount: number }).rangeCount = 2;
+      expect(view!.selectionFromDOM()).toEqual({ kind: "blocks", blockIds: ["a"] });
+    } finally {
+      document.getSelection = real;
+    }
+  });
+
   it("marks selected cells, which the engine's commands act on", () => {
     const { el, editor } = mount(docWith(grid2x2()));
     selectDOM(el, "pa", 0, "pc", 1);
