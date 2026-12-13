@@ -7,7 +7,7 @@ export interface Metrics {
   snapshotsWritten: number;
   connectionsRefused: number;
   messagesRejected: Map<string, number>;
-  /** Times each limit closed a client: document-size, messages, bytes, connections-per-actor. */
+  /** Times each limit closed a client: document-size, messages, bytes, connections-per-actor, held-replies. */
   limitsHit: Map<string, number>;
   /** Full encodes of a document near its size limit, to replace the tracked size with an exact one. */
   documentMeasures: number;
