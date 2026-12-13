@@ -14,7 +14,7 @@ const blockStartCost = 30;
 const prefixCost = 5;
 const delimiterCost = 8;
 const characterCost = 0.1;
-const tagCost = 4;
+const tagCost = 8;
 
 /** Characters that start or end inline constructs (emphasis, links, images, code, tags, tables, escapes). */
 const isDelimiter = (code: number): boolean =>
