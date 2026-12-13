@@ -543,6 +543,19 @@ describe("input rules", () => {
     expect(controller.doc.blocks[0]!.type).toBe("paragraph");
   });
 
+  it.each([
+    ["-", "bullet_list"],
+    ["*", "bullet_list"],
+    ["1.", "ordered_list"],
+    ["[ ]", "task_list"],
+  ])("turns '%s ' at a block start into a %s", (marker, type) => {
+    const { el, controller } = mount(paragraphs(marker), at("p1", marker.length));
+    beforeInput(el, "insertText", { data: " " });
+    expect(controller.doc.blocks[0]!.type).toBe(type);
+    expect(controller.doc.blocks[0]!.children?.length).toBe(1);
+    expect(docText(controller.doc)).toBe("");
+  });
+
   it("does nothing when the controller can't run the rule's command", () => {
     const { el, controller } = mount(paragraphs("-"), at("p1", 1));
     vi.spyOn(controller, "can").mockImplementation((command) => command !== "toggleList");
