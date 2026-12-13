@@ -477,6 +477,9 @@ function splitCellCommand(d: Draft, args: Record<string, unknown>): void {
   const grid = anchoredGrid(d, target.tableId);
   const placed = shownCell(grid, target.cellId);
   if (placed.colspan === 1 && placed.rowspan === 1) return notApplicable("The cell is not merged.");
+  if (placed.colspan * placed.rowspan - 1 > MAX_INSERTED_TABLE_CELLS) {
+    return notApplicable(`A split may add at most ${MAX_INSERTED_TABLE_CELLS} cells.`, "Split a smaller merged cell.");
+  }
   patchAttrs(d, placed.block.id, { colspan: 1, rowspan: 1 }, spanDefaults);
   const newId = idSource(d);
   for (let r = placed.row; r < placed.row + placed.rowspan; r++) {
@@ -492,8 +495,19 @@ function toggleHeader(d: Draft, args: Record<string, unknown>, of: "row" | "colu
   const target = targetCell(d, of === "row" ? "toggleHeaderRow" : "toggleHeaderColumn", args);
   const grid = anchoredGrid(d, target.tableId);
   const placed = shownCell(grid, target.cellId);
-  const owner = of === "row" ? grid.rows[placed.row]! : grid.columns[placed.column]!;
-  patchAttrs(d, owner.id, { header: !isHeader(owner) }, { header: false });
+  const index = placed[of];
+  const owner = of === "row" ? grid.rows[index]! : grid.columns[index]!;
+  if (!headerLines(grid, of)[index]) {
+    patchAttrs(d, owner.id, { header: true }, { header: false });
+    return;
+  }
+  patchAttrs(d, owner.id, { header: false }, { header: false });
+  // Header cells that make the line a header become plain cells, unless the other line they start in is a header.
+  const otherHeaders = headerLines(grid, of === "row" ? "column" : "row");
+  for (const cell of grid.cells) {
+    if (cell[of] !== index || cell.block.type !== "table_header" || otherHeaders[cell[of === "row" ? "column" : "row"]]) continue;
+    step(d, { type: "set_block", blockId: cell.block.id, blockType: "table_cell" });
+  }
 }
 
 /** Most pixels `setColumnWidth` accepts. */
@@ -572,8 +586,10 @@ function derivedId(d: Draft, base: string): BlockId {
 }
 
 /** How many blocks repairing the table would touch, or Infinity past MAX_REPAIRED_BLOCKS. */
-function repairSize(grid: TableGrid, cellsById: ReadonlyMap<BlockId, Block>): number {
-  let size = grid.isAnchored ? 0 : grid.columnCount + grid.cells.length;
+function repairSize(table: Block, grid: TableGrid, cellsById: ReadonlyMap<BlockId, Block>): number {
+  // Captions move out when the table is replaced.
+  let size = table.children!.filter((child) => child.type === "table_caption").length;
+  if (!grid.isAnchored) size += grid.columnCount + grid.cells.length;
   for (const problem of grid.problems) {
     if (problem.kind === "gap") continue;
     const cell = cellsById.get(problem.cellId);
@@ -601,17 +617,19 @@ function nearestCells(grid: TableGrid, row: number): (GridCell | null)[] {
 }
 
 /**
- * Removes a table that has nothing left to show. Its caption becomes a paragraph and content of
+ * Removes a table that has nothing left to show. Its captions become paragraphs and content of
  * hidden cells (already moved out, `movedOut` blocks just before it) stays where the table was;
  * when there is neither, an empty paragraph takes its place.
  */
 function replaceTable(d: Draft, tableId: BlockId, movedOut: number): void {
   const place = placeOf(view(d), tableId)!;
-  const caption = block(d, tableId).children!.find((child) => child.type === "table_caption");
-  if (caption) {
-    step(d, { type: "move_block", blockId: caption.id, parentId: place.parentId, index: place.index - movedOut });
+  // Two people adding a caption at once leave two: every one becomes a paragraph, in order.
+  const captions = block(d, tableId).children!.filter((child) => child.type === "table_caption");
+  captions.forEach((caption, i) => {
+    step(d, { type: "move_block", blockId: caption.id, parentId: place.parentId, index: place.index - movedOut + i });
     step(d, { type: "set_block", blockId: caption.id, blockType: d.state.schema.defaultBlock, attrs: {} });
-  } else if (movedOut === 0) {
+  });
+  if (captions.length === 0 && movedOut === 0) {
     step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: { id: derivedId(d, `${tableId}p`), type: d.state.schema.defaultBlock, content: [] } });
   }
   step(d, { type: "remove_block", blockId: tableId });
@@ -628,7 +646,7 @@ function repairTable(d: Draft, tableId: BlockId): void {
   if (first.isAnchored && !first.problems.some((problem) => problem.kind !== "gap")) return;
   const original = new Map<BlockId, Block>();
   for (const row of first.rows) for (const child of row.children!) original.set(child.id, child);
-  if (repairSize(first, original) === Infinity) return;
+  if (repairSize(block(d, tableId), first, original) === Infinity) return;
   const grid = first.columnCount > 0 && !first.isAnchored ? anchoredGrid(d, tableId) : first;
   const problemKind = new Map<BlockId, "orphan" | "overlap" | "outside">();
   for (const problem of grid.problems) if (problem.kind !== "gap") problemKind.set(problem.cellId, problem.kind);
