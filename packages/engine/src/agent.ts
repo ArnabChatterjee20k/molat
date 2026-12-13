@@ -146,6 +146,30 @@ function shown(value: unknown): string {
   return typeof value === "number" ? String(value) : typeof value;
 }
 
+const QUOTED_ID_LENGTH = 64;
+const QUOTED_ID_COUNT = 5;
+
+/** An id from input, for a message: cut to a fixed length so a message never grows with the request. */
+function quoted(id: string): string {
+  let end = Math.min(id.length, QUOTED_ID_LENGTH);
+  if (end < id.length && end > 0 && isHighSurrogate(id.charCodeAt(end - 1))) end--;
+  return `"${id.slice(0, end)}${end < id.length ? "..." : ""}"`;
+}
+
+/** The first few ids from input, quoted, then how many more there are. */
+function quotedList(ids: readonly string[]): string {
+  const shownIds = ids.slice(0, QUOTED_ID_COUNT).map(quoted).join(", ");
+  return ids.length > QUOTED_ID_COUNT ? `${shownIds} and ${ids.length - QUOTED_ID_COUNT} more` : shownIds;
+}
+
+function isHighSurrogate(unit: number): boolean {
+  return unit >= 0xd800 && unit <= 0xdbff;
+}
+
+function isLowSurrogate(unit: number): boolean {
+  return unit >= 0xdc00 && unit <= 0xdfff;
+}
+
 function isIntegerIn(value: unknown, min: number, max: number): value is number {
   return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
 }
@@ -220,7 +244,7 @@ export function readDoc(doc: Doc, request: AgentRead | Readonly<Record<string, u
   }
   if (after !== undefined && typeof after !== "string") return invalidRequest("after must be a block id.", "Pass the next value of the previous page.");
   if (limit !== undefined && !isIntegerIn(limit, 1, max)) return invalidRequest(`limit must be an integer from 1 to ${max}.`, `Pass a limit from 1 to ${max}, or leave it out.`, { max });
-  if (after !== undefined && !findBlock(doc, after)) return fail("block_not_found", `No block with id "${after}".`, "Start again from the first page (leave out after).", { blockId: after });
+  if (after !== undefined && !findBlock(doc, after)) return fail("block_not_found", `No block with id ${quoted(after)}.`, "Start again from the first page (leave out after).", { blockId: after });
   const pageSize = limit ?? max;
   const blocks: AgentBlock[] = [];
   let isStarted = after === undefined;
@@ -264,6 +288,15 @@ function prefixTable(pattern: string): Int32Array {
 
 const SNIPPET_CONTEXT = 40;
 
+/** The text around a hit, widened by one unit where an edge would split a surrogate pair. */
+function snippetOf(text: string, from: number, to: number): string {
+  let start = Math.max(0, from - SNIPPET_CONTEXT);
+  let end = Math.min(text.length, to + SNIPPET_CONTEXT);
+  if (start > 0 && isLowSurrogate(text.charCodeAt(start)) && isHighSurrogate(text.charCodeAt(start - 1))) start--;
+  if (end < text.length && isHighSurrogate(text.charCodeAt(end - 1)) && isLowSurrogate(text.charCodeAt(end))) end++;
+  return text.slice(start, end);
+}
+
 /** Finds plain text in the document's text blocks. Linear in the document's text plus the query. */
 export function searchDoc(doc: Doc, request: AgentSearch | Readonly<Record<string, unknown>>): Result<AgentSearchResult> {
   const checked = checkRequest(request, "search");
@@ -293,7 +326,7 @@ export function searchDoc(doc: Doc, request: AgentSearch | Readonly<Record<strin
       const from = i + 1 - pattern.length;
       const to = i + 1;
       hash ??= blockHash(block);
-      hits.push({ blockId: block.id, from, to, hash, snippet: text.slice(Math.max(0, from - SNIPPET_CONTEXT), to + SNIPPET_CONTEXT) });
+      hits.push({ blockId: block.id, from, to, hash, snippet: snippetOf(text, from, to) });
       // Hits do not overlap: start matching again after this one.
       k = 0;
     }
@@ -303,7 +336,7 @@ export function searchDoc(doc: Doc, request: AgentSearch | Readonly<Record<strin
 
 /** The keys an op needs in `expectedBlocks`: blocks it addresses by id, and the parent of an index. */
 function addressedBy(op: Record<string, unknown>): unknown[] {
-  const parentKey = (parentId: unknown) => (parentId === null ? ROOT_KEY : parentId);
+  const parentKey = (parentId: unknown) => (parentId === null || parentId === undefined ? ROOT_KEY : parentId);
   switch (op.type) {
     case "insert_block":
       return [parentKey(op.parentId)];
@@ -334,15 +367,36 @@ function createdBy(op: Record<string, unknown>, into: Set<string>): void {
 }
 
 /** The keys a list of ops needs in `expectedBlocks`, leaving out blocks created by earlier ops of the list. */
-function keysNeededBy(ops: readonly unknown[]): unknown[] {
+function keysNeededBy(doc: Doc, ops: readonly unknown[]): Result<unknown[]> {
   const created = new Set<string>();
   const keys: unknown[] = [];
   for (const op of ops) {
     if (!isPlainObject(op)) continue;
     for (const key of addressedBy(op)) if (typeof key !== "string" || !created.has(key)) keys.push(key);
+    if (op.type === "remove_block" && typeof op.blockId === "string" && !created.has(op.blockId)) {
+      // A container's hash covers its child ids, not their content, so removing it needs every block inside.
+      const inside = descendantIds(doc, op.blockId, agentLimits.expectedBlocks);
+      if (inside === undefined) return tooLarge("blocks inside the removed block", agentLimits.expectedBlocks);
+      for (const id of inside) if (!created.has(id)) keys.push(id);
+    }
     createdBy(op, created);
   }
-  return keys;
+  return ok(keys);
+}
+
+/** The ids of every block below `id`, or undefined when there are more than `max`. Iterative. */
+function descendantIds(doc: Doc, id: BlockId, max: number): BlockId[] | undefined {
+  const root = findBlock(doc, id);
+  const found: BlockId[] = [];
+  if (!root) return found;
+  const stack: Block[] = [...(root.children ?? [])];
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (found.length === max) return undefined;
+    found.push(block.id);
+    for (const child of block.children ?? []) stack.push(child);
+  }
+  return found;
 }
 
 /** Fails with `expected_blocks_missing` when the edit needs a hash the caller did not give. */
@@ -353,7 +407,7 @@ function requireHashes(keys: readonly unknown[], expected: Readonly<Record<strin
   const blockIds = [...missing];
   return fail(
     "expected_blocks_missing",
-    `The edit gives no hash for ${blockIds.map((id) => `"${id}"`).join(", ")}.`,
+    `The edit gives no hash for ${quotedList(blockIds)}.`,
     'Read these blocks (or use the rootHash for "$root") and pass each hash in expectedBlocks.',
     { blockIds },
   );
@@ -364,7 +418,7 @@ function checkExpected(value: unknown): Result<Readonly<Record<string, string>>>
   const keys = Object.keys(value);
   if (keys.length > agentLimits.expectedBlocks) return tooLarge("expectedBlocks", agentLimits.expectedBlocks);
   for (const key of keys) {
-    if (typeof value[key] !== "string") return invalidRequest(`expectedBlocks["${key}"] is not a hash.`, "Pass the hash string from read or search.", { blockId: key });
+    if (typeof value[key] !== "string") return invalidRequest(`expectedBlocks[${quoted(key)}] is not a hash.`, "Pass the hash string from read or search.", { blockId: key });
   }
   return ok(value as Readonly<Record<string, string>>);
 }
@@ -410,7 +464,7 @@ function planInsert(doc: Doc, request: Record<string, unknown>): Result<Operatio
     const anchor = forms[0] === "after" ? at.after : at.before;
     if (typeof anchor !== "string") return invalidRequest(`${forms[0]} must be a block id.`, "Pass the id of an existing block.");
     const place = findPlace(doc, anchor);
-    if (!place) return fail("block_not_found", `No block with id "${anchor}".`, "Read the document again to get current block ids.", { blockId: anchor });
+    if (!place) return fail("block_not_found", `No block with id ${quoted(anchor)}.`, "Read the document again to get current block ids.", { blockId: anchor });
     parentId = place.parentId;
     index = forms[0] === "after" ? place.index + 1 : place.index;
   }
@@ -432,13 +486,13 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operati
   if (text !== undefined && typeof text !== "string") return invalidRequest("text must be a string.", "Pass the new text.");
   if (content !== undefined && !Array.isArray(content)) return invalidRequest("content must be a list of inlines.", "Use { text, marks? } runs and { type, attrs? } atoms.");
   const block = findBlock(doc, blockId);
-  if (!block) return fail("block_not_found", `No block with id "${blockId}".`, "Read the document again to get current block ids.", { blockId });
-  if (!block.content) return fail("not_a_text_block", `Block "${blockId}" holds no inline content.`, "Target a text block, or use patch for other blocks.", { blockId });
+  if (!block) return fail("block_not_found", `No block with id ${quoted(blockId)}.`, "Read the document again to get current block ids.", { blockId });
+  if (!block.content) return fail("not_a_text_block", `Block ${quoted(blockId)} holds no inline content.`, "Target a text block, or use patch for other blocks.", { blockId });
   const length = contentLength(block.content);
   const start = from ?? 0;
   const end = to ?? length;
   if (!isIntegerIn(start, 0, length) || !isIntegerIn(end, start, length)) {
-    return fail("offset_out_of_range", `The range [${shown(start)}, ${shown(end)}) is outside block "${blockId}" (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
+    return fail("offset_out_of_range", `The range [${shown(start)}, ${shown(end)}) is outside block ${quoted(blockId)} (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
   }
   let inlines: readonly Inline[];
   if (typeof text === "string") {
@@ -469,7 +523,9 @@ export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Rec
   if (request.kind === "patch") {
     if (!Array.isArray(request.ops)) return invalidRequest("ops must be a list of operations.", "See the Operation type.");
     if (request.ops.length > agentLimits.patchOps) return tooLarge("ops", agentLimits.patchOps);
-    const covered = requireHashes(keysNeededBy(request.ops), expected.value);
+    const needed = keysNeededBy(state.doc, request.ops);
+    if (!needed.ok) return needed;
+    const covered = requireHashes(needed.value, expected.value);
     if (!covered.ok) return covered;
     const current = checkExpectedBlocks(state.doc, expected.value);
     if (!current.ok) return current;
