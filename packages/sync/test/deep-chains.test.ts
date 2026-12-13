@@ -517,12 +517,16 @@ describe("live replicas and a fresh load agree, around cycles and the limit", ()
               if (target.level >= MAX_BLOCK_DEPTH) continue;
               a.edit([{ type: "insert_block", parentId: target.id, index: 0, block: quote(`l${added++}`) }]);
             } else if (s.kind === "remove") {
-              a.edit([{ type: "remove_block", blockId: shown[s.block % shown.length]!.id }]);
+              const target = shown[s.block % shown.length]!;
+              // The engine refuses a change that leaves a container with no children; so does this test.
+              if (target.parentId !== null && findBlock(a.doc.blocks, target.parentId)!.children!.length === 1) continue;
+              a.edit([{ type: "remove_block", blockId: target.id }]);
             } else {
               const block = shown[s.block % shown.length]!;
               const target = s.parent === -1 ? null : shown[s.parent % shown.length]!;
               const isInside = target !== null && shownBlocks({ blocks: [findBlock(a.doc.blocks, block.id)!] }).some((other) => other.id === target.id);
-              if (isInside || (target?.level ?? 0) + block.height > MAX_BLOCK_DEPTH) continue;
+              const leavesEmpty = block.parentId !== null && block.parentId !== target?.id && findBlock(a.doc.blocks, block.parentId)!.children!.length === 1;
+              if (isInside || leavesEmpty || (target?.level ?? 0) + block.height > MAX_BLOCK_DEPTH) continue;
               const siblings = target === null ? a.doc.blocks : findBlock(a.doc.blocks, target.id)!.children!;
               const index = siblings.filter((other) => other.id !== block.id).length;
               a.edit([{ type: "move_block", blockId: block.id, parentId: target?.id ?? null, index, from: { parentId: block.parentId, index: block.index } }]);

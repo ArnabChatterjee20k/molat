@@ -161,6 +161,7 @@ describe("replicas agree on containers left without shown children", () => {
 
   it("the engine refuses a local removal that would empty a shown container, and nothing is written", () => {
     const { a, b, editor, binding } = boundChain();
+    expect(editor.apply({ ops: [{ type: "remove_block", blockId: "extra" }], actor: editor.actor }).ok).toBe(true);
     const before = editor.doc;
     const removal = editor.apply({ ops: [{ type: "remove_block", blockId: "leaf" }], actor: editor.actor });
     expect(removal.ok).toBe(false);
@@ -196,7 +197,8 @@ describe("replicas agree on containers left without shown children", () => {
 
   it("a peer's removal of the last shown child does the same on the other replica", () => {
     const [a, b, net] = sharedChain(true);
-    b.edit([{ type: "remove_block", blockId: "leaf" }]);
+    // Written to the Y.Doc directly: a real editor would not make the removal, a peer that is not one can.
+    b.ydoc.transact(() => blocksOf(b.ydoc).delete("leaf"));
     net.settle();
     expectInStep(a, b);
     expect([...idsOf(a.doc)]).toEqual(["k"]);
