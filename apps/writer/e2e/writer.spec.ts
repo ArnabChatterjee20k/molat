@@ -481,3 +481,274 @@ test("Remove what the agent wrote, pressed from the keyboard, leaves focus in th
   await expect(remove).toBeHidden();
   expect(await page.evaluate(() => document.activeElement?.closest("molat-editor") !== null)).toBe(true);
 });
+
+// ---- Slice 3: intro and Try it, a voice learned from a sample, and install from a web address.
+
+const focusedLabel = (page: Page) => page.evaluate(() => (document.activeElement === document.body ? "BODY" : (document.activeElement?.id || document.activeElement?.tagName || "none")));
+
+const voiceSample = Array.from({ length: 8 }, () => "We tend the garden. The garden is tiny. Come see it.").join(" ");
+
+test("the intro says what the demo shows, and Try it drafts with the demo model from the keyboard without losing focus", async ({ page }) => {
+  const intro = page.locator(".intro");
+  await expect(intro).toContainText("agent as a co-author");
+  await expect(intro).toContainText("Every edit attributed");
+  await expect(intro).toContainText("accept or reject");
+  await expect(intro).toContainText("Undo per actor");
+  await expect(intro).toContainText("No API key needed");
+
+  const tryIt = page.locator("#try-it");
+  await tryIt.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".molat-editor-surface h2").first()).toBeVisible();
+  expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+  // Never the page body while the agent works, and a second press during the run does nothing.
+  expect(await focusedLabel(page)).toBe("try-it");
+  await page.keyboard.press("Enter");
+  await waitUntilIdle(page);
+  expect(await focusedLabel(page)).toBe("try-it");
+  await expect(page.locator(".molat-editor-surface h2")).toHaveText(sections);
+  const models = await page.evaluate(() => window.molatWriter.changes.filter((change) => change.actor.kind === "agent").map((change) => change.actor.model));
+  expect(new Set(models)).toEqual(new Set(["demo-stub"]));
+});
+
+test("a brand voice is learned from pasted text, read in full, installed from the keyboard, and changes the draft", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const popover = page.locator("#skills-popover");
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(popover).toBeVisible();
+
+  // Too short a sample is refused with a reason, and focus stays on the button that was pressed.
+  await popover.locator("#skill-sample").fill("Only a few words.");
+  await popover.locator("#sample-build").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skills-message")).toContainText("at least 30 words");
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  expect(await focusedLabel(page)).toBe("sample-build");
+
+  await popover.locator("#skill-sample").fill(voiceSample);
+  await popover.locator("#sample-build").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await expect(popover.locator("#skill-preview-source")).toContainText("Learned from your sample");
+  await expect(popover.locator("#skill-preview-text")).toContainText("Aim for about 4 words per sentence.");
+  await expect(popover.locator("#skill-preview-text")).toContainText("Prefer these words: garden.");
+  await expect(popover.locator("#sample-build")).toHaveText("Build skill");
+  expect(await focusedLabel(page)).toBe("sample-build");
+
+  // Cancel gives focus back to the button that made the preview.
+  await popover.locator("#skill-preview-close").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#sample-build")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+
+  await popover.locator("#skill-install").focus();
+  await page.keyboard.press("Enter");
+  const box = popover.locator('input[data-skill="brand-voice-from-your-sample"]');
+  await expect(box).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(box).toBeChecked();
+  await expect(box).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(skillsButton(page)).toBeFocused();
+
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await expect(surface).toContainText('Written to the "Brand voice (from your sample)" guide. Sentences stay near 4 words, favouring garden.');
+  await page.getByRole("button", { name: "Check" }).click();
+  await waitUntilIdle(page);
+  await surface.locator("ins", { hasText: /^use$/ }).hover();
+  await expect(page.locator(".molat-suggestion-card-content")).toContainText("Brand voice (from your sample)");
+});
+
+test("a sample file fills the sample box, and a file that is too large is refused", async ({ page }) => {
+  const popover = page.locator("#skills-popover");
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#sample-file").setInputFiles({ name: "voice.txt", mimeType: "text/plain", buffer: Buffer.from(voiceSample) });
+  await expect(popover.locator("#skill-sample")).toHaveValue(voiceSample);
+  await expect(popover.locator("#skills-message")).toContainText("Loaded voice.txt");
+  await popover.locator("#sample-file").setInputFiles({ name: "huge.txt", mimeType: "text/plain", buffer: Buffer.from("word ".repeat(30_000)) });
+  await expect(popover.locator("#skills-message")).toContainText("at most 32768");
+  await expect(popover.locator("#skill-sample")).toHaveValue(voiceSample);
+  await popover.locator("#sample-file-button").focus();
+  await page.keyboard.press("Escape");
+  await expect(skillsButton(page)).toBeFocused();
+});
+
+test("a skill is installed from a GitHub address through the raw host, read in full first, all from the keyboard", async ({ page }) => {
+  const requested: string[] = [];
+  const skillFile = "---\nname: Remote voice\ndescription: From GitHub.\n---\nBe warm.\n<script>window.skillRan = true</script>\n";
+  await page.route("https://raw.githubusercontent.com/**", (route) => {
+    requested.push(route.request().url());
+    return route.fulfill({ status: 200, contentType: "text/plain; charset=utf-8", headers: { "access-control-allow-origin": "*" }, body: skillFile });
+  });
+  const popover = page.locator("#skills-popover");
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-url").focus();
+  await page.keyboard.type("https://github.com/acme/voice");
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  expect(requested).toEqual(["https://raw.githubusercontent.com/acme/voice/HEAD/SKILL.md"]);
+  await expect(popover.locator("#skill-preview-source")).toContainText("From https://raw.githubusercontent.com/acme/voice/HEAD/SKILL.md");
+  await expect(popover.locator("#skill-preview-text")).toContainText("<script>window.skillRan = true</script>");
+  expect(await page.evaluate(() => (window as unknown as { skillRan?: boolean }).skillRan)).toBeUndefined();
+  // Focus stayed in the address box, and Cancel leaves it on the button that read the address.
+  expect(await focusedLabel(page)).toBe("skill-url");
+  await popover.locator("#skill-preview-close").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-url-button")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await popover.locator("#skill-install").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator('input[data-skill="remote-voice"]')).toBeFocused();
+});
+
+test("addresses that are refused, blocked, redirected, too big or not text fail with a message and leave focus where it was", async ({ page }) => {
+  const popover = page.locator("#skills-popover");
+  await page.route("https://example.com/**", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const cors = { "access-control-allow-origin": "*" };
+    if (path === "/blocked.md") return route.abort("failed");
+    if (path === "/moved.md") return route.fulfill({ status: 302, headers: { ...cors, location: "https://example.com/real.md" } });
+    if (path === "/big.md") return route.fulfill({ status: 200, contentType: "text/plain", headers: cors, body: "---\nname: Big\n---\n" + "x".repeat(40_000) });
+    if (path === "/data.json") return route.fulfill({ status: 200, contentType: "application/json", headers: cors, body: "{}" });
+    if (path === "/missing.md") return route.fulfill({ status: 404, contentType: "text/plain", headers: cors, body: "no" });
+    return route.fulfill({ status: 200, contentType: "text/plain", headers: cors, body: "Just notes." });
+  });
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+  const field = popover.locator("#skill-url");
+  const message = popover.locator("#skills-message");
+  const tryAddress = async (address: string, expected: string) => {
+    await field.fill(address);
+    await field.focus();
+    await page.keyboard.press("Enter");
+    await expect(message).toContainText(expected);
+    await expect(popover.locator("#skill-preview")).toBeHidden();
+    expect(await focusedLabel(page)).toBe("skill-url");
+  };
+  await tryAddress("http://example.com/a.md", "Only https");
+  await tryAddress("https://user:pw@example.com/a.md", "name or password");
+  await tryAddress("https://127.0.0.1/a.md", "not numbers or local names");
+  await tryAddress("https://example.com/blocked.md", "do not let other pages read");
+  await tryAddress("https://example.com/moved.md", "do not let other pages read");
+  await tryAddress("https://example.com/big.md", "at most 32768");
+  await tryAddress("https://example.com/data.json", "does not point to a text file");
+  await tryAddress("https://example.com/missing.md", "answered 404");
+  await tryAddress("https://example.com/notes.md", "must start with a --- block");
+  await expect(popover.locator("#skills-installed")).toContainText("No skills installed yet.");
+});
+
+// ---- #533: focus never falls to the page body.
+
+test("a failed Read it or Build skill, while focus is inside the open preview, gives focus to the button that started it", async ({ page }) => {
+  const popover = page.locator("#skills-popover");
+  const good = "---\nname: Remote voice\n---\nBe warm.\n";
+  await page.route("https://example.com/**", async (route) => {
+    const cors = { "access-control-allow-origin": "*" };
+    if (new URL(route.request().url()).pathname === "/slow.md") {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return route.abort("failed");
+    }
+    return route.fulfill({ status: 200, contentType: "text/plain", headers: cors, body: good });
+  });
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+
+  // Read it: a preview is open, focus is on its Install button, and the next read fails.
+  await popover.locator("#skill-url").fill("https://example.com/good.md");
+  await popover.locator("#skill-url").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await popover.locator("#skill-url").fill("https://example.com/slow.md");
+  await popover.locator("#skill-url-button").focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-install").focus();
+  await expect(popover.locator("#skills-message")).toContainText("do not let other pages read");
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  await expect(popover.locator("#skill-url-button")).toBeFocused();
+
+  // Build skill: the same with a model that fails after a pause.
+  await popover.locator("#skill-sample").fill(voiceSample);
+  await popover.locator("#sample-build").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "slow-failure",
+      isDemo: false,
+      async *run() {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        throw new Error("provider down");
+      },
+    }),
+  );
+  await popover.locator("#sample-build").focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-preview-close").focus();
+  await expect(popover.locator("#skills-message")).toContainText("could not write a skill");
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  await expect(popover.locator("#sample-build")).toBeFocused();
+});
+
+test("Draft, Check and Rewrite stay enabled while the agent works: focus stays on them and a repeat press does nothing", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode, "&stubDelay=40");
+  const surface = page.locator(".molat-editor-surface");
+  const runCount = () => page.evaluate(() => new Set(window.molatWriter.changes.filter((change) => change.actor.kind === "agent").map((change) => change.actor.runId)).size);
+
+  // Draft, from the keyboard.
+  await page.locator("#draft").focus();
+  await page.keyboard.press("Enter");
+  await expect(surface.locator("h2").first()).toBeVisible();
+  expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+  await expect(page.locator("#draft")).toHaveAttribute("aria-busy", "true");
+  await expect(page.locator("#draft")).toBeEnabled();
+  expect(await focusedLabel(page)).toBe("draft");
+  await page.keyboard.press("Enter");
+  await page.locator("#check").focus();
+  await page.keyboard.press("Enter");
+  expect(await focusedLabel(page)).toBe("check");
+  await waitUntilIdle(page);
+  expect(await runCount()).toBe(1);
+  await expect(page.locator("#draft")).not.toHaveAttribute("aria-busy", /.*/);
+  await expect(surface.locator("del")).toHaveCount(0);
+
+  // Check.
+  await page.locator("#check").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#status")).toContainText("Checking");
+  await expect(page.locator("#check")).toHaveAttribute("aria-busy", "true");
+  expect(await focusedLabel(page)).toBe("check");
+  await page.keyboard.press("Enter");
+  await waitUntilIdle(page);
+  expect(await focusedLabel(page)).toBe("check");
+  await expect(page.locator("#status")).toContainText("6 suggestions");
+
+  // Rewrite, then Cancel from the keyboard: focus goes to the text, not the page.
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "slow-model",
+      isDemo: false,
+      async *run() {
+        yield "Slowly";
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        yield " written.";
+      },
+    }),
+  );
+  await surface.locator('[data-block-id="notes"]').click();
+  await page.locator("#cmd-rewrite").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#cancel")).toBeVisible();
+  expect(await focusedLabel(page)).toBe("cmd-rewrite");
+  await page.keyboard.press("Enter");
+  await page.locator("#cancel").focus();
+  await page.keyboard.press("Enter");
+  await waitUntilIdle(page);
+  expect(await focusedLabel(page)).not.toBe("BODY");
+  await expect(page.locator("#cancel")).toBeHidden();
+});

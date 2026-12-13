@@ -7,7 +7,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { markKey, normalizeInlines } from "../src/inline.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
-import { doc, unwrap } from "./docs.ts";
+import { block, doc, li, link, p, t, table, ul, unwrap } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
 import { countingIds, schema as baseSchema } from "./schema.ts";
 
@@ -168,14 +168,10 @@ describe("toMarkdown with suggestions and comment anchors", () => {
   });
 
   test("markup: both texts with their marks; comment anchors only when asked", () => {
-    const markup = toMarkdown(reviewed(), { suggestions: "markup" });
-    expect(markup).toContain(`data-mark="insertion"`);
-    expect(markup).toContain(`data-mark="deletion"`);
-    expect(markup).not.toContain("comment");
-    const withAnchors = toMarkdown(reviewed(), { commentAnchors: true });
-    expect(withAnchors).toContain(`data-mark="comment"`);
-    expect(withAnchors).not.toContain("insertion");
-    expect(toMarkdown(reviewed(), { suggestions: "markup", commentAnchors: true })).toContain(`"thread":"t1"`);
+    const suggestions = "{++new++}{>>s:s1 a:user:ann<<}{--old--}{>>s:s1 a:agent:claude m:m1 r:r1<<}";
+    expect(toMarkdown(reviewed(), { suggestions: "markup" })).toBe(`a ${suggestions}c\n`);
+    expect(toMarkdown(reviewed(), { commentAnchors: true })).toBe("a old{==c==}{>>t:t1<<}\n");
+    expect(toMarkdown(reviewed(), { suggestions: "markup", commentAnchors: true })).toBe(`a ${suggestions}{==c==}{>>t:t1<<}\n`);
   });
 
   test("plain export defaults to the original text and no anchors", () => {
@@ -187,10 +183,10 @@ describe("toMarkdown with suggestions and comment anchors", () => {
     const d = reviewed();
     expect(toMarkdown(d, { ids: true })).toBe(toMarkdown(d, { ids: true, suggestions: "markup", commentAnchors: true }));
     const md = toMarkdown(d, { ids: true });
-    for (const name of ["insertion", "deletion", "comment"]) expect(md).toContain(`data-mark="${name}"`);
-    expect(toMarkdown(d, { ids: true, suggestions: "original" })).not.toContain("insertion");
-    expect(toMarkdown(d, { ids: true, suggestions: "accepted" })).not.toContain("deletion");
-    expect(toMarkdown(d, { ids: true, commentAnchors: false })).not.toContain(`data-mark="comment"`);
+    for (const opener of ["{++", "{--", "{=="]) expect(md).toContain(opener);
+    expect(toMarkdown(d, { ids: true, suggestions: "original" })).not.toContain("{++");
+    expect(toMarkdown(d, { ids: true, suggestions: "accepted" })).not.toContain("{--");
+    expect(toMarkdown(d, { ids: true, commentAnchors: false })).not.toContain("{==");
   });
 
   test("toMarkdown with ids reads back exactly with keepReviewMarks", () => {
@@ -233,11 +229,15 @@ describe("toHTML writes review marks as ins, del and span data-comment", () => {
 /** The test schema's random documents, with review marks added to the text of non-code blocks. */
 function randomReviewDoc(random: () => number): Doc {
   const pick = <T>(items: readonly T[]): T => items[Math.floor(random() * items.length)]!;
-  const authors = [ann, claude, { kind: "system", id: "importer" }];
+  const authors = [ann, claude, { kind: "system", id: "importer" }, { kind: "user", id: "Ann Lee <<}|{>>`*_" }, { kind: "agent", id: "x", model: "m 2", runId: "r.1" }];
   const choices = (): Mark[] => [comment(pick(["t1", "t2", "t-3"])), insertion(pick(["s1", "s2"]), pick(authors)), deletion(pick(["s1", "s3_"]), pick(authors))];
   const order = Object.keys(schema.marks);
   const rank = (type: string): number => (order.includes(type) ? order.indexOf(type) : order.length);
-  const addMarks = (inline: Inline): Inline => {
+  // Text that looks like review markup, so the writer's escapes are exercised, also across runs.
+  const lookAlikes = ["{", "}", "{+", "{++", "++}", "{--", "--}", "{==", "==}", "{>>", "<<}", "{>>t:t1<<}", "++}{>>s:s1 a:user:ann<<}", "x{"];
+  const withLookAlike = (inline: Inline): Inline => ("text" in inline && random() < 0.3 ? { ...inline, text: inline.text + pick(lookAlikes) } : inline);
+  const addMarks = (original: Inline): Inline => {
+    const inline = withLookAlike(original);
     if (random() > 0.4) return inline;
     const marks = [...(inline.marks ?? [])];
     for (const m of choices()) if (random() < 0.4 && !marks.some((other) => markKey(other) === markKey(m))) marks.push(m);
@@ -325,5 +325,185 @@ describe("worst-case input stays within the time budget", () => {
       expect(ms).toBeLessThan(budget);
       if (!result.ok) expect(ownErrors).toContain(result.error.code);
     }
+  });
+
+  const suffix = "{>>s:s1 a:user:a<<}";
+  const spanCases: [string, string][] = [
+    ["unclosed openers", "{++".repeat(60_000)],
+    ["suffix openers with no end", "{>>".repeat(60_000)],
+    ["unmatched closers with a suffix", `++}${suffix}`.repeat(3500)],
+    ["flat valid spans", `{++x++}${suffix}`.repeat(7000)],
+    ["flat valid comment anchors", "{==x==}{>>t:t1<<}".repeat(10_000)],
+    ["openers and closers of other kinds", `{++x--}${suffix}`.repeat(2500)],
+    ["alternating kinds that overlap", `{++a{--b{==c++}${suffix}d--}${suffix}e==}{>>t:t1<<}`.repeat(1200)],
+    ["deep nesting past the cap", "{++".repeat(5000) + "x" + `++}${suffix}`.repeat(5000)],
+    ["suffixes too long to read", `{++x++}{>>${"y".repeat(3000)}<<}`.repeat(60)],
+    ["suffixes that hold another start", "{++a++}{>>{>>".repeat(14_000)],
+    ["authors that are not JSON", `{++x++}{>>s:s1 a:{${"x".repeat(1900)}<<}`.repeat(95)],
+    ["spans in a table row", `| ${`{++x++}${suffix} `.repeat(6000)} |\n| --- |\n`],
+  ];
+
+  test.each(spanCases)("Markdown spans: %s", (_name, input) => {
+    expect(input.length).toBeGreaterThan(60_000);
+    expect(input.length).toBeLessThan(256 * 1024);
+    for (const keepReviewMarks of [false, true]) {
+      const { result, ms } = timed(() => fromMarkdown(input, schema, { keepReviewMarks }));
+      expect(ms).toBeLessThan(budget);
+      if (!result.ok) expect(ownErrors).toContain(result.error.code);
+    }
+  });
+});
+
+describe("Molat Markdown spans", () => {
+  const roundTrips = (d: Doc): string => {
+    const markdown = toMarkdown(d, { ids: true });
+    expect({ markdown, back: unwrap(fromMarkdown(markdown, schema, { keepReviewMarks: true })) }).toEqual({ markdown, back: d });
+    return markdown;
+  };
+  const read = (markdown: string, keepReviewMarks = true): Doc => unwrap(fromMarkdown(markdown, schema, { keepReviewMarks, createId: countingIds() }));
+  const contentOf = (markdown: string): readonly Inline[] => read(markdown).blocks[0]!.content!;
+
+  test("the exact syntax, with the compact and the JSON author forms", () => {
+    const written = (author: object): string => toMarkdown(doc(p(t("x", insertion("s1", author)))), { suggestions: "markup" });
+    expect(written(ann)).toBe("{++x++}{>>s:s1 a:user:ann<<}\n");
+    expect(written({ kind: "agent", id: "claude", model: "m-1", runId: "r.1" })).toBe("{++x++}{>>s:s1 a:agent:claude m:m-1 r:r.1<<}\n");
+    expect(written({ kind: "user", id: "Ann Lee" })).toBe(`{++x++}{>>s:s1 a:{"kind":"user","id":"Ann Lee"}<<}\n`);
+    expect(written({ kind: "user", id: "a<<}|{>>b" })).toBe(`{++x++}{>>s:s1 a:{"kind":"user","id":"a\\u003c\\u003c}\\u007c{\\u003e\\u003eb"}<<}\n`);
+    expect(toMarkdown(doc(p(t("x", deletion("s2", ann)))), { suggestions: "markup" })).toBe("{--x--}{>>s:s2 a:user:ann<<}\n");
+    expect(toMarkdown(doc(p(t("x", comment("t-1")))), { commentAnchors: true })).toBe("{==x==}{>>t:t-1<<}\n");
+  });
+
+  test("both author forms read back, and so do hand-written ones", () => {
+    const authors = [ann, claude, { kind: "user", id: "Ann Lee" }, { kind: "user", id: "a<<}|{>>b`*_" }, { kind: "system", id: "x", model: "m 2" }];
+    for (const author of authors) {
+      roundTrips(doc(p(t("x", insertion("s1", author)), t("y", deletion("s2", author)))));
+    }
+    const handwritten = contentOf(`{++x++}{>>s:s1 a:{"kind":"agent", "id":"c"}<<}\n`);
+    expect(handwritten).toEqual([{ text: "x", marks: [insertion("s1", { kind: "agent", id: "c" })] }]);
+  });
+
+  test("marks spanning bold text and links", () => {
+    const d = doc(
+      p(
+        t("see ", insertion("s1")),
+        t("docs", link("https://x.dev"), insertion("s1")),
+        t(" and ", insertion("s1")),
+        t("bold", "bold", comment("t1"), insertion("s1")),
+        t(" end", comment("t1")),
+        t(" then ", deletion("s2", ann)),
+        t("it", "italic", "strike", deletion("s2", ann)),
+      ),
+    );
+    roundTrips(d);
+    expect(toMarkdown(doc(p(t("a ", insertion("s1")), t("b", "bold", insertion("s1")), t(" c", insertion("s1")))), { suggestions: "markup" })).toBe("{++a **b** c++}{>>s:s1 a:user:ann<<}\n");
+  });
+
+  /** A two-by-two table whose cells carry a comment, an insertion and a deletion. */
+  const markedTable = (): Block => {
+    const base = table(["H", "I"], ["a", "b"]);
+    const [firstColumn, secondColumn, head, body] = base.children!;
+    const withContent = (cell: Block, content: Inline[]): Block => ({ ...cell, children: [{ ...cell.children![0]!, content }] });
+    return {
+      ...base,
+      children: [
+        firstColumn!,
+        secondColumn!,
+        { ...head!, children: [withContent(head!.children![0]!, [t("H", comment("t2"))]), head!.children![1]!] },
+        { ...body!, children: [withContent(body!.children![0]!, [t("a", insertion("s4"))]), withContent(body!.children![1]!, [t("b | b", deletion("s5", ann))])] },
+      ],
+    };
+  };
+
+  test("marks in lists, quotes and tables", () => {
+    const d = doc(
+      block("blockquote", [p(t("quoted ", insertion("s1")), t("x", deletion("s2", ann)))]),
+      ul(li(p(t("item "), t("one", comment("t1")))), li(p(t("two", insertion("s3"))))),
+      markedTable(),
+    );
+    roundTrips(d);
+  });
+
+  test("a span holds a hard break, and starts or ends a line", () => {
+    roundTrips(doc(p(t("a", insertion("s1")), { type: "hard_break", marks: [insertion("s1")] }, t("b", insertion("s1")), { type: "hard_break" }, t("c", comment("t1")))));
+  });
+
+  test("text that looks like review markup is escaped and reads back as written", () => {
+    expect(toMarkdown(doc(p(t("a {>> b {++ c"))))).toBe("a \\{>> b {++ c\n");
+    roundTrips(doc(p(t("lone {", insertion("s1")), t(" and ++} {>>t:t1<<} {== {++ {-", comment("t2")), t(" {--x--}{>>s:s1 a:user:ann<<}"))));
+    const link1 = doc(p(t("{++ here {>>", link("https://x.dev/{++a{>>b"), insertion("s1"))));
+    roundTrips(link1);
+  });
+
+  test("without keepReviewMarks the spans read as their text", () => {
+    const markdown = toMarkdown(reviewed(), { suggestions: "markup", commentAnchors: true });
+    const d = read(markdown, false);
+    expect(reviewMarksIn(d)).toEqual([]);
+    expect(textOf(d)).toBe("a newoldc");
+    expect(d.blocks[0]!.content).toEqual([{ text: "a newoldc" }]);
+    // The markup is not part of the text with the opt-in either.
+    expect(textOf(read(markdown))).toBe("a newoldc");
+  });
+
+  test("anything that is not a whole valid span is text", () => {
+    const lines = [
+      "a {++x++} b",
+      "{++x ++}{>>s:s1<<}",
+      "{++x++}{>>s:bad id a:user:ann<<}",
+      `{++x++}{>>s:${"y".repeat(65)} a:user:ann<<}`,
+      "{++x++}{>>s:s1 a:root:ann<<}",
+      "{--x--}{>>t:t1<<}",
+      "{==x==}{>>s:s1 a:user:ann<<}",
+      "{==x==}{>>t:bad id<<}",
+      `{--x--}{>>s:s1 a:{"kind":"user","id":"u","admin":true}<<}`,
+      `{--x--}{>>s:s1 a:{"kind":"user"}<<}`,
+      "{==x==} {>>t:t1<<}",
+      "{==x++}{>>t:t1<<}",
+      "++}{>>s:s1 a:user:ann<<} {--x",
+    ];
+    const markdown = lines.join("\n\n") + "\n";
+    const d = read(markdown);
+    expect(reviewMarksIn(d)).toEqual([]);
+    expect(textOf(d)).toBe(lines.join(""));
+    expect(textOf(read(markdown, false))).toBe(lines.join(""));
+  });
+
+  test("code, escapes and HTML hold no spans", () => {
+    const code = contentOf("`{==a==}{>>t:t1<<}`\n");
+    expect(code).toEqual([{ text: "{==a==}{>>t:t1<<}", marks: [{ type: "code" }] }]);
+    expect(reviewMarksIn(read("\\{==a==}{>>t:t1<<}\n"))).toEqual([]);
+    expect(textOf(read("\\{==a==}{>>t:t1<<}\n"))).toBe("{==a==}{>>t:t1<<}");
+    const fence = read("```\n{==a==}{>>t:t1<<}\n```\n");
+    expect(textOf(fence)).toBe("{==a==}{>>t:t1<<}");
+    expect(reviewMarksIn(read(`<span title="{==a">b</span>==}{>>t:t1<<}\n`))).toEqual([]);
+  });
+
+  test("spans of one kind nest, spans of different kinds overlap, and unmatched openers stay text", () => {
+    expect(contentOf("{++a{--b++}{>>s:s1 a:user:ann<<}c--}{>>s:s2 a:user:ann<<}\n")).toEqual([
+      { text: "a", marks: [insertion("s1")] },
+      { text: "b", marks: [insertion("s1"), deletion("s2", ann)] },
+      { text: "c", marks: [deletion("s2", ann)] },
+    ]);
+    expect(contentOf("{++a{++b++}{>>s:s2 a:user:ann<<}c++}{>>s:s1 a:user:ann<<}\n")).toEqual([
+      { text: "a", marks: [insertion("s1")] },
+      { text: "b", marks: [insertion("s1"), insertion("s2")] },
+      { text: "c", marks: [insertion("s1")] },
+    ]);
+    // A closer takes the nearest opener of its kind: the first one stays text.
+    expect(contentOf("{++a {++b++}{>>s:s1 a:user:ann<<} c\n")).toEqual([{ text: "{++a " }, { text: "b", marks: [insertion("s1")] }, { text: " c" }]);
+    // A span is within one paragraph.
+    expect(textOf(read("{++a\n\nb++}{>>s:s1 a:user:ann<<}\n"))).toBe("{++ab++}{>>s:s1 a:user:ann<<}");
+  });
+
+  test("more than 200 openers are read without failing; the rest stay text", () => {
+    const input = "{++".repeat(300) + "x" + "++}{>>s:s1 a:user:ann<<}".repeat(300) + "\n";
+    for (const keepReviewMarks of [false, true]) {
+      const d = read(input, keepReviewMarks);
+      expect(textOf(d)).toBe("{++".repeat(100) + "x" + "++}{>>s:s1 a:user:ann<<}".repeat(100));
+    }
+  });
+
+  test("a stand-in look-alike in the text is text", () => {
+    const text = "a \u2E2E\u{F0000}\u2E2E b";
+    expect(textOf(read(`{++x++}{>>s:s1 a:user:ann<<} ${text}\n`))).toBe(`x ${text}`);
   });
 });

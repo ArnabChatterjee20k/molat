@@ -1,5 +1,6 @@
 // The demo model: needs no key, sends nothing anywhere, and answers the same way every time. It is what
 // the app uses when no key is set, and what the tests run against. No DOM.
+import { deriveSkillMarkdown } from "./brand-voice.ts";
 import type { CheckKind } from "./check-result.ts";
 import type { Skill } from "./skill.ts";
 import type { WriterModel, WriterTask } from "./writer-model.ts";
@@ -89,7 +90,13 @@ const builtInStyles: Readonly<Record<string, StubStyle>> = Object.assign(Object.
 
 /** A skill the demo model has no special style for (one the person added) still shows: the base fixes, and its name in the closing line. */
 function styleOf(skill: Skill): StubStyle {
-  return builtInStyles[skill.name] ?? { fixes: stubFixes, closing: `Written to the "${skill.name}" guide.`, rewriteLead: "Put simply, " };
+  const known = builtInStyles[skill.name];
+  if (known) return known;
+  // A skill learned from a sample (brand-voice.ts) says how long its sentences run and which words it prefers: the closing line follows it.
+  const length = /about (\d{1,4}) words per sentence/.exec(skill.body)?.[1];
+  const words = /^- Prefer these words: ([^\n]{1,200})\.$/m.exec(skill.body)?.[1];
+  const learned = length === undefined ? "" : ` Sentences stay near ${length} words${words === undefined ? "" : `, favouring ${words}`}.`;
+  return { fixes: stubFixes, closing: `Written to the "${skill.name}" guide.${learned}`, rewriteLead: "Put simply, " };
 }
 
 const blockIdOfLine = /<!--\s*b:(?:[A-Za-z0-9_-]+\/)*([A-Za-z0-9_-]+)\s*-->\s*$/;
@@ -137,6 +144,7 @@ function commandAnswer(task: Extract<WriterTask, { kind: "command" }>): string {
 }
 
 function answerFor(task: WriterTask): string {
+  if (task.kind === "learn") return deriveSkillMarkdown(task.sample);
   if (task.kind === "draft") return stubDraftFor(task.skills);
   if (task.kind === "check") return stubCheckAnswer(task.markdown, task.skills);
   return commandAnswer(task);

@@ -1,6 +1,6 @@
 # @molat/backend-git
 
-A `DocumentStore` over a local Git working tree: a document id is a path without `.md` (`notes/ideas` is `notes/ideas.md`), and every save is one commit by the store's actor.
+`createGitDocumentStore` is a `DocumentStore` over a local Git working tree (for GitHub without a clone, see [GitHub mode](#github-mode)): a document id is a path without `.md` (`notes/ideas` is `notes/ideas.md`), and every save is one commit by the store's actor.
 
 ## What a save does
 
@@ -25,3 +25,32 @@ Inside one process, saves to a workspace run one at a time. Between processes:
 ## Document ids
 
 An id can't leave the workspace or pass a symbolic link, and a path component can't be `.git` in any spelling Git itself treats as `.git`: any letter case, trailing dots and spaces, the short name `git~1`, or code points that HFS+ ignores.
+
+## GitHub mode
+
+`createGitHubStore` is the same store over the GitHub REST API, for a repository you don't have a clone of (a server, a worker, a browser). It uses the global `fetch` (or the one you pass) and needs no other dependency.
+
+```ts
+import { createGitHubStore } from "@molat/backend-git";
+
+const store = createGitHubStore({
+  owner: "acme",
+  repo: "handbook",
+  branch: "main",
+  folder: "docs",                  // optional: documents live below this folder
+  token: process.env.GITHUB_TOKEN!, // or a function that returns the current token
+  actor: { kind: "user", id: "ann" },
+});
+```
+
+- **Files and caps.** A document id is a path without `.md` below `folder`, with the same id rules as the local store. The file is Molat Markdown with block ids, front matter kept, read with the Markdown reader's own size and depth caps and a file cap of 256 KiB (`limits.maxFileBytes`, at most 1 MiB, the most the contents API returns inline).
+- **Versions.** A document's version is the file's Git blob id. A save reads the file, compares it with the base version, and sends the id back with the write, so GitHub itself answers 409 when the file moved in between: the check and the commit are one step, across processes too. A create sends no id, and GitHub refuses it (422) when the file exists. Both are a `conflict`.
+- **One commit per save**, on the branch, with the actor as the commit author and the same `Molat-Actor`, `Model` and `Run-Id` trailers as the local store. The committer is the token's owner (GitHub signs those commits when the token is an App's); setting a different committer would turn that off.
+- **History.** `listHistory` reads the commits API for the file (at most 100 entries), `loadAt` reads the file at a commit, and `restore` saves an old version as a new commit on the current version. `listDocuments` lists the Markdown files in `folder` from the branch's file tree.
+- **Errors.** 401 is `unauthorized`; 403 is `forbidden`, except when GitHub says the rate limit was reached (`x-ratelimit-remaining: 0`, `retry-after`, or a rate-limit message), which is `rate-limited` with `retryAfterMs` from `retry-after` or `x-ratelimit-reset` (at most an hour; 60 s when GitHub gives no hint), as is every 429. 404 is `not-found` for a save, and `null` for a load, after a second request confirms the branch exists (a missing file and a missing repository are both 404). 409 is `conflict` only when the file's version changed; when a 409 comes back and the file is still the version the save sent (the branch moved because of a commit to another file), the save is `unavailable` with a 500 ms `retryAfterMs` and the caller saves again (the store doesn't retry itself). Saves of one store instance run one at a time. A missing-file load asks the branch each time, so a deleted branch is `not-found`. Branch names with a part starting with `.` or ending in `.lock` are refused. 413 `too-large`, 5xx `unavailable`, a connection that fails or times out `offline`, and any other 4xx `invalid`. Messages hold the status only, never the server's text or the token.
+- **The token** goes only in the `Authorization` header, only to the API's own origin (`https://api.github.com`, or `apiBaseUrl` for GitHub Enterprise Server, which must be https). Redirects are followed only within that origin, at most 3 times, and a write is repeated only for 307 and 308.
+- **Answers are untrusted.** Each is read up to `limits.maxResponseBytes` (8 MiB) and cut off as soon as it is longer, JSON nesting is capped before parsing, file content must be strict base64 of the size the API reports, and its Git blob id must match the id reported. Every request has a deadline (`limits.requestTimeoutMs`).
+
+Tests run the conformance kit against an in-memory fake of the endpoints at the HTTP level (`test/github-fake.ts`).
+
+Not in GitHub mode yet: a three-way merge on conflict, `isReadOnly` for a token without write access (a save is `forbidden`), branches and pull requests, and a list of every file's total size (the workspace file and byte caps of the local store don't apply; GitHub's own limits do).

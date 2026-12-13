@@ -1,7 +1,11 @@
-// The skill picker: a popover to install skills (from the built-in list or a file), read them in full
+// The skill picker: a popover to install skills (from the built-in list, a file, a web address or a sample of
+// the person's writing), read them in full
 // before installing, and turn them on or off for the document. A skill's text is only ever put in with
 // `textContent`, never as HTML. Browser only.
+import { fetchSkillText } from "./skill-source.ts";
 import { builtInSkills } from "./built-in-skills.ts";
+import { brandVoiceLimits } from "./brand-voice.ts";
+import type { Result } from "@molat/engine";
 import { parseSkill, skillLimits } from "./skill.ts";
 import type { Skill } from "./skill.ts";
 import type { SkillShelf } from "./skill-shelf.ts";
@@ -17,8 +21,16 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
   return made;
 }
 
+export interface SkillPickerOptions {
+  /** Writes a skill from a sample of the person's writing. The caller picks the model (the demo model, or the person's own key). */
+  learn(sample: string, signal: AbortSignal): Promise<Result<Skill>>;
+}
+
+/** Milliseconds a model has to write a skill from a sample. */
+const learnTimeoutMs = 60_000;
+
 /** Wires the picker markup in index.html to a shelf. */
-export function mountSkillPicker(shelf: SkillShelf): void {
+export function mountSkillPicker(shelf: SkillShelf, options: SkillPickerOptions): void {
   const trigger = byId<HTMLButtonElement>("skills-button");
   const popover = byId("skills-popover");
   const installedList = byId("skills-installed");
@@ -31,11 +43,21 @@ export function mountSkillPicker(shelf: SkillShelf): void {
   const message = byId("skills-message");
   const fileInput = byId<HTMLInputElement>("skill-file");
   let previewed: Skill | null = null;
+  const urlForm = byId<HTMLFormElement>("skill-url-form");
+  const urlField = byId<HTMLInputElement>("skill-url");
+  const urlButton = byId<HTMLButtonElement>("skill-url-button");
+  const sampleField = byId<HTMLTextAreaElement>("skill-sample");
+  const sampleFileInput = byId<HTMLInputElement>("sample-file");
+  const sampleBuildButton = byId<HTMLButtonElement>("sample-build");
   let isPointerOpen = false;
+  /** True while an address is being read or a skill is being written. Buttons stay enabled (a disabled button drops focus); a second press does nothing. */
+  let isWorking = false;
 
   const tell = (text: string) => void (message.textContent = text);
 
-  function closePreview(): void {
+  /** Hides the preview. When focus is inside it, `focusInstead` (the button that started the work) takes it, so focus never falls to the page. */
+  function closePreview(focusInstead?: HTMLElement): void {
+    if (focusInstead && preview.contains(document.activeElement)) focusInstead.focus();
     previewed = null;
     preview.hidden = true;
     previewText.textContent = "";
@@ -65,7 +87,7 @@ export function mountSkillPicker(shelf: SkillShelf): void {
     return null;
   };
   /** The control that opened the preview, so Cancel can give focus back to it. */
-  let opener: FocusKey | null = null;
+  let opener: FocusKey | HTMLElement | null = null;
 
   function draw(): void {
     // The lists are rebuilt: focus goes to the replacement of the control that had it.
@@ -139,7 +161,8 @@ export function mountSkillPicker(shelf: SkillShelf): void {
   byId("skill-preview-close").addEventListener("click", () => {
     closePreview();
     tell("");
-    ((opener ? controlFor(opener) : undefined) ?? byId("skill-file-button")).focus();
+    const back = opener instanceof HTMLElement ? opener : opener ? controlFor(opener) : undefined;
+    (back?.isConnected ? back : byId("skill-file-button")).focus();
   });
 
   async function previewFile(file: File): Promise<void> {
@@ -158,6 +181,78 @@ export function mountSkillPicker(shelf: SkillShelf): void {
     opener = null;
     showPreview(parsed.value, "From a file");
   }
+
+  /** Runs one slow task (reading an address, writing a skill) with its button saying so, and ignores presses meanwhile. */
+  async function working(button: HTMLButtonElement, busyLabel: string, task: () => Promise<void>): Promise<void> {
+    if (isWorking) return;
+    isWorking = true;
+    const label = button.textContent;
+    button.textContent = busyLabel;
+    tell(busyLabel);
+    try {
+      await task();
+    } finally {
+      isWorking = false;
+      button.textContent = label;
+    }
+  }
+
+  /** Reads skill text from any source the same way: refuse with a reason, or show it in full to read before installing. */
+  function previewParsed(text: string, source: string, from: HTMLElement): void {
+    const parsed = parseSkill(text);
+    if (!parsed.ok) {
+      closePreview(from);
+      return tell(`${parsed.error.message} ${parsed.error.fix ?? ""}`.trim());
+    }
+    opener = from;
+    showPreview(parsed.value, source);
+  }
+
+  urlForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void working(urlButton, "Reading…", async () => {
+      const fetched = await fetchSkillText(urlField.value);
+      if (!fetched.ok) {
+        closePreview(urlButton);
+        return tell(`${fetched.error.message} ${fetched.error.fix ?? ""}`.trim());
+      }
+      previewParsed(fetched.value.text, `From ${fetched.value.address}`, urlButton);
+    });
+  });
+
+  sampleBuildButton.addEventListener("click", () => {
+    void working(sampleBuildButton, "Writing a skill…", async () => {
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), learnTimeoutMs);
+      try {
+        const learned = await options.learn(sampleField.value, abort.signal);
+        if (!learned.ok) {
+          closePreview(sampleBuildButton);
+          return tell(`${learned.error.message} ${learned.error.fix ?? ""}`.trim());
+        }
+        opener = sampleBuildButton;
+        showPreview(learned.value, "Learned from your sample");
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  });
+
+  byId("sample-file-button").addEventListener("click", () => sampleFileInput.click());
+  sampleFileInput.addEventListener("change", () => {
+    const file = sampleFileInput.files?.[0];
+    sampleFileInput.value = "";
+    if (!file) return;
+    if (file.size > brandVoiceLimits.maxSampleChars * 3) return tell(`A sample can be at most ${brandVoiceLimits.maxSampleChars} characters.`);
+    void file.text().then(
+      (text) => {
+        if (text.length > brandVoiceLimits.maxSampleChars) return tell(`A sample can be at most ${brandVoiceLimits.maxSampleChars} characters.`);
+        sampleField.value = text;
+        tell(`Loaded ${file.name}. Press “Build skill” to learn from it.`);
+      },
+      () => tell("The file could not be read."),
+    );
+  });
 
   byId("skill-file-button").addEventListener("click", () => fileInput.click());
   fileInput.addEventListener("change", () => {
