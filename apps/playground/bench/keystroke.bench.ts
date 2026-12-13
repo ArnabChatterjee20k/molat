@@ -15,9 +15,11 @@ const CEILING_MS = Number(process.env.MOLAT_BENCH_CEILING_MS ?? TARGET_MS * 3);
 const WORDS = 200_000;
 const WARM_UP = 5;
 const MOUNT_RUNS = 3;
-// First render of a document of one-word paragraphs (#181): the ceiling is on creating the editor plus mounting the view.
+// First render of a document of one-word paragraphs (#181). Measured on CI: create editor + mount view about 0.8 s and
+// first paint about 1.7 s after navigation start. The ceilings are about 2x those.
 const MANY_BLOCKS = 100_000;
-const FIRST_RENDER_CEILING_MS = Number(process.env.MOLAT_BENCH_FIRST_RENDER_CEILING_MS ?? 1500);
+const FIRST_RENDER_CEILING_MS = Number(process.env.MOLAT_BENCH_FIRST_RENDER_CEILING_MS ?? 1600);
+const FIRST_PAINT_CEILING_MS = Number(process.env.MOLAT_BENCH_FIRST_PAINT_CEILING_MS ?? 3500);
 const firstRenders: { inputMode: string; blocks: number; domElements: number; mounts: Mount[] }[] = [];
 
 interface Mount {
@@ -138,12 +140,14 @@ for (const inputMode of ["editcontext", "contenteditable"] as const) {
     firstRenders.push({ inputMode, blocks: facts.blocks, domElements: facts.domElements, mounts });
     const worst = Math.max(...mounts.map((m) => m.createEditor + m.mountView));
     expect(worst, `create editor + mount view ms for ${MANY_BLOCKS} blocks (${inputMode}), ceiling ${FIRST_RENDER_CEILING_MS}`).toBeLessThan(FIRST_RENDER_CEILING_MS);
+    const slowestPaint = Math.max(...mounts.map((m) => m.paintedAt));
+    expect(slowestPaint, `first paint ms for ${MANY_BLOCKS} blocks (${inputMode}), ceiling ${FIRST_PAINT_CEILING_MS}`).toBeLessThan(FIRST_PAINT_CEILING_MS);
   });
 }
 
 test.afterAll(() => {
   mkdirSync("bench-results", { recursive: true });
-  writeFileSync("bench-results/keystroke.json", JSON.stringify({ targetMs: TARGET_MS, ceilingMs: CEILING_MS, firstRenderCeilingMs: FIRST_RENDER_CEILING_MS, results, firstRenders }, null, 2));
+  writeFileSync("bench-results/keystroke.json", JSON.stringify({ targetMs: TARGET_MS, ceilingMs: CEILING_MS, firstRenderCeilingMs: FIRST_RENDER_CEILING_MS, firstPaintCeilingMs: FIRST_PAINT_CEILING_MS, results, firstRenders }, null, 2));
   const median = (values: readonly number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
   const lines = [`## Keystroke benchmark (${WORDS.toLocaleString("en")} words, Chromium)`, "", `Target: p95 under ${TARGET_MS} ms per keystroke. CI fails above ${CEILING_MS} ms. Milliseconds of JavaScript from the input event to the end of the render.`, ""];
   for (const r of results) {
@@ -161,10 +165,10 @@ test.afterAll(() => {
     );
   }
   const mid = (values: readonly number[]): number => round(median(values));
-  lines.push(`## First render of ${MANY_BLOCKS.toLocaleString("en")} one-word blocks (Chromium)`, "", `CI fails if create editor + mount view is at or above ${FIRST_RENDER_CEILING_MS} ms in any load.`, "");
+  lines.push(`## First render of ${MANY_BLOCKS.toLocaleString("en")} one-word blocks (Chromium)`, "", `CI fails if, in any load, create editor + mount view is at or above ${FIRST_RENDER_CEILING_MS} ms or first paint is at or above ${FIRST_PAINT_CEILING_MS} ms.`, "");
   for (const r of firstRenders) {
     lines.push(
-      `- ${r.inputMode}: ${r.blocks.toLocaleString("en")} blocks, ${r.domElements.toLocaleString("en")} DOM elements; median of ${r.mounts.length} loads: create editor ${mid(r.mounts.map((m) => m.createEditor))} ms, mount view ${mid(r.mounts.map((m) => m.mountView))} ms, first paint ${mid(r.mounts.map((m) => m.paintedAt))} ms after navigation start.`,
+      `- ${r.inputMode}: ${r.blocks.toLocaleString("en")} blocks, ${r.domElements.toLocaleString("en")} DOM elements; median of ${r.mounts.length} loads: build document ${mid(r.mounts.map((m) => m.buildDoc))} ms, create editor ${mid(r.mounts.map((m) => m.createEditor))} ms, mount view ${mid(r.mounts.map((m) => m.mountView))} ms, first paint ${mid(r.mounts.map((m) => m.paintedAt))} ms after navigation start.`,
     );
   }
   lines.push("");
