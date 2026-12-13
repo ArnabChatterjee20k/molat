@@ -174,6 +174,13 @@ export function addOperation(draft: Draft, op: Operation): Result<AppliedOperati
   return result;
 }
 
+/** An id from a caller, for a message: cut to 64 characters so a message never grows with the request. */
+function quotedId(id: string): string {
+  let end = Math.min(id.length, 64);
+  if (end < id.length && end > 0 && id.charCodeAt(end - 1) >= 0xd800 && id.charCodeAt(end - 1) <= 0xdbff) end--;
+  return `"${id.slice(0, end)}${end < id.length ? "..." : ""}"`;
+}
+
 /** Fails with `version_conflict` when a block (or the top-level order, under ROOT_KEY) no longer has the expected hash. */
 export function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, string>>): Result {
   for (const [id, hash] of Object.entries(expected)) {
@@ -190,10 +197,10 @@ export function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, 
       continue;
     }
     const block = findBlock(doc, id);
-    if (!block) return fail("version_conflict", `Block "${id}" no longer exists.`, "Read the document again and recompute the operations.", { blockId: id, expected: hash, actual: null });
+    if (!block) return fail("version_conflict", `Block ${quotedId(id)} no longer exists.`, "Read the document again and recompute the operations.", { blockId: id, expected: hash, actual: null });
     const actual = blockHash(block);
     if (actual !== hash) {
-      return fail("version_conflict", `Block "${id}" changed since the transaction was computed.`, "Use the current block in details.block and recompute the operations.", { blockId: id, expected: hash, actual, block });
+      return fail("version_conflict", `Block ${quotedId(id)} changed since the transaction was computed.`, "Use the current block in details.block and recompute the operations.", { blockId: id, expected: hash, actual, block });
     }
   }
   return ok();
