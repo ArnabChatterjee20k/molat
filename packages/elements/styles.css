@@ -267,6 +267,37 @@ molat-toolbar .molat-bar {
   opacity: 0.6;
 }
 
+/* Sync status badge. It never animates itself; its tooltip follows the tooltip rules above. */
+
+molat-sync-status {
+  display: inline-flex;
+}
+
+.molat-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--molat-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--molat-text-muted);
+  font: 500 12px/1.2 var(--molat-font);
+  cursor: default;
+}
+
+.molat-sync-badge[data-status="synced"] {
+  color: var(--molat-text);
+}
+
+.molat-sync-badge[data-status="error"] {
+  color: var(--molat-danger);
+}
+
+.molat-sync-icon {
+  display: inline-flex;
+}
+
 /* Block type select */
 
 .molat-menu {
