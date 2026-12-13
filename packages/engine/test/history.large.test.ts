@@ -138,22 +138,24 @@ describe("undo and redo of large steps", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
     expectRestoredWithCaretAtEnd(must(value).state, 500);
   });
-  it("undoes a step of 1,000 removals before the caret after a split in their block, in about 16 times the time of 250", () => {
+  it("undoes a step of 1,000 removals before the caret after a split in their block, in under 32 times the CPU time of 250", () => {
     // A split in the step's block sends undo to mapping, where each inverse is mapped through the
     // step's later ops and their inverses: about n squared position updates, so 4 times the step
-    // takes about 16 times as long. Work per update that grows with the step (copying the removals
-    // a position is past on every update, say) takes 40 times or more; keeping a recovery for each
-    // of them runs out of work (too_complex).
+    // takes about 16 times as long (32 leaves room for noise). Work per update that grows with the
+    // step (copying the removals a position is past on every update, say) takes 40 times or more;
+    // keeping a recovery for each of them runs out of work (too_complex).
     const small = removalsBeforeCaret(250);
     const large = removalsBeforeCaret(1000);
     expectRestoredWithCaretAtEnd(must(undo(small, ann, { time: 1000 })).state, 250);
     expectRestoredWithCaretAtEnd(must(undo(large, ann, { time: 1000 })).state, 1000);
-    // The undos above warmed both up. The sizes take turns, so a busy machine slows both alike,
-    // and the fastest of three runs of each is compared.
+    // The undos above warmed both up. This process's CPU time, not wall-clock time: on a busy
+    // machine a short run often finishes before it is preempted and a long one rarely does, which
+    // pushed the wall-clock ratio past 32. The sizes take turns and the fastest of three is compared.
     const ms = (state: EditorState) => {
-      const start = performance.now();
+      const start = process.cpuUsage();
       undo(state, ann, { time: 1000 });
-      return performance.now() - start;
+      const spent = process.cpuUsage(start);
+      return (spent.user + spent.system) / 1000;
     };
     let smallMs = Infinity;
     let largeMs = Infinity;
