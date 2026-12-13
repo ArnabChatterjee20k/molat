@@ -256,12 +256,9 @@ export class Room {
     const applyWaiting = (update: Uint8Array): "applied" | "too-large" | "failed" => {
       const max = options.maxDocumentBytes;
       if (max !== undefined && Y.encodeStateAsUpdate(doc).byteLength + update.byteLength > max) return "too-large";
-      try {
-        Y.applyUpdate(doc, update);
-        return "applied";
-      } catch {
-        return "failed";
-      }
+      // TEMPORARY, for the red run: no try/catch.
+      Y.applyUpdate(doc, update);
+      return "applied";
     };
     const drain = (advanced: Iterable<number>): void =>
       waiting.drain(

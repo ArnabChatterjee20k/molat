@@ -298,29 +298,78 @@ describe("waiting rows that were not settled before a reload", () => {
     await room.close();
   });
 
-  it("a waiting row that makes Yjs throw on load is dropped, its row deleted, and the room opens", async () => {
+  it("a waiting row whose apply throws on load, after Yjs integrated it, is settled as applied, and the room opens", async () => {
     const [first, second] = appends(["a", "b"]);
     const store = createMemoryStore();
     store.documents.set("doc", { snapshot: first!, snapshotVersion: 1, updates: [], waitingUpdates: [{ id: "1", update: second!, after: 0 }] });
-    // The second update event of the load is the waiting row's apply (the first is the snapshot's).
+    // `afterTransactionCleanup` is emitted whatever the observers: the first is the snapshot's apply, the second the row's.
     const prototype = Y.Doc.prototype as unknown as { emit(name: string, args: unknown[]): void };
     const original = prototype.emit;
-    let updateEvents = 0;
+    let cleanups = 0;
     const spy = vi.spyOn(prototype, "emit").mockImplementation(function (this: Y.Doc, name: string, args: unknown[]) {
-      if (name === "update" && ++updateEvents === 2) throw new Error("boom");
+      if (name === "afterTransactionCleanup" && ++cleanups === 2) throw new Error("boom");
       return original.call(this, name, args);
     });
+    const lines: string[] = [];
+    const write = vi.spyOn(process.stderr, "write").mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    let reloaded: Room;
     try {
-      const reloaded = await reload(store);
-      spy.mockRestore();
-      // As on the live path, Yjs may have integrated the update before its listener threw; the row is dropped either way.
-      expect(reloaded.doc.getText("t").toString()).toMatch(/^ab?$/);
-      await reloaded.flush();
-      expect(store.documents.get("doc")?.waitingUpdates ?? []).toHaveLength(0);
-      await reloaded.close();
+      reloaded = await reload(store);
     } finally {
       spy.mockRestore();
+      write.mockRestore();
     }
+    expect(cleanups).toBeGreaterThanOrEqual(2);
+    expect(reloaded.doc.getText("t").toString()).toBe("ab");
+    expect(lines.map((line) => JSON.parse(line) as Record<string, unknown>)).toContainEqual(
+      expect.objectContaining({ level: "warn", event: "stored-data.waiting-row-applied-with-error", documentId: "doc" }),
+    );
+    await reloaded.flush();
+    const stored = store.documents.get("doc")!;
+    expect(stored.waitingUpdates ?? []).toHaveLength(0);
+    expect(stored.updates).toEqual([second]);
+    await reloaded.close();
+  });
+
+  it("a queued update whose apply throws after Yjs integrated it is settled as applied, and its sender is closed with 4510", async () => {
+    const [first, second] = appends(["a", "b"]);
+    const store = createMemoryStore();
+    const room = await reload(store);
+    const [alice, bob] = [fakePeer("alice"), fakePeer("bob")];
+    room.join(alice);
+    room.join(bob);
+    room.receive(alice, syncMessage(second!));
+    await room.flush();
+    // The first apply (bob's) goes through; the second, the queued update's, throws after its listeners ran.
+    let applies = 0;
+    const fail = () => {
+      if (++applies === 2) throw new Error("boom");
+    };
+    room.doc.on("update", fail);
+    room.receive(bob, syncMessage(first!));
+    room.doc.off("update", fail);
+    expect(alice.closedWith?.code).toBe(closeCode.outOfSync);
+    expect(room.doc.getText("t").toString()).toBe("ab");
+    await room.flush();
+    const stored = store.documents.get("doc")!;
+    expect(stored.waitingUpdates ?? []).toHaveLength(0);
+    expect(stored.updates).toHaveLength(2);
+    await room.close();
+  });
+
+  it("a store keeps a settled row where it was written", async () => {
+    const store = createMemoryStore();
+    const [a, b, c] = [new Uint8Array([1]), new Uint8Array([2]), new Uint8Array([3])];
+    await store.appendUpdate("doc", a);
+    const id = (await store.appendUpdate("doc", b, { isWaiting: true })) as string;
+    await store.appendUpdate("doc", c);
+    const waitingAfter = (await store.load("doc")).waitingUpdates!;
+    expect(waitingAfter.map((row) => row.after)).toEqual([1]);
+    await store.settleWaitingUpdates("doc", { applied: [id], dropped: [] });
+    expect((await store.load("doc")).updates).toEqual([a, b, c]);
   });
 });
 
