@@ -148,14 +148,20 @@ describe("undo and redo of large steps", () => {
     const large = removalsBeforeCaret(1000);
     expectRestoredWithCaretAtEnd(must(undo(small, ann, { time: 1000 })).state, 250);
     expectRestoredWithCaretAtEnd(must(undo(large, ann, { time: 1000 })).state, 1000);
-    // The first undo of each above warmed it up; the fastest of three runs smooths out a busy machine.
-    const fastest = (state: EditorState) => Math.min(...[0, 1, 2].map(() => {
+    // The undos above warmed both up. The sizes take turns, so a busy machine slows both alike,
+    // and the fastest of three runs of each is compared.
+    const ms = (state: EditorState) => {
       const start = performance.now();
       undo(state, ann, { time: 1000 });
       return performance.now() - start;
-    }));
-    const ratio = fastest(large) / Math.max(fastest(small), 1);
-    expect(ratio).toBeLessThan(32);
+    };
+    let smallMs = Infinity;
+    let largeMs = Infinity;
+    for (let run = 0; run < 3; run++) {
+      smallMs = Math.min(smallMs, ms(small));
+      largeMs = Math.min(largeMs, ms(large));
+    }
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(32);
   });
   it.each([200, 1000])("undo of %i removals at the caret, after a later insertion in their block, puts the caret back after the removed text", (k) => {
     // Each removal collapses the caret, so mapping it through the step costs about k squared: the
