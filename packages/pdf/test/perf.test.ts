@@ -86,10 +86,10 @@ async function referenceWork(bytes: Uint8Array): Promise<number> {
 /**
  * The reference's ns a byte on the slowest CI runner on record, derived rather than measured: the slowest format read
  * 15.6 ns a unit there (#213, no reference was timed on that run), and read at most 0.28 references a unit on CI
- * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The check scales the slowest format to it. The check itself
+ * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The report scales the slowest format to it. The report itself
  * uses the per-round median, which reads lower than the fastest-of-rounds ratio, so 56 is a little loose: fitted the same
  * way (15.6 ÷ 0.22, about 71) the worst CI median so far (0.223) gives about 9.5 s at maxImageWork on that runner, about
- * 5% under 10 s. The 25% between the worst CI median and the 0.298 threshold guards against flaky runs, not that bound.
+ * 5% under 10 s. Nothing asserts this (#326); it is the figure the log line reports.
  */
 const slowRunnerReferenceNs = 56;
 
@@ -166,8 +166,8 @@ describe("performance", () => {
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
     console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${fastest[0]!.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
     // The slowest format against the reference (the median over rounds of the ratio within each round), then at the
-    // reference's speed on the slowest runner on record: the runner's own speed drops out, and the bound is still
-    // 10 seconds of real time on that runner. A regression in flate.ts would slow the reference and the formats
+    // reference's speed on the slowest runner on record: the runner's own speed drops out, and the figure is
+    // seconds of real time on that runner. A regression in flate.ts would slow the reference and the formats
     // together and partly cancel here; flate.ts is a thin wrapper over the platform's zlib, so that risk is low.
     const medianRatios = ratios.map(median);
     const slowestRatio = Math.max(...medianRatios);
@@ -175,8 +175,8 @@ describe("performance", () => {
     const slowestOnSlowRunner = slowestRatio * slowRunnerReferenceNs;
     console.log(`reference: ${referenceNs.toFixed(2)} ns a byte (fastest round); slowest format, median of per-round ratios: ${slowestRatio.toFixed(3)} references a unit (rounds: ${perRound}); ${slowestOnSlowRunner.toFixed(1)} ns a unit on the slow runner, so maxImageWork would take ${((maxImageWork * slowestOnSlowRunner) / 1e9).toFixed(1)} s there`);
     // Report-only (#326): runner noise moved this estimate by 3x between clean CI runs (8.4 s to 16.4 s), so no bound
-    // on it held without failing clean PRs. Regressions are caught by the "worst-case input" tests in
-    // untrusted.test.ts, which fail on an export that runs twice or a quadratic decoder step. Read the log lines above.
+    // on it held without failing clean PRs. The "worst-case input" tests in untrusted.test.ts time the decode and write
+    // paths and fail on a quadratic step; a constant-factor slowdown (say 2x) shows only in the log lines above.
     expect(slowestOnSlowRunner).toBeGreaterThan(0);
   });
 

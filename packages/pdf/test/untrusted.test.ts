@@ -40,8 +40,8 @@ const nestedLists = (levels: number): Block => {
   return block;
 };
 
-/** A PNG file with the given header fields and IDAT bytes as they are. */
-function pngFile(width: number, height: number, colorType: number, depth: number, idat: Uint8Array, interlace = 0): Uint8Array {
+/** A PNG file with the given header fields and IDAT bytes as they are, and a tRNS chunk (color key or palette alpha) if given. */
+function pngFile(width: number, height: number, colorType: number, depth: number, idat: Uint8Array, interlace = 0, transparency?: Uint8Array): Uint8Array {
   const chunk = (type: string, data: Uint8Array) => {
     const out = new Uint8Array(12 + data.length);
     new DataView(out.buffer).setUint32(0, data.length);
@@ -54,7 +54,8 @@ function pngFile(width: number, height: number, colorType: number, depth: number
   new DataView(ihdr.buffer).setUint32(4, height);
   ihdr.set([depth, colorType, 0, 0, interlace], 8);
   const palette = colorType === 3 ? [chunk("PLTE", new Uint8Array(768).map((_, i) => i))] : [];
-  const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", ihdr), ...palette, chunk("IDAT", idat), chunk("IEND", new Uint8Array())];
+  const trns = transparency ? [chunk("tRNS", transparency)] : [];
+  const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]), chunk("IHDR", ihdr), ...palette, ...trns, chunk("IDAT", idat), chunk("IEND", new Uint8Array())];
   const out = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
   let at = 0;
   for (const part of parts) {
@@ -110,7 +111,7 @@ const rowBytes = (width: number, height: number, bitsPerPixel: number, interlace
  * A PNG whose image data is zero except one varying byte in 64, with every filter byte kept 0 so it decodes.
  * It compresses about 50 times, as a screenshot does, so the expansion limit lets it through.
  */
-function screenshotPng(width: number, height: number, colorType: number, depth: number, interlace = 0): Uint8Array {
+function screenshotPng(width: number, height: number, colorType: number, depth: number, interlace = 0, transparency?: Uint8Array): Uint8Array {
   const bitsPerPixel = channelsOf(colorType) * depth;
   const raw = new Uint8Array(rowBytes(width, height, bitsPerPixel, interlace));
   let x = 1;
@@ -122,7 +123,7 @@ function screenshotPng(width: number, height: number, colorType: number, depth: 
   for (const run of rowRuns(width, height, bitsPerPixel, interlace)) {
     for (let row = 0; row < run.count; row++, at += run.stride) raw[at] = 0;
   }
-  return pngFile(width, height, colorType, depth, new Uint8Array(deflateSync(raw)), interlace);
+  return pngFile(width, height, colorType, depth, new Uint8Array(deflateSync(raw)), interlace, transparency);
 }
 
 describe("worst-case input", () => {
@@ -255,12 +256,37 @@ describe("worst-case input", () => {
 
   it("decodes the costliest formats, scaled down, within the time budget", async () => {
     // 16-bit RGBA Adam7 and 1-bit palette Adam7 were the slowest per pixel (Adam7 copied pixel by pixel): at
-    // 1024 × 1024 they took seconds. Per unit charged they now cost what other formats do (perf.test.ts checks that).
+    // 1024 × 1024 they took seconds. Per unit charged they now cost what other formats do (perf.test.ts reports that; it asserts nothing).
     for (const png of [screenshotPng(1024, 1024, 6, 16, 1), screenshotPng(2048, 2048, 3, 1, 1)]) {
       const { ms, result } = await timed(() => decodeImage(png));
       expect(result).not.toBeNull();
       expect(ms).toBeLessThan(timeBudgetMs());
     }
+  });
+
+  it("decodes transparent PNGs within the time budget: an RGB8 color key, an 8-bit palette with alpha, a 1-bit Adam7 palette with alpha", async () => {
+    // The paths that spread transparency into one alpha byte a pixel (the color-key loop, the palette-alpha loop).
+    const cases = [
+      screenshotPng(1024, 1024, 2, 8, 0, new Uint8Array(6)), // key (0, 0, 0): most of the black image is clear
+      screenshotPng(1024, 1024, 3, 8, 0, Uint8Array.from({ length: 256 }, (_, i) => (i % 2 ? 255 : 128))), // partial alpha
+      screenshotPng(2048, 2048, 3, 1, 1, Uint8Array.of(0, 255)), // index 0 clear, index 1 opaque
+    ];
+    for (const png of cases) {
+      const { ms, result } = await timed(() => decodeImage(png));
+      // Compare the alpha's contents, not the image: printing a decoded image's samples in a failure message takes minutes.
+      const alpha = (result as { alpha?: Uint8Array | null } | null)?.alpha;
+      expect(alpha instanceof Uint8Array && alpha.includes(0)).toBe(true);
+      expect(ms).toBeLessThan(timeBudgetMs());
+    }
+  });
+
+  it("exports a large RGBA image with partial alpha within the time budget", async () => {
+    const png = screenshotPng(1024, 1024, 6, 8);
+    const decoded = (await decodeImage(png)) as { alpha: Uint8Array | null };
+    expect(decoded.alpha && softMask(decoded.alpha, 1024, 1024).bits).toBe(8); // partial alpha, so an 8-bit soft mask
+    const { ms, result } = await timed(() => exportPdf(doc(image("https://img.example/alpha.png", null)), { loadImage: () => ({ bytes: png, mime: "image/png" }) }));
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("draws placeholders for PNGs past the work budget, and for images past the image count, without failing", async () => {
