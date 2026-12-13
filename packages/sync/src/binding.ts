@@ -30,7 +30,7 @@ import {
   type TextPlace,
 } from "./layout.ts";
 import { keyBetween, keysBetween } from "./order-key.ts";
-import { comesBefore, createPlacer, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
+import { comesBefore, createPlacer, cycleAbove, placementOf, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 
 export interface BindingOptions {
@@ -252,13 +252,6 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return index;
   };
 
-  /** A shown block's level in the editor's Doc: 1 at the top. At most MAX_BLOCK_DEPTH (see placementOf). */
-  const shownLevelOf = (id: BlockId): number => {
-    let level = 1;
-    for (let parent = shownParent.get(id) ?? null; parent !== null && level <= MAX_BLOCK_DEPTH; parent = shownParent.get(parent) ?? null) level++;
-    return level;
-  };
-
   const shownSubtree = (id: BlockId): BlockId[] => {
     const ids = [id];
     for (let i = 0; i < ids.length; i++) for (const child of childrenOf.get(ids[i]!) ?? []) ids.push(child.id);
@@ -413,6 +406,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return { shared: newText(), at: 0 };
   };
 
+  /**
+   * Stored blocks that were hidden below a block when this replica removed it. They were never
+   * the editor's to delete, so re-inserting that block (undo) keeps them.
+   */
+  const keptHidden = new Set<BlockId>();
+
   /** Deletes a stored block the editor does not show, and every stored block below it. */
   const dropHidden = (id: BlockId): void => {
     const ids = [id];
@@ -422,6 +421,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const hidden of ids) {
       entries.delete(hidden);
       setStored(hidden, undefined);
+      keptHidden.delete(hidden);
     }
   };
 
@@ -438,17 +438,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (textPlace !== undefined) places.set(block.id, textPlace);
     place(block.id, parent, order);
     const children = block.children ?? [];
-    // Blocks a peer put under this id while it was removed are hidden; the inserted block
-    // replaces them, so delete them rather than let them reappear on other replicas only.
-    // Children hidden because they sit past MAX_BLOCK_DEPTH stay: they are kept, only not shown.
-    const inserted = new Set(children.map((child) => child.id));
-    if (shownLevelOf(block.id) < MAX_BLOCK_DEPTH) {
-      for (const stored of [...(storedChildren.get(block.id) ?? [])]) {
-        if (!inserted.has(stored) && !shownParent.has(stored)) dropHidden(stored);
-      }
-    }
     const keys = keysBetween(null, null, children.length);
     children.forEach((child, i) => writeBlock(child, block.id, i, keys[i]!));
+    // Blocks a peer put under this id while it was removed would now show on other replicas
+    // only; the inserted block replaces them, so delete them. Stored children that placement
+    // hides (past MAX_BLOCK_DEPTH, or a cycle's span) stay, and so do those that were hidden
+    // when the block was removed (see keptHidden): they are kept, and revealBelow shows them
+    // here if placement now does.
+    const inserted = new Set(children.map((child) => child.id));
+    for (const stored of [...(storedChildren.get(block.id) ?? [])]) {
+      if (!inserted.has(stored) && !shownParent.has(stored) && !keptHidden.has(stored) && placementOf(stored, positionOf).isShown) dropHidden(stored);
+    }
   };
 
   /** Writes a new block at `index` among `parent`'s children, with its content and children. */
@@ -484,6 +484,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const removeBlock = (id: BlockId): void => {
     entryOf(id);
     for (const removed of shownSubtree(id).reverse()) {
+      for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
       clearText(removed);
       entries.delete(removed);
       unplace(removed);
@@ -590,7 +591,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       case "insert_block": {
         if (op.parentId !== null) entryOf(op.parentId);
         const order = keyAt(op.parentId, op.index);
-        return writeBlock(op.block, op.parentId, op.index, order);
+        writeBlock(op.block, op.parentId, op.index, order);
+        placedLocally.push(op.block.id);
+        return;
       }
       case "remove_block":
         settleCycleAround(op.blockId);
@@ -604,7 +607,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         writePosition(entry, op.parentId, order);
         setStored(op.blockId, { parent: op.parentId, order });
         place(op.blockId, op.parentId, order);
-        movedLocally.push(op.blockId);
+        placedLocally.push(op.blockId);
         return;
       }
       case "set_block": {
@@ -690,46 +693,49 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
-  /** Blocks a local move_block placed in the current local transaction. */
-  let movedLocally: BlockId[] = [];
+  /** Blocks a local move_block or insert_block placed in the current local transaction. */
+  let placedLocally: BlockId[] = [];
 
   /**
    * A shown stored block as the editor would get it, with its stored children that placement
    * shows, each placed as it is added. Bounded: shown blocks sit at most MAX_BLOCK_DEPTH deep.
    */
-  const revealed = (id: BlockId): Block => {
+  const revealed = (id: BlockId, placer: Placer): Block => {
     const { type, attrs } = typeAndAttrsOf(id);
     const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
     const block: Block = { ...shallow, type, ...attrsField(attrs) };
     if (block.children === undefined) return block;
     const shown: Sibling[] = [];
     for (const child of storedChildren.get(id) ?? []) {
-      if (!shownParent.has(child) && entries.has(child) && placementOf(child, positionOf).isShown) shown.push({ id: child, order: positions.get(child)!.order });
+      if (!shownParent.has(child) && entries.has(child) && placer.placementOf(child).isShown) shown.push({ id: child, order: positions.get(child)!.order });
     }
     shown.sort(sortSiblings);
     const children = shown.map((child) => {
       place(child.id, id, child.order);
-      return revealed(child.id);
+      return revealed(child.id, placer);
     });
     return { ...block, children };
   };
 
   /**
-   * After a local move, stored blocks below the moved one that were hidden past MAX_BLOCK_DEPTH
-   * can now be within it. Peers show them (they place from stored state), so this replica shows
+   * After a local move or insert, stored blocks below the placed one that were hidden (past
+   * MAX_BLOCK_DEPTH, or kept through a remove and undo) can now be shown. Peers show them (they place from stored state), so this replica shows
    * them too, as a remote transaction.
    */
   const revealBelow = (moved: readonly BlockId[], origin: unknown): void => {
     const ops: Operation[] = [];
+    if (moved.length === 0) return;
+    // Stored positions do not change here, so one placer serves the whole pass.
+    const placer = createPlacer(positionOf);
     for (const top of moved) {
       if (!shownParent.has(top)) continue;
       for (const id of shownSubtree(top)) {
         for (const child of [...(storedChildren.get(id) ?? [])]) {
           if (shownParent.has(child) || !entries.has(child)) continue;
-          const placement = placementOf(child, positionOf);
+          const placement = placer.placementOf(child);
           if (!placement.isShown || placement.parent !== id) continue;
           const index = place(child, id, positions.get(child)!.order);
-          ops.push({ type: "insert_block", parentId: id, index, block: revealed(child) });
+          ops.push({ type: "insert_block", parentId: id, index, block: revealed(child, placer) });
         }
       }
     }
@@ -738,13 +744,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
     if (ops.length === 0) return;
-    movedLocally = [];
+    placedLocally = [];
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       for (const op of ops) applyOne(op);
     }, origin ?? null);
-    const moved = movedLocally;
-    movedLocally = [];
+    const moved = placedLocally;
+    placedLocally = [];
     revealBelow(moved, origin ?? null);
   };
 
