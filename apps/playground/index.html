@@ -38,8 +38,10 @@
     <main class="panes">
       <section class="pane" aria-labelledby="pane-a-title">
         <h2 id="pane-a-title">Ana</h2>
+        <button type="button" id="stream-sample" class="molat-button" style="align-self: flex-start; border: 1px solid var(--pane-border); padding-inline: 10px;">Stream sample answer</button>
         <molat-toolbar link-popover="pane-a-links" aria-label="Ana's formatting"></molat-toolbar>
         <molat-editor id="pane-a" aria-labelledby="pane-a-title"></molat-editor>
+        <molat-stream-status id="stream-status-a"></molat-stream-status>
         <molat-bubble-menu link-popover="pane-a-links"></molat-bubble-menu>
         <molat-slash-menu surface="pane-a"></molat-slash-menu>
         <molat-link-popover id="pane-a-links"></molat-link-popover>

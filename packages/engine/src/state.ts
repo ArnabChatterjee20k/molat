@@ -293,7 +293,7 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   const lead = mode === "record" ? Math.min(draft.unrecordedOps ?? 0, run.applied.length) : 0;
   const history = options.dryRun
     ? state.history
-    : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors);
+    : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors, base?.joinPreviousStep === true);
 
 
   const docChanged = ops.length > 0;
