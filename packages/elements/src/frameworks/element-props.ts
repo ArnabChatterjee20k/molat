@@ -1,6 +1,6 @@
 // What each Molat element takes as properties and fires as events, for the framework typings
 // beside this file. Types only: nothing here runs.
-import type { Actor, Doc, EditorController, Schema } from "@molat/engine";
+import type { Doc, EditorController, Schema } from "@molat/engine";
 import type { ViewOptions } from "@molat/view";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
@@ -35,7 +35,6 @@ export interface LinkingChromeProps extends ChromeProps {
 export interface SlashMenuProps extends ChromeProps {
   /** The element people type in, or its id. */
   surface?: HTMLElement | string | null;
-  actor?: Actor;
 }
 
 /** Each tag with its element class, properties and events. */

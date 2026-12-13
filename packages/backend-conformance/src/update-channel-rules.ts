@@ -247,6 +247,14 @@ const cursorsChecked: UpdateRule = {
     await send(other, other.edit(context.random), context);
     await writer.catchUp(context.timeoutMs);
     await expectBackendError(other.channel.loadSince(writer.cursor), "invalid", "loadSince with a cursor from another document", context.timeoutMs);
+    // Once the other document has had as many updates, a backend that checks only a cursor's position would take it.
+    for (let i = 0; i < 3; i++) await send(other, other.edit(context.random), context);
+    await expectBackendError(
+      other.channel.loadSince(writer.cursor),
+      "invalid",
+      "loadSince with a cursor from another document, whose position this document has reached",
+      context.timeoutMs,
+    );
     await expectBackendError(other.channel.loadSince("not a cursor"), "invalid", "loadSince with a malformed cursor", context.timeoutMs);
     if (subject.cursorBeyond) {
       const beyond = subject.cursorBeyond(writer.cursor!);
@@ -260,6 +268,14 @@ const cursorsChecked: UpdateRule = {
       await succeeds(backup.restore(), "restore", context.timeoutMs);
       const reader = await freshLoad(subject, first, context);
       await expectBackendError(reader.channel.loadSince(old), "invalid", "loadSince with a cursor from before a restore", context.timeoutMs);
+      // The same once the restored document has had more updates than the old cursor counted.
+      for (let i = 0; i < 2; i++) await send(reader, reader.edit(context.random), context);
+      await expectBackendError(
+        reader.channel.loadSince(old),
+        "invalid",
+        "loadSince with a cursor from before a restore, once the restored document has reached its position again",
+        context.timeoutMs,
+      );
       reader.close();
     }
     writer.close();

@@ -9,6 +9,7 @@ import {
   connectControls,
   connectTooltip,
   escapeHtml,
+  keyshortcutsAttribute,
   linkButtonHtml,
   linkHint,
   markHints,
@@ -28,11 +29,16 @@ const listIcons: Record<string, string> = {
   task_list: icons.taskList,
 };
 
-const hints: Record<string, Hint> = {
+/**
+ * Each control's name and shortcut, for its tooltip and `aria-keyshortcuts`. Every shortcut here is
+ * bound: by `defaultKeymap` in @molat/view, or Mod+K by `<molat-editor>` (test/shortcuts.test.ts).
+ */
+export const toolbarHints: Record<string, Hint> = {
   ...markHints,
   link: linkHint,
   undo: { label: "Undo", shortcut: "mod+z" },
-  redo: { label: "Redo", shortcut: "mod+shift+z" },
+  // The tooltip shows the first; aria-keyshortcuts lists both.
+  redo: { label: "Redo", shortcut: "mod+shift+z mod+y" },
   bullet_list: { label: "Bulleted list", shortcut: "mod+shift+8" },
   ordered_list: { label: "Numbered list", shortcut: "mod+shift+7" },
   task_list: { label: "To-do list", shortcut: "mod+shift+9" },
@@ -54,14 +60,14 @@ export class MolatToolbar extends EditorElement {
       withTooltip(
         tooltipId,
         command,
-        `<ui-toolbar-button data-action="${command}"><button type="button" class="molat-button" aria-label="${hints[command]!.label}">${icons[command]}</button></ui-toolbar-button>`,
+        `<ui-toolbar-button data-action="${command}"><button type="button" class="molat-button" aria-label="${toolbarHints[command]!.label}"${keyshortcutsAttribute(toolbarHints[command]!)}>${icons[command]}</button></ui-toolbar-button>`,
       );
     const listToggles = listChoices
       .map((choice) =>
         withTooltip(
           tooltipId,
           choice.value,
-          `<ui-toggle data-list="${choice.value}"><button type="button" class="molat-button" aria-label="${escapeHtml(choice.label)}">${listIcons[choice.value]}</button></ui-toggle>`,
+          `<ui-toggle data-list="${choice.value}"><button type="button" class="molat-button" aria-label="${escapeHtml(choice.label)}"${keyshortcutsAttribute(toolbarHints[choice.value]!)}>${listIcons[choice.value]}</button></ui-toggle>`,
         ),
       )
       .join("");
@@ -95,7 +101,7 @@ export class MolatToolbar extends EditorElement {
       </ui-toolbar>
       ${tooltipHtml(tooltipId)}
     `);
-    connectTooltip(this, tooltipId, hints);
+    connectTooltip(this, tooltipId, toolbarHints);
 
     const select = this.querySelector("ui-select")!;
     // Held from the start: without top-layer support ui-sdk moves open content to <body>.

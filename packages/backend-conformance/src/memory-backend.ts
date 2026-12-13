@@ -70,6 +70,8 @@ export type Flaw =
   | "cursor-skips"
   | "cursor-in-subscribe"
   | "cursor-without-incarnation"
+  | "incarnation-ignored"
+  | "restored-cursor-accepted"
   | "beyond-accepted"
   | "cursor-backwards"
   | "cursor-skips-rarely"
@@ -142,6 +144,8 @@ interface UpdateLog {
   totalBytes: number;
   /** For the "cursor-skips-rarely" flaw: the highest `seq` a loadSince cursor has covered. */
   highestCovered: number;
+  /** For the "restored-cursor-accepted" flaw: the incarnations this document had before its restores. */
+  readonly formerIncarnations: readonly string[];
 }
 
 interface PresenceRoom {
@@ -183,7 +187,7 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   function logOf(documentId: string): UpdateLog {
     let log = logs.get(documentId);
     if (!log) {
-      log = { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set(), totalBytes: 0, highestCovered: 0 };
+      log = { incarnation: newIncarnation(), entries: [], counter: 0, unwritten: [], seen: new Set(), totalBytes: 0, highestCovered: 0, formerIncarnations: [] };
       logs.set(documentId, log);
     }
     return log;
@@ -217,7 +221,11 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
       return Number(cursor);
     }
     const match = /^([a-z0-9]{1,40}):(\d{1,15})$/.exec(cursor);
-    if (!match || match[1] !== log.incarnation || (Number(match[2]) > log.counter && !has("beyond-accepted"))) {
+    // "incarnation-ignored" checks only the position, so a cursor from another document or incarnation passes when its
+    // seq is low enough; "restored-cursor-accepted" does the same for a cursor from before this document's restore.
+    const isThisIncarnation =
+      match?.[1] === log.incarnation || has("incarnation-ignored") || (has("restored-cursor-accepted") && log.formerIncarnations.includes(match?.[1] ?? ""));
+    if (!match || !isThisIncarnation || (Number(match[2]) > log.counter && !has("beyond-accepted"))) {
       throw new BackendError("invalid", "not a cursor this backend issued for this document");
     }
     return Number(match[2]);
@@ -627,7 +635,17 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
             logOf(documentId).entries = [...entries];
             return;
           }
-          logs.set(documentId, { incarnation: newIncarnation(), entries: [...entries], counter, unwritten: [], seen: new Set(), totalBytes: 0, highestCovered: 0 });
+          const before = logOf(documentId);
+          logs.set(documentId, {
+            incarnation: newIncarnation(),
+            entries: [...entries],
+            counter,
+            unwritten: [],
+            seen: new Set(),
+            totalBytes: 0,
+            highestCovered: 0,
+            formerIncarnations: [...before.formerIncarnations, before.incarnation],
+          });
         },
       };
     },

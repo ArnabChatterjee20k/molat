@@ -120,7 +120,7 @@ export class FakeController implements EditorController {
   #undo: State[] = [];
   #redo: State[] = [];
   #listeners = new Set<(change: EditorChange) => void>();
-  readonly #actor: Actor = { kind: "user", id: "fake" };
+  readonly actor: Actor = { kind: "user", id: "fake" };
 
   constructor(doc: Doc, selection?: Selection) {
     this.doc = doc;
@@ -453,7 +453,7 @@ export class FakeController implements EditorController {
     this.selection = state.selection;
     this.#storedMarks = null;
     this.version++;
-    const tr = transaction ?? { ops: [], actor: this.#actor, selectionAfter: state.selection };
+    const tr = transaction ?? { ops: [], actor: this.actor, selectionAfter: state.selection };
     for (const listener of this.#listeners) listener({ transaction: tr, docChanged, selectionChanged, actor: tr.actor });
   }
 

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { ATTRS_CHANGE_EVENT, createEditor, defineBlock, ok } from "@molat/engine";
-import type { Attrs, Block, Doc, Editor } from "@molat/engine";
+import type { Actor, Attrs, Block, Doc, Editor } from "@molat/engine";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { mountView, UNKNOWN_BLOCK_ATTR, type CustomBlockElement, type EditorView } from "../src/index.ts";
 
@@ -45,8 +45,8 @@ afterEach(() => {
 
 const paragraph = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 
-function mount(doc: Doc): { el: HTMLElement; editor: Editor } {
-  const editor = createEditor({ blocks: [counter], doc, actor: { kind: "user", id: "local" } });
+function mount(doc: Doc, actor: Actor = { kind: "user", id: "local" }): { el: HTMLElement; editor: Editor } {
+  const editor = createEditor({ blocks: [counter], doc, actor });
   const el = document.createElement("div");
   document.body.append(el);
   view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [counter] });
@@ -267,6 +267,18 @@ describe("pasting a line a custom block recognizes", () => {
     expect(editor.doc.blocks[1]!.content).toEqual([{ text: "+7", marks: [{ type: "bold" }] }]);
     editor.run("undo");
     expect(editor.doc.blocks[1]).toEqual(paragraph("p"));
+  });
+
+  it("is attributed to the controller's actor when the view is given none", () => {
+    const ana: Actor = { kind: "user", id: "ana" };
+    const { el, editor } = mount({ blocks: [paragraph("a", "first"), paragraph("p")] }, ana);
+    caret(editor, "p", 0);
+    const actors: Actor[] = [];
+    editor.subscribe((change) => actors.push(change.actor));
+    paste(el, "  +7\n");
+    expect(editor.doc.blocks.map((b) => b.type)).toEqual(["paragraph", "counter", "paragraph"]);
+    expect(actors.length).toBeGreaterThan(0);
+    expect(actors.every((actor) => actor.kind === ana.kind && actor.id === ana.id)).toBe(true);
   });
 
   it("inside text: pastes as it was copied", () => {
