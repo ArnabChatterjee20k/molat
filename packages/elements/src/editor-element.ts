@@ -120,7 +120,7 @@ function findPopover<Popover extends Element & { controller?: unknown }>(
   const id = element.getAttribute(attribute);
   if (id) {
     const named = root.getElementById?.(id);
-    return named && isPopover(named) ? (named as Popover) : null;
+    return named && isPopover(named) ? (named as unknown as Popover) : null;
   }
   const popovers = [...(root.querySelectorAll?.<Popover>(tag) ?? [])].filter(isPopover);
   const own = controller == null ? undefined : popovers.find((popover) => popover.controller === controller);
