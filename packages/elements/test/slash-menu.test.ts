@@ -134,8 +134,8 @@ describe("<molat-slash-menu> actor", () => {
     root.querySelector("molat-slash-menu")!.actor = helper;
     const actors: unknown[] = [];
     controller.subscribe((change) => actors.push(change.actor));
-    await type("/quo");
-    menu.api.choose("blockquote");
+    await type("/hea");
+    menu.api.choose("heading-1");
     await settle();
     expect(actors.at(-2)).toEqual(helper);
   });

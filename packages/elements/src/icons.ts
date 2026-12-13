@@ -11,6 +11,7 @@ export const icons = {
   link: icon('<path d="M7 9a2.75 2.75 0 0 0 3.9 0l2-2A2.75 2.75 0 0 0 9 3.1l-.6.6M9 7a2.75 2.75 0 0 0-3.9 0l-2 2A2.75 2.75 0 0 0 7 12.9l.6-.6"/>'),
   bulletList: icon('<path d="M6.25 4h7M6.25 8h7M6.25 12h7"/><circle cx="3" cy="4" r=".6" fill="currentColor"/><circle cx="3" cy="8" r=".6" fill="currentColor"/><circle cx="3" cy="12" r=".6" fill="currentColor"/>'),
   orderedList: icon('<path d="M6.75 4h6.5M6.75 8h6.5M6.75 12h6.5M2.5 2.75h1v3M2.5 5.75h2M2.5 9.5c.2-.4.55-.6.95-.6.5 0 .85.3.85.75 0 .75-1.8 1.4-1.8 2.6h1.8"/>'),
+  quote: icon('<path d="M3 3.25v9.5M6.25 4.5h7M6.25 8h7M6.25 11.5h4.5"/>'),
   taskList: icon('<rect x="2" y="2.75" width="3.25" height="3.25" rx=".75"/><path d="m2.5 11.6.8.8 1.6-1.9M7.25 4.4h6M7.25 11.6h6"/>'),
   undo: icon('<path d="M5.25 3.75 2.5 6.5l2.75 2.75M2.5 6.5h6.75a3.75 3.75 0 0 1 0 7.5H7.5"/>'),
   redo: icon('<path d="M10.75 3.75 13.5 6.5l-2.75 2.75M13.5 6.5H6.75a3.75 3.75 0 0 0 0 7.5H8.5"/>'),

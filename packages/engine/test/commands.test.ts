@@ -126,6 +126,34 @@ table("toggleList", [
   ["<bq><p>a|</p></bq>", "<bq><ul><li><p>a|</p></li></ul></bq>", { type: "bullet_list" }],
 ]);
 
+table("toggleContainer", [
+  // On and off again.
+  ["<p>a|</p>", "<bq><p>a|</p></bq>", { type: "blockquote" }],
+  ["<bq><p>a|</p></bq>", "<p>a|</p>", { type: "blockquote" }],
+  // Several blocks go into one quote, and come out of it together.
+  ["<p>a[</p><h1>b]</h1><p>c</p>", "<bq><p>a[</p><h1>b]</h1></bq><p>c</p>", { type: "blockquote" }],
+  ["<bq><p>a[</p><h1>b]</h1></bq><p>c</p>", "<p>a[</p><h1>b]</h1><p>c</p>", { type: "blockquote" }],
+  // Off in the middle of a quote splits it around the selection.
+  ["<bq><p>a</p><p>b|</p><p>c</p></bq>", "<bq><p>a</p></bq><p>b|</p><bq><p>c</p></bq>", { type: "blockquote" }],
+  // A quote inside a list item, and off again.
+  ["<ul><li><p>a|</p></li></ul>", "<ul><li><bq><p>a|</p></bq></li></ul>", { type: "blockquote" }],
+  ["<ul><li><bq><p>a|</p></bq></li></ul>", "<ul><li><p>a|</p></li></ul>", { type: "blockquote" }],
+  // Two items of one list: a list can't hold a quote, so the whole list goes in.
+  ["<ul><li><p>a[</p></li><li><p>b]</p></li></ul>", "<bq><ul><li><p>a[</p></li><li><p>b]</p></li></ul></bq>", { type: "blockquote" }],
+  // A list inside a quote comes out whole.
+  ["<bq><ul><li><p>a|</p></li></ul></bq>", "<ul><li><p>a|</p></li></ul>", { type: "blockquote" }],
+  // Across a paragraph and a list: both go in.
+  ["<p>a[</p><ul><li><p>b]</p></li></ul>", "<bq><p>a[</p><ul><li><p>b]</p></li></ul></bq>", { type: "blockquote" }],
+  // Across a quote and a paragraph: the quote merges in instead of nesting.
+  ["<bq><p>a[</p></bq><p>b]</p>", "<bq><p>a[</p><p>b]</p></bq>", { type: "blockquote" }],
+  // Across two quotes: each block leaves its own quote.
+  ["<bq><p>a[</p></bq><bq><p>b]</p></bq>", "<p>a[</p><p>b]</p>", { type: "blockquote" }],
+  // Two quotes with an unquoted block between: not all quoted, so on, and the quotes merge into one.
+  ["<bq><p>a[</p></bq><p>x</p><bq><p>b]</p></bq>", "<bq><p>a[</p><p>x</p><p>b]</p></bq>", { type: "blockquote" }],
+  // A quote in a quote: off takes away one level.
+  ["<bq><bq><p>a|</p></bq></bq>", "<bq><p>a|</p></bq>", { type: "blockquote" }],
+]);
+
 table("indent", [
   ["<ul><li><p>a</p></li><li><p>b|</p></li></ul>", "<ul><li><p>a</p><ul><li><p>b|</p></li></ul></li></ul>"],
   ["<ul><li><p>a</p><ul><li><p>b</p></li></ul></li><li><p>c|</p></li></ul>", "<ul><li><p>a</p><ul><li><p>b</p></li><li><p>c|</p></li></ul></li></ul>"],

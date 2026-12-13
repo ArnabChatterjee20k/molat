@@ -2,6 +2,7 @@
 // and one tooltip per bar that names each control and shows its shortcut.
 import type { EditorController } from "@molat/engine";
 import { formatShortcut } from "@ui-sdk/web";
+import { choose, containerChoices } from "./block-choices.ts";
 import { findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
@@ -108,14 +109,15 @@ export function connectControls(
     (event) => {
       const toggle = event.target as HTMLElement;
       const editor = controller();
-      if (!editor || !toggle.matches("ui-toggle[data-mark], ui-toggle[data-list]")) return;
+      const container = containerChoices.find((choice) => choice.value === toggle.dataset.container);
+      if (!editor || !(toggle.matches("ui-toggle[data-mark]") || (toggle.matches("ui-toggle[data-container]") && container))) return;
       event.preventDefault();
       const { source } = (event as CustomEvent).detail;
       // ui-sdk drops writes to `pressed` made while its change event is dispatching,
       // so the command (and the editor's update of the toggle) runs once it's done.
       queueMicrotask(() => {
         if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
-        else editor.run("toggleList", { type: toggle.dataset.list });
+        else choose(editor, container!);
         if (source !== "keyboard") editor.focus();
       });
     },

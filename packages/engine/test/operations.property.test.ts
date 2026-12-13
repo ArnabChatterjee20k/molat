@@ -223,6 +223,7 @@ describe("commands (property)", () => {
     removeMark: (r) => ({ type: r.pick(["bold", "link"]) }),
     setBlockType: (r) => r.pick([{ type: "paragraph" }, { type: "heading", attrs: { level: 2 } }, { type: "code_block" }]),
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
+    toggleContainer: () => ({ type: "blockquote" }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   };
 
