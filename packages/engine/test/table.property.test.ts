@@ -3,60 +3,10 @@ import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { applyTransaction, createState, findBlock, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, EditorState } from "../src/index.ts";
-import { docWith, expectWellFormed, mustGrid } from "./table-doc.ts";
+import { docWith, expectWellFormed, mustGrid, randomFrom, randomTable } from "./table-doc.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
 const commands = ["insertRowBefore", "insertRowAfter", "insertColumnBefore", "insertColumnAfter", "deleteRow", "deleteColumn"];
-
-/** A small seeded PRNG, so a failing fast-check seed reproduces exactly. */
-function randomFrom(seed: number) {
-  let state = seed >>> 0 || 1;
-  const next = () => {
-    state ^= state << 13;
-    state ^= state >>> 17;
-    state ^= state << 5;
-    return (state >>> 0) / 4294967296;
-  };
-  return {
-    int: (max: number) => Math.floor(next() * (max + 1)),
-    pick: <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!,
-    chance: (p: number) => next() < p,
-  };
-}
-type Random = ReturnType<typeof randomFrom>;
-
-/** A random well-formed, anchored table of up to 5 × 5 slots with merged cells, or null when a row ended up with no cell of its own. */
-function randomTable(r: Random): Block | null {
-  const rows = 1 + r.int(4);
-  const columns = 1 + r.int(4);
-  const taken = Array.from({ length: rows }, () => new Array<boolean>(columns).fill(false));
-  const cells: Block[][] = Array.from({ length: rows }, () => []);
-  let n = 0;
-  for (let row = 0; row < rows; row++) {
-    for (let column = 0; column < columns; column++) {
-      if (taken[row]![column]) continue;
-      let colspan = 1;
-      while (r.chance(0.25) && column + colspan < columns && !taken[row]![column + colspan]) colspan++;
-      let rowspan = 1;
-      while (r.chance(0.25) && row + rowspan < rows && taken[row + rowspan]!.slice(column, column + colspan).every((t) => !t)) rowspan++;
-      for (let rr = row; rr < row + rowspan; rr++) for (let cc = column; cc < column + colspan; cc++) taken[rr]![cc] = true;
-      const attrs: Record<string, string | number> = { column: `c${column}` };
-      if (colspan > 1) attrs.colspan = colspan;
-      if (rowspan > 1) attrs.rowspan = rowspan;
-      const id = `x${n++}`;
-      cells[row]!.push({ id, type: "table_cell", attrs, children: [{ id: `p${id}`, type: "paragraph", content: [{ text: id }] }] });
-    }
-  }
-  if (cells.some((row) => row.length === 0)) return null;
-  return {
-    id: "t",
-    type: "table",
-    children: [
-      ...Array.from({ length: columns }, (_, c): Block => ({ id: `c${c}`, type: "table_column" })),
-      ...cells.map((children, row): Block => ({ id: `r${row}`, type: "table_row", ...(row === 0 && r.chance(0.5) ? { attrs: { header: true } } : {}), children })),
-    ],
-  };
-}
 
 /** The same table with no column blocks and no column names: cells are placed by position. */
 function withoutColumns(table: Block): Block {
