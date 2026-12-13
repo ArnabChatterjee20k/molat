@@ -270,3 +270,32 @@ describe("content the schema doesn't know, inside a cell", () => {
     expect(head(state)).toEqual(at(cell.children![0]!.id, 0));
   });
 });
+
+describe("typing over selected cells, rows and columns", () => {
+  const selections: [string, readonly string[]][] = [
+    ["one cell", ["ab"]],
+    ["two cells", ["ab", "gh"]],
+    ["a row", ["tr1"]],
+  ];
+
+  for (const [name, blockIds] of selections) {
+    it(`insertText over ${name} clears them and types in the first`, () => {
+      const out = run(stateOf(grid(), { kind: "blocks", blockIds }), "insertText", { text: "X" });
+      const first = head(out);
+      expect(textOf(out.doc, first.blockId)).toBe("X");
+    });
+
+    it(`replaceSelectedBlocks over ${name} clears them and puts the caret in the first`, () => {
+      const out = run(stateOf(grid(), { kind: "blocks", blockIds }), "replaceSelectedBlocks");
+      const first = head(out);
+      expect(first.offset).toBe(0);
+      expect(textOf(out.doc, first.blockId)).toBe("");
+      expect(layout(out.doc)).toEqual(blockIds[0] === "tr1" ? ["ab cd", ". ."] : blockIds.length === 1 ? [". cd", "ef gh"] : [". cd", "ef ."]);
+    });
+  }
+
+  it("the caret lands in the first selected cell, not the first one in the table", () => {
+    const out = run(stateOf(grid(), { kind: "blocks", blockIds: ["tr1"] }), "replaceSelectedBlocks");
+    expect(head(out).blockId).toBe("pef");
+  });
+});
