@@ -78,6 +78,7 @@ const maxErrorBodyBytes = 64 * 1024;
 const maxJsonDepth = 16;
 const maxRetryAfterMs = 60 * 60 * 1000;
 const defaultRetryAfterMs = 60 * 1000;
+const branchMovedRetryMs = 500;
 const objectId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ownerOrRepoName = /^[A-Za-z0-9_.-]{1,100}$/;
 const tokenCharacters = /^[\x21-\x7e]+$/;
@@ -205,7 +206,9 @@ interface FileAtRef {
  * `notes/ideas.md`. The file holds Molat Markdown with block ids, front matter kept as it is, as in the local Git store.
  * A save is one commit on the branch by the store's actor (the commit's author; the committer is the token's owner).
  * A document's version is the file's Git blob id, and a save sends it back so GitHub itself refuses it (409) when the file
- * changed since: edits made outside the editor change it, and the next save is a `conflict`.
+ * changed since: edits made outside the editor change it, and the next save is a `conflict`. Saves of one store run in order.
+ * A 409 where the file is still the version the caller sent means only the branch moved: that is `unavailable` with a short
+ * `retryAfterMs` (the caller saves again), not a `conflict`.
  *
  * The API's answers are untrusted: they are read up to a byte limit, JSON depth is capped before parsing, file content must
  * be strict base64 whose Git blob id matches the one reported, and the file size is capped like the local store's.
@@ -222,6 +225,9 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
   const branch = options.branch;
   if (typeof branch !== "string" || branch.length < 1 || branch.length > 255 || /[\u0000-\u0020\u007f~^:?*[\\]|\.\.|\/\/|^[-/]|[/.]$|@\{/.test(branch)) {
     throw new RangeError("branch is not a valid branch name");
+  }
+  if (branch.split("/").some((part) => part.startsWith(".") || part.endsWith(".lock"))) {
+    throw new RangeError("branch is not a valid branch name (a part can't start with . or end with .lock)");
   }
   const folderSegments = options.folder === undefined || options.folder === "" ? [] : segmentsOfDocumentId(options.folder);
   const base = new URL(options.apiBaseUrl ?? "https://api.github.com");
@@ -240,7 +246,13 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     return given;
   };
 
-  let isBranchKnown = false;
+  // Saves of one store run one after another, so two saves of the same document can't race each other into a false conflict.
+  let lastSave: Promise<unknown> = Promise.resolve();
+  function inSaveOrder<T>(task: () => Promise<T>): Promise<T> {
+    const result = lastSave.then(task, task);
+    lastSave = result.catch(() => undefined);
+    return result;
+  }
 
   async function tokenValue(): Promise<string> {
     let token: unknown;
@@ -410,11 +422,9 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
 
   const refOf = (name: string): string => encodedPath(name.split("/"));
 
-  /** Tells a missing file from a missing repository or branch: both are a 404 for the file. */
+  /** Tells a missing file from a missing repository or branch: both are a 404 for the file. Asked each time, so a deleted branch is seen. */
   async function assertBranchReachable(): Promise<void> {
-    if (isBranchKnown) return;
     await send({ method: "GET", path: `${repositoryPath}/branches/${refOf(branch)}` });
-    isBranchKnown = true;
   }
 
   function filePath(documentId: string): { readonly segments: readonly string[]; readonly path: string } {
@@ -486,11 +496,23 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     const verb = existing === null ? "Create" : existingText.includes("<!-- b:") ? "Update" : "Add block ids to";
     const message = `${subject ?? singleLine(`${verb} ${documentId}`)}\n\n${trailers}`;
     // GitHub checks `sha` against the file's current id and answers 409 when it moved, so the check and the commit are one step.
-    const answer = await send({
-      method: "PUT",
-      path,
-      body: { message, content: base64Of(bytes), branch, author: { name: author.name, email: author.email }, ...(existing === null ? {} : { sha: existing.sha }) },
-    });
+    let answer: ApiAnswer;
+    try {
+      answer = await send({
+        method: "PUT",
+        path,
+        body: { message, content: base64Of(bytes), branch, author: { name: author.name, email: author.email }, ...(existing === null ? {} : { sha: existing.sha }) },
+      });
+    } catch (error) {
+      if (!(isBackendError(error) && error.kind === "conflict")) throw error;
+      // GitHub also answers 409 when only the branch moved (a commit to another file). If this file is as it was, the save wasn't
+      // in conflict: it is `unavailable` with a short wait, and the caller sends it again. The store doesn't retry by itself.
+      const current = await readFile(path, branch);
+      if ((current?.sha ?? null) === (existing?.sha ?? null)) {
+        throw new BackendError("unavailable", "the branch moved while saving; the document is unchanged, so saving again should work", { retryAfterMs: branchMovedRetryMs });
+      }
+      throw error;
+    }
     const saved = isRecord(answer.json) ? field(answer.json, "content") : undefined;
     const version = isRecord(saved) ? field(saved, "sha") : undefined;
     if (typeof version !== "string" || !objectId.test(version)) throw badAnswer("no file id after the save");
@@ -594,16 +616,18 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
 
   return {
     load: (documentId) => asBackendError(() => load(documentId)),
-    save: (documentId, doc, baseVersion) => asBackendError(() => write(documentId, doc, baseVersion)),
-    create: (doc) => asBackendError(() => create(doc)),
+    save: (documentId, doc, baseVersion) => asBackendError(() => inSaveOrder(() => write(documentId, doc, baseVersion))),
+    create: (doc) => asBackendError(() => inSaveOrder(() => create(doc))),
     listDocuments: () => asBackendError(listDocuments),
     listHistory: (documentId, listOptions) => asBackendError(() => listHistory(documentId, listOptions)),
     loadAt: (documentId, commit) => asBackendError(() => loadAt(documentId, commit)),
     restore: (documentId, commit, baseVersion) =>
-      asBackendError(async () => {
-        const old = await loadAt(documentId, commit);
-        if (old === null) throw new BackendError("not-found", "the commit has no such document");
-        return write(documentId, old.doc, baseVersion, singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`));
-      }),
+      asBackendError(() =>
+        inSaveOrder(async () => {
+          const old = await loadAt(documentId, commit);
+          if (old === null) throw new BackendError("not-found", "the commit has no such document");
+          return write(documentId, old.doc, baseVersion, singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`));
+        }),
+      ),
   };
 }

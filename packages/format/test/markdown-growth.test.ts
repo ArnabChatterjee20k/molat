@@ -21,14 +21,35 @@ const readMs = (markdown: string, maxLength: number): number => {
   return ms;
 };
 
+/** The most the time may grow for 8x the input: linear reading gives about 8x, quadratic about 64x. */
+const LINEAR_LIMIT = 16;
+
+/** How many rounds of measuring `growth` may take before it gives up on a noisy machine. */
+const MAX_ROUNDS = 4;
+
 /**
- * How much longer reading `large` takes than reading `small`. `small` is read once to warm up;
- * each size then counts as the fastest of three reads, so one slow run on a busy machine can't
- * move the ratio, while work that grows faster than the input is slow on every run.
+ * How much longer reading `large` takes than reading `small`, as the fastest read of each seen so
+ * far. `small` is read once to warm up. A round reads each size three times and keeps the fastest,
+ * after a garbage collection where the runner exposes one, so a pause in one read cannot move the
+ * ratio. If a round still lands at or above `limit` (a CI runner can slow every read of the large
+ * size at once; issue #538 saw 17 against 16), up to three more rounds run and their fastest reads
+ * are kept. Work that grows faster than the input is slow in every round, so the ratio stays above
+ * the limit however many rounds run; the extra rounds only happen when the first one fails, so a
+ * passing run costs the same as before.
  */
-const growth = (small: string, large: string): number => {
-  fromMarkdown(small, schema, { maxLength: large.length, maxWork: Number.POSITIVE_INFINITY });
-  return readMs(large, large.length) / Math.max(readMs(small, large.length), 1);
+const growth = (small: string, large: string, limit = LINEAR_LIMIT): number => {
+  fromMarkdown(small, schema, { maxLength: large.length, ...noWorkLimit });
+  let smallMs = Infinity;
+  let largeMs = Infinity;
+  let ratio = Infinity;
+  for (let round = 0; round < MAX_ROUNDS && ratio >= limit; round++) {
+    (globalThis as { gc?: () => void }).gc?.();
+    smallMs = Math.min(smallMs, readMs(small, large.length));
+    (globalThis as { gc?: () => void }).gc?.();
+    largeMs = Math.min(largeMs, readMs(large, large.length));
+    ratio = largeMs / Math.max(smallMs, 1);
+  }
+  return ratio;
 };
 
 /** `count` open inline tags, each with its own mark (comments with distinct ids). */
@@ -44,32 +65,32 @@ describe("the Markdown reader grows linearly", () => {
     "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
     "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "](", "[", "a]", "![", "[x]: <", "``a`", "&#", "prose, ",
   ])("one paragraph of %j grows linearly from 32 KB to 256 KB", (unit) => {
-    expect(growth(sized(unit, 32 * 1024), sized(unit, 256 * 1024))).toBeLessThan(16);
+    expect(growth(sized(unit, 32 * 1024), sized(unit, 256 * 1024))).toBeLessThan(LINEAR_LIMIT);
   });
 
   // Block shapes cost more per character in micromark, so they are measured from 8 KB to 64 KB.
   test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n`, "- a\n  - b\n    - c\n", "- *a\n", "|a|\n|-|\n", "[a]: x\n", "> > x\n"])(
     "a document of %j blocks grows linearly from 8 KB to 64 KB",
     (unit) => {
-      expect(growth(sized(unit, 8 * 1024), sized(unit, 64 * 1024))).toBeLessThan(16);
+      expect(growth(sized(unit, 8 * 1024), sized(unit, 64 * 1024))).toBeLessThan(LINEAR_LIMIT);
     },
   );
 
   test("unclosed fallback openers grow linearly from 1250 to 10k", () => {
     const openers = (count: number) => "<!-- block:callout -->\n\n".repeat(count) + "last\n";
-    expect(growth(openers(1250), openers(10_000))).toBeLessThan(16);
+    expect(growth(openers(1250), openers(10_000))).toBeLessThan(LINEAR_LIMIT);
   });
 
   test("fallback blocks nested past the limit grow linearly from 625 to 5000 deep", () => {
     const nested = (depth: number) => "<!-- block:callout -->\n".repeat(depth) + "x\n" + "<!-- /block:callout -->\n".repeat(depth);
-    expect(growth(nested(625), nested(5_000))).toBeLessThan(16);
+    expect(growth(nested(625), nested(5_000))).toBeLessThan(LINEAR_LIMIT);
     expect(fromMarkdown(nested(5_000), schema, noWorkLimit)).toMatchObject({ ok: false, error: { code: "too_deep" } });
   });
 
   test("8 unclosed comments, below the count that turns on escaping, cost a 256 KB paragraph a few extra reads at most", () => {
     // Each opener costs micromark one scan of the rest of the paragraph.
     const prose = "lorem ipsum dolor sit amet. ".repeat(9000);
-    expect(growth("a b ".repeat(8) + prose, "a <!-- ".repeat(8) + prose)).toBeLessThan(4);
+    expect(growth("a b ".repeat(8) + prose, "a <!-- ".repeat(8) + prose, 4)).toBeLessThan(4);
   });
 
   test.each([
@@ -78,7 +99,7 @@ describe("the Markdown reader grows linearly", () => {
     ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size - 597), "ok"],
     ["199 distinct open inline tags, then text between unmatched closing tags", (size: number) => distinctOpens(199) + sized("a</i>", size - distinctOpens(199).length), "ok"],
   ])("%s grow linearly from 32 KB to 256 KB", (_, shape, outcome) => {
-    expect(growth(shape(32 * 1024), shape(256 * 1024))).toBeLessThan(16);
+    expect(growth(shape(32 * 1024), shape(256 * 1024))).toBeLessThan(LINEAR_LIMIT);
     const result = fromMarkdown(shape(256 * 1024), schema, noWorkLimit);
     expect(result.ok ? "ok" : result.error.code).toBe(outcome);
   });
