@@ -86,38 +86,55 @@ async function referenceWork(bytes: Uint8Array): Promise<number> {
 /**
  * The reference's ns a byte on the slowest CI runner on record, derived rather than measured: the slowest format read
  * 15.6 ns a unit there (#213, no reference was timed on that run), and read at most 0.28 references a unit on CI
- * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The check scales the slowest format to it, by the same
- * fastest-of-rounds ratio, so it fails above 0.298 references a unit.
+ * (#218, fastest-of-rounds method), so 15.6 ÷ 0.28 = 56. The test scales the slowest format to it, by the same
+ * fastest-of-rounds ratio, to estimate how long maxImageWork would take on that runner.
  */
 const slowRunnerReferenceNs = 56;
 
+/**
+ * maxImageWork is calibrated to about 10 seconds on the slowest runner on record, but how fast one runner does this work
+ * against another varies by 20% or more (memory, clock speed), so CI fails only at 15 seconds: a format that got twice
+ * as slow fails, runner-to-runner variation doesn't.
+ */
+const maxImageSecondsOnSlowRunner = 15;
+
+/** The costly formats: name, then noisyPng's arguments after width and height. */
+const formats: [name: string, side: number, colorType: 0 | 2 | 3 | 6, depth: 1 | 8 | 16, interlace: 0 | 1, transparency: boolean][] = [
+  ["rgba8", 384, 6, 8, 0, false],
+  ["rgba16 adam7", 384, 6, 16, 1, false],
+  ["rgb8 trns", 384, 2, 8, 0, true],
+  ["pal8 trns", 384, 3, 8, 0, true],
+  ["rgb8 copied", 384, 2, 8, 0, false],
+  ["gray1 adam7", 768, 0, 1, 1, false],
+  ["pal1 trns adam7", 768, 3, 1, 1, true],
+];
+
 describe("performance", () => {
-  it("spends no more than 10 seconds on CI on maxImageWork units of the slowest format, or of a mix", async () => {
+  it("spends time in proportion to image work on CI, and about 10 seconds or less on maxImageWork units", async () => {
     // The costliest content (noise) in each costly format, plus many tiny images for the fixed cost per image.
     const pngs = [
-      noisyPng(384, 384, 6, 8, 0),
-      noisyPng(384, 384, 6, 16, 1),
-      noisyPng(384, 384, 2, 8, 0, true),
-      noisyPng(384, 384, 3, 8, 0, true),
-      noisyPng(384, 384, 2, 8, 0),
-      noisyPng(768, 768, 0, 1, 1),
-      noisyPng(768, 768, 3, 1, 1, true),
+      ...formats.map(([, side, colorType, depth, interlace, transparency]) => noisyPng(side, side, colorType, depth, interlace, transparency)),
       ...Array.from({ length: 60 }, (_, i) => noisyPng(1, 1, 6, 8, 0, false, i + 2)),
     ];
+    // Each format again at half the side (a quarter of the work), to check that work per unit doesn't grow with size.
+    const smallPngs = formats.map(([, side, colorType, depth, interlace, transparency]) => noisyPng(side / 2, side / 2, colorType, depth, interlace, transparency));
     const units = pngs.reduce((sum, png) => sum + readImageHeader(png)!.work, 0);
     const blocks = pngs.map((_, i) => image(`https://img.example/${i}.png`, null));
     const options = { loadImage: (src: string) => ({ bytes: pngs[Number(/(\d+)\.png$/.exec(src)![1])]!, mime: "image/png" }) };
     // Each format alone too, as 4 distinct images (about 50 ms on CI: a single small image is too short to time reliably),
     // so the weights in imageWork can be checked against the machine.
-    const names = ["rgba8", "rgba16 adam7", "rgb8 trns", "pal8 trns", "rgb8 copied", "gray1 adam7", "pal1 trns adam7"];
+    const names = formats.map(([name]) => name);
     const copies = 4;
     const sameBlocks = Array.from({ length: copies }, (_, i) => image(`https://img.example/same-${i}.png`, null));
+    const formatRun = (png: Uint8Array) => ({
+      units: copies * readImageHeader(png)!.work,
+      run: () => exportPdf(doc(...sameBlocks), { loadImage: () => ({ bytes: png, mime: "image/png" }) }),
+    });
+    const formatCount = process.env.CI ? formats.length : 0;
     const runs: { units: number; run: () => Promise<unknown> }[] = [
       { units, run: () => exportPdf(doc(...blocks), options) },
-      ...(process.env.CI ? names : []).map((_, index) => ({
-        units: copies * readImageHeader(pngs[index]!)!.work,
-        run: () => exportPdf(doc(...sameBlocks), { loadImage: () => ({ bytes: pngs[index]!, mime: "image/png" }) }),
-      })),
+      ...pngs.slice(0, formatCount).map(formatRun),
+      ...smallPngs.slice(0, formatCount).map(formatRun),
     ];
     // The reference: a fixed amount of the work an export does most of (deflate, inflate, a pass over each byte),
     // timed in the same rounds, so the check can tell a slow decoder from a slow runner.
@@ -146,19 +163,25 @@ describe("performance", () => {
     }
     const nsPerRun = runs.map((run, index) => (fastest[index]! * 1e6) / run.units);
     const referenceNs = nsPerRun.pop()!;
-    const [nsPerUnit = Infinity, ...formats] = nsPerRun;
-    const perFormat = formats.map((ns, index) => `${names[index]} ${ns.toFixed(1)}`);
+    const [nsPerUnit = Infinity, ...formatNs] = nsPerRun;
+    const largeNs = formatNs.slice(0, formatCount);
+    const smallNs = formatNs.slice(formatCount);
+    // Work per unit at four times the pixels over work per unit at the smaller size: 0.95 to 1.35 locally when the time
+    // is linear (memory caches favour the smaller images), about 4 when it is quadratic in the image's size.
+    const growth = largeNs.map((ns, index) => ns / smallNs[index]!);
+    const perFormat = largeNs.map((ns, index) => `${names[index]} ${ns.toFixed(1)} (${growth[index]!.toFixed(2)}x the small size)`);
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
     console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${fastest[0]!.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
     // The slowest format (or the mix) against the reference, then at the reference's speed on the slowest runner on
-    // record: the runner's own speed drops out, and the bound is 10 seconds of CPU time on that runner. A
-    // regression in flate.ts would slow the reference and the formats together and partly cancel here; flate.ts is a
-    // thin wrapper over the platform's zlib, so that risk is low.
-    const slowestRatio = Math.max(nsPerUnit, ...formats) / referenceNs;
-    const slowestOnSlowRunner = slowestRatio * slowRunnerReferenceNs;
-    console.log(`reference: ${referenceNs.toFixed(2)} ns a byte; slowest format: ${slowestRatio.toFixed(3)} references a unit, fastest round of CPU time each; ${slowestOnSlowRunner.toFixed(1)} ns a unit on the slow runner, so maxImageWork would take ${((maxImageWork * slowestOnSlowRunner) / 1e9).toFixed(1)} s there`);
+    // record: the runner's own speed drops out. A regression in flate.ts would slow the reference and the formats
+    // together and partly cancel here; flate.ts is a thin wrapper over the platform's zlib, so that risk is low.
+    const slowestRatio = Math.max(nsPerUnit, ...largeNs) / referenceNs;
+    const seconds = (maxImageWork * slowestRatio * slowRunnerReferenceNs) / 1e9;
+    console.log(`reference: ${referenceNs.toFixed(2)} ns a byte; slowest format: ${slowestRatio.toFixed(3)} references a unit, fastest round of CPU time each; maxImageWork would take ${seconds.toFixed(1)} s of CPU time on the slowest runner on record`);
     // Checked on CI, where maxImageWork is calibrated; a shared local machine only reports the numbers.
-    if (process.env.CI) expect((maxImageWork * slowestOnSlowRunner) / 1e9).toBeLessThan(10);
+    if (!process.env.CI) return;
+    for (const [index, ratio] of growth.entries()) expect(ratio, names[index]).toBeLessThan(2.5);
+    expect(seconds).toBeLessThan(maxImageSecondsOnSlowRunner);
   });
 
   it("exports a 200-block document with embedded fonts quickly", async () => {
