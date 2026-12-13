@@ -3,7 +3,7 @@
 // what is waiting (#127).
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { Access } from "../src/auth.ts";
 import { createMetrics } from "../src/metrics.ts";
@@ -217,6 +217,109 @@ describe("updates that wait, across a snapshot and a reload", () => {
     expect(reloaded.doc.getText("t").toString()).toBe("a");
     await reloaded.close();
     await room.close();
+  });
+});
+
+/** A store whose settling of waiting rows never lands, as if the process stopped just before it. */
+function storeThatNeverSettles(store: ReturnType<typeof createMemoryStore>) {
+  return { ...store, settleWaitingUpdates: async () => {} };
+}
+
+describe("waiting rows that were not settled before a reload", () => {
+  it("a waiting update that was applied, and an edit stored after it, both survive a reload that finds the waiting row unsettled", async () => {
+    // M is an item of client 1; W is two new blocks of client 2 that build on M; D is client 3's item after W's second block.
+    const source = new Y.Doc();
+    const x = source.getArray("x");
+    const written = (client: number, write: () => void): Uint8Array => {
+      source.clientID = client;
+      const updates: Uint8Array[] = [];
+      const collect = (update: Uint8Array) => updates.push(update);
+      source.on("update", collect);
+      write();
+      source.off("update", collect);
+      return Y.mergeUpdates(updates);
+    };
+    const m = written(1, () => x.insert(0, ["m"]));
+    const w = written(2, () => {
+      x.insert(1, [new Y.Map()]);
+      x.insert(2, [new Y.Map()]);
+    });
+    const d = written(3, () => x.insert(3, ["d"]));
+    const store = createMemoryStore();
+    const room = await reload(storeThatNeverSettles(store) as ReturnType<typeof createMemoryStore>);
+    const [alice, bob, carol] = [fakePeer("alice"), fakePeer("bob"), fakePeer("carol")];
+    for (const peer of [alice, bob, carol]) room.join(peer);
+    room.receive(alice, syncMessage(w));
+    await room.flush();
+    room.receive(bob, syncMessage(m));
+    await room.flush();
+    room.receive(carol, syncMessage(d));
+    await room.flush();
+    expect(x.length).toBe(4);
+    expect(room.doc.getArray("x").length).toBe(4);
+
+    // Another server loads the document before the waiting row was settled.
+    const reloaded = await reload(store);
+    expect(reloaded.doc.getArray("x").length).toBe(4);
+    expectNothingPendingInYjs(reloaded);
+    const dave = fakePeer("dave");
+    reloaded.join(dave);
+    const later = new Y.Doc();
+    Y.applyUpdate(later, Y.encodeStateAsUpdate(reloaded.doc));
+    later.clientID = 4;
+    const laterUpdates: Uint8Array[] = [];
+    later.on("update", (update: Uint8Array) => laterUpdates.push(update));
+    later.getArray("x").insert(4, [new Y.Map()]);
+    later.getArray("x").insert(5, [new Y.Map()]);
+    reloaded.receive(dave, syncMessage(Y.mergeUpdates(laterUpdates)));
+    expect(dave.closedWith).toBeNull();
+    expect(reloaded.doc.getArray("x").length).toBe(6);
+    await reloaded.close();
+    await room.close();
+  });
+
+  it("a waiting row that would pass the document size limit is dropped on load, its row deleted, and the room opens", async () => {
+    const [first, big] = appends(["a", "b".repeat(2000)]);
+    const store = createMemoryStore();
+    const room = await reload(storeThatNeverSettles(store) as ReturnType<typeof createMemoryStore>, { ...options, maxDocumentBytes: 1000 });
+    const [alice, bob] = [fakePeer("alice"), fakePeer("bob")];
+    room.join(alice);
+    room.join(bob);
+    room.receive(alice, syncMessage(big!));
+    room.receive(bob, syncMessage(first!));
+    await room.flush();
+    expect(room.doc.getText("t").toString()).toBe("a");
+
+    const reloaded = await reload(store, { ...options, maxDocumentBytes: 1000 });
+    expect(reloaded.doc.getText("t").toString()).toBe("a");
+    await reloaded.flush();
+    expect(store.documents.get("doc")?.waitingUpdates ?? []).toHaveLength(0);
+    await reloaded.close();
+    await room.close();
+  });
+
+  it("a waiting row that makes Yjs throw on load is dropped, its row deleted, and the room opens", async () => {
+    const [first, second] = appends(["a", "b"]);
+    const store = createMemoryStore();
+    store.documents.set("doc", { snapshot: first!, snapshotVersion: 1, updates: [], waitingUpdates: [{ id: "1", update: second! }] });
+    // The second update event of the load is the waiting row's apply (the first is the snapshot's).
+    const prototype = Y.Doc.prototype as unknown as { emit(name: string, args: unknown[]): void };
+    const original = prototype.emit;
+    let updateEvents = 0;
+    const spy = vi.spyOn(prototype, "emit").mockImplementation(function (this: Y.Doc, name: string, args: unknown[]) {
+      if (name === "update" && ++updateEvents === 2) throw new Error("boom");
+      return original.call(this, name, args);
+    });
+    try {
+      const reloaded = await reload(store);
+      spy.mockRestore();
+      expect(reloaded.doc.getText("t").toString()).toBe("a");
+      await reloaded.flush();
+      expect(store.documents.get("doc")?.waitingUpdates ?? []).toHaveLength(0);
+      await reloaded.close();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
