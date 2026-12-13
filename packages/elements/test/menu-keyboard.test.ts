@@ -205,4 +205,48 @@ describe("link preview", () => {
     await settle();
     expect(previewPopover.open).toBe(true);
   });
+
+  test("edit() while the preview shows (Mod+K, the Link button) focuses the address field", async () => {
+    const controller = setup();
+    const { surface, links, preview } = await mountMenus(controller);
+    surface.focus();
+    controller.select(caret("p1", 2));
+    await settle();
+    expect(links.isEditing).toBe(false);
+
+    links.edit();
+    await settle();
+    expect(links.isEditing).toBe(true);
+    expect(document.activeElement).toBe(preview.querySelector("input"));
+  });
+
+  test("Edit pressed from the keyboard after Alt+F10 leaves focus in the address field, not on the page", async () => {
+    const controller = setup();
+    const { surface, preview } = await mountMenus(controller);
+    surface.focus();
+    controller.select(caret("p1", 2));
+    await settle();
+    altF10(surface);
+    await settle();
+
+    button(preview, "Edit link").click();
+    await settle();
+    expect(document.activeElement).toBe(preview.querySelector("input"));
+  });
+
+  test("closing the editing popover afterwards doesn't move focus into the field", async () => {
+    const controller = setup();
+    const { surface, links, preview, previewPopover } = await mountMenus(controller);
+    surface.focus();
+    controller.select(caret("p1", 2));
+    await settle();
+    links.edit();
+    await settle();
+    surface.focus();
+
+    previewPopover.api.setOpen(false, { reason: "outside-press" });
+    await settle();
+    expect(document.activeElement).toBe(surface);
+    expect(document.activeElement).not.toBe(preview.querySelector("input"));
+  });
 });

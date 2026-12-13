@@ -224,3 +224,31 @@ test("Alt+F10 reaches the link preview, Escape closes it back to the text, and R
   await expect(pane(page, "a").block("intro").locator("a")).toHaveCount(0);
   await expect(preview).toBeHidden();
 });
+
+test("Mod+K with the caret in a link focuses the address field, and Escape returns to the text", async ({ page }) => {
+  await caretInLink(page, 2);
+  await expect(page.locator('.molat-link-popover-content[data-mode="preview"]')).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByRole("textbox", { name: "Link address" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => focusIsIn(page, "#pane-a .molat-editor-surface")).toBe(true);
+});
+
+test("clicking inside the link again keeps the preview open", async ({ page }) => {
+  const preview = page.locator('.molat-link-popover-content[data-mode="preview"]');
+  const link = pane(page, "a").block("intro").locator("a");
+  await link.click({ position: { x: 4, y: 6 } });
+  await expect(preview).toBeVisible();
+  // Count every close of pane A's link popover from here on.
+  await page.evaluate(() => {
+    (window as unknown as { linkCloses: number }).linkCloses = 0;
+    document.querySelector("#pane-a-links ui-popover")!.addEventListener("openchange", (event) => {
+      if (!(event as CustomEvent).detail.value) (window as unknown as { linkCloses: number }).linkCloses++;
+    });
+  });
+  await link.click({ position: { x: 14, y: 6 } });
+  await link.click({ position: { x: 14, y: 6 } });
+  await page.waitForTimeout(400);
+  await expect(preview).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { linkCloses: number }).linkCloses)).toBe(0);
+});
