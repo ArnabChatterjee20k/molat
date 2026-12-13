@@ -1141,8 +1141,9 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
   const kept: ReviewSpan[] = [];
   const removed: ReviewSpan[] = [];
   for (const id of ids) {
-    kept.push(...((accept ? insertions : deletions).get(id) ?? []));
-    removed.push(...((accept ? deletions : insertions).get(id) ?? []));
+    // Loops, not spreads: one id can hold more spans than a call accepts as arguments.
+    for (const span of (accept ? insertions : deletions).get(id) ?? []) kept.push(span);
+    for (const span of (accept ? deletions : insertions).get(id) ?? []) removed.push(span);
   }
   // Mark removals first: they don't move text, so every range below is still where it was found.
   for (const span of kept) {
