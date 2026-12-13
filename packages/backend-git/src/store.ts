@@ -383,7 +383,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       if (parent !== undefined) {
         const parentTree = (await git(root, ["rev-parse", `${parent}^{tree}`])).toString("utf8").trim();
         if (tree === parentTree) {
-          if (!(await hasFilterDrivers(root))) await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
+          await updateUserIndex(root, entry);
           return;
         }
       }
@@ -394,21 +394,37 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     } finally {
       await unlink(temporaryIndex).catch(() => undefined);
     }
-    // The branch has moved. If the user's index can't take the entry now, the file shows as a staged change: not worth failing the save.
-    if (!(await hasFilterDrivers(root))) await git(root, ["update-index", "--add", "--cacheinfo", entry]).catch(() => undefined);
+    await updateUserIndex(root, entry);
   }
 
   /**
-   * Whether the repository's config (any level) defines a clean, smudge or process filter. Writing the user's index can
-   * re-read recently written files through those filters (Git's check for entries as new as the index itself), so the
-   * index is left alone when there are any.
+   * Environment settings (`GIT_CONFIG_*`) that turn every configured clean, smudge and process filter into nothing.
+   * Writing the user's index can re-read recently written files through those filters (Git's check for entries as
+   * new as the index itself), and a save must never run one.
    */
-  async function hasFilterDrivers(root: string): Promise<boolean> {
+  async function inertFilters(root: string): Promise<Record<string, string>> {
+    let listing: string;
     try {
-      return (await git(root, ["config", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"])).length > 0;
+      listing = (await git(root, ["config", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"])).toString("utf8");
     } catch (error) {
-      if (error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1) return false;
+      if (error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1) return {};
       throw error;
+    }
+    const keys = [...new Set(listing.split("\n").filter((key) => key !== ""))];
+    const environment: Record<string, string> = { GIT_CONFIG_COUNT: String(keys.length) };
+    keys.forEach((key, index) => {
+      environment[`GIT_CONFIG_KEY_${index}`] = key;
+      environment[`GIT_CONFIG_VALUE_${index}`] = "";
+    });
+    return environment;
+  }
+
+  /** Puts the document's entry into the user's index, as `commit --only` did. Best effort: the commit is already made. */
+  async function updateUserIndex(root: string, entry: string): Promise<void> {
+    try {
+      await git(root, ["update-index", "--add", "--cacheinfo", entry], await inertFilters(root));
+    } catch {
+      // The file then shows as a staged change, which is not worth failing the save.
     }
   }
 
