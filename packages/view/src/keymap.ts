@@ -19,6 +19,10 @@ export const defaultKeymap: Keymap = {
   "Mod-z": { command: "undo" },
   "Shift-Mod-z": { command: "redo" },
   "Mod-y": { command: "redo" },
+  // Number-row keys, read by position (see keyNameOf): Shift+8 is "*" in US English and "8" in French.
+  "Shift-Mod-7": { command: "toggleList", args: { type: "ordered_list" } },
+  "Shift-Mod-8": { command: "toggleList", args: { type: "bullet_list" } },
+  "Shift-Mod-9": { command: "toggleList", args: { type: "task_list" } },
   Tab: { command: "indent", fallThrough: true },
   "Shift-Tab": { command: "outdent", fallThrough: true },
 };
@@ -55,6 +59,8 @@ export function keyNameOf(event: KeyboardEvent, isApple: boolean): string {
   let key = event.key;
   // With Alt (Option on macOS) the key is a symbol; the physical letter is what shortcuts mean.
   if (event.altKey && /^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
+  // With Ctrl or Cmd a number-row key is a shortcut by position: the character it gives varies by layout and with Shift.
+  else if ((event.ctrlKey || event.metaKey) && /^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
   const mods: string[] = [];
   if (event.altKey) mods.push("Alt");
   if (event.ctrlKey) mods.push("Ctrl");

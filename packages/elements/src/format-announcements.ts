@@ -1,7 +1,14 @@
 // Tells screen reader users when a formatting toggle changes the marks at the selection,
 // such as "Bold on" after Mod+B, through a polite live region beside the text box.
 import type { EditorChange, EditorController } from "@molat/engine";
+import { isCurrent, listChoices } from "./block-choices.ts";
 import { markControls } from "./formatting.ts";
+
+/** What is announced when it turns on or off: the toolbar's marks, then its lists. */
+const announcedFormatting: readonly { readonly label: string; isOn(controller: EditorController): boolean }[] = [
+  ...markControls.map((mark) => ({ label: mark.label, isOn: (controller: EditorController) => controller.isActive(mark.type) })),
+  ...listChoices.map((choice) => ({ label: choice.label, isOn: (controller: EditorController) => isCurrent(controller, choice) })),
+];
 
 /** The polite, visually hidden region the editor's announcements are read from. */
 export function createAnnouncementRegion(owner: Document): HTMLElement {
@@ -16,24 +23,25 @@ export function createAnnouncementRegion(owner: Document): HTMLElement {
 }
 
 /**
- * What to say after `change`, given the marks that were on before it: "Bold on", "Bold off, Italic off".
- * Null when nothing should be said: the selection moved (the marks there are new, not toggled), the
- * change came from someone else (a collaborator, an agent), or no announced mark changed.
+ * What to say after `change`, given what was on before it: "Bold on", "Bold off, Italic off",
+ * "Bulleted list off, Numbered list on". Null when nothing should be said: the selection moved (what is
+ * on there is new, not toggled), the change came from someone else (a collaborator, an agent), or
+ * nothing announced changed.
  */
-function formatAnnouncement(change: EditorChange, marksBefore: ReadonlySet<string>, marksAfter: ReadonlySet<string>): string | null {
+function formatAnnouncement(change: EditorChange, onBefore: ReadonlySet<string>, onAfter: ReadonlySet<string>): string | null {
   if (change.selectionChanged || change.actor.kind === "agent" || change.transaction.addToHistory === false) return null;
   const said: string[] = [];
-  for (const mark of markControls) {
-    const wasOn = marksBefore.has(mark.type);
-    const isOn = marksAfter.has(mark.type);
-    if (wasOn !== isOn) said.push(`${mark.label} ${isOn ? "on" : "off"}`);
+  for (const { label } of announcedFormatting) {
+    const wasOn = onBefore.has(label);
+    const isOn = onAfter.has(label);
+    if (wasOn !== isOn) said.push(`${label} ${isOn ? "on" : "off"}`);
   }
   return said.length > 0 ? said.join(", ") : null;
 }
 
-/** The announced marks that are on at the selection now. */
-function marksOn(controller: EditorController): Set<string> {
-  return new Set(markControls.filter((mark) => controller.isActive(mark.type)).map((mark) => mark.type));
+/** The labels of the announced marks and lists that are on at the selection now. */
+function formattingOn(controller: EditorController): Set<string> {
+  return new Set(announcedFormatting.filter((item) => item.isOn(controller)).map((item) => item.label));
 }
 
 /**
@@ -42,9 +50,9 @@ function marksOn(controller: EditorController): Set<string> {
  * announced twice.
  */
 export function formattingAnnouncer(controller: EditorController, surface: HTMLElement, region: HTMLElement): (change: EditorChange) => void {
-  let before = marksOn(controller);
+  let before = formattingOn(controller);
   return (change) => {
-    const after = marksOn(controller);
+    const after = formattingOn(controller);
     const message = formatAnnouncement(change, before, after);
     before = after;
     const active = surface.ownerDocument.activeElement;

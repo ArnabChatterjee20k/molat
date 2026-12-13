@@ -118,6 +118,32 @@ describe("formatting announcements", () => {
     expect(region.textContent).toBe("Bold on");
   });
 
+  test("Mod+Shift+8 says Bulleted list on, Mod+Shift+7 then switches it, and pressing again turns it off", () => {
+    const { editor, surface, region } = editorElement();
+    surface.focus();
+    select(editor, 2, 2);
+    const press = (digit: number, key: string) =>
+      surface.dispatchEvent(new KeyboardEvent("keydown", { key, code: `Digit${digit}`, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    press(8, "*");
+    expect(editor.isActive("bullet_list")).toBe(true);
+    expect(region.textContent).toBe("Bulleted list on");
+    press(7, "&");
+    expect(region.textContent).toBe("Bulleted list off, Numbered list on");
+    press(7, "&");
+    expect(region.textContent).toBe("Numbered list off");
+    press(9, "(");
+    expect(region.textContent).toBe("To-do list on");
+  });
+
+  test("a list made by typing - at the start of a block is announced too", () => {
+    const { editor, surface, region } = editorElement();
+    surface.focus();
+    editor.apply({ ops: [{ type: "remove_inline", blockId: "p1", offset: 0, length: 11 }], actor: { kind: "user", id: "local" }, selectionAfter: { kind: "text", anchor: { blockId: "p1", offset: 0 }, head: { blockId: "p1", offset: 0 } } });
+    for (const data of "- ") surface.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data, bubbles: true, cancelable: true }));
+    expect(editor.isActive("bullet_list")).toBe(true);
+    expect(region.textContent).toBe("Bulleted list on");
+  });
+
   test("a toggle at a caret, for the text typed next, is announced too", () => {
     const { editor, surface, region } = editorElement();
     surface.focus();

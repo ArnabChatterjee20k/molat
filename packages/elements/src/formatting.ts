@@ -1,7 +1,7 @@
 // Controls the toolbar and the bubble menu share: mark toggles, the link button,
 // and one tooltip per bar that names each control and shows its shortcut.
 import type { EditorController } from "@molat/engine";
-import { formatShortcut } from "@ui-sdk/web";
+import { ariaKeyshortcuts, formatShortcut } from "@ui-sdk/web";
 import { findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
@@ -23,6 +23,11 @@ export const markControls = [
 
 export const linkHint: Hint = { label: "Link", shortcut: "mod+k" };
 
+/** The `aria-keyshortcuts` attribute for a hint's shortcut ("Control+B"), or nothing without one. */
+export function keyshortcutsAttribute(hint: Hint): string {
+  return hint.shortcut ? ` aria-keyshortcuts="${escapeHtml(ariaKeyshortcuts(hint.shortcut))}"` : "";
+}
+
 export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 }
@@ -42,7 +47,7 @@ export function markTogglesHtml(tooltipId: string): string {
       withTooltip(
         tooltipId,
         mark.type,
-        `<ui-toggle data-mark="${mark.type}"><button type="button" class="molat-button" aria-label="${mark.label}">${mark.icon}</button></ui-toggle>`,
+        `<ui-toggle data-mark="${mark.type}"><button type="button" class="molat-button" aria-label="${mark.label}"${keyshortcutsAttribute(mark)}>${mark.icon}</button></ui-toggle>`,
       ),
     )
     .join("");
@@ -52,7 +57,7 @@ export function linkButtonHtml(tooltipId: string): string {
   return withTooltip(
     tooltipId,
     "link",
-    `<ui-toolbar-button data-action="link"><button type="button" class="molat-button" aria-label="${linkHint.label}">${icons.link}</button></ui-toolbar-button>`,
+    `<ui-toolbar-button data-action="link"><button type="button" class="molat-button" aria-label="${linkHint.label}"${keyshortcutsAttribute(linkHint)}>${icons.link}</button></ui-toolbar-button>`,
   );
 }
 
@@ -153,8 +158,16 @@ export function syncMarkToggles(root: Element, controller: EditorController): vo
   const link = root.querySelector<HTMLElement>('ui-toolbar-button[data-action="link"]');
   if (link) {
     link.toggleAttribute("data-active", controller.isActive("link"));
-    link.toggleAttribute("disabled", !controller.can("setMark", { type: "link" }) && !controller.isActive("link"));
+    link.toggleAttribute("disabled", !canEditLink(controller));
   }
+}
+
+/**
+ * Whether the link popover has something to do: change the link at the selection, or add one to it.
+ * A link mark needs an href, so the check asks with a placeholder one.
+ */
+export function canEditLink(controller: EditorController): boolean {
+  return controller.isActive("link") || controller.can("setMark", { type: "link", attrs: { href: "https://example.com" } });
 }
 
 export function setIfChanged<T extends object, K extends keyof T>(target: T, key: K, value: T[K]): void {

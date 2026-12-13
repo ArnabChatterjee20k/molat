@@ -2,7 +2,6 @@ import { isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selec
 import "@ui-sdk/web/popover";
 import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
-import { localUser } from "./editor-text-adapter.ts";
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
@@ -158,7 +157,7 @@ export class MolatLinkPopover extends EditorElement {
   #change(controller: EditorController, href: string | null): void {
     const selection = controller.selection;
     const select = (to: Selection) =>
-      controller.apply({ ops: [], actor: localUser, selectionBefore: controller.selection, selectionAfter: to, addToHistory: false }).ok;
+      controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: to, addToHistory: false }).ok;
     // With a caret inside a link, the command runs on the whole link, then the caret goes back
     // where it was: a selected link would be replaced by the next keystroke. The link is read
     // again now, since others may have edited the block while the popover was open.

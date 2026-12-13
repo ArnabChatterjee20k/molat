@@ -1,4 +1,5 @@
 import type { EditorChange, EditorController } from "@molat/engine";
+import { trackInput } from "./input-modality.ts";
 
 // On the server there is no HTMLElement; the classes still load and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -33,6 +34,7 @@ export abstract class EditorElement extends ElementBase {
   }
 
   connectedCallback(): void {
+    trackInput();
     if (!this.#isBuilt) {
       this.#isBuilt = true;
       this.build();
@@ -93,10 +95,24 @@ export function define(tag: string, element: CustomElementConstructor): void {
   if (typeof customElements !== "undefined" && !customElements.get(tag)) customElements.define(tag, element);
 }
 
-/** Finds the link popover an element names with `link-popover="id"`, or the first one on its page. */
-export function findLinkPopover(element: Element): (Element & { edit(): void }) | null {
+type LinkPopover = Element & { edit(): void; controller?: unknown };
+
+/**
+ * The link popover for an element: the one it names with `link-popover="id"`, else the page's popover
+ * with `controller` (by default the element's own), else, with `fallBackToFirst`, the first on its page.
+ */
+export function findLinkPopover(
+  element: Element,
+  controller: unknown = (element as { controller?: unknown }).controller,
+  fallBackToFirst = true,
+): LinkPopover | null {
   const root = element.getRootNode() as Document | ShadowRoot;
   const id = element.getAttribute("link-popover");
-  const found = id ? root.getElementById?.(id) : root.querySelector?.("molat-link-popover");
-  return found && "edit" in found ? (found as Element & { edit(): void }) : null;
+  if (id) {
+    const named = root.getElementById?.(id);
+    return named && "edit" in named ? (named as LinkPopover) : null;
+  }
+  const popovers = [...(root.querySelectorAll?.<LinkPopover>("molat-link-popover") ?? [])].filter((popover) => "edit" in popover);
+  const own = controller == null ? undefined : popovers.find((popover) => popover.controller === controller);
+  return own ?? (fallBackToFirst ? (popovers[0] ?? null) : null);
 }

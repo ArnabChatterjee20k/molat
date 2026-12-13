@@ -5,16 +5,17 @@ import type { EditorChange as TextChange, TextEditorAdapter } from "@ui-sdk/web/
 import { blockText, findBlock } from "./doc-reading.ts";
 import { screenRectOf } from "./shown-views.ts";
 
-/** Who edits when the adapter changes text itself. The contract has no local actor yet (#40). */
-export const localUser: Actor = { kind: "user", id: "local" };
-
 /** The text block the caret is in, when the selection is a caret or a range inside one block. */
 function caretBlockId(selection: Selection): string | null {
   if (selection.kind !== "text" || selection.anchor.blockId !== selection.head.blockId) return null;
   return selection.head.blockId;
 }
 
-export function editorTextAdapter(controller: EditorController, surface: HTMLElement, actor: Actor = localUser): TextEditorAdapter {
+/**
+ * The adapter changes text as `controller.actor`, and only that actor's edits count as the person
+ * typing here: a collaborator typing "/" never opens this person's menu.
+ */
+export function editorTextAdapter(controller: EditorController, surface: HTMLElement): TextEditorAdapter {
   let composing = false;
   const hasFocus = () => {
     const active = surface.ownerDocument.activeElement;
@@ -50,22 +51,21 @@ export function editorTextAdapter(controller: EditorController, surface: HTMLEle
       const blockId = caretBlockId(controller.selection);
       if (!blockId) return;
       const text = typeof content === "string" ? content : content.label;
-      const ops: Operation[] = [];
-      if (range.end > range.start) ops.push({ type: "remove_inline", blockId, offset: range.start, length: range.end - range.start });
+      const ops: Operation[] = [...queryRemoval(blockId, range).ops];
       if (text) {
         const marks = controller.activeMarks();
         ops.push({ type: "insert_inline", blockId, offset: range.start, inlines: [{ text, ...(marks.length ? { marks } : {}) }] });
       }
       if (ops.length === 0) return;
       const caret = { blockId, offset: range.start + text.length };
-      controller.apply({ ops, actor, selectionBefore: controller.selection, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+      controller.apply({ ops, actor: controller.actor, selectionBefore: controller.selection, selectionAfter: { kind: "text", anchor: caret, head: caret } });
     },
     subscribe(listener) {
       const unsubscribe = controller.subscribe((change) => {
         const blockId = caretBlockId(change.transaction.selectionBefore ?? controller.selection);
         let reported = false;
         for (const op of change.transaction.ops) {
-          const edit = textEdit(op, blockId, change.actor.kind === "user");
+          const edit = textEdit(op, blockId, isSameActor(change.actor, controller.actor));
           if (edit) {
             listener(edit);
             reported = true;
@@ -91,6 +91,17 @@ export function editorTextAdapter(controller: EditorController, surface: HTMLEle
     },
     composing: () => composing,
   };
+}
+
+/** The ops removing `range` (a trigger and its query) from a text block, with the caret left where it started. */
+export function queryRemoval(blockId: string, range: { readonly start: number; readonly end: number }): { ops: Operation[]; selectionAfter: Selection } {
+  const caret = { blockId, offset: range.start };
+  const ops: Operation[] = range.end > range.start ? [{ type: "remove_inline", blockId, offset: range.start, length: range.end - range.start }] : [];
+  return { ops, selectionAfter: { kind: "text", anchor: caret, head: caret } };
+}
+
+function isSameActor(a: Actor, b: Actor): boolean {
+  return a.kind === b.kind && a.id === b.id;
 }
 
 function textEdit(op: Operation, blockId: string | null, user: boolean): TextChange | null {
