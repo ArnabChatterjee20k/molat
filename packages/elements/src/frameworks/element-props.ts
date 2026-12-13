@@ -9,6 +9,7 @@ import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
+import type { MolatTableMenu } from "../table-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
 
 export interface MolatEditorProps {
@@ -59,6 +60,7 @@ export interface MolatElements {
   "molat-comment-popover": { element: MolatCommentPopover; props: CommentsProps; events: {} };
   "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
+  "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
 }
 
 /** Event props as React 19 and Svelte 5 spell them on custom elements: `on` + the event name. */

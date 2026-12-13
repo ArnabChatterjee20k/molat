@@ -133,7 +133,8 @@ function openSlide(): OpenSlide {
   return { title: null, body: [], notes: [], blockIds: [] };
 }
 
-function isSplitHeading(block: Block, headingLevel: number): boolean {
+/** Whether a heading starts a slide at this level. A missing or invalid level reads as 1. */
+export function isSplitHeading(block: Block, headingLevel: number): boolean {
   if (block.type !== "heading") return false;
   const level = block.attrs?.level;
   // The schema's default level is 1; a missing or invalid level reads as that.

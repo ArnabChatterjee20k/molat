@@ -13,6 +13,7 @@ export {
   type PdfMargins,
   type SkippedImage,
 } from "./export.ts";
+export { exportSlidesPdf, slidePageSize, type SlidesPdfOptions } from "./slides.ts";
 export type { ImageSkipReason } from "./layout/blocks.ts";
 export type { PdfFonts } from "./fonts/faces.ts";
 export { PdfFontError } from "./fonts/truetype.ts";

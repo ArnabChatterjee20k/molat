@@ -90,3 +90,14 @@ export function isInText(controller: EditorController, node: Node | null): boole
   const view = viewOf(controller);
   return !!view && !!node && view.dom.contains(node);
 }
+
+/** The element a block is drawn as in the text box answering for the controller, or null when none is shown. */
+export function blockElement(controller: EditorController, id: BlockId): HTMLElement | null {
+  const view = viewOf(controller);
+  if (!view) return null;
+  // Compared by attribute rather than selected, so an id never needs escaping.
+  for (const element of view.dom.querySelectorAll<HTMLElement>("[data-block-id]")) {
+    if (element.getAttribute("data-block-id") === id) return element;
+  }
+  return null;
+}

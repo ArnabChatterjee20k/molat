@@ -16,6 +16,7 @@
     "@molat/elements": "*",
     "@molat/embeds": "*",
     "@molat/engine": "*",
+    "@molat/pdf": "*",
     "@molat/present": "*",
     "@molat/sync": "*",
     "@molat/view": "*",

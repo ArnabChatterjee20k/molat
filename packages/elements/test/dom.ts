@@ -31,7 +31,7 @@ export async function mount(html: string, controller: EditorController): Promise
   const root = document.createElement("div");
   root.innerHTML = html;
   document.body.append(root);
-  for (const element of root.querySelectorAll<HTMLElement & { controller: EditorController }>("molat-toolbar, molat-bubble-menu, molat-link-popover, molat-comment-popover, molat-comment-panel, molat-slash-menu")) {
+  for (const element of root.querySelectorAll<HTMLElement & { controller: EditorController }>("molat-toolbar, molat-bubble-menu, molat-link-popover, molat-comment-popover, molat-comment-panel, molat-slash-menu, molat-table-menu")) {
     element.controller = controller;
   }
   await settle();
