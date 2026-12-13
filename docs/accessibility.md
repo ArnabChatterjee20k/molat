@@ -29,7 +29,7 @@ we check both. Tracking issue: #93.
 list on"). It speaks only while focus is in the text box, so:
 
 - Mod+B, Mod+Shift+8 and the other mark and list shortcuts in the text box are announced, and so is a list
-  made by typing `- `.
+  made by typing `- ` or chosen from the slash menu.
 - A toolbar button pressed with the pointer is announced, since focus stays in the text.
 - A toolbar toggle pressed with Enter or Space keeps focus, and the screen reader reads its new pressed state
   itself, so the live region stays quiet rather than say it twice.
@@ -45,7 +45,10 @@ Each says the marks as they now are. The unknown-content notice is a separate st
 document starts or stops holding unknown content, so a toggle is said once, by this region.
 
 Nothing is announced when the selection moves (the marks there were not toggled), or for changes from
-collaborators or agents. Collaboration announcements (someone joined, someone is editing here) are #278.
+collaborators or agents. One exception: when your own edit moves the caret but leaves it in the same block,
+a list that turned on or off there is still announced. A list chosen from the slash menu also removes the
+typed `/query`, which moves the caret. Marks stay quiet in that case, because pasting or typing over text can
+change the marks at the caret without a toggle. Collaboration announcements (someone joined, someone is editing here) are #278.
 Pages that mount the view with `mountView` alone don't get these announcements; the playground's demo page uses
 `<molat-editor>`, so its editors are named and announce (`apps/playground/e2e/accessibility.spec.ts`).
 
