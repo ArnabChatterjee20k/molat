@@ -5,14 +5,14 @@ import "../src/index.ts";
 import { editorTextAdapter, MolatSlashMenu } from "../src/index.ts";
 import { blockText } from "../src/doc-reading.ts";
 import { cleanup, mount, settle } from "./dom.ts";
-import { caret, createFakeController, paragraph } from "./fake-controller.ts";
+import { caret, createTestEditor, paragraph } from "./editor.ts";
 
 afterEach(cleanup);
 
 type TriggerMenu = HTMLElement & { open: boolean; api: { choose(value: string): boolean; getQuery(): string } };
 
 function setup(text = "") {
-  const controller = createFakeController({
+  const controller = createTestEditor({
     doc: { blocks: [paragraph(text, undefined, "p1")] },
     selection: caret("p1", text.length),
   });

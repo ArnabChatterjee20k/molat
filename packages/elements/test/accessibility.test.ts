@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import type { MolatEditor } from "../src/index.ts";
 import { button, cleanup, isPressed, mount, settle } from "./dom.ts";
-import { caret, createFakeController, paragraph, range } from "./fake-controller.ts";
+import { caret, createTestEditor, paragraph, range } from "./editor.ts";
 
 afterEach(async () => {
   vi.useRealTimers();
@@ -287,7 +287,7 @@ describe("formatting announcements", () => {
 
 describe("toolbar", () => {
   test("is one tab stop: arrow keys move between its controls", async () => {
-    const controller = createFakeController({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
+    const controller = createTestEditor({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
     const controls = [...root.querySelectorAll<HTMLElement>("ui-toolbar button")];
     const tabStops = controls.filter((control) => control.tabIndex === 0);
@@ -296,7 +296,7 @@ describe("toolbar", () => {
   });
 
   test("mark toggles say whether they're pressed, and keep their name", async () => {
-    const controller = createFakeController({ doc: { blocks: [paragraph("bold", [{ type: "bold" }], "p1")] }, selection: range("p1", 0, 4) });
+    const controller = createTestEditor({ doc: { blocks: [paragraph("bold", [{ type: "bold" }], "p1")] }, selection: range("p1", 0, 4) });
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
     const bold = button(root, "Bold");
     expect(isPressed(bold)).toBe(true);
@@ -307,7 +307,7 @@ describe("toolbar", () => {
 
 describe("popups", () => {
   test("the bubble menu, once open, is a named dialog holding a named toolbar", async () => {
-    const controller = createFakeController({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: caret("p1", 0) });
+    const controller = createTestEditor({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: caret("p1", 0) });
     controller.rectOf = () => ({ x: 200, y: 300, width: 60, height: 18 });
     await mount(`<molat-bubble-menu></molat-bubble-menu>`, controller);
     controller.select(range("p1", 0, 5));
@@ -319,7 +319,7 @@ describe("popups", () => {
   });
 
   test("the link popover, once open, is a named dialog with a labelled address field", async () => {
-    const controller = createFakeController({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
+    const controller = createTestEditor({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
     controller.rectOf = () => ({ x: 200, y: 300, width: 60, height: 18 });
     const root = await mount(`<molat-link-popover></molat-link-popover>`, controller);
     (root.querySelector("molat-link-popover") as HTMLElement & { edit(): void }).edit();
@@ -331,7 +331,7 @@ describe("popups", () => {
   });
 
   test("the slash menu's list is a listbox of options the text box controls, with a polite status", async () => {
-    const controller = createFakeController({ doc: { blocks: [paragraph("", undefined, "p1")] }, selection: caret("p1", 0) });
+    const controller = createTestEditor({ doc: { blocks: [paragraph("", undefined, "p1")] }, selection: caret("p1", 0) });
     const root = await mount(`<div id="surface" role="textbox" aria-multiline="true" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
     const surface = root.querySelector<HTMLElement>("#surface")!;
     surface.focus();
