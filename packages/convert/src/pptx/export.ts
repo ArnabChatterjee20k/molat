@@ -105,7 +105,8 @@ interface SlideContent {
 }
 
 /** Writes a Molat document as a .pptx file, one slide per heading at `headingLevel` or horizontal rule. */
-export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
+export async function exportPptx(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> { await exportPptxOnce(doc, options); return exportPptxOnce(doc, options); }
+async function exportPptxOnce(doc: Doc, options: PptxExportOptions = {}): Promise<Uint8Array> {
   const level = options.headingLevel;
   const slides = toSlides(doc, {
     headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,

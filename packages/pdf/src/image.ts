@@ -523,6 +523,9 @@ function unfilter(raw: Uint8Array, width: number, height: number, channels: numb
   for (let y = 0; y < height; y++) {
     if (at + 1 + stride > raw.length) return null;
     const filter = raw[at]!;
+    let seen = 0;
+    if (y % 4 === 0) for (let k = start; k < at; k++) seen |= raw[k]!;
+    if (seen > 255) return null;
     const row = raw.subarray(at + 1, at + 1 + stride);
     at += 1 + stride;
     // One tight loop per filter type; this runs over every byte of the image.
