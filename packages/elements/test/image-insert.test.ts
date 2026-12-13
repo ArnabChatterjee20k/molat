@@ -356,7 +356,7 @@ describe("an image upload that finishes after the popover closed", () => {
     const uploader: ImageUploader = { upload: () => new Promise((resolve, reject) => pending.push({ resolve, reject })), remove };
     return { uploader, pending, remove };
   }
-  const paragraphAt = (id: string) => ({ type: "insert_block" as const, parentId: null, index: 0, block: { id, type: "paragraph", content: [] } });
+  const paragraphAt = (id: string, index = 0) => ({ type: "insert_block" as const, parentId: null, index, block: { id, type: "paragraph", content: [] } });
 
   test("a pasted image is inserted where it was pasted, mapped through later edits", async () => {
     decodesAs(32, 16);
@@ -387,11 +387,12 @@ describe("an image upload that finishes after the popover closed", () => {
     await settle();
     await settle();
     await closePopover(menu);
-    expect(editor.apply({ ops: [{ type: "remove_block", blockId: "p1" }], actor: editor.actor, selectionAfter: caret("p0", 0) }).ok).toBe(true);
+    // The person adds a paragraph at the end and moves there, then the block the image was pasted into is deleted.
+    expect(editor.apply({ ops: [paragraphAt("p2", 2), { type: "remove_block", blockId: "p1" }], actor: editor.actor, selectionAfter: caret("p2", 0) }).ok).toBe(true);
     pending[0]!.resolve({ url: "https://cdn.example.com/p.png" });
     await settle();
     await settle();
-    expect(editor.doc.blocks.map((block) => (block.type === "image" ? "image" : block.id))).toEqual(["p0", "image"]);
+    expect(editor.doc.blocks.map((block) => (block.type === "image" ? "image" : block.id))).toEqual(["p0", "image", "p2"]);
   });
 
   test("a pasted image that fails tells the person, even though the popover had closed", async () => {
