@@ -144,6 +144,47 @@ describe("formatting announcements", () => {
     expect(region.textContent).toBe("Bulleted list on");
   });
 
+  test("a list chosen from the slash menu is announced once, like the toolbar and keyboard toggles", async () => {
+    const { editor, surface, region } = editorElement('id="pane"');
+    surface.id = "pane-surface";
+    const menuElement = document.createElement("molat-slash-menu");
+    menuElement.setAttribute("surface", "pane-surface");
+    menuElement.controller = editor;
+    document.body.append(menuElement);
+    await settle();
+    surface.focus();
+    select(editor, 11, 11);
+    for (const text of " /bul") {
+      editor.run("insertText", { text });
+      await settle();
+    }
+    const menu = menuElement.querySelector("ui-trigger-menu") as HTMLElement & { open: boolean; api: { choose(value: string): boolean } };
+    expect(menu.open).toBe(true);
+    const said: string[] = [];
+    const writes = new MutationObserver(() => said.push(region.textContent!));
+    writes.observe(region, { childList: true, characterData: true, subtree: true });
+    expect(menu.api.choose("bullet_list")).toBe(true);
+    await settle();
+    writes.disconnect();
+    expect(editor.isActive("bullet_list")).toBe(true);
+    expect(JSON.stringify(editor.doc.blocks[0])).toContain('"text":"Hello world "');
+    expect(region.textContent).toBe("Bulleted list on");
+    expect(said).toEqual(["Bulleted list on"]);
+  });
+
+  test("bold text inserted before the caret says nothing: the edit moved the caret, nothing was toggled", () => {
+    const { editor, surface, region } = editorElement();
+    surface.focus();
+    select(editor, 11, 11);
+    editor.apply({
+      ops: [{ type: "insert_inline", blockId: "p1", offset: 11, inlines: [{ text: "!!", marks: [{ type: "bold" }] }] }],
+      actor: { kind: "user", id: "local" },
+      selectionAfter: { kind: "text", anchor: { blockId: "p1", offset: 13 }, head: { blockId: "p1", offset: 13 } },
+    });
+    expect(editor.isActive("bold")).toBe(true);
+    expect(region.textContent).toBe("");
+  });
+
   test("a toggle at a caret, for the text typed next, is announced too", () => {
     const { editor, surface, region } = editorElement();
     surface.focus();
