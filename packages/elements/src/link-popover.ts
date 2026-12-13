@@ -351,11 +351,13 @@ export class MolatLinkPopover extends EditorElement {
 function watchFocus(document: Document, onChange: () => void, onPress: (target: Node | null) => void): () => void {
   const events = new AbortController();
   const options = { signal: events.signal, capture: true };
-  document.addEventListener("pointerdown", (event) => onPress(event.target as Node | null), options);
+  // On the window, which ui-sdk's outside-press check may run on before the document sees the press.
+  const top: EventTarget = document.defaultView ?? document;
+  top.addEventListener("pointerdown", (event) => onPress(event.target as Node | null), options);
   // Cleared after the click that follows, which is when the popover decides.
   const release = () => setTimeout(() => onPress(null));
-  document.addEventListener("pointerup", release, options);
-  document.addEventListener("pointercancel", release, options);
+  top.addEventListener("pointerup", release, options);
+  top.addEventListener("pointercancel", release, options);
   document.addEventListener("focusin", onChange, { signal: events.signal });
   document.addEventListener("focusout", () => queueMicrotask(onChange), { signal: events.signal });
   return () => events.abort();
