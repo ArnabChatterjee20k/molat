@@ -23,6 +23,8 @@ import {
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
+import type { MolatTablePicker } from "./table-picker.ts";
+import "./table-picker.ts";
 
 const containerIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
@@ -101,6 +103,7 @@ export class MolatToolbar extends EditorElement {
         ${containerToggles}
         <ui-toolbar-separator></ui-toolbar-separator>
         ${linkButtonHtml(tooltipId)}
+        <molat-table-picker></molat-table-picker>
       </ui-toolbar>
       ${tooltipHtml(tooltipId)}
     `);
@@ -129,6 +132,7 @@ export class MolatToolbar extends EditorElement {
   protected update(controller: EditorController): void {
     this.#disconnectControls ??= connectControls(this, () => this.controller);
     syncMarkToggles(this, controller);
+    this.querySelector<MolatTablePicker>("molat-table-picker")!.controller = controller;
 
     for (const toggle of this.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-container]")) {
       const choice = containerChoices.find((candidate) => candidate.value === toggle.dataset.container)!;
