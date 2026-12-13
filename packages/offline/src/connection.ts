@@ -6,7 +6,17 @@ import * as Y from "yjs";
 import type { WebSocketConstructor } from "./platform.ts";
 
 /** Message tags on the wire, as molat-server reads them: a varUint tag, then the y-protocols payload. */
-export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
+export const messageType = { sync: 0, awareness: 1, queryAwareness: 3, saved: 100 } as const;
+
+/**
+ * Offered next to `molat`: the server then sends `saved` messages, each a varuint count of this connection's sync
+ * update messages (step 2 or update) that are stored durably. The server never selects it, so its use is learned
+ * from the first valid count.
+ */
+export const savedSubprotocol = "molat.saved";
+
+/** A count is read from at most this many bytes (56 bits): enough for any real count, and a longer run is malformed. */
+const maxCountBytes = 8;
 
 /** The largest message, update or state vector accepted from the server or another tab. */
 export const maxMessageBytes = 64 * 1024 * 1024;
@@ -163,6 +173,14 @@ export class ServerConnection {
   private confirmTimer: ReturnType<typeof setTimeout> | undefined;
   /** One entry per sync step 1 we sent; the server answers each with one step 2, in order. Null marks the handshake. */
   private awaitingReplies: (number | null)[] = [];
+  /** Sync update messages (step 2 or update) sent on this connection: what the server's `saved` counts count. */
+  private updatesSent = 0;
+  /** The largest valid `saved` count this connection received. */
+  private savedCount = 0;
+  /** True once a valid `saved` count arrived on this connection: confirmations then wait for counts, not step 2s. */
+  private isCountingSaved = false;
+  /** Confirmations waiting for a count: once `updatesSent` reached `updates`, the edits up to `editCount` are stored. */
+  private awaitingCounts: { updates: number; editCount: number }[] = [];
   private lastHeardAt = 0;
   private hasAnsweredServer = false;
   private isReadOnlyNow = false;
@@ -244,6 +262,7 @@ export class ServerConnection {
     encoding.writeVarUint(encoder, messageType.sync);
     syncProtocol.writeUpdate(encoder, update);
     this.send(encoding.toUint8Array(encoder));
+    this.countUpdateSent();
     this.scheduleConfirmation();
   }
 
@@ -257,7 +276,7 @@ export class ServerConnection {
     if (!this.isOpen() || !this.hasAnsweredServer) return;
     clearTimeout(this.confirmTimer);
     this.confirmTimer = undefined;
-    this.requestReply(this.confirmableCount());
+    this.requestConfirmation(this.confirmableCount());
   }
 
   /** Asks the server to confirm edits soon. */
@@ -265,7 +284,7 @@ export class ServerConnection {
     if (!this.isOpen() || !this.hasAnsweredServer || this.isReadOnlyNow || this.confirmTimer) return;
     this.confirmTimer = setTimeout(() => {
       this.confirmTimer = undefined;
-      this.requestReply(this.confirmableCount());
+      this.requestConfirmation(this.confirmableCount());
     }, this.options.confirmDelayMs);
   }
 
@@ -286,7 +305,7 @@ export class ServerConnection {
     if (token !== undefined && !isSendableToken(token)) return this.setState("invalid-token");
     this.hasOpened = false;
     // The token goes in the subprotocol list, never the URL, which proxies and access logs can record.
-    const protocols = token === undefined ? [subprotocol] : [subprotocol, tokenProtocolPrefix + token];
+    const protocols = token === undefined ? [subprotocol, savedSubprotocol] : [subprotocol, savedSubprotocol, tokenProtocolPrefix + token];
     let socket: WebSocket;
     try {
       socket = new this.options.WebSocket(documentUrl(this.options.url, this.options.documentId), protocols);
@@ -326,12 +345,14 @@ export class ServerConnection {
     this.setState("syncing");
     this.lastHeardAt = Date.now();
     this.hasAnsweredServer = false;
+    this.resetCounts();
     this.awaitingReplies = [];
     this.requestReply(null);
     this.heartbeatTimer = setInterval(() => {
       const isQuiet = Date.now() - this.lastHeardAt >= this.options.heartbeatIntervalMs;
       if (this.hasAnsweredServer && this.awaitingReplies.length === 0 && isQuiet) {
-        this.requestReply(this.confirmableCount());
+        // With counts, edits are confirmed by them; this request only checks that the server still answers.
+        this.requestReply(this.isCountingSaved ? null : this.confirmableCount());
       }
     }, Math.max(1, Math.floor(this.options.heartbeatIntervalMs / 2)));
   }
@@ -344,6 +365,7 @@ export class ServerConnection {
       const type = decoding.readVarUint(decoder);
       if (type === messageType.sync) this.onSyncMessage(decoder);
       else if (type === messageType.awareness) this.onAwarenessMessage(decoding.readVarUint8Array(decoder));
+      else if (type === messageType.saved) this.onSavedMessage(decoder);
       // Other tags (e.g. a future one) are ignored, as y-protocols peers do.
     } catch {
       // A message we can't read: reconnect and let the handshake repair the state. Our own 4400 isn't the
@@ -363,9 +385,10 @@ export class ServerConnection {
       const stateVector = readStateVector(payload);
       const update = this.isReadOnlyNow ? emptyUpdate : Y.encodeStateAsUpdate(doc, stateVector);
       this.send(syncMessage(syncProtocol.messageYjsSyncStep2, update));
+      this.countUpdateSent();
       this.hasAnsweredServer = true;
       this.announcePresence();
-      this.requestReply(this.confirmableCount());
+      this.requestConfirmation(this.confirmableCount());
     } else if (syncType === syncProtocol.messageYjsSyncStep2 || syncType === syncProtocol.messageYjsUpdate) {
       applyRemoteUpdate(doc, payload, serverOrigin);
       if (syncType === syncProtocol.messageYjsSyncStep2) this.onReply();
@@ -394,6 +417,52 @@ export class ServerConnection {
     this.replyTimer = undefined;
     if (this.awaitingReplies.length > 0) this.startReplyTimer();
     if (confirmed === undefined) return;
+    this.confirm(confirmed);
+  }
+
+  /**
+   * A `saved` count: how many of our sync update messages on this connection the server has stored. It comes from
+   * the network, so it is read within `maxCountBytes` and ignored, never an error, unless it is a whole number that
+   * grows and doesn't pass what we sent: a count we never earned must not confirm an edit.
+   */
+  private onSavedMessage(decoder: decoding.Decoder): void {
+    const count = readCount(decoder);
+    if (count === null || count <= this.savedCount || count > this.updatesSent) return;
+    this.savedCount = count;
+    this.isCountingSaved = true;
+    while (this.awaitingCounts.length > 0 && this.awaitingCounts[0]!.updates <= this.savedCount) {
+      this.confirm(this.awaitingCounts.shift()!.editCount);
+    }
+  }
+
+  private countUpdateSent(): void {
+    this.updatesSent = Math.min(Number.MAX_SAFE_INTEGER, this.updatesSent + 1);
+  }
+
+  /** The counts are per connection: a new one starts from zero on both sides. */
+  private resetCounts(): void {
+    this.updatesSent = 0;
+    this.savedCount = 0;
+    this.isCountingSaved = false;
+    this.awaitingCounts = [];
+  }
+
+  /**
+   * Confirms the edits up to `editCount` once everything sent so far is stored: from the server's count when it
+   * sends them, else with a sync step 1 whose step 2 comes back after the same. Without edits to confirm (null,
+   * read-only) it is always a step 1, which also proves the server still answers.
+   */
+  private requestConfirmation(editCount: number | null): void {
+    if (editCount === null || !this.isCountingSaved) return this.requestReply(editCount);
+    if (this.updatesSent <= this.savedCount) return this.confirm(editCount);
+    const last = this.awaitingCounts.at(-1);
+    // Requests with nothing sent between them are confirmed by the same count.
+    if (last && last.updates === this.updatesSent) last.editCount = Math.max(last.editCount, editCount);
+    else this.awaitingCounts.push({ updates: this.updatesSent, editCount });
+  }
+
+  /** The server has stored every edit up to `confirmed` (null: the handshake, no edits). */
+  private confirm(confirmed: number | null): void {
     // Open once a reply confirms edits; read-only (no edits to confirm), once the server has joined us.
     const isUsable = confirmed !== null || (this.isReadOnlyNow && this.hasAnsweredServer);
     if (this.state === "syncing" && isUsable) {
@@ -535,6 +604,7 @@ export class ServerConnection {
     this.replyTimer = undefined;
     this.confirmTimer = undefined;
     this.awaitingReplies = [];
+    this.resetCounts();
     this.hasAnsweredServer = false;
   }
 
@@ -543,6 +613,20 @@ export class ServerConnection {
     this.state = state;
     this.options.onState(state);
   }
+}
+
+/** A varuint of at most `maxCountBytes` bytes with nothing after it, or null for anything else. */
+function readCount(decoder: decoding.Decoder): number | null {
+  let count = 0;
+  let multiplier = 1;
+  for (let i = 0; i < maxCountBytes; i++) {
+    if (!decoding.hasContent(decoder)) return null;
+    const byte = decoding.readUint8(decoder);
+    count += (byte & 0x7f) * multiplier;
+    if (byte < 0x80) return decoding.hasContent(decoder) ? null : count;
+    multiplier *= 128;
+  }
+  return null;
 }
 
 function syncMessage(syncType: number, payload: Uint8Array): Uint8Array {
