@@ -117,7 +117,7 @@ describe("text intent under concurrent splits and merges", () => {
   });
 
   it("#145: merge then split past the join, against a concurrent split at the start of the merged block", () => {
-    const net = new Network();
+    const net = new Network(undefined, true);
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
     a.edit(initial.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
     net.settle();

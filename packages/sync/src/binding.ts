@@ -891,6 +891,21 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (moved.length === 0) return;
     // Stored positions do not change here, so one placer serves the whole pass.
     const placer = createPlacer(positionOf);
+    // A hidden block has no sort key from its text yet (only shown blocks get one), so derive them for the
+    // texts of the blocks about to show, with this pass's placer, before any is placed by its key.
+    const toShow = new Set<string>();
+    const queue = moved.filter((top) => shownParent.has(top)).flatMap(shownSubtree);
+    for (let i = 0; i < queue.length; i++) {
+      for (const child of storedChildren.get(queue[i]!) ?? []) {
+        if (shownParent.has(child) || !entries.has(child)) continue;
+        const placement = placer.placementOf(child);
+        if (!placement.isShown || placement.parent !== queue[i]) continue;
+        const text = places.get(child)?.text;
+        if (text !== undefined) toShow.add(text);
+        queue.push(child);
+      }
+    }
+    for (const key of toShow) resortText(key, placedParentIn(placer));
     for (const top of moved) {
       if (!shownParent.has(top)) continue;
       for (const id of shownSubtree(top)) {
