@@ -339,6 +339,85 @@ describe("patch", () => {
   });
 });
 
+describe("patch: removing a container", () => {
+  function listHashes(state: EditorState): Record<string, string> {
+    return Object.fromEntries(["list", "li1", "lp1", "li2", "lp2"].map((id) => [id, hashOf(state, id)]));
+  }
+
+  it("needs the hash of every block inside the container", () => {
+    const state = stateOf();
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [{ type: "remove_block", blockId: "list" }], expectedBlocks: { list: hashOf(state, "list") } }, agent));
+    expect(error.code).toBe("expected_blocks_missing");
+    expect((error.details as { blockIds: string[] }).blockIds.sort()).toEqual(["li1", "li2", "lp1", "lp2"]);
+  });
+
+  it("fails with version_conflict when a block inside changed after the read", () => {
+    const read = stateOf();
+    const doc = sampleDoc();
+    const typed = findBlock(doc, "lp1")!;
+    (typed as { content?: unknown }).content = [{ text: "Fast, typed by the user" }];
+    const changed = stateOf(doc);
+    // The container's own hash does not see the edit, which is why the inside needs its own hashes.
+    expect(hashOf(changed, "list")).toBe(hashOf(read, "list"));
+    const error = errorOf(runAgentEdit(changed, { kind: "patch", ops: [{ type: "remove_block", blockId: "list" }], expectedBlocks: listHashes(read) }, agent));
+    expect(error.code).toBe("version_conflict");
+    expect(error.details).toMatchObject({ blockId: "lp1" });
+  });
+
+  it("removes the container when every hash is current", () => {
+    const state = stateOf();
+    const result = valueOf(runAgentEdit(state, { kind: "patch", ops: [{ type: "remove_block", blockId: "list" }], expectedBlocks: listHashes(state) }, agent));
+    expect(findBlock(result.state.doc, "list")).toBeUndefined();
+  });
+
+  it("fails with too_large when the container holds more blocks than expectedBlocks may name", () => {
+    const children: Block[] = [];
+    for (let i = 0; i <= agentLimits.expectedBlocks; i++) children.push({ id: `c${i}`, type: "paragraph", content: [{ text: "x" }] });
+    const state = stateOf({ blocks: [{ id: "big", type: "blockquote", children }] });
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [{ type: "remove_block", blockId: "big" }], expectedBlocks: { big: hashOf(state, "big") } }, agent));
+    expect(error.code).toBe("too_large");
+  });
+});
+
+describe("patch: ops without a parentId", () => {
+  it("need the top-level hash, as a null parentId does", () => {
+    const state = stateOf();
+    const insert = { type: "insert_block", index: 0, block: { id: "n", type: "paragraph", content: [] } };
+    const insertError = errorOf(runAgentEdit(state, { kind: "patch", ops: [insert], expectedBlocks: {} }, agent));
+    expect(insertError).toMatchObject({ code: "expected_blocks_missing", details: { blockIds: ["$root"] } });
+    const move = { type: "move_block", blockId: "h1", index: 1 };
+    const moveError = errorOf(runAgentEdit(state, { kind: "patch", ops: [move], expectedBlocks: { h1: hashOf(state, "h1") } }, agent));
+    expect(moveError).toMatchObject({ code: "expected_blocks_missing", details: { blockIds: ["$root"] } });
+    const result = valueOf(runAgentEdit(state, { kind: "patch", ops: [insert], expectedBlocks: { $root: topLevelHash(state.doc) } }, agent));
+    expect(result.state.doc.blocks[0]!.id).toBe("n");
+  });
+});
+
+describe("error messages", () => {
+  it("quote only a few ids, each cut short, however many the request names", () => {
+    const state = stateOf();
+    const long = "k".repeat(5000);
+    const ops = [];
+    for (let i = 0; i < 1000; i++) ops.push({ type: "set_block", blockId: `${long}${i}`, attrs: {} }, { type: "set_block", blockId: `${i}${long}`, attrs: {} });
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops, expectedBlocks: {} }, agent));
+    expect(error.code).toBe("expected_blocks_missing");
+    expect(error.message.length).toBeLessThan(1000);
+    expect(error.message).toContain("and 1995 more");
+    expect(errorOf(runAgentEdit(state, { kind: "replace", blockId: long, text: "x", expectedBlocks: { [long]: "h" } }, agent)).message.length).toBeLessThan(1000);
+    expect(errorOf(readDoc(state.doc, { after: long })).message.length).toBeLessThan(1000);
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops: [], expectedBlocks: { [long]: 1 as unknown as string } }, agent)).message.length).toBeLessThan(1000);
+  });
+});
+
+describe("search snippets", () => {
+  it("do not start or end inside a surrogate pair", () => {
+    const text = `${"😀".repeat(30)}needle${"😀".repeat(30)}`;
+    const state = stateOf({ blocks: [{ id: "e", type: "paragraph", content: [{ text }] }] });
+    const hit = valueOf(searchDoc(state.doc, { query: "needle" })).hits[0]!;
+    expect(hit.snippet).toMatch(/^(?:[\uD800-\uDBFF][\uDC00-\uDFFF])+needle(?:[\uD800-\uDBFF][\uDC00-\uDFFF])+$/);
+  });
+});
+
 describe("dry run", () => {
   it("previews an edit without changing the state or its history", () => {
     const state = stateOf();
