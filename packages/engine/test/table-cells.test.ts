@@ -32,21 +32,63 @@ function texts(state: EditorState, cellId: string): string[] {
 }
 
 describe("mergeCells on many cells", () => {
-  it("stays within budget and refuses with its own error, for many and repeated cellIds", () => {
-    const rows = Array.from({ length: 130 }, (_, r) => Array.from({ length: 1000 }, (_, c) => `x${r}_${c}`));
-    const state = createState({ doc: docWith(anchoredTable(rows)) });
-    const all = rows.flat();
-    const repeated = Array.from({ length: 200_000 }, (_, i) => `x${i % 2}_0`);
-    for (const [cellIds, code] of [
-      [all, "command_not_applicable"],
-      [repeated, null],
-    ] as const) {
-      runCommand(state, "mergeCells", { cellIds }, user);
-      const start = performance.now();
-      const result = runCommand(state, "mergeCells", { cellIds }, user);
-      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
-      expect(result.ok ? null : result.error.code).toBe(code);
+  // This process's CPU time, not wall-clock time (a busy runner's other processes also advance the wall clock). One
+  // untimed run warms up, and the fastest of three counts, so a garbage collection in one run doesn't decide.
+  function cpuMs(run: () => unknown): number {
+    run();
+    let fastest = Infinity;
+    for (let i = 0; i < 3; i++) {
+      const start = process.cpuUsage();
+      run();
+      const spent = process.cpuUsage(start);
+      fastest = Math.min(fastest, (spent.user + spent.system) / 1000);
     }
+    return fastest;
+  }
+  const tableOf = (rowCount: number) => createState({ doc: docWith(anchoredTable(Array.from({ length: rowCount }, (_, r) => Array.from({ length: 1000 }, (_, c) => `x${r}_${c}`)))) });
+  const merge = (state: EditorState, cellIds: string[]) => runCommand(state, "mergeCells", { cellIds }, user);
+  const allCells = (rowCount: number) => Array.from({ length: rowCount }, (_, r) => Array.from({ length: 1000 }, (_, c) => `x${r}_${c}`)).flat();
+
+  it("refuses every cell of a 64,000-cell table with its own error, within half the budget", () => {
+    const state = tableOf(64);
+    const cellIds = allCells(64);
+    const result = merge(state, cellIds);
+    expect(result.ok ? null : result.error.code).toBe("command_not_applicable");
+    const ms = cpuMs(() => merge(state, cellIds));
+    console.log(`mergeCells of 64,000 cells: ${ms.toFixed(0)} ms of CPU time, fastest of 3`);
+    expect(ms).toBeLessThan(timeBudgetMs() / 2);
+  });
+
+  it("takes under 20 times the CPU time for 8 times the cells (linear is about 8, a quadratic scan about 64)", () => {
+    const small = tableOf(8);
+    const large = tableOf(64);
+    const smallIds = allCells(8);
+    const largeIds = allCells(64);
+    let smallMs = Infinity;
+    let largeMs = Infinity;
+    for (let round = 0; round < 2; round++) {
+      smallMs = Math.min(smallMs, cpuMs(() => merge(small, smallIds)));
+      largeMs = Math.min(largeMs, cpuMs(() => merge(large, largeIds)));
+    }
+    console.log(`mergeCells, 8,000 vs 64,000 cells: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time`);
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(20);
+  });
+
+  it("merges 200,000 repeated cellIds in time, and in under 20 times the CPU time of 25,000", () => {
+    const state = tableOf(2);
+    const repeated = (count: number) => Array.from({ length: count }, (_, i) => `x${i % 2}_0`);
+    const small = repeated(25_000);
+    const large = repeated(200_000);
+    expect(merge(state, large).ok).toBe(true);
+    let smallMs = Infinity;
+    let largeMs = Infinity;
+    for (let round = 0; round < 2; round++) {
+      smallMs = Math.min(smallMs, cpuMs(() => merge(state, small)));
+      largeMs = Math.min(largeMs, cpuMs(() => merge(state, large)));
+    }
+    console.log(`mergeCells, 25,000 vs 200,000 repeated ids: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time`);
+    expect(largeMs).toBeLessThan(timeBudgetMs() / 2);
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(20);
   });
 });
 
