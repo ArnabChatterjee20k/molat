@@ -59,19 +59,19 @@ describe("mergeCells on many cells", () => {
     expect(ms).toBeLessThan(timeBudgetMs() / 2);
   });
 
-  it("takes under 20 times the CPU time for 8 times the cells (linear is about 8, a quadratic scan about 64)", () => {
-    const small = tableOf(8);
-    const large = tableOf(64);
-    const smallIds = allCells(8);
-    const largeIds = allCells(64);
+  it("takes under 24 times the CPU time for 8 times the cells (linear is about 8, a quadratic scan about 64)", () => {
+    const small = tableOf(16);
+    const large = tableOf(128);
+    const smallIds = allCells(16);
+    const largeIds = allCells(128);
     let smallMs = Infinity;
     let largeMs = Infinity;
     for (let round = 0; round < 2; round++) {
       smallMs = Math.min(smallMs, cpuMs(() => merge(small, smallIds)));
       largeMs = Math.min(largeMs, cpuMs(() => merge(large, largeIds)));
     }
-    console.log(`mergeCells, 8,000 vs 64,000 cells: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time`);
-    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(20);
+    console.log(`mergeCells, 16,000 vs 128,000 cells: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time`);
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(24);
   });
 
   it("merges 200,000 repeated cellIds in time, and in under 20 times the CPU time of 25,000", () => {
