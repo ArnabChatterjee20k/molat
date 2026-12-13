@@ -277,10 +277,12 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     // Block attrs live in a Y.Map, whose values keep undefined; readers leave those keys out.
     // Other Y.Map fields (type, order, ...) are read only as strings, so the same rule is harmless there.
     const isAttrs = content instanceof Y.ContentAny;
-    // Slack for what wraps the values a reader counts: an atom embed `{ type, attrs, extra }` has
-    // four values of its own (itself, type, attrs, extra); a mark's value with extra has two.
-    const wrapping = content instanceof Y.ContentEmbed ? 4 : 3;
-    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + wrapping }, maxDepth, isAttrs)) return false;
+    // Slack for what wraps the values a reader counts. A mark's value or an atom's embed can hold
+    // attrs and extra, each with its own budget of `nodes` (as in the engine): two budgets, plus the
+    // values of the wrappers (a mark value and its extra object: 2; an embed with type, attrs and
+    // extra: 4). Block attrs and extra are separate entries with one budget each.
+    const wrapping = content instanceof Y.ContentEmbed ? 2 * jsonLimits.nodes + 4 : content instanceof Y.ContentFormat ? 2 * jsonLimits.nodes + 3 : jsonLimits.nodes + 3;
+    for (const value of values) if (!isAcceptable(value, { nodes: wrapping }, maxDepth, isAttrs)) return false;
   }
   return true;
 }

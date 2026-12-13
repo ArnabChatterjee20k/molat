@@ -2,7 +2,7 @@
 import * as Y from "yjs";
 import type { Attrs, Block, BlockId, Inline, InlineAtom, JsonValue, Mark, SchemaSpec, TextRun } from "@molat/engine";
 import type { Segment } from "./segments.ts";
-import { canonicalJson, isPlainObject, jsonLimits, readPeerAttrs } from "./peer-json.ts";
+import { canonicalJson, isPlainObject, readPeerAttrs } from "./peer-json.ts";
 import { isOrderKey } from "./order-key.ts";
 
 export { canonicalJson };
@@ -225,11 +225,10 @@ export function markKey(mark: Mark, marks: MarkEncoding): string {
   return marks.overlapping.has(mark.type) ? typeToKey(mark.type) + overlapSeparator + canonicalJson(readMarkAttrs(mark.attrs) ?? {}) : typeToKey(mark.type);
 }
 
-/** A mark's attrs, or `true`; with `extra`, the attrs and the extra under `extraKey`. Both count against one budget. */
+/** A mark's attrs, or `true`; with `extra`, the attrs and the extra under `extraKey`. Each has its own value budget, as in the engine. */
 function markValue(mark: Mark): JsonValue {
-  const budget = { nodes: jsonLimits.nodes };
-  const attrs = readPeerAttrs(mark.attrs, budget, extraKey);
-  const extra = readPeerAttrs(mark.extra, budget);
+  const attrs = readPeerAttrs(mark.attrs, undefined, extraKey);
+  const extra = readPeerAttrs(mark.extra);
   if (extra === undefined) return (attrs as JsonValue | undefined) ?? true;
   return { ...attrs, [extraKey]: extra } as JsonValue;
 }
@@ -242,10 +241,9 @@ export function markTypeOfKey(key: string): string {
 
 export function markFromAttribute(key: string, value: unknown): Mark {
   const type = markTypeOfKey(key);
-  const budget = { nodes: jsonLimits.nodes };
   const hasExtra = isPlainObject(value) && Object.hasOwn(value, extraKey);
-  const attrs = readPeerAttrs(value, budget, extraKey);
-  const extra = hasExtra ? readPeerAttrs((value as Record<string, unknown>)[extraKey], budget) : undefined;
+  const attrs = readPeerAttrs(value, undefined, extraKey);
+  const extra = hasExtra ? readPeerAttrs((value as Record<string, unknown>)[extraKey]) : undefined;
   return { type, ...(attrs === undefined ? {} : { attrs }), ...(extra === undefined ? {} : { extra }) };
 }
 
@@ -296,19 +294,17 @@ export interface DeltaInsert {
 
 /** An inline atom is stored as a Y.Text embed: `{ type, attrs? }`. */
 export function atomToEmbed(atom: InlineAtom): Record<string, unknown> {
-  const budget = { nodes: jsonLimits.nodes };
-  const attrs = readPeerAttrs(atom.attrs, budget);
-  const extra = readPeerAttrs(atom.extra, budget);
+  const attrs = readPeerAttrs(atom.attrs);
+  const extra = readPeerAttrs(atom.extra);
   return { type: atom.type, ...(attrs === undefined ? {} : { attrs }), ...(extra === undefined ? {} : { extra }) };
 }
 
 export function embedToAtom(embed: object, marks: Mark[]): InlineAtom {
   const { type, attrs, extra } = embed as { type?: unknown; attrs?: unknown; extra?: unknown };
   const atom: { type: string; attrs?: Attrs; marks?: Mark[]; extra?: Attrs } = { type: typeof type === "string" ? type : "" };
-  const budget = { nodes: jsonLimits.nodes };
-  const accepted = readPeerAttrs(attrs, budget);
+  const accepted = readPeerAttrs(attrs);
   if (accepted !== undefined) atom.attrs = accepted;
-  const acceptedExtra = readPeerAttrs(extra, budget);
+  const acceptedExtra = readPeerAttrs(extra);
   if (acceptedExtra !== undefined) atom.extra = acceptedExtra;
   if (marks.length > 0) atom.marks = marks;
   return atom;

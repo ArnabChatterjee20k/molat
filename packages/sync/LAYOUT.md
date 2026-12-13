@@ -122,10 +122,12 @@ every object inherits (`__proto__`, `constructor`, `toString`, ...: Yjs would se
 `U+001D` and a digit; `markTypeOfKey` reverses it.
 
 **Peers are untrusted.** Extra is read with the attrs reader (`readPeerAttrs`, `peer-json.ts`): depth at
-most 64, 10 000 values (attrs and extra of one mark or atom share that budget), plain JSON only. A
+most 64, 10 000 values, plain JSON only. Attrs and extra each have their own budget, as in the engine
+(`attrLimits`, `validate.ts`), so a mark or atom with both at the engine's cap is stored in full. A
 field that breaks a limit is dropped and the block, run, atom or mark stays. `isSafePeerUpdate` checks
-extra with the same caps (a mark's value and an atom's embed get the extra depth and value slack
-already given to attrs), and the update size cap applies as before. Remote changes carrying extra
+extra with the same caps: a mark's value and an atom's embed may hold two budgets of values (plus their
+own wrapper values), block attrs and extra one each. The update size cap applies as before. Remote
+changes carrying extra
 come out as ordinary operations (`insert_block`, `insert_inline`, `add_mark`) with
 `addToHistory: false`.
 
