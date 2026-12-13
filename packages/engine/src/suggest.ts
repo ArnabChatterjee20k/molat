@@ -6,6 +6,7 @@
 //   split_block    -> the split, and a "split" block suggestion on the new block
 //   merge_block    -> a "join" block suggestion on the block that would join (nothing moves)
 //   set_block      -> the change, and a "set" block suggestion holding the type and attrs before
+//                     (one that sets or clears `suggestion` itself is refused)
 //   insert_block   -> the block, with an "insert" block suggestion
 //   remove_block, move_block -> refused: `suggestion_unsupported`
 // Everything in the actor's own pending inserted block is new, so edits inside it stay direct; so is
@@ -106,8 +107,10 @@ function rewriteOperation(d: Draft, op: Operation): Result {
       return suggestJoin(d, mode, op);
     case "set_block":
       mode.run = null;
-      // An op that sets a block suggestion itself is review work (accept, reject), not an edit to rewrite.
-      return op.suggestion !== undefined ? plain(d, op) : suggestBlockChange(d, mode, op);
+      // Block suggestions are written by suggestion mode itself and cleared by the review commands
+      // (which are direct): a raw op could clear another author's suggestion or claim another author.
+      if (op.suggestion !== undefined) return fail("suggestion_unsupported", "An edit can't set or clear a block suggestion in suggestion mode.", "Accept or reject suggestions with acceptSuggestion or rejectSuggestion, and leave suggestion out of set_block.");
+      return suggestBlockChange(d, mode, op);
     case "insert_block":
       mode.run = null;
       return suggestInsertedBlock(d, mode, op);
@@ -132,18 +135,28 @@ function rewriteOperation(d: Draft, op: Operation): Result {
 
 // Block suggestions.
 
-function isOwnSuggestion(suggestion: BlockSuggestion, actor: Actor): boolean {
+/** Whether a block suggestion is by `actor` (same kind and id). */
+export function isOwnSuggestion(suggestion: BlockSuggestion, actor: Actor): boolean {
   const author: unknown = suggestion.author;
   return isPlainObject(author) && author.kind === actor.kind && author.id === actor.id;
 }
 
 /** The actor's own pending inserted block that is `id` or holds it, if any: everything in it is the actor's new content. */
 function ownInsertedAround(view: DocView, id: BlockId, actor: Actor): Block | undefined {
+  const inserted = insertedAround(view, id);
+  return inserted && isOwnSuggestion(inserted.suggestion!, actor) ? inserted : undefined;
+}
+
+/**
+ * The pending inserted block (by anyone) that is `id` or holds it, if any. Rejecting it removes
+ * everything in it, so text from outside must never move into it unmarked.
+ */
+export function insertedAround(view: DocView, id: BlockId): Block | undefined {
   let current: BlockId | null = id;
   while (current !== null) {
     const block = blockOf(view, current);
     if (!block) return undefined;
-    if (block.suggestion?.kind === "insert" && isOwnSuggestion(block.suggestion, actor)) return block;
+    if (block.suggestion?.kind === "insert") return block;
     current = placeOf(view, current)?.parentId ?? null;
   }
   return undefined;
@@ -228,6 +241,10 @@ function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   }
   if (isOwn && pending.kind === "join") return ok();
   if (previousTextBlock(view, source.id)?.id !== into.id) return suggestionUnsupported("joining blocks that are not next to each other");
+  // Accepting the join moves the text into the block before. Into a suggested new block itself that
+  // is safe (see mergeText in commands.ts); inside a suggested new container it is not.
+  const intoInserted = insertedAround(view, into.id);
+  if (intoInserted && intoInserted.id !== into.id && intoInserted.id !== insertedAround(view, source.id)?.id) return suggestionUnsupported("joining text into a block inside a suggested new block");
   if (isOwn && pending.kind === "set" && pending.previous) {
     // The suggested type change goes with the join: rejecting the join gives back the block as it was.
     return plain(d, { type: "set_block", blockId: source.id, blockType: pending.previous.blockType, attrs: pending.previous.attrs ?? {}, suggestion: blockSuggestionOf(mode, "join") });

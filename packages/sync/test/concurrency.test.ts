@@ -501,3 +501,23 @@ describe.each(["forward", "backward"] as const)("split-off blocks sort by their 
     expect(ids(doc.blocks)).toEqual(["a", "z", "c"]);
   });
 });
+
+describe("a set_block that only changes the block suggestion (not stored yet, #540)", () => {
+  it.each([
+    [1, 2],
+    [2, 1],
+  ])("leaves a peer's concurrent type change in place (client ids %i and %i)", (markerClient, typeClient) => {
+    const net = new Network();
+    const marker = net.add("marker", markerClient);
+    const typer = net.add("typer", typeClient);
+    marker.edit([{ type: "insert_block", parentId: null, index: 0, block: p("x", "hi") }]);
+    net.settle();
+    marker.edit([{ type: "set_block", blockId: "x", suggestion: null }]);
+    typer.edit([{ type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 2 } }]);
+    net.settle();
+    for (const replica of [marker, typer]) {
+      expect(storedDoc(replica).blocks[0]).toMatchObject({ id: "x", type: "heading", attrs: { level: 2 } });
+      expect(editorDoc(replica).blocks[0]).toMatchObject({ id: "x", type: "heading", attrs: { level: 2 } });
+    }
+  });
+});

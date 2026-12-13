@@ -430,7 +430,9 @@ export function invertOperation(op: Operation): Result<readonly Operation[]> {
       const after = { blockType: op.blockType ?? op.previous.blockType, ...(op.attrs ?? op.previous.attrs ? { attrs: op.attrs ?? op.previous.attrs } : {}), ...(suggestionAfter ? { suggestion: suggestionAfter } : {}) };
       // Only an op that set the suggestion puts the old one back, so undoing a type change leaves a marker added since alone.
       const suggestion = op.suggestion !== undefined ? { suggestion: op.previous.suggestion ?? null } : {};
-      return ok([{ type: "set_block", blockId: op.blockId, blockType: op.previous.blockType, attrs: op.previous.attrs ?? {}, ...suggestion, previous: after }]);
+      // An op that only set the suggestion is undone the same way, leaving type and attrs as they are by then.
+      const typeAndAttrs = op.blockType !== undefined || op.attrs !== undefined ? { blockType: op.previous.blockType, attrs: op.previous.attrs ?? {} } : {};
+      return ok([{ type: "set_block", blockId: op.blockId, ...typeAndAttrs, ...suggestion, previous: after }]);
     }
     case "split_block":
       return ok([{ type: "merge_block", blockId: op.newBlockId, intoBlockId: op.blockId, joinOffset: op.offset }]);

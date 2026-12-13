@@ -260,39 +260,76 @@ function blockOpsFor(edit: BlockEdit, suggested: Doc, direct: Doc, newId: () => 
   }
 }
 
+/** Makes the block edits on a plain editor and as suggestions on another, from the same document. */
+function suggestBlockEdits(blocks: readonly (readonly Unit[])[], edits: readonly BlockEdit[]): { original: Doc; suggested: Doc; direct: Doc } {
+  const original = toDoc(blocks);
+  const suggested = createEditor({ doc: original, actor: user, now: () => 0 });
+  expect(suggested.run("setSuggesting", { on: true }).ok).toBe(true);
+  const direct = createEditor({ doc: original, actor: user, now: () => 0 });
+  let counter = 0;
+  for (const edit of edits) {
+    const ops = blockOpsFor(edit, suggested.doc, direct.doc, () => `n${++counter}`);
+    if (!ops) continue;
+    const result = suggested.apply({ ops: ops.suggested, actor: user });
+    // An edit suggestion mode can't make yet (a join onto a block with another pending change) is skipped on both sides.
+    if (!result.ok && result.error.code === "suggestion_unsupported") continue;
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+    applyOps(direct, ops.direct);
+    expect(validateDoc(suggested.doc, suggested.schema).ok).toBe(true);
+    // Each logical block starts with the block the direct document has there, of the same type.
+    const heads = logicalBlocks(suggested.doc).map((run) => ({ id: run[0]!.id, type: run[0]!.type, attrs: run[0]!.attrs ?? {} }));
+    expect(heads).toEqual(direct.doc.blocks.map((block) => ({ id: block.id, type: block.type, attrs: block.attrs ?? {} })));
+  }
+  return { original, suggested: suggested.doc, direct: direct.doc };
+}
+
+/** Every suggestion id in the doc, text and block ones. */
+function suggestionIds(doc: Doc): string[] {
+  return [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
+}
+
+/** Resolves the suggestions one id at a time: `picks` chooses which of those left goes next, `accepts` whether it is accepted. */
+function resolveOneByOne(doc: Doc, picks: readonly number[], accepts: (step: number) => boolean): Doc {
+  const review = createEditor({ doc, actor: other });
+  for (let step = 0; step < 500; step++) {
+    const ids = suggestionIds(review.doc);
+    if (ids.length === 0) return review.doc;
+    const id = ids[(picks[step % Math.max(picks.length, 1)] ?? 0) % ids.length]!;
+    const result = review.run(accepts(step) ? "acceptSuggestion" : "rejectSuggestion", { suggestion: id });
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+    expect(validateDoc(review.doc, review.schema).ok).toBe(true);
+  }
+  throw new Error("Resolving one suggestion at a time did not end.");
+}
+
 describe("suggestion mode with block edits (property)", () => {
   it("rejecting every suggestion gives back the original; accepting every one gives the edits made directly", () => {
     fc.assert(
       fc.property(docArb, fc.array(blockEditArb, { maxLength: 14 }), (blocks, edits) => {
-        const original = toDoc(blocks);
-        const suggested = createEditor({ doc: original, actor: user, now: () => 0 });
-        expect(suggested.run("setSuggesting", { on: true }).ok).toBe(true);
-        const direct = createEditor({ doc: original, actor: user, now: () => 0 });
-        let counter = 0;
-        for (const edit of edits) {
-          const ops = blockOpsFor(edit, suggested.doc, direct.doc, () => `n${++counter}`);
-          if (!ops) continue;
-          const result = suggested.apply({ ops: ops.suggested, actor: user });
-          // An edit suggestion mode can't make yet (a join onto a block with another pending change) is skipped on both sides.
-          if (!result.ok && result.error.code === "suggestion_unsupported") continue;
-          if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
-          applyOps(direct, ops.direct);
-          expect(validateDoc(suggested.doc, suggested.schema).ok).toBe(true);
-          // Each logical block starts with the block the direct document has there, of the same type.
-          const heads = logicalBlocks(suggested.doc).map((run) => ({ id: run[0]!.id, type: run[0]!.type, attrs: run[0]!.attrs ?? {} }));
-          expect(heads).toEqual(direct.doc.blocks.map((block) => ({ id: block.id, type: block.type, attrs: block.attrs ?? {} })));
-        }
-        const ids = [...new Set([...findSuggestions(suggested.doc).map((found) => found.id), ...findBlockSuggestions(suggested.doc).map((found) => found.suggestion)])];
-        const rejected = createEditor({ doc: suggested.doc, actor: other });
-        const accepted = createEditor({ doc: suggested.doc, actor: other });
+        const { original, suggested, direct } = suggestBlockEdits(blocks, edits);
+        const ids = suggestionIds(suggested);
+        const rejected = createEditor({ doc: suggested, actor: other });
+        const accepted = createEditor({ doc: suggested, actor: other });
         if (ids.length > 0) {
           expect(rejected.run("rejectSuggestions", { suggestions: ids }).ok).toBe(true);
           expect(accepted.run("acceptSuggestions", { suggestions: ids }).ok).toBe(true);
         }
         expect(rejected.doc).toEqual(original);
-        expect(accepted.doc).toEqual(direct.doc);
+        expect(accepted.doc).toEqual(direct);
         expect(findSuggestions(accepted.doc)).toEqual([]);
         expect(findBlockSuggestions(accepted.doc)).toEqual([]);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("the same holds resolving one suggestion at a time, in any order; a mix of accepts and rejects always resolves", () => {
+    fc.assert(
+      fc.property(docArb, fc.array(blockEditArb, { maxLength: 14 }), fc.array(fc.nat(), { maxLength: 30 }), fc.array(fc.boolean(), { minLength: 1, maxLength: 30 }), (blocks, edits, picks, decisions) => {
+        const { original, suggested, direct } = suggestBlockEdits(blocks, edits);
+        expect(resolveOneByOne(suggested, picks, () => false)).toEqual(original);
+        expect(resolveOneByOne(suggested, picks, () => true)).toEqual(direct);
+        expect(suggestionIds(resolveOneByOne(suggested, picks, (step) => decisions[step % decisions.length]!))).toEqual([]);
       }),
       { numRuns: propertyRuns() },
     );
