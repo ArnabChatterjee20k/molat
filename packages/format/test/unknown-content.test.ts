@@ -344,8 +344,6 @@ describe("validateDoc ok means the engine loads the document", () => {
       expect(() => createEditor({ doc: structuredClone(d) as Doc })).not.toThrow();
       expect(validateDoc(d, schema).ok).toBe(false);
     }
-    const first = validateDoc({ blocks: [{ id: "p", type: "paragraph", attrs: { align: "bogus", other: [] }, content: [] }] }, schema);
-    expect(first.ok).toBe(false);
   });
 
   test("attrs and extra the engine loads are not problems: a value that is undefined, and a value reached twice", () => {

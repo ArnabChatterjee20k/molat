@@ -1,4 +1,4 @@
-import { findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, MAX_NESTING } from "@molat/engine";
+import { findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, MAX_NESTING, nestingProblem } from "@molat/engine";
 import type { AttrSpec, BlockSpec, Doc, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { stableJson } from "./inline.ts";
 import { urlAttrs } from "./url.ts";
@@ -23,8 +23,9 @@ const problemText = { too_deep: "nested too deep", too_large: "past the size lim
  * container is empty. Names the schema doesn't know (block, mark and atom types, attrs) are not
  * problems: such content is kept as it is, as the engine keeps it, and inside a block of unknown type
  * only the shape is checked. So ok means the engine loads the document. A few things are problems
- * here although the engine loads them (see SPEC §5). On failure the error lists every problem in
- * `details.problems`. Linear in the size of the document.
+ * here although the engine loads them (see SPEC §5). On failure the error lists the problems in
+ * `details.problems`: every one, except that attrs and `extra` past the engine's limits report only
+ * the first offending attr per node, and a known attr's validator then does not run on that node. Linear in the size of the document.
  */
 export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
   const problems: SchemaProblem[] = [];
@@ -35,9 +36,15 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     report("", "not_a_doc", "A document is an object with a `blocks` array.");
     return failure(problems);
   }
-  // The engine first checks how deep the whole value nests, fields it doesn't define included.
-  if (nestsDeeperThan(doc, MAX_NESTING)) {
+  // The engine first checks how deep the whole value nests, fields it doesn't define included, and
+  // that no list has a hole (a missing item, which JSON can't hold).
+  const nesting = nestingProblem(doc);
+  if (nesting === "too_deep") {
     report("", "too_deep", `The document nests deeper than ${MAX_NESTING} levels (objects and arrays, unknown fields included), more than the engine allows; nothing is checked.`);
+    return failure(problems);
+  }
+  if (nesting === "hole") {
+    report("", "has_hole", "The document has a list with a hole (a missing item), which the engine refuses; nothing is checked.");
     return failure(problems);
   }
   const seenIds = new Set<string>();
@@ -223,26 +230,6 @@ function exclusionsOf(schema: SchemaSpec): Map<string, Set<string>> {
     }
   }
   return out;
-}
-
-/**
- * Whether objects and arrays in `value` nest deeper than `limit`, counted as the engine counts
- * them. Iterative; an object reached again is walked again only when reached deeper, so the work
- * stays bounded for in-process callers that share objects.
- */
-function nestsDeeperThan(value: unknown, limit: number): boolean {
-  const stack: [unknown, number][] = [[value, 1]];
-  const deepest = new Map<object, number>();
-  while (stack.length > 0) {
-    const [item, depth] = stack.pop()!;
-    if (item === null || typeof item !== "object" || (deepest.get(item) ?? 0) >= depth) continue;
-    if (depth > limit) return true;
-    deepest.set(item, depth);
-    for (const child of Array.isArray(item) ? item : Object.values(item)) {
-      if (child !== null && typeof child === "object") stack.push([child, depth + 1]);
-    }
-  }
-  return false;
 }
 
 function failure(problems: readonly SchemaProblem[]): Result<Doc> {

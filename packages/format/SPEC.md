@@ -175,9 +175,12 @@ included (both `too_deep`). Inside a block of unknown type it checks only the sh
 does. So a document it returns ok for is one the engine loads.
 
 A few things are problems here although the engine loads them: a URL whose scheme is not allowed
-(`unsafe_url`, §7), the same mark twice on a run (`duplicate_mark`), and inlines or marks of the wrong
-shape that the engine passes over (marks that are not an array, a mark without a string type, an inline
-with neither a string `text` nor a string `type`). The check takes time linear in the document.
+(`unsafe_url`, §7), the same mark twice on a run (`duplicate_mark`), an empty text run
+(`empty_text`) and block attrs that are `null`, `[]`, `0`, `""` or `false` (`invalid_attrs`); the
+engine drops the empty runs, and the empty or falsy attrs, as it normalizes a document on load. A
+document with a list that has a hole (a missing item) is refused, as in the engine (`has_hole`, at
+the root). Attrs and `extra` past the engine's limits report only the first offending attr per node,
+as the engine does, and no validator problems are reported for that node until it is fixed. The check takes time linear in the document.
 
 ## 6. HTML
 
