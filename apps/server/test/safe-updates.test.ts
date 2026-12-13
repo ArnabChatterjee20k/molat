@@ -98,19 +98,6 @@ describe("updates Yjs could not encode again", () => {
     expect(room.doc.getText("t").toString()).toBe("hi");
     await room.close();
   });
-
-  it("a stored update or snapshot that fails the check is skipped when the room loads, and counted", async () => {
-    const store = createMemoryStore();
-    const good = new Y.Doc();
-    good.getText("t").insert(0, "kept");
-    store.documents.set("doc", { snapshot: deepMarkUpdate(), snapshotVersion: 1, updates: [Y.encodeStateAsUpdate(good), deepMarkUpdate()] });
-    const metrics = createMetrics();
-    const room = await Room.load("doc", store, options, metrics);
-    expect(room.doc.getText("t").toString()).toBe("kept");
-    expect(metrics.messagesRejected.get("unsafe-stored-update")).toBe(2);
-    expect(() => Y.encodeStateAsUpdate(room.doc)).not.toThrow();
-    await room.close();
-  });
 });
 
 /** A whole document of text with one mark value nested 70 levels deep: Yjs encodes it fine, but it is past `jsonLimits`. */
@@ -139,74 +126,134 @@ async function errorEvents(run: () => Promise<void>): Promise<Array<Record<strin
   return lines.map((line) => JSON.parse(line) as Record<string, unknown>);
 }
 
-describe("stored data that fails the check is never lost", () => {
+describe("stored data over the peer limits", () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it("a snapshot of real text plus one over-limit mark survives load and close; later rows are kept", async () => {
-    const old = documentWithOneOverLimitMark();
-    const snapshot = Y.encodeStateAsUpdate(old);
+  function storeWithOverLimitSnapshot() {
+    const snapshot = Y.encodeStateAsUpdate(documentWithOneOverLimitMark());
     expect(isSafePeerUpdate(snapshot, { maxBytes: Number.POSITIVE_INFINITY })).toBe(false);
-    const later = new Y.Doc();
-    Y.applyUpdate(later, snapshot);
-    const before = Y.encodeStateVector(later);
-    later.getText("t").insert(0, "x");
-    const row = Y.encodeStateAsUpdate(later, before);
     const store = createMemoryStore();
-    store.documents.set("doc", { snapshot, snapshotVersion: 1, updates: [row] });
+    store.documents.set("doc", { snapshot, snapshotVersion: 1, updates: [] });
+    return { store, snapshot };
+  }
+
+  it("loads unchecked, so the room holds all its content, and warns an operator with the document id", async () => {
+    const { store } = storeWithOverLimitSnapshot();
     const metrics = createMetrics();
     const events = await errorEvents(async () => {
       const room = await Room.load("doc", store, options, metrics);
-      expect(metrics.messagesRejected.get("unsafe-stored-update")).toBe(1);
+      expect(room.doc.getText("t").toString()).toBe("a whole document of text");
       await room.close();
     });
-    // Nothing was compacted over what the room could not load: the stored snapshot and row are untouched.
-    expect(store.snapshotsWritten).toBe(0);
-    const stored = store.documents.get("doc")!;
-    expect(stored.snapshot).toBe(snapshot);
-    expect(stored.updates).toContain(row);
-    const reread = new Y.Doc();
-    Y.applyUpdate(reread, stored.snapshot!);
-    for (const update of stored.updates) Y.applyUpdate(reread, update);
-    expect(reread.getText("t").toString()).toBe("xa whole document of text");
-    // An operator can find the document to repair it.
-    expect(events).toContainEqual(expect.objectContaining({ level: "error", event: "stored-update.skipped", documentId: "doc" }));
+    expect(events).toContainEqual(expect.objectContaining({ level: "warn", event: "stored-data.over-limits", documentId: "doc" }));
+    expect(metrics.messagesRejected.get("unsafe-stored-update")).toBe(1);
   });
 
-  it("a snapshot the store returns at compaction that fails the check is not applied, and the room stops compacting", async () => {
+  it("a stored row that fails the check is loaded too, and the room keeps compacting", async () => {
+    const old = documentWithOneOverLimitMark();
+    const row = Y.encodeStateAsUpdate(old);
+    const store = createMemoryStore();
+    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [row] });
+    await errorEvents(async () => {
+      const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, createMetrics());
+      const alice = fakePeer();
+      room.join(alice);
+      const edit = new Y.Doc();
+      Y.applyUpdate(edit, Y.encodeStateAsUpdate(room.doc));
+      const before = Y.encodeStateVector(edit);
+      edit.getText("t").insert(0, "x");
+      room.receive(alice, syncMessage(Y.encodeStateAsUpdate(edit, before)));
+      await room.flush();
+      await room.close();
+    });
+    expect(store.snapshotsWritten).toBeGreaterThan(0);
+    const reread = new Y.Doc();
+    Y.applyUpdate(reread, store.documents.get("doc")!.snapshot!);
+    expect(reread.getText("t").toString()).toBe("xa whole document of text");
+  });
+
+  it("a client that already holds the content reconnects with its offline edit and is not closed", async () => {
+    const { store, snapshot } = storeWithOverLimitSnapshot();
+    const client = new Y.Doc();
+    Y.applyUpdate(client, snapshot);
+    client.getText("t").insert(0, "offline ");
+    await errorEvents(async () => {
+      const room = await Room.load("doc", store, options, createMetrics());
+      const alice = fakePeer();
+      room.join(alice);
+      room.receive(alice, syncMessage(Y.encodeStateAsUpdate(client, Y.encodeStateVector(room.doc)), true));
+      expect(alice.closedWith).toBeNull();
+      expect(room.doc.getText("t").toString()).toBe("offline a whole document of text");
+      await room.close();
+    });
+  });
+
+  it("a snapshot the store returns at compaction that fails the check is applied, with a warning", async () => {
     const memory = createMemoryStore();
     const otherWriter = Y.encodeStateAsUpdate(documentWithOneOverLimitMark());
     // Like the Postgres store, compaction folds in rows other writers saved; here one of them is over the limit.
     const store = { ...memory, compact: (documentId: string, state: Uint8Array, basedOn: number | null) => memory.compact(documentId, Y.mergeUpdates([state, otherWriter]), basedOn) };
-    const metrics = createMetrics();
-    const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, metrics);
+    const room = await Room.load("doc", store, { flushIntervalMs: 0, compactAfterUpdates: 1 }, createMetrics());
     const alice = fakePeer();
     room.join(alice);
-    const edit = (text: string) => {
-      const doc = new Y.Doc();
-      Y.applyUpdate(doc, Y.encodeStateAsUpdate(room.doc));
-      const before = Y.encodeStateVector(doc);
-      doc.getText("t").insert(0, text);
-      room.receive(alice, syncMessage(Y.encodeStateAsUpdate(doc, before)));
-    };
     const events = await errorEvents(async () => {
-      edit("one ");
-      await room.flush();
-      expect(memory.snapshotsWritten).toBe(1);
-      expect(metrics.messagesRejected.get("unsafe-stored-update")).toBe(1);
-      expect(room.doc.getText("t").toString()).toBe("one ");
-      // The store's snapshot holds content the room doesn't, so the room must not write another over it.
-      edit("two ");
+      const doc = new Y.Doc();
+      doc.getText("t").insert(0, "one ");
+      room.receive(alice, syncMessage(Y.encodeStateAsUpdate(doc)));
       await room.flush();
       await room.close();
     });
-    expect(memory.snapshotsWritten).toBe(1);
-    const stored = memory.documents.get("doc")!;
-    const reread = new Y.Doc();
-    Y.applyUpdate(reread, stored.snapshot!);
-    for (const update of stored.updates) Y.applyUpdate(reread, update);
-    // Where the other writer's text lands among the room's edits depends on Yjs client ids, so check each part.
-    for (const part of ["one ", "two ", "a whole document of text"]) expect(reread.getText("t").toString()).toContain(part);
-    expect(events).toContainEqual(expect.objectContaining({ level: "error", event: "stored-update.skipped", documentId: "doc" }));
+    expect(room.doc.getText("t").toString()).toContain("a whole document of text");
+    expect(events).toContainEqual(expect.objectContaining({ level: "warn", event: "stored-data.over-limits", documentId: "doc" }));
+  });
+});
+
+describe("peer updates that depend on state the room lacks", () => {
+  /** The second edit of a client, without the first: its structs start above what the room holds. */
+  function updateWithAGap(): Uint8Array {
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "first");
+    const before = Y.encodeStateVector(doc);
+    doc.getText("t").insert(5, " second");
+    return Y.encodeStateAsUpdate(doc, before);
+  }
+
+  it.each([["an update message", false], ["sync step 2", true]])("%s with a gap is refused with a retry-later code, so the client resyncs", async (_, step2) => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const alice = fakePeer();
+    room.join(alice);
+    room.receive(alice, syncMessage(updateWithAGap(), step2));
+    expect(alice.closedWith).toEqual({ code: 4510, reason: "update out of sync" });
+    expect(room.doc.getText("t").length).toBe(0);
+    expect(metrics.messagesRejected.get("unsafe-update")).toBe(1);
+    await room.close();
+  });
+
+  it("an update that makes Yjs throw closes only that connection with a retry-later code; the room goes on", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    const bob = fakePeer("edit", "bob");
+    room.join(alice);
+    room.join(bob);
+    // A listener that throws once makes Y.applyUpdate throw, as Yjs does for an update it cannot handle.
+    const fail = () => {
+      room.doc.off("update", fail);
+      throw new Error("boom");
+    };
+    room.doc.on("update", fail);
+    const doc = new Y.Doc();
+    doc.getText("t").insert(0, "hi");
+    room.receive(alice, syncMessage(Y.encodeStateAsUpdate(doc)));
+    expect(alice.closedWith).toEqual({ code: 4510, reason: "update failed" });
+    expect(bob.closedWith).toBeNull();
+    expect(room.peerCount).toBe(1);
+    const other = new Y.Doc();
+    other.getText("u").insert(0, "ok");
+    room.receive(bob, syncMessage(Y.encodeStateAsUpdate(other)));
+    expect(bob.closedWith).toBeNull();
+    expect(room.doc.getText("u").toString()).toBe("ok");
+    await room.close();
   });
 });
 
