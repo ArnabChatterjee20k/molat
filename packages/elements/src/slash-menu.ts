@@ -1,9 +1,23 @@
-import type { Actor, BlockDefinition, EditorController } from "@molat/engine";
+import type { BlockDefinition, EditorController, RunOptions } from "@molat/engine";
+import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
-import { canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
-import { define, EditorElement, setMarkup } from "./editor-element.ts";
-import { editorTextAdapter, localUser } from "./editor-text-adapter.ts";
+import { argsWith, canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
+import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
+import { blockText, findBlock } from "./doc-reading.ts";
+import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
+import { icons } from "./icons.ts";
+import { normalizeHref } from "./link-popover.ts";
+import { selectionAnchor } from "./selection-anchor.ts";
+import { focusText } from "./shown-views.ts";
+
+/** The typed "/query" a choice replaces: where it is, and its text, to check it's still there when the choice runs. */
+interface TypedQuery {
+  readonly blockId: string;
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
 
 type TriggerMenuElement = HTMLElement & {
   triggers: unknown;
@@ -11,22 +25,46 @@ type TriggerMenuElement = HTMLElement & {
   open: boolean;
 };
 
+type PopoverElement = HTMLElement & {
+  open: boolean;
+  api: { open(options?: { anchor?: unknown }): Promise<unknown>; close(): boolean };
+};
+
+const messages = {
+  invalid: "That doesn't work here. Check what you entered and try again.",
+  refused: "Couldn't insert that here.",
+};
+
 /**
  * `<molat-slash-menu>`: typing "/" in the editor lists the blocks it can become,
  * narrowed as you type. Keyboard first, and it opens and closes without animation.
  * Point it at the element people type in with `surface="id"` or the `surface` property (an element or an id).
  * Custom blocks with a `menu` entry, set through the `blocks` property, are listed after the built-ins.
+ * An entry with an `input` (an embed's URL) asks for it in a small field at the caret, also unanimated.
+ * The typed "/query" is removed by the chosen command itself, as the controller's actor, so one
+ * undo takes back both. For an entry that asks for a value it stays until the value is submitted.
  */
 export class MolatSlashMenu extends EditorElement {
-  protected static override readonly earlyProperties = ["controller", "surface", "actor", "blocks"];
+  protected static override readonly earlyProperties = ["controller", "surface", "blocks"];
 
   #surface: HTMLElement | null = null;
   // Held from the start: without top-layer support ui-sdk moves open content to <body>.
   #items: HTMLElement[] = [];
   #list: HTMLElement | null = null;
-  #actor: Actor = localUser;
   #blocks: readonly BlockDefinition[] = [];
   #choices: readonly BlockChoice[] = slashChoices;
+  /** The choice whose value the prompt is asking for. */
+  #asking: BlockChoice | null = null;
+  /** The "/query" typed for the choice being asked about, removed when its value is submitted. */
+  #askedQuery: TypedQuery | null = null;
+  readonly #anchor = selectionAnchor(() => this.controller);
+  readonly #errorId = uniqueId("molat-slash-prompt-error");
+  #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement };
+
+  /** Whether the field asking for a menu entry's value is open. */
+  get isAsking(): boolean {
+    return this.#prompt?.popover.open ?? false;
+  }
 
   /** Custom blocks (from `defineBlock`) to offer; those with a `menu` entry are listed. */
   get blocks(): readonly BlockDefinition[] {
@@ -39,16 +77,11 @@ export class MolatSlashMenu extends EditorElement {
     const custom = customBlockChoices(blocks).filter((choice) => !seen.has(choice.value) && seen.add(choice.value));
     this.#choices = [...slashChoices, ...custom];
     this.#renderCustomItems();
-  }
-
-  /** Who removes the typed "/query" when a block is chosen. */
-  get actor(): Actor {
-    return this.#actor;
-  }
-
-  set actor(actor: Actor) {
-    this.#actor = actor;
-    if (this.controller && this.isConnected) this.#connectEditor(this.controller);
+    // A field asking for an entry that's no longer offered closes.
+    if (this.#asking && !this.#choices.some((choice) => choice.value === this.#asking!.value)) {
+      this.#asking = null;
+      this.#prompt?.popover.api.close();
+    }
   }
 
   get surface(): HTMLElement | null {
@@ -77,7 +110,34 @@ export class MolatSlashMenu extends EditorElement {
           <ui-trigger-menu-list aria-label="Blocks"></ui-trigger-menu-list>
         </ui-trigger-menu-content>
       </ui-trigger-menu>
+      <ui-popover class="molat-slash-prompt">
+        <ui-popover-content class="molat-popup molat-slash-prompt-content" side="bottom" side-offset="6" collision-padding="8" final-focus="none">
+          <form class="molat-prompt-form" novalidate>
+            <input name="value" type="text" class="molat-prompt-input" autocomplete="off" autocapitalize="off" spellcheck="false" />
+            <button type="submit" class="molat-button" aria-label="Insert">${icons.check}</button>
+          </form>
+          <p class="molat-prompt-error" id="${this.#errorId}" role="alert" hidden></p>
+        </ui-popover-content>
+      </ui-popover>
     `);
+    this.#prompt = {
+      popover: this.querySelector("ui-popover")!,
+      content: this.querySelector("ui-popover-content")!,
+      input: this.querySelector(".molat-prompt-input")!,
+      error: this.querySelector(".molat-prompt-error")!,
+    };
+    this.querySelector("form")!.addEventListener("submit", (event) => {
+      event.preventDefault();
+      this.#submit();
+    });
+    this.#prompt.input.addEventListener("input", () => this.#showError(null));
+    this.#prompt.popover.addEventListener("openchange", (event) => {
+      const { value, reason } = (event as CustomEvent).detail;
+      if (value) return;
+      this.#asking = null;
+      this.#askedQuery = null;
+      if (reason === "escape-key" && this.controller) focusText(this.controller);
+    });
     this.#list = this.querySelector("ui-trigger-menu-list");
     const list = this.#list!;
     setMarkup(list, this.#choices.map(itemMarkup).join(""));
@@ -86,13 +146,15 @@ export class MolatSlashMenu extends EditorElement {
     const menu = this.#menu();
     menu.triggers = [{ char: "/" }];
     menu.addEventListener("itemselect", (event) => {
-      const detail = (event as CustomEvent<{ value: string; insert(content: string): void }>).detail;
+      const detail = (event as CustomEvent<{ value: string; match: { start: number; end: number }; preventDefault(): void }>).detail;
       const controller = this.controller;
       const choice = this.#choices.find((candidate) => candidate.value === detail.value);
       if (!controller || !choice) return;
-      // Remove the typed "/query", then turn the block into the choice.
-      detail.insert("");
-      choose(controller, choice);
+      // The command removes the "/query" itself (in the same undo step), so the menu inserts nothing.
+      detail.preventDefault();
+      const query = typedQuery(controller, detail.match);
+      if (choice.input) this.#ask(choice, query);
+      else choose(controller, choice, removing(query));
     });
   }
 
@@ -138,6 +200,67 @@ export class MolatSlashMenu extends EditorElement {
     if (this.controller) this.#updateItems(this.controller);
   }
 
+  #ask(choice: BlockChoice, query: TypedQuery | null): void {
+    const { popover, content, input } = this.#prompt;
+    const label = choice.input!.label;
+    this.#asking = choice;
+    this.#askedQuery = query;
+    content.setAttribute("aria-label", choice.label);
+    input.setAttribute("aria-label", label);
+    input.placeholder = label;
+    input.inputMode = isAddress(choice) ? "url" : "text";
+    input.value = "";
+    this.#showError(null);
+    void popover.api.open({ anchor: this.#anchor });
+  }
+
+  /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
+  #submit(): void {
+    const controller = this.controller;
+    const choice = this.#asking;
+    if (!controller || !choice?.input) return;
+    const typed = this.#prompt.input.value.trim();
+    // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
+    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? normalizeHref(typed) : typed;
+    // An address the link rules refuse never reaches the command, which may not check it again.
+    if (value === null) {
+      this.#showError(messages.invalid);
+      return;
+    }
+    if (value !== "") {
+      const args = argsWith(choice, value);
+      if (!args) {
+        this.#showError(choice.refusedValueMessage ?? messages.invalid);
+        return;
+      }
+      // The "/query" goes with the value, unless someone changed it while the field was open.
+      const asked = this.#askedQuery;
+      const query = asked && blockText(findBlock(controller.doc, asked.blockId)).slice(asked.start, asked.end) === asked.text ? asked : null;
+      const result = controller.run(choice.command, args, removing(query));
+      if (!result.ok) {
+        this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
+        return;
+      }
+    }
+    this.#asking = null;
+    this.#askedQuery = null;
+    this.#prompt.popover.api.close();
+    focusText(controller);
+  }
+
+  #showError(message: string | null): void {
+    const { input, error } = this.#prompt;
+    error.hidden = message === null;
+    error.textContent = message ?? "";
+    if (message !== null) {
+      input.setAttribute("aria-invalid", "true");
+      input.setAttribute("aria-describedby", this.#errorId);
+    } else {
+      input.removeAttribute("aria-invalid");
+      input.removeAttribute("aria-describedby");
+    }
+  }
+
   protected override release(): void {
     const menu = this.#menu();
     if (menu) menu.editor = undefined;
@@ -147,12 +270,40 @@ export class MolatSlashMenu extends EditorElement {
     const surface = this.surface;
     const menu = this.#menu();
     if (!surface || !menu) return;
-    menu.editor = editorTextAdapter(controller, surface, this.actor);
+    menu.editor = editorTextAdapter(controller, surface);
   }
 
   #menu(): TriggerMenuElement {
     return this.querySelector("ui-trigger-menu") as TriggerMenuElement;
   }
+}
+
+/** Whether the value a choice asks for is an address: a link ("url"), or the built-in Image's source. */
+function isAddress(choice: BlockChoice): boolean {
+  return choice.input?.name === "url" || choice.value === "image";
+}
+
+/**
+ * An image source with https:// added when it starts with a host and a path ("example.com/cat.png",
+ * "localhost:3000/cat.png"). Anything else stays as typed: "images/cat.png" and "cat.png" name a
+ * file next to the page far more often than a host.
+ */
+function imageSource(typed: string): string {
+  return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
+}
+
+/** The text at `range` in the caret's block, when the caret is in one text block. */
+function typedQuery(controller: EditorController, range: { readonly start: number; readonly end: number }): TypedQuery | null {
+  const selection = controller.selection;
+  if (selection.kind !== "text" || selection.anchor.blockId !== selection.head.blockId) return null;
+  const blockId = selection.head.blockId;
+  const text = blockText(findBlock(controller.doc, blockId)).slice(range.start, range.end);
+  return text.length === range.end - range.start ? { blockId, start: range.start, end: range.end, text } : null;
+}
+
+/** Run options that remove the typed query first, in the same undo step. */
+function removing(query: TypedQuery | null): RunOptions {
+  return query ? { before: queryRemoval(query.blockId, query) } : {};
 }
 
 /** One item's markup. Labels, keywords and icons come from app code, so all of it is escaped. */

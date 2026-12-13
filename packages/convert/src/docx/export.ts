@@ -1,9 +1,10 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isSafeLinkUrl, isTextRun, textFormOf } from "@molat/engine";
+import { isTextRun, textFormOf } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
+import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import {
   contentTypesXml,
   indentStep,
@@ -25,8 +26,10 @@ import { blockquoteTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPi
 export interface DocxExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only.
-   * When it returns null, the image is written as a linked picture that points at `src`, unless `src` is a `data:` URL
-   * (Word cannot follow those): then the image is left out. Images whose format Word cannot hold are left out too.
+   * When it returns null, the image is written as a linked picture that points at `src` if `src` is an http(s) URL;
+   * any other source it cannot embed is left out. `data:` sources skip `isSafeImageUrl` and are only ever embedded;
+   * any other source that fails `isSafeImageUrl` (as written or with character references decoded) or names a
+   * network path is never loaded or linked. Images whose format Word cannot hold are left out too.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
   /** Custom blocks (from `defineBlock`): each is written as a paragraph of its `toInlines`, e.g. an embed as a link. */
@@ -135,7 +138,8 @@ async function loadImages(
   const sources = new Set<string>();
   const collect = (list: readonly Block[]) => {
     for (const block of list) {
-      if (block.type === "image" && typeof block.attrs?.src === "string" && block.attrs.src) sources.add(block.attrs.src);
+      const src = block.attrs?.src;
+      if (block.type === "image" && typeof src === "string" && src && isLoadableImageSrc(src)) sources.add(src);
       if (block.children) collect(block.children);
     }
   };
@@ -145,7 +149,8 @@ async function loadImages(
   [...sources].forEach((src, index) => {
     const image = loaded[index];
     const extension = image ? extensionOf(image.mime) : undefined;
-    if (!(image && extension) && /^data:/i.test(src)) return;
+    // Word follows a linked picture when the file opens, so only absolute web addresses are linked.
+    if (!(image && extension) && !/^https?:\/\//i.test(src)) return;
     const relId = nextRelId(ctx);
     if (image && extension) {
       const target = `media/image${ctx.media.size + 1}.${extension}`;
@@ -160,6 +165,11 @@ async function loadImages(
       ctx.images.set(src, { kind: "linked", relId });
     }
   });
+}
+
+/** Whether an image block's `src` may be loaded or linked. `data:` sources are only ever embedded, so they go to the loader as before. */
+function isLoadableImageSrc(src: string): boolean {
+  return /^data:/i.test(src) || isExportableImageSrc(src);
 }
 
 /** How many images `loadImage` fetches at once. */
@@ -236,6 +246,10 @@ function isList(block: Block): boolean {
   return block.type === "bullet_list" || block.type === "ordered_list" || block.type === "task_list";
 }
 
+function isListItem(block: Block): boolean {
+  return block.type === "list_item" || block.type === "task_item";
+}
+
 function listXml(list: Block, level: number, place: Placement, ctx: ExportContext): string {
   const kind = listKindOf(list.type);
   const numId = ctx.lists.length + 1;
@@ -244,9 +258,10 @@ function listXml(list: Block, level: number, place: Placement, ctx: ExportContex
   const continuation: Placement = { quoteDepth: place.quoteDepth, listIndent: indentStep * (ilvl + 1) };
   let xml = "";
   for (const item of list.children ?? []) {
-    const children = item.children ?? [];
+    // A block of another type in a list (only an unknown type can be there) is written as an item holding it.
+    const children = isListItem(item) ? item.children ?? [] : [item];
     const first = children[0];
-    const checked = kind === "task" ? item.attrs?.checked === true : undefined;
+    const checked = kind === "task" ? item.type === "task_item" && item.attrs?.checked === true : undefined;
     // The item's first paragraph or heading carries the number; anything else follows an empty numbered paragraph.
     const firstIsText = first !== undefined && (first.type === "paragraph" || first.type === "heading");
     const style = firstIsText && first.type === "heading" ? styleIds.heading(headingLevel(first)) : styleIds.listParagraph;
@@ -327,7 +342,7 @@ function codeBlockXml(block: Block, place: Placement): string {
 /** The run's link target, when documents may link to it; a refused link is written as plain text. */
 function linkHref(marks: readonly Mark[] | undefined): string | undefined {
   const href = marks?.find((mark) => mark.type === "link")?.attrs?.href;
-  return typeof href === "string" && href && isSafeLinkUrl(href) ? href : undefined;
+  return typeof href === "string" && href && isExportableHref(href) ? href : undefined;
 }
 
 function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {

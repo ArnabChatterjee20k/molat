@@ -2,12 +2,14 @@
 // degraded to `any`, every @ts-expect-error below would be unused and fail the check.
 import type {} from "@molat/elements/svelte";
 import type { SvelteHTMLElements } from "svelte/elements";
-import type { EditorController } from "@molat/engine";
+import type { Doc, EditorController } from "@molat/engine";
 
 type EditorProps = SvelteHTMLElements["molat-editor"];
 declare const controller: EditorController;
+declare const doc: Doc;
 
 export const accepted: EditorProps = { controller, docChangeDelay: 200, "onmolat-change": (event) => event.detail.docChanged };
+export const acceptedDoc: EditorProps = { doc, value: "", "onmolat-error": (event) => event.detail.code };
 
 // @ts-expect-error a controller is an EditorController, not a string
 export const wrongController: EditorProps = { controller: "nope" };
@@ -21,5 +23,11 @@ export const wrongDocDetail: EditorProps = {
   // @ts-expect-error molat-doc-change's detail is { doc }
   "onmolat-doc-change": (event) => event.detail.controller,
 };
-// @ts-expect-error the slash menu's actor is an Actor
-export const wrongActor: SvelteHTMLElements["molat-slash-menu"] = { actor: "me" };
+// @ts-expect-error a doc is a Doc, not a string (that is `value`)
+export const wrongDoc: EditorProps = { doc: "nope" };
+// @ts-expect-error a value is Molat JSON as a string
+export const wrongValue: EditorProps = { value: doc };
+export const wrongErrorDetail: EditorProps = {
+  // @ts-expect-error molat-error's detail is { code, message }
+  "onmolat-error": (event) => event.detail.nope,
+};

@@ -32,6 +32,8 @@ interface TextPos {
   gone: boolean;
   recoveries: Recovery[];
   readonly isAnchor?: boolean;
+  /** Removals it was past, whose text goes back before it when undone. Unset for a later edit's position, which is moved past plain inverses only. */
+  readonly removedBefore?: Set<number>;
 }
 
 interface BlockPos {
@@ -86,6 +88,11 @@ function textPos(blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
   return { blockId, offset, bias, gone: false, recoveries: [] };
 }
 
+/** A position of an operation, a point or an anchor: it remembers the removals it was past. */
+function followedPos(blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
+  return { ...textPos(blockId, offset, bias), removedBefore: new Set() };
+}
+
 function takeRecovery(recoveries: Recovery[], link: ChainLink, kind: Recovery["kind"]): Recovery | undefined {
   if (link.mirror === undefined) return undefined;
   const index = recoveries.findIndex((r) => r.link === link.mirror && r.kind === kind);
@@ -127,6 +134,12 @@ function mapText(pos: TextPos, link: ChainLink): void {
         }
       }
       if (op.blockId !== pos.blockId) return;
+      // Text removed from before the point comes back before it, even where later removals brought the point to it.
+      const isTextBefore = link.mirror !== undefined && pos.removedBefore?.delete(link.mirror) === true;
+      if (isTextBefore && pos.offset === op.offset) {
+        pos.offset += length;
+        return;
+      }
       if (isPinned(pos, op.blockId, op.offset)) return;
       if (pos.offset > op.offset || (pos.offset === op.offset && pos.bias > 0)) pos.offset += length;
       return;
@@ -135,9 +148,12 @@ function mapText(pos: TextPos, link: ChainLink): void {
       if (op.blockId !== pos.blockId || pos.offset < op.offset) return;
       // Positions at either edge of the removed text, or inside it, return exactly when it does.
       if (pos.offset <= op.offset + op.length) {
-        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...textPos(op.blockId, op.offset, -1), isAnchor: true } });
+        if (canKeep(link)) pos.recoveries.push({ link: link.id, kind: "inline", delta: pos.offset - op.offset, length: op.length, at: pos.isAnchor ? null : { ...followedPos(op.blockId, op.offset, -1), isAnchor: true } });
         pos.offset = op.offset;
-      } else pos.offset -= op.length;
+      } else {
+        if (canKeep(link)) pos.removedBefore?.add(link.id);
+        pos.offset -= op.length;
+      }
       return;
     case "split_block": {
       if (op.blockId !== pos.blockId) return;
@@ -236,7 +252,16 @@ interface Range {
 }
 
 function copyPos(pos: TextPos, blockId: BlockId, offset: number, bias: -1 | 1): TextPos {
-  return { blockId, offset, bias, gone: pos.gone, recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)), ...(pos.isAnchor ? { isAnchor: true } : {}) };
+  if (pos.removedBefore && (workLeft -= pos.removedBefore.size) < 0) throw new WorkExhausted();
+  return {
+    blockId,
+    offset,
+    bias,
+    gone: pos.gone,
+    recoveries: pos.recoveries.map((r) => (r.kind === "inline" && r.at ? { ...r, at: copyPos(r.at, r.at.blockId, r.at.offset, -1) } : r)),
+    ...(pos.isAnchor ? { isAnchor: true } : {}),
+    ...(pos.removedBefore ? { removedBefore: new Set(pos.removedBefore) } : {}),
+  };
 }
 
 /** A new edge inside a range: it shares the edge's block history, but not the removed text the edge waits for at its own offset. */
@@ -247,7 +272,7 @@ function seamPos(edge: TextPos, blockId: BlockId, offset: number, bias: -1 | 1):
 }
 
 /** Maps a range. Text inserted, or a split, strictly inside it splits it in two, so the operation never covers new content. */
-function mapRange(range: Range, link: ChainLink): Range[] {
+function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): Range[] {
   const op = link.applied.op;
   const { start, end } = range;
   // Text inserted (or a block split) where the range's start waits for removed text to come back
@@ -258,9 +283,11 @@ function mapRange(range: Range, link: ChainLink): Range[] {
   if (waiting?.kind === "inline" && waiting.at && (op.type === "insert_inline" || op.type === "split_block")) {
     // The new piece ends where the start's removed text ends once it is back.
     const restoredEnd = copyPos(start, op.blockId, op.offset, -1);
-    restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset ? { ...r, delta: r.length } : r));
+    // Text removed by a link that joined pieces of this range sat between them, never inside the
+    // range: the new piece ends before it, or redoing it would bring it back inside (#252).
+    restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset && !joiners.has(r.link) ? { ...r, delta: r.length } : r));
     const before: Range = { start, end: restoredEnd, splitBy: link.id };
-    const afterStart = op.type === "insert_inline" ? textPos(op.blockId, op.offset + contentLength(op.inlines), 1) : textPos(op.newBlockId, 0, 1);
+    const afterStart = op.type === "insert_inline" ? followedPos(op.blockId, op.offset + contentLength(op.inlines), 1) : followedPos(op.newBlockId, 0, 1);
     mapText(start, link);
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
@@ -365,6 +392,8 @@ class Tracked {
   readonly blocks: BlockPos[] = [];
   readonly places: PlacePos[] = [];
   ranges: Range[] = [];
+  /** Links that joined pieces of a range back together: they removed text that sat between the pieces. */
+  private readonly joiners = new Set<number>();
 
   readonly op: Operation;
 
@@ -373,14 +402,14 @@ class Tracked {
     switch (op.type) {
       case "insert_inline":
       case "split_block":
-        this.texts.push(textPos(op.blockId, op.offset, -1));
+        this.texts.push(followedPos(op.blockId, op.offset, -1));
         break;
       case "remove_inline":
-        this.ranges.push({ start: textPos(op.blockId, op.offset, 1), end: textPos(op.blockId, op.offset + op.length, -1) });
+        this.ranges.push({ start: followedPos(op.blockId, op.offset, 1), end: followedPos(op.blockId, op.offset + op.length, -1) });
         break;
       case "add_mark":
       case "remove_mark":
-        this.ranges.push({ start: textPos(op.blockId, op.from, 1), end: textPos(op.blockId, op.to, -1) });
+        this.ranges.push({ start: followedPos(op.blockId, op.from, 1), end: followedPos(op.blockId, op.to, -1) });
         break;
       case "insert_block":
         this.places.push({ parent: op.parentId === null ? null : this.block(op.parentId), index: op.index, recoveries: [] });
@@ -395,7 +424,7 @@ class Tracked {
         break;
       case "merge_block":
         this.block(op.blockId);
-        this.texts.push(textPos(op.intoBlockId, 0, -1));
+        this.texts.push(followedPos(op.intoBlockId, 0, -1));
         break;
     }
   }
@@ -429,8 +458,12 @@ class Tracked {
     for (const pos of this.blocks) mapBlock(pos, link);
     for (const pos of this.texts) mapText(pos, link);
     if (this.ranges.length) {
-      this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
-      if (link.mirror !== undefined) this.ranges = joinRanges(this.ranges, link.mirror);
+      this.ranges = this.ranges.flatMap((range) => mapRange(range, link, this.joiners));
+      if (link.mirror !== undefined) {
+        const count = this.ranges.length;
+        this.ranges = joinRanges(this.ranges, link.mirror);
+        if (this.ranges.length < count) this.joiners.add(link.id);
+      }
     }
   }
 
@@ -563,7 +596,7 @@ export class PointRebase {
   private readonly pos: TextPos;
 
   constructor(point: { readonly blockId: BlockId; readonly offset: number }) {
-    this.pos = textPos(point.blockId, point.offset, -1);
+    this.pos = followedPos(point.blockId, point.offset, -1);
   }
 
   through(chain: Iterable<ChainLink>): this {

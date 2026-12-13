@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { canRunCommand, createState, runCommand } from "../src/index.ts";
-import type { Actor, EditorState, Selection } from "../src/index.ts";
+import { canRunCommand, createEditor, createState, runCommand } from "../src/index.ts";
+import type { Actor, Block, EditorState, Result, Selection } from "../src/index.ts";
 import { parse, render } from "./doc-text.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
@@ -237,5 +237,103 @@ describe("surrogate pairs", () => {
   it("deletes the whole pair", () => {
     expect(textAfter(caretAt(3), "deleteBackward")).toBe("ab");
     expect(textAfter(caretAt(1), "deleteForward")).toBe("ab");
+  });
+});
+
+describe("typing over selected blocks", () => {
+  const p = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+  const rule = (id = "rule"): Block => ({ id, type: "horizontal_rule" });
+  const blocksSelected = (...blockIds: string[]): Selection => ({ kind: "blocks", blockIds });
+  const editorOf = (blocks: Block[], selection: Selection) => createEditor({ doc: { blocks: structuredClone(blocks) }, selection });
+  const must = (result: Result<unknown>) => expect(result.ok ? "ok" : `${result.error.code}: ${result.error.message}`).toBe("ok");
+  /** The doc with the new block's generated id replaced by "new". */
+  const withNewId = (editor: { doc: { blocks: readonly Block[] }; selection: Selection }) => {
+    const id = editor.selection.kind === "text" ? editor.selection.anchor.blockId : "";
+    return JSON.parse(JSON.stringify(editor.doc.blocks).replaceAll(`"${id}"`, '"new"')) as Block[];
+  };
+  const atNew = (offset: number): Selection => ({ kind: "text", anchor: { blockId: "new", offset }, head: { blockId: "new", offset } });
+  const selectionWithNewId = (editor: { selection: Selection }) => JSON.parse(JSON.stringify(editor.selection).replace(/"blockId":"[^"]+"/g, '"blockId":"new"')) as Selection;
+
+  it("replaces a selected divider after a list with a paragraph holding the text, where the divider was; one undo restores it", () => {
+    const list: Block = { id: "list", type: "bullet_list", children: [{ id: "li", type: "list_item", children: [p("lip", "Second item")] }] };
+    const blocks = [list, rule(), p("last", "Last")];
+    const editor = editorOf(blocks, blocksSelected("rule"));
+    must(editor.run("insertText", { text: "x" }));
+    expect(withNewId(editor)).toEqual([list, p("new", "x"), p("last", "Last")]);
+    expect(selectionWithNewId(editor)).toEqual(atNew(1));
+    must(editor.run("undo"));
+    expect(editor.doc.blocks).toEqual(blocks);
+    expect(editor.selection).toEqual(blocksSelected("rule"));
+  });
+
+  it("puts the paragraph in the same parent as the selected block", () => {
+    const quote: Block = { id: "q", type: "blockquote", children: [p("qp", "quoted"), rule(), p("qq", "more")] };
+    const editor = editorOf([quote], blocksSelected("rule"));
+    must(editor.run("insertText", { text: "hi" }));
+    expect(withNewId(editor)).toEqual([{ id: "q", type: "blockquote", children: [p("qp", "quoted"), p("new", "hi"), p("qq", "more")] }]);
+    expect(selectionWithNewId(editor)).toEqual(atNew(2));
+  });
+
+  it("replaces a selected block that is the only block in the doc", () => {
+    const editor = editorOf([rule()], blocksSelected("rule"));
+    must(editor.run("insertText", { text: "a" }));
+    expect(withNewId(editor)).toEqual([p("new", "a")]);
+  });
+
+  it("replaces several selected blocks with one paragraph at the first of them", () => {
+    const editor = editorOf([p("p1", "one"), rule("r1"), { id: "img", type: "image", attrs: { src: "a.png" } }, p("p2", "two")], blocksSelected("img", "r1"));
+    must(editor.run("insertText", { text: "z" }));
+    expect(withNewId(editor).map((b) => b.id)).toEqual(["p1", "new", "p2"]);
+    expect(selectionWithNewId(editor)).toEqual(atNew(1));
+  });
+
+  it("types several lines as several paragraphs where the block was", () => {
+    const editor = editorOf([p("p1", "one"), rule(), p("p2", "two")], blocksSelected("rule"));
+    must(editor.run("insertText", { text: "a\nb" }));
+    expect(editor.doc.blocks.map((b) => b.content)).toEqual([[{ text: "one" }], [{ text: "a" }], [{ text: "b" }], [{ text: "two" }]]);
+  });
+
+  it("replaces a selected list item with a new list item", () => {
+    const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [p(`${id}p`, text)] });
+    const editor = editorOf([{ id: "l", type: "bullet_list", children: [item("a", "one"), item("b", "two")] }], blocksSelected("b"));
+    must(editor.run("insertText", { text: "x" }));
+    const list = editor.doc.blocks[0]!;
+    expect(list.children!.map((child) => child.type)).toEqual(["list_item", "list_item"]);
+    expect(list.children![1]!.children!.map((child) => child.content)).toEqual([[{ text: "x" }]]);
+  });
+
+  it("replaceSelectedBlocks (what a composition starts with) leaves the empty paragraph and the caret in it", () => {
+    const editor = editorOf([p("p1", "one"), rule(), p("p2", "two")], blocksSelected("rule"));
+    must(editor.run("replaceSelectedBlocks"));
+    expect(withNewId(editor)).toEqual([p("p1", "one"), p("new", ""), p("p2", "two")]);
+    expect(selectionWithNewId(editor)).toEqual(atNew(0));
+    const typed = editor.run("replaceSelectedBlocks");
+    expect(typed.ok ? "ok" : typed.error.code).toBe("command_not_applicable");
+  });
+
+  it("a multi-line paste over a selected unknown block (insertText, splitBlock, insertText) leaves it in place", () => {
+    const blocks = [p("p1", "one"), { id: "c", type: "callout_v9", children: [p("cp", "inside")] }, p("p2", "two")];
+    const editor = editorOf(blocks, blocksSelected("c"));
+    const codes = ([["insertText", { text: "a" }], ["splitBlock", undefined], ["insertText", { text: "b" }]] as const).map(([command, args]) => {
+      const result = editor.run(command, args);
+      return result.ok ? "ok" : result.error.code;
+    });
+    expect(codes).toEqual(["read_only_content", "read_only_content", "read_only_content"]);
+    expect(editor.doc.blocks).toEqual(blocks);
+    expect(editor.selection).toEqual(blocksSelected("c"));
+  });
+
+  it("never removes content the schema doesn't know: typing over it is refused", () => {
+    const unknown: Block = { id: "c", type: "callout_v9", children: [p("cp", "inside")] };
+    const quote: Block = { id: "q", type: "blockquote", children: [p("qp", "a"), structuredClone(unknown)] };
+    for (const [blocks, selected] of [[[unknown, p("p2", "two")], "c"], [[quote, p("p2", "two")], "q"]] as const) {
+      const editor = editorOf([...blocks], blocksSelected(selected));
+      const replacing = [["insertText", { text: "x" }], ["replaceSelectedBlocks", undefined], ["splitBlock", undefined], ["insertHardBreak", undefined], ["insertAtom", { type: "mention", attrs: { id: "u1" } }]] as const;
+      for (const [command, args] of replacing) {
+        const result = editor.run(command, args);
+        expect(result.ok ? "ok" : result.error.code, command).toBe("read_only_content");
+        expect(editor.doc.blocks).toEqual(blocks);
+      }
+    }
   });
 });

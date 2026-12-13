@@ -116,6 +116,29 @@ describe("defineBlock", () => {
     });
   });
 
+  it("checks a menu entry's input, which names the argument the slash menu asks for", () => {
+    const menu = { label: "Counter", command: "insertCounter", input: { name: "count", label: "How many?" } };
+    const entry = defineBlock({ ...counterInput, menu }).menu!;
+    expect(entry.input).toEqual({ name: "count", label: "How many?" });
+    expect(Object.isFrozen(entry.input)).toBe(true);
+    const bad: unknown[] = [
+      null,
+      "count",
+      { label: "How many?" },
+      { name: "", label: "How many?" },
+      { name: "__proto__", label: "How many?" },
+      { name: "two words", label: "How many?" },
+      { name: "x".repeat(65), label: "How many?" },
+      { name: "count", label: " " },
+      { name: "count", label: "x".repeat(81) },
+    ];
+    bad.forEach((input, index) => {
+      expect(codeOf(() => defineBlock({ ...counterInput, menu: { ...menu, input: input as never } })), `bad input #${index}`).toBe("invalid_block_definition");
+    });
+    // The input fills its argument, so args can't set it too.
+    expect(codeOf(() => defineBlock({ ...counterInput, menu: { ...menu, args: { count: 1 } } }))).toBe("invalid_block_definition");
+  });
+
   it("allows the block wherever a paragraph goes, but not as a list's direct child", () => {
     const spec = schemaWithBlocks(defaultSchemaSpec, [counter]);
     expect(spec.topLevel).toContain("counter");

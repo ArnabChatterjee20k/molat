@@ -17,6 +17,7 @@ import {
 } from "./formatting.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { isPointerDown, markInstant, onPointerRelease } from "./input-modality.ts";
+import { screenRectOf } from "./shown-views.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -121,7 +122,7 @@ export class MolatBubbleMenu extends EditorElement {
     if (this.#dismissedOver !== null && this.#dismissedOver !== key) this.#dismissedOver = null;
 
     const shows =
-      isRangeSelection(selection) && controller.rectOf(selection) !== null && this.#dismissedOver === null && !linkPopoverIsOpen(this);
+      isRangeSelection(selection) && screenRectOf(controller, selection) !== null && this.#dismissedOver === null && !linkPopoverIsOpen(this);
     if (!shows) {
       if (popover.open) {
         markInstant(this.#content);

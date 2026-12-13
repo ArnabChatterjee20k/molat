@@ -112,7 +112,8 @@ test("pastes plain text with line breaks as blocks", async ({ page }) => {
   });
   expect(await docText(page)).toBe("oA\nBne\ntwo");
   expect(await domBlocks(page)).toEqual(["oA", "Bne", "two"]);
-  expect((await commands(page)).at(-1)).toEqual({ command: "paste", args: { html: "", text: "A\nB" } });
+  // The engine has no "paste" command yet (#38), so the view inserts the lines itself; packages/view tests the command path.
+  expect((await commands(page)).slice(-3)).toEqual([{ command: "insertText", args: { text: "A" } }, { command: "splitBlock" }, { command: "insertText", args: { text: "B" } }]);
 });
 
 test("pastes from the real clipboard (Chromium)", async ({ page, context, browserName }) => {

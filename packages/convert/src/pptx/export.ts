@@ -2,10 +2,11 @@
 // heading at `headingLevel` or horizontal rule, the same split as the presentation element.
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, Doc, Inline, Mark } from "@molat/engine";
-import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { isTextRun } from "@molat/engine";
 import { toSlides, type Slide } from "@molat/present";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
+import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import {
   bodyBox,
   contentTypesXml,
@@ -35,7 +36,8 @@ export interface PptxExportOptions {
   /**
    * Returns the bytes of an image block's `src`. The default reads `data:` URLs only. When it returns
    * null, the picture links to `src` instead, unless `src` is a `data:` URL: then it is left out. Sources
-   * that fail `isSafeImageUrl`, and formats PowerPoint cannot hold, are left out.
+   * that fail `isSafeImageUrl` (as written or with character references decoded) or name a network
+   * path are never loaded or linked; formats PowerPoint cannot hold are left out.
    */
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
 }
@@ -234,12 +236,13 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
         const itemLevel = Math.min(level + 1, maxLevel);
         for (let i = items.length - 1; i >= 0; i--) {
           const item = items[i]!;
-          const children = item.children ?? [];
+          // A block of another type in a list (only an unknown type can be there) is written as an item holding it.
+          const children = item.type === "list_item" || item.type === "task_item" ? item.children ?? [] : [item];
           const itemBullet: Bullet =
             block.type === "ordered_list"
               ? { kind: "number", startAt: Math.min(start + i, 32767) }
               : block.type === "task_list"
-                ? { kind: "char", char: item.attrs?.checked === true ? "☑" : "☐", font: "Segoe UI Symbol" }
+                ? { kind: "char", char: item.type === "task_item" && item.attrs?.checked === true ? "☑" : "☐", font: "Segoe UI Symbol" }
                 : { kind: "char", char: "•" };
           const first = children[0];
           const firstIsText = first !== undefined && (first.type === "paragraph" || first.type === "heading");
@@ -263,7 +266,7 @@ async function loadImages(images: readonly Block[], ctx: PackageContext, loadIma
   const sources = new Set<string>();
   for (const block of images) {
     const src = block.attrs?.src;
-    if (typeof src === "string" && src && isSafeImageUrl(src)) sources.add(src);
+    if (typeof src === "string" && src && isExportableImageSrc(src)) sources.add(src);
   }
   const list = [...sources];
   const loaded = await mapWithLimit(list, imageLoadConcurrency, async (src) => {
@@ -430,7 +433,7 @@ interface RunBase {
 /** The run's link target, when documents may link to it; a refused link, or one within the page, is written as plain text. */
 function linkHref(marks: readonly Mark[] | undefined): string | undefined {
   const href = marks?.find((mark) => mark.type === "link")?.attrs?.href;
-  return typeof href === "string" && href && !href.startsWith("#") && isSafeLinkUrl(href) ? href : undefined;
+  return typeof href === "string" && href && !href.startsWith("#") && isExportableHref(href) ? href : undefined;
 }
 
 function runsXml(content: readonly Inline[], base: RunBase, rels: PartRelationships): string {

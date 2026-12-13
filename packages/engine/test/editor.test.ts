@@ -39,6 +39,30 @@ describe("createEditor", () => {
     expect(result.ok && result.value.ops[0]).toEqual({ type: "remove_inline", blockId: "b1", offset: 0, length: 2, removed: [{ text: "ab" }] });
   });
 
+  it("applyRemote applies another replica's transaction with origin remote: edits inside unknown content pass, the same edits through apply are refused", () => {
+    const doc: Doc = {
+      blocks: [
+        { id: "c", type: "callout_v9", children: [{ id: "cp", type: "paragraph", content: [{ text: "inside" }] }] },
+        { id: "p", type: "paragraph", content: [{ text: "end" }] },
+      ],
+    };
+    const editor = createEditor({ doc });
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+    const peer = { kind: "system", id: "sync" } as const;
+    const edit = { ops: [{ type: "insert_inline", blockId: "cp", offset: 0, inlines: [{ text: "remote " }] }], actor: peer, addToHistory: false } as const;
+
+    const local = editor.apply(edit);
+    expect(local.ok ? "ok" : local.error.code).toBe("read_only_content");
+    expect(changes).toEqual([]);
+
+    const remote = editor.applyRemote(edit);
+    expect(remote.ok).toBe(true);
+    expect(findBlock(editor.doc, "cp")!.content).toEqual([{ text: "remote inside" }]);
+    expect(changes.map((change) => [change.docChanged, change.actor])).toEqual([[true, peer]]);
+    expect(editor.version).toBe(1);
+  });
+
   it("isActive finds block types through ancestors and attrs", () => {
     const { doc, selection } = parse("<ul><li><h2>a|</h2></li></ul>");
     const editor = createEditor({ doc, ...(selection ? { selection } : {}) });
@@ -67,6 +91,60 @@ describe("createEditor", () => {
     expect(() => editor.run("insertText", { text: "x" })).toThrow("listener failed");
     expect(called).toBe(true);
     expect(render(editor.doc)).toBe("<p>x</p>");
+  });
+
+  it("delivers changes in commit order: a change made by a listener reaches every listener after the change it replies to", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } });
+    const heard: string[][] = [[], []];
+    const insertedText = (change: EditorChange) => change.transaction.ops.map((op) => (op.type === "insert_inline" ? op.inlines.map((inline) => ("text" in inline ? inline.text : "")).join("") : op.type)).join();
+    let replied = false;
+    editor.subscribe((change) => {
+      heard[0]!.push(insertedText(change));
+      if (replied) return;
+      replied = true;
+      expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 3, inlines: [{ text: "!" }] }], actor: editor.actor }).ok).toBe(true);
+      // The reply is applied at once, though listeners hear it later.
+      expect(render(editor.doc)).toBe("<p>abc!</p>");
+    });
+    editor.subscribe((change) => {
+      heard[1]!.push(insertedText(change));
+    });
+    expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "c" }] }], actor: editor.actor }).ok).toBe(true);
+    expect(heard).toEqual([["c", "!"], ["c", "!"]]);
+  });
+
+  it("a listener throwing on a queued change does not stop delivery; the nested apply succeeds, the error reaches the outermost caller and the next apply delivers normally", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } });
+    const insertedText = (change: EditorChange) => change.transaction.ops.map((op) => (op.type === "insert_inline" ? op.inlines.map((inline) => ("text" in inline ? inline.text : "")).join("") : op.type)).join();
+    const insert = (offset: number, text: string) => editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset, inlines: [{ text }] }], actor: editor.actor });
+    const heard: string[] = [];
+    let nested: ReturnType<typeof insert> | undefined;
+    let threwInsideReply = false;
+    editor.subscribe(() => {
+      if (nested) return;
+      try {
+        nested = insert(3, "!");
+      } catch {
+        threwInsideReply = true;
+      }
+    });
+    editor.subscribe((change) => {
+      if (insertedText(change) === "!") throw new Error("on reply");
+    });
+    editor.subscribe((change) => {
+      heard.push(insertedText(change));
+    });
+
+    expect(() => insert(2, "c")).toThrow("on reply");
+    expect(nested?.ok).toBe(true);
+    expect(threwInsideReply).toBe(false);
+    // Delivery went on past the throwing listener, to the reply and to the listener after it.
+    expect(heard).toEqual(["c", "!"]);
+    expect(render(editor.doc)).toBe("<p>abc!</p>");
+
+    // The queue was cleared: the next apply is heard once, with nothing left over.
+    expect(insert(4, "z").ok).toBe(true);
+    expect(heard).toEqual(["c", "!", "z"]);
   });
 });
 
@@ -132,5 +210,121 @@ describe("performance", () => {
     expect(findBlock(editor.doc, "p10000")).toBeDefined();
     // Generous bound for CI machines; locally this is well under 1 ms.
     expect(p95).toBeLessThan(8);
+  });
+});
+
+describe("run with ops before the command", () => {
+  /** "Plan /h2" typed by the editor's actor, with the caret after it, then the "/h2" removal the slash menu applies first. */
+  function typedQuery(actor?: { kind: "user"; id: string }) {
+    let clock = 0;
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [] }] }, selection: caretAt("p", 0), now: () => (clock += 1000), ...(actor ? { actor } : {}) });
+    editor.run("insertText", { text: "Plan /h2" });
+    const removal = { ops: [{ type: "remove_inline" as const, blockId: "p", offset: 5, length: 3 }], selectionAfter: caretAt("p", 5) };
+    return { editor, removal };
+  }
+
+  function caretAt(blockId: string, offset: number) {
+    return { kind: "text" as const, anchor: { blockId, offset }, head: { blockId, offset } };
+  }
+
+  it("applies them and the command as one transaction and one undo step, which brings back the typed text and the caret", () => {
+    const { editor, removal } = typedQuery();
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+    expect(editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }, { before: removal }).ok).toBe(true);
+    expect(changes).toHaveLength(1);
+    expect(changes[0]!.transaction.ops.map((op) => op.type)).toEqual(["remove_inline", "set_block"]);
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "heading", attrs: { level: 2 }, content: [{ text: "Plan " }] });
+    expect(editor.selection).toEqual(caretAt("p", 5));
+
+    editor.run("undo");
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: "Plan /h2" }] });
+    expect(editor.selection).toEqual(caretAt("p", 8));
+    editor.run("redo");
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "heading", content: [{ text: "Plan " }] });
+  });
+
+  it("lets a block atom replace the block the removal left empty, still as one undo step", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [] }] }, selection: { kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 0 } }, now: () => 0 });
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "/" }] }], actor: editor.actor, selectionAfter: caretAt("p", 1) });
+    const removal = { ops: [{ type: "remove_inline" as const, blockId: "p", offset: 0, length: 1 }], selectionAfter: caretAt("p", 0) };
+    expect(editor.run("insertAtom", { type: "horizontal_rule" }, { before: removal }).ok).toBe(true);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["horizontal_rule", "paragraph"]);
+    editor.run("undo");
+    expect(editor.doc.blocks).toEqual([{ id: "p", type: "paragraph", content: [{ text: "/" }] }]);
+  });
+
+  it("gives a custom block's command the doc after them, and records both as one undo step", async () => {
+    const { defineBlock, findPlace, ok } = await import("../src/index.ts");
+    const seen: string[] = [];
+    const poll = defineBlock({
+      type: "poll",
+      spec: { kind: "atom" },
+      commands: {
+        insertPoll: (context) => {
+          seen.push(JSON.stringify(context.doc.blocks[0]!.content));
+          if (context.selection.kind !== "text") throw new Error("no caret");
+          const place = findPlace(context.doc, context.selection.head.blockId)!;
+          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "poll" } }] });
+        },
+      },
+    });
+    let clock = 0;
+    const editor = createEditor({ blocks: [poll], doc: { blocks: [{ id: "p", type: "paragraph", content: [] }] }, selection: caretAt("p", 0), now: () => (clock += 1000) });
+    editor.run("insertText", { text: "Q /poll" });
+    const removal = { ops: [{ type: "remove_inline" as const, blockId: "p", offset: 2, length: 5 }], selectionAfter: caretAt("p", 2) };
+    expect(editor.run("insertPoll", {}, { before: removal }).ok).toBe(true);
+    expect(seen).toEqual([JSON.stringify([{ text: "Q " }])]);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "poll"]);
+    editor.run("undo");
+    expect(editor.doc.blocks).toEqual([{ id: "p", type: "paragraph", content: [{ text: "Q /poll" }] }]);
+  });
+
+  it("undoes the step in place after a remote edit in the same block", () => {
+    const { editor, removal } = typedQuery();
+    editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }, { before: removal });
+    expect(editor.applyRemote({ ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: ">> " }] }], actor: { kind: "system", id: "sync" }, addToHistory: false }).ok).toBe(true);
+    editor.run("undo");
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: ">> Plan /h2" }] });
+    expect(editor.selection).toEqual(caretAt("p", 11));
+  });
+
+  it("changes nothing when an op before the command or the command fails", () => {
+    const { editor, removal } = typedQuery();
+    const doc = editor.doc;
+    const bad = editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }, { before: { ops: [{ type: "remove_inline", blockId: "p", offset: 5, length: 99 }] } });
+    expect(bad.ok ? "ok" : bad.error.details?.beforeOpIndex).toBe(0);
+    const badCaret = editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }, { before: { ...removal, selectionAfter: caretAt("gone", 0) } });
+    expect(badCaret.ok).toBe(false);
+    const refused = editor.run("setBlockType", { type: "bullet_list" }, { before: removal });
+    expect(refused.ok ? "ok" : refused.error.code).toBe("invalid_arguments");
+    const notOps = editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }, { before: { ops: "nope" } as never });
+    expect(notOps.ok ? "ok" : notOps.error.code).toBe("invalid_arguments");
+    expect(editor.doc).toBe(doc);
+    expect(editor.can("undo")).toBe(true);
+  });
+
+  it("refuses them for undo and redo", () => {
+    const { editor, removal } = typedQuery();
+    for (const name of ["undo", "redo"]) {
+      const result = editor.run(name, undefined, { before: removal });
+      expect(result.ok ? "ok" : result.error.code).toBe("invalid_arguments");
+    }
+    expect(editor.doc.blocks[0]).toMatchObject({ content: [{ text: "Plan /h2" }] });
+  });
+
+  it("attributes the step to the editor's actor: another actor's undo leaves it, the editor's undo takes it back", async () => {
+    const { undo } = await import("../src/index.ts");
+    const ana = { kind: "user" as const, id: "ana" };
+    const { editor, removal } = typedQuery(ana);
+    expect(editor.actor).toEqual(ana);
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+    editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }, { before: removal });
+    expect(changes.map((change) => change.actor)).toEqual([ana]);
+    const ben = undo(editor.state, { kind: "user", id: "ben" });
+    expect(ben.ok ? "undone" : ben.error.code).toBe("nothing_to_undo");
+    editor.run("undo");
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: "Plan /h2" }] });
   });
 });

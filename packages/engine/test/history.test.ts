@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyTransaction, createState, redo, runCommand, undo } from "../src/index.ts";
 import type { Actor, EditorState, Operation } from "../src/index.ts";
+import { replay } from "../src/commands.ts";
 import { parse, render } from "./doc-text.ts";
 
 const ann: Actor = { kind: "user", id: "ann" };
@@ -257,6 +258,26 @@ describe("undo per actor", () => {
     expect(undone).toEqual(["<p></p><p>IhjkVlM</p>", "<p></p><p>IhijkVlM</p>", "<p></p><p>IVM</p>"]);
   });
 
+  it("undoing typing works after a backspace inside it and an agent insert after that (#193: 7|89, hijkl, h deleted, agent D@3)", () => {
+    let state = stateOf("<p>7|89</p>");
+    state = type(state, "hijkl", 0);
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset: 2 }, head: { blockId: "b1", offset: 2 } } })).state;
+    state = must(runCommand(state, "deleteBackward", undefined, ann, { time: 2000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 3, inlines: [{ text: "D" }] }], actor: agent }, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p>7ijDkl89</p>");
+    const undone: string[] = [];
+    for (let time = 5000; ; time += 1000) {
+      const result = undo(state, ann, { time });
+      if (!result.ok) {
+        expect(result.error.code).toBe("nothing_to_undo");
+        break;
+      }
+      state = result.value.state;
+      undone.push(render(state.doc));
+    }
+    expect(undone).toEqual(["<p>7hijDkl89</p>", "<p>7D89</p>"]);
+  });
+
   it("redo maps past the agent's edit made after the undo", () => {
     let state = stateOf("<p>abc|</p>");
     state = type(state, "x", 0);
@@ -272,6 +293,32 @@ describe("undo per actor", () => {
     state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "AAA " }] }], actor: agent, addToHistory: false }, { time: 100 })).state;
     state = must(undo(state, ann, { time: 200 })).state;
     expect(show(state)).toBe("<p>AAA hello|</p>");
+  });
+
+  it("undoes typing whose removed letter came back where the user's redone text and the agent's edits had been (#252)", () => {
+    // The user types "hijkl", deletes its "i", types "xy" there, undoes and redoes it around the
+    // agent's "W", and the agent writes "D" inside "xy". Undoing everything leaves only W and D.
+    let state = stateOf("<p>7|89</p>");
+    const caret = (offset: number) => must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: { blockId: "b1", offset }, head: { blockId: "b1", offset } } })).state;
+    const agentTypes = (text: string, offset: number, time: number) => must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset, inlines: [{ text }] }], actor: agent }, { time })).state;
+    state = type(state, "hijkl", 0);
+    state = caret(2);
+    state = must(runCommand(state, "deleteForward", undefined, ann, { time: 1000 })).state;
+    state = type(state, "xy", 2000);
+    state = must(undo(state, ann, { time: 3000 })).state;
+    state = agentTypes("W", 2, 4000);
+    state = must(redo(state, ann, { time: 5000 })).state;
+    state = agentTypes("D", 3, 6000);
+    expect(render(state.doc)).toBe("<p>7hxDyWjkl89</p>");
+    for (const path of ["auto", "mapped"] as const) {
+      let undone = state;
+      for (let time = 7000; ; time += 1000) {
+        const result = replay(undone, ann, "undo", { time }, path);
+        if (!result.ok) break;
+        undone = result.value.state;
+      }
+      expect(render(undone.doc)).toBe("<p>7DW89</p>");
+    }
   });
 
   it("drops the user's step when the agent removed its block", () => {
@@ -322,5 +369,105 @@ describe("undo of a step nothing touched, after others undid their own edits", (
     state = must(undo(state, agent, { time: 2000 })).state;
     state = must(undo(state, ann, { time: 3000 })).state;
     expect(show(state)).toBe("<p>abcde|fghij</p>");
+  });
+});
+
+describe("the caret after text that undo or redo puts back (#200, #201)", () => {
+  // The user types b after 0123 and the agent C after it; the caret goes to the end. The user
+  // undoes, the agent undoes its C, and the user redoes: the caret was after b, so it comes back
+  // after b, on the direct path and when mapping through everything alike.
+  it.each(["auto", "mapped"] as const)("redo puts the caret after the restored text when its other neighbour is gone (%s)", (path) => {
+    let state = stateOf("<p>0123|</p>");
+    state = type(state, "b", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 5, inlines: [{ text: "C" }] }], actor: agent }, { time: 100 })).state;
+    const end = { blockId: "b1", offset: 6 };
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: end, head: end } })).state;
+    state = must(undo(state, ann, { time: 1000 })).state;
+    state = must(undo(state, agent, { time: 2000 })).state;
+    expect(show(state)).toBe("<p>0123|</p>");
+    state = must(replay(state, ann, "redo", { time: 3000 }, path)).state;
+    expect(show(state)).toBe("<p>0123b|</p>");
+  });
+
+  // The user deletes 6 and the agent types I; the user undoes (6 comes back before I, the caret
+  // stays after I). The agent undoes its I and types O at the start, before 6. The user redoes:
+  // 6 goes again, and O was before the caret all along, so the caret is after O on both paths.
+  it.each(["auto", "mapped"] as const)("redo keeps the caret after text inserted before the text the step put back (#220) (%s)", (path) => {
+    let state = stateOf("<p>|6</p>");
+    state = must(runCommand(state, "deleteForward", undefined, ann, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "I" }] }], actor: agent }, { time: 100 })).state;
+    expect(show(state)).toBe("<p>I|</p>");
+    state = must(undo(state, ann, { time: 1000 })).state;
+    state = must(undo(state, agent, { time: 2000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "O" }] }], actor: agent }, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p>O6</p>");
+    state = must(replay(state, ann, "redo", { time: 4000 }, path)).state;
+    expect(show(state)).toBe("<p>O|</p>");
+  });
+});
+
+describe("text restored just before a range the undo removes (#214)", () => {
+  const agent2: Actor = { kind: "agent", id: "editor", model: "m", runId: "r2" };
+  const remove = (state: EditorState, actor: Actor, offset: number, time: number) =>
+    must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "b1", offset, length: 1 }], actor }, { time })).state;
+
+  // The user types Q after 0123bC. The agent removes b, another agent removes C, and both undo:
+  // b and C are back before Q. Undoing Q removes Q only, on the direct path and when mapping alike.
+  it.each(["auto", "mapped"] as const)("undo removes only the user's text, not the text another actor put back before it (%s)", (path) => {
+    let state = stateOf("<p>0123bC|</p>");
+    state = type(state, "Q", 0);
+    state = remove(state, agent, 4, 1000);
+    state = remove(state, agent2, 4, 2000);
+    state = must(undo(state, agent, { time: 3000 })).state;
+    state = must(undo(state, agent2, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>0123CbQ</p>");
+    state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
+    expect(show(state)).toBe("<p>0123Cb|</p>");
+  });
+
+  it.each(["auto", "mapped"] as const)("undo keeps the text other actors put back in a different order (ab: a and b removed and put back) (%s)", (path) => {
+    let state = stateOf("<p>ab|</p>");
+    state = type(state, "Q", 0);
+    state = remove(state, agent, 0, 1000);
+    state = remove(state, agent2, 0, 2000);
+    state = must(undo(state, agent, { time: 3000 })).state;
+    state = must(undo(state, agent2, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>baQ</p>");
+    state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
+    expect(show(state)).toBe("<p>ba|</p>");
+  });
+
+  // From review of #229: the user types abcd, the agent removes a (at the range start), another
+  // agent removes c, a third removes b, and the agent undoes. a is the user's text again, so
+  // undoing the typing removes it along with d.
+  it.each(["auto", "mapped"] as const)("undo removes the user's text that another actor removed at the range start and put back (%s)", (path) => {
+    const agent3: Actor = { kind: "agent", id: "checker", model: "m", runId: "r3" };
+    let state = stateOf("<p>|</p>");
+    state = type(state, "abcd", 0);
+    state = remove(state, agent, 0, 1000);
+    state = remove(state, agent2, 1, 2000);
+    state = remove(state, agent3, 0, 3000);
+    expect(render(state.doc)).toBe("<p>d</p>");
+    state = must(undo(state, agent, { time: 4000 })).state;
+    expect(render(state.doc)).toBe("<p>ad</p>");
+    state = must(replay(state, ann, "undo", { time: 5000 }, path)).state;
+    expect(render(state.doc)).toBe("<p></p>");
+  });
+
+  // From the history property (seeds -1061194006 and -118475777): the user types cd, the agent
+  // puts L between c and d, the user undoes with the caret after d (d, then c, removed), the
+  // agent undoes L, and the user redoes. The text comes back as cd, with the caret after d.
+  it.each(["auto", "mapped"] as const)("redo puts typed text and the caret back in order after another actor's insert inside it came and went (%s)", (path) => {
+    let state = stateOf("<p>|</p>");
+    state = type(state, "cd", 0);
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "L" }] }], actor: agent }, { time: 100 })).state;
+    const end = { blockId: "b1", offset: 3 };
+    state = must(applyTransaction(state, { ops: [], actor: ann, selectionAfter: { kind: "text", anchor: end, head: end } })).state;
+    state = must(undo(state, ann, { time: 1000 })).state;
+    expect(render(state.doc)).toBe("<p>L</p>");
+    state = must(undo(state, agent, { time: 2000 })).state;
+    expect(render(state.doc)).toBe("<p></p>");
+    state = must(replay(state, ann, "redo", { time: 3000 }, path)).state;
+    expect(show(state)).toBe("<p>cd|</p>");
   });
 });

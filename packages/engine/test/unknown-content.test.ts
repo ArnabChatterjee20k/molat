@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyTransaction, createState, defaultSchema, findUnknownContent, MAX_ATTR_NESTING, MAX_ATTR_VALUES, redo, runCommand, undo, validateDoc } from "../src/index.ts";
-import type { Actor, Block, Doc, EditorState, JsonValue, Operation, Result } from "../src/index.ts";
+import { applyTransaction, createEditor, createState, defaultSchema, findUnknownContent, MAX_ATTR_NESTING, MAX_ATTR_VALUES, redo, runCommand, undo, validateDoc } from "../src/index.ts";
+import type { Actor, Block, Doc, EditorState, JsonValue, Operation, Result, Selection } from "../src/index.ts";
 
 const ann: Actor = { kind: "user", id: "ann" };
 const peer: Actor = { kind: "user", id: "peer" };
@@ -203,6 +203,15 @@ describe("content the schema doesn't know", () => {
     expect(state.doc.blocks).toEqual([{ id: "a", type: "paragraph", content: [{ text: "Pa" }] }, { id: "b", type: "paragraph", extra: { k: 1 }, content: [{ text: "b" }] }]);
   });
 
+  it("restores removed text with an unknown mark on undo after someone else typed in its block", () => {
+    const glow = { type: "glow", attrs: { size: 2 } };
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }, { text: "cd", marks: [glow] }] }] } });
+    state = must(apply(state, [{ type: "remove_inline", blockId: "p", offset: 2, length: 2 }])).state;
+    state = must(apply(state, [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "P" }] }], { remote: true })).state;
+    state = must(undo(state, ann)).state;
+    expect(state.doc.blocks).toEqual([{ id: "p", type: "paragraph", content: [{ text: "Pab" }, { text: "cd", marks: [glow] }] }]);
+  });
+
   it("removes a mark by its type and attrs whatever extra it carries", () => {
     const state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab", marks: [{ type: "link", attrs: { href: "https://x" }, extra: { k: 1 } }] }] }] } });
     const removed = must(apply(state, [{ type: "remove_mark", blockId: "p", from: 0, to: 2, markType: "link", attrs: { href: "https://x" } }])).state;
@@ -288,5 +297,158 @@ describe("content the schema doesn't know", () => {
     const codeFor = (doc: Doc) => codeOf(validateDoc(doc, defaultSchema));
     for (const doc of where(wide)) expect(codeFor(doc)).toBe("too_large");
     for (const doc of where(Number.NaN)) expect(codeFor(doc)).toBe("schema_violation");
+  });
+});
+
+describe("Backspace after and Delete before a block of unknown type", () => {
+  const p = (id: string, text: string): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
+  const unknownBlock = (): Block => structuredClone(callout);
+  const at = (blockId: string, offset: number): Selection => ({ kind: "text", anchor: { blockId, offset }, head: { blockId, offset } });
+  const editorOf = (blocks: Block[], selection: Selection) => createEditor({ doc: { blocks }, selection });
+  const codeOfRun = (result: Result<unknown>) => (result.ok ? "ok" : `${result.error.code}: ${result.error.message}`);
+
+  it("Backspace at the start of the block after it selects it whole, a second Backspace removes it, undo brings it back unchanged", () => {
+    const blocks = [p("p1", "one"), unknownBlock(), p("p2", "two")];
+    const editor = editorOf(blocks, at("p2", 0));
+    expect(codeOfRun(editor.run("deleteBackward"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks });
+    expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+    expect(codeOfRun(editor.run("deleteBackward"))).toBe("ok");
+    expect(editor.doc.blocks.map((b) => b.id)).toEqual(["p1", "p2"]);
+    // Back where the user was, as after Backspace removes an atom block.
+    expect(editor.selection).toEqual(at("p2", 0));
+    expect(codeOfRun(editor.run("undo"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks });
+    expect(editor.doc.blocks[1]).toEqual(callout);
+  });
+
+  it("a third Backspace joins the block with the one before, a third Delete pulls the next one in", () => {
+    const back = editorOf([p("p1", "one"), unknownBlock(), p("p2", "two")], at("p2", 0));
+    for (let i = 0; i < 3; i++) expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.doc.blocks).toEqual([p("p1", "onetwo")]);
+    expect(back.selection).toEqual(at("p1", 3));
+    const forward = editorOf([p("p1", "one"), unknownBlock(), p("p2", "two")], at("p1", 3));
+    for (let i = 0; i < 3; i++) expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.doc.blocks).toEqual([p("p1", "onetwo")]);
+    expect(forward.selection).toEqual(at("p1", 3));
+  });
+
+  it("puts the caret after a removed block in text the user can edit, never inside another unknown block", () => {
+    const ahead: Block = { id: "a", type: "callout_v9", children: [p("ap", "x")] };
+    const embed: Block = { id: "e", type: "embed_v9" };
+    const back = editorOf([ahead, embed, p("p2", "two")], at("p2", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["e"] });
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual(at("p2", 0));
+    expect(codeOfRun(back.run("insertText", { text: "!" }))).toBe("ok");
+
+    const behind: Block = { id: "b", type: "callout_v9", children: [p("bp", "y")] };
+    const forward = editorOf([p("p1", "one"), { id: "e", type: "embed_v9" }, behind], at("p1", 3));
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.selection).toEqual(at("p1", 3));
+
+    // Backspace with only unknown content after the removed block: back to the editable text before it.
+    const tail = editorOf([p("p1", "one"), { id: "e", type: "embed_v9" }, structuredClone(behind)], { kind: "blocks", blockIds: ["e"] });
+    expect(codeOfRun(tail.run("deleteBackward"))).toBe("ok");
+    expect(tail.selection).toEqual(at("p1", 3));
+
+    // deleteSelection of a selected block skips text inside unknown blocks too.
+    const plain = editorOf([structuredClone(ahead), { id: "e", type: "embed_v9" }, p("p2", "two")], { kind: "blocks", blockIds: ["e"] });
+    expect(codeOfRun(plain.run("deleteSelection"))).toBe("ok");
+    expect(plain.selection).toEqual(at("p2", 0));
+  });
+
+  it("Delete at the end of the block before it selects it whole, a second Delete removes it, undo brings it back unchanged", () => {
+    const blocks = [p("p1", "one"), unknownBlock(), p("p2", "two")];
+    const editor = editorOf(blocks, at("p1", 3));
+    expect(codeOfRun(editor.run("deleteForward"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks });
+    expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+    expect(codeOfRun(editor.run("deleteForward"))).toBe("ok");
+    expect(editor.doc.blocks.map((b) => b.id)).toEqual(["p1", "p2"]);
+    expect(editor.selection).toEqual(at("p1", 3));
+    expect(codeOfRun(editor.run("undo"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks });
+  });
+
+  it("joinBackward and joinForward select it too", () => {
+    const blocks = [p("p1", "one"), unknownBlock(), p("p2", "two")];
+    const back = editorOf(blocks, at("p2", 0));
+    expect(codeOfRun(back.run("joinBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+    const forward = editorOf(blocks, at("p1", 3));
+    expect(codeOfRun(forward.run("joinForward"))).toBe("ok");
+    expect(forward.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+  });
+
+  it("selects the outermost unknown block when unknown blocks are nested", () => {
+    const outer: Block = { id: "o", type: "panel_v9", children: [{ id: "i", type: "callout_v9", children: [p("ip", "deep")] }] };
+    const back = editorOf([p("p1", "one"), outer, p("p2", "two")], at("p2", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["o"] });
+    const forward = editorOf([p("p1", "one"), structuredClone(outer), p("p2", "two")], at("p1", 3));
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.selection).toEqual({ kind: "blocks", blockIds: ["o"] });
+  });
+
+  it("selects an unknown block with nothing inside", () => {
+    const empty: Block = { id: "e", type: "embed_v9", attrs: { src: "x" } };
+    const back = editorOf([p("p1", "one"), empty, p("p2", "two")], at("p2", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["e"] });
+  });
+
+  it("selects an unknown block that holds text of its own", () => {
+    const textual: Block = { id: "f", type: "future_text", content: [{ text: "hi" }] };
+    const back = editorOf([p("p1", "one"), textual, p("p2", "two")], at("p2", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["f"] });
+    const forward = editorOf([p("p1", "one"), structuredClone(textual), p("p2", "two")], at("p1", 3));
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.selection).toEqual({ kind: "blocks", blockIds: ["f"] });
+  });
+
+  it("works inside list items and containers", () => {
+    // Inside one list item: the caret block follows the unknown block.
+    const item = (id: string, children: Block[]): Block => ({ id, type: "list_item", children });
+    const inItem = [{ id: "l", type: "bullet_list", children: [item("li", [unknownBlock(), p("lp", "two")])] }];
+    const back = editorOf(structuredClone(inItem), at("lp", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.doc.blocks).toEqual([{ id: "l", type: "bullet_list", children: [item("li", [p("lp", "two")])] }]);
+    expect(codeOfRun(back.run("undo"))).toBe("ok");
+    expect(back.doc.blocks).toEqual(inItem);
+
+    // The unknown block ends the list before the caret block.
+    const listBefore = [{ id: "l", type: "bullet_list", children: [item("li", [p("lp", "one"), unknownBlock()])] }, p("p2", "two")];
+    const afterList = editorOf(structuredClone(listBefore), at("p2", 0));
+    expect(codeOfRun(afterList.run("deleteBackward"))).toBe("ok");
+    expect(afterList.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+
+    // Delete at the end of an item's last block, the next item starts with the unknown block.
+    const nextItem = [{ id: "l", type: "bullet_list", children: [item("li1", [p("lp", "one")]), item("li2", [unknownBlock(), p("lq", "x")])] }];
+    const forward = editorOf(structuredClone(nextItem), at("lp", 3));
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.doc.blocks).toEqual([{ id: "l", type: "bullet_list", children: [item("li1", [p("lp", "one")]), item("li2", [p("lq", "x")])] }]);
+    expect(codeOfRun(forward.run("undo"))).toBe("ok");
+    expect(forward.doc.blocks).toEqual(nextItem);
+
+    // Delete at the end of the block before a blockquote that starts with the unknown block.
+    const quote = [p("p1", "one"), { id: "q", type: "blockquote", children: [unknownBlock(), p("qp", "q")] }];
+    const intoQuote = editorOf(structuredClone(quote), at("p1", 3));
+    expect(codeOfRun(intoQuote.run("deleteForward"))).toBe("ok");
+    expect(intoQuote.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+  });
+
+  it("leaves atom blocks removed in one step", () => {
+    const rule: Block = { id: "hr", type: "horizontal_rule" };
+    const back = editorOf([p("p1", "one"), rule, p("p2", "two")], at("p2", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.doc.blocks.map((b) => b.id)).toEqual(["p1", "p2"]);
   });
 });
