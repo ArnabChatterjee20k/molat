@@ -337,8 +337,8 @@ export class MolatSlashMenu extends EditorElement {
     const data = (event as ClipboardEvent).clipboardData;
     const controller = this.controller;
     const surface = this.#pasteTarget;
-    if (!this.#assets || !controller || !data || !surface || this.#isComposing) return;
-    if (isInsideField(event.target, surface)) return;
+    if (!this.#assets || !controller || !data || !surface || this.#isComposing || isViewComposing(surface)) return;
+    if (isPasteForOtherElement(event, surface)) return;
     const file = [...(data.files ?? [])].find((candidate) => candidate.type.startsWith("image/"));
     // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.
     if (!file || data.getData("text/plain")) return;
@@ -456,10 +456,23 @@ function imageSource(typed: string): string {
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
 }
 
-/** Whether a paste came from a form field or editable element inside the surface, which takes the paste itself. */
-function isInsideField(target: EventTarget | null, surface: HTMLElement): boolean {
-  for (let node = target instanceof Element ? target : null; node && node !== surface; node = node.parentElement) {
-    if (node.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
+/** Whether the editor's view is composing: it knows in EditContext mode too, where there are no composition events. */
+function isViewComposing(surface: HTMLElement): boolean {
+  const editor = surface.closest("molat-editor") as (HTMLElement & { view?: { isComposing?: boolean } | null }) | null;
+  return editor?.view?.isComposing === true;
+}
+
+/**
+ * Whether a paste came from something inside the surface that takes it itself: a form field, or the
+ * element of a custom atom block (a field in its shadow root counts, so this reads the whole event path).
+ * The same rule as the view's, which leaves these pastes alone.
+ */
+function isPasteForOtherElement(event: Event, surface: HTMLElement): boolean {
+  for (const target of event.composedPath()) {
+    if (target === surface) return false;
+    if (!(target instanceof Element)) continue;
+    if (target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
+    if (target.hasAttribute("data-block-id") && target.localName.includes("-") && target.getAttribute("contenteditable") === "false") return true;
   }
   return false;
 }
