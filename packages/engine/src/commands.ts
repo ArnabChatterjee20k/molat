@@ -45,6 +45,12 @@ export interface CommandArgs {
   deleteRow: TableCommandArgs;
   deleteColumn: TableCommandArgs;
   deleteTable: TableCommandArgs;
+  mergeCells: { readonly cellIds?: readonly BlockId[] } | undefined;
+  splitCell: TableCommandArgs;
+  toggleHeaderRow: TableCommandArgs;
+  toggleHeaderColumn: TableCommandArgs;
+  setColumnWidth: { readonly width: number | null; readonly cellId?: BlockId };
+  toggleCaption: TableCommandArgs;
   undo: undefined;
   redo: undefined;
 }

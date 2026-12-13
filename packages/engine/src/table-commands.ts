@@ -323,6 +323,155 @@ export function insertTableCommand(d: Draft, args: Record<string, unknown>, poin
   caretIn(d, tableRows[0]!.children![0]);
 }
 
+// Cell commands: merge and split cells, header rows and columns, column widths, the caption.
+
+/** The cells a merge covers: `args.cellIds`, else the selected cells, or the cells at both ends of a text selection. */
+function selectedCells(d: Draft, args: Record<string, unknown>): { tableId: BlockId; cellIds: BlockId[] } {
+  let starts: BlockId[];
+  if (args.cellIds !== undefined) {
+    if (!Array.isArray(args.cellIds) || !args.cellIds.every((id) => typeof id === "string")) {
+      return badArgs("mergeCells", "cellIds must be a list of block ids.", "Pass the ids of the cells to merge, or leave it out to use the selection.");
+    }
+    starts = args.cellIds as BlockId[];
+    for (const id of starts) if (!blockOf(view(d), id)) return abort("block_not_found", `No block with id "${id}".`);
+  } else {
+    const selection = d.selection;
+    if (!selection) return notApplicable("Nothing is selected.");
+    starts = selection.kind === "blocks" ? [...selection.blockIds] : [selection.anchor.blockId, selection.head.blockId];
+  }
+  let tableId: BlockId | null = null;
+  const cellIds: BlockId[] = [];
+  for (const start of starts) {
+    const target = targetCell(d, "mergeCells", { cellId: start });
+    if (tableId !== null && target.tableId !== tableId) return notApplicable("The cells are in different tables.");
+    tableId = target.tableId;
+    if (!cellIds.includes(target.cellId)) cellIds.push(target.cellId);
+  }
+  if (tableId === null) return notApplicable("No cells are selected.");
+  return { tableId, cellIds };
+}
+
+/** Removes rows left without children; cells spanning across them get shorter. False when every row is empty. */
+function dropEmptyRows(d: Draft, rows: readonly Block[], cells: readonly { readonly id: BlockId; readonly row: number; readonly rowspan: number }[]): boolean {
+  const isEmpty = rows.map((row) => block(d, row.id).children!.length === 0);
+  if (isEmpty.every(Boolean)) return false;
+  for (const cell of cells) {
+    if (!blockOf(view(d), cell.id)) continue;
+    let lost = 0;
+    for (let r = cell.row + 1; r < cell.row + cell.rowspan; r++) if (isEmpty[r]) lost++;
+    if (lost > 0) patchAttrs(d, cell.id, { rowspan: cell.rowspan - lost }, spanDefaults);
+  }
+  rows.forEach((row, r) => {
+    if (isEmpty[r]) step(d, { type: "remove_block", blockId: row.id });
+  });
+  return true;
+}
+
+/**
+ * Merges the smallest rectangle holding the selected cells (grown until no cell sticks out of it)
+ * into its first cell. Content of the other cells moves into it, in reading order.
+ */
+function mergeCellsCommand(d: Draft, args: Record<string, unknown>): void {
+  const { tableId, cellIds } = selectedCells(d, args);
+  const grid = anchoredGrid(d, tableId);
+  const picked = cellIds.map((id) => shownCell(grid, id));
+  let top = Math.min(...picked.map((cell) => cell.row));
+  let left = Math.min(...picked.map((cell) => cell.column));
+  let bottom = Math.max(...picked.map((cell) => cell.row + cell.rowspan - 1));
+  let right = Math.max(...picked.map((cell) => cell.column + cell.colspan - 1));
+  for (let isGrowing = true; isGrowing; ) {
+    isGrowing = false;
+    for (let r = top; r <= bottom; r++) {
+      for (let c = left; c <= right; c++) {
+        const cell = grid.cellAt(r, c);
+        if (!cell) continue;
+        const [t, l, b, rt] = [Math.min(top, cell.row), Math.min(left, cell.column), Math.max(bottom, cell.row + cell.rowspan - 1), Math.max(right, cell.column + cell.colspan - 1)];
+        if (t !== top || l !== left || b !== bottom || rt !== right) {
+          [top, left, bottom, right] = [t, l, b, rt];
+          isGrowing = true;
+        }
+      }
+    }
+  }
+  const covered = grid.cells.filter((cell) => cell.row >= top && cell.row <= bottom && cell.column >= left && cell.column <= right);
+  if (covered.length < 2) return notApplicable("Select at least two cells to merge.");
+  const merged = covered[0]!;
+  const mergedId = merged.block.id;
+  if (merged.row !== top) step(d, { type: "move_block", blockId: mergedId, parentId: grid.rows[top]!.id, index: cellIndex(d, grid, grid.rows[top]!.id, left) });
+  const rowspan = bottom - top + 1;
+  patchAttrs(d, mergedId, { column: grid.columns[left]!.id, colspan: right - left + 1, rowspan }, spanDefaults);
+  for (const other of covered.slice(1)) {
+    const cell = block(d, other.block.id);
+    if (!isEmptyCell(cell)) {
+      const at = block(d, mergedId).children!.length;
+      cell.children!.forEach((child, i) => step(d, { type: "move_block", blockId: child.id, parentId: mergedId, index: at + i }));
+    }
+    step(d, { type: "remove_block", blockId: cell.id });
+  }
+  const spans = grid.cells.map((cell) => (cell === merged ? { id: mergedId, row: top, rowspan } : { id: cell.block.id, row: cell.row, rowspan: cell.rowspan }));
+  dropEmptyRows(d, grid.rows, spans);
+  caretIn(d, block(d, mergedId));
+}
+
+/** Splits a merged cell back into one cell per slot; the new cells are empty. */
+function splitCellCommand(d: Draft, args: Record<string, unknown>): void {
+  const target = targetCell(d, "splitCell", args);
+  const grid = anchoredGrid(d, target.tableId);
+  const placed = shownCell(grid, target.cellId);
+  if (placed.colspan === 1 && placed.rowspan === 1) return notApplicable("The cell is not merged.");
+  patchAttrs(d, placed.block.id, { colspan: 1, rowspan: 1 }, spanDefaults);
+  const newId = idSource(d);
+  for (let r = placed.row; r < placed.row + placed.rowspan; r++) {
+    const rowId = grid.rows[r]!.id;
+    for (let c = placed.column; c < placed.column + placed.colspan; c++) {
+      if (r === placed.row && c === placed.column) continue;
+      step(d, { type: "insert_block", parentId: rowId, index: cellIndex(d, grid, rowId, c), block: emptyCell(d, newId, grid.columns[c]!.id) });
+    }
+  }
+}
+
+function toggleHeader(d: Draft, args: Record<string, unknown>, of: "row" | "column"): void {
+  const target = targetCell(d, of === "row" ? "toggleHeaderRow" : "toggleHeaderColumn", args);
+  const grid = anchoredGrid(d, target.tableId);
+  const placed = shownCell(grid, target.cellId);
+  const owner = of === "row" ? grid.rows[placed.row]! : grid.columns[placed.column]!;
+  patchAttrs(d, owner.id, { header: !isHeader(owner) }, { header: false });
+}
+
+/** Most pixels `setColumnWidth` accepts. */
+export const MAX_COLUMN_WIDTH = 100_000;
+
+/** Sets the width, in pixels (null: automatic), of the column the cell starts in. */
+function setColumnWidthCommand(d: Draft, args: Record<string, unknown>): void {
+  const width = args.width;
+  if (width !== null && (typeof width !== "number" || !Number.isFinite(width) || width <= 0 || width > MAX_COLUMN_WIDTH)) {
+    return badArgs("setColumnWidth", `width must be a number of pixels from 1 to ${MAX_COLUMN_WIDTH}, or null.`, "Pass { width: 120 }, or { width: null } for automatic.");
+  }
+  const target = targetCell(d, "setColumnWidth", args);
+  const grid = anchoredGrid(d, target.tableId);
+  const placed = shownCell(grid, target.cellId);
+  patchAttrs(d, grid.columns[placed.column]!.id, { width }, { width: null });
+}
+
+/** Adds an empty caption and puts the caret in it, or removes the caption. */
+function toggleCaptionCommand(d: Draft, args: Record<string, unknown>): void {
+  for (let id = startBlock(d, "toggleCaption", args); id !== null; id = parentOf(d, id)) {
+    if (block(d, id).type !== "table") continue;
+    const grid = gridOf(d, id);
+    if (grid.caption) {
+      const isCaretInCaption = d.selection?.kind === "text" && (d.selection.head.blockId === grid.caption.id || d.selection.anchor.blockId === grid.caption.id);
+      step(d, { type: "remove_block", blockId: grid.caption.id });
+      if (isCaretInCaption) caretIn(d, grid.cells[0]?.block);
+      return;
+    }
+    const captionId = idSource(d)();
+    step(d, { type: "insert_block", parentId: id, index: 0, block: { id: captionId, type: "table_caption", content: [] } });
+    d.selection = caret({ blockId: captionId, offset: 0 });
+    return;
+  }
+  return notApplicable("The selection is not in a table.", "Put the caret in a table, or pass cellId.");
+}
+
 /** Bodies of the table commands, by command name. */
 export const tableCommands = {
   insertRowBefore: (d: Draft, args: Record<string, unknown>) => insertRow(d, args, "before"),
@@ -332,6 +481,12 @@ export const tableCommands = {
   deleteRow: deleteRowCommand,
   deleteColumn: deleteColumnCommand,
   deleteTable: deleteTableCommand,
+  mergeCells: mergeCellsCommand,
+  splitCell: splitCellCommand,
+  toggleHeaderRow: (d: Draft, args: Record<string, unknown>) => toggleHeader(d, args, "row"),
+  toggleHeaderColumn: (d: Draft, args: Record<string, unknown>) => toggleHeader(d, args, "column"),
+  setColumnWidth: setColumnWidthCommand,
+  toggleCaption: toggleCaptionCommand,
 };
 
 // Repair. Concurrent edits can leave orphans (cells of a deleted column), overlaps (a cell inserted
@@ -384,17 +539,9 @@ function repairTable(d: Draft, tableId: BlockId): void {
     }
     step(d, { type: "remove_block", blockId: cell.id });
   }
-  // Rows left without cells go; cells spanning across them get shorter.
-  const emptyRows = grid.rows.map((row) => block(d, row.id).children!.length === 0);
-  if (emptyRows.every(Boolean) || grid.columnCount === 0) return removeTable(d, tableId, false);
-  for (const cell of grid.cells) {
-    let lost = 0;
-    for (let r = cell.row + 1; r < cell.row + cell.rowspan; r++) if (emptyRows[r]) lost++;
-    if (lost > 0) patchAttrs(d, cell.block.id, { rowspan: cell.rowspan - lost }, spanDefaults);
+  if (grid.columnCount === 0 || !dropEmptyRows(d, grid.rows, grid.cells.map((cell) => ({ id: cell.block.id, row: cell.row, rowspan: cell.rowspan })))) {
+    return removeTable(d, tableId, false);
   }
-  grid.rows.forEach((row, r) => {
-    if (emptyRows[r]) step(d, { type: "remove_block", blockId: row.id });
-  });
 }
 
 const repairActor: Actor = { kind: "system", id: "table-repair" };
