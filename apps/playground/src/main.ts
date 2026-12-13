@@ -1,5 +1,6 @@
 // The demo: two <molat-editor> panes on the real engine, each with its own Y.Doc, kept in step
 // by passing every Yjs update straight to the other copy (what a server would relay).
+import "./register-service-worker.ts";
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
@@ -17,6 +18,12 @@ declare global {
     /** Each pane's editor, for e2e tests and poking in the console. */
     molatDemo: { a: Editor; b: Editor };
   }
+}
+
+// The link to Molat Writer. A static build serves the writer next to the playground (../writer/); `npm run dev` serves it on its own port.
+if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+  const liveDemo = document.getElementById("live-demo") as HTMLAnchorElement | null;
+  if (liveDemo) liveDemo.href = `${location.protocol}//${location.hostname}:5198/`;
 }
 
 const welcome: Doc = {
