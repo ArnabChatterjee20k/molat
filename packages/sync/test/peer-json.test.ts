@@ -771,6 +771,44 @@ describe("updates with a delete set that would stay pending", () => {
     expect(room.getMap("m").toJSON()).toEqual({ a: 1 });
   });
 
+  /** A v1 update with no structs and one delete range, written by hand. */
+  const rangeOnly = (client: number, clock: number, len: number): Uint8Array => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0); // clients with structs
+    encoding.writeVarUint(encoder, 1); // clients in the delete set
+    encoding.writeVarUint(encoder, client);
+    encoding.writeVarUint(encoder, 1); // ranges
+    encoding.writeVarUint(encoder, clock);
+    encoding.writeVarUint(encoder, len);
+    return encoding.toUint8Array(encoder);
+  };
+
+  it("a zero-length delete range for an unknown client is refused, and the room still applies later updates", () => {
+    const update = rangeOnly(99, 0, 0);
+    expect(() => Y.applyUpdate(new Y.Doc(), update)).toThrow();
+    const room = new Y.Doc();
+    expect(isSafePeerUpdate(update, { doc: room })).toBe(false);
+    const peer = new Y.Doc();
+    peer.clientID = 5;
+    peer.getMap("m").set("a", 1);
+    expect(relay(room, Y.encodeStateAsUpdate(peer))).toBe(true);
+    expect(room.getMap("m").toJSON()).toEqual({ a: 1 });
+  });
+
+  it("a zero-length delete range for a known client at its current clock is refused", () => {
+    const room = new Y.Doc();
+    const peer = new Y.Doc();
+    peer.clientID = 12;
+    peer.getMap("m").set("a", 1);
+    Y.applyUpdate(room, Y.encodeStateAsUpdate(peer));
+    const state = Y.getState(room.store, 12);
+    expect(state).toBe(1);
+    const update = rangeOnly(12, state, 0);
+    expect(() => Y.applyUpdate(new Y.Doc(), update)).toThrow();
+    expect(relay(room, update)).toBe(false);
+    expect(isSafePeerUpdate(rangeOnly(12, 0, 0), { doc: room })).toBe(false);
+  });
+
   it("an honest delete of a known clock, or of one written in the same update, passes", () => {
     const room = new Y.Doc();
     const peer = new Y.Doc();
