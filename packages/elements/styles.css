@@ -48,12 +48,9 @@ molat-toolbar,
 molat-bubble-menu,
 molat-link-popover,
 molat-slash-menu,
-<<<<<<< HEAD
-molat-suggestion-card {
-=======
+molat-suggestion-card,
 molat-table-menu,
 molat-table-picker {
->>>>>>> origin/main
   display: contents;
 }
 
@@ -142,13 +139,11 @@ molat-toolbar .molat-bar {
   .molat-button[data-pressed]:hover {
     background: var(--molat-pressed);
   }
-<<<<<<< HEAD
   .molat-suggestions-show:hover {
     background: var(--molat-hover);
-=======
+  }
   .molat-column-handle:hover::after {
     opacity: 1;
->>>>>>> origin/main
   }
 }
 
@@ -1102,11 +1097,8 @@ molat-editor figure img {
   .molat-slash-prompt-content[data-image]:is([data-starting-style], [data-ending-style]),
   .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
   .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
-<<<<<<< HEAD
   .molat-suggestion-card-content:is([data-starting-style], [data-ending-style]),
-=======
   .molat-table-picker-content:is([data-starting-style], [data-ending-style]),
->>>>>>> origin/main
   .molat-menu:is([data-starting-style], [data-ending-style]),
   [data-slot="tooltip-content"][data-tooltip-for]:is([data-starting-style], [data-ending-style]) {
     transform: none;

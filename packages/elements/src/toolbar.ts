@@ -23,12 +23,9 @@ import {
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
-<<<<<<< HEAD
 import { suggestionShortcuts } from "./suggestion-shortcuts.ts";
-=======
 import type { MolatTablePicker } from "./table-picker.ts";
 import "./table-picker.ts";
->>>>>>> origin/main
 
 const containerIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
@@ -110,16 +107,13 @@ export class MolatToolbar extends EditorElement {
         ${containerToggles}
         <ui-toolbar-separator></ui-toolbar-separator>
         ${linkButtonHtml(tooltipId)}
-<<<<<<< HEAD
+        <molat-table-picker></molat-table-picker>
         <ui-toolbar-separator></ui-toolbar-separator>
         ${withTooltip(
           tooltipId,
           "suggest",
           `<ui-toggle data-suggesting><button type="button" class="molat-button" aria-label="${suggestHint.label}"${keyshortcutsAttribute(suggestHint)}>${icons.suggest}</button></ui-toggle>`,
         )}
-=======
-        <molat-table-picker></molat-table-picker>
->>>>>>> origin/main
       </ui-toolbar>
       ${tooltipHtml(tooltipId)}
     `);
