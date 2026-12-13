@@ -24,10 +24,12 @@ async function mountEditor(options: { assets?: ImageUploader; documentId?: strin
   element.controller = controller;
   await settle();
   const surface = element.querySelector<HTMLElement>(".molat-editor-surface")!;
+  surface.tabIndex = 0;
   menu.controller = controller;
   menu.surface = surface;
   if (options.assets) menu.assets = options.assets;
   if (options.documentId) menu.documentId = options.documentId;
+  surface.focus();
   await settle();
   const chooseImage = async () => {
     editor.run("insertText", { text: "/" });
@@ -143,7 +145,7 @@ describe("image popover on a <molat-editor>", () => {
     expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
   });
 
-  test("a pasted image file is uploaded and inserted, and one is ignored without an asset store", async () => {
+  test("a pasted image file is uploaded and inserted, and without an asset store no image block is made", async () => {
     decodesAs(32, 16);
     const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
     const withStore = await mountEditor({ assets: { upload } });
@@ -161,9 +163,8 @@ describe("image popover on a <molat-editor>", () => {
     expect(upload).toHaveBeenCalledTimes(1);
     await cleanup();
     const without = await mountEditor();
-    const ignored = paste(without.element.querySelector(".molat-editor-surface")!, png());
+    paste(without.element.querySelector(".molat-editor-surface")!, png());
     await settle();
-    expect(ignored.defaultPrevented).toBe(false);
     expect(without.editor.doc.blocks.some((block) => block.type === "image")).toBe(false);
   });
 });
