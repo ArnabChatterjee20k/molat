@@ -105,8 +105,9 @@ Both are plain properties (set again, or `null`, at any time). Setting `assets` 
 - `POST /assets/<documentId>` with `Authorization: Bearer <token>` and the image bytes as the body. The token needs `edit` access to the document. Answers `201 {"url": "/assets/<documentId>/<name>"}`; the store returns that address made absolute on the server's origin.
 - `GET /assets/<documentId>/<name>` serves it back. An `<img>` can't send a token, so the 128-bit random `<name>` is what grants reading: treat the address as a secret link. The response carries `Content-Type` from the bytes sniffed at upload, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline; filename="<name>"` and a sandboxing `Content-Security-Policy`.
 - Only PNG, JPEG, GIF, WebP and AVIF are taken, checked by their first bytes (`415` otherwise; SVG is refused). The name and content type the client gives are ignored.
+- The size the file's header claims must be readable (`415` for a damaged or cut-short file) and stay within 16,384 pixels a side and 40 million pixels in all (`413`).
 - The size cap is `MOLAT_ASSETS_MAX_BYTES` (default 10 MiB). A declared length over it is refused with `413` before any of the body is read, and a body that grows past it is cut off. A body that takes longer than 30 s is refused with `408`.
-- Uploads are limited per actor (`429`) and in number at once (`503`). Images are stored in the server's S3 bucket under `assets/`. `MOLAT_ASSETS=off` removes both routes. Embedding the server yourself, pass `assets: { storage }` to `createCollabServer`.
+- Uploads are limited per actor (`429`), in number at once per actor (`429`, default 2) and in all (`503`). A refused upload closes its connection, and storing an image that takes longer than 30 s is refused with `504` and frees its slot. `GET` streams the image from the bucket and `HEAD` reads no content. Images are stored in the server's S3 bucket under `assets/`. `MOLAT_ASSETS=off` removes both routes. Embedding the server yourself, pass `assets: { storage }` to `createCollabServer`.
 - Serve the server from an origin of its own, not your app's.
 
 ## UnfurlService

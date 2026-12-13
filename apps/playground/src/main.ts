@@ -20,6 +20,12 @@ declare global {
   }
 }
 
+// The link to Molat Writer. A static build serves the writer next to the playground (../writer/); `npm run dev` serves it on its own port.
+if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+  const liveDemo = document.getElementById("live-demo") as HTMLAnchorElement | null;
+  if (liveDemo) liveDemo.href = `${location.protocol}//${location.hostname}:5198/`;
+}
+
 const welcome: Doc = {
   blocks: [
     { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Welcome to Molat" }] },

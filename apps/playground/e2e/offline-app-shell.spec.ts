@@ -18,7 +18,9 @@ test("a cold reload with no network opens and edits a document stored by @molat/
   // Closing the provider waits for its last write to the local copy.
   await page.evaluate(() => window.molatOffline.provider.destroy());
 
-  await page.reload();
+  const reloaded = await page.reload();
+  // The page came from the worker's cache, not from the browser's own.
+  expect(reloaded?.fromServiceWorker()).toBe(true);
   await page.waitForFunction(() => !!window.molatOffline);
   expect(await page.evaluate(() => window.molatOffline.text())).toBe("Offline note edited");
 
@@ -46,4 +48,22 @@ test("the cache holds only built files, never API responses", async ({ page }) =
   expect(cached.paths).toContain("/offline.html");
   expect(cached.paths.some((path) => path.startsWith("/assets/"))).toBe(true);
   expect(cached.paths.filter((path) => /collab|unfurl|image/.test(path))).toEqual([]);
+});
+
+test("a fetched HTML page is not written to the cache", async ({ page }) => {
+  await page.goto("/offline.html");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+
+  // Replace the copy saved at install with a marker, then load the page again through the worker.
+  const stored = await page.evaluate(async () => {
+    const [name] = await caches.keys();
+    const cache = await caches.open(name!);
+    const key = new URL("/offline.html", location.href).href;
+    await cache.put(key, new Response("marker", { headers: { "content-type": "text/html" } }));
+    const response = await fetch("/offline.html");
+    await response.text();
+    return (await (await cache.match(key))!.text());
+  });
+  expect(stored).toBe("marker");
 });

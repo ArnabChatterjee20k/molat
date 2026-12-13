@@ -10,12 +10,13 @@ import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { applyCheckEdits, checkKinds, checkLimits, kindLabels, parseCheckResult, type CheckKind } from "./check-result.ts";
 import { startSuggestedReplacement } from "./replace-stream.ts";
 import { truncateUnits } from "./plain-text.ts";
+import { learnSkill } from "./brand-voice.ts";
 import { messageForFailure } from "./run-message.ts";
 import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
 import type { Skill } from "./skill.ts";
 import { createStubModel } from "./stub-model.ts";
-import { collectAnswer, createProviderModel, providerChoices, type ProviderChoice, type WriterCommand, type WriterModel } from "./writer-model.ts";
+import { collectAnswer, createProviderModel, providerChoices, type ProviderChoice, type WriterCommand, type WriterModel, type WriterTask } from "./writer-model.ts";
 
 declare global {
   interface Window {
@@ -38,6 +39,7 @@ const you: Actor = { kind: "user", id: "you" };
 const documentId = "molat-writer";
 const params = new URLSearchParams(location.search);
 const input = (params.get("input") as InputMode | null) ?? "auto";
+const tryItBrief = "A launch post for the offline-sync feature, 600 words, for developers";
 /** The most Markdown one check sends to a model. */
 const MAX_CHECK_MARKDOWN = 100_000;
 
@@ -94,9 +96,9 @@ function stubDelay(): number {
 /** A model a test put in place with `useModel`. */
 let testModel: WriterModel | null = null;
 
-function chooseModel(): WriterModel {
+function chooseModel(isDemoOnly = false): WriterModel {
   if (testModel) return testModel;
-  if (params.get("model") === "stub" || apiKey === "") return createStubModel({ pieceDelayMs: stubDelay() });
+  if (isDemoOnly || params.get("model") === "stub" || apiKey === "") return createStubModel({ pieceDelayMs: stubDelay() });
   return createProviderModel(providerField.value as ProviderChoice, apiKey, modelField.value.trim());
 }
 
@@ -131,7 +133,7 @@ let active: ActiveRun | null = null;
 const agentButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-agent]")];
 
 const skills = createSkillShelf();
-mountSkillPicker(skills);
+mountSkillPicker(skills, { learn: (sample, signal) => learnSkill(chooseModel(), sample, signal) });
 /** " Skills on: A, B." while skills are on, else nothing. */
 const skillNote = (on: readonly Skill[]): string => (on.length === 0 ? "" : ` Skills on: ${on.map((skill) => skill.name).join(", ")}.`);
 const removePartialButton = byId<HTMLButtonElement>("remove-partial");
@@ -186,8 +188,7 @@ function agentActor(model: WriterModel): Actor {
 
 // ---- Draft from a brief, and continue or expand: whole blocks streamed into the document.
 
-async function streamBlocks(label: string, task: Parameters<WriterModel["run"]>[0], at: StreamPlace, mode: "direct" | "suggested"): Promise<void> {
-  const model = chooseModel();
+async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "learn" }>, at: StreamPlace, mode: "direct" | "suggested", model: WriterModel = chooseModel()): Promise<void> {
   const actor = agentActor(model);
   const on = skills.active();
   const started = startStreamSession({ controller: editor, schema: editor.schema.spec, at, ...(mode === "direct" ? { actor } : { asSuggestion: { author: actor } }) });
@@ -406,6 +407,12 @@ kindsList.addEventListener("click", (event) => {
 // ---- Buttons and keys.
 
 byId("draft").addEventListener("click", draftFromBrief);
+// The first action for a visitor: the demo brief, written by the demo model whatever key is set. The button stays enabled (a disabled one drops keyboard focus); a press while the agent works does nothing.
+byId("try-it").addEventListener("click", () => {
+  if (active) return;
+  const first = editor.doc.blocks[0];
+  void streamBlocks("Drafting with the demo model…", { kind: "draft", brief: tryItBrief }, first ? { after: first.id } : "caret", "direct", chooseModel(true));
+});
 briefField.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !active) {
     event.preventDefault();
