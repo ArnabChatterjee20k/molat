@@ -246,44 +246,76 @@ export class Room {
       if (classifyPeerUpdate(stored.snapshot, check) === "refuse") overLimits.push("snapshot");
       Y.applyUpdate(doc, stored.snapshot);
     }
-    stored.updates.forEach((update, index) => {
-      if (classifyPeerUpdate(update, check) === "refuse") overLimits.push(`row ${index}`);
-      Y.applyUpdate(doc, update);
-    });
+    const refusedRows: { id: string; reason: string }[] = [];
+    const dropRow = (rowId: string | undefined, reason: string): void => {
+      if (rowId === undefined) return;
+      unsettled.dropped.push(rowId);
+      refusedRows.push({ id: rowId, reason });
+    };
+    // A waiting row is applied under the same two limits as a live update: the document's size limit, and Yjs throwing.
+    const applyWaiting = (update: Uint8Array): "applied" | "too-large" | "failed" => {
+      const max = options.maxDocumentBytes;
+      if (max !== undefined && Y.encodeStateAsUpdate(doc).byteLength + update.byteLength > max) return "too-large";
+      try {
+        Y.applyUpdate(doc, update);
+        return "applied";
+      } catch {
+        return "failed";
+      }
+    };
     const drain = (advanced: Iterable<number>): void =>
       waiting.drain(
         doc,
         advanced,
         (entry) => {
-          Y.applyUpdate(doc, entry.update);
+          const outcome = applyWaiting(entry.update);
+          if (outcome !== "applied") {
+            dropRow(entry.rowId, outcome);
+            return false;
+          }
           if (entry.rowId !== undefined) unsettled.applied.push(entry.rowId);
           return true;
         },
-        (entry) => dropRow(entry.rowId),
+        (entry) => {
+          // Dropped after `apply` failed was reported above; the rest were refused when classified again.
+          if (!refusedRows.some((row) => row.id === entry.rowId)) dropRow(entry.rowId, "refused");
+        },
       );
-    const refusedRows: string[] = [];
-    const dropRow = (rowId: string | undefined): void => {
-      if (rowId === undefined) return;
-      unsettled.dropped.push(rowId);
-      refusedRows.push(rowId);
-    };
     let isOverBound = false;
-    for (const row of stored.waitingUpdates ?? []) {
-      const assessment = assessPeerUpdate(row.update, check);
-      if (assessment.verdict === "apply") {
-        Y.applyUpdate(doc, row.update);
-        unsettled.applied.push(row.id);
-        drain(assessment.clients);
-      } else if (assessment.verdict === "wait" && assessment.needs.size > 0) {
-        isOverBound ||= waiting.wouldOverflow(row.update.byteLength);
-        waiting.add(row.update, undefined, assessment.needs, row.id);
-      } else dropRow(row.id);
-    }
+    const waitingRows = stored.waitingUpdates ?? [];
+    let nextWaitingRow = 0;
+    // Rows replay in the order they were written: a waiting row is classified against the document as it was then, so
+    // an ordinary row stored after it, which may build on it, finds it applied.
+    const replayWaitingRows = (appliedBefore: number): void => {
+      for (; nextWaitingRow < waitingRows.length && waitingRows[nextWaitingRow]!.after <= appliedBefore; nextWaitingRow++) {
+        const row = waitingRows[nextWaitingRow]!;
+        const assessment = assessPeerUpdate(row.update, check);
+        if (assessment.verdict === "apply") {
+          const outcome = applyWaiting(row.update);
+          if (outcome !== "applied") dropRow(row.id, outcome);
+          else {
+            unsettled.applied.push(row.id);
+            drain(assessment.clients);
+          }
+        } else if (assessment.verdict === "wait" && assessment.needs.size > 0) {
+          isOverBound ||= waiting.wouldOverflow(row.update.byteLength);
+          waiting.add(row.update, undefined, assessment.needs, row.id);
+        } else dropRow(row.id, "refused");
+      }
+    };
+    stored.updates.forEach((update, index) => {
+      replayWaitingRows(index);
+      const assessment = assessPeerUpdate(update, check);
+      if (assessment.verdict === "refuse") overLimits.push(`row ${index}`);
+      Y.applyUpdate(doc, update);
+      if (waiting.size > 0) drain(assessment.clients);
+    });
+    replayWaitingRows(Number.POSITIVE_INFINITY);
     const room = new Room(documentId, doc, store, options, metrics, stored, waiting, unsettled);
     if (overLimits.length > 0) room.warnOverLimits(overLimits);
     if (refusedRows.length > 0) {
       for (let i = 0; i < refusedRows.length; i++) countRejection(metrics, "refused-waiting-row");
-      logEvent("warn", "stored-data.refused-waiting-row", { documentId, rowIds: refusedRows.slice(0, 20), rowCount: refusedRows.length });
+      logEvent("warn", "stored-data.refused-waiting-row", { documentId, rows: refusedRows.slice(0, 20), rowCount: refusedRows.length });
     }
     if (isOverBound) {
       // Rows this server stored are kept, not dropped, even past the bounds a live connection is held to.
@@ -375,10 +407,10 @@ export class Room {
   async flush(): Promise<void> {
     clearTimeout(this.flushTimer);
     this.flushTimer = undefined;
-    if (this.pendingUpdates.length === 0) {
-      await this.settleWaitingRows();
-      return this.storeQueue;
-    }
+    // Waiting rows whose update has been applied are settled before anything is appended after them: a row written now may
+    // build on that update, and a reader of the store must find the update applied by then, not still waiting.
+    await this.settleWaitingRows();
+    if (this.pendingUpdates.length === 0) return this.storeQueue;
     // A waiting update is written alone, as sent; the updates that were applied are merged into one row, up to the next one.
     const count = this.pendingUpdates[0]!.waiting !== undefined ? 1 : this.pendingUpdates.findIndex((pending, index) => index > 0 && pending.waiting !== undefined);
     const updates = this.pendingUpdates.splice(0, count === -1 ? this.pendingUpdates.length : count);

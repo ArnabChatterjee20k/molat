@@ -9,7 +9,7 @@ import {
 } from "@aws-sdk/client-s3";
 import type { Sql } from "postgres";
 import * as Y from "yjs";
-import type { DocumentStore, RestorePoint, StoredDocument } from "./document-store.ts";
+import type { DocumentStore, RestorePoint, StoredDocument, StoredWaitingUpdate } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 
 /** Object key of a document's snapshot. */
@@ -34,7 +34,12 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, re
       for (let attempt = 1; ; attempt++) {
         const { version, rows } = await readPointerAndRows(documentId);
         const updates = rows.filter((row) => !row.isWaiting).map((row) => row.payload);
-        const waitingUpdates = rows.filter((row) => row.isWaiting).map((row) => ({ id: row.id, update: row.payload }));
+        const waitingUpdates: StoredWaitingUpdate[] = [];
+        let appliedBefore = 0;
+        for (const row of rows) {
+          if (row.isWaiting) waitingUpdates.push({ id: row.id, update: row.payload, after: appliedBefore });
+          else appliedBefore += 1;
+        }
         if (version === null) return { snapshot: null, snapshotVersion: null, updates, waitingUpdates } satisfies StoredDocument;
         try {
           return { snapshot: await readSnapshot(documentId, version), snapshotVersion: version, updates, waitingUpdates } satisfies StoredDocument;

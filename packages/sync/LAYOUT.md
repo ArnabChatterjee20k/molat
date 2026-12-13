@@ -252,8 +252,9 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   whose neighbour has not arrived. Everything else that fails is `refuse`, including a Y type
   nested in another one, deep or oversized JSON, an empty range, a dependency circle and a skip. A
   relay keeps a `wait` update as bytes outside the Y.Doc (molat-server holds up to 256 updates or
-  2 MiB per room) and classifies it again after each update it applies, so Yjs never holds pending
-  structs for peer content. Linear in the update's size.
+  2 MiB per room) and classifies it again only once the document has reached what it misses
+  (`assessPeerUpdate` names each client and clock; an apply looks only at the clients it advanced),
+  so Yjs never holds pending structs for peer content. Linear in the update's size.
 
 - **Refusal means resync.** An update refused for a gap or a missing origin is usually an honest
   one that overtook an earlier update (a lost message, a reordered relay, a reconnect that raced

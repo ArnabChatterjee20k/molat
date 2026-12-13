@@ -301,7 +301,7 @@ describe("waiting rows that were not settled before a reload", () => {
   it("a waiting row that makes Yjs throw on load is dropped, its row deleted, and the room opens", async () => {
     const [first, second] = appends(["a", "b"]);
     const store = createMemoryStore();
-    store.documents.set("doc", { snapshot: first!, snapshotVersion: 1, updates: [], waitingUpdates: [{ id: "1", update: second! }] });
+    store.documents.set("doc", { snapshot: first!, snapshotVersion: 1, updates: [], waitingUpdates: [{ id: "1", update: second!, after: 0 }] });
     // The second update event of the load is the waiting row's apply (the first is the snapshot's).
     const prototype = Y.Doc.prototype as unknown as { emit(name: string, args: unknown[]): void };
     const original = prototype.emit;

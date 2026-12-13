@@ -203,7 +203,7 @@ describe("stored data over the peer limits", () => {
   it("stored waiting rows with an update ahead of the one it builds on reload to the full document, without a warning", async () => {
     const rows = threeEdits(4);
     const store = createMemoryStore();
-    const waitingUpdates = [rows[2]!, rows[0]!, rows[1]!].map((update, index) => ({ id: String(index + 1), update }));
+    const waitingUpdates = [rows[2]!, rows[0]!, rows[1]!].map((update, index) => ({ id: String(index + 1), update, after: 0 }));
     store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [], waitingUpdates });
     const metrics = createMetrics();
     const events = await errorEvents(async () => {
@@ -220,7 +220,7 @@ describe("stored data over the peer limits", () => {
   it("stored waiting rows that end with an update still waiting reload with nothing pending in Yjs, and the update completes when its missing part arrives", async () => {
     const [first, second, third] = threeEdits();
     const store = createMemoryStore();
-    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [], waitingUpdates: [{ id: "1", update: third! }, { id: "2", update: first! }] });
+    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [], waitingUpdates: [{ id: "1", update: third!, after: 0 }, { id: "2", update: first!, after: 0 }] });
     const room = await Room.load("doc", store, options, createMetrics());
     expect(room.doc.getText("t").toString()).toBe("aaaaa");
     expect(room.doc.store.pendingStructs).toBeNull();

@@ -10,6 +10,8 @@ export interface StoredWaitingUpdate {
   id: string;
   /** The update as the peer sent it, which nobody has checked as part of the document yet. */
   update: Uint8Array;
+  /** How many of `StoredDocument.updates` come before this row in the order rows were written. */
+  after: number;
 }
 
 /** A document as stored: the latest snapshot (if any) and the updates appended after it, oldest first. */

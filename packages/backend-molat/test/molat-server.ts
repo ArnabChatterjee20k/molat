@@ -45,7 +45,7 @@ export function createMemoryStore(): DocumentStore {
     async appendUpdate(documentId, update, options) {
       const stored = documents.get(documentId) ?? { snapshot: null, snapshotVersion: null, updates: [] };
       const id = String(nextRowId++);
-      if (options?.isWaiting) stored.waitingUpdates = [...(stored.waitingUpdates ?? []), { id, update }];
+      if (options?.isWaiting) stored.waitingUpdates = [...(stored.waitingUpdates ?? []), { id, update, after: stored.updates.length }];
       else stored.updates.push(update);
       documents.set(documentId, stored);
       return id;
@@ -56,7 +56,7 @@ export function createMemoryStore(): DocumentStore {
       if (stored?.snapshot && stored.snapshotVersion !== basedOnVersion) parts.push(stored.snapshot);
       const merged = parts.length === 1 ? state : Y.mergeUpdates(parts);
       const version = (stored?.snapshotVersion ?? 0) + 1;
-      documents.set(documentId, { snapshot: merged, snapshotVersion: version, updates: [], waitingUpdates: stored?.waitingUpdates ?? [] });
+      documents.set(documentId, { snapshot: merged, snapshotVersion: version, updates: [], waitingUpdates: (stored?.waitingUpdates ?? []).map((row) => ({ ...row, after: 0 })) });
       return { version, state: merged };
     },
     async settleWaitingUpdates(documentId, { applied, dropped }) {
