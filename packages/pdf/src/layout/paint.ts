@@ -7,17 +7,21 @@ export type Rgb = readonly [number, number, number];
 /** Where a link goes: a web address, or a block of this document. */
 export type LinkTarget = { readonly uri: string } | { readonly blockId: string };
 
+/** One step of a drawn outline, in points from the fragment's top left: move, line, cubic curve (two control points, then the end) or close. */
+export type ShapeStep = readonly ["m" | "l", number, number] | readonly ["c", number, number, number, number, number, number] | readonly ["h"];
+
 /**
  * One thing to paint. `y` and `baseline` count down from the top of the fragment it belongs to; `x` is from the page's
  * left edge. `isArtifact` marks decoration (backgrounds, rules, underlines) that the document's structure leaves out.
  */
 export type Paint =
-  | { readonly kind: "text"; readonly x: number; readonly baseline: number; readonly size: number; readonly choice: FaceChoice; readonly text: string; readonly color: Rgb; readonly isArtifact: boolean }
+  | { readonly kind: "text"; readonly x: number; readonly baseline: number; readonly size: number; readonly choice: FaceChoice; readonly text: string; readonly color: Rgb; readonly isArtifact: boolean; readonly isRotated?: boolean }
   | { readonly kind: "rect"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly color: Rgb; readonly isArtifact: boolean }
   | { readonly kind: "ellipse"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly color: Rgb; readonly isFilled: boolean; readonly isArtifact: boolean }
   | { readonly kind: "line"; readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number; readonly width: number; readonly color: Rgb; readonly isArtifact: boolean }
   | { readonly kind: "path"; readonly points: readonly (readonly [number, number])[]; readonly width: number; readonly color: Rgb; readonly isArtifact: boolean }
   | { readonly kind: "box"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly lineWidth: number; readonly color: Rgb; readonly isArtifact: boolean }
+  | { readonly kind: "shape"; readonly steps: readonly ShapeStep[]; readonly fill: Rgb | null; readonly stroke: Rgb | null; readonly lineWidth: number; readonly isRound: boolean; readonly isEvenOdd: boolean; readonly isArtifact: boolean }
   | { readonly kind: "image"; readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly image: number; readonly isArtifact: boolean };
 
 const hex = (value: string): Rgb => [

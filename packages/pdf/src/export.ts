@@ -178,6 +178,8 @@ export function checkSize(doc: Doc): void {
       length += lineCost;
       // An image's alt text is drawn in its placeholder and written as its /Alt.
       if (block.type === "image" && typeof block.attrs?.alt === "string") length += block.attrs.alt.length;
+      // A chart's data is read and drawn, so its CSV counts like text.
+      if (block.type === "chart" && typeof block.attrs?.csv === "string") length += block.attrs.csv.length;
       for (const inline of block.content ?? []) {
         // Atoms count by the label they draw, so a mention can't carry unbounded text past this check.
         const text = inlineText(inline);

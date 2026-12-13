@@ -3,7 +3,8 @@ import type { Block, Inline } from "@molat/engine";
 import { tableGrid, type GridCell, type TableGrid } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
-import { colors, type LinkTarget, type Paint, type Rgb } from "./paint.ts";
+import { colors, type LinkTarget, type Paint, type Rgb, type ShapeStep } from "./paint.ts";
+import { chartFallbackText, chartPaints, chartPicture, maxChartSvgLength, maxCharts } from "./chart.ts";
 
 /** A node of the tagged-PDF structure tree: a heading, paragraph, list, figure… */
 export interface StructNode {
@@ -117,6 +118,10 @@ interface Flow {
   /** Block ids waiting for the next fragment. */
   anchors: string[];
   quoteCount: number;
+  /** Charts drawn so far; past `maxCharts` a chart is written as its title. */
+  chartCount: number;
+  /** Characters of SVG read for the charts drawn so far; past `maxChartSvgLength` a chart is written as its title. */
+  chartSvgLength: number;
 }
 
 /** Space around blocks, in multiples of the body size. */
@@ -156,7 +161,7 @@ const pointsPerPixel = 0.75;
 
 export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput): { fragments: Fragment[]; root: StructNode } {
   const root: StructNode = { role: "Document", children: [] };
-  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0 };
+  const flow: Flow = { input, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: 0, chartCount: 0, chartSvgLength: 0 };
   const place: Place = {
     x: input.x,
     width: input.width,
@@ -209,6 +214,9 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
     }
     case "image":
       layoutImage(block, place, flow, parent);
+      return;
+    case "chart":
+      layoutChart(block, place, flow, parent);
       return;
     case "blockquote": {
       const node = child(parent, "BlockQuote");
@@ -366,6 +374,8 @@ function shifted(paint: Paint, dy: number): Paint {
       return { ...paint, y1: paint.y1 + dy, y2: paint.y2 + dy };
     case "path":
       return { ...paint, points: paint.points.map(([x, y]) => [x, y + dy] as const) };
+    case "shape":
+      return { ...paint, steps: paint.steps.map((step): ShapeStep => (step[0] === "h" ? step : step[0] === "c" ? ["c", step[1], step[2] + dy, step[3], step[4] + dy, step[5], step[6] + dy] : [step[0], step[1], step[2] + dy])) };
     default:
       return { ...paint, y: paint.y + dy };
   }
@@ -411,6 +421,32 @@ function layoutImage(block: Block, place: Place, flow: Flow, parent: StructNode)
     height,
     before: spacing.imageBefore * size,
     layers: [{ node, paints: [{ kind: "image", x: place.x, y: 0, width, height, image: source.index, isArtifact: false }] }],
+  });
+  flow.gap = spacing.imageAfter * size;
+}
+
+/**
+ * A chart block drawn as vector shapes and text from the charts package's own SVG, tagged as a Figure. A chart that
+ * can't be drawn (a spec the data doesn't fit, past `maxCharts`) is written as its title instead.
+ */
+function layoutChart(block: Block, place: Place, flow: Flow, parent: StructNode): void {
+  let picture = flow.chartCount < maxCharts ? chartPicture(block) : null;
+  if (picture && flow.chartSvgLength + picture.svg.length > maxChartSvgLength) picture = null;
+  if (!picture) {
+    const text = chartFallbackText(block);
+    layoutBlock({ id: `${block.id}/chart`, type: "paragraph", content: [{ text }] }, place, flow, parent);
+    return;
+  }
+  flow.chartCount++;
+  flow.chartSvgLength += picture.svg.length;
+  const size = flow.input.fontSize;
+  // A chart is drawn at its natural size in points (0.75 per CSS pixel), scaled down to fit the column and the page.
+  const scale = Math.min(pointsPerPixel, place.width / picture.width, flow.input.height / picture.height);
+  const node = child(parent, "Figure", picture.alt);
+  pushFragment(flow, place, {
+    height: picture.height * scale,
+    before: spacing.imageBefore * size,
+    layers: [{ node, paints: chartPaints(picture, scale, place.x, flow.input.fonts) }],
   });
   flow.gap = spacing.imageAfter * size;
 }

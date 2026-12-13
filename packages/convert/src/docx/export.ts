@@ -21,7 +21,8 @@ import {
   type ListKind,
   type Relationship,
 } from "./parts.ts";
-import { blockquoteTag, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageWidth } from "./conventions.ts";
+import { chartForDocx, chartTitle, maxCharts, svgBlipNamespace, svgBlipUri, whitePixelPng } from "./chart.ts";
+import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
   /**
@@ -50,6 +51,9 @@ interface ExportContext {
   readonly lists: ListInstance[];
   readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
   drawingCount: number;
+  /** Charts written as pictures so far, and the relationship of the PNG stand-in they share (set by the first). */
+  chartCount: number;
+  chartStandInRelId: string | undefined;
 }
 
 /** Where a block sits: how deep in blockquotes, and how far a list item's later blocks are indented. */
@@ -76,6 +80,8 @@ export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Pro
     lists: [],
     customBlocks: new Map((options.blocks ?? []).map((block) => [block.type, block])),
     drawingCount: 0,
+    chartCount: 0,
+    chartStandInRelId: undefined,
   };
   await loadImages(doc.blocks, ctx, options.loadImage ?? fromDataUrl);
   const parts = writeDocxParts(doc, ctx);
@@ -214,6 +220,8 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
       return el("w:p", undefined, paragraphPropsXml({ place, hasBottomBorder: true }));
     case "image":
       return imageXml(block, place, ctx);
+    case "chart":
+      return chartXml(block, place, ctx);
     case "table": {
       const table = tableXml(block, ctx);
       if (table !== null) return table;
@@ -518,6 +526,61 @@ function highlightXml(color: unknown): { name?: string; fill?: string } {
     if (name) return { name };
   }
   return { name: defaultHighlight };
+}
+
+/**
+ * A chart: a paragraph holding its SVG as a picture, then its data as a table, so a reader that can't draw SVG still
+ * has the numbers. A chart that can't be drawn, or past `maxCharts`, is written as its title.
+ */
+function chartXml(block: Block, place: Placement, ctx: ExportContext): string {
+  const chart = ctx.chartCount < maxCharts ? chartForDocx(block) : null;
+  if (!chart) return paragraphXml([{ text: chartTitle(block) }], { place }, ctx);
+  ctx.chartCount++;
+  const addMedia = (bytes: Uint8Array, extension: string, mime: string): string => {
+    const relId = nextRelId(ctx);
+    const target = `media/image${ctx.media.size + 1}.${extension}`;
+    ctx.media.set(`word/${target}`, bytes);
+    ctx.mediaExtensions.set(extension, mime);
+    ctx.relationships.push({ id: relId, type: relTypes.image, target });
+    return relId;
+  };
+  ctx.chartStandInRelId ??= addMedia(whitePixelPng, "png", "image/png");
+  const svgRelId = addMedia(strToU8(chart.svg), "svg", "image/svg+xml");
+  let width = chart.width;
+  let height = chart.height;
+  if (width > maxImageWidth) {
+    height = (height * maxImageWidth) / width;
+    width = maxImageWidth;
+  }
+  const cx = Math.round(width * emuPerPixel);
+  const cy = Math.round(height * emuPerPixel);
+  const id = ++ctx.drawingCount;
+  const name = `${chartPictureName} ${id}`;
+  const blip = el(
+    "a:blip",
+    { "r:embed": ctx.chartStandInRelId },
+    el("a:extLst", undefined, el("a:ext", { uri: svgBlipUri }, el("asvg:svgBlip", { "xmlns:asvg": svgBlipNamespace, "r:embed": svgRelId }))),
+  );
+  const picture = el(
+    "pic:pic",
+    undefined,
+    el("pic:nvPicPr", undefined, el("pic:cNvPr", { id: 0, name, descr: chart.alt }) + el("pic:cNvPicPr")) +
+      el("pic:blipFill", undefined, blip + el("a:stretch", undefined, el("a:fillRect"))) +
+      el("pic:spPr", undefined, el("a:xfrm", undefined, el("a:off", { x: 0, y: 0 }) + el("a:ext", { cx, cy })) + el("a:prstGeom", { prst: "rect" }, el("a:avLst"))),
+  );
+  const inline = el(
+    "wp:inline",
+    { distT: 0, distB: 0, distL: 0, distR: 0 },
+    el("wp:extent", { cx, cy }) +
+      el("wp:effectExtent", { l: 0, t: 0, r: 0, b: 0 }) +
+      el("wp:docPr", { id, name, descr: chart.alt }) +
+      el("wp:cNvGraphicFramePr", undefined, el("a:graphicFrameLocks", { noChangeAspect: 1 })) +
+      el("a:graphic", undefined, el("a:graphicData", { uri: ns.pic }, picture)),
+  );
+  let xml = el("w:p", undefined, paragraphPropsXml({ place }) + el("w:r", undefined, el("w:drawing", undefined, inline)));
+  if (chart.table) xml += blocksXml([chart.table], place, ctx);
+  if (chart.omittedRows > 0) xml += paragraphXml([{ text: `and ${chart.omittedRows} more ${chart.omittedRows === 1 ? "row" : "rows"}` }], { place }, ctx);
+  return xml;
 }
 
 function imageXml(block: Block, place: Placement, ctx: ExportContext): string {

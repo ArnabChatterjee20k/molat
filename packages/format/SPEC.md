@@ -79,8 +79,33 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | task_list / task_item (checked) | `- [ ] ` / `- [x] ` |
 | code_block (language) | fenced with backticks, info string = language |
 | horizontal_rule | `---` |
+| chart (spec, csv) | fenced with backticks, info string `chart`; see below |
 | image (src, alt, title, width, height) | `![alt](src "title")`; `<img …>` when it has width/height |
 | table / table_row / table_header, table_cell | GFM table; first row is the header row |
+
+**Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is
+`JSON.stringify(spec)` and whose remaining lines are the data as CSV (`writeCsv`, line feeds):
+
+````md
+```chart <!-- b:c1 -->
+{"version":1,"type":"column","x":"Region","y":["Sales"]}
+Region,Sales
+North,10
+South,20
+```
+````
+
+The reader makes the block with `readChartFence`: the spec line must be at most 65,536 characters and
+nest at most 32 levels, `parseChartSpec` must accept it and `readCsv` must read the rest within the
+charts package's limits (at most 262,144 characters of CSV). A fence that fails any of these, or any
+fence in a schema without a `chart` block, is a plain code block with language `chart`, never an
+error. Cells a spreadsheet would run as formulas (starting with `=`, `+`, `-`, `@`, a tab or a
+carriage return) are written with a leading apostrophe by `writeCsv` and restored by `readCsv`. The
+spec is read back as written, so fields this version doesn't know are kept. The CSV is written in
+`writeCsv`'s normal form, so a CSV written some other way reads back normalised. A chart the fence
+can't hold exactly (other attrs, a carriage return or NUL in a cell, a spec or data the charts
+package refuses) is written in the fallback syntax instead, and a code block whose language is
+`chart` is always written in it, so the two never mix up.
 
 Lists are written tight. Two sibling lists of the same kind alternate markers (`-`/`*`, `1.`/`1)`)
 so they don't merge into one. Soft line breaks read as a space.

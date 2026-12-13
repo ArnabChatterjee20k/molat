@@ -6,7 +6,7 @@ import { childElements, findDescendant, firstChild, parseXml, XmlSyntaxError, ty
 import { mimeOfExtension, toDataUrl } from "../image.ts";
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
-import { blockquoteTag, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames } from "./conventions.ts";
+import { blockquoteTag, chartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames } from "./conventions.ts";
 
 export interface DocxImportOptions {
   /** Stores an embedded image and returns the `src` to use for it. The default makes a `data:` URL. */
@@ -1015,7 +1015,10 @@ function readDrawing(drawing: XmlElement, ctx: ReadContext): MutableBlock | unde
   const frame = firstChild(drawing, "wp:inline") ?? firstChild(drawing, "wp:anchor");
   const extent = firstChild(frame, "wp:extent");
   const pixels = (emu: string | undefined) => (emu && Number(emu) > 0 ? Math.round(Number(emu) / emuPerPixel) : null);
-  const descr = firstChild(frame, "wp:docPr")?.attrs.descr;
+  const docPr = firstChild(frame, "wp:docPr");
+  // The picture of a chart we wrote only draws the data table that follows it, so it is not read as an image.
+  if (docPr?.attrs.name?.startsWith(chartPictureName)) return undefined;
+  const descr = docPr?.attrs.descr;
   const embed = blip.attrs["r:embed"];
   return imageFromRelationship(ctx, embed ?? blip.attrs["r:link"], embed === undefined, descr ? descr : null, pixels(extent?.attrs.cx), pixels(extent?.attrs.cy));
 }
