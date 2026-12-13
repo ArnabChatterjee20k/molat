@@ -186,11 +186,27 @@ describe("malformed inline content", () => {
     ["a mark whose type is a number", [{ text: "a", marks: [{ type: 3 }] }]],
     ["a hole", new Array(1)],
     ["a hole among the marks", [{ text: "a", marks: new Array(1) }]],
+    // Class instances: refused whether or not normalization would have copied them (marks out of order).
+    ["a class instance run", [new (class { text = "a"; })()]],
+    ["a class instance run with marks out of order", [new (class { text = "a"; marks = [{ type: "italic" }, { type: "bold" }]; })()]],
+    ["a class instance mark among marks out of order", [{ text: "a", marks: [{ type: "italic" }, new (class { type = "bold"; })()] }]],
   ])("refuses content with %s, with schema_violation", (_name, content) => {
     expect(codeOf(() => createState({ doc: paragraph(content) }))).toBe("schema_violation");
     expect(codeOf(() => createState({ doc: unknownBlock(content) }))).toBe("schema_violation");
     const valid = validateDoc(paragraph(content), defaultSchema);
     expect(!valid.ok && valid.error.code).toBe("schema_violation");
+  });
+
+  it("refuses 20,000 marked runs with a malformed mark at the very end, with schema_violation, within the time budget", () => {
+    // Every run but the last passes, so both the normalization check and validateDoc scan everything.
+    const content: unknown[] = Array.from({ length: 20_000 }, (_, i) => ({ text: "ab", marks: [{ type: i % 2 ? "bold" : "italic" }, { type: "unknown_mark", extra: { n: i } }] }));
+    content.push({ text: "ab", marks: [{ type: "bold" }, { type: 5 }] });
+    expect(JSON.stringify(content).length).toBeGreaterThan(300_000);
+    codeOf(() => createState({ doc: paragraph(content) })); // warm-up
+    const { value, ms } = timed(() => codeOf(() => createState({ doc: paragraph(content) })));
+    expect(value).toBe("schema_violation");
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(codeOf(() => createState({ doc: unknownBlock(content) }))).toBe("schema_violation");
   });
 });
 
