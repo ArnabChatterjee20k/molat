@@ -213,7 +213,7 @@ describe("a text range over many unknown atoms", () => {
 
   it("undo and redo restore marks on the remaining text and the attrs of the atoms", () => {
     const original = block("p1", [{ text: "ab", marks: [{ type: "bold" }] }, { type: "poll_v9", attrs: { q: 1 }, marks: [{ type: "italic" }], extra: { v: 2 } }, { text: "cd", marks: [{ type: "italic" }] }, { text: "ef" }]);
-    const editor = createEditor({ doc: { blocks: [original] }, selection: range(point("p1", 1), point("p1", 5)) });
+    const editor = createEditor({ doc: { blocks: [original] }, selection: range(point("p1", 1), point("p1", 6)) });
     expect(outcome(editor.run("deleteSelection"))).toBe("ok");
     expect(editor.doc.blocks[0]!.content).toEqual([{ text: "a", marks: [{ type: "bold" }] }, { type: "poll_v9", attrs: { q: 1 }, marks: [{ type: "italic" }], extra: { v: 2 } }, { text: "f" }]);
     const after = structuredClone(editor.doc);

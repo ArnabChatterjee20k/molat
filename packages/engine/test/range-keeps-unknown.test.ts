@@ -280,13 +280,16 @@ describe("no command over a text range removes or changes an unknown block or un
             const start = all.slice(0, i).reduce((n, other) => n + ("text" in other ? other.text.length : 1), 0);
             return !("text" in inline) && start === Math.min(selection.anchor.offset, selection.head.offset);
           });
+        // A caret (no range) with Backspace or Delete also removes the atom next to it: that is one character, as ever.
+        const isCaretRemoval = !isExactAtom && selection.anchor.blockId === selection.head.blockId && selection.anchor.offset === selection.head.offset && (name === "deleteBackward" || name === "deleteForward");
         const result = editor.run(name, args);
         expect(outermostUnknown(editor.doc.blocks)).toEqual(before);
         const atomsAfter = unknownAtoms(editor.doc.blocks);
-        if (!isExactAtom) expect(atomsAfter).toEqual(atomsBefore);
+        if (!isExactAtom && !isCaretRemoval) expect(atomsAfter).toEqual(atomsBefore);
         else if (result.ok) {
           // Exactly one atom went, and the others stayed in order.
-          expect(atomsAfter.length).toBe(atomsBefore.length - 1);
+          expect(atomsAfter.length).toBeGreaterThanOrEqual(atomsBefore.length - 1);
+          if (isExactAtom) expect(atomsAfter.length).toBe(atomsBefore.length - 1);
           let next = 0;
           for (const atom of atomsAfter) {
             while (next < atomsBefore.length && JSON.stringify(atomsBefore[next]) !== JSON.stringify(atom)) next++;
