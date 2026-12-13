@@ -55,8 +55,8 @@ export function randomDocWithUnknown(random: () => number): DocWithUnknown {
     return value;
   };
   const withExtra = <T extends object>(item: T): T => (chance(0.2) ? { ...item, extra: hiddenObject(random) } : item);
-  const withHiddenAttrs = <T extends { attrs?: { [key: string]: JsonValue } }>(item: T): T =>
-    chance(0.2) ? { ...item, attrs: { ...item.attrs, ...hiddenObject(random) } } : item;
+  const withHiddenAttrs = <T extends object>(item: T): T =>
+    chance(0.2) ? { ...item, attrs: { ...(item as { attrs?: { [key: string]: JsonValue } }).attrs, ...hiddenObject(random) } } : item;
 
   const marks = (): Mark[] | undefined => {
     const out: Mark[] = [];
@@ -85,7 +85,7 @@ export function randomDocWithUnknown(random: () => number): DocWithUnknown {
       }
       out.push(withExtra(runMarks ? { ...inline, marks: runMarks } : inline));
     }
-    return normalizeContent(out);
+    return [...normalizeContent(out)];
   };
 
   const textBlock = (): Block => {
