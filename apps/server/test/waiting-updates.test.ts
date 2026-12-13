@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import type { Access } from "../src/auth.ts";
 import { createMetrics } from "../src/metrics.ts";
-import { closeCode, messageType, Room, type Peer } from "../src/room.ts";
+import { closeCode, messageType, Room, type Peer, type RoomOptions } from "../src/room.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createMemoryStore } from "./collab-client.ts";
 
@@ -95,7 +95,7 @@ function chainOfTwoUpdates(levels: number): [Uint8Array, Uint8Array] {
   return [Y.mergeUpdates(written.get(a)!), Y.mergeUpdates(written.get(b)!)];
 }
 
-async function reload(store: ReturnType<typeof createMemoryStore>, roomOptions = options): Promise<Room> {
+async function reload(store: ReturnType<typeof createMemoryStore>, roomOptions: RoomOptions = options): Promise<Room> {
   return Room.load("doc", store, roomOptions, createMetrics());
 }
 
