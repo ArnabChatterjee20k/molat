@@ -1,10 +1,9 @@
-import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import type { Block, BlockId } from "./model.ts";
 import type { MolatError, Operation } from "./operation.ts";
 import { fail } from "./result.ts";
-import { addOperation } from "./state.ts";
+import { addEdit } from "./state.ts";
 import type { Draft } from "./state.ts";
 
 // A command builds a draft. A step that fails aborts the whole command; the state stays as it was.
@@ -28,10 +27,10 @@ export function badArgs(command: string, message: string, fix: string): never {
   return abort("invalid_arguments", `${command}: ${message}`, fix);
 }
 
-export function step(d: Draft, op: Operation): AppliedOperation {
-  const result = addOperation(d, op);
+/** Applies an edit; in suggestion mode it becomes a suggestion (or is refused). */
+export function step(d: Draft, op: Operation): void {
+  const result = addEdit(d, op);
   if (!result.ok) throw new Abort(result.error);
-  return result.value;
 }
 
 export const view = (d: Draft): DocView => d.run.view;
