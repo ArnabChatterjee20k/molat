@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Smoke test for the demo page: its toy surface drives the real elements.
+// Smoke test for the demo page: it runs the real elements on the real engine and view.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";

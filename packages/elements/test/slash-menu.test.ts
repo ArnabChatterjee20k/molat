@@ -5,14 +5,14 @@ import "../src/index.ts";
 import { editorTextAdapter, MolatSlashMenu } from "../src/index.ts";
 import { blockText } from "../src/doc-reading.ts";
 import { cleanup, mount, settle } from "./dom.ts";
-import { caret, createFakeController, paragraph } from "./fake-controller.ts";
+import { caret, createTestEditor, paragraph } from "./editor.ts";
 
 afterEach(cleanup);
 
 type TriggerMenu = HTMLElement & { open: boolean; api: { choose(value: string): boolean; getQuery(): string } };
 
 function setup(text = "") {
-  const controller = createFakeController({
+  const controller = createTestEditor({
     doc: { blocks: [paragraph(text, undefined, "p1")] },
     selection: caret("p1", text.length),
   });
@@ -719,6 +719,8 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
     ["cat.png", "cat.png"],
     ["/media/cat.png", "/media/cat.png"],
     ["localhost:3000/cat.png", "https://localhost:3000/cat.png"],
+    ["//example.com/x.png", "https://example.com/x.png"],
+    ["\\\\example.com/x.png", "https://example.com/x.png"],
     ["data:image/png;base64,AAAA", "data:image/png;base64,AAAA"],
   ])("Image keeps a path relative and adds https:// only before a host: %s", async (typed, src) => {
     const { editor, menu, type, submit } = await mountWithEngine("");
@@ -729,7 +731,7 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
     expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src });
   });
 
-  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com", "example.com/my cat.png", "javascript&#58;x y", "cat\u0007.png", "javascript&#58;alert(1)", "data&#58;image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "&#106;avascript:alert(1)"])("Image refuses the source %j: the field stays open with a message and nothing is inserted", async (src) => {
+  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com", "example.com/my cat.png", "javascript&#58;x y", "cat\u0007.png", "javascript&#58;alert(1)", "data&#58;image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "&#106;avascript:alert(1)", "//:80/x.png", "//&#47;x.com/x.png"])("Image refuses the source %j: the field stays open with a message and nothing is inserted", async (src) => {
     const { editor, element, menu, error, type, submit } = await mountWithEngine("");
     await type("/img");
     expect(menu.api.choose("image")).toBe(true);

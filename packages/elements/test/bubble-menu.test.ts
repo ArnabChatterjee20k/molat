@@ -2,14 +2,14 @@
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
 import { button, cleanup, isPressed, mount, settle } from "./dom.ts";
-import { caret, createFakeController, paragraph, range } from "./fake-controller.ts";
+import { caret, createTestEditor, paragraph, range } from "./editor.ts";
 
 afterEach(cleanup);
 
 type Popover = HTMLElement & { open: boolean; api: { setOpen(open: boolean, options?: { reason: string }): boolean } };
 
 function setup() {
-  const controller = createFakeController({
+  const controller = createTestEditor({
     doc: { blocks: [paragraph("Hello world", undefined, "p1")] },
     selection: caret("p1", 0),
   });
