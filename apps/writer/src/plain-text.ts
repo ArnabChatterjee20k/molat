@@ -68,3 +68,6 @@ export function truncateUnits(text: string, maxUnits: number): string {
   const last = cut.charCodeAt(cut.length - 1);
   return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
 }
+
+/** A character class for whitespace and the zero-width characters that render as nothing (U+200B to U+200D, U+2060, U+FEFF). A fence pattern uses it so `<\u200B/tag` cannot slip past. */
+export const gapCharacters = "[\\s\\u200B-\\u200D\\u2060\\uFEFF]";
