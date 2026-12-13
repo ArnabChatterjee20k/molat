@@ -5,7 +5,8 @@
 // - every review mark is well-formed, and one suggestion has one author;
 // - no text is duplicated or resurrected: only an undo puts removed text back;
 // - a review mark stays on its text until a command removes it (removeComment, accept, reject, undo);
-// - a suggestion mark is only ever on text it was put on (never on a peer's concurrent typing);
+// - a suggestion mark never reaches text that the editor adding it saw and left out (#527: it can
+//   reach a peer's concurrent typing inside or at the edge of the marked text);
 // - text whose suggestion was accepted or rejected doesn't get that suggestion back.
 //
 // Every character typed is unique (a fresh CJK code unit), so the checks can follow text by character.
@@ -187,6 +188,8 @@ function scan(doc: Doc): Map<string, Seen> {
 class Ledger {
   /** Review marks a local command put on each character (marks that reach it only through sync are not here). */
   readonly given = new Map<string, Set<string>>();
+  /** For each suggestion mark a local command put on text: the characters that editor had and left without it. */
+  readonly leftOut = new Map<string, Set<string>>();
   /** Characters a local command removed. */
   readonly removed = new Set<string>();
   /** How many times an undo put each character back. */
@@ -329,12 +332,22 @@ function act(room: Room, replica: Replica, seed: number, profile: Profile, ledge
   }
 
   const after = scan(editor.doc);
+  const added = new Set<string>();
   for (const char of before.keys()) if (!after.has(char)) ledger.removed.add(char);
   for (const [char, seen] of after) {
     const was = before.get(char);
     if (kind === "undo" && seen.count > (was?.count ?? 0)) ledger.restored.set(char, (ledger.restored.get(char) ?? 0) + seen.count - (was?.count ?? 0));
-    for (const key of seen.keys) if (!was?.keys.has(key)) ledger.give(char, key);
+    for (const key of seen.keys) {
+      if (was?.keys.has(key)) continue;
+      ledger.give(char, key);
+      if (isSuggestionKey(key)) added.add(key);
+    }
     if (kind === "undo") for (const key of was?.keys ?? []) if (!seen.keys.has(key)) ledger.released.add(key);
+  }
+  for (const key of added) {
+    let chars = ledger.leftOut.get(key);
+    if (!chars) ledger.leftOut.set(key, (chars = new Set()));
+    for (const [char, seen] of after) if (!seen.keys.has(key)) chars.add(char);
   }
   if (kind === "undo") for (const resolve of ledger.resolved) if (resolve.replica === replica.index) resolve.isUndone = true;
   if (resolvedKeys) {
@@ -427,11 +440,12 @@ function checkSettled(room: Room, ledger: Ledger): void {
     const name = `character U+${char.charCodeAt(0).toString(16)}`;
     expect(seen.count, `${name} is not duplicated`).toBeLessThanOrEqual(1 + restored);
     if (ledger.removed.has(char)) expect(restored, `${name} was removed and only an undo puts it back`).toBeGreaterThan(0);
-    for (const key of given) {
+    // Text an undo put back is new text: it has the marks the undoing editor knew, not a peer's concurrent ones.
+    for (const key of restored > 0 ? [] : given) {
       if (!ledger.released.has(key)) expect([...seen.keys], `${name} keeps ${key}`).toContain(key);
     }
     for (const key of seen.keys) {
-      if (isSuggestionKey(key)) expect([...given], `${name} has ${key} only if it was put there`).toContain(key);
+      if (isSuggestionKey(key) && !given.has(key)) expect(ledger.leftOut.get(key)?.has(char) ?? false, `${name} has ${key}, which was left off it`).toBe(false);
     }
   }
   for (const resolve of ledger.resolved) {
@@ -459,6 +473,9 @@ function runRoom(profile: Profile, count: number, steps: readonly Step[], finalP
   const ledger = new Ledger();
   const room = new Room(count, seedOps(ledger));
   try {
+    const start = scan(room.replicas[0]!.editor.doc);
+    const keys = new Set([...start.values()].flatMap((seen) => [...seen.keys].filter(isSuggestionKey)));
+    for (const key of keys) ledger.leftOut.set(key, new Set([...start].filter(([, seen]) => !seen.keys.has(key)).map(([char]) => char)));
     for (const replica of room.replicas) {
       if (replica.index !== 1) expect(replica.editor.run("setSuggesting", { on: true }).ok).toBe(true);
     }
@@ -486,6 +503,25 @@ const cases = fc.tuple(fc.integer({ min: 2, max: 3 }), fc.array(step, { maxLengt
 const timeout = 120_000;
 
 describe("review marks under concurrent edits", () => {
+  // Recorded counterexamples of the properties below.
+  it("a peer's typing at the edge of a concurrent suggested deletion converges (it may join it: #527)", () => {
+    runRoom(editing, 2, [{ kind: "act", replica: 1, seed: 988667777 }, { kind: "act", replica: 0, seed: 1718689818 }], [], 0);
+  });
+
+  it("undoing an accept puts the text back without a peer's concurrent comment on it", () => {
+    runRoom(
+      resolving,
+      2,
+      [
+        { kind: "act", replica: 0, seed: 1112674207 },
+        { kind: "act", replica: 1, seed: 180849350 },
+        { kind: "act", replica: 1, seed: 424279075 },
+      ],
+      [],
+      0,
+    );
+  });
+
   it("comments and suggestions survive concurrent typing, deletion, splits, joins and undo", () => {
     fc.assert(
       fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(editing, count, steps, finalPicks, idSeed)),
