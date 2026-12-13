@@ -223,3 +223,50 @@ describe("an imported table (header cells, no columns), as the #287 review ran i
     expect(mustGrid(findBlock(result.value.state.doc, "t")!).problems).toEqual([]);
   });
 });
+
+describe("content the schema doesn't know, inside a cell", () => {
+  /** grid() with block `extra` added to cell `label` (at its start or end). */
+  function withInCell(label: string, extra: Block, where: "start" | "end"): Doc {
+    const doc = grid();
+    const swap = (b: Block): Block =>
+      b.id === label ? { ...b, children: where === "start" ? [extra, ...b.children!] : [...b.children!, extra] } : b.children ? { ...b, children: b.children.map(swap) } : b;
+    return { blocks: doc.blocks.map(swap) };
+  }
+  const unknown: Block = { id: "u", type: "callout_v9", children: [{ id: "up", type: "paragraph", content: [{ text: "inside" }] }] };
+
+  it("Backspace at the start of the paragraph below doesn't select an unknown block in the last cell, on either press", () => {
+    const state = stateOf(withInCell("gh", unknown, "end"), caretAt(at("below", 0)));
+    expect(refused(state, "deleteBackward")).toBe("command_not_applicable");
+    expect(refused(state, "joinBackward")).toBe("command_not_applicable");
+  });
+
+  it("Delete at the end of the paragraph above doesn't select an unknown block in the first cell", () => {
+    const state = stateOf(withInCell("ab", unknown, "start"), caretAt(at("above", 5)));
+    expect(refused(state, "deleteForward")).toBe("command_not_applicable");
+  });
+
+  it("an empty last paragraph after such a table stays, and the caret goes to the last editable text in the cell", () => {
+    const doc = withInCell("gh", unknown, "end");
+    const emptied: Doc = { blocks: [doc.blocks[0]!, doc.blocks[1]!, { id: "below", type: "paragraph", content: [] }] };
+    const result = runCommand(stateOf(emptied, caretAt(at("below", 0))), "deleteBackward", undefined, user);
+    if (!result.ok) throw new Error(result.error.message);
+    expect(result.value.state.doc.blocks.map((b) => b.id)).toEqual(["above", "t", "below"]);
+    expect(head(result.value.state)).toEqual(at("pgh", 2));
+  });
+
+  it("removing a selected block in a cell leaves the caret in that cell", () => {
+    const rule: Block = { id: "hr", type: "horizontal_rule" };
+    const backspace = run(stateOf(withInCell("ab", rule, "end"), { kind: "blocks", blockIds: ["hr"] }), "deleteBackward");
+    expect(head(backspace)).toEqual(at("pab", 2));
+    const del = run(stateOf(withInCell("cd", rule, "start"), { kind: "blocks", blockIds: ["hr"] }), "deleteForward");
+    expect(head(del)).toEqual(at("pcd", 0));
+  });
+
+  it("removing the only block in a cell leaves the caret in the cell's new paragraph", () => {
+    const doc = grid();
+    const swap = (b: Block): Block => (b.id === "ab" ? { ...b, children: [{ id: "hr", type: "horizontal_rule" }] } : b.children ? { ...b, children: b.children.map(swap) } : b);
+    const state = run(stateOf({ blocks: doc.blocks.map(swap) }, { kind: "blocks", blockIds: ["hr"] }), "deleteBackward");
+    const cell = findBlock(state.doc, "ab")!;
+    expect(head(state)).toEqual(at(cell.children![0]!.id, 0));
+  });
+});

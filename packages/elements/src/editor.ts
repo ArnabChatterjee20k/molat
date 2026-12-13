@@ -1,4 +1,4 @@
-import { createEditor, type Doc, type EditorChange, type EditorController, type Schema } from "@molat/engine";
+import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 
@@ -16,6 +16,31 @@ export const MAX_VALUE_LENGTH = 4 * 1024 * 1024;
 export const REMEMBERED_REPORTS = 8;
 
 const SURFACE_LABELS = ["aria-label", "aria-labelledby", "aria-describedby"];
+
+/**
+ * How long after mounting the notice is first filled: a live region filled right after it is
+ * inserted is often missed, so screen readers get time to register it empty first.
+ */
+const NOTICE_FILL_DELAY = 150;
+
+/** Shown below the text box while the document holds content the schema doesn't know. */
+const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
+
+/** Schemas compiled from view options' specs; null for a spec that doesn't compile. */
+const compiledSchemas = new WeakMap<SchemaSpec, Schema | null>();
+
+function compiled(spec: SchemaSpec): Schema | null {
+  let schema = compiledSchemas.get(spec);
+  if (schema === undefined) {
+    try {
+      schema = createSchema(spec);
+    } catch {
+      schema = null;
+    }
+    compiledSchemas.set(spec, schema);
+  }
+  return schema;
+}
 
 function validDelay(delay: number | null | undefined): number | undefined {
   return typeof delay === "number" && Number.isFinite(delay) && delay >= 0 ? delay : undefined;
@@ -70,8 +95,8 @@ export class MolatEditor extends ElementBase {
   #explicitController: EditorController | null = null;
   /** The element's own editor, made from `doc`, `value` or nothing. */
   #ownController: EditorController | null = null;
-  /** Every own editor this element has made. */
-  #ownControllers = new WeakSet<EditorController>();
+  /** Every own editor this element has made, with the schema it was made with. */
+  #ownControllers = new WeakMap<EditorController, Schema>();
   /** The controller the view shows (or will, once the element is in the page). */
   #controller: EditorController | null = null;
   #schema: Schema | undefined;
@@ -91,6 +116,9 @@ export class MolatEditor extends ElementBase {
   #sourceBeforeConnect: { readonly doc: Doc } | { readonly value: string } | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
+  /** Says, as a polite live region, that the document holds content the schema doesn't know. */
+  #notice: HTMLElement | null = null;
+  #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** The document the view was mounted in: its listeners and styles live there. */
   #mountedIn: Document | null = null;
   #unsubscribe: (() => void) | null = null;
@@ -333,7 +361,7 @@ export class MolatEditor extends ElementBase {
   }
 
   #makeOwnEditor(doc: Doc | undefined, reportsErrors: boolean): boolean {
-    let editor: EditorController;
+    let editor: Editor;
     try {
       editor = createEditor({ ...(doc !== undefined ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
     } catch (error) {
@@ -355,7 +383,7 @@ export class MolatEditor extends ElementBase {
       get: (target, key) => (key === "rectOf" ? rectOf : key === "focus" ? focus : Reflect.get(target, key)),
     });
     this.#ownController = controller;
-    this.#ownControllers.add(controller);
+    this.#ownControllers.set(controller, editor.schema);
     return true;
   }
 
@@ -372,10 +400,45 @@ export class MolatEditor extends ElementBase {
       const value = this.getAttribute(name);
       if (value !== null) surface.setAttribute(name, value);
     }
-    this.replaceChildren(surface);
+    const notice = this.ownerDocument.createElement("p");
+    notice.className = "molat-unknown-notice";
+    notice.setAttribute("role", "status");
+    this.#notice = notice;
+    // Below the text box: appearing or going moves none of the text being read or typed.
+    this.replaceChildren(surface, notice);
     this.#mountedIn = this.ownerDocument;
-    this.#view = mountView(surface, controller, this.#viewOptions);
+    const schema = this.#readingSchema(controller);
+    const options = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
+    this.#view = mountView(surface, controller, options);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
+    this.#scheduleNotice(NOTICE_FILL_DELAY);
+  }
+
+  /**
+   * The schema the shown document is read with, to tell what it doesn't know: the view options'
+   * schema, else the own editor's. Unknown for a controller set from outside without one.
+   */
+  #readingSchema(controller: EditorController): Schema | undefined {
+    const spec = this.#viewOptions.schema;
+    if (spec) return compiled(spec) ?? undefined;
+    return this.#ownControllers.get(controller);
+  }
+
+  #scheduleNotice(delay: number): void {
+    clearTimeout(this.#noticeTimer);
+    this.#noticeTimer = setTimeout(() => {
+      this.#noticeTimer = undefined;
+      this.#showNotice();
+    }, delay);
+  }
+
+  #showNotice(): void {
+    const controller = this.#controller;
+    if (!this.#notice || !controller) return;
+    const schema = this.#readingSchema(controller);
+    const text = schema && findUnknownContent(controller.doc, schema).length > 0 ? UNKNOWN_CONTENT_NOTICE : "";
+    // Written only when it changes, so it is announced once.
+    if (this.#notice.textContent !== text) this.#notice.textContent = text;
   }
 
   /** Takes the view down. Returns the document if a `molat-doc-change` was still pending, for the caller to report. */
@@ -386,6 +449,10 @@ export class MolatEditor extends ElementBase {
     this.#view.destroy();
     this.#view.dom.remove();
     this.#view = null;
+    clearTimeout(this.#noticeTimer);
+    this.#noticeTimer = undefined;
+    this.#notice?.remove();
+    this.#notice = null;
     const isPending = this.#docChangeTimer !== undefined;
     clearTimeout(this.#docChangeTimer);
     this.#docChangeTimer = undefined;
@@ -395,6 +462,8 @@ export class MolatEditor extends ElementBase {
   #onChange(change: EditorChange): void {
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
+      // Checked once the document settles, not on every keystroke: it reads the whole document.
+      this.#scheduleNotice(this.docChangeDelay);
       clearTimeout(this.#docChangeTimer);
       this.#docChangeTimer = setTimeout(() => {
         this.#docChangeTimer = undefined;
