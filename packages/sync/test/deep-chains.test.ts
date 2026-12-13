@@ -1,0 +1,127 @@
+// A peer can store parent pointers that chain thousands of containers deep. Every reader must
+// stay fast and show no more levels than the engine allows (MAX_BLOCK_DEPTH); deeper blocks are
+// not shown, the same on every replica.
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { MAX_BLOCK_DEPTH, type Block, type Doc } from "@molat/engine";
+import { bindYDoc, readDoc } from "../src/index.ts";
+import { blocksOf, createEntry, writePosition } from "../src/layout.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
+import { testSchema } from "./support/schema.ts";
+
+const quote = (id: string): Block => ({ id, type: "quote", children: [] });
+
+/** Stores `count` quotes, each the parent of the next: q0 at the top, q1 inside it, and so on. */
+function storeChain(ydoc: Y.Doc, count: number, first = 0, parentOfFirst: string | null = null): void {
+  ydoc.transact(() => {
+    const blocks = blocksOf(ydoc);
+    for (let i = first; i < first + count; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === first ? parentOfFirst : `q${i - 1}`, "a", undefined));
+  });
+}
+
+/** How many levels of blocks the doc shows. Iterative, so it works on any depth. */
+function levels(doc: Doc): number {
+  let deepest = 0;
+  const stack: [readonly Block[], number][] = [[doc.blocks, 1]];
+  while (stack.length > 0) {
+    const [blocks, level] = stack.pop()!;
+    for (const block of blocks) {
+      deepest = Math.max(deepest, level);
+      if (block.children !== undefined) stack.push([block.children, level + 1]);
+    }
+  }
+  return deepest;
+}
+
+function timed<T>(run: () => T): { result: T; ms: number } {
+  run(); // warm-up
+  const start = performance.now();
+  const result = run();
+  return { result, ms: performance.now() - start };
+}
+
+function expectInStep(...replicas: Replica[]): void {
+  for (const replica of replicas) expect(editorDoc(replica)).toEqual(storedDoc(replica));
+}
+
+const depth = 20_000;
+
+describe("deep parent chains from a peer", () => {
+  it("are a few hundred KB of update", () => {
+    const ydoc = new Y.Doc();
+    storeChain(ydoc, depth);
+    expect(Y.encodeStateAsUpdate(ydoc).length).toBeGreaterThan(200_000);
+  });
+
+  it("readDoc shows MAX_BLOCK_DEPTH levels, within the time budget", () => {
+    const ydoc = new Y.Doc();
+    storeChain(ydoc, depth);
+    const { result, ms } = timed(() => readDoc(ydoc, testSchema));
+    expect(levels(result)).toBe(MAX_BLOCK_DEPTH);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("binding to such a Y.Doc shows MAX_BLOCK_DEPTH levels, within the time budget", () => {
+    const ydoc = new Y.Doc();
+    storeChain(ydoc, depth);
+    const { result, ms } = timed(() => {
+      const binding = bindYDoc(ydoc, { schema: testSchema, onRemoteTransaction: () => {} });
+      const shown = [`q${MAX_BLOCK_DEPTH - 1}`, `q${MAX_BLOCK_DEPTH}`].map((id) => binding.isShown(id));
+      binding.destroy();
+      return shown;
+    });
+    expect(result).toEqual([true, false]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("one peer update that builds the chain keeps every replica in step, within the time budget", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    const start = performance.now();
+    b.ydoc.transact(() => storeChain(b.ydoc, depth));
+    net.settle();
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expectInStep(a, b);
+    expect(levels(a.doc)).toBe(MAX_BLOCK_DEPTH);
+  });
+
+  it("moving a chain deeper hides what passes the limit, and moving it back shows it again", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    // Two chains of 60 at the top level: x0…x59 and q0…q59.
+    b.ydoc.transact(() => {
+      storeChain(b.ydoc, 60);
+      const blocks = blocksOf(b.ydoc);
+      for (let i = 0; i < 60; i++) blocks.set(`x${i}`, createEntry(quote(`x${i}`), i === 0 ? null : `x${i - 1}`, "b", undefined));
+    });
+    net.settle();
+    expectInStep(a, b);
+    expect(levels(a.doc)).toBe(60);
+
+    // q0 under x59: q-chain levels 61…120, so q40 and below pass the limit.
+    b.ydoc.transact(() => writePosition(blocksOf(b.ydoc).get("q0")!, "x59", "a"));
+    net.settle();
+    expectInStep(a, b);
+    expect(levels(a.doc)).toBe(MAX_BLOCK_DEPTH);
+    expect([a.binding.isShown("q39"), a.binding.isShown("q40")]).toEqual([true, false]);
+
+    b.ydoc.transact(() => writePosition(blocksOf(b.ydoc).get("q0")!, null, "a"));
+    net.settle();
+    expectInStep(a, b);
+    expect(levels(a.doc)).toBe(60);
+    expect(a.binding.isShown("q59")).toBe(true);
+  });
+
+  it("a cycle longer than the limit is not shown, and readers stay in step", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    b.ydoc.transact(() => {
+      storeChain(b.ydoc, 300);
+      writePosition(blocksOf(b.ydoc).get("q0")!, "q299", "a");
+    });
+    net.settle();
+    expectInStep(a, b);
+    expect(a.doc.blocks).toEqual([]);
+  });
+});
