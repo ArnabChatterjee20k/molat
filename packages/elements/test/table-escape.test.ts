@@ -34,10 +34,13 @@ describe("Escape in a table cell with a real slash menu", () => {
     document.body.append(root);
     const element = root.querySelector<MolatEditor>("molat-editor")!;
     const menu = root.querySelector<MolatSlashMenu & { open: boolean }>("molat-slash-menu")!;
-    element.controller = menu.controller = editor;
+    const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
+    element.controller = menu.controller = controller;
     await settle();
     const surface = element.querySelector<HTMLElement>(".molat-editor-surface")!;
-    surface.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: "/", bubbles: true, cancelable: true }));
+    surface.tabIndex = 0;
+    surface.focus();
+    editor.run("insertText", { text: "/" });
     await settle();
     const trigger = root.querySelector<HTMLElement & { open: boolean }>("ui-trigger-menu")!;
     expect(trigger.open).toBe(true);
