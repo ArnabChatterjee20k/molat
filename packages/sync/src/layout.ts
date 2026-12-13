@@ -47,8 +47,9 @@ export function readKind(entry: Y.Map<unknown>): BlockKind {
  * How a block entry with no type is read. Honest writes always store one, but an out-of-order
  * update can delete the old type while the new one waits for an earlier update, and a broken
  * peer can delete it for good. The block then reads as the first type of its kind that its
- * stored parent allows (`topLevel` at the top level), or else the schema's first type of that
- * kind (`defaultBlock` for text). It depends on stored state and the schema alone, so readers
+ * stored parent allows (`topLevel` at the top level) and that allows every child whose type is
+ * stored. With no such type it reads as the schema's first type of that kind (`defaultBlock` for
+ * text) when no child has a stored type, or else as unknown (""), which the editor accepts. It depends on stored state and the schema alone, so readers
  * that never saw the block's type agree, and the result fits under its parent.
  */
 export interface MissingTypes {
@@ -94,6 +95,7 @@ export function readTypeAndAttrs(
   entries: Y.Map<Y.Map<unknown>>,
   missing: MissingTypes,
   inferred: InferredTypes = new Map(),
+  childrenOf: (id: BlockId) => Iterable<BlockId> = () => [],
 ): { type: string; attrs: Attrs | undefined } {
   const entry = entries.get(id);
   if (entry === undefined) return { type: "", attrs: undefined };
@@ -123,11 +125,25 @@ export function readTypeAndAttrs(
     chain.push({ id: parent, entry: parentEntry });
     current = parentEntry;
   }
+  const schema = missing.schema;
   let type = "";
   for (let i = chain.length - 1; i >= 0; i--) {
-    const kind = readKind(chain[i]!.entry);
-    type = allowed?.find((candidate) => missing.schema !== undefined && specOf(missing.schema, candidate)?.kind === kind) ?? missing.anyOfKind[kind];
-    inferred.set(chain[i]!.id, type);
+    const { id: blockId, entry: blockEntry } = chain[i]!;
+    const kind = readKind(blockEntry);
+    // Children that have their type must fit under the inferred one.
+    const childTypes = new Set<string>();
+    for (const child of childrenOf(blockId)) {
+      const childType = entries.get(child)?.get(field.type);
+      if (typeof childType === "string") childTypes.add(childType);
+    }
+    const fits = (candidate: string): boolean => {
+      const spec = schema === undefined ? undefined : specOf(schema, candidate);
+      return spec?.kind === kind && [...childTypes].every((child) => spec.children?.includes(child) === true);
+    };
+    const found = (allowed ?? Object.keys(schema?.blocks ?? {})).find(fits);
+    // No type fits both: unknown (""), which every reader shows as is and the editor accepts from a peer.
+    type = found ?? (childTypes.size === 0 ? missing.anyOfKind[kind] : "");
+    inferred.set(blockId, type);
     allowed = allowedUnder(type);
   }
   return { type, attrs: undefined };

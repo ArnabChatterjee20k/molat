@@ -135,6 +135,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
   // Blocks whose entry has had no type since the binding first saw them: their type is inferred.
   const inferredTypes = new Set<BlockId>();
+  const storedChildrenOf = (id: BlockId): Iterable<BlockId> => storedChildren.get(id) ?? [];
   // Types settled while reading one Y.Doc state (see InferredTypes); reset before each read.
   let inferenceMemo = new Map<BlockId, string>();
   const settledTypes: InferredTypes = {
@@ -219,8 +220,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       typesAndAttrs.set(id, { type: entry.get(field.type) as string, attrs: entry.has(field.attrs) || typed === undefined ? readAttrs(entry) : typed.attrs });
     } else if (typed === undefined || inferredTypes.has(id)) {
       inferredTypes.add(id);
-      typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes, settledTypes));
+      typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes, settledTypes, storedChildrenOf));
     }
+  };
+
+  /** Infers every inferred type again, once all entries of the current state are read (they depend on parents and children). */
+  const inferAgain = (): void => {
+    inferenceMemo = new Map();
+    for (const id of inferredTypes) typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes, settledTypes, storedChildrenOf));
   };
 
   /** Type and attrs of a shown block, as the editor's Doc has them. */
@@ -284,6 +291,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Initial state ------------------------------------------------------------------------
 
   for (const id of entries.keys()) readStored(id);
+  inferAgain();
   for (const id of positions.keys()) {
     const placement = placementOf(id, positionOf);
     if (!placement.isShown) continue;
@@ -665,7 +673,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const current = typeAndAttrsOf(op.blockId);
         const newBlock: Block = {
           id: op.newBlockId,
-          type: op.newBlockType ?? current.type,
+          // Never store unknown (""): an inferred type can be one; the schema's text type is valid.
+          type: op.newBlockType ?? (current.type !== "" ? current.type : missingTypes.anyOfKind.text),
           ...attrsField(op.newBlockAttrs !== undefined ? op.newBlockAttrs : current.attrs),
           content: [],
         };
@@ -797,7 +806,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
     // An inferred type depends on the parent's type and place, which this change may have moved
     // or retyped: infer every one again. The set is empty unless a type is waiting.
-    for (const id of inferredTypes) typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes, settledTypes));
+    inferAgain();
     for (const [id, before] of previousTypes) {
       const after = typesAndAttrs.get(id);
       if (before !== undefined && after !== undefined && (before.type !== after.type || canonicalJson(before.attrs ?? {}) !== canonicalJson(after.attrs ?? {}))) retyped.add(id);

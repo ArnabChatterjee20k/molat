@@ -151,8 +151,11 @@ gets `set_block` plus a full text replace for that block.
   the last value it saw until the new one arrives, type and attrs included. A block it has never
   seen a type for (it arrived with its type already deleted, or a reader loads such an entry)
   gets an inferred type, in the binding and in `readDoc` alike: the first type of its kind that
-  its stored parent allows (`topLevel` at the top level), or else the schema's `defaultBlock`
-  for a text block and its first container or atom type, with no attrs. A parent with no stored
+  its stored parent allows (`topLevel` at the top level) and that allows every child whose type
+  is stored, with no attrs. If none fits, it is the schema's `defaultBlock` for a text block or
+  its first container or atom type when no child has a stored type, and otherwise unknown
+  (`""`), which the editor accepts from a peer. A local split never stores `""`: it falls back to
+  the schema's text type. A parent with no stored
   type counts as the type the reader shows for it (in the binding, the last type seen for a shown
   block). The binding infers every such type again after each remote change, so a child follows
   when its parent's type lands, and the editor gets `set_block` for both in one transaction. Its

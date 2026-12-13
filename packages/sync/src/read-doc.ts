@@ -32,6 +32,15 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     return found === undefined ? undefined : { text: found.text, ordinal: texts.get(found.text)!.ordinal(found.segment) };
   };
 
+  const storedChildren = new Map<BlockId, BlockId[]>();
+  for (const [id, position] of positions) {
+    if (position.parent === null) continue;
+    const list = storedChildren.get(position.parent);
+    if (list === undefined) storedChildren.set(position.parent, [id]);
+    else list.push(id);
+  }
+  const storedChildrenOf = (id: BlockId): BlockId[] => storedChildren.get(id) ?? [];
+
   const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
   for (const [id, position] of positions) {
     const placement = placementOf(id, (other) => positions.get(other));
@@ -45,7 +54,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     const siblings = childrenOf.get(parent) ?? [];
     siblings.sort((a, b) => (comesBefore(a, b, rankOf) ? -1 : comesBefore(b, a, rankOf) ? 1 : 0));
     return siblings.map(({ id }) => {
-      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding), readTypeAndAttrs(id, entries, missingTypes, inferredTypes));
+      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding), readTypeAndAttrs(id, entries, missingTypes, inferredTypes, storedChildrenOf));
       return block.children !== undefined ? { ...block, children: build(id) } : block;
     });
   };
