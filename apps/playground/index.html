@@ -15,6 +15,9 @@
       header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: var(--page-muted); }
       header strong { color: var(--page-text); font-size: 15px; }
       header a { color: inherit; }
+      /* Inline in the header and no taller than it: the pages below it keep their place. */
+      header a.live-demo { margin-inline-start: auto; font-weight: 600; font-size: 14px; color: var(--page-text); padding: 0 10px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--page-muted); text-decoration: none; }
+      header a.live-demo:hover { text-decoration: underline; }
       .intro { font-size: 14px; color: var(--page-muted); margin-block: 8px 20px; }
       .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px; }
       .pane { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -33,6 +36,7 @@
       <span>input: <span id="mode"></span></span>
       <a href="./editing.html">editing</a>
       <a href="./embeds.html">embeds</a>
+      <a id="live-demo" class="live-demo" href="../writer/" title="An AI agent co-writes with you; every edit is attributed; you accept or reject its suggestions. No key needed.">Live demo: Molat Writer</a>
     </header>
     <p class="intro">
       Two editors on one document. Each keeps its own Yjs copy, and the copies send each other every change, as two people would through a server.
