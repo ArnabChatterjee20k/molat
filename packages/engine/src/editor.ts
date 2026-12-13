@@ -32,6 +32,12 @@ export interface Editor extends EditorController {
   readonly state: EditorState;
   readonly schema: Schema;
   readonly actor: Actor;
+  /**
+   * Applies a transaction from another replica, such as the sync binding's onRemoteTransaction,
+   * with origin "remote": it may change content the schema doesn't know. Listeners hear it like
+   * any other change.
+   */
+  applyRemote(transaction: Transaction): Result<Transaction>;
   /** Typed form of `run`. */
   command<N extends CommandName>(name: N, ...args: CommandArgs[N] extends undefined ? [] : [CommandArgs[N]]): Result;
 }
@@ -47,23 +53,40 @@ export function createEditor(options: EditorOptions = {}): Editor {
   const actor = options.actor ?? localUser;
   const now = options.now ?? Date.now;
   const listeners = new Set<(change: EditorChange) => void>();
+  // Changes committed but not yet heard by every listener, in commit order.
+  const undelivered: EditorChange[] = [];
+  let isDelivering = false;
 
+  /**
+   * Commits a change and tells listeners. A change committed by a listener is applied at once but
+   * heard after every listener has heard the change before it, so listeners hear changes in commit order.
+   */
   function commit(previous: EditorState, applied: AppliedTransaction): void {
     state = applied.state;
-    const change: EditorChange = {
+    undelivered.push({
       transaction: applied.transaction,
       docChanged: applied.state.doc !== previous.doc,
       selectionChanged: !selectionsEqual(applied.state.selection, previous.selection),
       actor: applied.transaction.actor,
-    };
-    // A failing listener does not stop the others or undo the change; its error reaches the caller afterwards.
+    });
+    if (isDelivering) return;
+    // A failing listener does not stop the others or undo the change; errors reach the outermost caller afterwards.
     const errors: unknown[] = [];
-    for (const listener of [...listeners]) {
-      try {
-        listener(change);
-      } catch (error) {
-        errors.push(error);
+    isDelivering = true;
+    try {
+      for (let i = 0; i < undelivered.length; i++) {
+        const change = undelivered[i]!;
+        for (const listener of [...listeners]) {
+          try {
+            listener(change);
+          } catch (error) {
+            errors.push(error);
+          }
+        }
       }
+    } finally {
+      undelivered.length = 0;
+      isDelivering = false;
     }
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, `${errors.length} editor listeners failed.`);
@@ -117,6 +140,14 @@ export function createEditor(options: EditorOptions = {}): Editor {
     return ok();
   }
 
+  function applyFrom(origin: "local" | "remote", transaction: Transaction): Result<Transaction> {
+    const previous = state;
+    const result = applyTransaction(previous, transaction, { time: now(), origin });
+    if (!result.ok) return result;
+    commit(previous, result.value);
+    return ok(result.value.transaction);
+  }
+
   const editor: Editor = {
     get state() {
       return state;
@@ -150,11 +181,10 @@ export function createEditor(options: EditorOptions = {}): Editor {
       return activeMarks(state);
     },
     apply(transaction: Transaction): Result<Transaction> {
-      const previous = state;
-      const result = applyTransaction(previous, transaction, { time: now() });
-      if (!result.ok) return result;
-      commit(previous, result.value);
-      return ok(result.value.transaction);
+      return applyFrom("local", transaction);
+    },
+    applyRemote(transaction: Transaction): Result<Transaction> {
+      return applyFrom("remote", transaction);
     },
     subscribe(listener) {
       listeners.add(listener);
