@@ -103,7 +103,7 @@ export function runExtraHtml(extra: Extra): { open: string; close: string } {
 export function markOfElement(name: string, attribs: Readonly<Record<string, string>>): Mark | null {
   const attrs = readJsonObject(attribs["data-attrs"]);
   const extra = readJsonObject(attribs["data-extra"]);
-  if (attribs["data-mark"]) return mark(attribs["data-mark"], attrs, extra);
+  if (attribs["data-mark"] !== undefined) return mark(attribs["data-mark"], attrs, extra);
   if (name === "a") {
     const href = attribs.href;
     if (href === undefined || !isSafeHref(href)) return null;

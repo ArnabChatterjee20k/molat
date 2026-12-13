@@ -83,19 +83,6 @@ export function randomDoc(random: () => number): Doc {
       return textBlock();
     });
 
-  // One unknown block of any shape (container, text or atom), sometimes, at a random place among `items`.
-  function withUnknownAmong(items: Block[], depth: number): Block[] {
-    if (random() >= 0.3) return items;
-    const roll = random();
-    const type = pick(["x-row", "constructor", "my cell", ""]);
-    const attrs = random() < 0.5 ? { attrs: { tone: "warn" } } : {};
-    const unknown: Block = maybeExtra(
-      depth < 4 && roll < 0.4 ? { id: id(), type, ...attrs, children: blocks(depth + 1, Math.floor(random() * 2)) } : roll < 0.8 ? { id: id(), type, ...attrs, content: inlines() } : { id: id(), type, ...attrs },
-    );
-    const at = Math.floor(random() * (items.length + 1));
-    return [...items.slice(0, at), unknown, ...items.slice(at)];
-  }
-
   return { blocks: blocks(0, 1 + Math.floor(random() * 5)) };
 }
 
@@ -162,7 +149,7 @@ export function randomDocWithUnknown(random: () => number): Doc {
       if (depth < 3 && roll < 0.2) {
         const listType = pick(["bullet_list", "ordered_list", "task_list"]);
         const itemType = listType === "task_list" ? "task_item" : "list_item";
-        const items = Array.from({ length: 1 + Math.floor(random() * 3) }, (): Block => maybeExtra({ id: id(), type: itemType, ...(itemType === "task_item" ? { attrs: { checked: random() < 0.5 } } : {}), children: [paragraph(), ...blocks(depth + 1, Math.floor(random() * 2))] }));
+        const items = Array.from({ length: 1 + Math.floor(random() * 3) }, (): Block => maybeExtra({ id: id(), type: itemType, ...(itemType === "task_item" && random() < 0.5 ? { attrs: { checked: true } } : {}), children: [paragraph(), ...blocks(depth + 1, Math.floor(random() * 2))] }));
         return maybeExtra({ id: id(), type: listType, children: withUnknownAmong(items, depth) });
       }
       if (depth === 0 && roll < 0.25) {

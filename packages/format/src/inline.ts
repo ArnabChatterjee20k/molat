@@ -121,25 +121,32 @@ export function mark(type: string, attrs?: Attrs, extra?: Extra): Mark {
 }
 
 /**
- * While reading, the `extra` of a text run travels as a mark of this type (no input can name a mark
- * ""), so it follows the same open tags as marks do; withRunExtras turns it back into `extra`.
+ * While reading, the `extra` of a text run travels as a stand-in mark, so it follows the same open
+ * tags as marks do; withRunExtras turns it back into `extra`. Its type only keeps its markKey apart
+ * from real marks.
  */
-const runExtraType = "";
+const runExtraType = "\u0000run-extra";
+// Stand-ins are told apart by identity, so a real mark of any type, "" included, is never taken for one.
+const runExtraMarks = new WeakSet<Mark>();
 
 /** The stand-in mark for a text run's `extra`, read from `<span data-extra>`. */
 export function runExtraMark(extra: Extra): Mark {
-  return { type: runExtraType, extra };
+  const standIn: Mark = { type: runExtraType, extra };
+  runExtraMarks.add(standIn);
+  return standIn;
 }
+
+const isRunExtraMark = (m: Mark): boolean => runExtraMarks.has(m);
 
 /** The inlines with each run-extra stand-in mark turned into the run's `extra` (atoms drop it). */
 export function withRunExtras(inlines: readonly Inline[]): Inline[] {
   return inlines.map((inline) => {
-    if (!inline.marks?.some((m) => m.type === runExtraType)) return inline;
-    const marks = inline.marks.filter((m) => m.type !== runExtraType);
+    if (!inline.marks?.some(isRunExtraMark)) return inline;
+    const marks = inline.marks.filter((m) => !isRunExtraMark(m));
     const { marks: _all, ...rest } = inline;
     const kept = withMarks(rest as Inline, marks);
     if (!isTextRun(inline)) return kept;
-    const extra = inline.marks.findLast((m) => m.type === runExtraType)!.extra;
+    const extra = inline.marks.findLast(isRunExtraMark)!.extra;
     return withExtra(kept, extra);
   });
 }
