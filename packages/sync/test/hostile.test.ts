@@ -308,6 +308,38 @@ describe("a block entry without a type", () => {
     peer.destroy();
   });
 
+  it("a typeless container's inferred type allows its typed children, so the editor gets the whole list", () => {
+    const peerDoc = new Y.Doc();
+    peerDoc.clientID = 1;
+    const ownDoc = new Y.Doc();
+    ownDoc.clientID = 2;
+    const peer = bindYDoc(peerDoc, { schema: defaultSchemaSpec, onRemoteTransaction: () => {} });
+    const updates: Uint8Array[] = [];
+    peerDoc.on("update", (update: Uint8Array) => updates.push(update));
+    peer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "z", type: "paragraph", content: [{ text: "z" }] } }]);
+    Y.applyUpdate(ownDoc, updates[0]!);
+    const editor = createEditor({ doc: readDoc(ownDoc, defaultSchemaSpec) });
+    const refused: string[] = [];
+    const binding = bindEditor(ownDoc, editor, { schema: defaultSchemaSpec, onRemoteRefused: (error) => refused.push(`${error.code}: ${error.message}`) });
+    peer.applyOperations([
+      { type: "insert_block", parentId: null, index: 1, block: { id: "l", type: "task_list", children: [{ id: "t", type: "task_item", attrs: { checked: false }, children: [{ id: "k", type: "paragraph", content: [{ text: "kid" }] }] }] } },
+    ]);
+    peer.applyOperations([{ type: "insert_inline", blockId: "z", offset: 1, inlines: [{ text: "a" }] }]);
+    peer.applyOperations([{ type: "set_block", blockId: "l", attrs: {} }]);
+
+    for (const i of [3, 1, 2]) {
+      Y.applyUpdate(ownDoc, updates[i]!);
+      const stored = readDoc(ownDoc, defaultSchemaSpec);
+      expect(editor.doc).toEqual(stored);
+      const checked = validateDoc(stored, defaultSchema);
+      expect(checked.ok ? "valid" : checked.error.message).toBe("valid");
+    }
+    expect(refused).toEqual([]);
+    expect(editor.doc.blocks.map((block) => [block.type, block.children?.map((child) => child.type)])).toEqual([["paragraph", undefined], ["task_list", ["task_item"]]]);
+    binding.destroy();
+    peer.destroy();
+  });
+
   it("a deep chain of typeless containers reads within the time budget", () => {
     const ydoc = new Y.Doc();
     ydoc.transact(() => {
