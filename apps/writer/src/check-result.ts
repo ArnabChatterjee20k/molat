@@ -2,6 +2,7 @@
 // suggestion by the agent. No DOM: this file runs in the browser and in Vitest.
 import { blockHash, COMMENT_MARK, contentText, createBlockId, DELETION_MARK, fail, findBlock, INSERTION_MARK, isReviewId, normalizeContent, ok, sliceContent } from "@molat/engine";
 import type { Actor, Attrs, BlockId, EditorController, Inline, Operation, Result } from "@molat/engine";
+import { isPlainText } from "./plain-text.ts";
 
 /** What a check edit is for. The model picks one; anything else is dropped. */
 export const checkKinds = ["clearer", "shorter", "stronger", "specific", "grammar", "tone"] as const;
@@ -25,6 +26,8 @@ export interface CheckEdit {
   readonly reason: string;
   readonly kind: CheckKind;
   readonly alternatives: readonly string[];
+  /** The name of the active skill the model says this edit follows. Only a name of an active skill is kept. */
+  readonly skill?: string;
 }
 
 /** The caps on what a model answer may hold. A larger answer is refused before it is parsed. */
@@ -46,13 +49,6 @@ export interface ParsedCheck {
   readonly edits: readonly CheckEdit[];
   /** Entries of the answer that were not usable edits (wrong shape, unknown kind, too long, past the cap). */
   readonly dropped: number;
-}
-
-const controlCharacters = /[\u0000-\u001f\u007f￼]/;
-const loneSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-function isPlainText(value: unknown, maxChars: number, allowEmpty = false): value is string {
-  return typeof value === "string" && (allowEmpty || value.length > 0) && value.length <= maxChars && !controlCharacters.test(value) && !loneSurrogate.test(value);
 }
 
 /** The first level of nesting past `limit`, found in one pass that skips strings. Linear in the text. */
@@ -91,7 +87,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function editFrom(entry: unknown): CheckEdit | null {
+function editFrom(entry: unknown, skills: ReadonlySet<string>): CheckEdit | null {
   if (!isRecord(entry)) return null;
   const blockId = field(entry, "blockId");
   const find = field(entry, "find");
@@ -106,15 +102,18 @@ function editFrom(entry: unknown): CheckEdit | null {
     if (wordings.length === checkLimits.maxAlternatives) break;
     if (isPlainText(alternative, checkLimits.maxAlternativeChars) && alternative !== replace && alternative !== find && !wordings.includes(alternative)) wordings.push(alternative);
   }
-  return { blockId, find, replace, reason: reason.trim(), kind: kind as CheckKind, alternatives: wordings };
+  const skill = field(entry, "skill");
+  const named = typeof skill === "string" && skills.has(skill) ? { skill } : {};
+  return { blockId, find, replace, reason: reason.trim(), kind: kind as CheckKind, alternatives: wordings, ...named };
 }
 
 /**
  * Reads the model's answer to a check: a JSON list of edits, or `{ "edits": [...] }`, optionally in a code
  * fence. The answer is untrusted: it is size-capped and depth-capped before it is parsed, every field is
- * checked, and an entry that is not a usable edit is dropped (counted in `dropped`), never repaired.
+ * checked, and an entry that is not a usable edit is dropped (counted in `dropped`), never repaired. A `skill`
+ * the answer names is kept only when it is one of `activeSkills`; any other is ignored.
  */
-export function parseCheckResult(answer: string): Result<ParsedCheck> {
+export function parseCheckResult(answer: string, activeSkills: readonly string[] = []): Result<ParsedCheck> {
   if (answer.length > checkLimits.maxChars) return fail("too_large", `The answer is longer than ${checkLimits.maxChars} characters.`, "Check a shorter part of the document.");
   const text = unfenced(answer);
   if (text === "") return fail("empty_answer", "The model returned no edits.", "Run the check again.");
@@ -127,10 +126,11 @@ export function parseCheckResult(answer: string): Result<ParsedCheck> {
   }
   const list = Array.isArray(parsed) ? parsed : isRecord(parsed) && Array.isArray(field(parsed, "edits")) ? (field(parsed, "edits") as unknown[]) : null;
   if (list === null) return fail("invalid_shape", 'The answer is not a list of edits or { "edits": [...] }.', "Run the check again.");
+  const skills = new Set(activeSkills);
   const edits: CheckEdit[] = [];
   let dropped = Math.max(0, list.length - checkLimits.maxEdits);
   for (const entry of list.slice(0, checkLimits.maxEdits)) {
-    const edit = editFrom(entry);
+    const edit = editFrom(entry, skills);
     if (edit) edits.push(edit);
     else dropped++;
   }
@@ -164,8 +164,6 @@ export interface ApplyCheckOptions {
   readonly shown: ReadonlyMap<BlockId, string>;
   /** Keeps what a suggestion carries beside the document (its reason, alternatives and skill). */
   readonly saveDetails: (suggestion: string, details: { reason: string; alternatives: readonly string[]; skill?: string }) => Promise<unknown>;
-  /** The skill that shaped the check, shown on the card. */
-  readonly skill?: string;
 }
 
 function authorAttrs(actor: Actor): Attrs {
@@ -245,7 +243,7 @@ export async function applyCheckEdits(controller: EditorController, edits: reado
   for (const { suggestion, edit } of applied) {
     const reason = `${kindLabels[edit.kind]}${edit.reason ? `: ${edit.reason}` : ""}`;
     try {
-      await options.saveDetails(suggestion, { reason, alternatives: edit.alternatives, ...(options.skill !== undefined ? { skill: options.skill } : {}) });
+      await options.saveDetails(suggestion, { reason, alternatives: edit.alternatives, ...(edit.skill !== undefined ? { skill: edit.skill } : {}) });
     } catch {
       detailsMissing++;
     }

@@ -2,6 +2,8 @@
 // are struck through right away, and the new words grow after them as they stream in. No DOM.
 import { COMMENT_MARK, DELETION_MARK, fail, findBlock, findSuggestions, INSERTION_MARK, isTextRun, normalizeContent, ok, contentText, createBlockId, sliceContent } from "@molat/engine";
 import type { Actor, Attrs, BlockId, EditorController, Operation, Result } from "@molat/engine";
+import { checkLimits } from "./check-result.ts";
+import { createPieceCleaner } from "./plain-text.ts";
 
 /** The words to replace: [from, to) of one text block. */
 export interface ReplacementTarget {
@@ -14,12 +16,17 @@ export interface ReplacementTarget {
 export interface SuggestedReplacement {
   /** The suggestion id of the struck words and the new words. */
   readonly suggestion: string;
-  /** Adds the next piece of the new text. Line breaks become spaces. */
+  /** Adds the next piece of the new text. The text is untrusted: line breaks become spaces, control characters, U+FFFC and lone surrogates are dropped, and more than `maxReplacementChars` in all fails. */
   push(text: string): Result;
   /** Ends the text. Fails, and takes the suggestion out, when nothing was written. */
   finish(): Result;
   /** Takes the whole suggestion out, so the block is as before. Not an undo step: undo cannot bring it back. */
   cancel(): Result;
+}
+
+/** The most new text a replacement takes: the cap a check edit has, or twice the words replaced when that is more (never over 20,000). */
+export function maxReplacementChars(replacedChars: number): number {
+  return Math.min(20_000, Math.max(checkLimits.maxReplaceChars, 2 * replacedChars));
 }
 
 function authorAttrs(actor: Actor): Attrs {
@@ -58,19 +65,24 @@ export function startSuggestedReplacement(controller: EditorController, target: 
   const struck = controller.apply({ ops: [{ type: "add_mark", blockId: target.blockId, from: target.from, to: target.to, mark: { type: DELETION_MARK, attrs: { suggestion, author } } }], actor });
   if (!struck.ok) return struck;
   let isWritten = false;
+  let writtenChars = 0;
+  const cleaner = createPieceCleaner();
+  const maxChars = maxReplacementChars(target.to - target.from);
 
   const handle: SuggestedReplacement = {
     suggestion,
     push(text) {
-      const piece = text.replace(/[\r\n]+/g, " ");
+      const piece = cleaner.clean(text);
       // Nothing is written until there is a word, so an answer that starts with a line break has no leading space.
       if (piece === "" || (!isWritten && piece.trim() === "")) return ok();
+      if (writtenChars + piece.length > maxChars) return fail("too_long", `The new text is longer than ${maxChars} characters.`, "Run the command on a shorter text.");
       const offset = endOfSuggestion(controller, target.blockId, suggestion);
       if (offset === null) return fail("suggestion_gone", "The suggestion was accepted or rejected while it was being written.", "Run the command again.");
       const inlines = normalizeContent([{ text: piece, marks: [...marks, { type: INSERTION_MARK, attrs: { suggestion, author } }] }]);
       const applied = controller.apply({ ops: [{ type: "insert_inline", blockId: target.blockId, offset, inlines }], actor });
       if (!applied.ok) return applied;
       isWritten = true;
+      writtenChars += piece.length;
       return ok();
     },
     finish() {

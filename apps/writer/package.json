@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@molat/ai": "*",
+    "@molat/backend-conformance": "*",
     "@molat/elements": "*",
     "@molat/engine": "*",
     "@molat/format": "*",
