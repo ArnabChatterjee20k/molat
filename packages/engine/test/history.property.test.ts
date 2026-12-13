@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { applyTransaction, createState, redo, runCommand, textBlocks, undo } from "../src/index.ts";
+import { applyTransaction, createState, discardHistoryStep, redo, runCommand, textBlocks, undo } from "../src/index.ts";
 import type { Actor, Block, EditorState } from "../src/index.ts";
 import { replay } from "../src/commands.ts";
 import { parse } from "./doc-text.ts";
@@ -39,11 +39,12 @@ function must(result: { ok: true; value: { state: EditorState } } | { ok: false;
 type UserEdits = "wide" | "narrow";
 
 /**
- * The agent edits each property run makes. "replays" has the agent undo what it just wrote, and
- * sometimes redo it, once or a few times (#255); "inserts" only inserts, kept so the seeds
- * recorded before #255 still replay.
+ * The agent edits each property run makes. "later" has the agent undo its last step, and
+ * sometimes redo it, at any point, after the user edited around its text (#512); "replays" has it
+ * undo and redo only right after writing (#255); "inserts" only inserts. The older modes are kept
+ * so the seeds recorded with them still replay.
  */
-type AgentEdits = "replays" | "inserts";
+type AgentEdits = "later" | "replays" | "inserts";
 
 const uppercase = (text: string) => text.replace(/[^A-Z]/g, "");
 const sorted = (text: string) => [...text].sort().join("");
@@ -56,21 +57,47 @@ function without(from: string, letters: string): string {
 }
 
 /** Random user and agent edits from a seed, then undo of every user step: only the user's edits go. */
-function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "wide", agentEdits: AgentEdits = "replays"): void {
+function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "wide", agentEdits: AgentEdits = "later"): void {
   const r = randomFrom(seed);
   // Digits are the starting text, lowercase is typed by the user, uppercase is inserted by the agent.
   let state = createState({ doc: parse("<p>0123</p><p>456</p><p>789</p>").doc });
   const initial = allText(state);
   // The letters of the agent's steps that are applied.
   let agentLetters = "";
+  // Agent letters the user deleted or put back: the agent may have undone or redone them since,
+  // so they can't be counted exactly.
+  const userTouched = new Set<string>();
+  const noteUser = (before: EditorState) => {
+    for (const letter of [...without(uppercase(allText(before)), uppercase(allText(state))), ...without(uppercase(allText(state)), uppercase(allText(before)))]) userTouched.add(letter);
+  };
   let agentSplit = false;
   let time = 0;
+  // An agent undo or redo: it leaves everyone else's text as it is.
+  const agentReplay = (mode: "undo" | "redo"): boolean => {
+    const before = allText(state);
+    const result = (mode === "undo" ? undo : redo)(state, agent, { time: (time += 10) });
+    if (!result.ok) {
+      if (result.error.code !== `${mode}_conflict`) expect(result.error.code).toBe(`nothing_to_${mode}`);
+      else {
+        // A conflict only when the user deleted everything the step wrote: the step is dropped.
+        expect((result.error.details?.cause as { code?: string } | undefined)?.code).toBe("target_gone");
+        state = discardHistoryStep(state, agent, mode);
+      }
+      return false;
+    }
+    state = result.value.state;
+    const after = allText(state);
+    expect(sorted(after.replace(/[A-Z]/g, ""))).toBe(sorted(before.replace(/[A-Z]/g, "")));
+    agentLetters = without(agentLetters, without(uppercase(before), uppercase(after))) + without(uppercase(after), uppercase(before));
+    return true;
+  };
   for (let i = 0; i < steps; i++) {
     time += r.pick([50, 100, 400, 2000]);
     const blocks = [...textBlocks(state.doc)];
     const block = r.pick(blocks);
     const offset = r.int(textOf(block).length);
     if (r.chance(0.5)) {
+      const was = state;
       const roll = userEdits === "wide" ? r.int(9) : -1;
       if (roll === 0 && textOf(block).length > offset) {
         // The user selects text in one block and deletes it.
@@ -79,6 +106,7 @@ function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "
         const result = runCommand(state, "deleteBackward", undefined, user, { time });
         if (result.ok) state = result.value.state;
         else expect(result.error.code).toBe("command_not_applicable");
+        noteUser(was);
         continue;
       }
       if (roll === 1) {
@@ -86,7 +114,12 @@ function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "
         const mode = r.chance(0.5) ? "undo" : "redo";
         const result = (mode === "undo" ? undo : redo)(state, user, { time });
         if (result.ok) state = result.value.state;
-        else expect(result.error.code).toBe(`nothing_to_${mode}`);
+        else if (result.error.code === `${mode}_conflict`) {
+          // The agent undid the text the step changed (agent letters the user deleted): the step is dropped.
+          expect((result.error.details?.cause as { code?: string } | undefined)?.code).toBe("target_gone");
+          state = discardHistoryStep(state, user, mode);
+        } else expect(result.error.code).toBe(`nothing_to_${mode}`);
+        noteUser(was);
         continue;
       }
       const caret = { blockId: block.id, offset };
@@ -96,7 +129,17 @@ function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "
       const result = runCommand(state, command, command === "insertText" ? { text: r.pick(words) } : undefined, user, { time });
       if (result.ok) state = result.value.state;
       else expect(result.error.code).toBe("command_not_applicable");
+      noteUser(was);
     } else {
+      const later = agentEdits === "later" ? r.int(9) : -1;
+      if (later === 0 || later === 1) {
+        // The agent undoes its last step and, on 0, redoes it straight away, once or twice.
+        const modes = later === 0 ? (["undo", "redo"] as const) : (["undo"] as const);
+        for (let round = 0, rounds = later === 0 ? 1 + r.int(2) : 1; round < rounds; round++) {
+          for (const mode of modes) if (!agentReplay(mode)) break;
+        }
+        continue;
+      }
       const letter = String.fromCharCode(65 + (i % 26));
       agentLetters += letter;
       const splits = !r.chance(0.8);
@@ -131,7 +174,8 @@ function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "
   const text = allText(state);
   // None of the user's text is left, and all of the agent's applied text is.
   expect(text.replace(/[a-z]/g, "")).toBe(text);
-  expect(sorted(uppercase(text))).toBe(sorted(agentLetters));
+  const counted = (letters: string) => [...letters].filter((letter) => !userTouched.has(letter)).join("");
+  expect(sorted(counted(uppercase(text)))).toBe(sorted(counted(agentLetters)));
   // The starting text is back. Its order is exact unless the agent split blocks: then a merge
   // the user undoes may have had its text spread over several blocks by the agent.
   if (agentSplit) expect(sorted(text.replace(/[A-Z]/g, ""))).toBe(sorted(initial));
@@ -155,7 +199,22 @@ describe("undo per actor (property)", () => {
   it.each([
     [0, 74], // agent text lost
     [-1013502031, 7], // undo_conflict
-  ])("seed %i, %i steps, the agent undoes and redoes (#255)", (seed, steps) => checkUndoPerActor(seed, steps));
+  ])("seed %i, %i steps, the agent undoes and redoes (#255)", (seed, steps) => checkUndoPerActor(seed, steps, "wide", "replays"));
+  it.each([
+    [57, 40], // agent text lost
+    [102, 40],
+    [192, 40],
+    [315, 40],
+    [771, 20], // undo_conflict
+    [343, 40], // undo_conflict
+    [1687, 20],
+    [1884, 20],
+    [-1995971439, 12], // user text left behind: a letter deleted next to the agent's text
+    [998022668, 14], // undo_conflict
+    [-1906948128, 18], // user text left behind after redone block splits
+    [1618573278, 19],
+    [-1876227501, 11], // the user's redo of deleting a letter the agent has since undone: target_gone
+  ])("seed %i, %i steps, the agent undoes and redoes after the user edited around its text (#512)", (seed, steps) => checkUndoPerActor(seed, steps));
 });
 
 describe("history performance", () => {
@@ -276,3 +335,4 @@ function checkDirectPathMatchesMapped(seed: number, steps: number): void {
     state = next;
   }
 }
+
