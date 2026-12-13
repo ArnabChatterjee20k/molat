@@ -148,7 +148,8 @@ function begin(label: string, run: ActiveRun): void {
   active = run;
   partialSession = null;
   removePartialButton.hidden = true;
-  for (const button of agentButtons) button.disabled = true;
+  // The buttons stay enabled (a disabled button drops keyboard focus); a press while the agent works does nothing.
+  for (const button of agentButtons) button.setAttribute("aria-busy", "true");
   cancelButton.hidden = run.usesStatus;
   say(label);
 }
@@ -156,7 +157,9 @@ function begin(label: string, run: ActiveRun): void {
 function end(message: string): void {
   active = null;
   streamStatus.session = null;
-  for (const button of agentButtons) button.disabled = false;
+  for (const button of agentButtons) button.removeAttribute("aria-busy");
+  // Cancel hides itself when the run ends: focus goes back to the text instead of the page.
+  if (document.activeElement === cancelButton) element.view?.focus();
   cancelButton.hidden = true;
   say(message);
 }
@@ -224,6 +227,7 @@ async function streamBlocks(label: string, task: Exclude<WriterTask, { kind: "le
 }
 
 function draftFromBrief(): void {
+  if (active) return;
   const brief = briefField.value.trim();
   if (brief === "") return say("Write a brief first.");
   const first = editor.doc.blocks[0];
@@ -259,6 +263,7 @@ function commandTarget(): CommandTarget | null {
 }
 
 async function runCommand(command: WriterCommand): Promise<void> {
+  if (active) return;
   const target = commandTarget();
   if (!target) return say("Put the caret in a paragraph with text, or select some words.");
   if (command === "continue") return streamBlocks("Continuing…", { kind: "command", command, text: target.text }, { after: target.blockId }, "direct");
@@ -317,6 +322,7 @@ function blocksToCheck(): { readonly blocks: readonly Block[]; readonly scope: "
 }
 
 async function runCheck(): Promise<void> {
+  if (active) return;
   const { blocks, scope } = blocksToCheck();
   const shown = new Map<BlockId, string>(blocks.map((block) => [block.id, blockHash(block)]));
   const checked = blocks.filter((block) => contentText(block.content!).trim() !== "");

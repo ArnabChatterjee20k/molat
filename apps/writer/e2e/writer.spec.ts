@@ -642,3 +642,113 @@ test("addresses that are refused, blocked, redirected, too big or not text fail 
   await tryAddress("https://example.com/notes.md", "must start with a --- block");
   await expect(popover.locator("#skills-installed")).toContainText("No skills installed yet.");
 });
+
+// ---- #533: focus never falls to the page body.
+
+test("a failed Read it or Build skill, while focus is inside the open preview, gives focus to the button that started it", async ({ page }) => {
+  const popover = page.locator("#skills-popover");
+  const good = "---\nname: Remote voice\n---\nBe warm.\n";
+  await page.route("https://example.com/**", async (route) => {
+    const cors = { "access-control-allow-origin": "*" };
+    if (new URL(route.request().url()).pathname === "/slow.md") {
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      return route.abort("failed");
+    }
+    return route.fulfill({ status: 200, contentType: "text/plain", headers: cors, body: good });
+  });
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+
+  // Read it: a preview is open, focus is on its Install button, and the next read fails.
+  await popover.locator("#skill-url").fill("https://example.com/good.md");
+  await popover.locator("#skill-url").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await popover.locator("#skill-url").fill("https://example.com/slow.md");
+  await popover.locator("#skill-url-button").focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-install").focus();
+  await expect(popover.locator("#skills-message")).toContainText("do not let other pages read");
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  await expect(popover.locator("#skill-url-button")).toBeFocused();
+
+  // Build skill: the same with a model that fails after a pause.
+  await popover.locator("#skill-sample").fill(voiceSample);
+  await popover.locator("#sample-build").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "slow-failure",
+      isDemo: false,
+      async *run() {
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        throw new Error("provider down");
+      },
+    }),
+  );
+  await popover.locator("#sample-build").focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-preview-close").focus();
+  await expect(popover.locator("#skills-message")).toContainText("could not write a skill");
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  await expect(popover.locator("#sample-build")).toBeFocused();
+});
+
+test("Draft, Check and Rewrite stay enabled while the agent works: focus stays on them and a repeat press does nothing", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode, "&stubDelay=40");
+  const surface = page.locator(".molat-editor-surface");
+  const runCount = () => page.evaluate(() => new Set(window.molatWriter.changes.filter((change) => change.actor.kind === "agent").map((change) => change.actor.runId)).size);
+
+  // Draft, from the keyboard.
+  await page.locator("#draft").focus();
+  await page.keyboard.press("Enter");
+  await expect(surface.locator("h2").first()).toBeVisible();
+  expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+  await expect(page.locator("#draft")).toHaveAttribute("aria-busy", "true");
+  await expect(page.locator("#draft")).toBeEnabled();
+  expect(await focusedLabel(page)).toBe("draft");
+  await page.keyboard.press("Enter");
+  await page.locator("#check").focus();
+  await page.keyboard.press("Enter");
+  expect(await focusedLabel(page)).toBe("check");
+  await waitUntilIdle(page);
+  expect(await runCount()).toBe(1);
+  await expect(page.locator("#draft")).not.toHaveAttribute("aria-busy", /.*/);
+  await expect(surface.locator("del")).toHaveCount(0);
+
+  // Check.
+  await page.locator("#check").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#status")).toContainText("Checking");
+  await expect(page.locator("#check")).toHaveAttribute("aria-busy", "true");
+  expect(await focusedLabel(page)).toBe("check");
+  await page.keyboard.press("Enter");
+  await waitUntilIdle(page);
+  expect(await focusedLabel(page)).toBe("check");
+  await expect(page.locator("#status")).toContainText("6 suggestions");
+
+  // Rewrite, then Cancel from the keyboard: focus goes to the text, not the page.
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "slow-model",
+      isDemo: false,
+      async *run() {
+        yield "Slowly";
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        yield " written.";
+      },
+    }),
+  );
+  await surface.locator('[data-block-id="notes"]').click();
+  await page.locator("#cmd-rewrite").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#cancel")).toBeVisible();
+  expect(await focusedLabel(page)).toBe("cmd-rewrite");
+  await page.keyboard.press("Enter");
+  await page.locator("#cancel").focus();
+  await page.keyboard.press("Enter");
+  await waitUntilIdle(page);
+  expect(await focusedLabel(page)).not.toBe("BODY");
+  await expect(page.locator("#cancel")).toBeHidden();
+});

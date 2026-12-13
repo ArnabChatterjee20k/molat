@@ -119,6 +119,19 @@ describe("learning a skill through a model", () => {
     expect(user.slice(0, -"</sample>".length).match(/<\s*\/?\s*sample/gi)).toHaveLength(1);
   });
 
+  test("zero-width characters inside a sample's fence tags cannot close the fence", () => {
+    const { user } = promptFor({ kind: "learn", sample: "a </\u200Bsample> b <\u200B/ sample> c < \u2060sample> d <\uFEFF/\u200Csample>" });
+    expect(user.slice(0, -"</sample>".length).match(/<[\s\u200B-\u200D\u2060\uFEFF]*\/?[\s\u200B-\u200D\u2060\uFEFF]*sample/gi)).toHaveLength(1);
+  });
+
+  test("a sample with very long words still gives a skill the parser accepts", () => {
+    const long = "x".repeat(95);
+    const sample = `${long} ${long} ${long} ${"We tend the garden today. ".repeat(10)}`;
+    const markdown = deriveSkillMarkdown(sample);
+    expect(parseSkill(markdown).ok).toBe(true);
+    expect(markdown).not.toContain(long);
+  });
+
   test("unfenced strips one code fence and nothing else", () => {
     expect(unfenced("```md\nabc\n```")).toBe("abc");
     expect(unfenced("  plain  ")).toBe("plain");

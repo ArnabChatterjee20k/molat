@@ -55,7 +55,9 @@ export function mountSkillPicker(shelf: SkillShelf, options: SkillPickerOptions)
 
   const tell = (text: string) => void (message.textContent = text);
 
-  function closePreview(): void {
+  /** Hides the preview. When focus is inside it, `focusInstead` (the button that started the work) takes it, so focus never falls to the page. */
+  function closePreview(focusInstead?: HTMLElement): void {
+    if (focusInstead && preview.contains(document.activeElement)) focusInstead.focus();
     previewed = null;
     preview.hidden = true;
     previewText.textContent = "";
@@ -199,7 +201,7 @@ export function mountSkillPicker(shelf: SkillShelf, options: SkillPickerOptions)
   function previewParsed(text: string, source: string, from: HTMLElement): void {
     const parsed = parseSkill(text);
     if (!parsed.ok) {
-      closePreview();
+      closePreview(from);
       return tell(`${parsed.error.message} ${parsed.error.fix ?? ""}`.trim());
     }
     opener = from;
@@ -211,7 +213,7 @@ export function mountSkillPicker(shelf: SkillShelf, options: SkillPickerOptions)
     void working(urlButton, "Reading…", async () => {
       const fetched = await fetchSkillText(urlField.value);
       if (!fetched.ok) {
-        closePreview();
+        closePreview(urlButton);
         return tell(`${fetched.error.message} ${fetched.error.fix ?? ""}`.trim());
       }
       previewParsed(fetched.value.text, `From ${fetched.value.address}`, urlButton);
@@ -225,7 +227,7 @@ export function mountSkillPicker(shelf: SkillShelf, options: SkillPickerOptions)
       try {
         const learned = await options.learn(sampleField.value, abort.signal);
         if (!learned.ok) {
-          closePreview();
+          closePreview(sampleBuildButton);
           return tell(`${learned.error.message} ${learned.error.fix ?? ""}`.trim());
         }
         opener = sampleBuildButton;
