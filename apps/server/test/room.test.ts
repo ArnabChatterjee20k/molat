@@ -84,6 +84,54 @@ describe("Room", () => {
     expect(store.documents.get("doc")?.updates).toHaveLength(1);
   });
 
+  it("writes a snapshot once the last is snapshotIntervalMs old, so restore points keep up with light editing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const store = createMemoryStore();
+      const room = await Room.load("doc", store, { ...options, snapshotIntervalMs: 60_000 }, createMetrics());
+      const editor = fakePeer("edit");
+      room.join(editor);
+      const local = new Y.Doc();
+      const typed = async (text: string) => {
+        const before = Y.encodeStateVector(local);
+        local.getText("body").insert(local.getText("body").length, text);
+        room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+        await room.flush();
+      };
+      await typed("a");
+      expect(store.snapshotsWritten).toBe(0);
+      vi.setSystemTime(Date.now() + 60_000);
+      await typed("b");
+      expect(store.snapshotsWritten).toBe(1);
+      await typed("c");
+      expect(store.snapshotsWritten).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("restores the document to a given state in one update that peers receive and the store keeps", async () => {
+    const store = createMemoryStore();
+    const room = await Room.load("doc", store, options, createMetrics());
+    const editor = fakePeer("edit");
+    const viewer = fakePeer("read", "bob");
+    room.join(editor);
+    room.join(viewer);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "first");
+    const first = Y.encodeStateAsUpdate(local);
+    room.receive(editor, updateMessage(first));
+    local.getText("body").insert(5, " and second");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    const sentBefore = viewer.sent.length;
+    await room.restore(first);
+    expect(viewer.sent.length).toBe(sentBefore + 1);
+    const stored = await store.load("doc");
+    const replica = new Y.Doc();
+    for (const update of stored.updates) Y.applyUpdate(replica, update);
+    expect(replica.getText("body").toString()).toBe("first");
+  });
+
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);

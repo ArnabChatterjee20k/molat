@@ -4,6 +4,11 @@
   "private": true,
   "type": "module",
   "description": "Molat's document model, operations and commands. No DOM, no UI.",
-  "exports": { ".": "./src/index.ts" },
-  "sideEffects": false
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "sideEffects": false,
+  "devDependencies": {
+    "fast-check": "^4.11.0"
+  }
 }

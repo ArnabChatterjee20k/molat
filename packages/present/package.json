@@ -1,0 +1,15 @@
+{
+  "name": "@molat/present",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Presentation mode for Molat: turns a document into slides. No DOM; runs in Node, workers and browsers.",
+  "exports": { ".": "./src/index.ts" },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/engine": "*"
+  },
+  "devDependencies": {
+    "fast-check": "^4.11.0"
+  }
+}

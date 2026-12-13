@@ -1,4 +1,4 @@
-import type { Actor, Attrs, Block, BlockId, Inline, Mark, Selection } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, Inline, JsonValue, Mark, Selection } from "./model.ts";
 
 /** A mark on the span [from, to) of one text block. */
 export interface MarkSpan {
@@ -79,15 +79,15 @@ export type Operation =
   | {
       /** Splits a text block at `offset`; the new block holds the content after it and goes right after the original. */
       readonly type: "split_block"; readonly blockId: BlockId; readonly offset: number; readonly newBlockId: BlockId;
-      /** Defaults to the original block's type and attrs. */
-      readonly newBlockType?: string; readonly newBlockAttrs?: Attrs;
+      /** Defaults to the original block's type and attrs. The new block gets `newBlockExtra` (default none). */
+      readonly newBlockType?: string; readonly newBlockAttrs?: Attrs; readonly newBlockExtra?: { readonly [key: string]: JsonValue };
     }
   | {
       /** Appends `blockId`'s content to the end of `intoBlockId` and removes `blockId`. */
       readonly type: "merge_block"; readonly blockId: BlockId; readonly intoBlockId: BlockId;
       /** Filled in by apply: where the joined content starts in `intoBlockId`, and what the removed block was. */
       readonly joinOffset?: number;
-      readonly removed?: BlockPlace & { readonly blockType: string; readonly attrs?: Attrs };
+      readonly removed?: BlockPlace & { readonly blockType: string; readonly attrs?: Attrs; readonly extra?: { readonly [key: string]: JsonValue } };
     };
 
 /** Key in `Transaction.expectedBlocks` that guards the order of top-level blocks. Block ids never start with "$". */

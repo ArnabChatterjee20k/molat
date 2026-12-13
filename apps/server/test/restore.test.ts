@@ -1,0 +1,219 @@
+import fc from "fast-check";
+import { describe, expect, it } from "vitest";
+import * as Y from "yjs";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { restoreContent } from "../src/restore.ts";
+
+/** Everything a client can see in a document, with formatting: what a restore must reproduce. */
+function contentOf(doc: Y.Doc, roots: Record<string, "map" | "text" | "array" | "xml">): unknown {
+  const describe = (value: unknown): unknown => {
+    if (value instanceof Y.Text) return { text: value.toDelta().map((op: { insert: unknown; attributes?: unknown }) => ({ ...op, insert: describe(op.insert) })) };
+    if (value instanceof Y.Map) return { map: Object.fromEntries([...value.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, item]) => [key, describe(item)])) };
+    if (value instanceof Y.Array) return { array: value.toArray().map(describe) };
+    if (value instanceof Y.XmlFragment) return { xml: value.toString() };
+    return value;
+  };
+  return Object.fromEntries(
+    Object.entries(roots).map(([name, kind]) => {
+      if (kind === "map") return [name, describe(doc.getMap(name))];
+      if (kind === "text") return [name, describe(doc.getText(name))];
+      if (kind === "array") return [name, describe(doc.getArray(name))];
+      return [name, describe(doc.getXmlFragment(name))];
+    }),
+  );
+}
+
+/** A document as the server holds it: loaded from bytes, so its roots are untyped until something asks. */
+function serverCopy(source: Y.Doc): Y.Doc {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
+  return doc;
+}
+
+/** A small Molat-shaped document: a flat map of blocks, each a map with a Y.Text for text blocks. */
+function addBlock(doc: Y.Doc, id: string, text: string, attrs: Record<string, unknown> = {}): void {
+  const block = new Y.Map<unknown>();
+  block.set("type", "paragraph");
+  block.set("attrs", attrs);
+  block.set("kind", "text");
+  block.set("parent", null);
+  block.set("order", id);
+  const content = new Y.Text();
+  content.insert(0, text);
+  block.set("content", content);
+  doc.getMap("blocks").set(id, block);
+}
+
+const molatRoots = { blocks: "map" } as const;
+
+describe("restoreContent", () => {
+  it("brings a Molat document back to a snapshot: text, marks, attrs, added and deleted blocks", () => {
+    const source = new Y.Doc();
+    addBlock(source, "a", "Hello world");
+    addBlock(source, "b", "Second block", { align: "left" });
+    const snapshot = Y.encodeStateAsUpdate(source);
+    const expected = contentOf(serverCopy(source), molatRoots);
+
+    const blocks = source.getMap<Y.Map<unknown>>("blocks");
+    (blocks.get("a")!.get("content") as Y.Text).insert(5, ", dear");
+    (blocks.get("a")!.get("content") as Y.Text).format(0, 5, { bold: true });
+    blocks.get("b")!.set("attrs", { align: "center" });
+    addBlock(source, "c", "A block added later");
+    blocks.delete("b");
+
+    const live = serverCopy(source);
+    const target = new Y.Doc();
+    Y.applyUpdate(target, snapshot);
+    restoreContent(live, target, "restore");
+    expect(contentOf(live, molatRoots)).toEqual(expected);
+  });
+
+  it("converges every replica through one ordinary update, and keeps an edit made concurrently", () => {
+    const source = new Y.Doc();
+    addBlock(source, "a", "The quick brown fox");
+    const snapshot = Y.encodeStateAsUpdate(source);
+    (source.getMap<Y.Map<unknown>>("blocks").get("a")!.get("content") as Y.Text).delete(4, 6);
+
+    const live = serverCopy(source);
+    const alice = serverCopy(source);
+    const offline = serverCopy(source);
+    // An offline client types at the end of the text while the restore happens.
+    (offline.getMap<Y.Map<unknown>>("blocks").get("a")!.get("content") as Y.Text).insert(13, " jumps");
+
+    const updates: Uint8Array[] = [];
+    live.on("update", (update: Uint8Array) => updates.push(update));
+    const target = new Y.Doc();
+    Y.applyUpdate(target, snapshot);
+    restoreContent(live, target, "restore");
+    expect(updates).toHaveLength(1);
+    Y.applyUpdate(alice, updates[0]!);
+    expect(contentOf(alice, molatRoots)).toEqual(contentOf(live, molatRoots));
+    expect((alice.getMap<Y.Map<unknown>>("blocks").get("a")!.get("content") as Y.Text).toString()).toBe("The quick brown fox");
+
+    Y.applyUpdate(live, Y.encodeStateAsUpdate(offline));
+    Y.applyUpdate(offline, Y.encodeStateAsUpdate(live));
+    expect((live.getMap<Y.Map<unknown>>("blocks").get("a")!.get("content") as Y.Text).toString()).toBe("The quick brown fox jumps");
+    expect(contentOf(offline, molatRoots)).toEqual(contentOf(live, molatRoots));
+  });
+
+  it("changes nothing, and sends nothing, when the document already matches", () => {
+    const source = new Y.Doc();
+    addBlock(source, "a", "Same");
+    const live = serverCopy(source);
+    const target = serverCopy(source);
+    let updates = 0;
+    live.on("update", () => (updates += 1));
+    restoreContent(live, target, "restore");
+    expect(updates).toBe(0);
+  });
+
+  it("handles every root kind, and empties a root the snapshot didn't have", () => {
+    const source = new Y.Doc();
+    source.getText("title").insert(0, "Title");
+    source.getText("title").insertEmbed(5, { type: "image", src: "a.png" });
+    source.getArray<unknown>("list").push([1, "two", { three: 3 }]);
+    const nested = new Y.Map<unknown>();
+    nested.set("k", "v");
+    source.getArray<unknown>("list").push([nested]);
+    const element = new Y.XmlElement("p");
+    element.setAttribute("class", "lead");
+    element.insert(0, [new Y.XmlText("hi")]);
+    source.getXmlFragment("xml").insert(0, [element]);
+    const snapshot = Y.encodeStateAsUpdate(source);
+    const roots = { title: "text", list: "array", xml: "xml", later: "map" } as const;
+    const expected = contentOf(serverCopy(source), roots);
+
+    source.getText("title").delete(0, 2);
+    source.getArray<unknown>("list").delete(1, 1);
+    source.getArray<unknown>("list").insert(0, ["new"]);
+    (source.getArray<unknown>("list").get(3) as Y.Map<unknown>).set("k", "changed");
+    (source.getXmlFragment("xml").get(0) as Y.XmlElement).setAttribute("class", "other");
+    source.getMap("later").set("x", 1);
+
+    const live = serverCopy(source);
+    const target = new Y.Doc();
+    Y.applyUpdate(target, snapshot);
+    restoreContent(live, target, "restore");
+    expect(contentOf(live, roots)).toEqual(expected);
+  });
+
+  it("treats an untyped root as text when a shared type is embedded before its text", () => {
+    const source = new Y.Doc();
+    source.getText("body").insertEmbed(0, new Y.Map());
+    source.getText("body").insert(1, "abc");
+    const live = serverCopy(source);
+    const target = new Y.Doc();
+    const targetText = target.getText("body");
+    targetText.insertEmbed(0, new Y.Map());
+    targetText.insert(1, "xyz");
+    restoreContent(live, serverCopy(target), "restore");
+    expect(live.getText("body").toString()).toBe("xyz");
+  });
+
+  it("restores a 1,000,000-character text within the time budget", () => {
+    const source = new Y.Doc();
+    const text = source.getText("body");
+    text.insert(0, "a".repeat(500_000), { bold: true });
+    text.insert(500_000, "b".repeat(500_000));
+    const snapshot = serverCopy(source);
+    text.insert(250_000, "changed");
+    text.format(0, 1_000, { bold: null });
+    const run = () => {
+      const live = serverCopy(source);
+      const started = performance.now();
+      restoreContent(live, snapshot, "restore");
+      return { live, elapsed: performance.now() - started };
+    };
+    run();
+    const { live, elapsed } = run();
+    expect(live.getText("body").toDelta()).toEqual(snapshot.getText("body").toDelta());
+    expect(elapsed).toBeLessThan(timeBudgetMs());
+  });
+
+  it("restores any snapshot exactly, after any edits since", () => {
+    const edit = fc.oneof(
+      fc.record({ op: fc.constant("insert" as const), at: fc.nat(), text: fc.string({ minLength: 1, maxLength: 5 }) }),
+      fc.record({ op: fc.constant("delete" as const), at: fc.nat(), length: fc.integer({ min: 1, max: 4 }) }),
+      fc.record({ op: fc.constant("format" as const), at: fc.nat(), length: fc.integer({ min: 1, max: 4 }), bold: fc.boolean() }),
+      fc.record({ op: fc.constant("block" as const), id: fc.constantFrom("a", "b", "c", "d"), remove: fc.boolean() }),
+    );
+    fc.assert(
+      fc.property(fc.array(edit, { maxLength: 12 }), fc.array(edit, { maxLength: 12 }), (before, after) => {
+        const source = new Y.Doc();
+        addBlock(source, "a", "start");
+        const apply = (edits: typeof before) => {
+          const blocks = source.getMap<Y.Map<unknown>>("blocks");
+          for (const step of edits) {
+            if (step.op === "block") {
+              if (step.remove) blocks.delete(step.id);
+              else addBlock(source, step.id, `block ${step.id}`);
+              continue;
+            }
+            const block = blocks.get("a") ?? blocks.values().next().value;
+            if (!block) continue;
+            const text = block.get("content") as Y.Text;
+            const at = step.at % (text.length + 1);
+            if (step.op === "insert") text.insert(at, step.text);
+            else if (step.op === "delete") text.delete(at, Math.min(step.length, text.length - at));
+            else text.format(at, Math.min(step.length, text.length - at), { bold: step.bold ? true : null });
+          }
+        };
+        apply(before);
+        const snapshot = Y.encodeStateAsUpdate(source);
+        const expected = contentOf(serverCopy(source), molatRoots);
+        apply(after);
+        const live = serverCopy(source);
+        const target = new Y.Doc();
+        Y.applyUpdate(target, snapshot);
+        restoreContent(live, target, "restore");
+        expect(contentOf(live, molatRoots)).toEqual(expected);
+        // And a replica that receives the restore converges with the server.
+        const replica = serverCopy(source);
+        Y.applyUpdate(replica, Y.encodeStateAsUpdate(live));
+        expect(contentOf(replica, molatRoots)).toEqual(expected);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});

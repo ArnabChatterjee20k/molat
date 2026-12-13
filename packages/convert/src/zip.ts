@@ -14,11 +14,11 @@ export interface ZipLimits {
 
 /** Why a package was refused: not a zip we can read, or past a limit. */
 export class ZipError extends Error {
-  constructor(
-    readonly reason: "malformed" | "too_large",
-    message: string,
-  ) {
+  readonly reason: "malformed" | "too_large";
+
+  constructor(reason: "malformed" | "too_large", message: string) {
     super(message);
+    this.reason = reason;
     this.name = "ZipError";
   }
 }

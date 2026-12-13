@@ -34,8 +34,11 @@ const canonicalPrefixes: Readonly<Record<string, string>> = {
 export const maxDepth = 256;
 
 export class XmlSyntaxError extends Error {
-  constructor(message: string, readonly position: number) {
+  readonly position: number;
+
+  constructor(message: string, position: number) {
     super(`${message} at ${position}`);
+    this.position = position;
     this.name = "XmlSyntaxError";
   }
 }
