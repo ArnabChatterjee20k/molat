@@ -127,6 +127,29 @@ describe("<molat-editor> with content its schema doesn't know", () => {
     expect(notice(without)!.textContent).toBe("");
   });
 
+  it("keeps reading with the view's schema when viewOptions change after mount, until the view remounts (#283)", () => {
+    vi.useFakeTimers();
+    const element = document.createElement("molat-editor");
+    const controller = createEditor({ doc: newerDoc() });
+    element.controller = controller;
+    document.body.append(element);
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
+    // No schema: the view shows nothing as unknown, and neither does the notice.
+    expect(element.view!.dom.querySelector("[data-molat-unknown]")).toBeNull();
+    expect(notice(element)!.textContent).toBe("");
+    // A schema set now waits for the next mount; an edit meanwhile must not make the notice disagree with the view.
+    element.viewOptions = { schema: defaultSchemaSpec };
+    expect(controller.apply({ ops: [{ type: "insert_inline", blockId: "p2", offset: 3, inlines: [{ text: "!" }] }], actor: { kind: "user", id: "local" } }).ok).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(element.view!.dom.querySelector("[data-molat-unknown]")).toBeNull();
+    expect(notice(element)!.textContent).toBe("");
+    // A new controller remounts the view with the new schema: both see the unknown content.
+    element.controller = createEditor({ doc: newerDoc() });
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
+    expect(element.view!.dom.querySelector('[data-block-id="c"]')!.hasAttribute("data-molat-unknown")).toBe(true);
+    expect(notice(element)!.textContent).toBe(NOTICE);
+  });
+
   it("reads its own editor's document with the schema that editor was made with", () => {
     vi.useFakeTimers();
     const element = document.createElement("molat-editor");

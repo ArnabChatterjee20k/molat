@@ -17,6 +17,7 @@ we check both. Tracking issue: #93.
 | `<molat-link-popover>` | `dialog` named "Link"; the field is named "Link address" | A refused address sets `aria-invalid` and `aria-describedby` on the field (announcement: #207). | ui-sdk `ui-popover` |
 | `<molat-slash-menu>` | `listbox` named "Blocks" of `option`s | The text box keeps its `textbox` role, gets `aria-haspopup="listbox"` and, while open, `aria-controls` the list; after an arrow key `aria-activedescendant` names the highlighted option. Counts are read from a polite status. | ui-sdk `ui-trigger-menu` |
 | Slash menu value prompt | `dialog` named after the entry (such as "Image"); the field is named after what it asks for | Errors use `role="alert"` and `aria-describedby`. | `<molat-slash-menu>`, ui-sdk `ui-popover` |
+| Tables (`@molat/view`) | Native `table` with `caption`; header cells are `th`, with `scope="col"` in a header row and `scope="row"` in a header column | Merged cells carry `colspan`/`rowspan`. An empty slot (left by two people inserting a row and a column at once) is an empty, non-editable cell. Selected cells are marked `.molat-selected`. | `mountView`, `renderReadOnly` |
 | `<molat-presentation>` | `dialog` named "Presentation"; each slide a `group` with `aria-roledescription="slide"` | The slide position ("Slide 2 of 4: Title") is read from a polite status. | `<molat-presentation>` |
 
 `packages/elements/test/accessibility.test.ts` and `packages/view/test/accessibility.test.ts` check this table.
@@ -70,7 +71,7 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+Shift+7 | Numbered list |
 | Mod+Shift+9 | To-do list |
 | Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
-| Tab, Shift+Tab | Indent or outdent a list item; elsewhere Tab moves focus as usual |
+| Tab, Shift+Tab | Indent or outdent a list item; in a table, see [Tables](#tables); elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | ```` ``` ```` | Code block |
@@ -78,8 +79,36 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
-digit is left alone, so characters typed with it still type. Every toolbar and bubble-menu button names its
+digit is left alone, so characters typed with it still type. Letters follow the keycap: on Dvorak, Mod+B
+is the key labelled B. Accented Latin letters keep their label too, so on BÉPO, Neo2 or Turkish F, Ctrl+`à`
+or Ctrl+`ç` is not Mod+Z or Mod+B. When the layout puts a letter of another script on the key (Russian `и`
+where US has B, or Arabic `لا`), the letter at that position counts, so Mod+B, Mod+K and the rest work there too. Every toolbar and bubble-menu button names its
 shortcut in its tooltip and in `aria-keyshortcuts`.
+
+### Tables
+
+| Keys | Does |
+| --- | --- |
+| Tab | Next cell, in reading order (left to right, then the next row), with its text selected. From the caption: the first cell. In a list inside a cell: indent the item when it can be indented. |
+| Tab in the last cell | Adds a row below and goes to its first cell |
+| Shift+Tab | Previous cell, with its text selected; from the first cell, the caption. In a list inside a cell: outdent the item when it can be. |
+| Shift+Tab in the first cell of a table without a caption | Moves focus out of the editor, as Shift+Tab does elsewhere |
+| ArrowRight at the end of a cell, ArrowLeft at its start | The next or previous cell (caret at its start or end); past the last cell or before the caption, the text after or before the table. Swapped in right-to-left text. |
+| ArrowDown on a cell's last line, ArrowUp on its first | The cell below or above, under the caret when the cell spans columns (caret at its start going down, its end going up); past the last row, the text after the table; above the first row, the caption, else the text before the table |
+| Other arrows | Move the caret within the cell |
+| Shift+arrow across a cell's edge, or dragging from one cell to another | Selects whole cells: the rectangle between the two, grown over merged cells it cuts |
+| Shift+arrow with cells selected | Grows or shrinks the selection by one cell; it stops at the table's edge |
+| Arrow with cells selected | Puts the caret in the cell the selection reached last: at its start for Left and Up, its end for Right and Down |
+| Backspace, Delete with cells selected | Empties the selected cells; the table keeps its shape |
+| Mod+A in a cell | Selects the cell's text; again, the whole document |
+| Escape in a cell | Selects the cell (then Shift+arrows grow the selection). With a popup open, such as the slash menu, Escape closes the popup instead. |
+| Enter in a cell | Starts a new paragraph in the same cell |
+| Backspace at a cell's start | Joins the paragraph to the one before it in the cell; at the first one, nothing: text never joins another cell |
+| Any of these moving into a cell with no text (only an image or a rule) | Selects what the cell holds; the next Tab or arrow moves on from it |
+
+Keys an app binds itself with the view's `keymap` option win over these. Merged cells, header rows and columns,
+widths and the caption are changed through commands (`mergeCells`, `toggleHeaderRow`, …) until the table menu
+lands (#269).
 
 ### Slash menu
 
@@ -131,6 +160,7 @@ Run: _date_ · tester: _name_ · Molat commit: _sha_
 | 12 | Undo and redo with the keyboard | Text changes are read | | | | |
 | 13 | Two people editing (playground, two windows) | Typing isn't interrupted by the other person's edits | | | | |
 | 14 | Present, then arrow through slides | "Slide 2 of 4: …" read on each change | | | | |
+| 15 | In a table, Tab through the cells and arrow down a column | Each cell read with its column header; a merged cell read once | | | | |
 
 A scripted version of the first rows, run per release, is tracked in #277.
 

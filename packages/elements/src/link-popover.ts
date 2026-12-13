@@ -1,10 +1,11 @@
-import { isSafeHref, isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
+import { decodeCharacterReferences, isSafeHref, isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
+import { focusText } from "./shown-views.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -17,7 +18,7 @@ const messages = {
 };
 
 /**
- * What a typed link becomes: "example.com" gets https://, an email address gets mailto:.
+ * What a typed link becomes: "example.com" and "//example.com" get https://, an email address gets mailto:.
  * Returns "" for empty text and null for text that isn't a link we allow, like a script URL, also
  * when its scheme is spelled with character references ("javascript&#58;…").
  * The engine's `isSafeLinkUrl` and `isSafeHref` decide what's allowed, the same rules every package uses.
@@ -25,11 +26,38 @@ const messages = {
 export function normalizeHref(text: string): string | null {
   const href = text.trim();
   if (!href) return "";
+  if (href.length > MAX_LINK_LENGTH) return null;
   // Spaces or control characters inside: not an address (browsers drop them from schemes).
   if (/[\s\u0000-\u001f\u007f]/.test(href)) return null;
   // Safe as written but not once character references are decoded: they spell a scheme.
   if (isSafeLinkUrl(href) && !isSafeHref(href)) return null;
+  // Protocol-relative ("//host/path", or with backslashes, which pages read as slashes): another
+  // host, so it gets https: here, the way DOCX and PPTX export need it. One that only names another
+  // host once references are decoded (and tabs or newlines dropped, as export does) is refused
+  // rather than guessed at.
+  if (isNetworkPath(href)) return withHttps(href.slice(2));
+  if (isNetworkPath(decodeCharacterReferences(href).replace(/[\u0000- \u007f]/g, ""))) return null;
   return isSafeLinkUrl(href) && (hasScheme(href) || isRelative(href)) ? href : withScheme(href);
+}
+
+/** The longest address the field takes, in UTF-16 code units: well past real links, and bounds the work on a paste. */
+const MAX_LINK_LENGTH = 16_384;
+
+/** Whether the address starts with two slashes or backslashes: another host, with no scheme. */
+function isNetworkPath(href: string): boolean {
+  return /^[\\/]{2}/.test(href);
+}
+
+/**
+ * A protocol-relative address's host and path with https:, or null when no host follows. The host is
+ * read the way a page reads it, with references decoded and control characters dropped, so "//:80" or
+ * "//&#47;x.com" (no host, then a port or a path) is refused.
+ */
+function withHttps(hostAndPath: string): string | null {
+  const shown = decodeCharacterReferences(hostAndPath).replace(/[\u0000- \u007f]/g, "");
+  if (!/^[^\\/:?#@]/.test(shown)) return null;
+  const candidate = `https://${hostAndPath}`;
+  return isSafeHref(candidate) ? candidate : null;
 }
 
 function hasScheme(href: string): boolean {
@@ -44,8 +72,23 @@ function isRelative(href: string): boolean {
 function withScheme(href: string): string | null {
   // "localhost:3000/docs" reads as a scheme to a URL parser; it's a host and port.
   if (hasScheme(href) && !/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(href)) return null;
-  const candidate = /^[^@/:]+@[^@/]+\.[^@/]+$/.test(href) ? `mailto:${href}` : `https://${href}`;
+  const candidate = isEmailAddress(href) ? `mailto:${href}` : `https://${href}`;
   return isSafeHref(candidate) ? candidate : null;
+}
+
+/**
+ * Whether text reads as an email address: one "@", a name before it with no "/" or ":", and a domain
+ * after it with no "/" and a "." that has text on both sides. Each test is one scan, so the work is
+ * linear (a regex for this backtracks quadratically on a run of dots).
+ */
+function isEmailAddress(text: string): boolean {
+  const at = text.indexOf("@");
+  if (at <= 0 || text.indexOf("@", at + 1) !== -1) return false;
+  const name = text.slice(0, at);
+  const domain = text.slice(at + 1);
+  if (name.includes("/") || name.includes(":") || domain.includes("/")) return false;
+  const dot = domain.indexOf(".", 1);
+  return dot !== -1 && dot < domain.length - 1;
 }
 
 /**
@@ -126,7 +169,7 @@ export class MolatLinkPopover extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       if (value || reason === "imperative") return;
       markInstant(this.#parts.content);
-      if (reason === "escape-key") this.controller?.focus();
+      if (reason === "escape-key" && this.controller) focusText(this.controller);
     });
   }
 
@@ -191,7 +234,7 @@ export class MolatLinkPopover extends EditorElement {
   #finish(controller: EditorController): void {
     markInstant(this.#parts.content);
     this.#parts.popover.api.close();
-    controller.focus();
+    focusText(controller);
   }
 
   #showError(message: string | null): void {
