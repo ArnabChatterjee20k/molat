@@ -165,6 +165,13 @@ describe("content the schema doesn't know", () => {
     expect(saved(editor)).toEqual(doc);
   });
 
+  it("marks text cut where one block's text ends and the next begins", () => {
+    const full = "f".repeat(MAX_SHOWN_TEXT_LENGTH);
+    const doc: Doc = { blocks: [{ id: "u", type: "two_v9", children: [{ id: "a", type: "paragraph", content: [{ text: full }] }, { id: "b", type: "paragraph", content: [{ text: "more" }] }] }] };
+    const { el } = mount(doc, { kind: "blocks", blockIds: ["u"] });
+    expect(el.querySelector('[data-block-id="u"] .molat-unknown-text')!.textContent).toBe(`${full}…`);
+  });
+
   it("renders a large unknown block within the time budget, reading only the start of its text", () => {
     // Many runs and deeply nested children: the preview stops once it has enough text.
     let deep: Block = { id: "d0", type: "paragraph", content: [{ text: "deep" }] };

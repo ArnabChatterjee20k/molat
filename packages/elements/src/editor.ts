@@ -1,4 +1,4 @@
-import { createEditor, createSchema, defaultSchema, findUnknownContent, type Doc, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
+import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 
@@ -89,8 +89,8 @@ export class MolatEditor extends ElementBase {
   #explicitController: EditorController | null = null;
   /** The element's own editor, made from `doc`, `value` or nothing. */
   #ownController: EditorController | null = null;
-  /** Every own editor this element has made. */
-  #ownControllers = new WeakSet<EditorController>();
+  /** Every own editor this element has made, with the schema it was made with. */
+  #ownControllers = new WeakMap<EditorController, Schema>();
   /** The controller the view shows (or will, once the element is in the page). */
   #controller: EditorController | null = null;
   #schema: Schema | undefined;
@@ -355,7 +355,7 @@ export class MolatEditor extends ElementBase {
   }
 
   #makeOwnEditor(doc: Doc | undefined, reportsErrors: boolean): boolean {
-    let editor: EditorController;
+    let editor: Editor;
     try {
       editor = createEditor({ ...(doc !== undefined ? { doc } : {}), ...(this.#schema ? { schema: this.#schema } : {}) });
     } catch (error) {
@@ -377,7 +377,7 @@ export class MolatEditor extends ElementBase {
       get: (target, key) => (key === "rectOf" ? rectOf : key === "focus" ? focus : Reflect.get(target, key)),
     });
     this.#ownController = controller;
-    this.#ownControllers.add(controller);
+    this.#ownControllers.set(controller, editor.schema);
     return true;
   }
 
@@ -415,7 +415,7 @@ export class MolatEditor extends ElementBase {
   #readingSchema(controller: EditorController): Schema | undefined {
     const spec = this.#viewOptions.schema;
     if (spec) return compiled(spec) ?? undefined;
-    return this.#ownControllers.has(controller) ? (this.#schema ?? defaultSchema) : undefined;
+    return this.#ownControllers.get(controller);
   }
 
   #scheduleNotice(delay: number): void {

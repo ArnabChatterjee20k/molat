@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // <molat-editor> showing a document with content its schema doesn't know (from a newer client).
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createEditor, defaultSchemaSpec, type Block, type Doc } from "@molat/engine";
+import { createEditor, createSchema, defaultSchemaSpec, type Block, type Doc } from "@molat/engine";
 import "../src/editor.ts";
 import type { MolatEditor } from "../src/editor.ts";
 
@@ -121,6 +121,18 @@ describe("<molat-editor> with content its schema doesn't know", () => {
     document.body.append(without);
     vi.advanceTimersByTime(0);
     expect(notice(without)!.textContent).toBe("");
+  });
+
+  it("reads its own editor's document with the schema that editor was made with", () => {
+    vi.useFakeTimers();
+    const element = document.createElement("molat-editor");
+    element.schema = createSchema({ ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, sticky_note: { kind: "text" } }, topLevel: [...defaultSchemaSpec.topLevel, "sticky_note"] });
+    document.body.append(element);
+    element.doc = { blocks: [{ id: "n", type: "sticky_note", content: [{ text: "hi" }] }] };
+    vi.advanceTimersByTime(0);
+    expect(notice(element)!.textContent).toBe("");
+    expect(element.view!.dom.querySelector("[data-molat-unknown]")).toBeNull();
+    expect(element.view!.dom.textContent).toBe("hi");
   });
 
   it("takes the notice down with the view", async () => {

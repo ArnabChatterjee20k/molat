@@ -324,11 +324,15 @@ function textPreview(block: Block, max: number): string {
     const { content, children } = current as { content?: unknown; children?: unknown };
     if (Array.isArray(content)) {
       // Text from separate blocks reads as separate words.
-      if (text && !/\s$/.test(text)) text += " ";
+      let needsSpace = text !== "" && !/\s$/.test(text);
       for (const inline of content) {
         if (text.length > max) break;
         const run = (inline as { text?: unknown } | null)?.text;
-        if (typeof run === "string") text += run.slice(0, max + 1 - text.length);
+        if (typeof run !== "string" || run === "") continue;
+        if (needsSpace) text += " ";
+        needsSpace = false;
+        // At least one character past a separator, so text cut there still gets its ellipsis.
+        text += run.slice(0, Math.max(1, max + 1 - text.length));
       }
     }
     if (Array.isArray(children)) for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);

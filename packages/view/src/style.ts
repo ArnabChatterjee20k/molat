@@ -8,7 +8,7 @@ const CSS = `
 .molat-view .molat-selected { outline: 2px solid Highlight; }
 .molat-view .molat-composition { text-decoration: underline; }
 .molat-view ul[data-task-list] { list-style: none; }
-.molat-view [data-molat-unknown] { color: GrayText; border: 1px dashed GrayText; border-radius: 4px; user-select: none; cursor: default; }
+.molat-view [data-molat-unknown] { color: GrayText; border: 1px dashed GrayText; border-radius: 4px; cursor: default; }
 .molat-view div[data-molat-unknown] { margin: 0.25em 0; padding: 0.25em 0.5em; }
 .molat-view .molat-unknown-type { font-size: 0.85em; }
 .molat-view .molat-unknown-text { display: block; }
