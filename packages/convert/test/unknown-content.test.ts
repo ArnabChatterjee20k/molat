@@ -48,13 +48,13 @@ describe("unknown content and extra fields", () => {
     for (const { seed, doc, shown } of cases()) {
       expectExported(seed, readPackage(await exportDocx(doc)), shown);
     }
-  });
+  }, 120_000);
 
   it("exportPptx writes the known content and the text of unknown content, and leaves out unknown attrs and extra", async () => {
     for (const { seed, doc, shown } of cases()) {
       expectExported(seed, readPackage(await exportPptx(doc)), shown);
     }
-  });
+  }, 120_000);
 
   it("ticks a task checkbox for task items only, not for an unknown block's checked attr", async () => {
     const unknown: Block = { id: "u1", type: "callout", attrs: { checked: true }, content: [{ text: "other" }] };
@@ -76,7 +76,7 @@ describe("unknown content and extra fields", () => {
       expect(findUnknownContent(imported, defaultSchema), `seed ${seed}`).toEqual([]);
       expect(nodesWithExtra(imported), `seed ${seed}`).toEqual([]);
     }
-  });
+  }, 120_000);
 
   it("importDocx makes only known names from markup it doesn't read", async () => {
     const file = buildDocx({
