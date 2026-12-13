@@ -38,6 +38,15 @@ function paragraphs(xml: string): string[] {
 
 const slidePart = (parts: Record<string, string>, n: number) => parts[`ppt/slides/slide${n}.xml`]!;
 
+/** `levels` lists and quotes nested around one paragraph, "deep". */
+function nestedBlock(levels: number): Block {
+  let nested: Block = p(text("deep"));
+  for (let i = 0; i < levels; i++) {
+    nested = i % 2 === 0 ? list("bullet_list", [item(p(text("x")), nested)]) : { id: `q${i}`, type: "blockquote", children: [nested] };
+  }
+  return nested;
+}
+
 describe("PPTX export", () => {
   it("writes one slide per H1 and rule, in order, with every part the package names", async () => {
     const file = await exportPptx(doc(h(1, text("Intro")), p(text("Hello")), h(1, text("Plan")), p(text("Step one")), hr(), p(text("Questions?"))));
@@ -266,22 +275,58 @@ describe("PPTX export", () => {
 
   it("deep nesting and large documents finish in time, without overflowing the stack", async () => {
     // 20,000 nested lists and quotes, and 100 slides of heavily marked-up text (a few hundred KB).
-    let nested: Block = p(text("deep"));
-    for (let i = 0; i < 20_000; i++) {
-      nested = i % 2 === 0 ? list("bullet_list", [item(p(text("x")), nested)]) : { id: `q${i}`, type: "blockquote", children: [nested] };
-    }
+    const nested = nestedBlock(20_000);
     const many: Block[] = [];
     for (let i = 0; i < 100; i++) many.push(h(1, text(`S${i}`)), p(...Array.from({ length: 100 }, (_, j) => text(` <&> ${j}`, j % 2 ? bold : link(`https://example.com/${i}/${j}`)))));
-    const hostile: Doc = { blocks: [nested, ...many] };
-    // Warm up on the same input, so the timing measures the export rather than JIT start-up.
-    await exportPptx(hostile);
-    const started = performance.now();
-    const file = await exportPptx(hostile);
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    // Each document is timed alone, so each gets the whole budget. This process's CPU time, not wall-clock time: on a
+    // busy machine (a CI runner, other test workers) the wall clock also counts time other processes ran, which pushed
+    // both documents in one export past 500 ms. One untimed export warms up, then the fastest of three counts, so a
+    // garbage collection in one doesn't decide the result.
+    const timed = async (name: string, hostile: Doc) => {
+      const file = await exportPptx(hostile);
+      let ms = Infinity;
+      for (let run = 0; run < 3; run++) {
+        const start = process.cpuUsage();
+        await exportPptx(hostile);
+        const spent = process.cpuUsage(start);
+        ms = Math.min(ms, (spent.user + spent.system) / 1000);
+      }
+      console.log(`pptx export of the ${name} document: ${ms.toFixed(0)} ms of CPU time, fastest of 3`);
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+      return file;
+    };
+    const file = await timed("deeply nested", { blocks: [nested] });
+    await timed("large", { blocks: many });
     const slide = slidePart(unzipText(file), 1);
     // Indents stop growing at PowerPoint's nine levels.
     for (const match of slide.matchAll(/marL="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(342900 * 9);
     for (const match of slide.matchAll(/lvl="(\d+)"/g)) expect(Number(match[1])).toBeLessThanOrEqual(8);
     expect(paragraphs(slide).at(-1)).toBe("deep");
+  });
+
+  it("exports a document nested 40,000 levels deep in under 20 times the CPU time of one nested 5,000 levels deep", async () => {
+    // The absolute budget above is loose on purpose (runners differ), so it can't tell a slow runner from a quadratic
+    // step. Work linear in the depth takes 8 times as long for 8 times the depth (7 to 11 measured: the 5,000-level run is short, so noise inflates it); a step that scans
+    // what it has already visited takes about 40 (39.8 measured). This process's CPU time, the sizes take turns after
+    // one warm-up each, and the fastest of three is compared.
+    // 20, not 12: a clean run read 11.1, and the injected quadratic read 39.8, so 20 keeps room on both sides.
+    const small: Doc = { blocks: [nestedBlock(5_000)] };
+    const large: Doc = { blocks: [nestedBlock(40_000)] };
+    await exportPptx(small);
+    await exportPptx(large);
+    const ms = async (hostile: Doc) => {
+      const start = process.cpuUsage();
+      await exportPptx(hostile);
+      const spent = process.cpuUsage(start);
+      return (spent.user + spent.system) / 1000;
+    };
+    let smallMs = Infinity;
+    let largeMs = Infinity;
+    for (let run = 0; run < 3; run++) {
+      smallMs = Math.min(smallMs, await ms(small));
+      largeMs = Math.min(largeMs, await ms(large));
+    }
+    console.log(`pptx export, nested 5,000 vs 40,000 levels: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time, fastest of 3`);
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(20);
   });
 });

@@ -1,6 +1,6 @@
 // Replicas of one document, each an editor Doc bound to its own Y.Doc, synced in memory.
 import * as Y from "yjs";
-import type { Doc, Operation, Transaction } from "@molat/engine";
+import type { Doc, Operation, SchemaSpec, Transaction } from "@molat/engine";
 import { bindYDoc, isSafePeerUpdate, readDoc, type YDocBinding } from "../../src/index.ts";
 import { applyOperations, canonicalDoc } from "./reference-applier.ts";
 import { testSchema } from "./schema.ts";
@@ -9,6 +9,7 @@ const fromNetwork = Symbol("network");
 
 export interface Replica {
   readonly name: string;
+  readonly schema: SchemaSpec;
   readonly ydoc: Y.Doc;
   readonly binding: YDocBinding;
   /** The editor's Doc: local ops applied directly, remote ones through the binding's transactions. */
@@ -35,9 +36,13 @@ export class Network {
   private readonly textCapacity: number | undefined;
   private readonly checksUpdates: boolean;
 
-  constructor(textCapacity?: number, checksUpdates = false) {
+  /** The schema every replica reads and validates with. */
+  private readonly schema: SchemaSpec;
+
+  constructor(textCapacity?: number, checksUpdates = false, schema: SchemaSpec = testSchema) {
     this.textCapacity = textCapacity;
     this.checksUpdates = checksUpdates;
+    this.schema = schema;
   }
 
   add(name: string, clientId: number): Replica {
@@ -48,21 +53,22 @@ export class Network {
     const received: Transaction[] = [];
     const replica: Replica = {
       name,
+      schema: this.schema,
       ydoc,
-      doc: readDoc(ydoc, testSchema),
+      doc: readDoc(ydoc, this.schema),
       received,
       binding: undefined as unknown as YDocBinding,
       edit(ops) {
-        replica.doc = applyOperations(replica.doc, ops, testSchema);
+        replica.doc = applyOperations(replica.doc, ops, this.schema);
         replica.binding.applyOperations(ops);
       },
     };
     (replica as { binding: YDocBinding }).binding = bindYDoc(ydoc, {
-      schema: testSchema,
+      schema: this.schema,
       ...(this.textCapacity === undefined ? {} : { textCapacity: this.textCapacity }),
       onRemoteTransaction: (transaction) => {
         received.push(transaction);
-        replica.doc = applyOperations(replica.doc, transaction.ops, testSchema);
+        replica.doc = applyOperations(replica.doc, transaction.ops, this.schema);
       },
     });
     ydoc.on("update", (update: Uint8Array, origin: unknown) => {
@@ -97,7 +103,7 @@ export class Network {
 
 /** The document as each replica's Y.Doc holds it, in canonical form. */
 export function storedDoc(replica: Replica): Doc {
-  return canonicalDoc(readDoc(replica.ydoc, testSchema));
+  return canonicalDoc(readDoc(replica.ydoc, replica.schema));
 }
 
 export function editorDoc(replica: Replica): Doc {

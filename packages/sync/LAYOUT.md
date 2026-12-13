@@ -167,6 +167,13 @@ gets `set_block` plus a full text replace for that block.
   fit anywhere). When it stops fitting, for example because the parent's new type landed first
   (a `bullet_list` retyped to `task_list` while its item's new `task_item` type still waits), the
   block shows as stored, with no type, as `readDoc` reads it, until its type arrives.
+  A block whose type the binding never saw shows with no type. A local split of it stores no
+  `type` or `attrs` on the split-off block (the editor shows it the same), and a local attrs-only
+  `set_block` on it stores only `attrs`, so the peer's type still wins. When the original's type
+  lands, the binding writes the split-off block the same type and attrs and tells the editor.
+  If the original is merged or removed first, or its type is not allowed where the split-off
+  block is shown, the binding writes the schema's default block type and its default attrs
+  instead (or the first text type the parent allows, when the parent refuses the default). An explicit empty type on such a block (the inverse of an operation) counts as no type.
 
 ## Values from peers
 
@@ -230,6 +237,14 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 
 ## Known limits of this layout
 
+- The follow-write that gives a split-off block its type is kept in memory, by the replica that
+  split. If that replica closes before the original's type lands (or before the original goes
+  away), nobody writes it, and the block stays without a type, which reads as `""`. This is one
+  way the #249 symptom can still appear (re-inserting or pasting such a block is another, #378;
+  this case is tracked as #386); the worst case is no longer a type the peers chose
+  but a block that needs a retype. While the replica stays open, the worst case is the fallback:
+  the schema's default block type if the parent allows it, else the parent's first allowed text
+  type, else no type at all (the block is left as it is).
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
   other from elsewhere in the document) copies the text, so text typed into the merged block at the same time is
   lost with it. Within one shared text nothing is copied.

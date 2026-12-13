@@ -8,4 +8,4 @@ export { MolatPresentation, type SlideChangeDetail, type SlideNavigation } from 
 export { MolatPresenter, formatElapsed, type AudienceState } from "./presenter.ts";
 export { MolatSlashMenu } from "./slash-menu.ts";
 export { MolatToolbar } from "./toolbar.ts";
-export { slashChoices, listChoices, textBlockChoices, type BlockChoice } from "./block-choices.ts";
+export { slashChoices, listChoices, containerChoices, quoteChoice, textBlockChoices, type BlockChoice } from "./block-choices.ts";

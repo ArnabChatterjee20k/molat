@@ -105,9 +105,9 @@ export function writePosition(entry: Y.Map<unknown>, parent: BlockId | null, ord
 }
 
 /** A new block entry (without its children, which are entries of their own, or its content, which is in the shared text). */
-export function createEntry(block: Block, parent: BlockId | null, order: string, place: TextPlace | undefined): Y.Map<unknown> {
+export function createEntry(block: Block, parent: BlockId | null, order: string, place: TextPlace | undefined, storesType = true): Y.Map<unknown> {
   const entry = new Y.Map<unknown>();
-  writeTypeAndAttrs(entry, block.type, block.attrs);
+  if (storesType) writeTypeAndAttrs(entry, block.type, block.attrs);
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);

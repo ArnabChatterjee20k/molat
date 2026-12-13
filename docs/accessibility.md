@@ -24,13 +24,14 @@ we check both. Tracking issue: #93.
 
 ## Announcements
 
-`<molat-editor>` says when a formatting toggle changes the marks or the list at the selection: "Bold on",
-"Italic off", "Bulleted list on", or several at once ("Bold off, Italic off", "Bulleted list off, Numbered
-list on"). It speaks only while focus is in the text box, so:
+`<molat-editor>` says when a formatting toggle changes the marks, the list or the quote at the selection:
+"Bold on", "Italic off", "Bulleted list on", "Quote on", or several at once ("Bold off, Italic off",
+"Bulleted list off, Numbered list on"). It speaks only while focus is in the text box, so:
 
 - Mod+B, Mod+Shift+8 and the other mark and list shortcuts in the text box are announced, and so is a list
-  made by typing `- ` or chosen from the slash menu.
-- A toolbar button pressed with the pointer is announced, since focus stays in the text.
+  made by typing `- `. A list or Quote chosen from the slash menu is announced too.
+- A toolbar button pressed with the pointer (a mark, a list, Quote, Undo or Redo) is announced: the toolbar
+  gives the text focus back before it runs the command.
 - A toolbar toggle pressed with Enter or Space keeps focus, and the screen reader reads its new pressed state
   itself, so the live region stays quiet rather than say it twice.
 
@@ -46,9 +47,9 @@ document starts or stops holding unknown content, so a toggle is said once, by t
 
 Nothing is announced when the selection moves (the marks there were not toggled), or for changes from
 collaborators or agents. One exception: when your own edit moves the caret but leaves it in the same block,
-a list that turned on or off there is still announced. A list chosen from the slash menu also removes the
-typed `/query`, which moves the caret. Marks stay quiet in that case, because pasting or typing over text can
-change the marks at the caret without a toggle. Collaboration announcements (someone joined, someone is editing here) are #278.
+a list or quote that turned on or off there is still announced. A list or Quote chosen from the slash menu also
+removes the typed `/query`, which moves the caret. Marks stay quiet in that case, because pasting or typing over
+text can change the marks at the caret without a toggle. Collaboration announcements (someone joined, someone is editing here) are #278.
 Pages that mount the view with `mountView` alone don't get these announcements; the playground's demo page uses
 `<molat-editor>`, so its editors are named and announce (`apps/playground/e2e/accessibility.spec.ts`).
 
