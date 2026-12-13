@@ -276,6 +276,44 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     expect(settled.updates).toHaveLength(1);
   });
 
+  it("an applied waiting update, and an edit stored after it, both survive a reload that finds the waiting row unsettled (#127)", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const source = new Y.Doc();
+    const x = source.getArray("x");
+    const written = (client: number, write: () => void): Uint8Array => {
+      source.clientID = client;
+      const updates: Uint8Array[] = [];
+      const collect = (update: Uint8Array) => updates.push(update);
+      source.on("update", collect);
+      write();
+      source.off("update", collect);
+      return Y.mergeUpdates(updates);
+    };
+    const m = written(1, () => x.insert(0, ["m"]));
+    const w = written(2, () => {
+      x.insert(1, [new Y.Map()]);
+      x.insert(2, [new Y.Map()]);
+    });
+    const d = written(3, () => x.insert(3, ["d"]));
+    const roomOptions = { flushIntervalMs: 10_000, compactAfterUpdates: 1000 };
+    const room = await Room.load(documentId, { ...store, settleWaitingUpdates: async () => {} }, roomOptions, createMetrics());
+    const editor = fakeEditor("alice");
+    room.join(editor);
+    room.receive(editor, updateMessage(w));
+    await room.flush();
+    room.receive(editor, updateMessage(m));
+    await room.flush();
+    room.receive(editor, updateMessage(d));
+    await room.flush();
+
+    const reloaded = await Room.load(documentId, store, roomOptions, createMetrics());
+    expect(reloaded.doc.getArray("x").length).toBe(4);
+    expect(reloaded.doc.store.pendingStructs).toBeNull();
+    await reloaded.close();
+    await room.close();
+  });
+
   it("keeps a waiting update out of the snapshot, so it still waits after a reload and completes when its missing part arrives (#127)", async () => {
     const documentId = `it-${randomUUID()}`;
     const store = createPersistentStore(sql, s3, bucket);
