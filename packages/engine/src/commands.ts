@@ -1,4 +1,6 @@
-import { blockOf, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
+import type { AppliedOperation } from "./apply-operation.ts";
+import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
+import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
@@ -357,7 +359,9 @@ function clearRegion(d: Draft, id: BlockId): void {
 
 /**
  * When a join would cross a cell's edge: an empty block that can go is removed and the caret
- * moves to `target` (the other side); otherwise nothing happens.
+ * moves to `target` (the other side); otherwise nothing happens. An empty block that is the only
+ * way out of a table (right after a table that ends its container, or right before one that starts
+ * it) stays, and only the caret moves.
  */
 function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   const own = block(d, id);
@@ -365,6 +369,13 @@ function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   const parent = place.parentId === null ? null : block(d, place.parentId);
   const isOnlyInCell = parent !== null && isTableCellType(parent.type) && parent.children!.length === 1;
   if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell) return notApplicable("The caret is at the edge of a table cell.");
+  const siblings = siblingsOf(view(d), place.parentId);
+  const isLastAfterTable = place.index === siblings.length - 1 && siblings[place.index - 1]?.type === "table";
+  const isFirstBeforeTable = place.index === 0 && siblings[1]?.type === "table";
+  if (isLastAfterTable || isFirstBeforeTable) {
+    setCaret(d, target);
+    return;
+  }
   step(d, { type: "remove_block", blockId: id });
   removeEmptyAncestors(d, place.parentId);
   setCaret(d, target);
@@ -492,10 +503,60 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
   setCaret(d, from);
 }
 
-function deleteSelectionCommand(d: Draft): void {
+/** The outermost block of unknown type that holds `id` (or is it), if any. */
+function unknownAround(d: Draft, id: BlockId): BlockId | null {
+  let found: BlockId | null = null;
+  for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
+    if (!specOf(d, block(d, current).type)) found = current;
+  }
+  return found;
+}
+
+/** The nearest text block after (or before) `id`, not inside it, that isn't inside content the schema doesn't know. */
+function editableTextNear(d: Draft, id: BlockId, side: "after" | "before"): Block | undefined {
+  let text = side === "after" ? nextTextBlock(view(d), id) : previousTextBlock(view(d), id);
+  while (text) {
+    const unknown = unknownAround(d, text.id);
+    if (unknown === null) return text;
+    text = side === "after" ? nextTextBlock(view(d), unknown) : previousTextBlock(view(d), unknown);
+  }
+  return undefined;
+}
+
+/**
+ * Removes the selected blocks. Backspace leaves the caret at the start of the editable text after
+ * them, where it was before the block was selected, as when Backspace removes an atom block; Delete
+ * (and deleteSelection) at the end of the editable text before them. Falls back to the other side.
+ */
+function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" | "before"): void {
+  const existing = ids.filter((id) => blockOf(view(d), id));
+  const ordered = [...existing].sort((a, b) => compareBlocks(view(d), a, b));
+  const after = ordered.length > 0 ? editableTextNear(d, ordered[ordered.length - 1]!, "after") : undefined;
+  const before = ordered.length > 0 ? editableTextNear(d, ordered[0]!, "before") : undefined;
+  // Blocks removed from inside a cell or caption leave the caret in it: it is never carried across the cell's edge.
+  const region = ordered.length > 0 ? regionOf(d, ordered[0]!) : null;
+  removeBlocks(d, existing);
+  const isAllowed = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id) && (region === null || regionOf(d, text.id) === region);
+  const startOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: 0 } : null);
+  const endOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
+  let point = side === "after" ? startOf(after) ?? endOf(before) : endOf(before) ?? startOf(after);
+  if (!point && region !== null && blockOf(view(d), region)) {
+    // Nothing editable on either side within the region: its first or last text (a cell emptied of its blocks gets a new paragraph).
+    const own = block(d, region);
+    point = side === "after" ? startOf(own.content ? own : firstTextIn(own)) : endOf(own.content ? own : lastTextIn(own));
+  }
+  if (!point) {
+    const live = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id);
+    point = side === "after" ? (live(after) ? { blockId: after.id, offset: 0 } : null) : live(before) ? { blockId: before.id, offset: lengthOf(d, before.id) } : null;
+    point ??= side === "after" ? (live(before) ? { blockId: before.id, offset: lengthOf(d, before.id) } : null) : live(after) ? { blockId: after.id, offset: 0 } : null;
+  }
+  if (point) setCaret(d, point);
+}
+
+function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): void {
   const selection = d.selection;
   if (!selection) return notApplicable("Nothing is selected.");
-  if (selection.kind === "blocks") return removeBlocks(d, selection.blockIds);
+  if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
   deleteRange(d, from, to);
@@ -593,7 +654,7 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
 }
 
 function deleteBackwardCommand(d: Draft): void {
-  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d);
+  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d, "after");
   const point = requireCaret(d);
   if (point.offset === 0) return joinBackwardCommand(d);
   const text = textOf(d, point.blockId);
@@ -615,6 +676,29 @@ function deleteForwardCommand(d: Draft): void {
   setCaret(d, { blockId: point.blockId, offset: start });
 }
 
+/**
+ * The text block a join reaches at the first or last edge of `start`, or the outermost block of
+ * unknown type met first on the way there. Content this schema doesn't know can't be joined into
+ * or out of, and the user can't see what it holds, so the join selects it whole instead; a second
+ * Backspace or Delete then removes it.
+ */
+function edgeOf(d: Draft, start: Block, edge: "first" | "last"): Block | undefined {
+  const stack: Block[] = [start];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!specOf(d, current.type) || current.content) return current;
+    const children = current.children ?? [];
+    // Pushed so the child at the edge is visited first.
+    if (edge === "first") for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+    else for (const child of children) stack.push(child);
+  }
+  return undefined;
+}
+
+function selectBlock(d: Draft, id: BlockId): void {
+  d.selection = { kind: "blocks", blockIds: [id] };
+}
+
 function joinBackwardCommand(d: Draft): void {
   const point = requireCaret(d);
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
@@ -631,9 +715,14 @@ function joinBackwardCommand(d: Draft): void {
       step(d, { type: "remove_block", blockId: previous.id });
       return;
     }
-    const target = lastTextIn(previous);
+    const target = edgeOf(d, previous, "last");
     if (!target) return notApplicable("There is no text block before the caret to join with.");
-    if (regionOf(d, target.id) !== regionOf(d, id)) return stopAtRegion(d, id, { blockId: target.id, offset: lengthOf(d, target.id) });
+    // The cell edge comes first: content past it, known or not, is never selected or joined from here.
+    if (regionOf(d, target.id) !== regionOf(d, id)) {
+      const text = editableTextNear(d, id, "before");
+      return stopAtRegion(d, id, text ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
+    }
+    if (!specOf(d, target.type)) return selectBlock(d, target.id);
     const offset = joinText(d, id, target.id);
     setCaret(d, { blockId: target.id, offset });
     return;
@@ -663,9 +752,14 @@ function joinForwardCommand(d: Draft): void {
     step(d, { type: "remove_block", blockId: next.id });
     return;
   }
-  const source = firstTextIn(next);
+  const source = edgeOf(d, next, "first");
   if (!source) return notApplicable("There is no text block after the caret to join with.");
-  if (regionOf(d, source.id) !== region) return stopAtRegion(d, point.blockId, { blockId: source.id, offset: 0 });
+  // The cell edge comes first: content past it, known or not, is never selected or joined from here.
+  if (regionOf(d, source.id) !== region) {
+    const text = editableTextNear(d, point.blockId, "after");
+    return stopAtRegion(d, point.blockId, text ? { blockId: text.id, offset: 0 } : null);
+  }
+  if (!specOf(d, source.type)) return selectBlock(d, source.id);
   joinText(d, source.id, point.blockId);
   setCaret(d, point);
 }
@@ -885,7 +979,8 @@ function selectAllCommand(d: Draft): void {
   const selection = d.selection;
   const headId = selection?.kind === "text" ? selection.head.blockId : null;
   const region = headId === null ? null : regionOf(d, headId);
-  if (region !== null && selection?.kind === "text") {
+  // Only a selection within one cell or caption grows to that cell first; a range across cells selects the document.
+  if (region !== null && selection?.kind === "text" && regionOf(d, selection.anchor.blockId) === region) {
     const first = firstTextIn(block(d, region));
     const last = lastTextIn(block(d, region));
     if (first && last) {
@@ -915,7 +1010,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   insertText: insertTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
-  deleteSelection: deleteSelectionCommand,
+  deleteSelection: (d: Draft) => deleteSelectionCommand(d),
   splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
   joinForward: joinForwardCommand,

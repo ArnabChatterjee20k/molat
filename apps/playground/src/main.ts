@@ -1,67 +1,97 @@
-import type { Doc } from "@molat/engine";
-import { mountView, type EditorView, type InputMode } from "@molat/view";
-// TEMPORARY: the fake controller stands in for the engine until issue 2 lands; then this becomes createEditor().
-import { docText, FakeController } from "../../../packages/view/test/fake-controller.ts";
+// The demo: two <molat-editor> panes on the real engine, each with its own Y.Doc, kept in step
+// by passing every Yjs update straight to the other copy (what a server would relay).
+import "@molat/elements";
+import "@molat/elements/styles.css";
+import type { MolatEditor, MolatSlashMenu } from "@molat/elements";
+import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
+import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
+import type { InputMode } from "@molat/view";
+import * as Y from "yjs";
 
 declare global {
   interface Window {
-    /** Handles for e2e tests and manual poking in the console. */
-    molat: { controller: FakeController; view: EditorView; text(): string };
+    /** Each pane's editor, for e2e tests and poking in the console. */
+    molatDemo: { a: Editor; b: Editor };
   }
 }
 
-const sample: Doc = {
+const welcome: Doc = {
   blocks: [
-    { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Molat playground" }] },
+    { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Welcome to Molat" }] },
     {
       id: "intro",
       type: "paragraph",
       content: [
-        { text: "Type here. " },
-        { text: "Bold", marks: [{ type: "bold" }] },
-        { text: " and " },
+        { text: "This page runs two editors on one document. Type in either one and the other follows. Select text to make it " },
+        { text: "bold", marks: [{ type: "bold" }] },
+        { text: ", " },
         { text: "italic", marks: [{ type: "italic" }] },
-        { text: " text, a mention " },
-        { type: "mention", attrs: { id: "u1", label: "ana" } },
-        { text: " and a link to " },
-        { text: "example.com", marks: [{ type: "link", attrs: { href: "https://example.com" } }] },
+        { text: " or a " },
+        { text: "link", marks: [{ type: "link", attrs: { href: "https://example.com" } }] },
         { text: "." },
       ],
     },
-    { id: "empty", type: "paragraph", content: [] },
     {
-      id: "list",
+      id: "tips",
       type: "bullet_list",
       children: [
-        { id: "li1", type: "list_item", children: [{ id: "li1p", type: "paragraph", content: [{ text: "First item" }] }] },
-        { id: "li2", type: "list_item", children: [{ id: "li2p", type: "paragraph", content: [{ text: "Second item" }] }] },
+        { id: "tip-slash", type: "list_item", children: [{ id: "tip-slash-text", type: "paragraph", content: [{ text: "Type / on an empty line to pick a block." }] }] },
+        { id: "tip-undo", type: "list_item", children: [{ id: "tip-undo-text", type: "paragraph", content: [{ text: "Undo only takes back your own edits." }] }] },
       ],
     },
-    { id: "rule", type: "horizontal_rule" },
-    { id: "last", type: "paragraph", content: [{ text: "Last paragraph." }] },
+    { id: "start", type: "paragraph", content: [{ text: "Start writing here: " }] },
   ],
 };
 
-/** Two short paragraphs with ids p1 and p2, for e2e tests (`?doc=plain`). */
-const plain: Doc = {
-  blocks: [
-    { id: "p1", type: "paragraph", content: [{ text: "one" }] },
-    { id: "p2", type: "paragraph", content: [{ text: "two" }] },
-  ],
-};
+/** Origin of updates that came from the other copy, so they aren't sent back. */
+const fromPeer = Symbol("peer");
 
-const params = new URLSearchParams(location.search);
-const input = (params.get("input") as InputMode | null) ?? "auto";
-const controller = new FakeController(params.get("doc") === "plain" ? plain : sample);
-const view = mountView(document.getElementById("editor")!, controller, { input });
-controller.rectProvider = (target) => view.rectOf(target);
-controller.focusProvider = () => view.focus();
-window.molat = { controller, view, text: () => docText(controller.doc) };
+function connect(a: Y.Doc, b: Y.Doc): void {
+  Y.applyUpdate(b, Y.encodeStateAsUpdate(a), fromPeer);
+  a.on("update", (update: Uint8Array, origin: unknown) => {
+    if (origin !== fromPeer) Y.applyUpdate(b, update, fromPeer);
+  });
+  b.on("update", (update: Uint8Array, origin: unknown) => {
+    if (origin !== fromPeer) Y.applyUpdate(a, update, fromPeer);
+  });
+}
 
-document.getElementById("mode")!.textContent = view.inputMode;
-const state = document.getElementById("state")!;
-const showState = () => {
-  state.textContent = JSON.stringify({ selection: controller.selection, doc: controller.doc }, null, 2);
+/** Writes the starting document into an empty Y.Doc. */
+function seed(ydoc: Y.Doc, doc: Doc): void {
+  const writer = bindYDoc(ydoc, { onRemoteTransaction: () => {} });
+  writer.applyOperations(doc.blocks.map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })));
+  writer.destroy();
+}
+
+const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
+
+/** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
+function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
+  const element = document.getElementById(id) as MolatEditor;
+  // The headless editor can't measure or focus, so its view does: the menus need both (#285).
+  const editor = Object.assign(createEditor({ doc: readDoc(ydoc), actor }), {
+    rectOf: (target: Parameters<Editor["rectOf"]>[0]) => element.view?.rectOf(target) ?? null,
+    focus: () => element.view?.focus(),
+  });
+  bindEditor(ydoc, editor);
+  element.viewOptions = { actor, input };
+  element.controller = editor;
+  const pane = element.closest(".pane")!;
+  // The slash menu removes the typed "/query" itself, as this pane's person.
+  pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.actor = actor;
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover")) {
+    control.controller = editor;
+  }
+  return editor;
+}
+
+const ydocA = new Y.Doc();
+const ydocB = new Y.Doc();
+seed(ydocA, welcome);
+connect(ydocA, ydocB);
+
+window.molatDemo = {
+  a: mountPane("pane-a", ydocA, { kind: "user", id: "ana" }),
+  b: mountPane("pane-b", ydocB, { kind: "user", id: "ben" }),
 };
-controller.subscribe(showState);
-showState();
+document.getElementById("mode")!.textContent = document.querySelector<MolatEditor>("#pane-a")!.view?.inputMode ?? "";

@@ -35,8 +35,8 @@ function idSource(d: Draft): () => BlockId {
   };
 }
 
-function emptyCell(d: Draft, newId: () => BlockId, columnId: BlockId): Block {
-  return { id: newId(), type: "table_cell", attrs: { column: columnId }, children: [{ id: newId(), type: d.state.schema.defaultBlock, content: [] }] };
+function emptyCell(d: Draft, newId: () => BlockId, columnId: BlockId, isHeaderCell = false): Block {
+  return { id: newId(), type: isHeaderCell ? "table_header" : "table_cell", attrs: { column: columnId }, children: [{ id: newId(), type: d.state.schema.defaultBlock, content: [] }] };
 }
 
 /** Changes some attrs of a block, leaving the others as they are. A value equal to `defaults` is dropped. */
@@ -53,6 +53,32 @@ const spanDefaults = { colspan: 1, rowspan: 1 };
 
 function isHeader(target: Block | undefined): boolean {
   return ownValue(target?.attrs, "header") === true;
+}
+
+/**
+ * Which rows (or columns) are header lines: flagged, or every cell starting in them is a header
+ * cell, as tables read from HTML or Markdown are. One pass over the grid.
+ */
+function headerLines(grid: TableGrid, axis: "row" | "column"): boolean[] {
+  const lines = axis === "row" ? grid.rows : grid.columns;
+  const count = axis === "row" ? grid.rows.length : grid.columnCount;
+  const flagged = Array.from({ length: count }, (_, i) => isHeader(lines[i]));
+  const allHeaders = new Array<boolean | undefined>(count);
+  for (const cell of grid.cells) {
+    const i = cell[axis];
+    allHeaders[i] = (allHeaders[i] ?? true) && cell.block.type === "table_header";
+  }
+  return flagged.map((isFlagged, i) => isFlagged || allHeaders[i] === true);
+}
+
+/**
+ * Whether a new cell between `neighbours` (the cells on either side of the new row or column, null
+ * past the table's edge) is a header cell because they are: header cells that aren't headers only
+ * because their own row (for a new row) or column (for a new column) is a header line.
+ */
+function neighboursMakeHeader(neighbours: readonly (GridCell | null)[], isOwnLineHeader: (cell: GridCell) => boolean): boolean {
+  const present = neighbours.filter((cell): cell is GridCell => cell !== null);
+  return present.length > 0 && present.every((cell) => cell.block.type === "table_header" && !isOwnLineHeader(cell));
 }
 
 function cellIdArg(command: string, args: Record<string, unknown>): BlockId | undefined {
@@ -105,11 +131,12 @@ function anchoredGrid(d: Draft, tableId: BlockId): TableGrid {
     const children = block(d, tableId).children!;
     const firstRow = children.findIndex((child) => child.type === "table_row");
     const index = firstRow < 0 ? children.length : firstRow;
-    const newId = idSource(d);
     const ids: BlockId[] = [];
+    // A taken id gets a counter, never a random id: replicas anchoring the same table at once must write the same blocks.
+    let suffix = 0;
     for (let c = 0; c < grid.columnCount; c++) {
-      const derived = `${tableId}c${c}`;
-      const id = isIdTaken(d, derived) ? newId() : derived;
+      let id = `${tableId}c${c}`;
+      while (isIdTaken(d, id)) id = `${tableId}c${c}.${++suffix}`;
       step(d, { type: "insert_block", parentId: tableId, index: index + c, block: { id, type: "table_column" } });
       ids.push(id);
     }
@@ -160,6 +187,9 @@ function insertRow(d: Draft, args: Record<string, unknown>, side: Side): void {
   const placed = shownCell(grid, target.cellId);
   const boundary = side === "before" ? placed.row : placed.row + placed.rowspan;
   const newId = idSource(d);
+  const headerRows = headerLines(grid, "row");
+  const cellsAreHeaders = headerRows[boundary - 1] === true && headerRows[boundary] === true;
+  const isRowHeader = (cell: GridCell): boolean => headerRows[cell.row] === true;
   const cells: Block[] = [];
   const grown: GridCell[] = [];
   let caretCell: Block | undefined;
@@ -171,7 +201,8 @@ function insertRow(d: Draft, args: Record<string, unknown>, side: Side): void {
       c = above.column + above.colspan;
       continue;
     }
-    const cell = emptyCell(d, newId, grid.columns[c]!.id);
+    const isHeaderCell = cellsAreHeaders || isHeader(grid.columns[c]) || neighboursMakeHeader([above, below], isRowHeader);
+    const cell = emptyCell(d, newId, grid.columns[c]!.id, isHeaderCell);
     if (c === placed.column) caretCell = cell;
     cells.push(cell);
     c++;
@@ -197,6 +228,9 @@ function insertColumn(d: Draft, args: Record<string, unknown>, side: Side): void
   const columnId = newId();
   const columnIndex = boundary < grid.columnCount ? indexIn(d, target.tableId, grid.columns[boundary]!.id) : indexIn(d, target.tableId, grid.columns.at(-1)!.id) + 1;
   step(d, { type: "insert_block", parentId: target.tableId, index: columnIndex, block: { id: columnId, type: "table_column", ...(columnIsHeader ? { attrs: { header: true } } : {}) } });
+  const headerColumns = headerLines(grid, "column");
+  const cellsAreHeaders = headerColumns[boundary - 1] === true && headerColumns[boundary] === true;
+  const isColumnHeader = (cell: GridCell): boolean => headerColumns[cell.column] === true;
   let caretCell: Block | undefined;
   for (let r = 0; r < grid.rows.length; r++) {
     const left = boundary > 0 ? grid.cellAt(r, boundary - 1) : null;
@@ -206,7 +240,8 @@ function insertColumn(d: Draft, args: Record<string, unknown>, side: Side): void
       continue;
     }
     const rowId = grid.rows[r]!.id;
-    const cell = emptyCell(d, newId, columnId);
+    const isHeaderCell = cellsAreHeaders || isHeader(grid.rows[r]) || neighboursMakeHeader([left, right], isColumnHeader);
+    const cell = emptyCell(d, newId, columnId, isHeaderCell);
     step(d, { type: "insert_block", parentId: rowId, index: cellIndex(d, grid, rowId, boundary), block: cell });
     if (r === placed.row) caretCell = cell;
   }
