@@ -42,3 +42,6 @@ export type { BlockCommand, BlockCommandContext, BlockMenuEntry, BlockMenuInput,
 export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING } from "./json.ts";
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
+// Agent operations.
+export { agentLimits, planAgentEdit, readDocument, runAgentEdit, searchDocument } from "./agent.ts";
+export type { AgentBlock, AgentEdit, AgentEditResult, AgentRead, AgentReadResult, AgentSearch, AgentSearchResult, BlockInput, InsertPlace, SearchHit } from "./agent.ts";

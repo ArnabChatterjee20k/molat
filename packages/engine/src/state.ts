@@ -160,7 +160,8 @@ export function addOperation(draft: Draft, op: Operation): Result<AppliedOperati
   return result;
 }
 
-function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, string>>): Result {
+/** Fails with `version_conflict` when a block (or the top-level order, under ROOT_KEY) no longer has the expected hash. */
+export function checkExpectedBlocks(doc: Doc, expected: Readonly<Record<string, string>>): Result {
   for (const [id, hash] of Object.entries(expected)) {
     if (id === ROOT_KEY) {
       const actual = topLevelHash(doc);

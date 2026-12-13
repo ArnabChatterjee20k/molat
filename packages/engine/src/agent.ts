@@ -1,0 +1,542 @@
+// Agent operations: read, search and version-checked edits with dry run, on plain JSON requests.
+// Requests come from agents over MCP, REST or in-process, so every field is checked before use.
+import { blockHash, topLevelHash } from "./block-hash.ts";
+import { createBlockId } from "./block-id.ts";
+import { findBlock, findPlace } from "./doc-index.ts";
+import { contentLength, contentText, inlineAt } from "./inline.ts";
+import { isPlainObject, isTooDeep, MAX_NESTING } from "./json.ts";
+import type { Actor, Attrs, Block, BlockId, Doc, Inline, JsonValue } from "./model.ts";
+import { ROOT_KEY } from "./operation.ts";
+import type { Operation, Result, Transaction } from "./operation.ts";
+import { fail, ok } from "./result.ts";
+import { applyTransaction, checkExpectedBlocks } from "./state.ts";
+import type { EditorState } from "./state.ts";
+
+/** Caps on one agent request. Larger requests fail with `too_large` before any work is done. */
+export const agentLimits = {
+  /** Blocks one read returns, and block ids one read may name. */
+  readBlocks: 500,
+  /** Characters in a search query. */
+  searchQuery: 1000,
+  /** Hits one search returns. */
+  searchHits: 500,
+  /** Blocks one insert may add, counting every nested block. */
+  insertBlocks: 5000,
+  /** Operations in one patch. */
+  patchOps: 1000,
+  /** Entries in `expectedBlocks`. */
+  expectedBlocks: 1000,
+} as const;
+
+/** One block as an agent reads it: where it sits, its hash for `expectedBlocks`, and its own fields. */
+export interface AgentBlock {
+  readonly id: BlockId;
+  readonly type: string;
+  readonly parentId: BlockId | null;
+  readonly index: number;
+  /** Pass this in `expectedBlocks` to edit the block, or to insert by index into it. */
+  readonly hash: string;
+  readonly attrs?: Attrs;
+  readonly content?: readonly Inline[];
+  /** Text blocks: the plain text, with U+FFFC for each inline atom, so offsets match `content`. */
+  readonly text?: string;
+  /** Container blocks: the ids of the children, in order. */
+  readonly children?: readonly BlockId[];
+  readonly extra?: { readonly [key: string]: JsonValue };
+}
+
+/** What to read: some blocks by id, or a page of blocks in document order. */
+export interface AgentRead {
+  readonly blockIds?: readonly BlockId[];
+  /** Start after this block, in document order (the `next` of the page before). */
+  readonly after?: BlockId;
+  /** Blocks per page; default and maximum `agentLimits.readBlocks`. */
+  readonly limit?: number;
+}
+
+export interface AgentReadResult {
+  readonly blocks: readonly AgentBlock[];
+  /** Pass as `expectedBlocks["$root"]` to insert by index at the top level. */
+  readonly rootHash: string;
+  /** Paged reads: pass as `after` to read the next page. Absent on the last page. */
+  readonly next?: BlockId;
+  /** Reads by id: requested ids that are not in the document. */
+  readonly missing?: readonly BlockId[];
+}
+
+export interface AgentSearch {
+  /** Plain text to find (not a pattern). */
+  readonly query: string;
+  /** Default false: letters match in either case. */
+  readonly caseSensitive?: boolean;
+  /** Default 50, at most `agentLimits.searchHits`. */
+  readonly limit?: number;
+}
+
+/** A match: [from, to) in a text block, in the same offsets as `Point`. */
+export interface SearchHit {
+  readonly blockId: BlockId;
+  readonly from: number;
+  readonly to: number;
+  /** The block's hash, so a hit can be replaced without reading the block again. */
+  readonly hash: string;
+  /** The match with up to 40 units of text on each side. */
+  readonly snippet: string;
+}
+
+export interface AgentSearchResult {
+  readonly hits: readonly SearchHit[];
+  /** True when there are more hits than `limit`. */
+  readonly truncated: boolean;
+}
+
+/** A block to insert. Leave out `id` (here or in any child) to get a fresh one; fresh ids differ between a dry run and the real edit, so pass ids to keep them. */
+export interface BlockInput {
+  readonly id?: BlockId;
+  readonly type: string;
+  readonly attrs?: Attrs;
+  readonly content?: readonly Inline[];
+  readonly children?: readonly BlockInput[];
+  readonly extra?: { readonly [key: string]: JsonValue };
+}
+
+/** Where to insert: next to an existing block, or at an index of a parent (`null` = top level). */
+export type InsertPlace = { readonly after: BlockId } | { readonly before: BlockId } | { readonly parentId: BlockId | null; readonly index: number };
+
+interface EditBase {
+  /**
+   * Hashes from `read` or `search` of every block the edit addresses by id, and of the parent
+   * ("$root" for the top level) of every index it gives. Blocks the same edit creates are exempt.
+   */
+  readonly expectedBlocks: Readonly<Record<string, string>>;
+  /** Check and compute the edit without changing the document. */
+  readonly dryRun?: boolean;
+}
+
+/** An edit an agent asks for. */
+export type AgentEdit =
+  | (EditBase & { readonly kind: "insert"; readonly at: InsertPlace; readonly blocks: readonly BlockInput[] })
+  | (EditBase & {
+      /** Replaces [from, to) of one text block (default: all of it) with `text` or `content`. `text` takes the marks of the first replaced unit. */
+      readonly kind: "replace"; readonly blockId: BlockId; readonly from?: number; readonly to?: number; readonly text?: string; readonly content?: readonly Inline[];
+    })
+  | (EditBase & { readonly kind: "patch"; readonly ops: readonly Operation[] });
+
+export interface AgentEditResult {
+  /** The transaction as applied, with every op's "filled in by apply" fields set. */
+  readonly transaction: Transaction;
+  /** The state after the edit. For a dry run, a preview: the caller keeps its own state. */
+  readonly state: EditorState;
+  /** Blocks the edit changed or created, as they are after it (with their new hashes). */
+  readonly blocks: readonly AgentBlock[];
+  readonly rootHash: string;
+  readonly dryRun: boolean;
+}
+
+function invalidRequest(message: string, fix: string, details?: Readonly<Record<string, unknown>>) {
+  return fail("invalid_request", message, fix, details);
+}
+
+function tooLarge(field: string, max: number) {
+  return fail("too_large", `"${field}" holds more than ${max} items.`, `Split the request so "${field}" holds at most ${max}.`, { field, max });
+}
+
+function isIntegerIn(value: unknown, min: number, max: number): value is number {
+  return Number.isInteger(value) && (value as number) >= min && (value as number) <= max;
+}
+
+/** The checks every request gets first: a plain object, nested no deeper than a document may be. */
+function checkRequest(request: unknown, name: string): Result<Record<string, unknown>> {
+  if (!isPlainObject(request)) return invalidRequest(`A ${name} request must be a JSON object.`, `Pass an object with the fields of ${name}.`);
+  if (isTooDeep(request)) return fail("too_deep", `The request nests deeper than ${MAX_NESTING} levels.`, "Send a flatter request: fewer nested blocks or simpler attrs.");
+  return ok(request);
+}
+
+function viewOfBlock(block: Block, parentId: BlockId | null, index: number): AgentBlock {
+  return {
+    id: block.id,
+    type: block.type,
+    parentId,
+    index,
+    hash: blockHash(block),
+    ...(block.attrs !== undefined ? { attrs: block.attrs } : {}),
+    ...(block.content !== undefined ? { content: block.content, text: contentText(block.content) } : {}),
+    ...(block.children !== undefined ? { children: block.children.map((child) => child.id) } : {}),
+    ...(block.extra !== undefined ? { extra: block.extra } : {}),
+  };
+}
+
+/** The view of a block by id, or undefined when the doc has no such block. */
+function agentBlockOf(doc: Doc, id: BlockId): AgentBlock | undefined {
+  const block = findBlock(doc, id);
+  const place = block && findPlace(doc, id);
+  return block && place ? viewOfBlock(block, place.parentId, place.index) : undefined;
+}
+
+/** Every block in document order (a parent before its children), with its place. Iterative. */
+function* blocksInOrder(doc: Doc): Generator<{ block: Block; parentId: BlockId | null; index: number }> {
+  const stack: { blocks: readonly Block[]; parentId: BlockId | null; next: number }[] = [{ blocks: doc.blocks, parentId: null, next: 0 }];
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    if (top.next >= top.blocks.length) {
+      stack.pop();
+      continue;
+    }
+    const index = top.next++;
+    const block = top.blocks[index]!;
+    yield { block, parentId: top.parentId, index };
+    if (block.children && block.children.length > 0) stack.push({ blocks: block.children, parentId: block.id, next: 0 });
+  }
+}
+
+/** Reads blocks with their hashes: the ones named in `blockIds`, or a page in document order. */
+export function readDocument(doc: Doc, request: AgentRead | Readonly<Record<string, unknown>> = {}): Result<AgentReadResult> {
+  const checked = checkRequest(request, "read");
+  if (!checked.ok) return checked;
+  const { blockIds, after, limit } = checked.value;
+  const max = agentLimits.readBlocks;
+  if (blockIds !== undefined) {
+    if (after !== undefined || limit !== undefined) return invalidRequest("Read either blockIds or a page (after, limit), not both.", "Leave out blockIds to page, or leave out after and limit.");
+    if (!Array.isArray(blockIds)) return invalidRequest("blockIds must be a list of block ids.", "Pass blockIds as an array of strings.");
+    if (blockIds.length > max) return tooLarge("blockIds", max);
+    const blocks: AgentBlock[] = [];
+    const missing: BlockId[] = [];
+    for (let i = 0; i < blockIds.length; i++) {
+      const id: unknown = blockIds[i];
+      if (typeof id !== "string") return invalidRequest(`blockIds[${i}] is not a string.`, "Pass block ids as strings.", { index: i });
+      const view = agentBlockOf(doc, id);
+      if (view) blocks.push(view);
+      else missing.push(id);
+    }
+    return ok({ blocks, rootHash: topLevelHash(doc), ...(missing.length > 0 ? { missing } : {}) });
+  }
+  if (after !== undefined && typeof after !== "string") return invalidRequest("after must be a block id.", "Pass the next value of the previous page.");
+  if (limit !== undefined && !isIntegerIn(limit, 1, max)) return invalidRequest(`limit must be an integer from 1 to ${max}.`, `Pass a limit from 1 to ${max}, or leave it out.`, { max });
+  if (after !== undefined && !findBlock(doc, after)) return fail("block_not_found", `No block with id "${after}".`, "Start again from the first page (leave out after).", { blockId: after });
+  const pageSize = limit ?? max;
+  const blocks: AgentBlock[] = [];
+  let isStarted = after === undefined;
+  let next: BlockId | undefined;
+  for (const { block, parentId, index } of blocksInOrder(doc)) {
+    if (!isStarted) {
+      isStarted = block.id === after;
+      continue;
+    }
+    if (blocks.length === pageSize) {
+      next = blocks[blocks.length - 1]!.id;
+      break;
+    }
+    blocks.push(viewOfBlock(block, parentId, index));
+  }
+  return ok({ blocks, rootHash: topLevelHash(doc), ...(next !== undefined ? { next } : {}) });
+}
+
+/** Lower-cases each UTF-16 unit on its own, keeping the length, so offsets in the result match the input. */
+function foldCase(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const unit = text[i]!;
+    const lower = unit.toLowerCase();
+    out += lower.length === 1 ? lower : unit;
+  }
+  return out;
+}
+
+/** For each prefix of `pattern`, the length of its longest proper prefix that is also a suffix (KMP). */
+function prefixTable(pattern: string): Int32Array {
+  const table = new Int32Array(pattern.length);
+  let k = 0;
+  for (let i = 1; i < pattern.length; i++) {
+    while (k > 0 && pattern[i] !== pattern[k]) k = table[k - 1]!;
+    if (pattern[i] === pattern[k]) k++;
+    table[i] = k;
+  }
+  return table;
+}
+
+const SNIPPET_CONTEXT = 40;
+
+/** Finds plain text in the document's text blocks. Linear in the document's text plus the query. */
+export function searchDocument(doc: Doc, request: AgentSearch | Readonly<Record<string, unknown>>): Result<AgentSearchResult> {
+  const checked = checkRequest(request, "search");
+  if (!checked.ok) return checked;
+  const { query, caseSensitive, limit } = checked.value;
+  const maxQuery = agentLimits.searchQuery;
+  const maxHits = agentLimits.searchHits;
+  if (typeof query !== "string" || query.length === 0) return invalidRequest("query must be non-empty text.", "Pass the text to find as query.");
+  if (query.length > maxQuery) return fail("too_large", `The query is longer than ${maxQuery} characters.`, `Search for at most ${maxQuery} characters.`, { field: "query", max: maxQuery });
+  if (caseSensitive !== undefined && typeof caseSensitive !== "boolean") return invalidRequest("caseSensitive must be true or false.", "Pass a boolean, or leave it out.");
+  if (limit !== undefined && !isIntegerIn(limit, 1, maxHits)) return invalidRequest(`limit must be an integer from 1 to ${maxHits}.`, `Pass a limit from 1 to ${maxHits}, or leave it out.`, { max: maxHits });
+  const wanted = limit ?? 50;
+  const pattern = caseSensitive ? query : foldCase(query);
+  const table = prefixTable(pattern);
+  const hits: SearchHit[] = [];
+  for (const { block } of blocksInOrder(doc)) {
+    if (!block.content) continue;
+    const text = contentText(block.content);
+    const haystack = caseSensitive ? text : foldCase(text);
+    let hash: string | undefined;
+    let k = 0;
+    for (let i = 0; i < haystack.length; i++) {
+      while (k > 0 && haystack[i] !== pattern[k]) k = table[k - 1]!;
+      if (haystack[i] === pattern[k]) k++;
+      if (k < pattern.length) continue;
+      if (hits.length === wanted) return ok({ hits, truncated: true });
+      const from = i + 1 - pattern.length;
+      const to = i + 1;
+      hash ??= blockHash(block);
+      hits.push({ blockId: block.id, from, to, hash, snippet: text.slice(Math.max(0, from - SNIPPET_CONTEXT), to + SNIPPET_CONTEXT) });
+      // Hits do not overlap: start matching again after this one.
+      k = 0;
+    }
+  }
+  return ok({ hits, truncated: false });
+}
+
+/** The keys an op needs in `expectedBlocks`: blocks it addresses by id, and the parent of an index. */
+function addressedBy(op: Record<string, unknown>): unknown[] {
+  const parentKey = (parentId: unknown) => (parentId === null ? ROOT_KEY : parentId);
+  switch (op.type) {
+    case "insert_block":
+      return [parentKey(op.parentId)];
+    case "move_block":
+      return [op.blockId, parentKey(op.parentId)];
+    case "merge_block":
+      return [op.blockId, op.intoBlockId];
+    default:
+      return [op.blockId];
+  }
+}
+
+/** Every id in a block tree, including the root. Iterative; leaves malformed parts for apply to report. */
+function treeIds(block: unknown, into: Set<string>): void {
+  const stack: unknown[] = [block];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!isPlainObject(item)) continue;
+    if (typeof item.id === "string") into.add(item.id);
+    if (Array.isArray(item.children)) for (let i = 0; i < item.children.length; i++) stack.push(item.children[i]);
+  }
+}
+
+/** Blocks an op creates, which later ops of the same edit may address without a hash. */
+function createdBy(op: Record<string, unknown>, into: Set<string>): void {
+  if (op.type === "insert_block") treeIds(op.block, into);
+  else if (op.type === "split_block" && typeof op.newBlockId === "string") into.add(op.newBlockId);
+}
+
+/** The keys a list of ops needs in `expectedBlocks`, leaving out blocks created by earlier ops of the list. */
+function keysNeededBy(ops: readonly unknown[]): unknown[] {
+  const created = new Set<string>();
+  const keys: unknown[] = [];
+  for (const op of ops) {
+    if (!isPlainObject(op)) continue;
+    for (const key of addressedBy(op)) if (typeof key !== "string" || !created.has(key)) keys.push(key);
+    createdBy(op, created);
+  }
+  return keys;
+}
+
+/** Fails with `expected_blocks_missing` when the edit needs a hash the caller did not give. */
+function requireHashes(keys: readonly unknown[], expected: Readonly<Record<string, string>>): Result {
+  const missing = new Set<string>();
+  for (const key of keys) if (typeof key === "string" && !Object.prototype.hasOwnProperty.call(expected, key)) missing.add(key);
+  if (missing.size === 0) return ok();
+  const blockIds = [...missing];
+  return fail(
+    "expected_blocks_missing",
+    `The edit gives no hash for ${blockIds.map((id) => `"${id}"`).join(", ")}.`,
+    'Read these blocks (or use the rootHash for "$root") and pass each hash in expectedBlocks.',
+    { blockIds },
+  );
+}
+
+function checkExpected(value: unknown): Result<Readonly<Record<string, string>>> {
+  if (!isPlainObject(value)) return invalidRequest("expectedBlocks must map block ids to hashes.", "Pass the hash from read or search for every block the edit addresses.");
+  const keys = Object.keys(value);
+  if (keys.length > agentLimits.expectedBlocks) return tooLarge("expectedBlocks", agentLimits.expectedBlocks);
+  for (const key of keys) {
+    if (typeof value[key] !== "string") return invalidRequest(`expectedBlocks["${key}"] is not a hash.`, "Pass the hash string from read or search.", { blockId: key });
+  }
+  return ok(value as Readonly<Record<string, string>>);
+}
+
+/** Copies a block input tree with a fresh id wherever one is missing. Depth is already capped by checkRequest. */
+function withIds(input: unknown, newId: () => BlockId): unknown {
+  if (!isPlainObject(input)) return input;
+  const out: Record<string, unknown> = { ...input };
+  if (out.id === undefined) out.id = newId();
+  if (Array.isArray(input.children)) out.children = input.children.map((child) => withIds(child, newId));
+  return out;
+}
+
+function countBlocks(blocks: readonly unknown[], max: number): boolean {
+  let count = 0;
+  const stack: unknown[] = [...blocks];
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (++count > max) return false;
+    if (isPlainObject(item) && Array.isArray(item.children)) for (let i = 0; i < item.children.length; i++) stack.push(item.children[i]);
+  }
+  return true;
+}
+
+function planInsert(doc: Doc, request: Record<string, unknown>): Result<{ ops: Operation[]; addressed: string[] }> {
+  const { at, blocks } = request;
+  if (!isPlainObject(at)) return invalidRequest("at must say where to insert.", 'Pass { after: id }, { before: id } or { parentId, index } (parentId null for the top level).');
+  if (!Array.isArray(blocks) || blocks.length === 0) return invalidRequest("blocks must be a non-empty list of blocks.", "Pass the blocks to insert.");
+  if (blocks.length > agentLimits.insertBlocks || !countBlocks(blocks, agentLimits.insertBlocks)) return tooLarge("blocks", agentLimits.insertBlocks);
+  const forms = ["after", "before", "parentId"].filter((key) => Object.prototype.hasOwnProperty.call(at, key));
+  if (forms.length !== 1) return invalidRequest("at must have exactly one of after, before or parentId.", 'Pass { after: id }, { before: id } or { parentId, index }.');
+  let parentId: BlockId | null;
+  let index: number;
+  let addressed: string;
+  if (forms[0] === "parentId") {
+    if (at.parentId !== null && typeof at.parentId !== "string") return invalidRequest("parentId must be a block id or null.", "Pass null for the top level.");
+    if (!Number.isInteger(at.index)) return invalidRequest("index must be an integer.", "Pass the index among the parent's children.");
+    parentId = at.parentId;
+    index = at.index as number;
+    addressed = parentId ?? ROOT_KEY;
+  } else {
+    const anchor = forms[0] === "after" ? at.after : at.before;
+    if (typeof anchor !== "string") return invalidRequest(`${forms[0]} must be a block id.`, "Pass the id of an existing block.");
+    const place = findPlace(doc, anchor);
+    if (!place) return fail("block_not_found", `No block with id "${anchor}".`, "Read the document again to get current block ids.", { blockId: anchor });
+    parentId = place.parentId;
+    index = forms[0] === "after" ? place.index + 1 : place.index;
+    addressed = anchor;
+  }
+  const taken = new Set<string>();
+  for (const block of blocks) treeIds(block, taken);
+  const newId = () => {
+    const id = createBlockId((candidate) => taken.has(candidate) || findBlock(doc, candidate) !== undefined);
+    taken.add(id);
+    return id;
+  };
+  const ops = blocks.map((block, i): Operation => ({ type: "insert_block", parentId, index: index + i, block: withIds(block, newId) as Block }));
+  return ok({ ops, addressed: [addressed] });
+}
+
+function planReplace(doc: Doc, request: Record<string, unknown>): Result<{ ops: Operation[]; addressed: string[] }> {
+  const { blockId, from, to, text, content } = request;
+  if (typeof blockId !== "string") return invalidRequest("blockId must be a block id.", "Pass the id of the text block to change.");
+  if ((text === undefined) === (content === undefined)) return invalidRequest("Pass exactly one of text or content.", "Use text for plain text, or content for inlines with marks and atoms.");
+  if (text !== undefined && typeof text !== "string") return invalidRequest("text must be a string.", "Pass the new text.");
+  if (content !== undefined && !Array.isArray(content)) return invalidRequest("content must be a list of inlines.", "Use { text, marks? } runs and { type, attrs? } atoms.");
+  const block = findBlock(doc, blockId);
+  if (!block) return fail("block_not_found", `No block with id "${blockId}".`, "Read the document again to get current block ids.", { blockId });
+  if (!block.content) return fail("not_a_text_block", `Block "${blockId}" holds no inline content.`, "Target a text block, or use patch for other blocks.", { blockId });
+  const length = contentLength(block.content);
+  const start = from ?? 0;
+  const end = to ?? length;
+  if (!isIntegerIn(start, 0, length) || !isIntegerIn(end, start, length)) {
+    return fail("offset_out_of_range", `The range [${String(start)}, ${String(end)}) is outside block "${blockId}" (length ${length}).`, `Use 0 <= from <= to <= ${length}.`, { blockId, from: start, to: end, length });
+  }
+  let inlines: readonly Inline[];
+  if (typeof text === "string") {
+    const marks = start < end ? inlineAt(block.content, start)?.marks : undefined;
+    inlines = text === "" ? [] : [{ text, ...(marks && marks.length > 0 ? { marks } : {}) }];
+  } else {
+    inlines = content as readonly Inline[];
+  }
+  const ops: Operation[] = [];
+  if (end > start) ops.push({ type: "remove_inline", blockId, offset: start, length: end - start });
+  if (inlines.length > 0) ops.push({ type: "insert_inline", blockId, offset: start, inlines });
+  return ok({ ops, addressed: [blockId] });
+}
+
+/**
+ * Checks an agent's edit and turns it into the transaction to apply (with `expectedBlocks`), without
+ * applying it. Fails with `invalid_request`, `too_large`, `too_deep`, `expected_blocks_missing` or
+ * `version_conflict` before building anything; op-level errors appear when the transaction is applied.
+ */
+export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Record<string, unknown>>, actor: Actor): Result<Transaction> {
+  const checked = checkRequest(edit, "edit");
+  if (!checked.ok) return checked;
+  const request = checked.value;
+  const expected = checkExpected(request.expectedBlocks);
+  if (!expected.ok) return expected;
+  if (request.dryRun !== undefined && typeof request.dryRun !== "boolean") return invalidRequest("dryRun must be true or false.", "Pass a boolean, or leave it out.");
+  let ops: readonly Operation[];
+  if (request.kind === "patch") {
+    if (!Array.isArray(request.ops)) return invalidRequest("ops must be a list of operations.", "See the Operation type.");
+    if (request.ops.length > agentLimits.patchOps) return tooLarge("ops", agentLimits.patchOps);
+    const covered = requireHashes(keysNeededBy(request.ops), expected.value);
+    if (!covered.ok) return covered;
+    const current = checkExpectedBlocks(state.doc, expected.value);
+    if (!current.ok) return current;
+    ops = request.ops as readonly Operation[];
+  } else if (request.kind === "insert" || request.kind === "replace") {
+    // Coverage first, then hashes, so a stale anchor reports version_conflict rather than block_not_found.
+    const addressed = request.kind === "insert" ? insertKey(request.at) : typeof request.blockId === "string" ? [request.blockId] : [];
+    const covered = requireHashes(addressed, expected.value);
+    if (!covered.ok) return covered;
+    const current = checkExpectedBlocks(state.doc, expected.value);
+    if (!current.ok) return current;
+    const planned = request.kind === "insert" ? planInsert(state.doc, request) : planReplace(state.doc, request);
+    if (!planned.ok) return planned;
+    ops = planned.value.ops;
+  } else {
+    return invalidRequest(`Unknown edit kind ${JSON.stringify(request.kind)}.`, 'Use kind "insert", "replace" or "patch".');
+  }
+  return ok({ ops, actor, expectedBlocks: expected.value });
+}
+
+/** The key an insert's place needs in `expectedBlocks`; empty when the place is malformed (planInsert reports it). */
+function insertKey(at: unknown): string[] {
+  if (!isPlainObject(at)) return [];
+  if (typeof at.after === "string") return [at.after];
+  if (typeof at.before === "string") return [at.before];
+  if (Object.prototype.hasOwnProperty.call(at, "parentId")) return at.parentId === null ? [ROOT_KEY] : typeof at.parentId === "string" ? [at.parentId] : [];
+  return [];
+}
+
+/** Ids an applied op changed or created, including every block of an inserted tree. */
+function changedBy(op: Operation, into: Set<string>): void {
+  switch (op.type) {
+    case "insert_block":
+      if (op.parentId !== null) into.add(op.parentId);
+      treeIds(op.block, into);
+      return;
+    case "move_block":
+      into.add(op.blockId);
+      if (op.parentId !== null) into.add(op.parentId);
+      if (op.from && op.from.parentId !== null) into.add(op.from.parentId);
+      return;
+    case "remove_block":
+      if (op.removed && op.removed.parentId !== null) into.add(op.removed.parentId);
+      return;
+    case "merge_block":
+      into.add(op.intoBlockId);
+      if (op.removed && op.removed.parentId !== null) into.add(op.removed.parentId);
+      return;
+    case "split_block":
+      into.add(op.blockId);
+      into.add(op.newBlockId);
+      return;
+    default:
+      into.add(op.blockId);
+  }
+}
+
+/**
+ * Plans and applies an agent's edit. With `dryRun` in the edit, nothing is committed: the result
+ * previews the transaction and the changed blocks, and the caller keeps its state. Otherwise the
+ * caller adopts `result.state` (or applies `planAgentEdit`'s transaction through its editor).
+ */
+export function runAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Record<string, unknown>>, actor: Actor): Result<AgentEditResult> {
+  const planned = planAgentEdit(state, edit, actor);
+  if (!planned.ok) return planned;
+  const dryRun = (edit as { dryRun?: boolean }).dryRun === true;
+  const applied = applyTransaction(state, planned.value, { dryRun });
+  if (!applied.ok) return applied;
+  const doc = applied.value.state.doc;
+  const ids = new Set<string>();
+  for (const op of applied.value.transaction.ops) changedBy(op, ids);
+  const blocks: AgentBlock[] = [];
+  for (const id of ids) {
+    const view = agentBlockOf(doc, id);
+    if (view) blocks.push(view);
+  }
+  return ok({ transaction: applied.value.transaction, state: applied.value.state, blocks, rootHash: topLevelHash(doc), dryRun });
+}
