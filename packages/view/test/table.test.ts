@@ -277,10 +277,16 @@ describe("table keyboard", () => {
     key(el, "ArrowDown", { shiftKey: true });
     expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["b", "d"] });
     editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pa", 1), addToHistory: false });
-    el.setAttribute("aria-controls", "menu");
+    // The popup's owner may be an ancestor of the text box, as <molat-editor> is for the slash menu.
+    const owner = el.parentElement!;
+    owner.setAttribute("aria-controls", "menu");
     expect(key(el, "Escape").defaultPrevented).toBe(false);
     expect(selectionOf(editor)).toEqual(caret("pa", 1));
-    el.removeAttribute("aria-controls");
+    owner.setAttribute("aria-expanded", "false");
+    expect(key(el, "Escape").defaultPrevented).toBe(true);
+    owner.removeAttribute("aria-expanded");
+    owner.removeAttribute("aria-controls");
+    editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pa", 1), addToHistory: false });
     editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("above", 1), addToHistory: false });
     expect(key(el, "Escape").defaultPrevented).toBe(false);
   });
