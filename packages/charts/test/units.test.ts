@@ -80,23 +80,40 @@ describe("ticks near the limits of numbers", () => {
 });
 
 describe("histogram bins", () => {
+  // Every value sits in a bin whose edges hold it, and the bin counts add up.
+  function expectEveryValueInItsBin(values: number[], wanted: number): void {
+    const bins = histogramBins(values, wanted);
+    expect(bins.counts.length).toBeLessThanOrEqual(200);
+    const counts = bins.counts.map(() => 0);
+    for (const value of values) {
+      const i = bins.indexOf(value);
+      const tolerance = bins.step * 1e-9;
+      expect(bins.start + i * bins.step).toBeLessThanOrEqual(value + tolerance);
+      expect(bins.start + (i + 1) * bins.step).toBeGreaterThanOrEqual(value - tolerance);
+      counts[i]!++;
+    }
+    expect(counts).toEqual(bins.counts);
+  }
+
+  it("keeps values that differ only in the last digits inside their bin", () => {
+    expectEveryValueInItsBin([999999.9999999834, 999999.9999999835], 1);
+    expectEveryValueInItsBin([999999.9999999729, 999999.9999999728], 1);
+    expectEveryValueInItsBin([-999999.9999999834, -999999.9999999835], 1);
+    expectEveryValueInItsBin([1e6, 1e6 + 1.1641532182693481e-10, 1e6 + 2.3283064365386963e-10], 7);
+  });
+
+  it("puts equal values in one bin", () => {
+    expect(histogramBins([5, 5, 5], 10).counts).toEqual([3]);
+    expect(histogramBins([999999.9999999834, 999999.9999999834], 10).counts).toEqual([2]);
+  });
+
   it("puts every value in a bin whose range holds it, in at most 200 bins", () => {
     fc.assert(
       fc.property(
         fc.array(fc.double({ min: -1e6, max: 1e6, noNaN: true }), { minLength: 1, maxLength: 300 }),
         fc.integer({ min: 1, max: 200 }),
         (values, wanted) => {
-          const bins = histogramBins(values, wanted);
-          expect(bins.counts.length).toBeLessThanOrEqual(200);
-          const counts = bins.counts.map(() => 0);
-          for (const value of values) {
-            const i = bins.indexOf(value);
-            const tolerance = bins.step * 1e-9;
-            expect(bins.start + i * bins.step).toBeLessThanOrEqual(value + tolerance);
-            expect(bins.start + (i + 1) * bins.step).toBeGreaterThanOrEqual(value - tolerance);
-            counts[i]!++;
-          }
-          expect(counts).toEqual(bins.counts);
+          expectEveryValueInItsBin(values, wanted);
         },
       ),
       { numRuns: propertyRuns() },
