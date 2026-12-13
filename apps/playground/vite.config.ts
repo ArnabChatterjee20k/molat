@@ -44,10 +44,12 @@ export default defineConfig({
     strictPort: true,
     proxy: { "/unfurl": server, "/image": server, "/assets": server },
   },
-  // The preview serves the built app, whose own files live under /assets: proxying that path to the server (as the
-  // dev server does) left every built script unreachable when no server ran, as in the offline e2e project.
-  preview: { proxy: { "/unfurl": server, "/image": server } },
+  // The preview proxies the same server routes as the dev server, /assets included, so a `#token` upload works there.
+  preview: { proxy: { "/unfurl": server, "/image": server, "/assets": server } },
   build: {
+    // Built files live under /_app/, never /assets/: that path is molat-server's image upload route, and a same-origin
+    // deployment (or this preview) would send every built script to the server.
+    assetsDir: "_app",
     rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), editing: resolve(import.meta.dirname, "editing.html"), embeds: resolve(import.meta.dirname, "embeds.html"), suggestions: resolve(import.meta.dirname, "suggestions.html"), offline: resolve(import.meta.dirname, "offline.html") } },
   },
 });

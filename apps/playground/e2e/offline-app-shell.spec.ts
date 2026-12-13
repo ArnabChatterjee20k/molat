@@ -46,7 +46,8 @@ test("the cache holds only built files, never API responses", async ({ page }) =
   expect(cached.names).toHaveLength(1);
   expect(cached.names[0]).toMatch(/^molat-playground-/);
   expect(cached.paths).toContain("/offline.html");
-  expect(cached.paths.some((path) => path.startsWith("/assets/"))).toBe(true);
+  expect(cached.paths.some((path) => path.startsWith("/_app/"))).toBe(true);
+  expect(cached.paths.some((path) => path.startsWith("/assets/"))).toBe(false);
   expect(cached.paths.filter((path) => /collab|unfurl|image/.test(path))).toEqual([]);
 });
 
@@ -66,4 +67,16 @@ test("a fetched HTML page is not written to the cache", async ({ page }) => {
     return (await (await cache.match(key))!.text());
   });
   expect(stored).toBe("marker");
+});
+
+test("built scripts load from /_app/ while the /assets upload proxy is configured", async ({ page }) => {
+  const scriptUrls: string[] = [];
+  page.on("response", (response) => {
+    if (response.request().resourceType() === "script") scriptUrls.push(new URL(response.url()).pathname);
+  });
+  await page.goto("/offline.html");
+  // The page's own module ran, so its scripts came from the preview and not through the proxy to a server.
+  await page.waitForFunction(() => !!window.molatOffline);
+  expect(scriptUrls.length).toBeGreaterThan(0);
+  for (const path of scriptUrls) expect(path, path).toMatch(/^\/_app\/.+\.js$/);
 });
