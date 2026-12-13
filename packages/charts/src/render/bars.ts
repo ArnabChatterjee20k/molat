@@ -370,7 +370,13 @@ export function histogramBins(values: readonly number[], wanted: number): { star
   if (values.length === 0) return { start: 0, step: 1, counts: [], indexOf: () => 0 };
   const tooLarge = () => new ChartError("value_out_of_range", "The histogram's values span a range too large for a number.");
   if (!Number.isFinite(max - min)) throw tooLarge();
-  let step = max === min ? 1 : niceStep(max - min, wanted);
+  // Values within a few float steps of each other cannot be told apart by edges on a round grid: one bin from the minimum.
+  const isFloatNoise = max - min <= Math.max(Math.abs(min), Math.abs(max)) * Number.EPSILON * 64;
+  if (isFloatNoise) {
+    const width = max === min ? 1 : max - min;
+    return { start: min, step: width, counts: [values.length], indexOf: () => 0 };
+  }
+  let step = niceStep(max - min, wanted);
   // Rounding a span near the largest number up to a nice step can overflow.
   if (!Number.isFinite(step)) throw tooLarge();
   // The tolerance keeps float error at an edge from moving a value to the bin before.
@@ -381,7 +387,8 @@ export function histogramBins(values: readonly number[], wanted: number): { star
     step = nextNiceStep(step);
     if (!Number.isFinite(step)) throw tooLarge();
   }
-  const start = startFor(step);
+  // Rounding in the multiplication can put the first edge just above the minimum.
+  const start = Math.min(startFor(step), min);
   const count = Math.max(1, binFrom(start, step, max) + 1);
   const indexOf = (value: number) => Math.max(0, Math.min(count - 1, binFrom(start, step, value)));
   const counts = new Array<number>(count).fill(0);
