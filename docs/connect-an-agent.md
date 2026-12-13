@@ -23,8 +23,8 @@ The token goes to the server's `Authorize` hook with the document id, like a Web
 
 | Tool | Needs access |
 |---|---|
-| `read_document`, `search_document` | `read` (or any higher level) |
-| `insert_blocks`, `replace_text`, `patch_document`, and each block command | `edit` |
+| `read_document`, `search_document`, `slides_outline`, `slides_read` | `read` (or any higher level) |
+| `insert_blocks`, `replace_text`, `slides_update`, `patch_document`, and each block command | `edit` |
 
 `tools/list` shows only the tools the token may call. Comment and suggestion tools are not part of this endpoint yet.
 
@@ -36,6 +36,8 @@ Inputs are JSON Schemas in `tools/list`; the rules are those of the engine's age
 - `search_document`: finds plain text, with a block id, an offset range and the block's hash for each hit.
 - `insert_blocks`: inserts blocks `after` or `before` a block, or at an `index` of a parent.
 - `replace_text`: replaces a range of one text block.
+- `slides_outline`, `slides_read`: the document as a deck (a heading at `headingLevel`, default 1, or a horizontal rule starts a slide): each slide's index, title, block ids and whether it has speaker notes, and one slide's blocks with the `expectedBlocks` an update needs.
+- `slides_update`: replaces one slide's `title` text, its `body` blocks, or both, in one undoable step. Notes and rules stay; a body block that would start a new slide is refused.
 - `patch_document`: applies a list of engine operations in one step.
 - One `block_<command>` tool for each command of each custom block the server was given (`mcp.blocks`). Its `args` go to the command; the edit it returns is applied like a patch.
 

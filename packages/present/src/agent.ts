@@ -1,0 +1,238 @@
+// Agent operations for a deck: the outline of a document's slides, one slide read, and one slide's
+// title or body replaced. Plain JSON in and out, like the engine's agent operations; an update is
+// planned as a patch for `runAgentEdit`, so it is one transaction: one undo step, and it syncs.
+import {
+  agentLimits,
+  blockHash,
+  contentLength,
+  createBlockId,
+  fail,
+  findBlock,
+  MAX_NESTING,
+  nestingProblem,
+  ok,
+  readDoc,
+  topLevelHash,
+  type AgentBlock,
+  type Block,
+  type BlockId,
+  type Doc,
+  type Operation,
+  type Result,
+} from "@molat/engine";
+import { isSplitHeading, slideTitleText, toSlides, type Slide, type SlideOptions } from "./slides.ts";
+
+/** The most characters a slide title set by an agent may have. */
+export const maxSlideTitleLength = 1000;
+
+/** One slide in the outline. */
+export interface SlideOutlineEntry {
+  readonly index: number;
+  readonly id: BlockId;
+  /** The title as plain text ("" without a title). */
+  readonly title: string;
+  readonly titleBlockId: BlockId | null;
+  /** Top-level blocks shown under the title. */
+  readonly bodyBlockIds: readonly BlockId[];
+  /** Every top-level block of the slide, in document order, including notes and rules. */
+  readonly blockIds: readonly BlockId[];
+  readonly hasNotes: boolean;
+}
+
+export interface SlideOutline {
+  readonly slides: readonly SlideOutlineEntry[];
+  /** Slides in the whole deck. */
+  readonly total: number;
+  /** Pass as `from` to read the next page. Absent on the last page. */
+  readonly next?: number;
+  /** The hash of the top level, to compare between reads. */
+  readonly rootHash: string;
+}
+
+export interface SlideRead {
+  readonly slide: SlideOutlineEntry;
+  /** The title and body blocks, then the notes, as agents read blocks (with hashes). Cut off at `agentLimits.readBlocks`. */
+  readonly title: AgentBlock | null;
+  readonly body: readonly AgentBlock[];
+  readonly notes: readonly AgentBlock[];
+  readonly isTruncated: boolean;
+  /** Hashes of the title and body blocks and everything nested in them, and `$root`: pass as `expectedBlocks` of an update. */
+  readonly expectedBlocks: Readonly<Record<string, string>>;
+}
+
+const outlinePageSize = 500;
+
+/** Reads the deck options from a request, or says what is wrong with them. */
+function readOptions(request: Readonly<Record<string, unknown>>): Result<Required<SlideOptions>> {
+  const { headingLevel = 1, splitOnRule = true, notesType = "notes" } = request;
+  if (typeof headingLevel !== "number" || !Number.isInteger(headingLevel) || headingLevel < 1 || headingLevel > 6) {
+    return fail("invalid_request", "headingLevel must be an integer from 1 to 6.", "Pass a level from 1 to 6, or leave it out.");
+  }
+  if (typeof splitOnRule !== "boolean") return fail("invalid_request", "splitOnRule must be true or false.", "Pass a boolean, or leave it out.");
+  if (typeof notesType !== "string" || notesType === "" || notesType.length > 100) {
+    return fail("invalid_request", "notesType must be a block type name.", 'Pass a type such as "notes", or leave it out.');
+  }
+  return ok({ headingLevel, splitOnRule, notesType });
+}
+
+function entryOf(slide: Slide, notesType: string): SlideOutlineEntry {
+  return {
+    index: slide.index,
+    id: slide.id,
+    title: slideTitleText(slide),
+    titleBlockId: slide.title?.id ?? null,
+    bodyBlockIds: slide.body.map((block) => block.id),
+    blockIds: slide.blockIds,
+    hasNotes: slide.notes.some((block) => block.type === notesType),
+  };
+}
+
+function isRequest(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The deck's slides: index, id, title, block ids and whether there are speaker notes. Takes
+ * `headingLevel`, `splitOnRule` and `notesType` as `toSlides` does, and pages with `from` (a slide
+ * index) and `limit` (1 to 500, the default).
+ */
+export function slidesOutline(doc: Doc, request: Readonly<Record<string, unknown>> = {}): Result<SlideOutline> {
+  if (!isRequest(request)) return fail("invalid_request", "A slides outline request must be a JSON object.", "Pass an object, or nothing.");
+  const options = readOptions(request);
+  if (!options.ok) return options;
+  const { from = 0, limit = outlinePageSize } = request;
+  if (typeof from !== "number" || !Number.isInteger(from) || from < 0) return fail("invalid_request", "from must be a slide index of 0 or more.", "Pass the next value of the previous page.");
+  if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > outlinePageSize) {
+    return fail("invalid_request", `limit must be an integer from 1 to ${outlinePageSize}.`, `Pass a limit from 1 to ${outlinePageSize}, or leave it out.`);
+  }
+  const slides = toSlides(doc, options.value);
+  const page = slides.slice(from, from + limit).map((slide) => entryOf(slide, options.value.notesType));
+  const next = from + limit < slides.length ? from + limit : undefined;
+  return ok({ slides: page, total: slides.length, ...(next !== undefined ? { next } : {}), rootHash: topLevelHash(doc) });
+}
+
+function slideAt(doc: Doc, request: Readonly<Record<string, unknown>>): Result<{ slide: Slide; slides: readonly Slide[]; options: Required<SlideOptions> }> {
+  const options = readOptions(request);
+  if (!options.ok) return options;
+  const { index } = request;
+  if (typeof index !== "number" || !Number.isInteger(index) || index < 0) return fail("invalid_request", "index must be a slide index of 0 or more.", "Take an index from slides_outline.");
+  const slides = toSlides(doc, options.value);
+  const slide = slides[index];
+  if (!slide) return fail("slide_not_found", `The deck has ${slides.length} slides; there is no slide ${index}.`, "Take an index from slides_outline.", { index, total: slides.length });
+  return ok({ slide, slides, options: options.value });
+}
+
+/** Hashes of the blocks and of everything nested in them, up to what one edit may be checked against. */
+function hashesOf(blocks: readonly Block[], into: Record<string, string>): void {
+  const stack: Block[] = [...blocks].reverse();
+  let count = 0;
+  while (stack.length > 0 && count < agentLimits.expectedBlocks) {
+    const block = stack.pop()!;
+    into[block.id] = blockHash(block);
+    count++;
+    if (block.children) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
+  }
+}
+
+/** Reads one slide by index, with the hashes an update needs. */
+export function readSlide(doc: Doc, request: Readonly<Record<string, unknown>>): Result<SlideRead> {
+  if (!isRequest(request)) return fail("invalid_request", "A slide read request must be a JSON object.", "Pass an object with index.");
+  const found = slideAt(doc, request);
+  if (!found.ok) return found;
+  const { slide, options } = found.value;
+  const shown = [...(slide.title ? [slide.title] : []), ...slide.body, ...slide.notes];
+  const read = readDoc(doc, { blockIds: shown.slice(0, agentLimits.readBlocks).map((block) => block.id) });
+  if (!read.ok) return read;
+  const views = new Map(read.value.blocks.map((view) => [view.id, view]));
+  const viewsOf = (blocks: readonly Block[]) => blocks.flatMap((block) => views.get(block.id) ?? []);
+  const expectedBlocks: Record<string, string> = { $root: topLevelHash(doc) };
+  hashesOf([...(slide.title ? [slide.title] : []), ...slide.body], expectedBlocks);
+  return ok({
+    slide: entryOf(slide, options.notesType),
+    title: slide.title ? (views.get(slide.title.id) ?? null) : null,
+    body: viewsOf(slide.body),
+    notes: viewsOf(slide.notes),
+    isTruncated: shown.length > agentLimits.readBlocks,
+    expectedBlocks,
+  });
+}
+
+/** A block an agent sends as a slide's body, with fresh ids where it leaves them out. */
+function blockOf(input: unknown, doc: Doc, taken: Set<string>, budget: { left: number }): Result<Block> {
+  if (!isRequest(input) || typeof input.type !== "string" || input.type === "") return fail("invalid_request", "Each body block is an object with a type.", "See the BlockInput type.");
+  if (--budget.left < 0) return fail("too_large", `The body holds more than ${agentLimits.insertBlocks} blocks.`, "Update the slide in parts.", { field: "body", max: agentLimits.insertBlocks });
+  let id: string;
+  if (input.id === undefined) {
+    id = createBlockId((candidate) => taken.has(candidate) || findBlock(doc, candidate) !== undefined);
+  } else if (typeof input.id === "string") {
+    id = input.id;
+  } else {
+    return fail("invalid_request", "A block id is a string.", "Pass a string, or leave id out.");
+  }
+  taken.add(id);
+  let children: Block[] | undefined;
+  if (input.children !== undefined) {
+    if (!Array.isArray(input.children)) return fail("invalid_request", "children must be a list of blocks.", "See the BlockInput type.");
+    children = [];
+    for (const child of input.children) {
+      const made = blockOf(child, doc, taken, budget);
+      if (!made.ok) return made;
+      children.push(made.value);
+    }
+  }
+  const { attrs, content, extra } = input;
+  return ok({ id, type: input.type, ...(attrs !== undefined ? { attrs } : {}), ...(content !== undefined ? { content } : {}), ...(children ? { children } : {}), ...(extra !== undefined ? { extra } : {}) } as unknown as Block);
+}
+
+/**
+ * Plans the replacement of one slide's title text (the heading is added when the slide has none),
+ * its body blocks (all of them are replaced; notes and rules stay), or both. The result is a `patch`
+ * request for `runAgentEdit`: pass `expectedBlocks` from `readSlide`. Body blocks that would split
+ * the deck (a heading at the split level, a rule, notes) are refused, so the slide stays one slide.
+ */
+export function planSlideUpdate(doc: Doc, request: Readonly<Record<string, unknown>>): Result<Readonly<Record<string, unknown>>> {
+  if (!isRequest(request)) return fail("invalid_request", "A slide update request must be a JSON object.", "Pass an object with index and title or body.");
+  const found = slideAt(doc, request);
+  if (!found.ok) return found;
+  const { slide, options } = found.value;
+  const { title, body, expectedBlocks, dryRun } = request;
+  if (title === undefined && body === undefined) return fail("invalid_request", "Give the new title, the new body, or both.", "Pass title (text) and/or body (a list of blocks).");
+  if (title !== undefined && (typeof title !== "string" || title.length > maxSlideTitleLength)) {
+    return fail("invalid_request", `title must be text of at most ${maxSlideTitleLength} characters.`, "Pass the title as a string.");
+  }
+  const newBody: Block[] = [];
+  if (body !== undefined) {
+    if (!Array.isArray(body)) return fail("invalid_request", "body must be a list of blocks.", "Pass an array of blocks, empty to clear the body.");
+    if (body.length > agentLimits.patchOps) return fail("too_large", `"body" holds more than ${agentLimits.patchOps} items.`, "Update the slide in parts.", { field: "body", max: agentLimits.patchOps });
+    const problem = nestingProblem(body, MAX_NESTING);
+    if (problem) return fail(problem === "too_deep" ? "too_deep" : "invalid_request", problem === "too_deep" ? "The body nests too deeply." : "The body has a list with a hole.", "Send flatter blocks.");
+    const taken = new Set<string>();
+    const budget = { left: agentLimits.insertBlocks };
+    for (const input of body) {
+      const made = blockOf(input, doc, taken, budget);
+      if (!made.ok) return made;
+      if (isSplitHeading(made.value, options.headingLevel) || (options.splitOnRule && made.value.type === "horizontal_rule") || made.value.type === options.notesType) {
+        return fail("invalid_request", `A ${made.value.type} block would start a new slide or hold speaker notes.`, "Leave it out of the body; change the title with title.", { type: made.value.type });
+      }
+      newBody.push(made.value);
+    }
+  }
+
+  const topLevel = new Map(doc.blocks.map((block, index) => [block.id, index]));
+  const indexOf = (block: Block) => topLevel.get(block.id)!;
+  const anchor = slide.body[0] ? indexOf(slide.body[0]) : slide.title ? indexOf(slide.title) + 1 : topLevel.get(slide.blockIds[0]!)!;
+  const ops: Operation[] = [];
+  if (title !== undefined && slide.title) {
+    const length = contentLength(slide.title.content ?? []);
+    if (length > 0) ops.push({ type: "remove_inline", blockId: slide.title.id, offset: 0, length });
+    if (title !== "") ops.push({ type: "insert_inline", blockId: slide.title.id, offset: 0, inlines: [{ text: title }] });
+  }
+  if (body !== undefined) for (const block of slide.body) ops.push({ type: "remove_block", blockId: block.id });
+  let at = anchor;
+  if (title !== undefined && !slide.title) {
+    const heading: Block = { id: createBlockId((candidate) => findBlock(doc, candidate) !== undefined), type: "heading", attrs: { level: options.headingLevel }, content: title === "" ? [] : [{ text: title }] };
+    ops.push({ type: "insert_block", parentId: null, index: at++, block: heading });
+  }
+  if (body !== undefined) for (const block of newBody) ops.push({ type: "insert_block", parentId: null, index: at++, block });
+  return ok({ kind: "patch", ops, expectedBlocks, ...(dryRun !== undefined ? { dryRun } : {}) });
+}

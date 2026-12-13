@@ -123,7 +123,7 @@ export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promi
   });
 }
 
-function pageSizeOf(size: PdfExportOptions["pageSize"]): { width: number; height: number } {
+export function pageSizeOf(size: PdfExportOptions["pageSize"]): { width: number; height: number } {
   if (size === undefined) return pageSizes.A4;
   if (typeof size === "string") {
     const named = pageSizes[size];
@@ -135,7 +135,7 @@ function pageSizeOf(size: PdfExportOptions["pageSize"]): { width: number; height
   return { width: size.width, height: size.height };
 }
 
-function marginsOf(margins: PdfExportOptions["margins"], page: { width: number; height: number }): PdfMargins {
+export function marginsOf(margins: PdfExportOptions["margins"], page: { width: number; height: number }): PdfMargins {
   const all = margins ?? 54;
   const value = typeof all === "number" ? { top: all, right: all, bottom: all, left: all } : all;
   for (const side of [value.top, value.right, value.bottom, value.left]) {
@@ -152,7 +152,7 @@ function marginsOf(margins: PdfExportOptions["margins"], page: { width: number; 
  * A centered line of small gray text with its middle at `middle` points below the page top. Not part of the structure.
  * Text wider than the column is set smaller until it fits.
  */
-function pageText(text: string, middle: number, column: { x: number; width: number }, fontSize: number, fonts: ReturnType<typeof createFontSet>): PageItem {
+export function pageText(text: string, middle: number, column: { x: number; width: number }, fontSize: number, fonts: ReturnType<typeof createFontSet>): PageItem {
   const content = [{ text: text.replace(/\s+/g, " ") }];
   const setAt = (size: number) =>
     layoutLines(content, { size, lineHeight: 1.2, bold: false, italic: false, mono: false, color: colors.muted, wrap: "words" }, 0, Infinity, fonts)[0]!;
@@ -166,7 +166,7 @@ function pageText(text: string, middle: number, column: { x: number; width: numb
 }
 
 /** Walks the tree with an explicit stack, so a hostile document can't overflow the call stack before it is refused. */
-function checkSize(doc: Doc): void {
+export function checkSize(doc: Doc): void {
   const stack: { blocks: readonly Block[]; depth: number }[] = [{ blocks: doc.blocks, depth: 1 }];
   let length = 0;
   while (stack.length > 0) {
@@ -194,7 +194,7 @@ function checkSize(doc: Doc): void {
 }
 
 /** The first alt text given for each image src, for reports. */
-function imageAlts(blocks: readonly Block[]): Map<string, string> {
+export function imageAlts(blocks: readonly Block[]): Map<string, string> {
   const alts = new Map<string, string>();
   const stack: Block[] = [...blocks].reverse();
   while (stack.length > 0) {
@@ -257,7 +257,7 @@ export interface SkippedImage {
   readonly reason: ImageSkipReason;
 }
 
-interface LoadedImages {
+export interface LoadedImages {
   /** What layout needs for each `src`: an embedded image's size and index, or why it is skipped. */
   readonly sources: Map<string, PlacedImageSource>;
   /** Decoders for the embedded images, in index order; each runs once, while the file is written. */
@@ -270,7 +270,7 @@ interface LoadedImages {
  * Loads every image's bytes, but reads only headers: layout needs sizes, and images are decoded one at a time as
  * they are written. Images that can't be drawn become placeholders and are reported, never left out.
  */
-async function loadImages(
+export async function loadImages(
   blocks: readonly Block[],
   loadImage: NonNullable<PdfExportOptions["loadImage"]>,
   report: (src: string, reason: ImageSkipReason) => void,

@@ -1,0 +1,241 @@
+import { createSchema, createState, runAgentEdit, undo, type Actor, type Block, type Doc, type EditorState, type Result } from "@molat/engine";
+import { describe, expect, it } from "vitest";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { planSlideUpdate, readSlide, slidesOutline, withSpeakerNotes } from "../src/index.ts";
+
+const agent: Actor = { kind: "agent", id: "deck-bot" };
+const schema = createSchema(withSpeakerNotes());
+
+const h = (id: string, level: number, text = id): Block => ({ id, type: "heading", attrs: { level }, content: [{ text }] });
+const p = (id: string, text = id): Block => ({ id, type: "paragraph", content: [{ text }] });
+const hr = (id: string): Block => ({ id, type: "horizontal_rule" });
+const notes = (id: string): Block => ({ id, type: "notes", children: [p(`${id}-p`, `note ${id}`)] });
+const list = (id: string): Block => ({ id, type: "bullet_list", children: [{ id: `${id}-i`, type: "list_item", children: [p(`${id}-ip`, "item")] }] });
+const stateOf = (...blocks: Block[]): EditorState => createState({ schema, doc: { blocks } });
+
+function value<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value;
+}
+function errorCode(result: Result<unknown>): string {
+  return result.ok ? "ok" : result.error.code;
+}
+const ids = (doc: Doc) => doc.blocks.map((block) => block.id);
+
+/** Reads the slide, plans the update with what the read returned, and applies it. */
+function update(state: EditorState, index: number, change: Record<string, unknown>) {
+  const read = value(readSlide(state.doc, { index, ...change }));
+  const request = value(planSlideUpdate(state.doc, { index, ...change, expectedBlocks: read.expectedBlocks }));
+  return value(runAgentEdit(state, request, agent)).state;
+}
+
+describe("slidesOutline", () => {
+  it("lists each slide with its index, title, block ids and whether it has notes", () => {
+    const { doc } = stateOf(h("a", 1, "Intro"), p("a1"), notes("n1"), h("b", 1, "Next"), p("b1"));
+    const outline = value(slidesOutline(doc));
+    expect(outline.total).toBe(2);
+    expect(outline.slides).toEqual([
+      { index: 0, id: "a", title: "Intro", titleBlockId: "a", bodyBlockIds: ["a1"], blockIds: ["a", "a1", "n1"], hasNotes: true },
+      { index: 1, id: "b", title: "Next", titleBlockId: "b", bodyBlockIds: ["b1"], blockIds: ["b", "b1"], hasNotes: false },
+    ]);
+  });
+
+  it("makes one untitled slide of a document with no headings", () => {
+    const { doc } = stateOf(p("x"), p("y"));
+    expect(value(slidesOutline(doc)).slides).toEqual([{ index: 0, id: "x", title: "", titleBlockId: null, bodyBlockIds: ["x", "y"], blockIds: ["x", "y"], hasNotes: false }]);
+  });
+
+  it("splits at horizontal rules, and the options change the split", () => {
+    const { doc } = stateOf(h("a", 1), p("a1"), hr("r"), p("b1"), h("c", 2), p("c1"));
+    expect(value(slidesOutline(doc)).slides.map((slide) => slide.blockIds)).toEqual([["a", "a1"], ["r", "b1", "c", "c1"]]);
+    expect(value(slidesOutline(doc, { splitOnRule: false })).slides.map((slide) => slide.blockIds)).toEqual([["a", "a1", "r", "b1", "c", "c1"]]);
+    expect(value(slidesOutline(doc, { headingLevel: 2 })).slides.map((slide) => slide.title)).toEqual(["a", "", "c"]);
+  });
+
+  it("pages with from and limit, and refuses bad requests with invalid_request", () => {
+    const { doc } = stateOf(h("a", 1), h("b", 1), h("c", 1));
+    const first = value(slidesOutline(doc, { limit: 2 }));
+    expect(first.slides.map((slide) => slide.id)).toEqual(["a", "b"]);
+    expect(first.next).toBe(2);
+    const last = value(slidesOutline(doc, { from: 2, limit: 2 }));
+    expect(last.slides.map((slide) => slide.id)).toEqual(["c"]);
+    expect(last.next).toBeUndefined();
+    for (const bad of [{ from: -1 }, { limit: 0 }, { limit: 501 }, { headingLevel: 7 }, { splitOnRule: "yes" }, { notesType: "" }, [] as unknown as object]) {
+      expect(errorCode(slidesOutline(doc, bad as Record<string, unknown>)), JSON.stringify(bad)).toBe("invalid_request");
+    }
+  });
+
+  it("outlines a notes-only document as one slide", () => {
+    expect(value(slidesOutline(stateOf(notes("n")).doc)).slides).toMatchObject([{ blockIds: ["n"], hasNotes: true, title: "" }]);
+  });
+});
+
+describe("readSlide", () => {
+  it("returns the title, body and notes blocks with hashes, and the hashes an update needs", () => {
+    const { doc } = stateOf(h("a", 1, "Intro"), list("l"), notes("n1"), h("b", 1));
+    const read = value(readSlide(doc, { index: 0 }));
+    expect(read.title).toMatchObject({ id: "a", text: "Intro" });
+    expect(read.body.map((block) => block.id)).toEqual(["l"]);
+    expect(read.notes.map((block) => block.id)).toEqual(["n1"]);
+    expect(read.isTruncated).toBe(false);
+    // The title, the body and what is nested in the body; not the notes.
+    expect(Object.keys(read.expectedBlocks).sort()).toEqual(["$root", "a", "l", "l-i", "l-ip"]);
+  });
+
+  it("says when there is no such slide, and refuses a bad index", () => {
+    const { doc } = stateOf(h("a", 1));
+    expect(errorCode(readSlide(doc, { index: 1 }))).toBe("slide_not_found");
+    for (const index of [-1, 1.5, "0", undefined]) expect(errorCode(readSlide(doc, { index: index as number }))).toBe("invalid_request");
+  });
+});
+
+describe("planSlideUpdate", () => {
+  it("replaces the body, keeps the title, the notes and the rules, and is one undo step", () => {
+    const before = stateOf(h("a", 1, "Intro"), p("a1"), p("a2"), notes("n1"), h("b", 1), p("b1"));
+    const after = update(before, 0, { body: [{ type: "paragraph", content: [{ text: "new one" }] }, { type: "paragraph", content: [{ text: "new two" }] }] });
+    expect(after.doc.blocks.map((block) => block.type)).toEqual(["heading", "paragraph", "paragraph", "notes", "heading", "paragraph"]);
+    expect(ids(after.doc)).toEqual(expect.arrayContaining(["a", "n1", "b", "b1"]));
+    expect(value(slidesOutline(after.doc)).slides.map((slide) => slide.hasNotes)).toEqual([true, false]);
+    const body = value(readSlide(after.doc, { index: 0 })).body.map((block) => block.text);
+    expect(body).toEqual(["new one", "new two"]);
+    // One undo brings back the whole slide.
+    const undone = value(undo(after, agent));
+    expect(undone.state.doc).toEqual(before.doc);
+  });
+
+  it("keeps ids the agent gives, and gives fresh ones to blocks without", () => {
+    const before = stateOf(h("a", 1), p("a1"));
+    const after = update(before, 0, { body: [{ id: "mine", type: "paragraph", content: [{ text: "x" }] }, { type: "paragraph", content: [] }] });
+    const [, mine, fresh] = after.doc.blocks;
+    expect(mine!.id).toBe("mine");
+    expect(fresh!.id).toMatch(/^[0-9a-z]{8}$/);
+  });
+
+  it("replaces the title text and keeps its level, and one undo restores it", () => {
+    const before = stateOf(h("a", 2, "Old title"), p("a1"));
+    // A level 2 heading is a title when the deck splits at level 2.
+    const after = update(before, 0, { title: "New title", headingLevel: 2 });
+    expect(after.doc.blocks[0]).toMatchObject({ id: "a", type: "heading", attrs: { level: 2 }, content: [{ text: "New title" }] });
+    expect(after.doc.blocks[1]).toEqual(before.doc.blocks[1]);
+    expect(value(undo(after, agent)).state.doc).toEqual(before.doc);
+  });
+
+  it("changes title and body together in one undo step", () => {
+    const before = stateOf(p("lead"), h("a", 1, "Old"), p("a1"), p("a2"));
+    const after = update(before, 1, { title: "New", body: [{ type: "paragraph", content: [{ text: "only" }] }] });
+    expect(after.doc.blocks.map((block) => (block.content?.[0] as { text: string } | undefined)?.text)).toEqual(["lead", "New", "only"]);
+    expect(value(undo(after, agent)).state.doc).toEqual(before.doc);
+  });
+
+  it("adds a heading at the start of a slide that has no title", () => {
+    const before = stateOf(p("x"), p("y"));
+    const after = update(before, 0, { title: "Welcome" });
+    expect(after.doc.blocks.map((block) => block.type)).toEqual(["heading", "paragraph", "paragraph"]);
+    expect(value(slidesOutline(after.doc)).slides.map((slide) => slide.title)).toEqual(["Welcome"]);
+    expect(value(undo(after, agent)).state.doc).toEqual(before.doc);
+  });
+
+  it("clears the body with an empty list, and fills an empty body after the title", () => {
+    const before = stateOf(h("a", 1), p("a1"), hr("r"), h("b", 1));
+    const cleared = update(before, 0, { body: [] });
+    expect(ids(cleared.doc)).toEqual(["a", "r", "b"]);
+    const filled = update(cleared, 1, { body: [{ type: "paragraph", content: [{ text: "under b" }] }] });
+    expect(filled.doc.blocks.map((block) => block.type)).toEqual(["heading", "horizontal_rule", "heading", "paragraph"]);
+  });
+
+  it("updates a slide that follows a horizontal rule without touching the rule", () => {
+    const before = stateOf(h("a", 1), p("a1"), hr("r"), p("b1"), p("b2"));
+    const after = update(before, 1, { body: [{ type: "paragraph", content: [{ text: "second" }] }] });
+    expect(after.doc.blocks.map((block) => block.id).slice(0, 3)).toEqual(["a", "a1", "r"]);
+    expect(after.doc.blocks).toHaveLength(4);
+  });
+
+  it("replaces a body block that holds nested blocks", () => {
+    const before = stateOf(h("a", 1), list("l"));
+    const after = update(before, 0, { body: [{ type: "paragraph", content: [{ text: "flat" }] }] });
+    expect(after.doc.blocks.map((block) => block.type)).toEqual(["heading", "paragraph"]);
+  });
+
+  it("refuses a body block that would start a slide or hold notes", () => {
+    const { doc } = stateOf(h("a", 1), p("a1"));
+    const expectedBlocks = value(readSlide(doc, { index: 0 })).expectedBlocks;
+    for (const block of [{ type: "heading", attrs: { level: 1 }, content: [] }, { type: "horizontal_rule" }, { type: "notes", children: [] }]) {
+      expect(errorCode(planSlideUpdate(doc, { index: 0, body: [block], expectedBlocks })), block.type).toBe("invalid_request");
+    }
+    // A lower heading stays on the slide.
+    expect(errorCode(planSlideUpdate(doc, { index: 0, body: [{ type: "heading", attrs: { level: 2 }, content: [] }], expectedBlocks }))).toBe("ok");
+  });
+
+  it("is refused when the slide changed since it was read, or the hashes were left out", () => {
+    const before = stateOf(h("a", 1), p("a1"));
+    const read = value(readSlide(before.doc, { index: 0 }));
+    const changed = update(before, 0, { body: [{ type: "paragraph", content: [{ text: "other" }] }] });
+    const stale = value(planSlideUpdate(changed.doc, { index: 0, title: "x", expectedBlocks: read.expectedBlocks }));
+    expect(errorCode(runAgentEdit(changed, stale, agent))).toBe("version_conflict");
+    const bare = value(planSlideUpdate(before.doc, { index: 0, body: [], expectedBlocks: {} }));
+    expect(errorCode(runAgentEdit(before, bare, agent))).toBe("expected_blocks_missing");
+  });
+
+  it("a dry run changes nothing", () => {
+    const before = stateOf(h("a", 1), p("a1"));
+    const read = value(readSlide(before.doc, { index: 0 }));
+    const request = value(planSlideUpdate(before.doc, { index: 0, title: "x", dryRun: true, expectedBlocks: read.expectedBlocks }));
+    const result = value(runAgentEdit(before, request, agent));
+    expect(result.dryRun).toBe(true);
+    expect(before.doc.blocks[0]).toMatchObject({ content: [{ text: "a" }] });
+  });
+
+  it("refuses a request that changes nothing, a bad title or body, and a missing slide", () => {
+    const { doc } = stateOf(h("a", 1), p("a1"));
+    expect(errorCode(planSlideUpdate(doc, { index: 0, expectedBlocks: {} }))).toBe("invalid_request");
+    expect(errorCode(planSlideUpdate(doc, { index: 0, title: 5 }))).toBe("invalid_request");
+    expect(errorCode(planSlideUpdate(doc, { index: 0, title: "x".repeat(1001) }))).toBe("invalid_request");
+    expect(errorCode(planSlideUpdate(doc, { index: 0, body: "text" }))).toBe("invalid_request");
+    expect(errorCode(planSlideUpdate(doc, { index: 0, body: [5] }))).toBe("invalid_request");
+    expect(errorCode(planSlideUpdate(doc, { index: 3, title: "x" }))).toBe("slide_not_found");
+  });
+});
+
+describe("worst-case input", () => {
+  /** Runs once to warm up, then times a second run. */
+  function timed<T>(run: () => T): { ms: number; result: T } {
+    run();
+    const start = performance.now();
+    const result = run();
+    return { ms: performance.now() - start, result };
+  }
+
+  it("outlines, reads and plans against 50,000 slides within the time budget", () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 50_000; i++) blocks.push(h(`h${i}`, 1, "t"), p(`p${i}`, "x"));
+    const doc: Doc = { blocks };
+    const outline = timed(() => value(slidesOutline(doc, { from: 49_990 })));
+    expect(outline.result.slides).toHaveLength(10);
+    expect(outline.ms).toBeLessThan(timeBudgetMs());
+    const read = timed(() => value(readSlide(doc, { index: 49_999 })));
+    expect(read.ms).toBeLessThan(timeBudgetMs());
+    const plan = timed(() => value(planSlideUpdate(doc, { index: 49_999, body: [{ type: "paragraph", content: [] }], expectedBlocks: read.result.expectedBlocks })));
+    expect(plan.ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("reads a slide of 100,000 blocks, cut off at the read limit", () => {
+    const blocks: Block[] = [h("a", 1)];
+    for (let i = 0; i < 100_000; i++) blocks.push(p(`p${i}`, "x"));
+    const { ms, result } = timed(() => value(readSlide({ blocks }, { index: 0 })));
+    expect(result.isTruncated).toBe(true);
+    expect(result.body.length + 1).toBe(500);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses a body nested 100,000 deep and a body of 100,000 blocks with the package's errors", () => {
+    const { doc } = stateOf(h("a", 1), p("a1"));
+    let deep: Record<string, unknown> = { type: "paragraph", content: [] };
+    for (let i = 0; i < 100_000; i++) deep = { type: "blockquote", children: [deep] };
+    const nested = timed(() => planSlideUpdate(doc, { index: 0, body: [deep], expectedBlocks: {} }));
+    expect(errorCode(nested.result)).toBe("too_deep");
+    expect(nested.ms).toBeLessThan(timeBudgetMs());
+    const wide = timed(() => planSlideUpdate(doc, { index: 0, body: Array.from({ length: 100_000 }, () => ({ type: "paragraph", content: [] })), expectedBlocks: {} }));
+    expect(errorCode(wide.result)).toBe("too_large");
+    expect(wide.ms).toBeLessThan(timeBudgetMs());
+  });
+});
