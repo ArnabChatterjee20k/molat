@@ -213,7 +213,9 @@ export class LocalStore {
               for (const key of keys) store.delete(key);
               for (const next of newRecords) store.add(next);
               const base = now ?? emptyRecord(documentId, newCopyId);
-              documents.put({ ...base, copyId: base.copyId || newCopyId, keyCheck: newKeyCheck } satisfies DocumentRecord);
+              // A fresh copyId: a store still open under the old key finds the copy "cleared" and stops, instead of
+              // writing records sealed with the old key into a copy whose key check is the new one.
+              documents.put({ ...base, copyId: newCopyId, keyCheck: newKeyCheck } satisfies DocumentRecord);
             } catch (error) {
               // Thrown inside a request callback (a full disk): abort, and report this error rather than the abort.
               workError = error;

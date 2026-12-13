@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { LocalStoreError } from "../src/local-store.ts";
-import { batchUnderLimit } from "../src/update-batches.ts";
+import { batchUnderLimit, splitUnderLimit } from "../src/update-batches.ts";
 
 /** The updates of `count` small edits by two clients, as a local copy stores them. */
 function storedEdits(count: number, size = 20): { updates: Uint8Array[]; text: string } {
@@ -127,5 +127,172 @@ describe("batchUnderLimit", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
     expect(batches.length).toBeLessThan(10);
     expect(textOf(batches)).toBe(text);
+  });
+});
+
+/** A small deterministic generator, so a shuffled order can be reproduced. */
+function seededRandom(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 2 ** 32;
+  };
+}
+
+function shuffled<T>(items: readonly T[], seed: number): T[] {
+  const random = seededRandom(seed);
+  const result = [...items];
+  for (let i = result.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [result[i], result[j]] = [result[j]!, result[i]!];
+  }
+  return result;
+}
+
+/** Three clients editing a text with formats and embeds, a map with nested types, and deleting, synced as they go. */
+function richDocument(): Y.Doc {
+  const docs = [1, 2, 3].map((index) => {
+    const doc = new Y.Doc();
+    doc.clientID = index * 1000 + 7;
+    return doc;
+  });
+  const sync = (): void => {
+    for (const from of docs) for (const to of docs) if (from !== to) Y.applyUpdate(to, Y.encodeStateAsUpdate(from, Y.encodeStateVector(to)));
+  };
+  for (let step = 0; step < 150; step++) {
+    const doc = docs[step % 3]!;
+    const text = doc.getText("body");
+    const map = doc.getMap<unknown>("meta");
+    const position = Math.min(text.length, (step * 7) % 40);
+    text.insert(position, `step ${step} `.padEnd(30, "-"), step % 2 === 0 ? { bold: true } : undefined);
+    if (step % 5 === 0) text.insertEmbed(Math.min(text.length, position + 3), { image: `img-${step}` });
+    if (step % 7 === 0 && text.length > 10) text.format(2, 6, { italic: true });
+    map.set(`key-${step % 17}`, `value ${step}`);
+    if (step % 9 === 0) {
+      const nested = new Y.Map<unknown>();
+      nested.set("inner", step);
+      const list = new Y.Array<unknown>();
+      list.push([1, 2, 3, `item ${step}`]);
+      nested.set("list", list);
+      map.set(`nested-${step % 4}`, nested);
+    }
+    if (step % 11 === 0) {
+      const element = new Y.XmlElement("p");
+      element.insert(0, [new Y.XmlText(`xml ${step}`)]);
+      doc.getXmlFragment("tree").push([element]);
+    }
+    if (step % 13 === 0 && text.length > 40) text.delete(5, 12);
+    if (step % 17 === 0) map.delete(`key-${step % 5}`);
+    sync();
+  }
+  // Many one-character gaps give a delete set with many ranges.
+  const text = docs[0]!.getText("body");
+  for (let i = 0; i < 150; i++) text.delete(i, 1);
+  docs[0]!.getMap<unknown>("meta").delete("nested-1");
+  sync();
+  return docs[0]!;
+}
+
+function contentOf(doc: Y.Doc): unknown {
+  return {
+    body: doc.getText("body").toDelta(),
+    meta: doc.getMap("meta").toJSON(),
+    tree: doc.getXmlFragment("tree").toJSON(),
+  };
+}
+
+function rebuild(pieces: readonly Uint8Array[]): Y.Doc {
+  const doc = new Y.Doc();
+  for (const piece of pieces) Y.applyUpdate(doc, piece);
+  return doc;
+}
+
+function expectSameDocument(actual: Y.Doc, expected: Y.Doc): void {
+  expect(actual.store.pendingStructs).toBeNull();
+  expect(actual.store.pendingDs).toBeNull();
+  expect(contentOf(actual)).toEqual(contentOf(expected));
+  expect(Y.encodeStateVector(actual)).toEqual(Y.encodeStateVector(expected));
+  expect(Y.equalDeleteSets(Y.createDeleteSetFromStructStore(actual.store), Y.createDeleteSetFromStructStore(expected.store))).toBe(true);
+}
+
+describe("splitUnderLimit", () => {
+  const limit = 1_000;
+
+  it("returns an update that already fits as it is", () => {
+    const update = Y.encodeStateAsUpdate(richDocument());
+    expect(splitUnderLimit(update, update.byteLength)).toEqual([update]);
+  });
+
+  it("splits several clients, map keys, nested types, formats, embeds and deletions into pieces that rebuild the same document", () => {
+    const original = richDocument();
+    const whole = Y.encodeStateAsUpdate(original);
+    const { structs } = Y.decodeUpdate(whole);
+    expect(new Set(structs.map((struct) => struct.id.client)).size).toBe(3);
+    expect(structs.some((struct) => struct instanceof Y.GC)).toBe(true);
+    expect(JSON.stringify(original.getText("body").toDelta())).toContain("italic");
+    expect(JSON.stringify(original.getText("body").toDelta())).toContain("img-");
+
+    const pieces = splitUnderLimit(whole, limit);
+    expect(pieces.length).toBeGreaterThan(5);
+    for (const piece of pieces) expect(piece.byteLength).toBeLessThanOrEqual(limit);
+    // Some pieces carry only part of the delete set.
+    expect(pieces.some((piece) => Y.decodeUpdate(piece).structs.length === 0)).toBe(true);
+    expectSameDocument(rebuild(pieces), original);
+  });
+
+  it("rebuilds the same document whatever order the pieces are applied in", () => {
+    const original = richDocument();
+    const pieces = splitUnderLimit(Y.encodeStateAsUpdate(original), limit);
+    for (let seed = 1; seed <= 8; seed++) expectSameDocument(rebuild(shuffled(pieces, seed)), original);
+    expectSameDocument(rebuild([...pieces].reverse()), original);
+    // Merging the shuffled pieces first, as a catch-up batch does, gives the same state too.
+    expectSameDocument(rebuild([Y.mergeUpdates(shuffled(pieces, 99))]), original);
+  });
+
+  it("keeps Skip structs, the gaps of an update that lacks some of a client's edits", () => {
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on("update", (update: Uint8Array) => updates.push(update));
+    for (let i = 0; i < 120; i++) doc.getText("body").insert(0, `edit ${i} `.padEnd(40, "."));
+    const missing = new Set([30, 31, 70]);
+    const partial = Y.mergeUpdates(updates.filter((_, index) => !missing.has(index)));
+    expect(Y.decodeUpdate(partial).structs.some((struct) => struct instanceof Y.Skip)).toBe(true);
+
+    const pieces = splitUnderLimit(partial, 600);
+    expect(pieces.length).toBeGreaterThan(3);
+    for (const piece of pieces) expect(piece.byteLength).toBeLessThanOrEqual(600);
+    // Once the missing edits arrive, the pieces and those edits make the whole document, in any order.
+    const rest = [...pieces, ...updates.filter((_, index) => missing.has(index))];
+    for (let seed = 1; seed <= 4; seed++) {
+      const rebuilt = rebuild(shuffled(rest, seed));
+      expect(rebuilt.store.pendingStructs).toBeNull();
+      expect(rebuilt.getText("body").toString()).toBe(doc.getText("body").toString());
+    }
+  });
+
+  it("leaves a single struct over the limit as one piece over it", () => {
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "x".repeat(5_000));
+    doc.getText("body").insert(0, "before ");
+    const pieces = splitUnderLimit(Y.encodeStateAsUpdate(doc), 1_000);
+    expect(pieces.filter((piece) => piece.byteLength > 1_000)).toHaveLength(1);
+    expect(rebuild(pieces).getText("body").toString()).toBe(doc.getText("body").toString());
+  });
+
+  it("splits an update with many structs and delete ranges within the time budget", () => {
+    const doc = new Y.Doc();
+    const map = doc.getMap<number>("meta");
+    doc.transact(() => {
+      for (let i = 0; i < 40_000; i++) map.set(`key-${i}`, i);
+      // Every other entry deleted: one delete range each.
+      for (let i = 1; i < 40_000; i += 2) map.delete(`key-${i}`);
+    });
+    const whole = Y.encodeStateAsUpdate(doc);
+    const piecesOf = () => splitUnderLimit(whole, 4_096);
+    const { value } = timeFastest(piecesOf, 1);
+    const { ms } = timeFastest(piecesOf);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    for (const piece of value) expect(piece.byteLength).toBeLessThanOrEqual(4_096);
+    expect(rebuild(value).getMap("meta").size).toBe(20_000);
   });
 });
