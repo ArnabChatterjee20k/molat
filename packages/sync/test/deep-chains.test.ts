@@ -6,6 +6,7 @@ import * as Y from "yjs";
 import { MAX_BLOCK_DEPTH, type Block, type Doc } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, createEntry, writePosition } from "../src/layout.ts";
+import { keyBetween } from "../src/order-key.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
@@ -129,5 +130,43 @@ describe("deep parent chains from a peer", () => {
     net.settle();
     expectInStep(a, b);
     expect(a.doc.blocks).toEqual([]);
+  });
+});
+
+describe("local writes around blocks hidden past the limit", () => {
+  /** Two replicas sharing a chain of 102 quotes, q0…q101: q100 and q101 are hidden. */
+  function sharedChain(): [Replica, Replica, Network] {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    b.ydoc.transact(() => {
+      storeChain(b.ydoc, MAX_BLOCK_DEPTH + 2);
+      const key = keyBetween(null, null);
+      for (let i = 0; i < MAX_BLOCK_DEPTH + 2; i++) writePosition(blocksOf(b.ydoc).get(`q${i}`)!, i === 0 ? null : `q${i - 1}`, key);
+    });
+    net.settle();
+    return [a, b, net];
+  }
+
+  it("removing a block and undoing that keeps the hidden blocks below it", () => {
+    const [a, b, net] = sharedChain();
+    const id = `q${MAX_BLOCK_DEPTH - 1}`;
+    a.edit([{ type: "remove_block", blockId: id }]);
+    net.settle();
+    a.edit([{ type: "insert_block", parentId: `q${MAX_BLOCK_DEPTH - 2}`, index: 0, block: quote(id) }]);
+    net.settle();
+    for (const replica of [a, b]) {
+      expect(blocksOf(replica.ydoc).has(`q${MAX_BLOCK_DEPTH}`)).toBe(true);
+      expect(blocksOf(replica.ydoc).has(`q${MAX_BLOCK_DEPTH + 1}`)).toBe(true);
+    }
+    expectInStep(a, b);
+  });
+
+  it("moving a block shallower shows its hidden children on the moving replica too", () => {
+    const [a, b, net] = sharedChain();
+    a.edit([{ type: "move_block", blockId: `q${MAX_BLOCK_DEPTH - 1}`, parentId: null, index: 1, from: { parentId: `q${MAX_BLOCK_DEPTH - 2}`, index: 0 } }]);
+    net.settle();
+    expectInStep(a, b);
+    expect(a.doc).toEqual(b.doc);
+    expect(a.binding.isShown(`q${MAX_BLOCK_DEPTH + 1}`)).toBe(true);
   });
 });
