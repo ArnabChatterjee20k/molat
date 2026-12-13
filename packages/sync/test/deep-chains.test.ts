@@ -2,11 +2,13 @@
 // stay fast and show no more levels than the engine allows (MAX_BLOCK_DEPTH); deeper blocks are
 // not shown, the same on every replica.
 import { describe, expect, it } from "vitest";
+import fc from "fast-check";
 import * as Y from "yjs";
 import { MAX_BLOCK_DEPTH, type Block, type Doc } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, createEntry, writePosition } from "../src/layout.ts";
 import { keyBetween } from "../src/order-key.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
@@ -192,3 +194,189 @@ describe("local writes around blocks hidden past the limit", () => {
     expect(a.binding.isShown(`q${MAX_BLOCK_DEPTH + 1}`)).toBe(true);
   });
 });
+
+describe("blocks below a stored parent cycle, near the limit", () => {
+  /**
+   * Replicas sharing a 2-cycle c0 ↔ c1 (c0 shown at the top, c1 inside it), a chain t1…t(length)
+   * below `under`, and a top-level quote x. With `under` = c0, t(n) sits at level n + 1.
+   */
+  function cycleWithTail(under: "c0" | "c1", length: number): [Replica, Replica, Network] {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    b.ydoc.transact(() => {
+      const blocks = blocksOf(b.ydoc);
+      const key = keyBetween(null, null);
+      blocks.set("c0", createEntry(quote("c0"), "c1", key, undefined));
+      blocks.set("c1", createEntry(quote("c1"), "c0", key, undefined));
+      for (let i = 1; i <= length; i++) blocks.set(`t${i}`, createEntry(quote(`t${i}`), i === 1 ? under : `t${i - 1}`, key, undefined));
+      blocks.set("x", createEntry(quote("x"), null, keyBetween(key, null), undefined));
+    });
+    net.settle();
+    return [a, b, net];
+  }
+
+  /** Every replica's editor Doc matches its Y.Doc and every other replica's, and a replica joining now loads the same. */
+  function expectConverged(net: Network): void {
+    const joined = net.add(`late${net.replicas.length}`, 100 + net.replicas.length);
+    expectInStep(...net.replicas);
+    for (const replica of net.replicas) expect(editorDoc(replica), replica.name).toEqual(editorDoc(joined));
+  }
+
+  it("a local insert at the deepest level the editor allows shows on every replica", () => {
+    const [a, b, net] = cycleWithTail("c0", MAX_BLOCK_DEPTH - 2);
+    const deepest = `t${MAX_BLOCK_DEPTH - 2}`;
+    expect(a.binding.isShown(deepest)).toBe(true);
+    a.edit([{ type: "insert_block", parentId: deepest, index: 0, block: quote("new") }]);
+    net.settle();
+    expect([a.binding.isShown("new"), b.binding.isShown("new")]).toEqual([true, true]);
+    expectConverged(net);
+  });
+
+  it("a local move to the deepest level the editor allows shows on every replica", () => {
+    const [a, b, net] = cycleWithTail("c0", MAX_BLOCK_DEPTH - 2);
+    a.edit([{ type: "move_block", blockId: "x", parentId: `t${MAX_BLOCK_DEPTH - 2}`, index: 0, from: { parentId: null, index: 1 } }]);
+    net.settle();
+    expect([a.binding.isShown("x"), b.binding.isShown("x")]).toEqual([true, true]);
+    expectConverged(net);
+  });
+
+  it("a peer making the cycle longer leaves live replicas showing what a fresh load shows", () => {
+    // n goes between c0 and c1 at the top of the cycle: the levels below c0 stay the same.
+    const [a, b, net] = cycleWithTail("c0", MAX_BLOCK_DEPTH - 2);
+    expect(a.binding.isShown(`t${MAX_BLOCK_DEPTH - 2}`)).toBe(true);
+    b.ydoc.transact(() => {
+      const blocks = blocksOf(b.ydoc);
+      blocks.set("n", createEntry(quote("n"), "c1", keyBetween(null, null), undefined));
+      writePosition(blocks.get("c0")!, "n", keyBetween(null, null));
+    });
+    net.settle();
+    expectConverged(net);
+  });
+
+  it("a peer putting a block above the tail's cycle member hides what then passes the limit", () => {
+    // n goes between c0 and c1, above c1: everything below c1 moves one level deeper.
+    const [a, b, net] = cycleWithTail("c1", MAX_BLOCK_DEPTH - 2);
+    expect(a.binding.isShown(`t${MAX_BLOCK_DEPTH - 2}`)).toBe(true);
+    b.ydoc.transact(() => {
+      const blocks = blocksOf(b.ydoc);
+      blocks.set("n", createEntry(quote("n"), "c0", keyBetween(null, null), undefined));
+      writePosition(blocks.get("c1")!, "n", keyBetween(null, null));
+    });
+    net.settle();
+    expect(a.binding.isShown(`t${MAX_BLOCK_DEPTH - 2}`)).toBe(false);
+    expectConverged(net);
+  });
+});
+
+describe("live replicas and a fresh load agree, around cycles and the limit", () => {
+  /** A stored state of quotes b0…b(n-1) as parent indexes (-1: the top): mostly one long chain, with some pointers elsewhere (cycles, the top). */
+  const chainState = fc.integer({ min: 1, max: MAX_BLOCK_DEPTH + 30 }).chain((n) =>
+    fc.array(fc.oneof({ weight: 12, arbitrary: fc.constant(-2) }, { weight: 1, arbitrary: fc.integer({ min: 0, max: n - 1 }) }, { weight: 1, arbitrary: fc.constant(-1) }), {
+      minLength: n,
+      maxLength: n,
+    }).map((parents) => parents.map((parent, i) => (parent === -2 ? i - 1 : parent))),
+  );
+  /** A parent cycle of b0…b(length-1) with a chain below one of its members that ends near the limit. */
+  const cycleTailState = fc
+    .record({ length: fc.integer({ min: 1, max: 40 }), tail: fc.integer({ min: MAX_BLOCK_DEPTH - 45, max: MAX_BLOCK_DEPTH + 3 }), member: fc.nat() })
+    .map(({ length, tail, member }) => [
+      ...Array.from({ length }, (_, i) => (i === 0 ? length - 1 : i - 1)),
+      ...Array.from({ length: tail }, (_, i) => (i === 0 ? member % length : length + i - 1)),
+    ]);
+  const storedState = fc.oneof(chainState, cycleTailState);
+  type Step =
+    | { kind: "repoint"; block: number; parent: number }
+    | { kind: "add"; parent: number }
+    | { kind: "insert"; parent: number }
+    | { kind: "move"; block: number; parent: number }
+    | { kind: "remove"; block: number };
+  const step: fc.Arbitrary<Step> = fc.oneof(
+    fc.record({ kind: fc.constant("repoint" as const), block: fc.nat(), parent: fc.integer({ min: -1, max: 1000 }) }),
+    fc.record({ kind: fc.constant("add" as const), parent: fc.integer({ min: -1, max: 1000 }) }),
+    fc.record({ kind: fc.constant("insert" as const), parent: fc.nat() }),
+    fc.record({ kind: fc.constant("move" as const), block: fc.nat(), parent: fc.integer({ min: -1, max: 1000 }) }),
+    fc.record({ kind: fc.constant("remove" as const), block: fc.nat() }),
+  );
+
+  /** Every shown block with its level and the height of its subtree. */
+  function shownBlocks(doc: Doc): { id: string; parentId: string | null; index: number; level: number; height: number }[] {
+    const all: { id: string; parentId: string | null; index: number; level: number; height: number }[] = [];
+    const walk = (blocks: readonly Block[], parentId: string | null, level: number): number => {
+      let tallest = 0;
+      blocks.forEach((block, index) => {
+        const entry = { id: block.id, parentId, index, level, height: 1 };
+        all.push(entry);
+        entry.height = 1 + walk(block.children ?? [], block.id, level + 1);
+        tallest = Math.max(tallest, entry.height);
+      });
+      return tallest;
+    };
+    walk(doc.blocks, null, 1);
+    return all;
+  }
+
+  it("after every peer change and local edit", () => {
+    fc.assert(
+      fc.property(storedState, fc.array(step, { maxLength: 12 }), (parents, steps) => {
+        const net = new Network();
+        const [a, b] = [net.add("a", 1), net.add("b", 2)];
+        const ids = parents.map((_, i) => `b${i}`);
+        const key = keyBetween(null, null);
+        b.ydoc.transact(() => {
+          const blocks = blocksOf(b.ydoc);
+          parents.forEach((parent, i) => {
+            blocks.set(ids[i]!, createEntry(quote(ids[i]!), parent === -1 ? null : ids[parent]!, key, undefined));
+          });
+        });
+        net.settle();
+        let added = 0;
+        for (const s of steps) {
+          const stored = [...blocksOf(b.ydoc).keys()].sort();
+          const shown = shownBlocks(a.doc);
+          if (s.kind === "repoint" || s.kind === "add") {
+            if (stored.length === 0 && s.kind === "repoint") continue;
+            const parent = s.parent === -1 || stored.length === 0 ? null : stored[s.parent % stored.length]!;
+            b.ydoc.transact(() => {
+              const blocks = blocksOf(b.ydoc);
+              if (s.kind === "add") blocks.set(`p${added}`, createEntry(quote(`p${added++}`), parent, key, undefined));
+              else writePosition(blocks.get(stored[s.block % stored.length]!)!, parent, key);
+            });
+          } else if (shown.length > 0) {
+            const target = s.kind === "remove" ? undefined : s.kind === "insert" || s.parent !== -1 ? shown[s.parent % shown.length]! : null;
+            if (s.kind === "insert") {
+              // The engine refuses blocks past MAX_BLOCK_DEPTH; so does this test.
+              if (target!.level >= MAX_BLOCK_DEPTH) continue;
+              a.edit([{ type: "insert_block", parentId: target!.id, index: 0, block: quote(`l${added++}`) }]);
+            } else {
+              const block = shown[s.block % shown.length]!;
+              if (s.kind === "remove") a.edit([{ type: "remove_block", blockId: block.id }]);
+              else {
+                const inside = target !== null && shownBlocks({ blocks: [findBlock(a.doc.blocks, block.id)!] }).some((other) => other.id === target!.id);
+                if (inside || (target?.level ?? 0) + block.height > MAX_BLOCK_DEPTH) continue;
+                const siblings = target === null ? a.doc.blocks : findBlock(a.doc.blocks, target.id)!.children!;
+                const index = siblings.filter((other) => other.id !== block.id).length;
+                a.edit([{ type: "move_block", blockId: block.id, parentId: target?.id ?? null, index, from: { parentId: block.parentId, index: block.index } }]);
+              }
+            }
+          }
+          net.settle();
+          expectInStep(a, b);
+          expect(editorDoc(a)).toEqual(editorDoc(b));
+        }
+        const joined = net.add("late", 3);
+        expect(editorDoc(joined)).toEqual(editorDoc(a));
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+function findBlock(blocks: readonly Block[], id: string): Block | undefined {
+  const stack = [...blocks];
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (block.id === id) return block;
+    stack.push(...(block.children ?? []));
+  }
+  return undefined;
+}
