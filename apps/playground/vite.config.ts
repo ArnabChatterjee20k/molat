@@ -15,6 +15,8 @@ function precacheServiceWorker(): Plugin {
   return {
     name: "molat-precache-service-worker",
     apply: "build",
+    // After Vite's own plugins, so the HTML pages are already in the bundle.
+    enforce: "post",
     generateBundle(_options, bundle) {
       const hash = createHash("sha256");
       const files: string[] = [];
