@@ -1,16 +1,26 @@
 // The reference backend: every contract in memory, keeping every rule. A model for adapters and a backend for tests.
 import {
   BackendError,
+  commentLimits,
+  isAnchorId,
   maxPresenceStateBytes,
   presenceTiming,
+  suggestionDetailsLimits,
   type Backend,
   type ChannelStatus,
+  type Comment,
+  type CommentAnchor,
+  type CommentStore,
+  type CommentThread,
   type DocumentStore,
   type Identity,
   type LoadedDocument,
   type PresenceChannel,
   type PresencePeer,
   type PresenceState,
+  type SuggestionDetails,
+  type SuggestionDetailsInput,
+  type SuggestionDetailsStore,
   type UpdateChannel,
   type UpdatesSince,
 } from "@molat/backend";
@@ -116,7 +126,31 @@ export type Flaw =
   | "create-overwrites"
   | "ignores-version"
   | "save-not-atomic"
-  | "document-lost-on-restart";
+  | "document-lost-on-restart"
+  | "thread-missing-is-error"
+  | "thread-ids-in-plain-object"
+  | "thread-ids-repeat"
+  | "thread-anchor-trimmed"
+  | "thread-list-mixes-documents"
+  | "thread-replies-newest-first"
+  | "thread-body-cap-ignored"
+  | "thread-quote-cap-ignored"
+  | "thread-empty-body-accepted"
+  | "thread-stored-before-checks"
+  | "reply-to-missing-creates"
+  | "resolve-missing-ignored"
+  | "thread-reader-may-write"
+  | "details-missing-is-error"
+  | "details-ids-in-plain-object"
+  | "details-put-merges"
+  | "details-shared-across-documents"
+  | "details-reason-cap-ignored"
+  | "details-skill-cap-ignored"
+  | "details-alternatives-count-ignored"
+  | "details-alternative-cap-ignored"
+  | "details-bad-id-accepted"
+  | "details-stored-before-checks"
+  | "details-reader-may-write";
 
 export function createMemoryBackend(options: MemoryBackendOptions = {}): MemoryBackend {
   return createFlawedMemoryBackend(options, undefined);
@@ -153,6 +187,14 @@ interface PresenceRoom {
   readonly channels: Set<{ report(): void }>;
 }
 
+interface StoredThread {
+  readonly id: string;
+  readonly documentId: string;
+  readonly anchor: CommentAnchor;
+  readonly comments: Comment[];
+  isResolved: boolean;
+}
+
 interface StoredDocument {
   readonly json: string;
   readonly version: string;
@@ -174,6 +216,10 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
   const updateChannels = new Map<string, Set<MemoryUpdateChannel>>();
   const rooms = new Map<string, PresenceRoom>();
   const documents = new Map<string, StoredDocument>();
+  const threads = new Map<string, StoredThread>();
+  const suggestionDetails = new Map<string, Map<string, SuggestionDetails>>();
+  let threadCount = 0;
+  let commentCount = 0;
   /** For the "document-lost-on-restart" flaw: saved but not yet written. */
   const unwrittenDocuments = new Map<string, StoredDocument>();
   let versionCount = 0;
@@ -607,6 +653,144 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     };
   }
 
+  /** The unknown thread's "document": enough to check credentials, which come before anything else. */
+  const noDocument = "";
+
+  function snapshot(thread: StoredThread): CommentThread {
+    return structuredClone(thread);
+  }
+
+  function checkLength(value: string, max: number, what: string): void {
+    if (value.length > max) throw new BackendError("too-large", `${what} over ${max} characters`);
+  }
+
+  function commentStoreFor(actor: Actor): CommentStore {
+    const mayWrite = (documentId: string) => (has("thread-reader-may-write") && accessFor(actor, documentId) === "read" ? undefined : refusal(actor, documentId, "edit"));
+    const find = (threadId: string): StoredThread | undefined => (has("thread-ids-in-plain-object") ? (Object.fromEntries(threads) as Record<string, StoredThread | undefined>)[threadId] : threads.get(threadId));
+    const checkBody = (body: string) => {
+      if (body === "" && !has("thread-empty-body-accepted")) throw new BackendError("invalid", "a comment needs a body");
+      if (!has("thread-body-cap-ignored")) checkLength(body, commentLimits.maxBodyChars, "body");
+    };
+    const newComment = (body: string): Comment => ({ id: `comment-${++commentCount}`, author: actor, body, createdAt: clock.now() });
+    return {
+      async list(documentId) {
+        await tick();
+        const refused = refusal(actor, documentId, "read");
+        if (refused) throw refused;
+        return [...threads.values()].filter((thread) => thread.documentId === documentId || has("thread-list-mixes-documents")).map(snapshot);
+      },
+      async get(threadId) {
+        await tick();
+        const thread = find(threadId);
+        const refused = refusal(actor, thread?.documentId ?? noDocument, "read");
+        if (refused) throw refused;
+        if (thread === undefined && has("thread-missing-is-error")) throw new BackendError("not-found", "no such thread");
+        // With the plain-object flaw, what the lookup found is returned as it is: it may not be a thread at all.
+        return thread === undefined ? null : has("thread-ids-in-plain-object") ? thread : snapshot(thread);
+      },
+      async create(documentId, anchor, body) {
+        await tick();
+        const refused = mayWrite(documentId);
+        if (refused) throw refused;
+        const id = has("thread-ids-repeat") ? "thread-1" : `thread-${++threadCount}`;
+        const stored: StoredThread = {
+          id,
+          documentId,
+          anchor: { quote: has("thread-anchor-trimmed") ? anchor.quote.trim() : anchor.quote, blockId: anchor.blockId },
+          comments: [],
+          isResolved: false,
+        };
+        if (has("thread-stored-before-checks")) threads.set(id, stored);
+        if (!has("thread-quote-cap-ignored")) checkLength(anchor.quote, commentLimits.maxQuoteChars, "quote");
+        checkBody(body);
+        stored.comments.push(newComment(body));
+        threads.set(id, stored);
+        return snapshot(stored);
+      },
+      async reply(threadId, body) {
+        await tick();
+        let thread = find(threadId);
+        const refused = mayWrite(thread?.documentId ?? noDocument);
+        if (refused) throw refused;
+        if (thread === undefined && has("reply-to-missing-creates")) {
+          thread = { id: threadId, documentId: noDocument, anchor: { quote: "", blockId: "" }, comments: [], isResolved: false };
+          threads.set(threadId, thread);
+        }
+        if (thread === undefined) throw new BackendError("not-found", "no such thread");
+        checkBody(body);
+        const comment = newComment(body);
+        if (has("thread-replies-newest-first")) thread.comments.unshift(comment);
+        else thread.comments.push(comment);
+        return structuredClone(comment);
+      },
+      async resolve(threadId, isResolved) {
+        await tick();
+        const thread = find(threadId);
+        const refused = mayWrite(thread?.documentId ?? noDocument);
+        if (refused) throw refused;
+        if (thread === undefined) {
+          if (has("resolve-missing-ignored")) return;
+          throw new BackendError("not-found", "no such thread");
+        }
+        thread.isResolved = isResolved;
+      },
+    };
+  }
+
+  function suggestionDetailsStoreFor(actor: Actor): SuggestionDetailsStore {
+    const limits = suggestionDetailsLimits;
+    const mayWrite = (documentId: string) => (has("details-reader-may-write") && accessFor(actor, documentId) === "read" ? undefined : refusal(actor, documentId, "edit"));
+    /** One map of details per document, or (with the flaw) one for every document. */
+    const detailsOf = (documentId: string): Map<string, SuggestionDetails> => {
+      const key = has("details-shared-across-documents") ? "" : documentId;
+      let details = suggestionDetails.get(key);
+      if (!details) suggestionDetails.set(key, (details = new Map()));
+      return details;
+    };
+    function check(suggestionId: string, input: SuggestionDetailsInput): void {
+      if (!isAnchorId(suggestionId) && !has("details-bad-id-accepted")) throw new BackendError("invalid", "not a suggestion id");
+      if (input.reason !== undefined && !has("details-reason-cap-ignored")) checkLength(input.reason, limits.maxReasonChars, "reason");
+      if (input.skill !== undefined && !has("details-skill-cap-ignored")) checkLength(input.skill, limits.maxSkillChars, "skill");
+      const alternatives = input.alternatives ?? [];
+      if (alternatives.length > limits.maxAlternatives && !has("details-alternatives-count-ignored")) throw new BackendError("too-large", "too many alternatives");
+      if (!has("details-alternative-cap-ignored")) for (const alternative of alternatives) checkLength(alternative, limits.maxAlternativeChars, "alternative");
+    }
+    return {
+      async put(documentId, suggestionId, input) {
+        await tick();
+        const refused = mayWrite(documentId);
+        if (refused) throw refused;
+        const details = detailsOf(documentId);
+        const before = details.get(suggestionId);
+        const stored: SuggestionDetails = {
+          suggestion: suggestionId,
+          ...(input.reason === undefined ? (has("details-put-merges") && before?.reason !== undefined ? { reason: before.reason } : {}) : { reason: input.reason }),
+          alternatives: [...(input.alternatives ?? (has("details-put-merges") ? before?.alternatives : undefined) ?? [])],
+          ...(input.skill === undefined ? (has("details-put-merges") && before?.skill !== undefined ? { skill: before.skill } : {}) : { skill: input.skill }),
+          createdAt: clock.now(),
+        };
+        if (has("details-stored-before-checks")) details.set(suggestionId, stored);
+        check(suggestionId, input);
+        details.set(suggestionId, stored);
+        return structuredClone(stored);
+      },
+      async get(documentId, suggestionId) {
+        await tick();
+        const refused = refusal(actor, documentId, "read");
+        if (refused) throw refused;
+        const found = has("details-ids-in-plain-object") ? (Object.fromEntries(detailsOf(documentId)) as Record<string, SuggestionDetails | undefined>)[suggestionId] : detailsOf(documentId).get(suggestionId);
+        if (found === undefined && has("details-missing-is-error")) throw new BackendError("not-found", "no details for this suggestion");
+        return found === undefined ? null : has("details-ids-in-plain-object") ? found : structuredClone(found);
+      },
+      async list(documentId) {
+        await tick();
+        const refused = refusal(actor, documentId, "read");
+        if (refused) throw refused;
+        return [...detailsOf(documentId).values()].map((details) => structuredClone(details));
+      },
+    };
+  }
+
   return {
     backend(identity) {
       return {
@@ -614,6 +798,8 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
         documents: documentStoreFor(identity.actor),
         updates: (documentId) => new MemoryUpdateChannel(documentId, identity.actor),
         presence: (documentId) => new MemoryPresenceChannel(documentId, identity.actor),
+        comments: commentStoreFor(identity.actor),
+        suggestionDetails: suggestionDetailsStoreFor(identity.actor),
       };
     },
     async restart() {

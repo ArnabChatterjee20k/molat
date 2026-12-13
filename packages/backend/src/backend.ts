@@ -1,7 +1,7 @@
 import type { ModelProvider } from "@molat/ai";
 import type { DocumentStore } from "./document-store.ts";
 import type { Identity } from "./identity.ts";
-import type { AssetStore, CommentStore, UnfurlService } from "./optional-stores.ts";
+import type { AssetStore, CommentStore, SuggestionDetailsStore, UnfurlService } from "./optional-stores.ts";
 import type { PresenceChannel } from "./presence-channel.ts";
 import type { UpdateChannel } from "./update-channel.ts";
 
@@ -22,6 +22,8 @@ export interface Backend {
   presence?(documentId: string): PresenceChannel;
   /** @experimental See `CommentAnchor`. */
   readonly comments?: CommentStore;
+  /** @experimental See `CommentAnchor`. */
+  readonly suggestionDetails?: SuggestionDetailsStore;
   readonly assets?: AssetStore;
   readonly unfurl?: UnfurlService;
   /** The model the editor's AI features call, with the host's own key. */

@@ -78,6 +78,24 @@ export async function expectBackendError(
   throw new ConformanceFailure(`${what} should reject with ${expected}, but resolved`);
 }
 
+/**
+ * A load the client may not see: rejected with one of `kinds`, or null, which is how a backend that hides which documents
+ * exist answers (its 404 becomes null: document-store.md rule 6). Returning the document fails.
+ */
+export async function expectHiddenOrRefused(load: Promise<unknown>, kinds: readonly BackendErrorKind[], what: string, ms: number): Promise<void> {
+  const expected = `should reject with ${kinds.map((kind) => `"${kind}"`).join(" or ")}, or return null`;
+  let loaded: unknown;
+  try {
+    loaded = await settles(load, what, ms);
+  } catch (error) {
+    if (error instanceof ConformanceFailure) throw error;
+    expectThat(isBackendError(error), `${what} ${expected}, but rejected with ${describe(error)}`);
+    expectThat(kinds.includes(error.kind), `${what} ${expected}, but rejected with "${error.kind}"`);
+    return;
+  }
+  expectThat(loaded === null, `${what} ${expected}, but returned the document`);
+}
+
 /** Thrown by a rule whose optional part turns out to be missing once opened; the kit reports the rule as skipped. */
 export class RuleSkipped extends Error {
   override readonly name = "RuleSkipped";
