@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { isSafeHref, isSafeImageUrl, isSafeLinkUrl, isSafeSrc } from "../src/index.ts";
+import { decodeCharacterReferences, isSafeHref, isSafeImageUrl, isSafeLinkUrl, isSafeSrc } from "../src/index.ts";
 
 describe("isSafeLinkUrl", () => {
   it.each([
@@ -135,5 +135,19 @@ describe("isSafeHref and isSafeSrc: a URL that may still hold character referenc
   it.each(["https://molat.dev/a?b=1&amp;c=2", "cat.png", "foo&colon=bar", "https://example.com/&#169;.png"])("keeps %j", (url) => {
     expect(isSafeHref(url)).toBe(true);
     expect(isSafeSrc(url)).toBe(true);
+  });
+});
+
+describe("decodeCharacterReferences", () => {
+  it.each([
+    ["javascript&#58;x", "javascript:x"],
+    ["&#x6A;s", "js"],
+    ["&#0000106;", "j"],
+    ["a&colon;b", "a:b"],
+    ["foo&colon=bar", "foo&colon=bar"],
+    ["a&amp;b&ampc", "a&b&c"],
+    ["&#0;&#xD800;&#99999999;", "���"],
+  ])("%j decodes to %j", (text, decoded) => {
+    expect(decodeCharacterReferences(text)).toBe(decoded);
   });
 });

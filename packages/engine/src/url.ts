@@ -56,7 +56,7 @@ export function isSafeSrc(src: string): boolean {
  * references and for `amp`, the only one of these names on HTML's legacy list; every other name needs
  * it, so `foo&colon=bar` stays a relative URL. One pass.
  */
-function decodeCharacterReferences(text: string): string {
+export function decodeCharacterReferences(text: string): string {
   if (!text.includes("&")) return text;
   return text.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|(colon|sol|bsol|tab|newline|plus|period|num|quest|percnt);|(amp);?)/gi, (whole, hex?: string, decimal?: string, named?: string, legacy?: string) => {
     const name = named ?? legacy;

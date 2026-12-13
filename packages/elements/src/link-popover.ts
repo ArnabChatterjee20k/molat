@@ -1,4 +1,4 @@
-import { isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
+import { isSafeHref, isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
@@ -18,14 +18,17 @@ const messages = {
 
 /**
  * What a typed link becomes: "example.com" gets https://, an email address gets mailto:.
- * Returns "" for empty text and null for text that isn't a link we allow, like a script URL.
- * The engine's `isSafeLinkUrl` decides what's allowed, the same rule every package uses.
+ * Returns "" for empty text and null for text that isn't a link we allow, like a script URL, also
+ * when its scheme is spelled with character references ("javascript&#58;…").
+ * The engine's `isSafeLinkUrl` and `isSafeHref` decide what's allowed, the same rules every package uses.
  */
 export function normalizeHref(text: string): string | null {
   const href = text.trim();
   if (!href) return "";
   // Spaces or control characters inside: not an address (browsers drop them from schemes).
   if (/[\s\u0000-\u001f\u007f]/.test(href)) return null;
+  // Safe as written but not once character references are decoded: they spell a scheme.
+  if (isSafeLinkUrl(href) && !isSafeHref(href)) return null;
   return isSafeLinkUrl(href) && (hasScheme(href) || isRelative(href)) ? href : withScheme(href);
 }
 
@@ -42,7 +45,7 @@ function withScheme(href: string): string | null {
   // "localhost:3000/docs" reads as a scheme to a URL parser; it's a host and port.
   if (hasScheme(href) && !/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(href)) return null;
   const candidate = /^[^@/:]+@[^@/]+\.[^@/]+$/.test(href) ? `mailto:${href}` : `https://${href}`;
-  return isSafeLinkUrl(candidate) ? candidate : null;
+  return isSafeHref(candidate) ? candidate : null;
 }
 
 /**
