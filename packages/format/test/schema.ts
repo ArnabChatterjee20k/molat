@@ -3,7 +3,7 @@ import type { BlockSpec, SchemaSpec } from "@molat/engine";
 
 const flow = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table", "callout", "embed"];
 const itemChildren = ["paragraph", "heading", "bullet_list", "ordered_list", "task_list", "code_block", "blockquote", "horizontal_rule", "image"];
-const cell: BlockSpec = { kind: "container", children: ["paragraph"] };
+const cell: BlockSpec = { kind: "container", children: ["paragraph"], attrs: { column: { default: null }, colspan: { default: 1 }, rowspan: { default: 1 } } };
 
 export const schema: SchemaSpec = {
   blocks: {
@@ -18,8 +18,10 @@ export const schema: SchemaSpec = {
     code_block: { kind: "text", marks: [], atoms: [], attrs: { language: { default: null } } },
     horizontal_rule: { kind: "atom" },
     image: { kind: "atom", attrs: { src: {}, alt: { default: null }, title: { default: null }, width: { default: null }, height: { default: null } } },
-    table: { kind: "container", children: ["table_row"] },
-    table_row: { kind: "container", children: ["table_header", "table_cell"] },
+    table: { kind: "container", children: ["table_caption", "table_column", "table_row"] },
+    table_caption: { kind: "text" },
+    table_column: { kind: "atom", attrs: { width: { default: null }, header: { default: false }, align: { default: null } } },
+    table_row: { kind: "container", children: ["table_header", "table_cell"], attrs: { header: { default: false } } },
     table_header: cell,
     table_cell: cell,
     callout: { kind: "container", children: ["paragraph", "bullet_list"], attrs: { tone: { default: "info" } } },
