@@ -186,14 +186,88 @@ describe.each(["forward", "backward"] as const)("concurrent edits, delivered %s"
     for (const inline of content) expect(inline.marks!.filter((mark) => mark.type === "link")).toHaveLength(1);
   });
 
-  it("merge on one side while the other types into the merged block: merged text survives, later typing is lost", () => {
+  it("merge on one side while the other types into the merged block: the typing survives in the merged text", () => {
     const { doc } = concurrently(
       [p("x", "one"), p("y", "two")],
       [[{ type: "merge_block", blockId: "y", intoBlockId: "x" }], [{ type: "insert_inline", blockId: "y", offset: 3, inlines: [{ text: "!" }] }]],
       order,
     );
     expect(ids(doc.blocks)).toEqual(["x"]);
-    expect(text(doc.blocks[0])).toBe("onetwo");
+    expect(text(doc.blocks[0])).toBe("onetwo!");
+  });
+});
+
+// Issue 37: splits and merges move a block boundary inside one shared text instead of copying text.
+describe.each(["forward", "backward"] as const)("typing against splits and merges, delivered %s", (order) => {
+  it("text typed into the tail of a concurrently split block lands in the new block", () => {
+    const { doc } = concurrently(
+      [p("x", "hello world")],
+      [[{ type: "split_block", blockId: "x", offset: 5, newBlockId: "y" }], [{ type: "insert_inline", blockId: "x", offset: 8, inlines: [{ text: "!" }] }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["hello", " wo!rld"]);
+    expect(ids(doc.blocks)).toEqual(["x", "y"]);
+  });
+
+  it("two concurrent splits of one block keep every character once, in order", () => {
+    const { doc } = concurrently(
+      [p("x", "abcdefgh")],
+      [[{ type: "split_block", blockId: "x", offset: 2, newBlockId: "y" }], [{ type: "split_block", blockId: "x", offset: 5, newBlockId: "z" }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["ab", "cde", "fgh"]);
+    expect(ids(doc.blocks)).toEqual(["x", "y", "z"]);
+  });
+
+  it("typing at the end of a block stays there while the other side splits it at the end", () => {
+    const { doc } = concurrently(
+      [p("x", "abc"), p("w", "next")],
+      [[{ type: "split_block", blockId: "x", offset: 3, newBlockId: "y" }], [{ type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "d" }] }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["abcd", "", "next"]);
+  });
+
+  it("typing at the start of the next block stays there while the other side inserts a block between", () => {
+    const { doc } = concurrently(
+      [p("x", "abc"), p("w", "next")],
+      [
+        [{ type: "insert_block", parentId: null, index: 1, block: p("n", "new") }],
+        [{ type: "insert_inline", blockId: "w", offset: 0, inlines: [{ text: ">" }] }, { type: "insert_inline", blockId: "x", offset: 3, inlines: [{ text: "<" }] }],
+      ],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["abc<", "new", ">next"]);
+  });
+
+  it("a split and a merge of the same blocks at once keep every character once", () => {
+    const { doc } = concurrently(
+      [p("x", "one"), p("y", "two")],
+      [[{ type: "merge_block", blockId: "y", intoBlockId: "x" }], [{ type: "split_block", blockId: "y", offset: 1, newBlockId: "z" }]],
+      order,
+    );
+    expect(doc.blocks.map(text).join("|")).toBe("onet|wo");
+  });
+
+  it("text typed into a removed block stays hidden", () => {
+    const { doc } = concurrently(
+      [p("x", "one"), p("y", "gone"), p("z", "two")],
+      [[{ type: "remove_block", blockId: "y" }], [{ type: "insert_inline", blockId: "y", offset: 4, inlines: [{ text: "+" }] }]],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["one", "two"]);
+  });
+
+  it("a merge across a removed block keeps the typing in the merged block", () => {
+    const { doc } = concurrently(
+      [p("x", "one"), p("y", "gone"), p("z", "two")],
+      [
+        [{ type: "remove_block", blockId: "y" }, { type: "merge_block", blockId: "z", intoBlockId: "x" }],
+        [{ type: "insert_inline", blockId: "z", offset: 0, inlines: [{ text: "+" }] }],
+      ],
+      order,
+    );
+    expect(doc.blocks.map(text)).toEqual(["one+two"]);
   });
 });
 
@@ -349,5 +423,44 @@ describe("text lengths after a block is created and edited in one local transact
       expect(storedDoc(replica)).toEqual(doc);
       expect(editorDoc(replica)).toEqual(doc);
     }
+  });
+});
+
+describe("a split delivered before the merge it was made after", () => {
+  // Yjs deletions carry no dependencies, so a reordering network can deliver B's split before
+  // B's earlier merge. See LAYOUT.md, Known limits: text order is not guaranteed then, but every
+  // character survives once and replicas converge. Over one ordered connection the order holds.
+  const setup = (inOrder: boolean): string => {
+    const net = new Network();
+    const r0 = net.add("r0", 1);
+    const r1 = net.add("r1", 2);
+    r0.edit([p("p0", "abcdefgh"), p("p1", "ijklmnop"), p("p2", "qrstuvwx")].map((block, index) => ({ type: "insert_block" as const, parentId: null, index, block })));
+    net.settle();
+    r1.edit([{ type: "merge_block", blockId: "p1", intoBlockId: "p0" }]);
+    r0.edit([{ type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "X" }] }]);
+    r1.edit([{ type: "split_block", blockId: "p0", offset: 9, newBlockId: "n0" }]);
+    r0.edit([{ type: "insert_inline", blockId: "p0", offset: 0, inlines: [{ text: "DC" }] }]);
+    // r1's split reaches r0 first, or (in order) r1's merge does.
+    const toR0 = net.inFlight.filter((message) => message.to === r0);
+    net.deliver(net.inFlight.indexOf((inOrder ? toR0[0] : toR0.at(-1))!));
+    // In order r0 has the merge, so p1 is gone; out of order it has only the split, so p1 is still shown.
+    expect(editorDoc(r0).blocks.some((block) => block.id === "p1")).toBe(!inOrder);
+    r0.edit([{ type: "merge_block", blockId: "p2", intoBlockId: inOrder ? "p0" : "p1" }]);
+    net.settle();
+    const doc = storedDoc(r0);
+    for (const replica of [r0, r1]) {
+      expect(storedDoc(replica)).toEqual(doc);
+      expect(editorDoc(replica)).toEqual(doc);
+    }
+    return doc.blocks.map(text).join("");
+  };
+
+  it("in order: the text keeps its reading order", () => {
+    expect(setup(true)).toBe("DCabcdefghijklmnopXqrstuvwx");
+  });
+
+  it("out of order: replicas converge and every character survives once, out of reading order", () => {
+    // The documented limit: r0's merge of p2 into p1 copies text past n0. If this changes, update LAYOUT.md.
+    expect(setup(false)).toBe("DCabcdefghiXqrstuvwxjklmnop");
   });
 });

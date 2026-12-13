@@ -1,4 +1,4 @@
-import type { Attrs, EditorController } from "@molat/engine";
+import type { Attrs, BlockDefinition, BlockMenuInput, EditorController } from "@molat/engine";
 
 /** A kind of block someone can turn the current block into, or insert, with the command that does it. */
 export interface BlockChoice {
@@ -11,6 +11,8 @@ export interface BlockChoice {
   readonly args: Readonly<Record<string, unknown>>;
   /** The block type and attrs that mean this choice is the current block. Absent for inserted blocks. */
   readonly current?: { readonly name: string; readonly attrs?: Attrs };
+  /** A value to ask for before running the command, passed as `args[input.name]`. */
+  readonly input?: BlockMenuInput;
 }
 
 const heading = (level: 1 | 2 | 3): BlockChoice => ({
@@ -44,7 +46,7 @@ const list = (value: string, label: string, glyph: string, keywords: string[]): 
 });
 
 // Engine gap: horizontal rules and images are inserted with "insertBlock", which the
-// agreed command list doesn't name yet (board issue 24). `can` disables them until then.
+// agreed command list doesn't name yet (#40). `can` disables them until then.
 const inserted = (value: string, label: string, glyph: string, keywords: string[]): BlockChoice => ({
   value,
   label,
@@ -80,6 +82,25 @@ export const slashChoices: readonly BlockChoice[] = [
   inserted("image", "Image", "▣", ["picture", "photo", "img"]),
 ];
 
+/** Slash menu choices for custom blocks that declare a menu entry, in the order given. */
+export function customBlockChoices(blocks: readonly BlockDefinition[]): BlockChoice[] {
+  return blocks.flatMap((block) =>
+    block.menu
+      ? [
+          {
+            value: `block:${block.type}`,
+            label: block.menu.label,
+            keywords: block.menu.keywords ?? [],
+            glyph: block.menu.icon ?? "",
+            command: block.menu.command,
+            args: block.menu.args ?? {},
+            ...(block.menu.input ? { input: block.menu.input } : {}),
+          },
+        ]
+      : [],
+  );
+}
+
 export function isCurrent(controller: EditorController, choice: BlockChoice): boolean {
   return choice.current ? controller.isActive(choice.current.name, choice.current.attrs) : false;
 }
@@ -89,5 +110,6 @@ export function choose(controller: EditorController, choice: BlockChoice): void 
 }
 
 export function canChoose(controller: EditorController, choice: BlockChoice): boolean {
-  return controller.can(choice.command, choice.args);
+  // A choice that asks for a value can't be checked before it has one; its prompt reports a refusal.
+  return choice.input ? true : controller.can(choice.command, choice.args);
 }

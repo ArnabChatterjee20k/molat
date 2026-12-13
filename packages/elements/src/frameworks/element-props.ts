@@ -1,0 +1,51 @@
+// What each Molat element takes as properties and fires as events, for the framework typings
+// beside this file. Types only: nothing here runs.
+import type { Actor, Doc, EditorController, Schema } from "@molat/engine";
+import type { ViewOptions } from "@molat/view";
+import type { MolatBubbleMenu } from "../bubble-menu.ts";
+import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
+import type { MolatLinkPopover } from "../link-popover.ts";
+import type { MolatSlashMenu } from "../slash-menu.ts";
+import type { MolatToolbar } from "../toolbar.ts";
+
+export interface MolatEditorProps {
+  /** Wins over `doc` and `value`; null goes back to the element's own editor. */
+  controller?: EditorController | null;
+  /** The document for the element's own editor. Its own reported documents coming back are ignored. */
+  doc?: Doc | null;
+  /** The document as Molat JSON; as an attribute, it survives server rendering. */
+  value?: string | null;
+  /** Read when the element makes its own editor. */
+  schema?: Schema;
+  /** Read when the view mounts. */
+  viewOptions?: ViewOptions;
+  docChangeDelay?: number;
+  "doc-change-delay"?: number | string;
+}
+
+export interface ChromeProps {
+  controller?: EditorController | null;
+}
+
+/** The toolbar and bubble menu: `link-popover` is the id of the `<molat-link-popover>` their link button opens. */
+export interface LinkingChromeProps extends ChromeProps {
+  "link-popover"?: string;
+}
+
+export interface SlashMenuProps extends ChromeProps {
+  /** The element people type in, or its id. */
+  surface?: HTMLElement | string | null;
+  actor?: Actor;
+}
+
+/** Each tag with its element class, properties and events. */
+export interface MolatElements {
+  "molat-editor": { element: MolatEditor; props: MolatEditorProps; events: MolatEditorEventMap };
+  "molat-toolbar": { element: MolatToolbar; props: LinkingChromeProps; events: {} };
+  "molat-bubble-menu": { element: MolatBubbleMenu; props: LinkingChromeProps; events: {} };
+  "molat-link-popover": { element: MolatLinkPopover; props: ChromeProps; events: {} };
+  "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
+}
+
+/** Event props as React 19 and Svelte 5 spell them on custom elements: `on` + the event name. */
+export type EventProps<Events> = { [Name in keyof Events & string as `on${Name}`]?: (event: Events[Name]) => void };

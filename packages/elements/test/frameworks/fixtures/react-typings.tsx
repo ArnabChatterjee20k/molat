@@ -1,0 +1,31 @@
+// Type checks only (tsc, not vitest): what the React typings accept and reject.
+import type {} from "@molat/elements/react";
+import type { Doc, EditorController } from "@molat/engine";
+
+declare const controller: EditorController;
+declare const doc: Doc;
+
+export const accepted = [
+  <molat-editor controller={controller} docChangeDelay={200} onmolat-change={(event) => event.detail.docChanged} />,
+  <molat-editor onmolat-doc-change={(event) => event.detail.doc.blocks} doc-change-delay="200" className="doc" />,
+  <molat-toolbar controller={controller} link-popover="links" />,
+  <molat-slash-menu controller={controller} surface="notes" />,
+  <molat-editor ref={(editor) => void editor?.view?.focus()} />,
+  <molat-editor doc={doc} onmolat-error={(event) => event.detail.code} />,
+  <molat-editor value="" />,
+];
+
+export const rejected = [
+  // @ts-expect-error a controller is an EditorController, not a string
+  <molat-editor controller="nope" />,
+  // @ts-expect-error molat-change carries an EditorChange, which has no `nope`
+  <molat-editor onmolat-change={(event) => event.detail.nope} />,
+  // @ts-expect-error the toolbar has no surface
+  <molat-toolbar surface="notes" />,
+  // @ts-expect-error a doc is a Doc, not a string (that is `value`)
+  <molat-editor doc="nope" />,
+  // @ts-expect-error a value is Molat JSON as a string
+  <molat-editor value={doc} />,
+  // @ts-expect-error molat-error carries { code, message }
+  <molat-editor onmolat-error={(event) => event.detail.nope} />,
+];
