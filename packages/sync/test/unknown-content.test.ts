@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import { applyOperation, createSchema, invertOperations, type Block, type Doc, type Inline, type JsonValue, type Mark, type Operation } from "@molat/engine";
+import { applyOperation, attrLimits, createSchema, invertOperations, type Block, type Doc, type Inline, type JsonValue, type Mark, type Operation } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { isSafePeerUpdate, readDoc } from "../src/index.ts";
@@ -365,33 +365,46 @@ describe("add_mark keeps the extra of a mark the range already has, as the engin
   });
 });
 
-describe("an atom's attrs and extra share the value budget, and the peer check agrees", () => {
+describe("attrs and extra each have the engine's value cap", () => {
+  const schema = createSchema(testSchema);
+  const cap = attrLimits.nodes;
+  /** A JSON value of exactly `count` values: an array and count - 1 numbers. */
   const values = (count: number): JsonValue => Array.from({ length: count - 1 }, (_, i) => i);
-  const atomWith = (attrsCount: number, extraCount: number): Block =>
-    p("t", [{ type: "mention", attrs: { v: values(attrsCount) }, extra: { v: values(extraCount) } }]);
+  const withBoth = (attrsCount: number, extraCount: number): Block =>
+    p("t", [
+      { text: "m", marks: [{ type: "link", attrs: { href: "x", v: values(attrsCount - 1) }, extra: { v: values(extraCount) } }] },
+      { type: "mention", attrs: { id: "u", v: values(attrsCount - 1) }, extra: { v: values(extraCount) } },
+    ]);
 
-  it("at the cap (attrs and extra sum to jsonLimits.nodes values): written, accepted by isSafePeerUpdate, round trips", () => {
+  it("a mark and an atom with attrs and extra each at the engine's cap are accepted by the engine and survive every copy", () => {
+    // `id` and `href` are one value each, so attrs hold exactly `cap` values.
+    const block = withBoth(cap, cap);
+    const built = applyOperation({ blocks: [] }, insertAll([block])[0]!, schema);
+    expect(built.ok).toBe(true);
     const { net, a, b } = pair();
     const before = Y.encodeStateVector(a.ydoc);
-    a.edit(insertAll([atomWith(jsonLimits.nodes / 2 + 1, jsonLimits.nodes / 2 - 1)]));
-    // Each side counts its own object too, so these hold jsonLimits.nodes values between them.
+    a.edit(insertAll([block]));
     expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc, before), { doc: b.ydoc })).toBe(true);
     net.settle();
-    expect(storedDoc(b)).toEqual(storedDoc(a));
-    expect(storedDoc(b).blocks[0]!.content![0]).toMatchObject({ type: "mention", extra: { v: values(jsonLimits.nodes / 2 - 1) } });
+    const expected = canonicalDoc({ blocks: [block] });
+    expect(storedDoc(a)).toEqual(expected);
+    expect(storedDoc(b)).toEqual(expected);
+    expect(editorDoc(b)).toEqual(expected);
+    const reloaded = new Y.Doc();
+    Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(b.ydoc));
+    expect(canonicalDoc(readDoc(reloaded, b.schema))).toEqual(expected);
+    const joiner = net.add("c", 3);
+    expect(storedDoc(joiner)).toEqual(expected);
   });
 
-  it("one over the cap: the binding drops the extra it has no room for, and what it writes passes isSafePeerUpdate", () => {
-    const { net, a, b } = pair();
-    const before = Y.encodeStateVector(a.ydoc);
-    a.edit(insertAll([atomWith(jsonLimits.nodes / 2 + 1, jsonLimits.nodes / 2)]));
-    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc, before), { doc: b.ydoc })).toBe(true);
-    net.settle();
-    expect(storedDoc(b)).toEqual(storedDoc(a));
-    expect(storedDoc(b).blocks[0]!.content![0]).toEqual({ type: "mention", attrs: { v: values(jsonLimits.nodes / 2 + 1) } });
+  it("one value over either cap is refused by the engine, so sync never sees it", () => {
+    for (const [attrsCount, extraCount] of [[cap + 1, cap], [cap, cap + 1]] as const) {
+      const result = applyOperation({ blocks: [] }, insertAll([withBoth(attrsCount, extraCount)])[0]!, schema);
+      expect(result.ok).toBe(false);
+    }
   });
 
-  it("an embed a peer wrote with one value more than the cap is refused by isSafePeerUpdate", () => {
+  it("an embed a peer wrote past both caps is refused by isSafePeerUpdate", () => {
     const { net, a, b } = pair();
     a.edit(insertAll([p("t", [{ text: "x" }])]));
     net.settle();
@@ -399,7 +412,7 @@ describe("an atom's attrs and extra share the value budget, and the peer check a
     a.ydoc.transact(() => {
       const text = textsOf(a.ydoc).values().next().value as Y.Text;
       const at = (text.toDelta() as Array<{ insert: string | object }>).findIndex((op) => op.insert === "x");
-      text.insertEmbed(at + 1, { type: "mention", attrs: { v: values(jsonLimits.nodes / 2 + 1) }, extra: { v: values(jsonLimits.nodes / 2 + 1) } }, {});
+      text.insertEmbed(at + 1, { type: "mention", attrs: { v: values(cap + 2) }, extra: { v: values(cap + 1) } }, {});
     });
     expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc, before), { doc: b.ydoc })).toBe(false);
   });
@@ -594,6 +607,8 @@ describe("property: edits next to extra keep it, and undo restores it", () => {
           if (filled.length !== ops.length) continue;
           const inverse = invertOperations(filled);
           replica.edit(ops);
+          // The reference editor must do what the engine does, or the checks below prove nothing.
+          expect(canonicalDoc(doc), `the engine and the reference applier after ${ops[0]!.type}`).toEqual(editorDoc(replica));
           if (inverse.ok) undo.push([...inverse.value]);
           net.settle();
           check(`after ${ops[0]!.type}`);
