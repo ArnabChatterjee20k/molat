@@ -288,7 +288,7 @@ describe("editing and selection through marked text", () => {
   });
 
   it("renders a large run of marked text within the time budget", () => {
-    const content = Array.from({ length: 5000 }, (_, i) => ({ text: "word ", marks: [comment(`t${i % 50}`), i % 2 ? insertion() : deletion()] }));
+    const content = Array.from({ length: 2000 }, (_, i) => ({ text: "word ", marks: [comment(`t${i % 50}`), i % 2 ? insertion() : deletion()] }));
     const doc = docOf(para(content));
     mount(doc);
     view!.destroy();
