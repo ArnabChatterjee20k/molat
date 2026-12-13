@@ -251,6 +251,14 @@ export function validateDoc(doc: Doc, schema: Schema): Result {
   const problem = nestingProblem(doc);
   if (problem === "too_deep") return fail("too_deep", `The document nests deeper than ${MAX_NESTING} levels.`, "Flatten the document: fewer nested lists or quotes, simpler attrs.");
   if (problem === "hole") return fail("schema_violation", "The document has a list with a hole (a missing item).", "Pass lists with every item set, as JSON has.");
+  return validateReadableDoc(doc, schema);
+}
+
+/**
+ * validateDoc without the nesting check, for a document already known to pass it: createState
+ * checks the document it was given once and validates the normalized copy, which nests no deeper.
+ */
+export function validateReadableDoc(doc: Doc, schema: Schema): Result {
   for (const block of doc.blocks) {
     if (block !== null && typeof block === "object" && treeHeight(block) > MAX_BLOCK_DEPTH) return fail("too_deep", `Blocks may nest at most ${MAX_BLOCK_DEPTH} levels deep.`, "Flatten the document: fewer nested lists or quotes.");
   }

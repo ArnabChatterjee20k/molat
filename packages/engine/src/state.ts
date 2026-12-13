@@ -14,7 +14,7 @@ import type { Operation, Result, Transaction } from "./operation.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
-import { checkTouched, validateDoc } from "./validate.ts";
+import { checkTouched, validateReadableDoc } from "./validate.ts";
 import { checkLocalOperation, unknownNamesOf } from "./unknown.ts";
 
 /** Everything an editor knows at one moment. Immutable: applying a transaction returns a new state. */
@@ -101,6 +101,11 @@ function throwIfUnreadable(doc: Doc): void {
 /** A doc in canonical form (normalized text runs and marks, no empty attrs). Operations keep docs canonical. */
 export function normalizeDoc(doc: Doc): Doc {
   throwIfUnreadable(doc);
+  return canonicalDoc(doc);
+}
+
+/** normalizeDoc without the nesting check, for a document already known to pass it. */
+function canonicalDoc(doc: Doc): Doc {
   return { blocks: doc.blocks.map(canonicalBlock) };
 }
 
@@ -122,9 +127,11 @@ export function createState(options: StateOptions = {}): EditorState {
   if (options.doc !== undefined && (typeof options.doc !== "object" || options.doc === null || !Array.isArray(options.doc.blocks))) {
     throw errorOf({ code: "schema_violation", message: "A document is { blocks: Block[] }.", fix: "Pass an object with a blocks array." });
   }
+  // The one nesting check of a load: normalizing makes a copy that nests no deeper, so neither
+  // normalizing nor validating checks again.
   if (options.doc !== undefined) throwIfUnreadable(options.doc);
-  const doc = options.doc ? normalizeDoc(options.doc) : createDoc(schema);
-  const valid = validateDoc(doc, schema);
+  const doc = options.doc ? canonicalDoc(options.doc) : createDoc(schema);
+  const valid = validateReadableDoc(doc, schema);
   if (!valid.ok) throw errorOf(valid.error);
   let selection = options.selection ?? startSelection(doc);
   const run = startRun(doc, schema);
