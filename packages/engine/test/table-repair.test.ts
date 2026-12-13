@@ -88,6 +88,18 @@ describe("repairTables", () => {
     expect(findBlock(kept.doc, "cap")).toEqual({ id: "cap", type: "paragraph", content: [{ text: "Sales" }] });
   });
 
+  it("keeps the text of every caption when it replaces a table, as paragraphs in order", () => {
+    // Two people ran toggleCaption at once, then the columns were deleted.
+    const table = edit(anchoredTable([["a", "b"]]), (block) => (block.type === "table_column" ? null : block));
+    const captions: Block[] = [
+      { id: "capA", type: "table_caption", content: [{ text: "Caption A" }] },
+      { id: "capB", type: "table_caption", content: [{ text: "Caption B" }] },
+    ];
+    const state = repaired(docWith({ ...table, children: [...captions, ...table.children!] }));
+    expect(state.doc.blocks.map((block) => block.id)).toEqual(["above", "capA", "capB", "pa", "pb", "below"]);
+    expect(findBlock(state.doc, "capB")).toEqual({ id: "capB", type: "paragraph", content: [{ text: "Caption B" }] });
+  });
+
   it("replaces an empty table with a paragraph whose id comes from the table's, so replicas repairing at once agree", () => {
     const empty = edit(anchoredTable([["e", "f"]]), (block) => (block.type === "table_column" ? null : block.type === "paragraph" ? { ...block, content: [] } : block));
     const at = (doc: Doc, actor: Actor) => {

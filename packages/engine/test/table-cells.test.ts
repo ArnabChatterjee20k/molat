@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createState, findBlock, runCommand, undo, validateDoc } from "../src/index.ts";
-import type { Actor, EditorState, Selection } from "../src/index.ts";
+import type { Actor, Block, EditorState, Selection } from "../src/index.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { anchoredTable, docWith, expectWellFormed, layout, mustGrid } from "./table-doc.ts";
 
@@ -98,6 +98,17 @@ describe("splitCell", () => {
     expect(findBlock(state.doc, "tr0")!.children!.map((c) => c.type)).toEqual(["table_header", "table_header"]);
   });
 
+  it("refuses, within budget, a split that would add more cells than insertTable may", () => {
+    // 101 × 100 slots: 10,099 new cells, one past MAX_INSERTED_TABLE_CELLS.
+    const rows = [["a/c101r100", "b0"], ...Array.from({ length: 99 }, (_, r) => [`b${r + 1}`])];
+    const state = createState({ doc: docWith(anchoredTable(rows)) });
+    runCommand(state, "splitCell", { cellId: "a" }, user);
+    const start = performance.now();
+    const result = runCommand(state, "splitCell", { cellId: "a" }, user);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(result.ok ? null : result.error.code).toBe("command_not_applicable");
+  });
+
   it("refuses a cell that isn't merged", () => {
     expect(refused(stateWith([["a", "b"]], caretIn("a")), "splitCell")).toBe("command_not_applicable");
   });
@@ -116,6 +127,31 @@ describe("headers, widths and caption", () => {
     expect(findBlock(state.doc, "tr1")!.attrs).toBeUndefined();
     state = run(state, "toggleHeaderColumn");
     expect(findBlock(state.doc, "c1")!.attrs).toEqual({ header: true });
+  });
+
+  it("turns off a header row or column made of header cells without the flag, as read from Markdown or HTML", () => {
+    const asHeaders = (table: Block, isHeaderCell: (cell: Block, row: number) => boolean): Block => ({
+      ...table,
+      children: table.children!.map((child) =>
+        child.type !== "table_row" ? child : { ...child, children: child.children!.map((c) => (isHeaderCell(c, Number(child.id.slice(2))) ? { ...c, type: "table_header" } : c)) },
+      ),
+    });
+    const types = (state: EditorState) => mustGrid(findBlock(state.doc, "t")!).rows.map((row) => row.children!.map((c) => (c.type === "table_header" ? "th" : "td")).join(" "));
+    // Row 0 is a header row of <th> cells.
+    const headerRow = createState({ doc: docWith(asHeaders(anchoredTable([["a", "b"], ["c", "d"]]), (_, row) => row === 0)), selection: caretIn("a") });
+    let state = run(headerRow, "toggleHeaderRow");
+    expect(types(state)).toEqual(["td td", "td td"]);
+    expect(findBlock(state.doc, "tr0")!.attrs).toBeUndefined();
+    state = run(state, "toggleHeaderRow");
+    expect(findBlock(state.doc, "tr0")!.attrs).toEqual({ header: true });
+    // Column 0 is a header column of <th> cells, and row 0 a header row: turning off the column keeps a's <th>.
+    const both = createState({ doc: docWith(asHeaders(anchoredTable([["a", "b"], ["c", "d"]]), (c, row) => row === 0 || c.id === "c")), selection: caretIn("c") });
+    state = run(both, "toggleHeaderColumn");
+    expect(types(state)).toEqual(["th th", "td td"]);
+    expect(findBlock(state.doc, "c0")!.attrs).toBeUndefined();
+    const undone = undo(state, user);
+    if (!undone.ok) throw new Error(undone.error.message);
+    expect(types(undone.value.state)).toEqual(["th th", "th td"]);
   });
 
   it("sets and clears the width of the caret's column", () => {
