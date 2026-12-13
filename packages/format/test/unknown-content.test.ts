@@ -1,7 +1,7 @@
 // Content the schema doesn't know, and `extra` fields, survive every format's round trip (#123).
 import { describe, expect, test } from "vitest";
-import { createSchema, validateDoc as validateForEngine } from "@molat/engine";
-import type { Doc } from "@molat/engine";
+import { createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, validateDoc as validateForEngine } from "@molat/engine";
+import type { Doc, JsonValue } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
 import { unwrap } from "./docs.ts";
@@ -158,6 +158,29 @@ describe("validateDoc checks extra", () => {
     const result = validateDoc({ blocks: [{ id: "a", type: "paragraph", extra: [1], content: [{ text: "x", extra: { n: Number.NaN }, marks: [{ type: "bold", extra: "no" }] }] }] }, schema);
     const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
     expect(codes).toEqual(["blocks[0].extra invalid_extra", "blocks[0].content[0].extra invalid_extra", "blocks[0].content[0].marks[0].extra invalid_extra"]);
+  });
+
+  test("extra and attrs past the engine's limits are problems, so ok means the engine loads the document", () => {
+    let deep: JsonValue = 1;
+    for (let i = 0; i < MAX_ATTR_NESTING + 5; i++) deep = [deep];
+    const wide = Array.from({ length: MAX_ATTR_VALUES + 10 }, () => 0);
+    const d = {
+      blocks: [
+        { id: "a", type: "paragraph", extra: { deep }, content: [{ text: "x", marks: [{ type: "glow", attrs: { wide } }] }] },
+        { id: "b", type: "aside", attrs: { deep }, content: [{ text: "y", extra: { wide } }] },
+        { id: "c", type: "heading", attrs: { level: 1, note: wide }, content: [] },
+      ],
+    };
+    expect(validateForEngine(d as Doc, engineSchema).ok).toBe(false);
+    const result = validateDoc(d, schema);
+    const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
+    expect(codes).toEqual([
+      "blocks[0].extra invalid_extra",
+      "blocks[0].content[0].marks[0].attrs.wide invalid_attr",
+      "blocks[1].attrs.deep invalid_attr",
+      "blocks[1].content[0].extra invalid_extra",
+      "blocks[2].attrs.note invalid_attr",
+    ]);
   });
 });
 
