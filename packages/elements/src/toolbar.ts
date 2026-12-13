@@ -119,8 +119,9 @@ export class MolatToolbar extends EditorElement {
       if (!controller || !choice) return;
       // As with toggles, the select ignores a value written while its event dispatches.
       queueMicrotask(() => {
-        choose(controller, choice);
+        // A pointer choice gives the text focus back first, so the command runs and is read from there.
         if (source !== "keyboard") focusText(controller);
+        choose(controller, choice);
       });
     });
   }
