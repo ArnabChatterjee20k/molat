@@ -161,6 +161,28 @@ describe("local writes around blocks hidden past the limit", () => {
     expectInStep(a, b);
   });
 
+  it("removing a cycle member and undoing that keeps a block hidden by the cycle's span", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    // A cycle of MAX_BLOCK_DEPTH quotes (q0's parent is the last), and t under the one before the
+    // last: t's walk passes the whole cycle and then itself, so it is hidden.
+    const last = MAX_BLOCK_DEPTH - 1;
+    b.ydoc.transact(() => {
+      const blocks = blocksOf(b.ydoc);
+      const key = keyBetween(null, null);
+      for (let i = 0; i <= last; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === 0 ? `q${last}` : `q${i - 1}`, key, undefined));
+      blocks.set("t", createEntry(quote("t"), `q${last - 1}`, keyBetween(key, null), undefined));
+    });
+    net.settle();
+    expect(a.binding.isShown("t")).toBe(false);
+    a.edit([{ type: "remove_block", blockId: `q${last - 1}` }]);
+    net.settle();
+    a.edit([{ type: "insert_block", parentId: `q${last - 2}`, index: 0, block: { ...quote(`q${last - 1}`), children: [quote(`q${last}`)] } }]);
+    net.settle();
+    for (const replica of [a, b]) expect(blocksOf(replica.ydoc).has("t")).toBe(true);
+    expectInStep(a, b);
+  });
+
   it("moving a block shallower shows its hidden children on the moving replica too", () => {
     const [a, b, net] = sharedChain();
     a.edit([{ type: "move_block", blockId: `q${MAX_BLOCK_DEPTH - 1}`, parentId: null, index: 1, from: { parentId: `q${MAX_BLOCK_DEPTH - 2}`, index: 0 } }]);
