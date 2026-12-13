@@ -2,8 +2,8 @@
 // concurrent edits that used to leave a block without its end marker.
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { Block, Operation } from "@molat/engine";
-import { bindYDoc, readDoc } from "../src/index.ts";
+import { createEditor, defaultSchema, defaultSchemaSpec, findBlock, validateDoc, type Block, type Operation } from "@molat/engine";
+import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { schemaProblems, testSchema } from "./support/schema.ts";
@@ -232,6 +232,63 @@ describe("a block entry without a type", () => {
     // `n` sits between `x` and `y`, so `y`'s text is copied rather than joined, and the "!" typed
     // into `y` meanwhile goes with `y`, the same as on main.
     expect(storedDoc(a).blocks.map(text).join("|")).toBe("helother|lo");
+  });
+
+  it("an attrs-only change while its type has not landed does not store a type nobody chose", () => {
+    // `b` is the higher client id, so a type it wrote would win over the waiting retype.
+    const { net, a, b } = typeNotLanded();
+    b.edit([{ type: "set_block", blockId: "n", attrs: {} }]);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.find((block) => block.id === "n")?.type).toBe("heading");
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  });
+
+  it("a shown list item keeps its type while a peer's change to it waits, so the editor accepts every remote change", () => {
+    const peerDoc = new Y.Doc();
+    peerDoc.clientID = 1;
+    const ownDoc = new Y.Doc();
+    ownDoc.clientID = 2;
+    const peer = bindYDoc(peerDoc, { schema: defaultSchemaSpec, onRemoteTransaction: () => {} });
+    peer.applyOperations([
+      { type: "insert_block", parentId: null, index: 0, block: { id: "l", type: "task_list", children: [{ id: "t", type: "task_item", attrs: { checked: false }, children: [{ id: "k", type: "paragraph", content: [{ text: "kid" }] }] }] } },
+    ]);
+    Y.applyUpdate(ownDoc, Y.encodeStateAsUpdate(peerDoc));
+    const editor = createEditor({ doc: readDoc(ownDoc, defaultSchemaSpec) });
+    const refused: string[] = [];
+    const binding = bindEditor(ownDoc, editor, { schema: defaultSchemaSpec, onRemoteRefused: (error) => refused.push(`${error.code}: ${error.message}`) });
+    const updates: Uint8Array[] = [];
+    peerDoc.on("update", (update: Uint8Array) => updates.push(update));
+    peer.applyOperations([{ type: "insert_inline", blockId: "k", offset: 3, inlines: [{ text: "!" }] }]);
+    peer.applyOperations([{ type: "set_block", blockId: "t", attrs: { checked: true } }]);
+
+    Y.applyUpdate(ownDoc, updates[1]!);
+    expect(blocksOf(ownDoc).get("t")?.has(field.type)).toBe(false);
+    expect(findBlock(editor.doc, "t")?.type).toBe("task_item");
+    Y.applyUpdate(ownDoc, updates[0]!);
+    expect(refused).toEqual([]);
+    expect(findBlock(editor.doc, "t")).toMatchObject({ type: "task_item", attrs: { checked: true } });
+    expect(readDoc(ownDoc, defaultSchemaSpec)).toEqual(editor.doc);
+    binding.destroy();
+    peer.destroy();
+  });
+
+  it("readDoc gives a typeless block a type its parent allows", () => {
+    const ydoc = new Y.Doc();
+    const writer = bindYDoc(ydoc, { schema: defaultSchemaSpec, onRemoteTransaction: () => {} });
+    writer.applyOperations([
+      { type: "insert_block", parentId: null, index: 0, block: { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [{ id: "k", type: "paragraph", content: [{ text: "kid" }] }] }] } },
+      { type: "insert_block", parentId: null, index: 1, block: { id: "t", type: "task_list", children: [{ id: "ti", type: "task_item", attrs: { checked: true }, children: [{ id: "tk", type: "paragraph", content: [] }] }] } },
+    ]);
+    writer.destroy();
+    ydoc.transact(() => {
+      for (const id of ["i", "t", "ti"]) blocksOf(ydoc).get(id)!.delete(field.type);
+    });
+    const doc = readDoc(ydoc, defaultSchemaSpec);
+    expect(doc.blocks.map((block) => [block.type, block.children?.[0]?.type])).toEqual([["bullet_list", "list_item"], ["blockquote", "blockquote"]]);
+    const checked = validateDoc(doc, defaultSchema);
+    expect(checked.ok ? "valid" : checked.error.message).toBe("valid");
   });
 
   it("a type deleted from a shown block: the editor, readDoc and a replica joining later agree", () => {
