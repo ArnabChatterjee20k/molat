@@ -21,6 +21,19 @@ function withoutColumns(table: Block): Block {
   };
 }
 
+/** The table with column ids c<i> named as anchoring names them: <tableId>c<i>. */
+function renameColumns(table: Block): Block {
+  const rename = (id: string) => `${table.id}${id}`;
+  return {
+    ...table,
+    children: table.children!.map((child) =>
+      child.type === "table_column"
+        ? { ...child, id: rename(child.id) }
+        : { ...child, children: child.children!.map((cell) => ({ ...cell, attrs: { ...cell.attrs, column: rename(cell.attrs!.column as string) } })) },
+    ),
+  };
+}
+
 describe("table commands (property)", () => {
   it("keep the table well-formed, the doc valid, and undo back to the start", () => {
     fc.assert(
@@ -33,7 +46,10 @@ describe("table commands (property)", () => {
         }
         expectWellFormed(table);
         // Sometimes a table written without columns, as older documents have; the first command anchors it.
+        // Undo leaves anchoring in place: the start comes back with the derived column ids tc0, tc1, ….
+        let undoneTo = docWith(renameColumns(table));
         if (r.chance(0.3)) table = withoutColumns(table);
+        else undoneTo = docWith(table);
         expect(mustGrid(table).problems).toEqual([]);
         const start: EditorState = createState({ doc: docWith(table) });
         let state = start;
@@ -65,7 +81,7 @@ describe("table commands (property)", () => {
           if (!undone.ok) break;
           state = undone.value.state;
         }
-        expect(state.doc).toEqual(start.doc);
+        expect(state.doc).toEqual(undoneTo);
       }),
       { numRuns: propertyRuns() },
     );
