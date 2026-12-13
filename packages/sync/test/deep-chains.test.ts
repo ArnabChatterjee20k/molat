@@ -4,8 +4,8 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import { MAX_BLOCK_DEPTH, type Block, type Doc } from "@molat/engine";
-import { bindYDoc, readDoc } from "../src/index.ts";
+import { createEditor, createSchema, MAX_BLOCK_DEPTH, type Block, type Doc } from "@molat/engine";
+import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, createEntry, writePosition } from "../src/layout.ts";
 import { keyBetween } from "../src/order-key.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
@@ -46,15 +46,20 @@ function timed<T>(run: () => T): { result: T; ms: number } {
 }
 
 /**
- * How long the binding adds to receiving one peer update: the update applied to a bound, empty
- * Y.Doc, less the same update applied to an unbound one (Yjs alone). Both run once as a warm-up,
+ * How long the binding adds to receiving one peer update: the update applied to a bound Y.Doc
+ * that holds `base`, less the same update applied to an unbound one (Yjs alone). Both run once as a warm-up,
  * then three times each, and the fastest run of each counts, so a garbage collection in one run
  * does not decide the result. Also returns the receiving editor's Doc and its Y.Doc.
  */
-function bindingTimeOfUpdate(update: Uint8Array): { ms: number; doc: Doc; ydoc: Y.Doc } {
-  const receive = (): { ms: number; doc: Doc; ydoc: Y.Doc } => {
+function bindingTimeOfUpdate(update: Uint8Array, base?: Uint8Array): { ms: number; doc: Doc; ydoc: Y.Doc } {
+  const docWith = (): Y.Doc => {
     const ydoc = new Y.Doc();
-    let doc: Doc = { blocks: [] };
+    if (base !== undefined) Y.applyUpdate(ydoc, base);
+    return ydoc;
+  };
+  const receive = (): { ms: number; doc: Doc; ydoc: Y.Doc } => {
+    const ydoc = docWith();
+    let doc = readDoc(ydoc, testSchema);
     const binding = bindYDoc(ydoc, { schema: testSchema, onRemoteTransaction: (transaction) => (doc = applyOperations(doc, transaction.ops, testSchema)) });
     const start = performance.now();
     Y.applyUpdate(ydoc, update);
@@ -63,8 +68,9 @@ function bindingTimeOfUpdate(update: Uint8Array): { ms: number; doc: Doc; ydoc: 
     return { ms, doc, ydoc };
   };
   const integrate = (): number => {
+    const ydoc = docWith();
     const start = performance.now();
-    Y.applyUpdate(new Y.Doc(), update);
+    Y.applyUpdate(ydoc, update);
     return performance.now() - start;
   };
   receive();
@@ -131,6 +137,28 @@ describe("deep parent chains from a peer", () => {
     expect(levels(doc)).toBe(MAX_BLOCK_DEPTH);
   });
 
+  it("one peer update that moves every block of a deep chain at once: the binding stays within the time budget and in step", () => {
+    // s0…s98 nest 99 deep, each holding 200 more blocks; t0…t98 nest beside them. Then every s
+    // (but s0) moves under a t, so each one moves with the rest of the chain still below it.
+    const peer = new Y.Doc();
+    peer.transact(() => {
+      const blocks = blocksOf(peer);
+      for (let i = 0; i < MAX_BLOCK_DEPTH - 1; i++) {
+        blocks.set(`s${i}`, createEntry(quote(`s${i}`), i === 0 ? null : `s${i - 1}`, "m", undefined));
+        blocks.set(`t${i}`, createEntry(quote(`t${i}`), i === 0 ? null : `t${i - 1}`, "n", undefined));
+        for (let j = 0; j < 200; j++) blocks.set(`l${i}.${j}`, createEntry(quote(`l${i}.${j}`), `s${i}`, "a", undefined));
+      }
+    });
+    const base = Y.encodeStateAsUpdate(peer);
+    const before = Y.encodeStateVector(peer);
+    peer.transact(() => {
+      for (let i = 1; i < MAX_BLOCK_DEPTH - 1; i++) writePosition(blocksOf(peer).get(`s${i}`)!, `t${i - 1}`, "z");
+    });
+    const { ms, doc, ydoc } = bindingTimeOfUpdate(Y.encodeStateAsUpdate(peer, before), base);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(canonicalDoc(doc)).toEqual(canonicalDoc(readDoc(ydoc, testSchema)));
+  });
+
   it("moving a chain deeper hides what passes the limit, and moving it back shows it again", () => {
     const net = new Network();
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
@@ -170,6 +198,78 @@ describe("deep parent chains from a peer", () => {
     // q0 (the smallest id) at the top, q1 inside it, and so on.
     expect(levels(a.doc)).toBe(MAX_BLOCK_DEPTH);
     expect([a.binding.isShown(`q${MAX_BLOCK_DEPTH - 1}`), a.binding.isShown(`q${MAX_BLOCK_DEPTH}`)]).toEqual([true, false]);
+  });
+});
+
+describe("ops the binding sends stay within the limit one at a time", () => {
+  const paragraph = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+  /** `count` quotes `prefix`0…, each inside the one before; the innermost holds `inner`. */
+  const nested = (prefix: string, count: number, inner: Block[]): Block => {
+    let block: Block = { id: `${prefix}${count - 1}`, type: "quote", children: inner };
+    for (let i = count - 2; i >= 0; i--) block = { id: `${prefix}${i}`, type: "quote", children: [block] };
+    return block;
+  };
+
+  it("a peer moving a block to the top and nesting new blocks deep inside it: the editor takes the change", () => {
+    // c0…c88 nest 89 deep; c88 holds a paragraph and x, at level 90.
+    const start: Doc = { blocks: [nested("c", 89, [paragraph("pc"), { id: "x", type: "quote", children: [paragraph("px")] }])] };
+    const peer = new Y.Doc();
+    const peerBinding = bindYDoc(peer, { schema: testSchema, onRemoteTransaction: () => {} });
+    peerBinding.applyOperations(start.blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
+    const local = new Y.Doc();
+    Y.applyUpdate(local, Y.encodeStateAsUpdate(peer));
+    const editor = createEditor({ doc: readDoc(local, testSchema), schema: createSchema(testSchema) });
+    const refused: string[] = [];
+    bindEditor(local, editor, { schema: testSchema, onRemoteRefused: (error) => refused.push(error.code) });
+
+    // x goes to the top, then 30 levels go inside it: fine there, too deep where x was.
+    const before = Y.encodeStateVector(peer);
+    peerBinding.applyOperations([
+      { type: "move_block", blockId: "x", parentId: null, index: 0, from: { parentId: "c88", index: 1 } },
+      { type: "insert_block", parentId: "x", index: 1, block: nested("n", 30, [paragraph("pn")]) },
+    ]);
+    Y.applyUpdate(local, Y.encodeStateAsUpdate(peer, before));
+    expect(refused).toEqual([]);
+    expect(editor.doc).toEqual(readDoc(local, testSchema));
+    expect(findBlock(editor.doc.blocks, "pn")).toBeDefined();
+  });
+
+  it("a peer moving a block out of one it then removes: the block stays", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    a.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "r", type: "quote", children: [paragraph("s"), paragraph("t")] } }]);
+    net.settle();
+    b.edit([
+      { type: "move_block", blockId: "s", parentId: null, index: 1, from: { parentId: "r", index: 0 } },
+      { type: "remove_block", blockId: "r" },
+    ]);
+    net.settle();
+    expectInStep(a, b);
+    expect(editorDoc(a)).toEqual(editorDoc(b));
+    expect(a.doc.blocks.map((block) => block.id)).toEqual(["s"]);
+  });
+
+  it("a peer moving a block deeper while a block deep inside it moves out", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    // x holds 20 levels, then d with 15 more: 36 levels in all. y nests 80 deep, z 70.
+    const x: Block = { id: "x", type: "quote", children: [nested("i", 19, [{ id: "d", type: "quote", children: [nested("j", 14, [paragraph("pj")])] }])] };
+    a.edit([
+      { type: "insert_block", parentId: null, index: 0, block: x },
+      { type: "insert_block", parentId: null, index: 1, block: nested("y", 80, [paragraph("py")]) },
+      { type: "insert_block", parentId: null, index: 2, block: nested("z", 70, [paragraph("pz")]) },
+    ]);
+    net.settle();
+    // d goes under y79 (levels 81…96), then x under z69 (levels 71…90 once d is out).
+    b.edit([
+      { type: "move_block", blockId: "d", parentId: "y79", index: 1, from: { parentId: "i18", index: 0 } },
+      { type: "insert_block", parentId: "i18", index: 0, block: paragraph("pi") },
+      { type: "move_block", blockId: "x", parentId: "z69", index: 1, from: { parentId: null, index: 0 } },
+    ]);
+    net.settle();
+    expectInStep(a, b);
+    expect(editorDoc(a)).toEqual(editorDoc(b));
+    expect(levels(a.doc)).toBe(96);
   });
 });
 
