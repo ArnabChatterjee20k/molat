@@ -102,6 +102,78 @@ describe("histogram bins", () => {
     expectEveryValueInItsBin([1e6, 1e6 + 1.1641532182693481e-10, 1e6 + 2.3283064365386963e-10], 7);
   });
 
+  // The float `steps` places above a positive number.
+  function floatsAbove(value: number, steps: number): number {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, value);
+    view.setBigUint64(0, view.getBigUint64(0) + BigInt(steps));
+    return view.getFloat64(0);
+  }
+
+  // Every bin is wider than a float step: its edges differ, so no label reads "x to x".
+  function expectDistinctEdges(values: number[], wanted: number): void {
+    expectEveryValueInItsBin(values, wanted);
+    const bins = histogramBins(values, wanted);
+    for (let i = 0; i < bins.counts.length; i++) {
+      expect(bins.start + i * bins.step).toBeLessThan(bins.start + (i + 1) * bins.step);
+    }
+  }
+
+  it("makes every bin wider than a float step when the values span a few dozen float steps", () => {
+    for (const base of [2 ** 20, 1e15, 123456.789]) {
+      for (const steps of [65, 70, 130, 1000]) {
+        for (const wanted of [1, 7, 50, 200]) {
+          const top = floatsAbove(base, steps);
+          expectDistinctEdges([base, top], wanted);
+          expectDistinctEdges([-top, -base], wanted);
+          expectDistinctEdges([base, floatsAbove(base, steps >> 1), top], wanted);
+        }
+      }
+    }
+  });
+
+  it("makes every bin wider than a float step for values close together, at any size", () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: 1, max: 1e15, noNaN: true }),
+        fc.integer({ min: 0, max: 2000 }),
+        fc.integer({ min: 1, max: 200 }),
+        fc.boolean(),
+        (base, steps, wanted, isNegative) => {
+          const top = floatsAbove(base, steps);
+          expectDistinctEdges(isNegative ? [-top, -base] : [base, top], wanted);
+        },
+      ),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("never starts the first bin above the smallest value", () => {
+    // 10 - 0.9e-9 rounds up to 10 on a grid of 1, which is above the smallest value.
+    const min = 10 - 0.9e-9;
+    const bins = histogramBins([min, 11.5, 12], 2);
+    expect(bins.start).toBeLessThanOrEqual(min);
+    expect(bins.step).toBe(1);
+    expect(bins.indexOf(min)).toBe(0);
+    expectEveryValueInItsBin([min, 11.5, 12], 2);
+  });
+
+  it("stays within 200 bins when the first edge moves down to the smallest value", () => {
+    // Counted from the grid edge 10 these need exactly 200 bins of 1; counted from the smallest value, 201.
+    const values = [10 - 0.9e-9, 100, 210 - 1.5e-9];
+    const bins = histogramBins(values, 200);
+    expect(bins.counts.length).toBeLessThanOrEqual(200);
+    expect(bins.start).toBeLessThanOrEqual(values[0]!);
+    expectEveryValueInItsBin(values, 200);
+  });
+
+  it("uses all 200 bins when the data needs them", () => {
+    const bins = histogramBins([0, 199], 200);
+    expect(bins.counts.length).toBe(200);
+    expect(bins.step).toBe(1);
+    expectEveryValueInItsBin([0, 100, 199], 200);
+  });
+
   it("puts equal values in one bin", () => {
     expect(histogramBins([5, 5, 5], 10).counts).toEqual([3]);
     expect(histogramBins([999999.9999999834, 999999.9999999834], 10).counts).toEqual([2]);
