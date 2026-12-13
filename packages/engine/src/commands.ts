@@ -4,9 +4,9 @@ import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
-import { followTogether, isAffectedByLater, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
+import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
-import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
+import { contentLength, contentText, inlineAt, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
@@ -44,7 +44,11 @@ export type CommandName = keyof CommandArgs;
 
 // A command builds a draft. A step that fails aborts the whole command; the state stays as it was.
 class Abort {
-  constructor(readonly error: MolatError) {}
+  readonly error: MolatError;
+
+  constructor(error: MolatError) {
+    this.error = error;
+  }
 }
 
 function abort(code: string, message: string, fix?: string, details?: Record<string, unknown>): never {
@@ -256,6 +260,26 @@ function rangeHasMark(d: Draft, segments: readonly Segment[], type: string, attr
   return covered > 0;
 }
 
+/** Known attrs only: the part of a mark's attrs this schema can read. */
+function knownAttrs(d: Draft, mark: Mark): Attrs {
+  const specs = d.state.schema.marks.get(mark.type)?.attrs;
+  return Object.fromEntries(Object.entries(mark.attrs ?? {}).filter(([name]) => ownValue(specs, name) !== undefined));
+}
+
+/**
+ * `mark`, or, when the range already has the same mark with attrs this schema doesn't know
+ * (and the same known attrs), `mark` with those attrs, so applying it doesn't drop them.
+ */
+function keepingUnknownAttrs(d: Draft, segment: Segment, mark: Mark): Mark {
+  if (!attrsEqual(knownAttrs(d, mark), mark.attrs ?? {})) return mark;
+  for (const inline of sliceContent(block(d, segment.blockId).content ?? [], segment.from, segment.to)) {
+    for (const existing of inline.marks ?? []) {
+      if (existing.type === mark.type && !attrsEqual(existing.attrs, mark.attrs) && attrsEqual(knownAttrs(d, existing), mark.attrs ?? {})) return { ...mark, attrs: existing.attrs! };
+    }
+  }
+  return mark;
+}
+
 function setMark(d: Draft, mark: Mark): void {
   const point = caretOf(d);
   if (point) {
@@ -269,7 +293,7 @@ function setMark(d: Draft, mark: Mark): void {
     if (segment.to <= segment.from) continue;
     const allowed = marksAllowed(d, block(d, segment.blockId).type);
     if (allowed && !allowed.has(mark.type)) continue;
-    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark });
+    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark: keepingUnknownAttrs(d, segment, mark) });
     changed = true;
   }
   if (!changed) notApplicable(`Mark "${mark.type}" cannot be applied to the selection.`);
@@ -329,14 +353,15 @@ function conformContent(d: Draft, blockId: BlockId, targetType: string): void {
     const allowed = new Set(spec.marks);
     const present = new Set<string>();
     for (const inline of target.content) for (const mark of inline.marks ?? []) present.add(mark.type);
-    for (const type of present) if (!allowed.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
+    // Marks the schema doesn't know are kept: they are content this editor can't judge.
+    for (const type of present) if (!allowed.has(type) && d.state.schema.marks.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
   }
   if (spec.atoms) {
     const allowed = new Set(spec.atoms);
     const atoms: { offset: number; type: string }[] = [];
     let offset = 0;
     for (const inline of block(d, blockId).content!) {
-      if (!isTextRun(inline) && !allowed.has(inline.type)) atoms.push({ offset, type: inline.type });
+      if (!isTextRun(inline) && !allowed.has(inline.type) && d.state.schema.atoms.has(inline.type)) atoms.push({ offset, type: inline.type });
       offset += isTextRun(inline) ? inline.text.length : 1;
     }
     for (let i = atoms.length - 1; i >= 0; i--) {
@@ -434,7 +459,7 @@ function liftItem(d: Draft, itemId: BlockId): void {
   if (index < items.length - 1) {
     const tailId = newBlockId(d);
     const listPlace = placeOf(view(d), listId)!;
-    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     items.slice(index + 1).forEach((item, i) => step(d, { type: "move_block", blockId: item.id, parentId: tailId, index: i }));
   }
   const children = block(d, itemId).children!.map((child) => child.id);
@@ -455,7 +480,7 @@ function outdentItem(d: Draft, itemId: BlockId): void {
   if (following.length > 0) {
     const nestedId = newBlockId(d);
     const item = block(d, itemId);
-    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     following.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
   }
   const outerList = parentOf(d, parentItemId)!;
@@ -845,6 +870,7 @@ function replayUnmapped(
   conflict: (cause: MolatError) => Result<never>,
 ): Result<AppliedTransaction> {
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const mirrors: number[] = [];
   for (let i = own.length - 1; i >= 0; i--) {
     const inverse = invertOperation(own[i]!.applied.op);
@@ -882,20 +908,93 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const own = logRange(history, step.start, step.end);
   const later = logRange(history, step.end);
   if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+  const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
+  if (linear) return linear;
 
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
   const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict));
-  return (
-    replayed ??
-    conflict({
-      code: "too_complex",
-      message: `Restoring this step around the changes made since would take more than ${REPLAY_WORK_LIMIT} position updates.`,
-      fix: "Discard the step, or make the change again by hand.",
-    })
-  );
+  return replayed ?? tooComplex(conflict);
+}
+
+function tooComplex(conflict: (cause: MolatError) => Result<never>): Result<never> {
+  return conflict({
+    code: "too_complex",
+    message: `Restoring this step around the changes made since would take more than ${REPLAY_WORK_LIMIT} position updates.`,
+    fix: "Discard the step, or make the change again by hand.",
+  });
+}
+
+/**
+ * Undo or redo when later changes edited text in the step's blocks, in time linear in the step
+ * times those edits. Going from the step's last op to its first, each op's inverse moves past
+ * the later edits, applies, and the edits move back past its plain inverse. Null when a later
+ * change is not an inline edit (see LaterTextEdits): the caller maps through everything instead.
+ */
+export function replayAroundLater(
+  state: EditorState,
+  actor: Actor,
+  mode: "undo" | "redo",
+  options: ApplyOptions,
+  step: HistoryStep,
+  own: readonly ChainLink[],
+  later: readonly ChainLink[],
+  conflict: (cause: MolatError) => Result<never>,
+): Result<AppliedTransaction> | null {
+  const edits = LaterTextEdits.of(own, later);
+  if (!edits) return null;
+  const draft = startDraft(state, actor);
+  draft.origin = "restore";
+  const mirrors: number[] = [];
+  const undone: ChainLink[] = [];
+  const mirrored = new Set<number>();
+  for (const link of later) if (link.mirror !== undefined) mirrored.add(link.mirror);
+  // Bounded like mapping, for steps that are long and edited many times since.
+  const done = withReplayLimits(mirrored, REPLAY_WORK_LIMIT, (): Result<never> | "applied" | "unsupported" => {
+    for (let i = own.length - 1; i >= 0; i--) {
+      const inverse = invertOperation(own[i]!.applied.op);
+      if (!inverse.ok) return conflict(inverse.error);
+      for (const op of new Rebase(inverse.value).through(edits.links(inverse.value)).result()) {
+        const applied = addOperation(draft, op);
+        if (!applied.ok) return conflict(applied.error);
+        undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
+        mirrors.push(own[i]!.id);
+      }
+      if (!edits.moveBefore(inverse.value)) return "unsupported";
+    }
+    return "applied";
+  });
+  // Out of work, or not exact: mapping decides (and is bounded itself).
+  if (done === null || done === "unsupported") return null;
+  if (done !== "applied") return done;
+  if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  // The selection before the step follows the step, the later changes and the inverses just
+  // applied, as mapping carries it. The later edits moved back before the step can't stand in for
+  // the step and its inverses here: text the step put between the point and a later insertion is
+  // gone there, so the two would meet at one offset and the point could land on the wrong side (#220).
+  const before = step.selection;
+  const willReturn = new Set(mirrored);
+  for (const link of own) willReturn.add(link.id);
+  // Each removal that collapses the point adds work to every link after it, so a long step can
+  // run out of budget. Then the point follows the later changes with the edits in the step's
+  // blocks moved back before the step: linear, and exact unless #220's case meets a long step.
+  const follow = (chain: readonly (readonly ChainLink[])[], returning: ReadonlySet<number>) =>
+    withReplayLimits(returning, REPLAY_WORK_LIMIT, () =>
+      before.kind === "text" ? [before.anchor, before.head].map((point) => chain.reduce((rebase, links) => rebase.through(links), new PointRebase(point)).result()) : [],
+    );
+  let points: ReturnType<typeof follow> = null;
+  if (before.kind === "text") {
+    points = follow([own, later, undone], willReturn);
+    if (!points) {
+      const moved = new Map(edits.links().map((link) => [link.id, link]));
+      points = follow([later.map((link) => moved.get(link.id) ?? link)], mirrored);
+    }
+  }
+  const [anchor, head] = points ?? [];
+  const selection: Selection | null = before.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : before;
+  return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
 }
 
 function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
@@ -915,6 +1014,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   for (const point of selected) point.through(logRange(history, step.start, step.end));
   followTogether(pending, selected, logRange(history, step.end));
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const undone: ChainLink[] = [];
   const mirrors: number[] = [];
   for (const [i, rebase] of pending.entries()) {

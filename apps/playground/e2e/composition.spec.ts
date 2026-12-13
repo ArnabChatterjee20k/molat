@@ -68,7 +68,7 @@ test("edits that land during a composition keep the composed text in place (Chro
 
 test("composing over a selected block replaces it, like typing (Chromium, CDP)", async ({ page, browserName, inputMode: mode }) => {
   test.skip(browserName !== "chromium", "CDP Input.imeSetComposition is Chromium-only");
-  await page.goto(`/?input=${mode}`);
+  await page.goto(`/editing.html?input=${mode}`);
   await page.waitForFunction(() => !!window.molat);
   await page.evaluate(() => {
     window.molat.view.focus();
@@ -82,8 +82,9 @@ test("composing over a selected block replaces it, like typing (Chromium, CDP)",
   }
   await cdp.send("Input.insertText", { text: "日本" });
   await expect.poll(() => page.evaluate(() => window.molat.controller.doc.blocks.map((b) => b.id))).toEqual(["title", "intro", "empty", "list", "last"]);
-  await expect.poll(() => docText(page)).toContain("\n日本Last paragraph.");
-  await expect(page.locator('[data-block-id="last"]')).toHaveText("日本Last paragraph.");
+  // The engine types over a removed block at the end of the text before it, as typing does (#265).
+  await expect.poll(() => docText(page)).toContain("\nSecond item日本\nLast paragraph.");
+  await expect(page.locator('[data-block-id="li2p"]')).toHaveText("Second item日本");
   await expect(page.locator("#editor hr")).toHaveCount(0);
   const ran = (await commands(page)).filter((c) => c.command === "insertText");
   expect(ran).toEqual([{ command: "insertText", args: { text: "日本" } }]);

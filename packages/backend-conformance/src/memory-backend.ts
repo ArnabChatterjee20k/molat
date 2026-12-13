@@ -256,10 +256,12 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     private readonly sent = new Set<StoredUpdate>();
     private isClosed = false;
 
-    constructor(
-      private readonly documentId: string,
-      private readonly actor: Actor,
-    ) {
+    private readonly documentId: string;
+    private readonly actor: Actor;
+
+    constructor(documentId: string, actor: Actor) {
+      this.documentId = documentId;
+      this.actor = actor;
       let channels = updateChannels.get(documentId);
       if (!channels) updateChannels.set(documentId, (channels = new Set()));
       channels.add(this);
@@ -471,10 +473,12 @@ export function createFlawedMemoryBackend(options: MemoryBackendOptions, flaw: F
     private stopRepublish: (() => void) | undefined;
     private isClosed = false;
 
-    constructor(
-      private readonly documentId: string,
-      private readonly actor: Actor,
-    ) {
+    private readonly documentId: string;
+    private readonly actor: Actor;
+
+    constructor(documentId: string, actor: Actor) {
+      this.documentId = documentId;
+      this.actor = actor;
       roomOf(documentId).channels.add(this);
       if (!has("no-republish")) this.stopRepublish = clock.every(presenceTiming.republishMs, () => this.republish());
     }

@@ -74,10 +74,35 @@ describe("undo and redo of large steps", () => {
     expect(texts(state)).toEqual(["AAstartline 0", ...lines(40).slice(1), "far"]);
   });
 
-  it("reports a conflict in time, rather than freezing, when a huge step was edited inside since", () => {
-    let state = agentTypes(pasted(300), "p0");
+  it("redoes a 1,000-line paste exactly and in time after an agent edit inside it", () => {
+    let state = agentTypes(pasted(1000), "p0");
     state = must(undo(state, ann, { time: 10_000 })).state;
-    state = agentTypes(state, "p0");
+    expect(texts(state)).toEqual(["Astart", "far"]);
+    // The agent types where the pasted text went: the paste comes back before its letter.
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "p0", offset: 6, inlines: [{ text: "B" }] }], actor: agent })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(redo(before, ann, { time: 20_000 })).state);
+    expect(texts(value)).toEqual(["Astartline 0", ...lines(1000).slice(1, -1), "line 999B", "far"]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("undoes a 1,000-line paste exactly and in time after an agent edited lines inside it", () => {
+    let state = pasted(1000);
+    const blockIds = state.doc.blocks.map((block) => block.id);
+    state = agentTypes(state, blockIds[500]!);
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: blockIds[700]!, offset: 0, length: 4 }], actor: agent })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(undo(before, ann, { time: 10_000 })).state);
+    // The agent's letter stays; its removal was of pasted text, which goes either way.
+    expect(texts(value)).toEqual(["startA", "far"]);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("reports a conflict in time, rather than freezing, when a huge step was split inside since", () => {
+    // A later block split in the step's blocks is left to mapping, which is bounded.
+    let state = pasted(300);
+    state = must(undo(state, ann, { time: 10_000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "split_block", blockId: "p0", offset: 2, newBlockId: "cut" }], actor: agent })).state;
     const before = state;
     const { value, ms } = timed(() => redo(before, ann, { time: 20_000 }));
     expect(value.ok).toBe(false);
@@ -86,7 +111,84 @@ describe("undo and redo of large steps", () => {
       expect((value.error.details?.cause as { code: string }).code).toBe("too_complex");
     }
     expect(ms).toBeLessThan(timeBudgetMs());
-    expect(texts(before)).toEqual(["AAstart", "far"]);
+    expect(texts(before)).toEqual(["st", "art", "far"]);
+  });
+  it("undoes a step of 1,000 removals before the caret after a split in their block", () => {
+    // The caret is past every removal: it must remember them without making the step too complex.
+    const text = "ab".repeat(1000);
+    const end = { blockId: "p", offset: text.length };
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text }] }] }, selection: { kind: "text", anchor: end, head: end } });
+    const removals: Operation[] = [];
+    for (let i = 999; i >= 0; i--) removals.push({ type: "remove_inline", blockId: "p", offset: 2 * i, length: 1 });
+    state = must(applyTransaction(state, { ops: removals, actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "split_block", blockId: "p", offset: 1, newBlockId: "q" }], actor: agent }, { time: 100 })).state;
+    const before = state;
+    const { value, ms } = timed(() => undo(before, ann, { time: 1000 }));
+    const undone = must(value).state;
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(texts(undone).join("")).toBe(text);
+    // The caret is back at the end of the text, now in the block split off.
+    const caret = { blockId: "q", offset: texts(undone)[1]!.length };
+    expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
+  });
+  it.each([200, 1000])("undo of %i removals at the caret, after a later insertion in their block, puts the caret back after the removed text", (k) => {
+    // Each removal collapses the caret, so mapping it through the step costs about k squared: the
+    // caret must still come back where it was, not at the end of the restored text.
+    const text = "x".repeat(k) + "y".repeat(k);
+    const at = { blockId: "p", offset: k };
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text }] }] }, selection: { kind: "text", anchor: at, head: at } });
+    const removals: Operation[] = Array.from({ length: k }, () => ({ type: "remove_inline", blockId: "p", offset: k, length: 1 }));
+    state = must(applyTransaction(state, { ops: removals, actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "Z" }] }], actor: agent }, { time: 100 })).state;
+    const before = state;
+    const { value, ms } = timed(() => undo(before, ann, { time: 1000 }));
+    const undone = must(value).state;
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(texts(undone)).toEqual(["Z" + text]);
+    const caret = { blockId: "p", offset: k + 1 };
+    expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
+  });
+});
+
+describe("steps edited inline since", () => {
+  it("undo removes the step's own text when a later undo puts text back where it waits", () => {
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "0123" }] }] } });
+    state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "p", offset: 1, inlines: [{ text: "Q" }] }, { type: "remove_inline", blockId: "p", offset: 3, length: 2 }], actor: ann }, { time: 0 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "p", offset: 0, length: 2 }], actor: ann }, { time: 5000 })).state;
+    state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "p", offset: 0, length: 1 }], actor: agent }, { time: 6000 })).state;
+    state = must(undo(state, ann, { time: 7000 })).state;
+    expect(texts(state)).toEqual(["0Q"]);
+    state = must(undo(state, ann, { time: 8000 })).state;
+    // Q was the step's own text; the agent's removal of 1 stays.
+    expect([...texts(state)[0]!].sort().join("")).toBe("023");
+  });
+
+  it("undoes a step over many blocks after many edits in one of them", () => {
+    const ids = Array.from({ length: 150 }, (_, i) => `p${i}`);
+    let state = createState({ doc: { blocks: ids.map((id) => ({ id, type: "paragraph", content: [{ text: "line" }] })) } });
+    state = must(applyTransaction(state, { ops: ids.map((id): Operation => ({ type: "insert_inline", blockId: id, offset: 0, inlines: [{ text: "X" }] })), actor: ann }, { time: 0 })).state;
+    const edits = Array.from({ length: 12_000 }, (): Operation => ({ type: "insert_inline", blockId: "p0", offset: 5, inlines: [{ text: "b" }] }));
+    state = must(applyTransaction(state, { ops: edits, actor: agent }, { time: 5000 })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(undo(before, ann, { time: 9000 })).state);
+    expect(texts(value)[0]).toBe(`line${"b".repeat(12_000)}`);
+    expect(texts(value).slice(1).every((text) => text === "line")).toBe(true);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("undoes a 2,000-block step in time after 20,000 edits in one of its blocks", () => {
+    // Each of the step's ops only meets the later edits in its own block, so the 20,000 edits in
+    // p0 are visited for the one op there, not for every op of the step.
+    const ids = Array.from({ length: 2000 }, (_, i) => `p${i}`);
+    let state = createState({ doc: { blocks: ids.map((id) => ({ id, type: "paragraph", content: [{ text: "line" }] })) } });
+    state = must(applyTransaction(state, { ops: ids.map((id): Operation => ({ type: "insert_inline", blockId: id, offset: 0, inlines: [{ text: "X" }] })), actor: ann }, { time: 0 })).state;
+    const edits = Array.from({ length: 20_000 }, (): Operation => ({ type: "insert_inline", blockId: "p0", offset: 5, inlines: [{ text: "b" }] }));
+    state = must(applyTransaction(state, { ops: edits, actor: agent }, { time: 5000 })).state;
+    const before = state;
+    const { value, ms } = timed(() => must(undo(before, ann, { time: 9000 })).state);
+    expect(texts(value)[0]).toBe(`line${"b".repeat(20_000)}`);
+    expect(texts(value).slice(1).every((text) => text === "line")).toBe(true);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
 

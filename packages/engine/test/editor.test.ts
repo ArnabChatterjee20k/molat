@@ -39,6 +39,30 @@ describe("createEditor", () => {
     expect(result.ok && result.value.ops[0]).toEqual({ type: "remove_inline", blockId: "b1", offset: 0, length: 2, removed: [{ text: "ab" }] });
   });
 
+  it("applyRemote applies another replica's transaction with origin remote: edits inside unknown content pass, the same edits through apply are refused", () => {
+    const doc: Doc = {
+      blocks: [
+        { id: "c", type: "callout_v9", children: [{ id: "cp", type: "paragraph", content: [{ text: "inside" }] }] },
+        { id: "p", type: "paragraph", content: [{ text: "end" }] },
+      ],
+    };
+    const editor = createEditor({ doc });
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+    const peer = { kind: "system", id: "sync" } as const;
+    const edit = { ops: [{ type: "insert_inline", blockId: "cp", offset: 0, inlines: [{ text: "remote " }] }], actor: peer, addToHistory: false } as const;
+
+    const local = editor.apply(edit);
+    expect(local.ok ? "ok" : local.error.code).toBe("read_only_content");
+    expect(changes).toEqual([]);
+
+    const remote = editor.applyRemote(edit);
+    expect(remote.ok).toBe(true);
+    expect(findBlock(editor.doc, "cp")!.content).toEqual([{ text: "remote inside" }]);
+    expect(changes.map((change) => [change.docChanged, change.actor])).toEqual([[true, peer]]);
+    expect(editor.version).toBe(1);
+  });
+
   it("isActive finds block types through ancestors and attrs", () => {
     const { doc, selection } = parse("<ul><li><h2>a|</h2></li></ul>");
     const editor = createEditor({ doc, ...(selection ? { selection } : {}) });
@@ -68,6 +92,60 @@ describe("createEditor", () => {
     expect(called).toBe(true);
     expect(render(editor.doc)).toBe("<p>x</p>");
   });
+
+  it("delivers changes in commit order: a change made by a listener reaches every listener after the change it replies to", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } });
+    const heard: string[][] = [[], []];
+    const insertedText = (change: EditorChange) => change.transaction.ops.map((op) => (op.type === "insert_inline" ? op.inlines.map((inline) => ("text" in inline ? inline.text : "")).join("") : op.type)).join();
+    let replied = false;
+    editor.subscribe((change) => {
+      heard[0]!.push(insertedText(change));
+      if (replied) return;
+      replied = true;
+      expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 3, inlines: [{ text: "!" }] }], actor: editor.actor }).ok).toBe(true);
+      // The reply is applied at once, though listeners hear it later.
+      expect(render(editor.doc)).toBe("<p>abc!</p>");
+    });
+    editor.subscribe((change) => {
+      heard[1]!.push(insertedText(change));
+    });
+    expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "c" }] }], actor: editor.actor }).ok).toBe(true);
+    expect(heard).toEqual([["c", "!"], ["c", "!"]]);
+  });
+
+  it("a listener throwing on a queued change does not stop delivery; the nested apply succeeds, the error reaches the outermost caller and the next apply delivers normally", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } });
+    const insertedText = (change: EditorChange) => change.transaction.ops.map((op) => (op.type === "insert_inline" ? op.inlines.map((inline) => ("text" in inline ? inline.text : "")).join("") : op.type)).join();
+    const insert = (offset: number, text: string) => editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset, inlines: [{ text }] }], actor: editor.actor });
+    const heard: string[] = [];
+    let nested: ReturnType<typeof insert> | undefined;
+    let threwInsideReply = false;
+    editor.subscribe(() => {
+      if (nested) return;
+      try {
+        nested = insert(3, "!");
+      } catch {
+        threwInsideReply = true;
+      }
+    });
+    editor.subscribe((change) => {
+      if (insertedText(change) === "!") throw new Error("on reply");
+    });
+    editor.subscribe((change) => {
+      heard.push(insertedText(change));
+    });
+
+    expect(() => insert(2, "c")).toThrow("on reply");
+    expect(nested?.ok).toBe(true);
+    expect(threwInsideReply).toBe(false);
+    // Delivery went on past the throwing listener, to the reply and to the listener after it.
+    expect(heard).toEqual(["c", "!"]);
+    expect(render(editor.doc)).toBe("<p>abc!</p>");
+
+    // The queue was cleared: the next apply is heard once, with nothing left over.
+    expect(insert(4, "z").ok).toBe(true);
+    expect(heard).toEqual(["c", "!", "z"]);
+  });
 });
 
 describe("schema and state errors", () => {
@@ -86,7 +164,8 @@ describe("schema and state errors", () => {
     const bad = (doc: Doc) => () => createState({ doc });
     expect(bad({ blocks: [] })).toThrow(/no blocks/);
     expect(bad({ blocks: [{ id: "a", type: "list_item", children: [{ id: "b", type: "paragraph", content: [] }] }] })).toThrow(/not allowed in the top level/);
-    expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "glow" }] }] }] })).toThrow(/Unknown mark/);
+    // A mark the schema doesn't know is kept, not refused (see unknown-content.test.ts).
+    expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "glow" }] }] }] })).not.toThrow();
     expect(bad({ blocks: [{ id: "a", type: "image" }] })).toThrow(/required attr "src"/);
     expect(bad({ blocks: [{ id: "$a", type: "paragraph", content: [] }] })).toThrow(/not valid/);
     expect(bad({ blocks: [{ id: "a", type: "paragraph", content: [] }, { id: "a", type: "paragraph", content: [] }] })).toThrow(/appears twice/);

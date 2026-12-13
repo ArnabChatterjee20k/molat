@@ -1,0 +1,291 @@
+// A block as a reader first builds it, before it is made to fit the schema and given ids.
+import { isTextRun } from "@molat/engine";
+import type { AttrSpec, Block, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
+import { isPortableId, randomBlockId } from "./ids.ts";
+import { hasAttrs, markKey, normalizeInlines, stableJson, withMarks } from "./inline.ts";
+import { hasUnsafeUrl } from "./url.ts";
+import { own } from "./own.ts";
+
+export interface Draft {
+  type: string;
+  attrs?: Record<string, JsonValue>;
+  content?: Inline[];
+  children?: Draft[];
+  /** Id path read from an id comment, outermost first. This draft is the path's anchor. */
+  idPath?: string[];
+  id?: BlockId;
+}
+
+export interface ReadOptions {
+  /** Makes ids for blocks that have none. Defaults to short random ids. Collisions are retried. */
+  readonly createId?: () => BlockId;
+  /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 256 KiB: larger documents should be read in parts, or off the main thread with a larger limit. */
+  readonly maxLength?: number;
+}
+
+const defaultMaxLength = 256 * 1024;
+
+/** How deep readers let a document nest (parsed tree levels); deeper input is a `too_deep` error. */
+export const maxDepth = 200;
+
+/** Thrown inside a reader to stop with an error; `readDoc` turns it into a failed Result. */
+export class ReadFailure extends Error {
+  readonly failure: MolatError;
+
+  constructor(failure: MolatError) {
+    super(failure.message);
+    this.failure = failure;
+  }
+}
+
+export function tooDeep(what: string): ReadFailure {
+  return new ReadFailure({
+    code: "too_deep",
+    message: `${what} nests more than ${maxDepth} levels deep.`,
+    fix: `Flatten the input so nothing nests more than ${maxDepth} levels.`,
+  });
+}
+
+/**
+ * Runs a reader over `input` and returns its document, or the error it stopped with. Never throws.
+ * Checks `options.maxLength` first.
+ */
+export function readDoc(input: string, options: ReadOptions, read: () => Block[]): Result<Doc> {
+  const maxLength = options.maxLength ?? defaultMaxLength;
+  if (input.length > maxLength) {
+    return {
+      ok: false,
+      error: {
+        code: "too_large",
+        message: `The input is ${input.length} characters long; the limit is ${maxLength}.`,
+        fix: "Send the document in smaller parts, or raise the maxLength read option.",
+        details: { length: input.length, maxLength },
+      },
+    };
+  }
+  try {
+    return { ok: true, value: { blocks: read() } };
+  } catch (error) {
+    if (error instanceof ReadFailure) return { ok: false, error: error.failure };
+    // Last resort: a stack overflow on input deeper than the checks above anticipated.
+    if (error instanceof RangeError && /maximum call stack/i.test(error.message)) {
+      return { ok: false, error: { ...tooDeep("The input").failure, details: { cause: error.message } } };
+    }
+    return {
+      ok: false,
+      error: {
+        code: "unreadable",
+        message: "The reader failed on this input. This is a bug in @molat/format, not a problem with the input.",
+        fix: "Report the input that caused it. Meanwhile, try the other format (HTML or Markdown) or a smaller part of the document.",
+        details: { cause: error instanceof Error ? error.message : String(error) },
+      },
+    };
+  }
+}
+
+/** Whether `value` is plain JSON nested at most maxDepth levels, checked without recursion. */
+export function isJson(value: unknown): boolean {
+  const stack: { value: unknown; depth: number }[] = [{ value, depth: 0 }];
+  const seen = new Set<object>();
+  while (stack.length) {
+    const { value: item, depth } = stack.pop()!;
+    if (item === null || typeof item === "string" || typeof item === "boolean") continue;
+    if (typeof item === "number") {
+      if (!Number.isFinite(item)) return false;
+      continue;
+    }
+    if (depth >= maxDepth || !(Array.isArray(item) || isPlainObject(item)) || seen.has(item)) return false;
+    seen.add(item);
+    for (const child of Array.isArray(item) ? item : Object.values(item)) stack.push({ value: child, depth: depth + 1 });
+  }
+  return true;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Fails with `too_deep` when drafts nest more than `maxDepth` levels, checked without recursion. */
+function checkDraftDepth(drafts: readonly Draft[]): void {
+  const stack = drafts.map((draft) => ({ draft, depth: 1 }));
+  while (stack.length) {
+    const { draft, depth } = stack.pop()!;
+    if (depth > maxDepth) throw tooDeep("The document");
+    for (const child of draft.children ?? []) stack.push({ draft: child, depth: depth + 1 });
+  }
+}
+
+/** Gives every draft an id, makes the drafts fit the schema, and returns the blocks. */
+export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadOptions = {}): Block[] {
+  const used = new Set<string>();
+  // Readers check the input's nesting; these check what they built from it.
+  checkDraftDepth(drafts);
+  assignReadIds(drafts, used);
+  const fitted = fitBlocks(drafts, schema.topLevel, schema);
+  checkDraftDepth(fitted);
+  const createId = options.createId ?? randomBlockId;
+  const freshId = (): BlockId => {
+    for (let attempt = 0; attempt < 1000; attempt++) {
+      const id = createId();
+      if (!used.has(id)) {
+        used.add(id);
+        return id;
+      }
+    }
+    throw new ReadFailure({
+      code: "create_id_failed",
+      message: "The createId read option returned 1000 ids in a row that the document already uses.",
+      fix: "Pass a createId that returns a new unique id on every call, or leave it out to use random ids.",
+    });
+  };
+  const build = (draft: Draft): Block => {
+    const block: { id: BlockId; type: string; attrs?: Draft["attrs"]; content?: Inline[]; children?: Block[] } = {
+      id: draft.id ?? freshId(),
+      type: draft.type,
+    };
+    if (hasAttrs(draft.attrs)) block.attrs = draft.attrs;
+    if (draft.content) block.content = draft.content;
+    if (draft.children) block.children = draft.children.map(build);
+    return block;
+  };
+  return fitted.map(build);
+}
+
+/**
+ * Hands out the ids of each id path: the last id to the anchor, the one before it to the anchor's
+ * parent when the anchor is its first child, and so on. The first block to claim an id keeps it.
+ */
+function assignReadIds(drafts: Draft[], used: Set<string>): void {
+  const visit = (draft: Draft, ancestors: Draft[]): void => {
+    if (draft.idPath) {
+      let node: Draft = draft;
+      let depth = ancestors.length;
+      for (let i = draft.idPath.length - 1; i >= 0; i--) {
+        const id = draft.idPath[i]!;
+        // Ids that Markdown cannot write (and "$…", which the contract reserves) get a fresh id.
+        if (node.id === undefined && isPortableId(id) && !used.has(id)) {
+          node.id = id;
+          used.add(id);
+        }
+        const parent = ancestors[depth - 1];
+        if (!parent || parent.children?.[0] !== node) break;
+        node = parent;
+        depth--;
+      }
+    }
+    for (const child of draft.children ?? []) visit(child, [...ancestors, draft]);
+  };
+  for (const draft of drafts) visit(draft, []);
+}
+
+/** Makes a list of sibling drafts fit the schema, where `allowed` are the types the parent accepts. */
+function fitBlocks(drafts: readonly Draft[], allowed: readonly string[], schema: SchemaSpec): Draft[] {
+  const result: Draft[] = [];
+  for (const draft of drafts) {
+    for (const fitted of fitBlock(draft, schema)) {
+      if (allowed.includes(fitted.type)) {
+        result.push(fitted);
+        continue;
+      }
+      const wrapper = allowed.find((type) => own(schema.blocks, type)?.kind === "container" && own(schema.blocks, type)?.children?.includes(fitted.type));
+      if (wrapper) result.push(...fitBlock({ type: wrapper, children: [fitted] }, schema));
+      else if (fitted.children) result.push(...fitBlocks(fitted.children, allowed, schema));
+      else if (fitted.content && allowed.includes(schema.defaultBlock) && own(schema.blocks, schema.defaultBlock)?.kind === "text") {
+        result.push({ ...fitted, type: schema.defaultBlock, attrs: {}, content: fitInlines(fitted.content, own(schema.blocks, schema.defaultBlock)!, schema) });
+      }
+    }
+  }
+  return result;
+}
+
+/** One draft made to fit the schema; zero or several drafts when its type had to be dropped or unwrapped. */
+function fitBlock(draft: Draft, schema: SchemaSpec): Draft[] {
+  // URLs are checked here, after every reader, so attrs from data-attrs or JSON are checked too.
+  if (hasUnsafeUrl(draft.attrs)) return [];
+  const spec = own(schema.blocks, draft.type);
+  if (!spec) {
+    if (draft.content && own(schema.blocks, schema.defaultBlock)) return fitBlock({ ...draft, type: schema.defaultBlock, attrs: {} }, schema);
+    if (draft.children) return draft.children.flatMap((child) => fitBlock(child, schema));
+    return [];
+  }
+  const fitted: Draft = { type: draft.type };
+  if (draft.id !== undefined) fitted.id = draft.id;
+  const attrs = fitAttrs(draft.attrs, spec.attrs);
+  if (attrs) fitted.attrs = attrs;
+  if (spec.kind === "text") {
+    fitted.content = fitInlines(draft.content ?? textOf(draft.children ?? [], spec, schema), spec, schema);
+  } else if (spec.kind === "container") {
+    const children = draft.children ?? (draft.content ? [{ type: schema.defaultBlock, content: draft.content }] : []);
+    fitted.children = fitBlocks(children, spec.children ?? [], schema);
+    if (fitted.children.length === 0) {
+      if (!spec.children?.includes(schema.defaultBlock)) return [];
+      fitted.children = fitBlocks([{ type: schema.defaultBlock, content: [] }], spec.children, schema);
+    }
+  }
+  return [fitted];
+}
+
+/** The text of container drafts, for a text block: text blocks joined by hard breaks. */
+function textOf(drafts: readonly Draft[], spec: BlockSpec, schema: SchemaSpec): Inline[] {
+  const parts: Inline[][] = [];
+  const collect = (draft: Draft): void => {
+    if (draft.content) parts.push(draft.content);
+    draft.children?.forEach(collect);
+  };
+  drafts.forEach(collect);
+  const canBreak = schema.atoms.hard_break !== undefined && (!spec.atoms || spec.atoms.includes("hard_break"));
+  return parts.flatMap((part, i) => (i === 0 ? part : [canBreak ? { type: "hard_break" } : { text: " " }, ...part]));
+}
+
+function fitAttrs(attrs: Draft["attrs"], specs: BlockSpec["attrs"]): Draft["attrs"] | undefined {
+  if (!attrs || !specs) return undefined;
+  const result: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(attrs)) {
+    const spec: AttrSpec | undefined = own(specs, key);
+    if (!spec || value === undefined || !isJson(value) || (spec.validate && !spec.validate(value))) continue;
+    if ("default" in spec && stableJson(spec.default) === stableJson(value)) continue;
+    result[key] = value;
+  }
+  return Object.keys(result).length ? result : undefined;
+}
+
+function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaSpec): Inline[] {
+  const fitted: Inline[] = [];
+  for (const inline of inlines) {
+    const marks = fitMarks(inline.marks ?? [], spec, schema);
+    if (isTextRun(inline)) {
+      fitted.push(withMarks({ text: inline.text }, marks));
+      continue;
+    }
+    const atomSpec = own(schema.atoms, inline.type);
+    if (!atomSpec || hasUnsafeUrl(inline.attrs) || (spec.atoms && !spec.atoms.includes(inline.type))) continue;
+    const attrs = fitAttrs(inline.attrs as Draft["attrs"], atomSpec.attrs);
+    fitted.push(withMarks(attrs ? { type: inline.type, attrs } : { type: inline.type }, marks));
+  }
+  return normalizeInlines(fitted);
+}
+
+/**
+ * Marks the block allows, in schema order. Of two marks of one type, the inner (later) one wins
+ * unless the type allows overlap; a mark excluded by one already kept is dropped.
+ */
+function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): Mark[] {
+  const order = Object.keys(schema.marks);
+  const byType = new Map<string, Mark[]>();
+  for (const m of marks) {
+    const markSpec = own(schema.marks, m.type);
+    if (!markSpec || hasUnsafeUrl(m.attrs) || (spec.marks && !spec.marks.includes(m.type))) continue;
+    const attrs = fitAttrs(m.attrs as Draft["attrs"], markSpec.attrs);
+    const fitted: Mark = attrs ? { type: m.type, attrs } : { type: m.type };
+    const sameType = byType.get(m.type) ?? [];
+    byType.set(m.type, markSpec.allowsOverlap ? [...sameType, fitted] : [fitted]);
+  }
+  const kept: Mark[] = [];
+  for (const type of order) {
+    for (const m of byType.get(type) ?? []) {
+      const clashes = kept.some((k) => own(schema.marks, k.type)?.excludes?.includes(m.type) || own(schema.marks, m.type)?.excludes?.includes(k.type));
+      if (!clashes && !kept.some((k) => markKey(k) === markKey(m))) kept.push(m);
+    }
+  }
+  return kept.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || markKey(a).localeCompare(markKey(b)));
+}
