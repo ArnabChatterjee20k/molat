@@ -15,6 +15,13 @@ export function isTableCellType(type: string): boolean {
   return cellTypes.has(type);
 }
 
+const structureTypes: ReadonlySet<string> = new Set(["table", "table_caption", "table_column", "table_row", "table_cell", "table_header"]);
+
+/** Whether a block type is part of a table's structure, which text commands never create, split, merge or move. */
+export function isTableStructureType(type: string): boolean {
+  return structureTypes.has(type);
+}
+
 /** A cell shown in a table's grid: where it starts and how many rows and columns it covers. */
 export interface GridCell {
   readonly block: Block;

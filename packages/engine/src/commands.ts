@@ -14,6 +14,7 @@ import type { BlockSpec } from "./schema.ts";
 import { caret, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
+import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState } from "./state.ts";
 
@@ -293,6 +294,7 @@ function removeMark(d: Draft, type: string, attrs: Attrs | undefined): void {
 function itemOf(d: Draft, id: BlockId): { item: Block; list: Block } | null {
   let current: BlockId | null = id;
   while (current !== null) {
+    if (isTextRegion(block(d, current).type)) return null;
     const parentId = parentOf(d, current);
     if (parentId === null) return null;
     const parent = block(d, parentId);
@@ -309,10 +311,68 @@ function isItem(d: Draft, id: BlockId | null): boolean {
   return parentId !== null && specOf(d, block(d, parentId).type)?.list === true;
 }
 
+// Tables: text stays in its cell or caption. Joins, deletes, splits and wraps never cross a
+// cell's edge, and never remove, merge or move a row, column or cell (see tableGrid).
+
+/** Whether blocks of this type hold text that never moves out of them: a table cell or caption. */
+function isTextRegion(type: string): boolean {
+  return isTableCellType(type) || type === "table_caption";
+}
+
+/** The cell or caption a block is in (itself, for a caption), or null outside tables. */
+function regionOf(d: Draft, id: BlockId): BlockId | null {
+  for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
+    if (isTextRegion(block(d, current).type)) return current;
+  }
+  return null;
+}
+
+/** Leaves a cell holding one empty text block, or a caption empty. */
+function clearRegion(d: Draft, id: BlockId): void {
+  const region = block(d, id);
+  if (region.content) {
+    const length = contentLength(region.content);
+    if (length > 0) step(d, { type: "remove_inline", blockId: id, offset: 0, length });
+    return;
+  }
+  const children = region.children!;
+  const first = children[0];
+  let keep: BlockId;
+  if (first?.content && specOf(d, first.type)?.kind === "text") {
+    keep = first.id;
+    const length = contentLength(first.content);
+    if (length > 0) step(d, { type: "remove_inline", blockId: keep, offset: 0, length });
+  } else {
+    keep = newBlockId(d);
+    step(d, { type: "insert_block", parentId: id, index: 0, block: { id: keep, type: d.state.schema.defaultBlock, content: [] } });
+  }
+  for (const child of block(d, id).children!) if (child.id !== keep) step(d, { type: "remove_block", blockId: child.id });
+}
+
+/**
+ * When a join would cross a cell's edge: an empty block that can go is removed and the caret
+ * moves to `target` (the other side); otherwise nothing happens.
+ */
+function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
+  const own = block(d, id);
+  const place = placeOf(view(d), id)!;
+  const parent = place.parentId === null ? null : block(d, place.parentId);
+  const isOnlyInCell = parent !== null && isTableCellType(parent.type) && parent.children!.length === 1;
+  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell) return notApplicable("The caret is at the edge of a table cell.");
+  step(d, { type: "remove_block", blockId: id });
+  removeEmptyAncestors(d, place.parentId);
+  setCaret(d, target);
+}
+
 function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
   while (parentId !== null) {
     const parent = block(d, parentId);
     if ((parent.children?.length ?? 1) > 0) return;
+    if (isTableCellType(parent.type)) {
+      // A cell always keeps a text block, so the grid has no gap.
+      step(d, { type: "insert_block", parentId, index: 0, block: { id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] } });
+      return;
+    }
     const next = parentOf(d, parentId);
     step(d, { type: "remove_block", blockId: parentId });
     parentId = next;
@@ -368,11 +428,22 @@ function ensureDocNotEmpty(d: Draft): void {
 function removeBlocks(d: Draft, ids: readonly BlockId[]): void {
   const existing = ids.filter((id) => blockOf(view(d), id));
   const roots = existing.filter((id) => !existing.some((other) => other !== id && isWithin(view(d), id, other)));
+  let changed = 0;
   for (const id of roots) {
-    const parentId = parentOf(d, id);
-    step(d, { type: "remove_block", blockId: id });
-    removeEmptyAncestors(d, parentId);
+    const type = block(d, id).type;
+    // Selected cells and rows are emptied, not removed; columns go only through deleteColumn.
+    if (type === "table_column") continue;
+    if (isTableCellType(type)) clearRegion(d, id);
+    else if (type === "table_row") {
+      for (const cell of block(d, id).children!) if (isTableCellType(cell.type)) clearRegion(d, cell.id);
+    } else {
+      const parentId = parentOf(d, id);
+      step(d, { type: "remove_block", blockId: id });
+      removeEmptyAncestors(d, parentId);
+    }
+    changed++;
   }
+  if (changed === 0) return notApplicable("Nothing selected can be deleted.", "Use deleteColumn to remove a column.");
   ensureDocNotEmpty(d);
 }
 
@@ -385,13 +456,23 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
   if (to.offset > 0) step(d, { type: "remove_inline", blockId: to.blockId, offset: 0, length: to.offset });
   const fromLength = lengthOf(d, from.blockId);
   if (fromLength > from.offset) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: fromLength - from.offset });
+  // Tables holding either end keep their rows and cells: covered cells and captions are emptied.
+  const partTables = new Set<BlockId>();
+  for (const end of [from.blockId, to.blockId]) {
+    for (let id: BlockId | null = end; id !== null; id = parentOf(d, id)) if (block(d, id).type === "table") partTables.add(id);
+  }
+  const isInPartTable = (id: BlockId): boolean => partTables.has(parentOf(d, id) ?? "");
   // Remove whole blocks between the two ends; descend into blocks that contain the end.
   const between: BlockId[] = [];
+  const cleared: BlockId[] = [];
   let current = nextBlock(view(d), from.blockId);
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
+    else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
     else {
-      between.push(current.id);
+      if (isTableStructureType(current.type) && current.type !== "table" && (isInPartTable(current.id) || isInPartTable(parentOf(d, current.id)!))) {
+        if (current.type !== "table_column") cleared.push(current.id);
+      } else between.push(current.id);
       current = nextBlock(view(d), current.id, true);
     }
   }
@@ -400,7 +481,8 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
     step(d, { type: "remove_block", blockId: id });
     removeEmptyAncestors(d, parentId);
   }
-  joinText(d, to.blockId, from.blockId);
+  for (const id of cleared) clearRegion(d, id);
+  if (regionOf(d, from.blockId) === regionOf(d, to.blockId)) joinText(d, to.blockId, from.blockId);
   setCaret(d, from);
 }
 
@@ -489,7 +571,8 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   if (!target.content) return notApplicable("The caret is not in a text block.");
   point = { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) };
   const marks = typingMarks(d, point);
-  const lines = specOf(d, target.type)?.code ? [text] : text.split(/\r\n|\r|\n/);
+  // A caption is one line: pasted line breaks become spaces.
+  const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
   lines.forEach((line, i) => {
     if (i > 0) {
       setCaret(d, point);
@@ -531,15 +614,20 @@ function joinBackwardCommand(d: Draft): void {
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
   const id = point.blockId;
   const place = placeOf(view(d), id)!;
+  if (isTextRegion(block(d, id).type) || (place.index === 0 && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
+    return notApplicable("The caret is at the start of a table cell.");
+  }
   if (place.index === 0 && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
   if (place.index > 0) {
     const previous = siblingsOf(view(d), place.parentId)[place.index - 1]!;
     if (specOf(d, previous.type)?.kind === "atom") {
+      if (isTableStructureType(previous.type)) return notApplicable("The caret is at the start of a table cell.");
       step(d, { type: "remove_block", blockId: previous.id });
       return;
     }
     const target = lastTextIn(previous);
     if (!target) return notApplicable("There is no text block before the caret to join with.");
+    if (regionOf(d, target.id) !== regionOf(d, id)) return stopAtRegion(d, id, { blockId: target.id, offset: lengthOf(d, target.id) });
     const offset = joinText(d, id, target.id);
     setCaret(d, { blockId: target.id, offset });
     return;
@@ -563,12 +651,15 @@ function joinForwardCommand(d: Draft): void {
   if (point.offset !== lengthOf(d, point.blockId)) return notApplicable("joinForward needs the caret at the end of a block.");
   const next = nextBlock(view(d), point.blockId, true);
   if (!next) return notApplicable("The caret is at the end of the document.");
+  const region = regionOf(d, point.blockId);
   if (specOf(d, next.type)?.kind === "atom") {
+    if (isTableStructureType(next.type) || regionOf(d, next.id) !== region) return notApplicable("The caret is at the end of a table cell.");
     step(d, { type: "remove_block", blockId: next.id });
     return;
   }
   const source = firstTextIn(next);
   if (!source) return notApplicable("There is no text block after the caret to join with.");
+  if (regionOf(d, source.id) !== region) return stopAtRegion(d, point.blockId, { blockId: source.id, offset: 0 });
   joinText(d, source.id, point.blockId);
   setCaret(d, point);
 }
@@ -578,6 +669,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   deleteSelectionIfAny(d);
   const point = requireCaret(d);
   const target = block(d, point.blockId);
+  if (target.type === "table_caption") return notApplicable("A caption is one line.");
   const spec = specOf(d, target.type);
   const text = textOf(d, target.id);
   const offset = snapOffset(text, point.offset);
@@ -631,13 +723,13 @@ function selectedTextBlocks(d: Draft): BlockId[] {
 function setBlockTypeCommand(d: Draft, args: Record<string, unknown>): void {
   const type = args.type;
   const spec = typeof type === "string" ? specOf(d, type) : undefined;
-  if (typeof type !== "string" || !spec || spec.kind !== "text") {
-    const textTypes = [...d.state.schema.blocks].filter(([, s]) => s.kind === "text").map(([name]) => name);
+  if (typeof type !== "string" || !spec || spec.kind !== "text" || isTableStructureType(type)) {
+    const textTypes = [...d.state.schema.blocks].filter(([name, s]) => s.kind === "text" && !isTableStructureType(name)).map(([name]) => name);
     return badArgs("setBlockType", `${JSON.stringify(type)} is not a text block type.`, `Use one of: ${textTypes.join(", ")}.`);
   }
   const attrs = args.attrs;
   if (!isAttrsArg(attrs)) return badArgs("setBlockType", "attrs must be an object.", "Pass attrs as a JSON object.");
-  const ids = selectedTextBlocks(d);
+  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
   for (const id of ids) {
     const current = block(d, id);
@@ -651,7 +743,7 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
   const type = args.type;
   const itemType = typeof type === "string" ? d.state.schema.listItems.get(type) : undefined;
   if (typeof type !== "string" || !itemType) return badArgs("toggleList", `${JSON.stringify(type)} is not a list type.`, `Use one of: ${[...d.state.schema.listItems.keys()].join(", ")}.`);
-  const ids = selectedTextBlocks(d);
+  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
   const owners = ids.map((id) => itemOf(d, id));
   if (owners.every((owner) => owner && owner.list.type === type)) {
@@ -671,7 +763,17 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
     }
     return;
   }
-  // Wrap the selected children of the deepest common container in a new list, one item each.
+  // Each cell's blocks are wrapped on their own, so no list reaches across cells.
+  const groups = new Map<BlockId | null, BlockId[]>();
+  for (const id of ids) {
+    const region = regionOf(d, id);
+    groups.set(region, [...(groups.get(region) ?? []), id]);
+  }
+  for (const group of groups.values()) wrapInList(d, group, type, itemType);
+}
+
+/** Wraps the children of the deepest common container of `ids` in a new list, one item each. */
+function wrapInList(d: Draft, ids: readonly BlockId[], type: string, itemType: string): void {
   const first = ids[0]!;
   const last = ids[ids.length - 1]!;
   let container = parentOf(d, first);
@@ -756,6 +858,7 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   }
   // A block atom (image, horizontal rule) goes after the caret's block, replacing that block when it is empty.
   const target = block(d, point.blockId);
+  if (target.type === "table_caption") return notApplicable("A caption holds only text and inline atoms.");
   const place = placeOf(view(d), target.id)!;
   const atomId = newBlockId(d);
   step(d, { type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: atomId, type, ...attrsField } });
@@ -769,6 +872,27 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   const id = newBlockId(d);
   step(d, { type: "insert_block", parentId: atomPlace.parentId, index: atomPlace.index + 1, block: { id, type: schema.defaultBlock, content: [] } });
   setCaret(d, { blockId: id, offset: 0 });
+}
+
+/** In a cell or caption, selects its text first; when that is already selected, the whole document. */
+function selectAllCommand(d: Draft): void {
+  const selection = d.selection;
+  const headId = selection?.kind === "text" ? selection.head.blockId : null;
+  const region = headId === null ? null : regionOf(d, headId);
+  if (region !== null && selection?.kind === "text") {
+    const first = firstTextIn(block(d, region));
+    const last = lastTextIn(block(d, region));
+    if (first && last) {
+      const anchor = { blockId: first.id, offset: 0 };
+      const head = { blockId: last.id, offset: lengthOf(d, last.id) };
+      const { from, to } = orderedRange(view(d), selection.anchor, selection.head);
+      if (!pointsEqual(from, anchor) || !pointsEqual(to, head)) {
+        d.selection = { kind: "text", anchor, head };
+        return;
+      }
+    }
+  }
+  d.selection = wholeDocSelection(view(d).doc);
 }
 
 function toggleMarkCommand(d: Draft, args: Record<string, unknown>): void {
@@ -801,9 +925,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,
   insertAtom: insertAtomCommand,
-  selectAll: (d) => {
-    d.selection = wholeDocSelection(view(d).doc);
-  },
+  selectAll: selectAllCommand,
   insertTable: (d, args) => {
     deleteSelectionIfAny(d);
     insertTableCommand(d, args, requireCaret(d));
