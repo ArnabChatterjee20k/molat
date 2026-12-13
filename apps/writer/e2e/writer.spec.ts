@@ -216,11 +216,11 @@ test("an Escape that a menu already used does not cancel a running Rewrite; a pl
   await page.evaluate(() => {
     const used = (event: KeyboardEvent) => event.key === "Escape" && event.preventDefault();
     (window as unknown as { usedEscape: typeof used }).usedEscape = used;
-    document.querySelector(".molat-editor-surface")!.addEventListener("keydown", used);
+    document.querySelector<HTMLElement>(".molat-editor-surface")!.addEventListener("keydown", used);
   });
   await page.keyboard.press("Escape");
   expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
-  await page.evaluate(() => document.querySelector(".molat-editor-surface")!.removeEventListener("keydown", (window as unknown as { usedEscape: (event: KeyboardEvent) => void }).usedEscape));
+  await page.evaluate(() => document.querySelector<HTMLElement>(".molat-editor-surface")!.removeEventListener("keydown", (window as unknown as { usedEscape: (event: KeyboardEvent) => void }).usedEscape));
   await page.keyboard.press("Escape");
   await waitUntilIdle(page);
   await expect(page.locator("#status")).toHaveText("Cancelled.");

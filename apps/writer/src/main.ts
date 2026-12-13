@@ -168,8 +168,8 @@ removePartialButton.addEventListener("click", () => {
   say(removed.ok ? "Removed what the agent wrote." : removed.error.message);
 });
 document.addEventListener("keydown", (event) => {
-  // An Escape that closed a menu or popover is already used.
-  if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector(":popover-open") && active && !active.usesStatus) {
+  // An Escape that a menu used, or that closes the skills popover, is already used.
+  if (event.key === "Escape" && !event.defaultPrevented && !byId("skills-popover").matches(":popover-open") && active && !active.usesStatus) {
     event.preventDefault();
     active.cancel();
   }
