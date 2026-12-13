@@ -293,14 +293,14 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   const waiting = (isNewToRange || isPastRedone) && (op.type === "insert_inline" || op.type === "split_block") && !start.gone && !end.gone && start.blockId === op.blockId && start.offset === op.offset && (end.blockId !== start.blockId || end.offset > start.offset)
     ? start.recoveries.find((r) => r.kind === "inline" && r.at !== null && r.at.blockId === op.blockId && r.at.offset === op.offset && (isNewToRange || r.link !== link.mirror))
     : rebaseExperiment.mirrorWaitingSplit === "precise" && !isNewToRange ? waitingBeforeRedone(range, link) : undefined;
-  if (waiting?.kind === "inline" && waiting.at && rebaseExperiment.mirrorWaitingSplit === "precise" && !isNewToRange && link.mirror !== undefined) {
+  if (waiting?.kind === "inline" && waiting.at && rebaseExperiment.mirrorWaitingSplit === "precise" && !isNewToRange && link.mirror !== undefined && op.type === "insert_inline") {
     // A redo landing where the start waits for other removed text that comes back before it,
     // while the start itself goes past it: the redone text would end up inside the range.
     const restoredEnd = copyPos(start, op.blockId, op.offset, -1);
     forget(restoredEnd, link.mirror);
     restoredEnd.recoveries = restoredEnd.recoveries.map((r) => (r.kind === "inline" && r.at && !r.at.gone && r.at.blockId === op.blockId && r.at.offset === op.offset ? { ...r, delta: r.length } : r));
     const before: Range = { start, end: restoredEnd, splitBy: link.id };
-    const afterStart = followedPos(op.blockId, op.offset + (op.type === "insert_inline" ? contentLength(op.inlines) : 0), 1);
+    const afterStart = followedPos(op.blockId, op.offset + contentLength(op.inlines), 1);
     mapText(start, link);
     mapText(end, link);
     return [before, { start: afterStart, end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) }];
