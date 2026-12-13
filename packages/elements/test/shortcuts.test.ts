@@ -38,8 +38,9 @@ async function twoPanes() {
   return { a: a!, b: b!, linksA: linksA!, linksB: linksB! };
 }
 
-function pressModK(target: HTMLElement): KeyboardEvent {
-  const event = new KeyboardEvent("keydown", { key: "k", code: "KeyK", ctrlKey: true, bubbles: true, cancelable: true });
+/** Ctrl and the key that gives `key` at `code`: k at KeyK on US, л at KeyK on Russian, k at KeyV on Dvorak. */
+function pressModK(target: HTMLElement, key = "k", code = "KeyK"): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key, code, ctrlKey: true, bubbles: true, cancelable: true });
   target.dispatchEvent(event);
   return event;
 }
@@ -54,6 +55,27 @@ describe("Mod+K", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(linksB.isEditing).toBe(true);
     expect(linksA.isEditing).toBe(false);
+  });
+
+  test("on Dvorak, the key labelled K opens it, not the key at QWERTY's K (which gives t)", async () => {
+    const { b, linksB } = await twoPanes();
+    const surface = b.view!.dom;
+    surface.focus();
+    expect(pressModK(surface, "t", "KeyK").defaultPrevented).toBe(false);
+    await settle();
+    expect(linksB.isEditing).toBe(false);
+    expect(pressModK(surface, "k", "KeyV").defaultPrevented).toBe(true);
+    await settle();
+    expect(linksB.isEditing).toBe(true);
+  });
+
+  test("on a Russian layout, the key at K (л) opens it", async () => {
+    const { b, linksB } = await twoPanes();
+    const surface = b.view!.dom;
+    surface.focus();
+    expect(pressModK(surface, "л", "KeyK").defaultPrevented).toBe(true);
+    await settle();
+    expect(linksB.isEditing).toBe(true);
   });
 
   test("opens the popover named by the editor's link-popover attribute", async () => {
