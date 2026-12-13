@@ -98,6 +98,10 @@ shortcut in its tooltip and in `aria-keyshortcuts`.
 | Arrow with cells selected | Puts the caret in the cell the selection reached last: at its start for Left and Up, its end for Right and Down |
 | Backspace, Delete with cells selected | Empties the selected cells; the table keeps its shape |
 | Mod+A in a cell | Selects the cell's text; again, the whole document |
+| Escape in a cell | Selects the cell (then Shift+arrows grow the selection). With a popup open, such as the slash menu, Escape closes the popup instead. |
+| Enter in a cell | Starts a new paragraph in the same cell |
+| Backspace at a cell's start | Joins the paragraph to the one before it in the cell; at the first one, nothing: text never joins another cell |
+| Any of these moving into a cell with no text (only an image or a rule) | Selects what the cell holds; the next Tab or arrow moves on from it |
 
 Keys an app binds itself with the view's `keymap` option win over these. Merged cells, header rows and columns,
 widths and the caption are changed through commands (`mergeCells`, `toggleHeaderRow`, …) until the table menu

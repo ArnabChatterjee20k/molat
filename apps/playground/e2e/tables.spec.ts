@@ -54,6 +54,18 @@ test.describe("tables", () => {
     expect(await modelSelection(page)).toEqual({ kind: "text", anchor: { blockId: "cap", offset: 0 }, head: { blockId: "cap", offset: 9 } });
   });
 
+  test("Mod+A in a cell selects its text, then the document; Escape selects the cell", async ({ page }) => {
+    await select(page, ["pa", 2]);
+    await page.keyboard.press("ControlOrMeta+a");
+    expect(await modelSelection(page)).toEqual({ kind: "text", anchor: { blockId: "pa", offset: 0 }, head: { blockId: "pa", offset: 6 } });
+    await page.keyboard.press("ControlOrMeta+a");
+    expect(await modelSelection(page)).toEqual({ kind: "text", anchor: { blockId: "before", offset: 0 }, head: { blockId: "after", offset: 5 } });
+    await select(page, ["pe", 2]);
+    await page.keyboard.press("Escape");
+    expect(await modelSelection(page)).toEqual({ kind: "blocks", blockIds: ["e"] });
+    await expect(page.locator('#editor [data-block-id="e"]')).toHaveClass(/molat-selected/);
+  });
+
   test("arrow keys cross cell edges", async ({ page }) => {
     await select(page, ["pa", 6]);
     await page.keyboard.press("ArrowRight");

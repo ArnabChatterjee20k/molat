@@ -510,19 +510,45 @@ class View implements EditorView, InputHost {
     const name = keyNameOf(event, this.#isApple);
     if (this.#ownKeys.has(name)) return false;
     const isTab = name === "Tab" || name === "Shift-Tab";
+    const isSelectAll = name === normalizeKeyName("Mod-a", this.#isApple);
+    // Escape belongs to an open popup (the text box then has aria-controls) before it selects the cell.
+    const isEscape = name === "Escape" && !event.defaultPrevented && !this.root.hasAttribute("aria-controls");
     const arrow = ARROWS[name.replace(/^Shift-/, "")];
-    if (!isTab && !arrow) return false;
+    if (!isTab && !arrow && !isSelectAll && !isEscape) return false;
     this.readDOMSelection();
     const sel = this.controller.selection;
     const ends = this.mapping.cellEnds(sel);
     const isShift = name.startsWith("Shift-");
     let handled = false;
-    if (isTab) handled = this.#tabToCell(name === "Tab", sel, ends?.head);
+    if (isSelectAll) handled = this.#isInCellOrCaption(sel, ends) && this.run("selectAll");
+    else if (isEscape) handled = this.#selectCaretCell(sel);
+    else if (isTab) handled = this.#tabToCell(name === "Tab", sel, ends?.head);
     else if (arrow && ends) handled = this.#arrowFromCells(arrow, isShift, ends);
     else if ((arrow === "left" || arrow === "right") && !isShift && sel.kind === "text") handled = this.#arrowOverCellEdge(arrow, sel);
+    else if (arrow && !isShift && sel.kind === "blocks") handled = this.#arrowOutOfTextlessCell(arrow, sel);
     else if ((arrow === "up" || arrow === "down") && !isShift && sel.kind === "text") handled = this.#arrowOverRowEdge(arrow, sel);
     if (handled) event.preventDefault();
     return handled;
+  }
+
+  /** Whether the selection is in one cell or caption, or is a selection of cells: Mod+A then selects the cell's text first. */
+  #isInCellOrCaption(sel: Selection, ends: { anchor: BlockId; head: BlockId } | null): boolean {
+    if (ends) return true;
+    if (sel.kind !== "text") return false;
+    return this.tree.get(sel.head.blockId)?.block.type === "table_caption" || this.mapping.cellsAround(sel.head.blockId).length > 0;
+  }
+
+  /** Escape: a selection inside one cell becomes a selection of that cell. */
+  #selectCaretCell(sel: Selection): boolean {
+    if (sel.kind !== "text") return false;
+    const at = this.mapping.cellsAround(sel.head.blockId)[0];
+    if (!at || this.mapping.cellsAround(sel.anchor.blockId)[0]?.place.block.id !== at.place.block.id) return false;
+    const cellId = at.place.block.id;
+    const selection: Selection = { kind: "blocks", blockIds: [cellId] };
+    this.mapping.noteCellEnds(selection, cellId, cellId);
+    this.setSelection(selection);
+    this.mapping.setDOMSelection(selection);
+    return true;
   }
 
   #tabToCell(isForward: boolean, sel: Selection, cellHead: BlockId | undefined): boolean {
@@ -534,7 +560,7 @@ class View implements EditorView, InputHost {
       const grid = table?.block.type === "table" ? this.#gridOf(table.block.id) : null;
       const first = grid?.cells[0];
       if (!isForward || !first) return false;
-      this.#selectCellText(first.block);
+      this.#enterCell(first.block, "all");
       return true;
     }
     const at = this.mapping.cellsAround(id)[0];
@@ -544,13 +570,13 @@ class View implements EditorView, InputHost {
     const index = at.grid.cells.findIndex((cell) => cell.block.id === at.place.block.id);
     const target = at.grid.cells[index + (isForward ? 1 : -1)];
     if (target) {
-      this.#selectCellText(target.block);
+      this.#enterCell(target.block, "all");
       return true;
     }
     if (!isForward) {
       const caption = at.grid.caption;
       if (!caption) return false;
-      this.#selectCellText(caption);
+      this.#enterCell(caption, "all");
       return true;
     }
     // Tab in the last cell adds a row and goes to its first cell; where no row can be added, it stays.
@@ -559,7 +585,7 @@ class View implements EditorView, InputHost {
     const grid = this.#gridOf(at.table.id);
     const newRow = at.place.row + at.place.rowspan;
     const first = grid?.cells.find((cell) => cell.row === newRow);
-    if (first) this.#selectCellText(first.block);
+    if (first) this.#enterCell(first.block, "all");
     return true;
   }
 
@@ -567,10 +593,7 @@ class View implements EditorView, InputHost {
     const at = this.mapping.cellsAround(ends.head).find((cell) => cell.place.block.id === ends.head);
     if (!at) return false;
     if (!isExtending) {
-      const text = textEnds(at.place.block);
-      if (!text) return true;
-      const point = direction === "left" || direction === "up" ? { blockId: text.first.id, offset: 0 } : { blockId: text.last.id, offset: blockText(text.last).length };
-      this.setSelection({ kind: "text", anchor: point, head: point });
+      this.#enterCell(at.place.block, direction === "left" || direction === "up" ? "start" : "end");
       return true;
     }
     const anchor = at.grid.placeOfCell(ends.anchor);
@@ -616,18 +639,37 @@ class View implements EditorView, InputHost {
       const index = at.grid.cells.findIndex((cell) => cell.block.id === region.id);
       target = at.grid.cells[index + (isForward ? 1 : -1)]?.block ?? (isForward ? null : at.grid.caption);
     }
-    let point: Point | null = null;
-    if (target) {
-      const ends = textEnds(target);
-      if (ends) point = isForward ? { blockId: ends.first.id, offset: 0 } : { blockId: ends.last.id, offset: blockText(ends.last).length };
-    } else if (tableId) {
-      // Out of the table: the text block after or before it.
-      const around = this.mapping.textBlockNeighbours(tableId);
-      const id = isForward ? around.after : around.before;
-      const outside = id ? this.tree.get(id) : undefined;
-      if (outside) point = { blockId: outside.block.id, offset: isForward ? 0 : blockText(outside.block).length };
+    return this.#arrowToCellOrOut(isForward, target, tableId);
+  }
+
+  /**
+   * An arrow with the content of a cell without text selected (an image, a rule): Left and Right go
+   * to the previous or next cell in reading order, Up and Down to the cell above or below.
+   */
+  #arrowOutOfTextlessCell(arrow: Direction, sel: Selection & { kind: "blocks" }): boolean {
+    const at = this.mapping.cellsAround(sel.blockIds[0]!)[0];
+    if (!at || textEnds(at.place.block) || !sel.blockIds.every((id) => this.mapping.cellsAround(id)[0]?.place.block.id === at.place.block.id)) return false;
+    if (arrow === "up" || arrow === "down") {
+      const isUp = arrow === "up";
+      return this.#arrowToCellOrOut(!isUp, cellToward(at.grid, at.place, arrow)?.block ?? (isUp ? at.grid.caption : null), at.table.id);
     }
-    if (!point) return false;
+    const cellDom = this.tree.get(at.place.block.id)?.dom;
+    const isRtl = !!cellDom && this.root.ownerDocument.defaultView?.getComputedStyle(cellDom).direction === "rtl";
+    const isForward = (arrow === "right") !== isRtl;
+    const index = at.grid.cells.findIndex((cell) => cell.block.id === at.place.block.id);
+    const target = at.grid.cells[index + (isForward ? 1 : -1)]?.block ?? (isForward ? null : at.grid.caption);
+    return this.#arrowToCellOrOut(isForward, target, at.table.id);
+  }
+
+  /** Into `target` (at its start going forward, its end going back), else out of the table to the text after or before it. */
+  #arrowToCellOrOut(isForward: boolean, target: Block | null, tableId: BlockId | null): boolean {
+    if (target) return this.#enterCell(target, isForward ? "start" : "end");
+    if (!tableId) return false;
+    const around = this.mapping.textBlockNeighbours(tableId);
+    const id = isForward ? around.after : around.before;
+    const outside = id ? this.tree.get(id) : undefined;
+    if (!outside) return false;
+    const point = { blockId: outside.block.id, offset: isForward ? 0 : blockText(outside.block).length };
     this.setSelection({ kind: "text", anchor: point, head: point });
     return true;
   }
@@ -663,27 +705,27 @@ class View implements EditorView, InputHost {
       target ??= cellToward(at.grid, at.place, arrow)?.block ?? null;
     }
     if (!target && isUp) target = at.grid.caption;
-    let point: Point | null = null;
-    if (target) {
-      const ends = textEnds(target);
-      if (ends) point = isUp ? { blockId: ends.last.id, offset: blockText(ends.last).length } : { blockId: ends.first.id, offset: 0 };
-    } else {
-      // Out of the table: the text block before or after it.
-      const around = this.mapping.textBlockNeighbours(at.table.id);
-      const id = isUp ? around.before : around.after;
-      const entry = id ? this.tree.get(id) : undefined;
-      if (entry) point = { blockId: entry.block.id, offset: isUp ? blockText(entry.block).length : 0 };
-    }
-    if (!point) return false;
-    this.setSelection({ kind: "text", anchor: point, head: point });
-    return true;
+    return this.#arrowToCellOrOut(!isUp, target, at.table.id);
   }
 
-  /** Selects all the text of a cell or caption (a caret when it is empty). */
-  #selectCellText(block: Block): void {
+  /**
+   * Puts the selection in a cell or caption: all its text, or a caret at its start or end. A cell
+   * without text (only an image or a rule) gets its blocks selected, so the next key moves on.
+   */
+  #enterCell(block: Block, where: "all" | "start" | "end"): boolean {
     const text = textEnds(block);
-    if (!text) return;
-    this.setSelection({ kind: "text", anchor: { blockId: text.first.id, offset: 0 }, head: { blockId: text.last.id, offset: blockText(text.last).length } });
+    if (!text) {
+      const blockIds = (block.children ?? []).map((child) => child.id);
+      if (blockIds.length === 0) return false;
+      const selection: Selection = { kind: "blocks", blockIds };
+      this.setSelection(selection);
+      this.mapping.setDOMSelection(selection);
+      return true;
+    }
+    const start = { blockId: text.first.id, offset: 0 };
+    const end = { blockId: text.last.id, offset: blockText(text.last).length };
+    this.setSelection({ kind: "text", anchor: where === "end" ? end : start, head: where === "start" ? start : end });
+    return true;
   }
 
   #gridOf(tableId: BlockId) {

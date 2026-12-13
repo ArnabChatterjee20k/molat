@@ -231,7 +231,7 @@ describe("table keyboard", () => {
     expect(selectionOf(editor)).toEqual({ kind: "text", anchor: { blockId: "above", offset: 0 }, head: { blockId: "below", offset: 5 } });
   });
 
-  it("Tab, Shift+Tab and Left/Right reach a cell holding only an image or a rule, and move on past it", () => {
+  it("Tab, Shift+Tab and the arrows reach a cell holding only an image or a rule, and move on past it", () => {
     const t = grid2x2();
     const image: Block = { id: "img", type: "image", attrs: { src: "https://example.com/a.png" } };
     const rule: Block = { id: "hr", type: "horizontal_rule" };
@@ -261,6 +261,11 @@ describe("table keyboard", () => {
     editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: caret("pc", 1), addToHistory: false });
     key(el, "Tab");
     expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["hr"] });
+    // Up and Down from there go to the cell above or below, and out of the table.
+    expect(key(el, "ArrowUp").defaultPrevented).toBe(true);
+    expect(selectionOf(editor)).toEqual({ kind: "blocks", blockIds: ["img"] });
+    key(el, "ArrowUp");
+    expect(selectionOf(editor)).toEqual(caret("above", 5));
   });
 
   it("Escape selects the cell the caret is in; with a popup open, or outside a cell, it is left alone", () => {
