@@ -181,6 +181,8 @@ function readCapped(request: IncomingMessage, maxBytes: number, timeoutMs: numbe
       request.off("end", onEnd);
       request.off("error", onError);
       request.off("close", onClose);
+      // A client that hangs up after the cap or deadline must not raise an unhandled error.
+      request.on("error", () => {});
       request.pause();
       resolve(result);
     };
