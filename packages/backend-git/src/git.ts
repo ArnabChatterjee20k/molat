@@ -55,6 +55,8 @@ export interface GitRunOptions {
   readonly allowsPathspecMagic?: boolean;
   /** Bytes written to the command's standard input. */
   readonly input?: Uint8Array;
+  /** Settings for this command only, as `name=value` (passed as `git -c`). */
+  readonly config?: readonly string[];
 }
 
 /** Runs `git <args>` in `options.cwd` and returns its standard output. Rejects with a `GitFailure`. */
@@ -66,6 +68,7 @@ export function runGit(args: readonly string[], options: GitRunOptions): Promise
     "-c", "commit.gpgsign=false",
     "-c", "core.quotepath=off",
     "-c", "core.fsmonitor=false",
+    ...(options.config ?? []).flatMap((setting) => ["-c", setting]),
     ...args,
   ];
   return new Promise((resolve, reject) => {
