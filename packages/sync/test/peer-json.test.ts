@@ -809,6 +809,15 @@ describe("updates with a delete set that would stay pending", () => {
     expect(isSafePeerUpdate(rangeOnly(12, 0, 0), { doc: room })).toBe(false);
   });
 
+  it("a zero-length delete range is refused without a document too", () => {
+    const update = rangeOnly(99, 0, 0);
+    expect(() => Y.applyUpdate(new Y.Doc(), update)).toThrow();
+    expect(isSafePeerUpdate(update)).toBe(false);
+    expect(isSafePeerUpdate(rangeOnly(12, 3, 0))).toBe(false);
+    // A range with length stays fine without a document: no state to compare it to.
+    expect(isSafePeerUpdate(rangeOnly(99, 0, 1))).toBe(true);
+  });
+
   it("an honest delete of a known clock, or of one written in the same update, passes", () => {
     const room = new Y.Doc();
     const peer = new Y.Doc();
