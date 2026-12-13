@@ -451,17 +451,22 @@ describe("worst-case tables read within budget", () => {
     expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
-  test("250 KB of small padded tables is too_large in Markdown, as raw HTML tables and as pipe tables", () => {
+  test("250 KB of small padded tables is too_large in Markdown, as raw HTML tables", () => {
     const raw = `<table><tr><td colspan="1000">x</td></tr>${"<tr><td>y</td></tr>".repeat(19)}</table>`;
-    const rawMarkdown = Array.from({ length: Math.ceil(250_000 / raw.length) }, () => raw).join("\n\n");
+    const markdown = Array.from({ length: Math.ceil(250_000 / raw.length) }, () => raw).join("\n\n");
+    expect(markdown.length).toBeGreaterThan(250_000);
+    const { result, ms } = timed(() => fromMarkdown(markdown, spec, { maxLength: 1_000_000 }));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+
+  test("many small padded pipe tables are too_large in Markdown: their cells count together", () => {
+    // Each table is 4 KB of header and 19 short rows, and pads to 20,000 cells. Ten are enough to pass the total.
     const pipe = `${"|a".repeat(1000)}|\n${"|-".repeat(1000)}|\n${"|b|\n".repeat(19)}`;
-    const pipeMarkdown = Array.from({ length: Math.ceil(250_000 / pipe.length) }, () => pipe).join("\n");
-    for (const markdown of [rawMarkdown, pipeMarkdown]) {
-      expect(markdown.length).toBeGreaterThan(250_000);
-      const { result, ms } = timed(() => fromMarkdown(markdown, spec, { maxLength: 1_000_000 }));
-      expect(ms).toBeLessThan(budget);
-      expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
-    }
+    const markdown = Array.from({ length: 10 }, () => pipe).join("\n");
+    const { result, ms } = timed(() => fromMarkdown(markdown, spec, { maxLength: 1_000_000 }));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
   test("many small tables under the total limit read", () => {
