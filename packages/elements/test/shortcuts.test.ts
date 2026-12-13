@@ -13,10 +13,12 @@ import { createFakeController, paragraph, range } from "./fake-controller.ts";
 afterEach(cleanup);
 
 function editorWith(text: string): Editor {
-  return createEditor({
+  const editor = createEditor({
     doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text }] }] },
     selection: { kind: "text", anchor: { blockId: "p1", offset: 0 }, head: { blockId: "p1", offset: text.length } },
   });
+  // happy-dom lays nothing out; the popover needs a box to open beside, as the demo page gives it.
+  return Object.assign(editor, { rectOf: () => ({ x: 10, y: 10, width: 40, height: 16 }) });
 }
 
 /** Two panes, as on the demo page: each editor with its own link popover, neither named. */
@@ -116,5 +118,14 @@ describe("toolbar hints", () => {
     expect(button(root, "Numbered list").getAttribute("aria-keyshortcuts")).toBe("Control+Shift+7");
     expect(button(root, "To-do list").getAttribute("aria-keyshortcuts")).toBe("Control+Shift+9");
     expect(button(root, "Link").getAttribute("aria-keyshortcuts")).toBe("Control+K");
+  });
+});
+
+describe("the Link button and Mod+K agree", () => {
+  test("over a text range, with the real engine, the Link button is enabled", async () => {
+    const editor = editorWith("text");
+    const root = await mount(`<molat-toolbar></molat-toolbar>`, editor);
+    const link = root.querySelector('ui-toolbar-button[data-action="link"]')!;
+    expect(link.hasAttribute("disabled")).toBe(false);
   });
 });
