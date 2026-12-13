@@ -12,6 +12,8 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isReviewId, isSuggestionMark, reviewSpans } from "./review.ts";
+import type { ReviewSpan } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
@@ -41,6 +43,12 @@ export interface CommandArgs {
   insertHardBreak: undefined;
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
   selectAll: undefined;
+  acceptSuggestion: { readonly suggestion: string };
+  rejectSuggestion: { readonly suggestion: string };
+  acceptSuggestions: { readonly suggestions: readonly string[] };
+  rejectSuggestions: { readonly suggestions: readonly string[] };
+  addComment: { readonly thread: string };
+  removeComment: { readonly thread: string };
   insertTable: { readonly rows?: number; readonly columns?: number; readonly headerRow?: boolean } | undefined;
   insertRowBefore: TableCommandArgs;
   insertRowAfter: TableCommandArgs;
@@ -157,6 +165,8 @@ function marksAtOffset(state: EditorState, content: readonly Inline[], offset: n
   const source = before ?? after;
   if (!source?.marks) return [];
   return source.marks.filter((mark) => {
+    // Typing next to or inside a suggestion is not part of it; suggestion mode marks its own text.
+    if (isSuggestionMark(mark.type)) return false;
     if (state.schema.marks.get(mark.type)?.inclusive !== false) return true;
     // A non-inclusive mark (a link) continues inside it, not at its edges.
     return before !== undefined && after !== undefined && (before.marks ?? []).some((m) => markEqual(m, mark)) && (after.marks ?? []).some((m) => markEqual(m, mark));
@@ -1082,6 +1092,102 @@ function toggleMarkCommand(d: Draft, args: Record<string, unknown>): void {
   else setMark(d, mark);
 }
 
+// Comments and suggestions (see review.ts).
+
+function reviewIdArg(command: string, args: Record<string, unknown>, name: string): string {
+  const id = args[name];
+  if (!isReviewId(id)) return badArgs(command, `${name} must be an id of 1 to 64 letters, digits, "_" or "-".`, `Pass { ${name}: "<id>" }.`);
+  return id;
+}
+
+function reviewIdsArg(command: string, args: Record<string, unknown>): string[] {
+  const ids = args.suggestions;
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every(isReviewId)) {
+    return badArgs(command, "suggestions must be a non-empty list of suggestion ids.", 'Pass { suggestions: ["<id>", ...] }.');
+  }
+  return [...new Set(ids)];
+}
+
+/** How much work one review command may do: ops times the runs in the block each op changes. */
+const REVIEW_WORK_LIMIT = 1_000_000;
+
+/** Refuses a review command whose ops would cost more than REVIEW_WORK_LIMIT, so many marks in one long block can't stall it. */
+function checkReviewWork(d: Draft, opsPerBlock: ReadonlyMap<BlockId, number>, fix: string): void {
+  let work = 0;
+  for (const [blockId, ops] of opsPerBlock) work += ops * Math.max(1, block(d, blockId).content?.length ?? 0);
+  if (work > REVIEW_WORK_LIMIT) abort("too_complex", `This change would edit ${[...opsPerBlock.values()].reduce((a, b) => a + b, 0)} separate ranges in long blocks, more than one command does at once.`, fix);
+}
+
+/**
+ * Accepts or rejects suggestions in one transaction. Accepting keeps inserted text (without its
+ * mark) and removes text marked for deletion; rejecting does the opposite.
+ */
+function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): void {
+  const doc = view(d).doc;
+  const insertions = reviewSpans(doc, INSERTION_MARK, "suggestion");
+  const deletions = reviewSpans(doc, DELETION_MARK, "suggestion");
+  // Count each block's ops in one pass over the chosen ids' spans, and refuse before building any arrays.
+  const opsPerBlock = new Map<BlockId, number>();
+  for (const id of ids) {
+    const inserted = insertions.get(id);
+    const deleted = deletions.get(id);
+    if (!inserted && !deleted) {
+      return abort("suggestion_not_found", `No suggestion with id "${id}".`, "Read the document again (findSuggestions) and use a current id.", { suggestion: id });
+    }
+    for (const span of inserted ?? []) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
+    for (const span of deleted ?? []) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
+  }
+  checkReviewWork(d, opsPerBlock, "Accept or reject fewer suggestions at once.");
+  const kept: ReviewSpan[] = [];
+  const removed: ReviewSpan[] = [];
+  for (const id of ids) {
+    // Loops, not spreads: one id can hold more spans than a call accepts as arguments.
+    for (const span of (accept ? insertions : deletions).get(id) ?? []) kept.push(span);
+    for (const span of (accept ? deletions : insertions).get(id) ?? []) removed.push(span);
+  }
+  // Mark removals first: they don't move text, so every range below is still where it was found.
+  for (const span of kept) {
+    step(d, { type: "remove_mark", blockId: span.blockId, from: span.from, to: span.to, markType: span.mark.type, attrs: span.mark.attrs ?? {} });
+  }
+  // Then text, from the end of each block back, so earlier offsets stay valid.
+  const byBlock = new Map<BlockId, { from: number; to: number }[]>();
+  for (const span of removed) {
+    let ranges = byBlock.get(span.blockId);
+    if (!ranges) byBlock.set(span.blockId, (ranges = []));
+    ranges.push({ from: span.from, to: span.to });
+  }
+  for (const [blockId, ranges] of byBlock) {
+    // Overlapping ranges (two suggestions marking the same text) are joined and removed once.
+    ranges.sort((a, b) => a.from - b.from);
+    const joined: { from: number; to: number }[] = [];
+    for (const range of ranges) {
+      const last = joined[joined.length - 1];
+      if (last && range.from <= last.to) last.to = Math.max(last.to, range.to);
+      else joined.push({ ...range });
+    }
+    for (let i = joined.length - 1; i >= 0; i--) step(d, { type: "remove_inline", blockId, offset: joined[i]!.from, length: joined[i]!.to - joined[i]!.from });
+  }
+}
+
+function addCommentCommand(d: Draft, args: Record<string, unknown>): void {
+  const thread = reviewIdArg("addComment", args, "thread");
+  if (caretOf(d)) return notApplicable("addComment needs selected text.", "Select the text to comment on.");
+  setMark(d, { type: COMMENT_MARK, attrs: { thread } });
+}
+
+function removeCommentCommand(d: Draft, args: Record<string, unknown>): void {
+  const thread = reviewIdArg("removeComment", args, "thread");
+  const spans = reviewSpans(view(d).doc, COMMENT_MARK, "thread").get(thread);
+  if (!spans) return abort("thread_not_found", `No comment thread "${thread}" is anchored in the document.`, "Read the document again (findCommentThreads) and use a current thread id.", { thread });
+  const opsPerBlock = new Map<BlockId, number>();
+  for (const span of spans) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
+  checkReviewWork(d, opsPerBlock, "Remove the comment from part of the text at a time with removeMark { type: \"comment\", attrs: { thread } } on a selection (unlike removeComment, undo records that).");
+  for (const span of spans) step(d, { type: "remove_mark", blockId: span.blockId, from: span.from, to: span.to, markType: COMMENT_MARK, attrs: span.mark.attrs ?? {} });
+}
+
+/** Commands whose changes undo never reverts: a comment anchor follows its thread, not the text history. */
+const outsideHistory: ReadonlySet<string> = new Set<CommandName>(["addComment", "removeComment"]);
+
 type CommandBody = (d: Draft, args: Record<string, unknown>) => void;
 
 const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
@@ -1110,6 +1216,12 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
     deleteSelectionIfAny(d);
     insertTableCommand(d, args, requireCaret(d));
   },
+  acceptSuggestion: (d, args) => resolveSuggestions(d, [reviewIdArg("acceptSuggestion", args, "suggestion")], true),
+  rejectSuggestion: (d, args) => resolveSuggestions(d, [reviewIdArg("rejectSuggestion", args, "suggestion")], false),
+  acceptSuggestions: (d, args) => resolveSuggestions(d, reviewIdsArg("acceptSuggestions", args), true),
+  rejectSuggestions: (d, args) => resolveSuggestions(d, reviewIdsArg("rejectSuggestions", args), false),
+  addComment: addCommentCommand,
+  removeComment: removeCommentCommand,
   ...tableCommands,
 };
 
@@ -1329,7 +1441,8 @@ export function runCommand<N extends CommandName>(state: EditorState, name: N, a
 export function runCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
 export function runCommand(state: EditorState, name: string, args: unknown, actor: Actor, options: ApplyOptions & RunOptions = {}): Result<AppliedTransaction> {
   const { before, ...apply } = options;
-  if (before !== undefined && (name === "undo" || name === "redo")) return fail("invalid_arguments", `${name} can't apply ops before it.`, `Apply the ops with apply(), then run ${name}.`, { command: name });
+  // Commands outside undo can't carry ops that belong in it.
+  if (before !== undefined && (name === "undo" || name === "redo" || outsideHistory.has(name))) return fail("invalid_arguments", `${name} can't apply ops before it.`, `Apply the ops with apply(), then run ${name}.`, { command: name });
   if (name === "undo") return undo(state, actor, apply);
   if (name === "redo") return redo(state, actor, apply);
   const body = Object.prototype.hasOwnProperty.call(bodies, name) ? bodies[name as keyof typeof bodies] : undefined;
@@ -1345,7 +1458,7 @@ export function runCommand(state: EditorState, name: string, args: unknown, acto
     if (error instanceof Abort) return { ok: false, error: error.error };
     throw error;
   }
-  return finishDraft(draft, apply);
+  return finishDraft(draft, outsideHistory.has(name) ? { ...apply, transaction: { actor, addToHistory: false } } : apply);
 }
 
 /** Applies `RunOptions.before` to a command's draft, so the command starts from the doc after it. */
