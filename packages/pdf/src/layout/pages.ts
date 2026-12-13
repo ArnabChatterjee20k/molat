@@ -16,7 +16,7 @@ export interface PlacedFragment {
 export function paginate(fragments: readonly Fragment[], height: number): PlacedFragment[][] {
   const pages: PlacedFragment[][] = [];
   let pageStart = 0;
-  let used = 0;
+  let used = repeatedHeightAt(fragments, 0);
   let index = 0;
   while (index < fragments.length) {
     const fragment = fragments[index]!;
@@ -31,16 +31,26 @@ export function paginate(fragments: readonly Fragment[], height: number): Placed
     if (breakAt === pageStart) breakAt = index;
     pages.push(place(fragments, pageStart, breakAt));
     pageStart = breakAt;
-    used = 0;
+    used = repeatedHeightAt(fragments, breakAt);
     index = breakAt;
   }
   if (index > pageStart || pages.length === 0) pages.push(place(fragments, pageStart, index));
   return pages;
 }
 
+/** Height of the header rows a page starting at this fragment repeats above it; zero when it repeats none. */
+function repeatedHeightAt(fragments: readonly Fragment[], index: number): number {
+  return fragments[index]?.repeatedHeader?.height ?? 0;
+}
+
 function place(fragments: readonly Fragment[], start: number, end: number): PlacedFragment[] {
   const placed: PlacedFragment[] = [];
   let top = 0;
+  // A table's body that continues on this page starts with a copy of its header rows.
+  for (const header of fragments[start]?.repeatedHeader?.fragments ?? []) {
+    placed.push({ fragment: header, top, space: 0 });
+    top += header.height;
+  }
   for (let i = start; i < end; i++) {
     const fragment = fragments[i]!;
     const space = i === start ? 0 : fragment.spaceBefore;

@@ -35,6 +35,7 @@ export const colors = {
   codeBackground: hex("f3f4f6"),
   inlineCodeBackground: hex("eceef1"),
   checkbox: hex("57606a"),
+  tableBorder: hex("afb8c1"),
 } as const;
 
 /** Named highlight colors (Word's set and the usual CSS names), lighter so text stays readable on them. */

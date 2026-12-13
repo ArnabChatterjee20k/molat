@@ -1,5 +1,6 @@
 // Laying out blocks as a column of fragments (lines, images, rules) and building the document's structure tree.
 import type { Block, Inline } from "@molat/engine";
+import { tableGrid, type GridCell, type TableGrid } from "@molat/engine";
 import type { FontSet } from "../fonts/faces.ts";
 import { layoutLines, plainText, type TextBlockStyle, type TextLine } from "./lines.ts";
 import { colors, type LinkTarget, type Paint, type Rgb } from "./paint.ts";
@@ -37,6 +38,14 @@ export interface Fragment {
   readonly quoteBars: readonly { readonly x: number; readonly quote: number; readonly joinsAbove: boolean }[];
   /** Baseline of the first line, for placing a list marker beside it. */
   readonly baseline?: number;
+  /** Set on the body rows of a table that has header rows: a page that starts with this fragment repeats them first. */
+  readonly repeatedHeader?: RepeatedHeader;
+}
+
+/** Header rows of a table, drawn again at the top of each page its body continues on. */
+export interface RepeatedHeader {
+  readonly fragments: readonly Fragment[];
+  readonly height: number;
 }
 
 /** Why an image block is drawn as a placeholder instead of the image. */
@@ -85,6 +94,8 @@ interface Place {
   readonly listDepth: number;
   /** Quotes and lists this place is inside; past `maxVisibleNesting` they stop moving content right. */
   readonly nesting: number;
+  /** Text is set bold: in a table's header cells. */
+  readonly isBold: boolean;
 }
 
 /** Nesting levels that indent and draw quote bars; deeper content sits at the last level, so work stays linear. */
@@ -125,6 +136,16 @@ const spacing = {
   listAfter: 0.65,
   listIndent: 1.7,
   quoteIndent: 1.3,
+  tableBefore: 0.5,
+  tableAfter: 0.9,
+  captionAfter: 0.3,
+  /** Cell padding, left and right, and top and bottom. */
+  cellPaddingX: 0.5,
+  cellPaddingY: 0.35,
+  /** Narrowest a column is squeezed to. */
+  minColumn: 2.5,
+  /** Space after a paragraph inside a cell. */
+  cellParagraphAfter: 0.35,
 } as const;
 
 /** Heading sizes as multiples of the body size, h1 to h6. */
@@ -144,6 +165,7 @@ export function layoutBlocks(blocks: readonly Block[], input: BlockLayoutInput):
     paragraphAfter: spacing.paragraphAfter * input.fontSize,
     listDepth: 0,
     nesting: 0,
+    isBold: false,
   };
   for (const block of blocks) layoutBlock(block, place, flow, root);
   return { fragments: flow.fragments, root };
@@ -211,6 +233,9 @@ function layoutBlock(block: Block, place: Place, flow: Flow, parent: StructNode)
     case "task_list":
       layoutList(block, place, flow, parent);
       return;
+    case "table":
+      layoutTable(block, place, flow, parent);
+      return;
     default:
       // Unknown types: keep their text, or their children's.
       if (block.content) layoutBlock({ ...block, type: "paragraph" }, place, flow, parent);
@@ -236,7 +261,7 @@ function headingLevel(block: Block): number {
 }
 
 function bodyStyle(place: Place, size: number): TextBlockStyle {
-  return { size, lineHeight: 1.45, bold: false, italic: false, mono: false, color: place.color, wrap: "words" };
+  return { size, lineHeight: 1.45, bold: place.isBold, italic: false, mono: false, color: place.color, wrap: "words" };
 }
 
 function lines(content: readonly Inline[], style: TextBlockStyle, place: Place, flow: Flow): TextLine[] {
@@ -251,6 +276,7 @@ interface FragmentInput {
   readonly keepWithPrevious?: boolean;
   readonly heading?: Fragment["heading"];
   readonly baseline?: number;
+  readonly repeatedHeader?: RepeatedHeader;
   /** Not the block's first fragment: no block spacing, no anchors. */
   readonly isContinuation?: boolean;
 }
@@ -269,6 +295,7 @@ function pushFragment(flow: Flow, place: Place, input: FragmentInput): void {
     quoteBars: place.quoteBars.map((bar) => ({ ...bar, joinsAbove: previous?.quoteBars.some((other) => other.quote === bar.quote) ?? false })),
     ...(input.heading ? { heading: input.heading } : {}),
     ...(input.baseline !== undefined ? { baseline: input.baseline } : {}),
+    ...(input.repeatedHeader ? { repeatedHeader: input.repeatedHeader } : {}),
   };
   flow.fragments.push(fragment);
   if (!input.isContinuation) {
@@ -436,6 +463,224 @@ function layoutPlaceholder(reason: ImageSkipReason, alt: string | undefined, box
     ],
   });
   flow.gap = spacing.imageAfter * size;
+}
+
+// ---- Tables ----
+
+/** A cell's content laid out on its own: fragments stacked from the cell's content top. */
+interface CellContent {
+  readonly cell: GridCell;
+  readonly node: StructNode;
+  readonly isHeader: boolean;
+  readonly items: readonly { readonly fragment: Fragment; readonly top: number; readonly space: number }[];
+  /** Height of the stacked content, without padding. */
+  readonly height: number;
+}
+
+/** Column widths in points: the column's own width, or an equal share of the room the others leave. Squeezed to fit the place, but never below a floor. */
+function tableColumnWidths(grid: TableGrid, width: number, size: number): number[] {
+  const floor = spacing.minColumn * size;
+  const own = Array.from({ length: grid.columnCount }, (_, index): number | null => {
+    const given = grid.columns[index]?.attrs?.width;
+    return typeof given === "number" && Number.isFinite(given) && given > 0 ? given * pointsPerPixel : null;
+  });
+  const fixed = own.reduce<number>((sum, value) => sum + (value ?? 0), 0);
+  const autoCount = own.filter((value) => value === null).length;
+  const share = autoCount > 0 ? Math.max(floor, (width - fixed) / autoCount) : 0;
+  let widths = own.map((value) => value ?? share);
+  const total = widths.reduce((sum, value) => sum + value, 0);
+  if (total > width) widths = widths.map((value) => Math.max(floor, (value * width) / total));
+  return widths;
+}
+
+function layoutTable(table: Block, place: Place, flow: Flow, parent: StructNode): void {
+  const result = tableGrid(table);
+  if (!result.ok) {
+    // Too large to read as a grid: keep the text, cell by cell.
+    for (const row of table.children ?? []) for (const cell of row.children ?? []) for (const block of cell.children ?? []) layoutBlock(block, place, flow, parent);
+    return;
+  }
+  const grid = result.value;
+  const size = flow.input.fontSize;
+  const node = child(parent, "Table");
+  flow.gap = Math.max(flow.gap, spacing.tableBefore * size);
+
+  if (grid.caption) {
+    const style: TextBlockStyle = { ...bodyStyle(place, size * 0.95), italic: true, color: colors.muted };
+    const captionNode = child(node, "Caption");
+    pushLines(flow, place, lines(grid.caption.content ?? [], style, place, flow), captionNode, { before: 0, after: spacing.captionAfter * size });
+    flow.keepNext = true;
+  }
+  if (grid.rows.length === 0 || grid.columnCount === 0) {
+    flow.gap = Math.max(flow.gap, spacing.tableAfter * size);
+    return;
+  }
+
+  const padX = spacing.cellPaddingX * size;
+  const padY = spacing.cellPaddingY * size;
+  const widths = tableColumnWidths(grid, place.width, size);
+  const columnX: number[] = [];
+  let edge = place.x;
+  for (const width of widths) {
+    columnX.push(edge);
+    edge += width;
+  }
+  const isHeaderColumn = (column: number) => grid.columns[column]?.attrs?.header === true;
+  const rowNodes = grid.rows.map(() => child(node, "TR"));
+
+  // Cells, in row order, each laid out once in its own flow.
+  const contents: CellContent[] = [];
+  const cellsByRow: CellContent[][] = grid.rows.map(() => []);
+  for (const cell of grid.cells) {
+    const isHeader = grid.rows[cell.row]!.attrs?.header === true || isHeaderColumn(cell.column) || cell.block.type === "table_header";
+    const cellNode = child(rowNodes[cell.row]!, isHeader ? "TH" : "TD");
+    let cellWidth = 0;
+    for (let column = cell.column; column < cell.column + cell.colspan; column++) cellWidth += widths[column]!;
+    const x = columnX[cell.column]! + padX;
+    const width = Math.max(cellWidth - padX * 2, size);
+    const cellPlace: Place = {
+      x,
+      width,
+      quoteBars: [],
+      color: colors.text,
+      paragraphAfter: spacing.cellParagraphAfter * size,
+      listDepth: 0,
+      nesting: place.nesting + 1,
+      isBold: isHeader,
+    };
+    const inner: Flow = { input: { ...flow.input, x, width }, fragments: [], gap: 0, keepNext: false, anchors: [], quoteCount: flow.quoteCount };
+    for (const block of cell.block.children ?? []) layoutBlock(block, cellPlace, inner, cellNode);
+    flow.quoteCount = inner.quoteCount;
+    let top = 0;
+    const items = inner.fragments.map((fragment, index) => {
+      const space = index === 0 ? 0 : fragment.spaceBefore;
+      top += space;
+      const item = { fragment, top, space };
+      top += fragment.height;
+      return item;
+    });
+    const content: CellContent = { cell, node: cellNode, isHeader, items, height: top };
+    contents.push(content);
+    cellsByRow[cell.row]!.push(content);
+  }
+
+  // Row heights: the tallest cell in the row; a cell that spans rows adds what the rows it covers lack to its last row.
+  const emptyHeight = size * 1.45;
+  const heights = grid.rows.map(() => emptyHeight + padY * 2);
+  for (const content of contents) if (content.cell.rowspan === 1) heights[content.cell.row] = Math.max(heights[content.cell.row]!, content.height + padY * 2);
+  const spanning = contents.filter((content) => content.cell.rowspan > 1).sort((a, b) => a.cell.row + a.cell.rowspan - (b.cell.row + b.cell.rowspan));
+  for (const content of spanning) {
+    const last = content.cell.row + content.cell.rowspan - 1;
+    let covered = 0;
+    for (let row = content.cell.row; row <= last; row++) covered += heights[row]!;
+    const lack = content.height + padY * 2 - covered;
+    if (lack > 0) heights[last] = heights[last]! + lack;
+  }
+
+  // Rows joined by a cell that spans them are one group: a page break never falls inside it.
+  const groups: { start: number; end: number }[] = [];
+  for (let start = 0; start < grid.rows.length; ) {
+    let end = start;
+    for (let row = start; row <= end; row++) for (const content of cellsByRow[row]!) end = Math.max(end, content.cell.row + content.cell.rowspan - 1);
+    groups.push({ start, end });
+    start = end + 1;
+  }
+  let headerRows = 0;
+  while (headerRows < grid.rows.length && grid.rows[headerRows]!.attrs?.header === true) headerRows++;
+  const headerGroups = groups.filter((group) => group.start < headerRows).length;
+
+  // A group taller than `room` is clipped: its rows keep their height in order until the room is used up.
+  const clip = (group: { start: number; end: number }, room: number) => {
+    let left = room;
+    for (let row = group.start; row <= group.end; row++) {
+      heights[row] = Math.min(heights[row]!, Math.max(0, left));
+      left -= heights[row]!;
+    }
+  };
+  const page = flow.input.height;
+  for (const group of groups.slice(0, headerGroups)) clip(group, page);
+  const headerHeight = groups.slice(0, headerGroups).reduce((sum, group) => sum + heights.slice(group.start, group.end + 1).reduce((a, b) => a + b, 0), 0);
+  // Header rows are repeated only while they leave most of a page for the rows below them.
+  const isRepeating = headerGroups > 0 && headerGroups < groups.length && headerHeight <= page * 0.4;
+  for (const group of groups.slice(headerGroups)) clip(group, isRepeating ? page - headerHeight : page);
+
+  let repeatedHeader: RepeatedHeader | undefined;
+  const headerFragments: Fragment[] = [];
+  groups.forEach((group, index) => {
+    const rowTop: number[] = [];
+    let height = 0;
+    for (let row = group.start; row <= group.end; row++) {
+      rowTop[row - group.start] = height;
+      height += heights[row]!;
+    }
+    const backgrounds: Paint[] = [];
+    const borders: Paint[] = [];
+    const layers: Layer[] = [];
+    const links: Fragment["links"][number][] = [];
+    for (let row = group.start; row <= group.end; row++) {
+      for (const content of cellsByRow[row]!) {
+        const { cell } = content;
+        const top = rowTop[row - group.start]!;
+        let cellHeight = 0;
+        for (let covered = row; covered < row + cell.rowspan; covered++) cellHeight += heights[covered]!;
+        let cellWidth = 0;
+        for (let column = cell.column; column < cell.column + cell.colspan; column++) cellWidth += widths[column]!;
+        const x = columnX[cell.column]!;
+        if (content.isHeader) backgrounds.push({ kind: "rect", x, y: top, width: cellWidth, height: cellHeight, color: colors.codeBackground, isArtifact: true });
+        borders.push({ kind: "box", x, y: top, width: cellWidth, height: cellHeight, lineWidth: 0.5, color: colors.tableBorder, isArtifact: true });
+        // Content that doesn't fit the cell's height is cut off, from the first fragment that overflows.
+        const room = cellHeight - padY * 2;
+        for (const item of content.items) {
+          if (item.top + item.fragment.height > room + 0.01) break;
+          const dy = top + padY + item.top;
+          for (const layer of item.fragment.layers) layers.push({ node: layer.node, paints: layer.paints.map((paint) => shifted(paint, dy)) });
+          for (const bar of item.fragment.quoteBars) {
+            const barPaint: Paint = {
+              kind: "line",
+              x1: bar.x,
+              y1: dy - (bar.joinsAbove ? item.space : 0),
+              x2: bar.x,
+              y2: dy + item.fragment.height,
+              width: 2.5,
+              color: colors.quoteBar,
+              isArtifact: true,
+            };
+            layers.push({ node: null, paints: [barPaint] });
+          }
+          for (const link of item.fragment.links) links.push({ ...link, y: link.y + dy });
+          flow.anchors.push(...item.fragment.anchors);
+        }
+      }
+    }
+    const isBody = index >= headerGroups;
+    pushFragment(flow, place, {
+      height,
+      before: 0,
+      layers: [{ node: null, paints: [...backgrounds, ...borders] }, ...layers],
+      links,
+      // A body's first row stays with the header rows above it, and header rows stay together.
+      keepWithPrevious: index > 0 && index <= headerGroups,
+      ...(isBody && repeatedHeader ? { repeatedHeader } : {}),
+    });
+    if (index < headerGroups) {
+      headerFragments.push(flow.fragments[flow.fragments.length - 1]!);
+      if (index === headerGroups - 1 && isRepeating) repeatedHeader = { fragments: headerFragments.map(repeatedCopy), height: headerHeight };
+    }
+  });
+  flow.gap = spacing.tableAfter * size;
+}
+
+/** A header row as it is drawn again on a later page: decoration only, so the structure tree holds it once. */
+function repeatedCopy(fragment: Fragment): Fragment {
+  const { heading: _heading, repeatedHeader: _repeated, ...rest } = fragment;
+  return {
+    ...rest,
+    spaceBefore: 0,
+    keepWithPrevious: false,
+    anchors: [],
+    layers: fragment.layers.map((layer) => ({ node: null, paints: layer.paints })),
+    quoteBars: fragment.quoteBars.map((bar) => ({ ...bar, joinsAbove: false })),
+  };
 }
 
 function layoutList(list: Block, place: Place, flow: Flow, parent: StructNode): void {
