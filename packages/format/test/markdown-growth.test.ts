@@ -8,12 +8,15 @@ import { timeFastest } from "../../../test-support/time-budget.ts";
 import { fromMarkdown } from "../src/index.ts";
 import { schema } from "./schema.ts";
 
+// These tests measure micromark and the reader themselves, so they lift the work limit (markdown/work.ts).
+const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
+
 /** `unit` repeated to `size` characters. */
 const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 
 /** How long the fastest of three reads of `markdown` takes, checking it ends in no reader bug. */
 const readMs = (markdown: string, maxLength: number): number => {
-  const { ms, value: result } = timeFastest(() => fromMarkdown(markdown, schema, { maxLength }));
+  const { ms, value: result } = timeFastest(() => fromMarkdown(markdown, schema, { maxLength, maxWork: Number.POSITIVE_INFINITY }));
   expect(result.ok || result.error.code).not.toBe("unreadable");
   return ms;
 };
@@ -24,7 +27,7 @@ const readMs = (markdown: string, maxLength: number): number => {
  * move the ratio, while work that grows faster than the input is slow on every run.
  */
 const growth = (small: string, large: string): number => {
-  fromMarkdown(small, schema, { maxLength: large.length });
+  fromMarkdown(small, schema, { maxLength: large.length, maxWork: Number.POSITIVE_INFINITY });
   return readMs(large, large.length) / Math.max(readMs(small, large.length), 1);
 };
 
@@ -60,7 +63,7 @@ describe("the Markdown reader grows linearly", () => {
   test("fallback blocks nested past the limit grow linearly from 625 to 5000 deep", () => {
     const nested = (depth: number) => "<!-- block:callout -->\n".repeat(depth) + "x\n" + "<!-- /block:callout -->\n".repeat(depth);
     expect(growth(nested(625), nested(5_000))).toBeLessThan(16);
-    expect(fromMarkdown(nested(5_000), schema)).toMatchObject({ ok: false, error: { code: "too_deep" } });
+    expect(fromMarkdown(nested(5_000), schema, noWorkLimit)).toMatchObject({ ok: false, error: { code: "too_deep" } });
   });
 
   test("8 unclosed comments, below the count that turns on escaping, cost a 256 KB paragraph a few extra reads at most", () => {
@@ -76,7 +79,7 @@ describe("the Markdown reader grows linearly", () => {
     ["199 distinct open inline tags, then text between unmatched closing tags", (size: number) => distinctOpens(199) + sized("a</i>", size - distinctOpens(199).length), "ok"],
   ])("%s grow linearly from 32 KB to 256 KB", (_, shape, outcome) => {
     expect(growth(shape(32 * 1024), shape(256 * 1024))).toBeLessThan(16);
-    const result = fromMarkdown(shape(256 * 1024), schema);
+    const result = fromMarkdown(shape(256 * 1024), schema, noWorkLimit);
     expect(result.ok ? "ok" : result.error.code).toBe(outcome);
   });
 
@@ -90,14 +93,14 @@ describe("the Markdown reader grows linearly", () => {
     const sameOpens = Array.from({ length: 199 }, () => `<span data-mark="note" data-attrs='{"id":"c0"}'>`).join("");
     const distinct = under(distinctOpens(199));
     const same = under(sameOpens.padEnd(distinctOpens(199).length, " "));
-    fromMarkdown(distinct, schema, { maxLength: size }); // warm-up
-    fromMarkdown(same, schema, { maxLength: size });
+    fromMarkdown(distinct, schema, { maxLength: size, ...noWorkLimit }); // warm-up
+    fromMarkdown(same, schema, { maxLength: size, ...noWorkLimit });
     const ratio = readMs(distinct, size) / Math.max(readMs(same, size), 1);
     expect(ratio).toBeLessThan(2);
   });
 
   test("a flat dense paragraph of 256 KB reads (it is not too_deep)", () => {
-    const result = fromMarkdown(sized("*_", 256 * 1024), schema);
+    const result = fromMarkdown(sized("*_", 256 * 1024), schema, noWorkLimit);
     expect(result.ok || result.error).toBe(true);
   });
 });
