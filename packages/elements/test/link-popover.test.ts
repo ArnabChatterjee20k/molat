@@ -70,10 +70,13 @@ describe("normalizeHref on hostile input", () => {
   });
 
   test("worst cases just under the length cap finish within the time budget", () => {
+    // These pass the cap and reach the email check. Twenty rounds take about 100 ms in linear
+    // time but several seconds for a check that backtracks quadratically (about 110 ms per
+    // dot-run case per round), so a regression fails here even with the cap in place.
     const inputs = worstCases(16_000);
     for (const input of inputs) normalizeHref(input);
     const start = performance.now();
-    for (const input of inputs) normalizeHref(input);
+    for (let round = 0; round < 20; round++) for (const input of inputs) normalizeHref(input);
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 
