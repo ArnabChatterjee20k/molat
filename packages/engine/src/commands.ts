@@ -1126,19 +1126,25 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
   const doc = view(d).doc;
   const insertions = reviewSpans(doc, INSERTION_MARK, "suggestion");
   const deletions = reviewSpans(doc, DELETION_MARK, "suggestion");
+  // Count each block's ops in one pass over the chosen ids' spans, and refuse before building any arrays.
+  const opsPerBlock = new Map<BlockId, number>();
+  for (const id of ids) {
+    const inserted = insertions.get(id);
+    const deleted = deletions.get(id);
+    if (!inserted && !deleted) {
+      return abort("suggestion_not_found", `No suggestion with id "${id}".`, "Read the document again (findSuggestions) and use a current id.", { suggestion: id });
+    }
+    for (const span of inserted ?? []) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
+    for (const span of deleted ?? []) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
+  }
+  checkReviewWork(d, opsPerBlock, "Accept or reject fewer suggestions at once.");
   const kept: ReviewSpan[] = [];
   const removed: ReviewSpan[] = [];
   for (const id of ids) {
-    if (!insertions.has(id) && !deletions.has(id)) {
-      return abort("suggestion_not_found", `No suggestion with id "${id}".`, "Read the document again (findSuggestions) and use a current id.", { suggestion: id });
-    }
     // Loops, not spreads: one id can hold more spans than a call accepts as arguments.
     for (const span of (accept ? insertions : deletions).get(id) ?? []) kept.push(span);
     for (const span of (accept ? deletions : insertions).get(id) ?? []) removed.push(span);
   }
-  const opsPerBlock = new Map<BlockId, number>();
-  for (const span of [...kept, ...removed]) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
-  checkReviewWork(d, opsPerBlock, "Accept or reject fewer suggestions at once.");
   // Mark removals first: they don't move text, so every range below is still where it was found.
   for (const span of kept) {
     step(d, { type: "remove_mark", blockId: span.blockId, from: span.from, to: span.to, markType: span.mark.type, attrs: span.mark.attrs ?? {} });

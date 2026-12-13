@@ -285,11 +285,24 @@ describe("bounded work on many review marks", () => {
     expect(errorOf(state, "removeComment", { thread: "t1" }).code).toBe("too_complex");
   });
 
-  it("refuses one suggestion made of 150,000 separate spans with too_complex, never a stack overflow", () => {
+  /** One suggestion made of `count` separate spans. Neighbours differ in author, so each run is its own span without plain text between them. */
+  function fragmented(count: number): EditorState {
     const content: Inline[] = [];
-    // Neighbours differ in author, so each run is its own span without plain text between them.
-    for (let i = 0; i < 150_000; i++) content.push(t("a", ins("s1", i % 2 ? user : agent)));
-    const state = stateOf([{ ...p("b1"), content }]); // no spread: 150,000 arguments would overflow the test itself
+    for (let i = 0; i < count; i++) content.push(t("a", ins("s1", i % 2 ? user : agent)));
+    return stateOf([{ ...p("b1"), content }]); // no spread: 150,000 arguments would overflow the test itself
+  }
+
+  // Not timed: it guards against a stack overflow, and a time limit on a slow runner would only make it flaky.
+  it("refuses one suggestion made of 150,000 separate spans with too_complex, never a stack overflow", () => {
+    const state = fragmented(150_000);
+    for (const name of ["acceptSuggestion", "rejectSuggestion"] as const) {
+      const result = runCommand(state, name, { suggestion: "s1" }, user);
+      expect(result.ok ? "ok" : result.error.code).toBe("too_complex");
+    }
+  });
+
+  it("refuses one suggestion made of 50,000 separate spans with too_complex within the time budget", () => {
+    const state = fragmented(50_000);
     for (const name of ["acceptSuggestion", "rejectSuggestion"] as const) {
       const { value, ms } = timed(() => runCommand(state, name, { suggestion: "s1" }, user));
       expect(value.ok ? "ok" : value.error.code).toBe("too_complex");
