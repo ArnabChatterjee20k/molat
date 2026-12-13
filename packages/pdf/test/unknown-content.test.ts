@@ -21,7 +21,7 @@ describe("unknown content and extra fields", () => {
       const everything = [read.text, JSON.stringify(read.info), JSON.stringify(read.outline), JSON.stringify(read.figureAlts), latin1(bytes)].join("\n");
       expect(everything.includes(hiddenMarker), `seed ${seed}: an unknown attr or extra field was written`).toBe(false);
     }
-  }, 120_000);
+  });
 
   it("ticks a task checkbox for task items only, not for an unknown block's checked attr", async () => {
     const unknown = { id: "u1", type: "callout", attrs: { checked: true }, content: [text("other")] };

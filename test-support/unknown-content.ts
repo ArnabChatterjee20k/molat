@@ -27,13 +27,13 @@ export function seeded(seed: number): () => number {
 }
 
 // Names chosen to break writers that put a type name into markup: XML names, quotes, entities, and names of built-ins.
-const unknownBlockTypes = ["callout", "w:p", "a:t", "<x>", 'a"b', "a&b", "constructor", "toString", "my block", "-->", "]]>"];
+const unknownBlockTypes = ["callout", "w:p", "a:t", "<x>", 'a"b', "a&b", "constructor", "toString", "__proto__", "my block", "-->", "]]>"];
 const unknownMarkTypes = ["comment", "w:b", "<i>", "hasOwnProperty", 'q"t'];
 const unknownAtomTypes = ["emoji", "w:br", "<br/>", "valueOf", "&amp;"];
 const hostile = ["<", ">", "&", '"', "'", "<w:p/>", "]]>", "&amp;", "\t", "é"];
 
 const hiddenValues: readonly JsonValue[] = [hiddenMarker, { note: hiddenMarker }, [1, hiddenMarker], { deep: { deeper: [hiddenMarker] } }];
-const hiddenKeys = ["note", "w:val", "<k>", 'a"b', "constructor", "toString"];
+const hiddenKeys = ["note", "w:val", "<k>", 'a"b', "constructor", "toString", "__proto__"];
 
 /** An object with a key that comes from the hostile list, built so `constructor` is an own property. */
 function hiddenObject(random: () => number): { [key: string]: JsonValue } {
