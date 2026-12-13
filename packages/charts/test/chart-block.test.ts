@@ -1,7 +1,7 @@
 import { createEditor } from "@molat/engine";
 import type { Attrs, Block, Doc, Editor } from "@molat/engine";
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { chartBlock, MAX_INLINE_CSV_LENGTH, SAMPLE_CSV } from "../src/index.ts";
 import { monthlyCsv } from "./fixtures.ts";
 
@@ -169,8 +169,6 @@ describe("worst-case chart data", () => {
       }
     };
     run(); // warm-up
-    const start = performance.now();
-    run();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });
 });

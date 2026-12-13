@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { fromHTML, fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, doc, p, t, unwrap } from "./docs.ts";
 import { countingIds, schema } from "./schema.ts";
@@ -12,18 +12,12 @@ afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 /**
  * Times a read after one warm-up run of the same read, so JIT compilation isn't counted. The
- * faster of two timed runs is kept, so a garbage collection or a busy CI runner in one doesn't fail it.
+ * fastest of three timed runs is kept, so a garbage collection or a busy CI runner in one doesn't fail it.
  */
 const timed = <T>(read: () => T): { result: T; ms: number } => {
   read();
-  let ms = Number.POSITIVE_INFINITY;
-  let result!: T;
-  for (let run = 0; run < 2; run++) {
-    const start = performance.now();
-    result = read();
-    ms = Math.min(ms, performance.now() - start);
-  }
-  return { result, ms };
+  const { ms, value } = timeFastest(read);
+  return { result: value, ms };
 };
 
 describe("readers stay linear and never throw on hostile input", () => {

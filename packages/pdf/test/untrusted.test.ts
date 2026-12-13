@@ -3,7 +3,7 @@
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import type { Block, Inline } from "@molat/engine";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportPdf, maxImages, type SkippedImage } from "../src/index.ts";
 import { parseTrueType } from "../src/fonts/truetype.ts";
 import { decodeImage, fromDataUrl, imageWork, imageWorkPerImage, maxPngChunks, readImageHeader } from "../src/image.ts";
@@ -13,7 +13,7 @@ import { jpegBytes } from "./images.ts";
 import { doc, image, li, p, quote, text, ul } from "./kit.ts";
 import { pageContents } from "./read-pdf.ts";
 
-/** Runs once to warm up, then times a second run. Errors are returned, not thrown. */
+/** Runs once to warm up, then times the fastest of three runs. Errors are returned, not thrown. */
 async function timed<T>(run: () => Promise<T> | T): Promise<{ ms: number; result: T | unknown }> {
   const attempt = async () => {
     try {
@@ -23,9 +23,8 @@ async function timed<T>(run: () => Promise<T> | T): Promise<{ ms: number; result
     }
   };
   await attempt();
-  const start = performance.now();
-  const result = await attempt();
-  return { ms: performance.now() - start, result };
+  const { ms, value: result } = await timeFastestAsync(attempt);
+  return { ms, result };
 }
 
 const nestedQuotes = (levels: number): Block => {

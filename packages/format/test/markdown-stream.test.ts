@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { defaultSchemaSpec, validateDoc as validateAgainstSchema, defaultSchema } from "@molat/engine";
 import type { Block } from "@molat/engine";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { createMarkdownStreamReader, fromMarkdown } from "../src/index.ts";
 import { sampleAnswer } from "./stream-sample.ts";
 
@@ -148,7 +148,7 @@ describe("createMarkdownStreamReader", () => {
 describe("createMarkdownStreamReader on hostile input", () => {
   const budget = timeBudgetMs();
 
-  /** Pushes `text` in pieces of `size`; returns the code it failed with, or null. Runs once to warm up, then times a second run. */
+  /** Pushes `text` in pieces of `size`; returns the code it failed with, or null. Runs once to warm up, then times the fastest of three runs. */
   function timedFailure(text: string, size: number, maxBlocks?: number): { code: string | null; ms: number } {
     const run = (): string | null => {
       const reader = createMarkdownStreamReader(spec, maxBlocks === undefined ? {} : { maxBlocks });
@@ -160,9 +160,8 @@ describe("createMarkdownStreamReader on hostile input", () => {
       return end.ok ? null : end.error.code;
     };
     run();
-    const start = performance.now();
-    const code = run();
-    return { code, ms: performance.now() - start };
+    const { ms, value: code } = timeFastest(run);
+    return { code, ms };
   }
 
   test("an unclosed code fence of 500 KB fails with stream_too_large within budget", () => {

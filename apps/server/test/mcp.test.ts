@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { defineBlock, fail, MAX_NESTING, ok, type Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "@molat/sync";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
 import { createCollabServer, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import type { McpEdit } from "../src/mcp.ts";
@@ -433,9 +433,7 @@ describe("MCP limits", () => {
     };
     for (const [name, body] of Object.entries(bodies)) {
       await post(base, "d1", body); // warm-up
-      const start = performance.now();
-      const reply = await post(base, "d1", body);
-      const ms = performance.now() - start;
+      const { ms, value: reply } = await timeFastestAsync(() => post(base, "d1", body));
       expect(ms, name).toBeLessThan(timeBudgetMs());
       if (name === "too large") {
         expect(reply.status).toBe(413);

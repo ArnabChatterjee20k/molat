@@ -9,7 +9,7 @@ import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, createEntry, writePosition } from "../src/layout.ts";
 import { keyBetween } from "../src/order-key.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyOperations, canonicalDoc } from "./support/reference-applier.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
@@ -48,9 +48,8 @@ function levels(doc: Doc): number {
 
 function timed<T>(run: () => T): { result: T; ms: number } {
   run(); // warm-up
-  const start = performance.now();
-  const result = run();
-  return { result, ms: performance.now() - start };
+  const { ms, value: result } = timeFastest(run);
+  return { result, ms };
 }
 
 /**

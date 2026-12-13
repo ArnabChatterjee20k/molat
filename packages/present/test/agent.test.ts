@@ -1,6 +1,6 @@
 import { createSchema, createState, runAgentEdit, undo, type Actor, type Block, type Doc, type EditorState, type Result } from "@molat/engine";
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { planSlideUpdate, readSlide, slidesOutline, withSpeakerNotes } from "../src/index.ts";
 
 const agent: Actor = { kind: "agent", id: "deck-bot" };
@@ -197,12 +197,11 @@ describe("planSlideUpdate", () => {
 });
 
 describe("worst-case input", () => {
-  /** Runs once to warm up, then times a second run. */
+  /** Runs once to warm up, then times the fastest of three runs. */
   function timed<T>(run: () => T): { ms: number; result: T } {
     run();
-    const start = performance.now();
-    const result = run();
-    return { ms: performance.now() - start, result };
+    const { ms, value } = timeFastest(run);
+    return { ms, result: value };
   }
 
   it("outlines, reads and plans against 50,000 slides within the time budget", () => {

@@ -2,7 +2,7 @@
 // <molat-editor> with no controller: its own editor, from `doc`, `value` or nothing at all.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createEditor, createSchema, defaultSchemaSpec, type Doc, type Editor, type EditorChange } from "@molat/engine";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { countedController, docText, typeInto } from "../../../test-support/typing.ts";
 import { MAX_VALUE_LENGTH, REMEMBERED_REPORTS, type MolatEditor } from "../src/editor.ts";
 
@@ -239,11 +239,14 @@ describe("<molat-editor> with no controller", () => {
     const depth = 50_000; // about 2.1M characters, under MAX_VALUE_LENGTH
     const deep = `{"blocks":[${'{"id":"q","type":"blockquote","children":['.repeat(depth)}${"]}".repeat(depth)}]}`;
     element.value = deep; // warm-up
-    const start = performance.now();
-    element.value = deep.replace('"q"', '"r"');
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
-    expect(errors).toHaveLength(2);
-    expect(errors).toEqual(["too_deep", "too_deep"]);
+    // A different value each run, so none is skipped as unchanged.
+    const variants = ["r0", "r1", "r2"].map((id) => deep.replace('"q"', `"${id}"`));
+    let run = 0;
+    const { ms } = timeFastest(() => {
+      element.value = variants[run++]!;
+    });
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(errors).toEqual(["too_deep", "too_deep", "too_deep", "too_deep"]); // the warm-up plus three timed runs
   });
 
   it("loads a value attribute again with a schema set after it, while the document is unedited", () => {

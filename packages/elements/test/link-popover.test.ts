@@ -5,7 +5,7 @@ import { normalizeHref, type MolatLinkPopover } from "../src/index.ts";
 import { button, cleanup, mount, settle } from "./dom.ts";
 import { markAt } from "../src/doc-reading.ts";
 import { caret, createTestEditor, paragraph, range } from "./editor.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
 afterEach(cleanup);
 
@@ -78,9 +78,8 @@ describe("normalizeHref on hostile input", () => {
   test("a few hundred KB of worst case finishes within the time budget, and is refused", () => {
     const inputs = worstCases(300_000);
     for (const input of inputs) normalizeHref(input); // warm-up
-    const start = performance.now();
-    const results = inputs.map((input) => normalizeHref(input));
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const { ms, value: results } = timeFastest(() => inputs.map((input) => normalizeHref(input)));
+    expect(ms).toBeLessThan(timeBudgetMs());
     expect(results).toEqual(inputs.map(() => null));
   });
 
@@ -90,9 +89,10 @@ describe("normalizeHref on hostile input", () => {
     // dot-run case per round), so a regression fails here even with the cap in place.
     const inputs = worstCases(16_000);
     for (const input of inputs) normalizeHref(input);
-    const start = performance.now();
-    for (let round = 0; round < 20; round++) for (const input of inputs) normalizeHref(input);
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const { ms } = timeFastest(() => {
+      for (let round = 0; round < 20; round++) for (const input of inputs) normalizeHref(input);
+    });
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   test("a long address under the cap is kept; one over it is refused", () => {
