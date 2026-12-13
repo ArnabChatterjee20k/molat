@@ -111,21 +111,36 @@ tag: `<mark data-attrs='{"color":"#ff0"}'>`.
 The text inside is the `label` attr when there is one (so the line still reads well) and is ignored
 when reading.
 
-**Blocks** Markdown can't express (unknown types, attrs beyond the table above, shapes such as a
-table cell with two paragraphs):
+**`extra`** (fields from a newer client, kept and never interpreted): `data-extra='{"k":"v"}'` on a
+mark's or atom's tag; a text run with `extra` is wrapped in `<span data-extra='…'>` inside its marks.
+
+**Blocks** Markdown can't express (unknown types, attrs beyond the table above, `extra`, shapes
+such as a table cell with two paragraphs):
 
 ```md
 <!-- block:callout b:c1 {"tone":"info"} -->
-Text of a text block, or the children of a container, in Molat Markdown.
+The children of a container, in Molat Markdown.
 <!-- /block:callout -->
+
+<!-- block:aside text b:a1 {"tone":"info"} extra:{"rev":2} -->
+The content of a text block.
+<!-- /block:aside -->
 
 <!-- block:embed b:e1 {"url":"https://…"} /-->
 ```
 
-The opening comment holds the type (`A-Z a-z 0-9 _ . : -`), the id path and the attrs as JSON
-(`>` written as `\u003e`; in `data-attrs`, `&` and `'` are HTML entities). A text block whose
-content is plain multi-line text (code, math) puts it in a fence between the comments, so its
-newlines stay newlines. Atom blocks use the self-closing form.
+The opening comment holds, in this order: the type, `text` for a text block, the id path, the attrs
+as JSON and `extra:` with the block's `extra` as JSON. The type is written bare when it uses only
+`A-Z a-z 0-9 _ . : -`, and as a JSON string otherwise (`<!-- block:"my block" -->`). In the JSON,
+`>` is written as `\u003e` so nothing in it can end the comment; in `data-attrs` and `data-extra`,
+`&` and `'` are HTML entities. A text block whose content is plain multi-line text (code, math)
+puts it in a fence between the comments, so its newlines stay newlines. Atom blocks use the
+self-closing form. A list or table with an item, row or cell Markdown can't express is written
+whole in this syntax.
+
+`text` tells a reader that doesn't know the type what the block holds: with it, the block has
+content; without it, children; self-closing, neither. For a type the schema knows, the schema
+decides.
 
 An opener pairs with the nearest following close of the same type that no inner opener has
 claimed, as brackets do. An opener with no close reads as the self-closing form: it never takes
@@ -136,21 +151,52 @@ plus `&#32;` for a leading or trailing space.
 
 ## 5. Schema
 
-Reading takes the schema and returns a document valid for it:
-- attrs not declared by the schema are dropped; attrs equal to their default are omitted;
-- marks and atoms the schema or the block doesn't allow are dropped;
-- a text block type the schema lacks becomes the default block; a container the schema lacks is
-  replaced by its children; an atom block the schema lacks is dropped;
+Reading takes the schema and returns a document the engine loads for it. Names the schema doesn't
+know (block, mark and atom types, attrs, from a newer client or a plugin this one lacks) are kept as
+they are, as the engine keeps them, and so is `extra`; a client without a feature never deletes it.
+For the names it knows:
+- attrs equal to their default are omitted; invalid values are dropped;
+- marks and atoms the block doesn't allow are dropped;
+- a block of unknown type keeps the shape it was written in (see §4 and §6) and may sit anywhere,
+  directly in a list, a table or a row included; what is inside it is read the same way;
 - a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
   works, or replaced by its own children;
 - an empty container gets an empty default block when it allows one, and is dropped otherwise;
-- the marks on a run are ordered as the schema lists mark types.
+- the marks on a run are ordered as the schema lists mark types, then marks of unknown types.
+
+JSON needs no reader: `validateDoc(doc, schema)` checks a document from an agent or a store and
+returns it unchanged, by the rules the engine loads a document with. It reports problems with known
+names (types where their parent can't hold them, invalid attrs, required attrs that are missing (an
+attr without a default; only an own property counts), wrong shapes), attrs and `extra` that are not
+JSON or pass the engine's limits (§8), an empty document (`empty_doc`), a known container with no
+children (`empty_container`), blocks nested deeper than the engine's 100 levels, and a document whose
+objects and arrays nest deeper than the engine's whole-document limit, fields it doesn't define
+included (both `too_deep`). Inside a block of unknown type it checks only the shape, as the engine
+does. So a document it returns ok for is one the engine loads.
+
+A few things are problems here although the engine loads them: a URL whose scheme is not allowed
+(`unsafe_url`, §7), the same mark twice on a run (`duplicate_mark`), an empty text run
+(`empty_text`) and block attrs that are `null`, `[]`, `0`, `""` or `false` (`invalid_attrs`); the
+engine drops the empty runs, and the empty or falsy attrs, as it normalizes a document on load. A
+document with a list that has a hole (a missing item) is refused, as in the engine (`has_hole`, at
+the root). Attrs and `extra` past the engine's limits report only the first offending attr per node,
+as the engine does, and no validator problems are reported for that node until it is fixed. The check takes time linear in the document.
 
 ## 6. HTML
 
 `toHTML(doc)` writes semantic HTML (`p`, `h1`-`h6`, `ul`/`ol`/`li`, `pre><code`, `table`, …) with
-`data-block-id` on every block, the same tag marks as §3, `data-attrs` for attrs HTML has no
-attribute for, and `data-type` for block types with no element.
+`data-block-id` on every block, the same tag marks and atoms as §3, `data-attrs` for attrs HTML has
+no attribute for, `data-extra` for `extra` (on blocks too), and `data-type` for block types with no
+element. A block type with no element is written as the element its parent holds, so HTML parsers
+keep it in place: `<li data-type>` in a list, `<tr data-type>` in a table, `<td data-type>` in a row.
+Elsewhere it is a `<p data-type>` when it is a text block and a `<div data-type>` otherwise. Its
+shape is in the markup: a text block written as anything but `<p>` has `data-text`; an empty element
+is an atom block, unless it has `data-container` (a container with no children). Types are any
+string, `""` included, and so are mark (`data-mark`) and atom (`data-atom`) types.
+
+A `data-type` the schema doesn't know is kept as an unknown block only on an element with
+`data-block-id`, as `toHTML` writes it. Other editors use `data-type` for their own names, so
+elsewhere it is ignored and the element is read by its tag.
 
 `fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
 and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
@@ -195,6 +241,11 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 | `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included) |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |
+
+**JSON in the input** (`data-attrs`, `data-extra`, the fallback comment) is used only when it is a
+JSON object within the engine's limits for attrs (64 levels, 10,000 values); otherwise it is left
+out and the block, mark or atom is read without it. The fallback comment's JSON is found by matching
+brackets outside strings, in one pass, and nesting past that limit is never parsed.
 
 `validateDoc` reports a `too_deep` problem at the block where it stops checking.
 
