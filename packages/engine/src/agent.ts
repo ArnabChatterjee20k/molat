@@ -10,7 +10,6 @@ import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
 import { runOperation, startRun } from "./apply-operation.ts";
-import type { OperationRun } from "./apply-operation.ts";
 import { quotedId } from "./quoted-id.ts";
 import { applyTransaction, checkExpectedBlocks } from "./state.ts";
 import type { EditorState } from "./state.ts";
@@ -365,39 +364,37 @@ function createdBy(op: Record<string, unknown>, into: Set<string>): void {
  * The keys a list of ops needs in `expectedBlocks`, leaving out blocks created by earlier ops of the list.
  * A container's hash covers its child ids, not their content, so every block the ops remove (found by
  * running them on a scratch copy) needs its own hash, including blocks moved into a removed block.
+ * `failure` is the first op that cannot apply to the document, with `details.opIndex`; the keys stop there.
  */
-function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<unknown[]> {
+function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<{ readonly keys: unknown[]; readonly failure?: Result }> {
   const created = new Set<string>();
   const removed = new Set<string>();
   const keys: unknown[] = [];
-  let run: OperationRun | undefined = startRun(state.doc, state.schema);
-  for (const op of ops) {
+  const run = startRun(state.doc, state.schema);
+  for (let index = 0; index < ops.length; index++) {
+    const op = ops[index];
     if (!isPlainObject(op)) {
-      run = undefined;
-      continue;
+      return ok({ keys, failure: invalidRequest(`Operation ${index} must be an object.`, "See the Operation type.", { opIndex: index }) });
     }
     for (const key of addressedBy(op)) if (typeof key !== "string" || !created.has(key)) keys.push(key);
-    if (run) {
-      // An op that fails here fails again when the edit is applied, which reports it.
-      const applied = runOperation(run, op as unknown as Operation);
-      if (!applied.ok) run = undefined;
-      else if (applied.value.removedIds) {
-        for (const id of applied.value.removedIds) {
-          if (created.has(id) || removed.has(id)) continue;
-          removed.add(id);
-          keys.push(id);
-        }
-        if (removed.size > agentLimits.expectedBlocks) return tooLargeInside();
+    const applied = runOperation(run, op as unknown as Operation);
+    if (!applied.ok) return ok({ keys, failure: { ok: false, error: { ...applied.error, details: { ...applied.error.details, opIndex: index } } } });
+    if (applied.value.removedIds) {
+      for (const id of applied.value.removedIds) {
+        if (created.has(id) || removed.has(id)) continue;
+        removed.add(id);
+        keys.push(id);
       }
+      if (removed.size > agentLimits.expectedBlocks) return tooLargeInside();
     }
     createdBy(op, created);
   }
-  return ok(keys);
+  return ok({ keys });
 }
 
 function tooLargeInside() {
   const max = agentLimits.expectedBlocks;
-  return fail("too_large", `The blocks inside the removed block, with it, need more than ${max} hashes.`, `Remove fewer blocks in one edit: at most ${max} including everything inside them.`, { field: "blocks inside the removed block", max });
+  return fail("too_large", `The blocks this patch removes, with everything inside them, need more than ${max} hashes.`, `Remove fewer blocks in one edit: at most ${max} including everything inside them.`, { field: "removed blocks", max });
 }
 
 /** Fails with `expected_blocks_missing` when the edit needs a hash the caller did not give. */
@@ -511,7 +508,7 @@ function planReplace(doc: Doc, request: Record<string, unknown>): Result<Operati
 /**
  * Checks an agent's edit and turns it into the transaction to apply (with `expectedBlocks`), without
  * applying it. Fails with `invalid_request`, `too_large`, `too_deep`, `expected_blocks_missing` or
- * `version_conflict` before building anything; op-level errors appear when the transaction is applied.
+ * `version_conflict` before building anything; an op that cannot apply to this document fails the plan with its error and `details.opIndex`.
  */
 export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Record<string, unknown>>, actor: Actor): Result<Transaction> {
   const checked = checkRequest(edit, "edit");
@@ -526,10 +523,12 @@ export function planAgentEdit(state: EditorState, edit: AgentEdit | Readonly<Rec
     if (request.ops.length > agentLimits.patchOps) return tooLarge("ops", agentLimits.patchOps);
     const needed = keysNeededBy(state, request.ops);
     if (!needed.ok) return needed;
-    const covered = requireHashes(needed.value, expected.value);
+    const covered = requireHashes(needed.value.keys, expected.value);
     if (!covered.ok) return covered;
     const current = checkExpectedBlocks(state.doc, expected.value);
     if (!current.ok) return current;
+    // A plan is held and applied later: every op must apply to this document, or a removal could go unpinned.
+    if (needed.value.failure) return needed.value.failure as Result<Transaction>;
     ops = request.ops as readonly Operation[];
   } else if (request.kind === "insert" || request.kind === "replace") {
     // Coverage first, then hashes, so a stale anchor reports version_conflict rather than block_not_found.

@@ -456,13 +456,13 @@ describe("patch: removing a container that took blocks in earlier in the same pa
     expect((error.details as { blockIds: string[] }).blockIds.sort()).toEqual(["bp", "li1", "li2", "list", "lp1", "lp2"]);
   });
 
-  it("fails with too_large, naming the inside of the block, when the block and what is inside it need more hashes than expectedBlocks may hold", () => {
+  it("fails with too_large, naming the removed blocks, when the block and what is inside it need more hashes than expectedBlocks may hold", () => {
     const children: Block[] = [];
     for (let i = 0; i < agentLimits.expectedBlocks; i++) children.push({ id: `c${i}`, type: "paragraph", content: [{ text: "x" }] });
     const state = stateOf({ blocks: [{ id: "big", type: "blockquote", children }] });
     const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [{ type: "remove_block", blockId: "big" }], expectedBlocks: { big: hashOf(state, "big") } }, agent));
     expect(error.code).toBe("too_large");
-    expect(error.message).toContain("inside the removed block");
+    expect(error.message).toContain("this patch removes");
   });
 });
 
