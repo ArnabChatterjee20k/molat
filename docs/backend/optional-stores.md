@@ -4,15 +4,18 @@ Each one is its own small contract. Add only the ones you need; the editor hides
 
 ## CommentStore (experimental)
 
-Comment threads anchored to text. **Experimental:** the final comment model is settled in the review and comments work (issue #31), so these types may change.
+Comment threads. **Experimental:** the final comment model is settled in the review and comments work (issue #31), so these types may change.
+
+A thread is anchored by its id: the text it is about carries a `comment` mark `{ thread }` in the document, so the anchor moves with the text through edits, splits, merges, sync and undo. The store never sees editor positions. `CommentAnchor` is what the store keeps to show a thread whose text is gone (a *detached* thread): the words it was started on, and the block it started in.
 
 ```ts
-interface CommentAnchor { blockId: BlockId; from: string; to: string }
+interface CommentAnchor { quote: string; blockId: BlockId }
 interface Comment { id: string; author: Actor; body: string; createdAt: number }
 interface CommentThread { id: string; documentId: string; anchor: CommentAnchor; comments: readonly Comment[]; isResolved: boolean }
 
 interface CommentStore {
   list(documentId: string): Promise<readonly CommentThread[]>;
+  get(threadId: string): Promise<CommentThread | null>;
   create(documentId: string, anchor: CommentAnchor, body: string): Promise<CommentThread>;
   reply(threadId: string, body: string): Promise<Comment>;
   resolve(threadId: string, isResolved: boolean): Promise<void>;
@@ -22,12 +25,52 @@ interface CommentStore {
 
 Rules:
 
-- `from` and `to` are made by the editor, as positions that follow edits. Store them as given; never interpret them.
-- `create` and `reply` resolve once stored. Ids are made by the backend.
+- `create` and `reply` resolve once stored. Ids are made by the backend, and a thread id matches `isAnchorId` (1 to 64 of `A-Z a-z 0-9 _ -`), because the `comment` mark carries it.
+- **A missing thread is "no thread".** An anchor in the document can outlive its thread (for example, undo of a deletion after the thread was removed), so `get` of an id with no thread resolves with `null`, never an error. Look ids up in a `Map` (or `Object.create(null)`), so an id such as `constructor` or `__proto__` finds nothing. `reply` and `resolve` on a missing thread reject with `not-found`.
+- `anchor.quote` and `anchor.blockId` are stored as given. The quote is plain text; the editor cuts a longer selection down to the cap before it creates a thread.
 - `author` is set by the backend from its own check of the credentials, where it has one.
-- `createdAt` comes from the backend's clock.
+- `createdAt` comes from the backend's clock. Comments are listed oldest first.
 - `body` is plain text. The editor never renders it as HTML.
-- Errors: `forbidden` when this identity may not comment, and `not-found` for an unknown thread.
+- Strings are capped, because agents write comments: `body` at 10000 and `anchor.quote` at 1000 UTF-16 code units (what `String.length` counts). Over a cap, reject with `too-large` and store nothing. An empty `body` is `invalid`.
+- Errors: `forbidden` when this identity may not comment, `unauthorized` without valid credentials, `not-found` for `reply` and `resolve` on an unknown thread.
+
+## SuggestionDetailsStore (experimental)
+
+What a suggestion carries beyond the change itself, keyed by suggestion id. The suggested words and who suggested them are in the document (the `insertion` and `deletion` marks carry `{ suggestion, author }`), so the document alone still says what changes. The store holds the rest, which keeps every text run small. The Molat Writer demo and agent suggestions (issues #343 and #29) use it. **Experimental**, like `CommentStore`.
+
+```ts
+interface SuggestionDetails { suggestion: string; reason?: string; alternatives: readonly string[]; skill?: string; createdAt: number }
+interface SuggestionDetailsInput { reason?: string; alternatives?: readonly string[]; skill?: string }
+
+interface SuggestionDetailsStore {
+  put(documentId: string, suggestionId: string, details: SuggestionDetailsInput): Promise<SuggestionDetails>;
+  get(documentId: string, suggestionId: string): Promise<SuggestionDetails | null>;
+  list(documentId: string): Promise<readonly SuggestionDetails[]>;
+}
+```
+
+Provide it as `Backend.suggestionDetails`. The editor shows a suggestion without details when the store is missing, and when `get` returns `null`.
+
+Rules:
+
+- Details belong to one document: the same suggestion id in two documents is two records.
+- `put` replaces any earlier details for the id (a field left out is cleared) and sets `createdAt` from the backend's clock. It needs the same access as `CommentStore.create`: a reader gets `forbidden`.
+- **No details is not an error.** `get` resolves with `null` for a suggestion that has none, including an id such as `constructor` or `__proto__` (look ids up in a `Map` or `Object.create(null)`).
+- A suggestion id that doesn't match `isAnchorId` is `invalid`.
+- Everything is capped, because agents write it: `reason` at 2000, `skill` at 128, at most 8 `alternatives` of at most 1000 UTF-16 code units each. Over a cap, reject with `too-large` and store nothing.
+- All text is plain. The editor never renders it as HTML. `author` is not stored here: it is in the document's marks.
+- Errors: `forbidden`, `unauthorized`, `invalid`, `too-large`.
+
+### Limits
+
+| Name | Value | Meaning |
+|---|---|---|
+| `commentLimits.maxBodyChars` | 10000 | Largest comment body. |
+| `commentLimits.maxQuoteChars` | 1000 | Largest `CommentAnchor.quote`. |
+| `suggestionDetailsLimits.maxReasonChars` | 2000 | Largest `reason`. |
+| `suggestionDetailsLimits.maxAlternatives` | 8 | Most `alternatives`. |
+| `suggestionDetailsLimits.maxAlternativeChars` | 1000 | Largest single alternative. |
+| `suggestionDetailsLimits.maxSkillChars` | 128 | Largest `skill`. |
 
 ## AssetStore
 

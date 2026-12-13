@@ -15,7 +15,7 @@ const backend: Backend = {
   documents,                                  // optional: load and save whole documents (JSON)
   updates: (documentId) => openUpdates(documentId),    // optional: realtime collaboration
   presence: (documentId) => openPresence(documentId),  // optional: who's here, and their cursors
-  // comments, assets, unfurl, ai: optional too
+  // comments, suggestionDetails, assets, unfurl, ai: optional too
 };
 ```
 
@@ -26,7 +26,7 @@ const backend: Backend = {
 | Local only, no server | `identity` | Nothing. @molat/offline keeps the document in the browser. |
 | Save and load, no realtime | `identity`, `documents` | Stores one JSON document per id, with a version for conflicts. A REST endpoint, a database row or a file is enough. |
 | Realtime collaboration | `identity`, `updates`, `presence` | Stores and relays opaque bytes, and broadcasts small JSON presence states. No CRDT code on the server: clients merge. |
-| Comments, uploads, link previews, AI | `comments`, `assets`, `unfurl`, `ai` | Each is its own small contract; add the ones you need. |
+| Comments, suggestion details, uploads, link previews, AI | `comments`, `suggestionDetails`, `assets`, `unfurl`, `ai` | Each is its own small contract; add the ones you need. |
 
 When `updates` is present, the editor loads and saves content through it, and `documents` is not used for content.
 
@@ -36,7 +36,7 @@ When `updates` is present, the editor loads and saves content through it, and `d
 - [DocumentStore](document-store.md): load and save whole documents as JSON.
 - [UpdateChannel](update-channel.md): realtime updates as opaque bytes, with "saved" acknowledgements and catch-up.
 - [PresenceChannel](presence-channel.md): plain JSON presence with timeouts.
-- [Optional stores](optional-stores.md): comments (experimental), assets, link previews, AI.
+- [Optional stores](optional-stores.md): comments and suggestion details (experimental), assets, link previews, AI.
 - [Errors](errors.md): the error kinds the editor understands, and what it does on each.
 
 The TypeScript doc comments in `packages/backend/src` say the same as these pages. If they ever disagree, that's a bug: report it.
