@@ -3,7 +3,7 @@ import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
-import { isSafePeerUpdate, jsonLimits } from "@molat/sync";
+import { isSafePeerUpdate, jsonLimits, pendingBytesOf } from "@molat/sync";
 import { canEdit, type Authorization } from "./auth.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
@@ -371,7 +371,16 @@ export class Room {
       // Unsafe on its own (too deep, too big, not JSON): resending won't help, so the close is final (4400).
       // Unsafe only for this document's state (more waiting than the cap, a delete for clocks that don't exist):
       // the client resyncs (4510) and sends again.
-      if (isSafePeerUpdate(update, { maxBytes: Number.POSITIVE_INFINITY })) this.refuse(peer, "unsafe-update", closeCode.outOfSync, "update out of sync");
+      if (isSafePeerUpdate(update, { maxBytes: Number.POSITIVE_INFINITY })) {
+        logEvent("warn", "update.out-of-sync", {
+          documentId: this.documentId,
+          actor: peer.authorization.actor,
+          updateBytes: update.byteLength,
+          pendingBytes: pendingBytesOf(this.doc),
+          maxPendingBytes,
+        });
+        this.refuse(peer, "unsafe-update", closeCode.outOfSync, "update out of sync");
+      }
       else this.refuse(peer, "unsafe-update", closeCode.malformedMessage);
       return;
     }

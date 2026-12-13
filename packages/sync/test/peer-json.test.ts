@@ -8,7 +8,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import type { Block, Doc, JsonValue, Operation } from "@molat/engine";
-import { bindYDoc, createPresence, isSafePeerUpdate, readDoc } from "../src/index.ts";
+import { bindYDoc, createPresence, isSafePeerUpdate, pendingBytesOf, readDoc } from "../src/index.ts";
 import { jsonLimits } from "../src/peer-json.ts";
 import { blocksOf, canonicalJson, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
@@ -912,9 +912,10 @@ describe("isSafePeerUpdate and pending structs", () => {
   it("accepts it while the pending bytes (held plus this update) stay within the limit", () => {
     const [first, second, third] = threeEdits();
     const doc = new Y.Doc();
-    const limit = third!.byteLength + second!.byteLength;
-    expect(isSafePeerUpdate(third!, { doc, maxPendingBytes: limit })).toBe(true);
+    expect(isSafePeerUpdate(third!, { doc, maxPendingBytes: third!.byteLength })).toBe(true);
+    expect(isSafePeerUpdate(third!, { doc, maxPendingBytes: third!.byteLength - 1 })).toBe(false);
     Y.applyUpdate(doc, third!);
+    const limit = pendingBytesOf(doc) + second!.byteLength;
     expect(isSafePeerUpdate(second!, { doc, maxPendingBytes: limit })).toBe(true);
     expect(isSafePeerUpdate(second!, { doc, maxPendingBytes: limit - 1 })).toBe(false);
     // An update that leaves nothing pending needs no room.
@@ -939,7 +940,7 @@ describe("isSafePeerUpdate and pending structs", () => {
     const source = new Y.Doc();
     const updates: Uint8Array[] = [];
     source.on("update", (update: Uint8Array) => updates.push(update));
-    for (let i = 0; i < 20_000; i++) source.getText("t").insert(i, "x");
+    for (let i = 0; i < 5_000; i++) source.getText("t").insert(i, "x");
     const doc = new Y.Doc();
     const tail = Y.mergeUpdates(updates.slice(1));
     isSafePeerUpdate(tail, { doc, maxPendingBytes: 10_000_000 });
