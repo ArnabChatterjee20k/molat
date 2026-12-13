@@ -53,8 +53,11 @@ export function everything(): Doc {
 /** Drops ids, to compare documents read from Markdown written without ids. */
 export function withoutIds(value: Doc): unknown {
   const strip = (b: Block): unknown => {
-    const { id: _id, children, ...rest } = b;
-    return children ? { ...rest, children: children.map(strip) } : rest;
+    const { id: _id, children, attrs, ...rest } = b;
+    // A cell's column is the id of a column, so it goes with the ids.
+    const { column: _column, ...otherAttrs } = attrs ?? {};
+    const kept = attrs ? (Object.keys(otherAttrs).length ? { attrs: otherAttrs } : {}) : {};
+    return children ? { ...rest, ...kept, children: children.map(strip) } : { ...rest, ...kept };
   };
   return value.blocks.map(strip);
 }

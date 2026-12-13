@@ -410,7 +410,8 @@ describe("worst-case tables read within budget", () => {
   });
 
   test("Markdown rows past the cell limit are too_large", () => {
-    const markdown = `|a|a|\n|-|-|\n${"|a|a|\n".repeat(10_000)}`;
+    // 101 rows of 200 cells.
+    const markdown = `${"|a".repeat(200)}|\n${"|-".repeat(200)}|\n${`${"|a".repeat(200)}|\n`.repeat(100)}`;
     const { result, ms } = timed(() => fromMarkdown(markdown, spec, { maxLength: 1_000_000 }));
     expect(ms).toBeLessThan(budget);
     expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
