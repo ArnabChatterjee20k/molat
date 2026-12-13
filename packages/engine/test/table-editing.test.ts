@@ -1,0 +1,159 @@
+import { describe, expect, it } from "vitest";
+import { createState, findBlock, runCommand, validateDoc } from "../src/index.ts";
+import type { Actor, Block, Doc, EditorState, Point, Selection } from "../src/index.ts";
+import { anchoredTable, docWith, expectWellFormed, layout } from "./table-doc.ts";
+
+const user: Actor = { kind: "user", id: "u1" };
+
+const at = (blockId: string, offset: number): Point => ({ blockId, offset });
+const caretAt = (point: Point): Selection => ({ kind: "text", anchor: point, head: point });
+
+function stateOf(doc: Doc, selection: Selection): EditorState {
+  return createState({ doc, selection });
+}
+
+function run(state: EditorState, command: string, args?: Record<string, unknown>): EditorState {
+  const result = runCommand(state, command, args, user);
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  const valid = validateDoc(result.value.state.doc, result.value.state.schema);
+  if (!valid.ok) throw new Error(valid.error.message);
+  const table = findBlock(result.value.state.doc, "t");
+  if (table) expectWellFormed(table);
+  return result.value.state;
+}
+
+function refused(state: EditorState, command: string, args?: Record<string, unknown>): string | undefined {
+  const result = runCommand(state, command, args, user);
+  return result.ok ? undefined : result.error.code;
+}
+
+function textOf(doc: Doc, id: string): string | undefined {
+  return findBlock(doc, id)?.content?.map((inline) => ("text" in inline ? inline.text : "")).join("");
+}
+
+/** A doc: "above", a 2 × 2 table of cells ab, cd / ef, gh, "below". Paragraph ids are p<label>. */
+function grid(above = "above", below = "below"): Doc {
+  const doc = docWith(anchoredTable([["ab", "cd"], ["ef", "gh"]]));
+  return {
+    blocks: [
+      { id: "above", type: "paragraph", content: above ? [{ text: above }] : [] },
+      doc.blocks[1]!,
+      { id: "below", type: "paragraph", content: below ? [{ text: below }] : [] },
+    ],
+  };
+}
+
+function head(state: EditorState): Point {
+  if (state.selection.kind !== "text") throw new Error("expected a text selection");
+  return state.selection.head;
+}
+
+describe("joins stop at cell boundaries", () => {
+  it("Delete at the end of a cell and Backspace at the start of one do nothing", () => {
+    expect(refused(stateOf(grid(), caretAt(at("pab", 2))), "deleteForward")).toBe("command_not_applicable");
+    expect(refused(stateOf(grid(), caretAt(at("pcd", 0))), "deleteBackward")).toBe("command_not_applicable");
+    expect(refused(stateOf(grid(), caretAt(at("pgh", 2))), "joinForward")).toBe("command_not_applicable");
+    expect(refused(stateOf(grid(), caretAt(at("pab", 0))), "joinBackward")).toBe("command_not_applicable");
+  });
+
+  it("still join blocks inside one cell", () => {
+    const doc = grid();
+    const table = doc.blocks[1]!;
+    const row = table.children![2]!;
+    const cell = row.children![0]!;
+    const twoParagraphs: Block = { ...cell, children: [...cell.children!, { id: "more", type: "paragraph", content: [{ text: "zz" }] }] };
+    const withTwo: Doc = { blocks: [doc.blocks[0]!, { ...table, children: [...table.children!.slice(0, 2), { ...row, children: [twoParagraphs, row.children![1]!] }, table.children![3]!] }, doc.blocks[2]!] };
+    const state = run(stateOf(withTwo, caretAt(at("more", 0))), "deleteBackward");
+    expect(textOf(state.doc, "pab")).toBe("abzz");
+  });
+
+  it("Backspace in an empty paragraph after a table removes it and goes to the last cell; with text it does nothing", () => {
+    const state = run(stateOf(grid("above", ""), caretAt(at("below", 0))), "deleteBackward");
+    expect(findBlock(state.doc, "below")).toBeUndefined();
+    expect(head(state)).toEqual(at("pgh", 2));
+    expect(refused(stateOf(grid(), caretAt(at("below", 0))), "deleteBackward")).toBe("command_not_applicable");
+  });
+
+  it("Delete in an empty paragraph before a table removes it and goes to the first cell; with text it does nothing", () => {
+    const state = run(stateOf(grid("", "below"), caretAt(at("above", 0))), "deleteForward");
+    expect(findBlock(state.doc, "above")).toBeUndefined();
+    expect(head(state)).toEqual(at("pab", 0));
+    expect(refused(stateOf(grid(), caretAt(at("above", 5))), "deleteForward")).toBe("command_not_applicable");
+  });
+
+  it("Delete at the end of a caption doesn't remove a column", () => {
+    const doc = grid();
+    const table = doc.blocks[1]!;
+    const captioned: Doc = { blocks: [doc.blocks[0]!, { ...table, children: [{ id: "cap", type: "table_caption", content: [{ text: "Sales" }] }, ...table.children!] }, doc.blocks[2]!] };
+    expect(refused(stateOf(captioned, caretAt(at("cap", 5))), "deleteForward")).toBe("command_not_applicable");
+    expect(refused(stateOf(captioned, caretAt(at("cap", 0))), "deleteBackward")).toBe("command_not_applicable");
+  });
+});
+
+describe("range deletes across cells clear content and keep cells", () => {
+  const range = (anchor: Point, focus: Point): Selection => ({ kind: "text", anchor, head: focus });
+
+  it("between two cells", () => {
+    const state = run(stateOf(grid(), range(at("pab", 1), at("pgh", 1))), "deleteBackward");
+    expect(layout(state.doc)).toEqual(["a .", ". h"]);
+    expect(head(state)).toEqual(at("pab", 1));
+  });
+
+  it("from before the table into a cell, and from a cell to after it", () => {
+    const into = run(stateOf(grid(), range(at("above", 2), at("pcd", 1))), "deleteBackward");
+    expect(textOf(into.doc, "above")).toBe("ab");
+    expect(layout(into.doc)).toEqual([". d", "ef gh"]);
+    const out = run(stateOf(grid(), range(at("pef", 1), at("below", 2))), "insertText", { text: "X" });
+    expect(layout(out.doc)).toEqual(["ab cd", "eX ."]);
+    expect(textOf(out.doc, "below")).toBe("low");
+  });
+
+  it("over a whole table removes it and joins the ends, as before", () => {
+    const state = run(stateOf(grid(), range(at("above", 2), at("below", 2))), "deleteBackward");
+    expect(findBlock(state.doc, "t")).toBeUndefined();
+    expect(textOf(state.doc, "above")).toBe("ablow");
+  });
+
+  it("a blocks selection of cells or rows empties them", () => {
+    const cells = run(stateOf(grid(), { kind: "blocks", blockIds: ["ab", "gh"] }), "deleteSelection");
+    expect(layout(cells.doc)).toEqual([". cd", "ef ."]);
+    const row = run(stateOf(grid(), { kind: "blocks", blockIds: ["tr1"] }), "deleteBackward");
+    expect(layout(row.doc)).toEqual(["ab cd", ". ."]);
+    const column = run(stateOf(grid(), { kind: "blocks", blockIds: ["c0", "cd"] }), "deleteSelection");
+    expect(layout(column.doc)).toEqual(["ab .", "ef gh"]);
+  });
+});
+
+describe("other text commands keep the table", () => {
+  it("select all in a cell selects the cell, then the document", () => {
+    const once = run(stateOf(grid(), caretAt(at("pcd", 1))), "selectAll");
+    expect(once.selection).toEqual({ kind: "text", anchor: at("pcd", 0), head: at("pcd", 2) });
+    const twice = run(once, "selectAll");
+    expect(twice.selection).toEqual({ kind: "text", anchor: at("above", 0), head: at("below", 5) });
+  });
+
+  it("Enter in a caption does nothing, and pasted lines join with spaces", () => {
+    const doc = grid();
+    const table = doc.blocks[1]!;
+    const captioned: Doc = { blocks: [doc.blocks[0]!, { ...table, children: [{ id: "cap", type: "table_caption", content: [{ text: "Sales" }] }, ...table.children!] }, doc.blocks[2]!] };
+    expect(refused(stateOf(captioned, caretAt(at("cap", 5))), "splitBlock")).toBe("command_not_applicable");
+    const pasted = run(stateOf(captioned, caretAt(at("cap", 5))), "insertText", { text: " 2026\nQ1" });
+    expect(textOf(pasted.doc, "cap")).toBe("Sales 2026 Q1");
+  });
+
+  it("block type changes leave the caption alone and can't make one", () => {
+    const doc = grid();
+    const table = doc.blocks[1]!;
+    const captioned: Doc = { blocks: [doc.blocks[0]!, { ...table, children: [{ id: "cap", type: "table_caption", content: [{ text: "Sales" }] }, ...table.children!] }, doc.blocks[2]!] };
+    const state = run(stateOf(captioned, { kind: "text", anchor: at("cap", 0), head: at("pab", 1) }), "setBlockType", { type: "heading", attrs: { level: 2 } });
+    expect(findBlock(state.doc, "cap")!.type).toBe("table_caption");
+    expect(findBlock(state.doc, "pab")!.type).toBe("heading");
+    expect(refused(stateOf(grid(), caretAt(at("above", 0))), "setBlockType", { type: "table_caption" })).toBe("invalid_arguments");
+  });
+
+  it("toggling a list across cells makes one list per cell", () => {
+    const state = run(stateOf(grid(), { kind: "text", anchor: at("pab", 0), head: at("pcd", 1) }), "toggleList", { type: "bullet_list" });
+    expect(findBlock(state.doc, "ab")!.children!.map((b) => b.type)).toEqual(["bullet_list"]);
+    expect(findBlock(state.doc, "cd")!.children!.map((b) => b.type)).toEqual(["bullet_list"]);
+  });
+});
