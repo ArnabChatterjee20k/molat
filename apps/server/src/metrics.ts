@@ -7,6 +7,12 @@ export interface Metrics {
   snapshotsWritten: number;
   connectionsRefused: number;
   messagesRejected: Map<string, number>;
+  /** Times each limit closed a client: document-size, messages, bytes, connections-per-actor. */
+  limitsHit: Map<string, number>;
+  /** Full encodes of a document near its size limit, to replace the tracked size with an exact one. */
+  documentMeasures: number;
+  /** Sync step 2 replies encoded from a document (the rest come from a room's cache). */
+  syncReplyEncodes: number;
   /** Connections that sent their token as ?token=, which is deprecated. */
   queryTokenConnections: number;
   /** Open connections closed because re-authorization refused them. */
@@ -24,6 +30,9 @@ export function createMetrics(): Metrics {
     snapshotsWritten: 0,
     connectionsRefused: 0,
     messagesRejected: new Map(),
+    limitsHit: new Map(),
+    documentMeasures: 0,
+    syncReplyEncodes: 0,
     queryTokenConnections: 0,
     authorizationsRevoked: 0,
     reauthorizeFailures: 0,
@@ -32,6 +41,10 @@ export function createMetrics(): Metrics {
 
 export function countRejection(metrics: Metrics, reason: string): void {
   metrics.messagesRejected.set(reason, (metrics.messagesRejected.get(reason) ?? 0) + 1);
+}
+
+export function countLimitHit(metrics: Metrics, limit: string): void {
+  metrics.limitsHit.set(limit, (metrics.limitsHit.get(limit) ?? 0) + 1);
 }
 
 /** Renders the Prometheus text exposition format. */
@@ -48,12 +61,18 @@ export function renderMetrics(metrics: Metrics, live: { rooms: number; connectio
   add("molat_persist_failures_total", "counter", "Failed update or snapshot writes.", metrics.persistFailures);
   add("molat_snapshots_written_total", "counter", "Snapshots written to object storage.", metrics.snapshotsWritten);
   add("molat_connections_refused_total", "counter", "WebSocket upgrades refused (auth, bad path, shutdown).", metrics.connectionsRefused);
+  add("molat_sync_reply_encodes_total", "counter", "Sync step 2 replies encoded from a document rather than a room's cache.", metrics.syncReplyEncodes);
+  add("molat_document_measures_total", "counter", "Full encodes of documents near their size limit.", metrics.documentMeasures);
   add("molat_query_token_connections_total", "counter", "Connections that sent the token in the URL (deprecated).", metrics.queryTokenConnections);
   add("molat_authorizations_revoked_total", "counter", "Open connections closed because re-authorization refused them.", metrics.authorizationsRevoked);
   add("molat_reauthorize_failures_total", "counter", "Re-authorizations that failed; the connection was kept.", metrics.reauthorizeFailures);
   lines.push("# HELP molat_messages_rejected_total Client messages refused, by reason.", "# TYPE molat_messages_rejected_total counter");
   for (const [reason, count] of metrics.messagesRejected) {
     lines.push(`molat_messages_rejected_total{reason="${reason}"} ${count}`);
+  }
+  lines.push("# HELP molat_limits_hit_total Clients closed by a limit, by limit.", "# TYPE molat_limits_hit_total counter");
+  for (const [limit, count] of metrics.limitsHit) {
+    lines.push(`molat_limits_hit_total{limit="${limit}"} ${count}`);
   }
   return lines.join("\n") + "\n";
 }

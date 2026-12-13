@@ -78,12 +78,13 @@ export function createPresence(awareness: Awareness, options: PresenceOptions): 
       for (const [clientId, state] of awareness.getStates()) {
         if (clientId === awareness.clientID) continue;
         const shared = (state as Record<string, unknown>)[presenceField] as SharedPresence | null | undefined;
-        if (shared === null || shared === undefined || typeof shared.actor?.id !== "string") continue;
+        const actor = readActor(shared?.actor);
+        if (shared === null || typeof shared !== "object" || actor === undefined) continue;
         peers.push({
           clientId,
-          actor: shared.actor,
-          isAgent: shared.actor.kind === "agent",
-          color: typeof shared.color === "string" ? shared.color : colorFor(shared.actor.id),
+          actor,
+          isAgent: actor.kind === "agent",
+          color: isPlainColor(shared.color) ? shared.color : colorFor(actor.id),
           selection: typeof shared.selection === "object" && shared.selection !== null ? resolve(binding, shared.selection) : null,
         });
       }
@@ -114,4 +115,22 @@ function resolve(binding: YDocBinding, selection: SharedSelection): Selection | 
   const anchor = binding.resolveAnchor(selection.anchor);
   const head = binding.resolveAnchor(selection.head);
   return anchor === null || head === null ? null : { kind: "text", anchor, head };
+}
+
+/** Longest string kept from a peer's presence: ids, model names and colours are short. */
+const maxPresenceString = 256;
+
+const isShortString = (value: unknown): value is string => typeof value === "string" && value.length <= maxPresenceString;
+
+/** The actor a peer's presence names: only the known fields, so nothing else from the peer is passed on. */
+function readActor(value: unknown): Actor | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  const { kind, id, model, runId } = value as Record<string, unknown>;
+  if (!isShortString(id) || (kind !== "user" && kind !== "agent" && kind !== "system")) return undefined;
+  return { kind, id, ...(isShortString(model) ? { model } : {}), ...(isShortString(runId) ? { runId } : {}) };
+}
+
+/** A colour that is safe to put in a style: a hex colour, a name, or an rgb()/hsl() call. */
+function isPlainColor(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 64 && /^(#[0-9a-f]{3,8}|[a-z]+|(rgb|hsl)a?\([0-9.,%\s/]+\)|oklch\([0-9.,%\s/]+\))$/i.test(value);
 }

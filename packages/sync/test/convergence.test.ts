@@ -62,7 +62,8 @@ describe("convergence", () => {
 });
 
 function runReplicas(count: number, steps: readonly Step[], finalPicks: readonly number[], textCapacity: number | undefined): void {
-  const net = new Network(textCapacity);
+  // Every update the binding sends must pass the relay check.
+  const net = new Network(textCapacity, true);
   const replicas = Array.from({ length: count }, (_, i) => net.add(`r${i}`, i + 1));
   const ids = new IdSource();
   replicas[0]!.edit([

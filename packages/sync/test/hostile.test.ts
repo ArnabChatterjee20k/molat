@@ -14,7 +14,7 @@ const text = (block: Block | undefined): string => (block?.content ?? []).map((i
 
 /** Two replicas, the first seeded with `blocks`. */
 function pair(blocks: Block[], schema?: SchemaSpec): { net: Network; a: Replica; b: Replica } {
-  const net = new Network(undefined, schema);
+  const net = new Network(undefined, false, schema);
   const [a, b] = [net.add("a", 1), net.add("b", 2)];
   a.edit(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
   net.settle();
