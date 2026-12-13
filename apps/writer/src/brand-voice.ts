@@ -3,7 +3,7 @@
 // way the result is skill text that goes through `parseSkill` and the preview like any other skill. No DOM.
 import { fail, ok } from "@molat/engine";
 import type { Result } from "@molat/engine";
-import { hasUnsafeCharacter } from "./plain-text.ts";
+import { hasUnsafeCharacter, truncateUnits } from "./plain-text.ts";
 import { parseSkill, skillLimits } from "./skill.ts";
 import type { Skill } from "./skill.ts";
 import { collectAnswer } from "./writer-model.ts";
@@ -66,8 +66,10 @@ export function deriveSkillMarkdown(sample: string): string {
     const parts = text.split(" ");
     return parts.length <= words ? text : `${parts.slice(0, words).join(" ").replace(/[,;:]+$/, "")}.`;
   };
-  const before = longest.length > 200 ? `${longest.slice(0, 200).replace(/\s+\S*$/, "")}…` : longest;
-  const after = cut(longest, target);
+  // The example pair quotes a sentence: a sample with no full stops would otherwise be quoted whole.
+  const clip = (text: string) => (text.length > 200 ? `${truncateUnits(text, 200).replace(/\s+\S*$/, "")}…` : text);
+  const before = clip(longest);
+  const after = clip(cut(longest, target));
   const lines = [
     "---",
     "name: Brand voice (from your sample)",
