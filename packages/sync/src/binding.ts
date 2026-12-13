@@ -221,11 +221,25 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /**
+   * The type a split-off block gets when its original cannot give it one: the schema's default
+   * block type if `parentType` (null: the top level) allows it, else the first text block type
+   * it allows, else none (the block stays as it is). With no schema, none.
+   */
+  const fallbackTypeFor = (parentType: string | null): string | undefined => {
+    const schema = options.schema;
+    if (schema === undefined) return undefined;
+    if (allowsChild(parentType, schema.defaultBlock)) return schema.defaultBlock;
+    const candidates = parentType === null ? schema.topLevel : Object.hasOwn(schema.blocks, parentType) ? (schema.blocks[parentType]!.children ?? []) : [];
+    return candidates.find((name) => Object.hasOwn(schema.blocks, name) && schema.blocks[name]!.kind === "text");
+  };
+
+  /**
    * Gives each split-off block waiting for a type the type and attrs its original has now stored,
    * and returns the `set_block` that brings the editor in step. A block whose type came from
    * somewhere else (a peer's or a local change) or that is gone stops waiting. When the original
    * is gone (merged or removed) or its type does not fit where the split-off block is shown, the
-   * block gets the schema's default block type instead (with no schema it stays as it is).
+   * block gets the schema's default block type instead, or the first text type its parent allows
+   * when that parent refuses the default (with no schema, or no such type, it stays as it is).
    */
   const settleAwaitingTypes = (): Operation[] => {
     const ops: Operation[] = [];
@@ -245,10 +259,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (from !== undefined && allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, readType(from))) {
         type = readType(from);
         nextAttrs = attrs !== undefined ? attrs : readAttrs(from);
-      } else if (options.schema !== undefined) {
-        type = options.schema.defaultBlock;
+      } else {
+        const fallback = fallbackTypeFor(parent === null ? null : typeAndAttrsOf(parent).type);
+        if (fallback === undefined) continue;
+        type = fallback;
         nextAttrs = defaultAttrsOf(type);
-      } else continue;
+      }
       const before = typeAndAttrsOf(id);
       ydoc.transact((transaction) => {
         ownTransactions.add(transaction);

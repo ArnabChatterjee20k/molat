@@ -159,14 +159,15 @@ gets `set_block` plus a full text replace for that block.
   lands, the binding writes the split-off block the same type and attrs and tells the editor.
   If the original is merged or removed first, or its type is not allowed where the split-off
   block is shown, the binding writes the schema's default block type and its default attrs
-  instead. An explicit empty type on such a block (the inverse of an operation) counts as no type.
+  instead (or the first text type the parent allows, when the parent refuses the default). An explicit empty type on such a block (the inverse of an operation) counts as no type.
 
 ## Known limits of this layout
 
 - The follow-write that gives a split-off block its type is kept in memory, by the replica that
   split. If that replica closes before the original's type lands (or before the original goes
-  away), nobody writes it, and the block stays without a type, which reads as `""`. This is the
-  one way the #249 symptom can still appear; the worst case is no longer a type the peers chose
+  away), nobody writes it, and the block stays without a type, which reads as `""`. This is one
+  way the #249 symptom can still appear (re-inserting or pasting such a block is another, #378;
+  this case is tracked as #386); the worst case is no longer a type the peers chose
   but a block that needs a retype. While the replica stays open, the worst case is the schema's
   default block type.
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
