@@ -118,7 +118,10 @@ function checkUndoPerActor(seed: number, steps: number, userEdits: UserEdits = "
         const mode = r.chance(0.5) ? "undo" : "redo";
         const result = (mode === "undo" ? undo : redo)(state, user, { time });
         if (result.ok) state = result.value.state;
-        else expect(result.error.code).toBe(`nothing_to_${mode}`);
+        else {
+          trace?.push(`user ${mode} fails: ${JSON.stringify(result.error).slice(0, 400)}`);
+          expect(result.error.code).toBe(`nothing_to_${mode}`);
+        }
         noteUser(was, mode);
         continue;
       }
@@ -338,27 +341,20 @@ function checkDirectPathMatchesMapped(seed: number, steps: number): void {
   }
 }
 
-// TEMPORARY (#512 diagnosis, removed before review): a wide sweep of the final change.
+// TEMPORARY (#512 diagnosis, removed before review).
 describe("diagnose #512", () => {
-  it("sweeps", () => {
-    const failed: string[] = [];
-    for (let i = 0; i < 20000; i++) {
-      const seed = Math.imul(i + 11, 2246822519) | 0;
-      const steps = 1 + (i % 80);
-      try {
-        checkUndoPerActor(seed, steps);
-      } catch (error) {
-        failed.push(`(${seed}, ${steps}) ${String(error instanceof Error ? error.message : error).split("\n")[0]!.slice(0, 160)}`);
+  it("traces", () => {
+    for (const [seed, steps] of [[-1876227501, 11]] as const) {
+      for (const path of ["auto", "mapped"] as const) {
+        const trace: string[] = [];
+        try {
+          checkUndoPerActor(seed, steps, "wide", "later", trace, path);
+          trace.push("passes");
+        } catch (error) {
+          trace.push(String(error instanceof Error ? error.message : error).split("\n")[0]!);
+        }
+        console.log(`#512 trace (${seed}, ${steps}) ${path}:\n  ${trace.join("\n  ")}`);
       }
     }
-    let direct = 0;
-    for (let i = 0; i < 5000; i++) {
-      try {
-        checkDirectPathMatchesMapped(Math.imul(i + 5, 2654435761) | 0, 1 + (i % 30));
-      } catch {
-        direct++;
-      }
-    }
-    console.log(`#512 final: property ${failed.length} of 20000 fail, direct path ${direct} of 5000 fail${failed.slice(0, 10).map((f) => `\n    ${f}`).join("")}`);
-  }, 600_000);
+  });
 });
