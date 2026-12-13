@@ -1,4 +1,4 @@
-import { isSafeHref, isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
+import { decodeCharacterReferences, isSafeHref, isSafeLinkUrl, type Attrs, type EditorController, type Mark, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { isRangeSelection, markAround, markAt, selectionStart } from "./doc-reading.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
@@ -17,7 +17,7 @@ const messages = {
 };
 
 /**
- * What a typed link becomes: "example.com" gets https://, an email address gets mailto:.
+ * What a typed link becomes: "example.com" and "//example.com" get https://, an email address gets mailto:.
  * Returns "" for empty text and null for text that isn't a link we allow, like a script URL, also
  * when its scheme is spelled with character references ("javascript&#58;…").
  * The engine's `isSafeLinkUrl` and `isSafeHref` decide what's allowed, the same rules every package uses.
@@ -29,7 +29,25 @@ export function normalizeHref(text: string): string | null {
   if (/[\s\u0000-\u001f\u007f]/.test(href)) return null;
   // Safe as written but not once character references are decoded: they spell a scheme.
   if (isSafeLinkUrl(href) && !isSafeHref(href)) return null;
+  // Protocol-relative ("//host/path", or with backslashes, which pages read as slashes): another
+  // host, so it gets https: here, the way DOCX and PPTX export need it. One that only names another
+  // host once references are decoded (and tabs or newlines dropped, as export does) is refused
+  // rather than guessed at.
+  if (isNetworkPath(href)) return withHttps(href.slice(2));
+  if (isNetworkPath(decodeCharacterReferences(href).replace(/[\u0000- \u007f]/g, ""))) return null;
   return isSafeLinkUrl(href) && (hasScheme(href) || isRelative(href)) ? href : withScheme(href);
+}
+
+/** Whether the address starts with two slashes or backslashes: another host, with no scheme. */
+function isNetworkPath(href: string): boolean {
+  return /^[\\/]{2}/.test(href);
+}
+
+/** A protocol-relative address's host and path with https:, or null when no host follows. */
+function withHttps(hostAndPath: string): string | null {
+  if (hostAndPath === "" || /^[\\/]/.test(hostAndPath)) return null;
+  const candidate = `https://${hostAndPath}`;
+  return isSafeHref(candidate) ? candidate : null;
 }
 
 function hasScheme(href: string): boolean {
