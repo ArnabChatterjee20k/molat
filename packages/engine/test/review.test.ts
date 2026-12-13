@@ -310,19 +310,26 @@ describe("bounded work on many review marks", () => {
     }
   });
 
+  /** One suggestion over `count` one-character paragraphs, grouped in quotes of 300 so each edit stays cheap. */
+  function scattered(count: number): EditorState {
+    const quotes: Block[] = [];
+    for (let start = 0; start < count; start += 300) {
+      const children: Block[] = [];
+      for (let i = start; i < Math.min(count, start + 300); i++) children.push(p(`b${i}`, t("a", ins("s1"))));
+      quotes.push({ id: `q${start}`, type: "blockquote", children });
+    }
+    return stateOf(quotes);
+  }
+
   // Not timed: it guards against a stack overflow, and a time limit on a slow runner would only make it flaky.
   // One-character paragraphs keep the work estimate (ops x block length) under the limit, so the command runs and collects 150,000 spans of one id.
-  it("accepts and rejects one suggestion spread over 150,000 short paragraphs, never a stack overflow", () => {
-    const blocks: Block[] = [];
-    for (let i = 0; i < 150_000; i++) blocks.push(p(`b${i}`, t("a", ins("s1"))));
-    const state = stateOf(blocks);
-    const accepted = runCommand(state, "acceptSuggestion", { suggestion: "s1" }, user);
-    expect(accepted.ok).toBe(true);
-    if (accepted.ok) expect(findSuggestions(accepted.value.state.doc)).toHaveLength(0);
-    const rejected = runCommand(state, "rejectSuggestion", { suggestion: "s1" }, user);
-    expect(rejected.ok).toBe(true);
-    if (rejected.ok) expect(findSuggestions(rejected.value.state.doc)).toHaveLength(0);
-  });
+  for (const name of ["acceptSuggestion", "rejectSuggestion"] as const) {
+    it(`${name} takes one suggestion spread over 150,000 short paragraphs, never a stack overflow`, () => {
+      const result = runCommand(scattered(150_000), name, { suggestion: "s1" }, user);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(findSuggestions(result.value.state.doc)).toHaveLength(0);
+    });
+  }
 
   it("accepts the most one command allows within the time budget", () => {
     const { state, ids } = crowded(250);
