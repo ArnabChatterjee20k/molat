@@ -547,7 +547,26 @@ describe("MCP chart tools", () => {
     const notTable = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "p1", expectedBlocks: { p1: hashes.p1 } });
     expect(notTable.value.error.code).toBe("not_a_table");
     const ghost = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "ghost", expectedBlocks: { p1: hashes.p1, ghost: "x" } });
-    expect(ghost.isError).toBe(true);
+    expect(ghost.value.error.code).toBe("version_conflict");
+  });
+
+  it("refuses a table cell too long for a chart instead of cutting it", async () => {
+    const { base } = await start();
+    const longCell = { ...salesTable, children: salesTable.children.map((row) => (row.id === "r2" ? { ...row, children: [{ ...cell("a1", "N".repeat(40_000)), attrs: { column: "c1" } }, row.children![1]] } : row)) };
+    await editorWith(base, "d1", [paragraph("p1", "intro"), longCell]);
+    const read = await tool(base, "d1", "read_document", { blockIds: ["p1", "t1"] });
+    const hashes = Object.fromEntries(read.value.blocks.map((block: { id: string; hash: string }) => [block.id, block.hash]));
+    const refused = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "t1", expectedBlocks: { p1: hashes.p1, t1: hashes.t1 } });
+    expect(refused.value.error.code).toBe("cell_too_large");
+  });
+
+  it("lists the chart tools only when the chart block is the one they write", async () => {
+    const ownChart = defineBlock({ type: "chart", spec: { kind: "atom", attrs: { points: { default: 0, validate: (value) => Number.isInteger(value) } } } });
+    const { base } = await start({ blocks: [ownChart] });
+    const names = (await rpc(base, "d1", "tools/list")).json.result.tools.map((entry: { name: string }) => entry.name);
+    expect(names).toContain("patch_document");
+    expect(names).not.toContain("create_chart");
+    expect(names).not.toContain("update_chart");
   });
 
   it("updates a chart's data and spec in one step, keeps what is left out, and refuses what does not fit", async () => {
@@ -581,9 +600,20 @@ describe("MCP chart tools", () => {
     expect(nothing.value.error.code).toBe("invalid_request");
     const stale = await tool(base, "d1", "update_chart", { blockId: id, spec: { version: 1, type: "bar", x: "Day", y: ["Visits"] }, expectedBlocks: { [id]: "stale" } });
     expect(stale.value.error.code).toBe("version_conflict");
-    const notChart = await tool(base, "d1", "update_chart", { blockId: "p1", csv: "a,b\n1,2", expectedBlocks: { p1: "x" } });
+    const p1Hash = (await tool(base, "d1", "read_document", { blockIds: ["p1"] })).value.blocks[0].hash;
+    const notChart = await tool(base, "d1", "update_chart", { blockId: "p1", csv: "a,b\n1,2", expectedBlocks: { p1: p1Hash } });
     expect(notChart.value.error.code).toBe("block_not_found");
+    const gone = await tool(base, "d1", "update_chart", { blockId: "ghost", csv: "a,b\n1,2", expectedBlocks: { ghost: "x" } });
+    expect(gone.value.error.code).toBe("version_conflict");
+
     expect(JSON.stringify(chartsOf(editor)[0])).toBe(before);
+
+    // A spec-only update made on a read from before the CSV changed is a stale read, not a bad spec.
+    const readBefore = await hashOf();
+    const changed = await tool(base, "d1", "update_chart", { blockId: id, csv: "Month,Revenue\n2024-04,5", spec: { version: 1, type: "line", x: "Month", y: ["Revenue"] }, expectedBlocks: { [id]: readBefore } });
+    expect(changed.isError).toBe(false);
+    const late = await tool(base, "d1", "update_chart", { blockId: id, spec: { version: 1, type: "bar", x: "Day", y: ["Visits"] }, expectedBlocks: { [id]: readBefore } });
+    expect(late.value.error.code).toBe("version_conflict");
   });
 });
 

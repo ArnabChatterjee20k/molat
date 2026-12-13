@@ -5,6 +5,7 @@ import {
   contentLength,
   createBlockId,
   createSchema,
+  blockHash,
   createState,
   defaultSchemaSpec,
   findBlock,
@@ -122,7 +123,10 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
   const customBlocks = options.blocks ?? [];
   const schemaBlocks = customBlocks.some((block) => block.type === chartBlock.type) ? customBlocks : [chartBlock, ...customBlocks];
   const schema = createSchema(schemaWithBlocks(defaultSchemaSpec, schemaBlocks));
-  const tools = makeTools(schema, options);
+  // The chart tools write the chart block's own attrs; another "chart" block from a deployer may not take them.
+  const ownChart = customBlocks.find((block) => block.type === chartBlock.type);
+  const hasChartTools = ownChart === undefined || ownChart === chartBlock;
+  const tools = makeTools(schema, options).filter((tool) => hasChartTools || (tool.name !== "create_chart" && tool.name !== "update_chart"));
   const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
   /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
   const buckets = new Map<string, TokenBucket>();
@@ -539,6 +543,8 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
       call: (context, args) =>
         edit(context, "update_chart", (doc) => {
           const { blockId, csv, tableId, spec, ...rest } = args;
+          const stale = typeof blockId === "string" ? staleBlock(doc, blockId, rest.expectedBlocks) : undefined;
+          if (stale) return { ok: false, error: stale };
           const chart = typeof blockId === "string" ? findBlock(doc, blockId) : undefined;
           if (!chart || chart.type !== "chart") return { ok: false, error: { code: "block_not_found", message: "No chart block with that id.", fix: "Read the document again to get current block ids.", details: { blockId: typeof blockId === "string" ? blockId.slice(0, 100) : null } } };
           if (csv === undefined && tableId === undefined && spec === undefined) return { ok: false, error: { code: "invalid_request", message: "Nothing to change.", fix: "Pass csv, tableId, spec, or a mix." } };
@@ -609,6 +615,17 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
   return tools;
 }
 
+/** A `version_conflict` when the caller's hash of a block is not the block's hash now (or the block is gone), checked before the block is read. Nothing when the caller gave no hash. */
+function staleBlock(doc: Doc, id: string, expectedBlocks: unknown): MolatError | undefined {
+  if (!isRecord(expectedBlocks) || !Object.hasOwn(expectedBlocks, id)) return undefined;
+  const expected = expectedBlocks[id];
+  const block = findBlock(doc, id);
+  if (!block) return { code: "version_conflict", message: `Block ${JSON.stringify(id.slice(0, 100))} no longer exists.`, fix: "Read the document again and recompute the operations.", details: { blockId: id.slice(0, 100), expected, actual: null } };
+  const actual = blockHash(block);
+  if (actual === expected) return undefined;
+  return { code: "version_conflict", message: `Block ${JSON.stringify(id.slice(0, 100))} changed since it was read.`, fix: "Read the block again and recompute the edit.", details: { blockId: id.slice(0, 100), expected, actual } };
+}
+
 /** The attrs of a chart from a tool's `csv` or `tableId` and `spec`, or the chart error that stops it: its code and message as the charts package gives them. */
 function chartFrom(doc: Doc, csv: unknown, tableId: unknown, spec: unknown, expectedBlocks: unknown): Result<ChartAttrs> {
   const invalid = (message: string, fix: string): Result<ChartAttrs> => ({ ok: false, error: { code: "invalid_request", message, fix } });
@@ -624,6 +641,8 @@ function chartFrom(doc: Doc, csv: unknown, tableId: unknown, spec: unknown, expe
     if (!isRecord(expectedBlocks) || !Object.hasOwn(expectedBlocks, tableId)) {
       return { ok: false, error: { code: "expected_blocks_missing", message: `The edit gives no hash for the table "${tableId.slice(0, 100)}".`, fix: "Read the table and pass its hash in expectedBlocks.", details: { blockIds: [tableId.slice(0, 100)] } } };
     }
+    const stale = staleBlock(doc, tableId, expectedBlocks);
+    if (stale) return { ok: false, error: stale };
     return chartAttrsFromTable(doc, tableId, spec);
   } catch (error) {
     if (error instanceof ChartError) return { ok: false, error: { code: error.code, message: error.message, fix: "Pass a CSV with a header row and a spec that follows the chart spec and names columns of the CSV." } };
