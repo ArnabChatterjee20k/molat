@@ -291,6 +291,33 @@ describe("presence ids", () => {
     expect(errors).toEqual([]);
   });
 
+  it("carries a reused id's clock on, so others see every reopened channel's state", async () => {
+    const target = await server();
+    const id = documentId();
+    // A manual clock that never moves, so no republish can push a state past a clock the server already holds.
+    const clock = createManualClock(Date.now());
+    const alice = actor();
+    const backend = createMolatBackend({ url: target.url, identity: { actor: alice, token: async () => target.token(alice, "edit") }, clock, timeoutMs: 2000 });
+    const updates = backend.updates!(id);
+    channels.push(updates);
+    await updates.loadSince(null); // holds the connection open across the presence channels
+    const bob = actor();
+    const watcher = createMolatBackend({ url: target.url, identity: { actor: bob, token: async () => target.token(bob, "edit") }, clock, timeoutMs: 2000 }).presence!(id);
+    channels.push(watcher);
+    let seen: readonly PresencePeer[] = [];
+    watcher.subscribe((peers) => (seen = peers));
+    const seesAlice = (round?: number) => seen.some((peer) => peer.actor.id === alice.id && (round === undefined || (peer.state as { round?: number }).round === round));
+    for (let round = 0; round < 4; round++) {
+      const presence = backend.presence!(id);
+      await presence.publish({ a: 1 });
+      await presence.publish({ a: 2 });
+      await presence.publish({ a: 3, round });
+      await waitFor(() => seesAlice(round), 1500);
+      presence.close();
+      await waitFor(() => !seesAlice(), 1500);
+    }
+  });
+
   it("refuses a fifth presence channel open at once on one document locally, and the connection stays up", async () => {
     const target = await server();
     const id = documentId();
