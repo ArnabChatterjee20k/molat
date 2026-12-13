@@ -288,7 +288,7 @@ describe("bounded work on many review marks", () => {
   it("refuses one suggestion made of 300,000 separate spans with too_complex, never a stack overflow", () => {
     const content: Inline[] = [];
     for (let i = 0; i < 300_000; i++) content.push(t("a", ins("s1")), t("b"));
-    const state = stateOf([p("b1", ...content)]);
+    const state = stateOf([{ ...p("b1"), content }]); // no spread: 600,000 arguments would overflow the test itself
     for (const name of ["acceptSuggestion", "rejectSuggestion"] as const) {
       const { value, ms } = timed(() => runCommand(state, name, { suggestion: "s1" }, user));
       expect(value.ok ? "ok" : value.error.code).toBe("too_complex");
