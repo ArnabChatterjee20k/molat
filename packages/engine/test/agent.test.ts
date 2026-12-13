@@ -466,6 +466,43 @@ describe("patch: removing a container that took blocks in earlier in the same pa
   });
 });
 
+describe("patch: an op that cannot apply fails the plan", () => {
+  it("fails with duplicate_block_id and opIndex 0 when an inserted id already exists, so a held plan cannot remove unpinned blocks", () => {
+    const doc = sampleDoc();
+    const list = doc.blocks.find((block) => block.id === "list")!;
+    const bq: Block = { id: "bq", type: "blockquote", children: [{ id: "q", type: "paragraph", content: [{ text: "Nested" }] }] };
+    const state = stateOf({ blocks: [...doc.blocks.filter((block) => block.id !== "list"), bq, list] });
+    const ops = [
+      { type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "blockquote", children: [{ id: "qp", type: "paragraph", content: [] }] } },
+      { type: "move_block", blockId: "list", parentId: "q", index: 1 },
+      { type: "remove_block", blockId: "q" },
+    ];
+    const expectedBlocks = { $root: topLevelHash(state.doc), list: hashOf(state, "list") };
+    const error = errorOf(planAgentEdit(state, { kind: "patch", ops, expectedBlocks }, agent));
+    expect(error.code).toBe("duplicate_block_id");
+    expect(error.details).toMatchObject({ opIndex: 0 });
+  });
+
+  it("fails with too_deep and the op's index when a move would nest past the limit", () => {
+    let chain: Block = { id: "deep", type: "blockquote", children: [{ id: "deepp", type: "paragraph", content: [] }] };
+    for (let i = 97; i >= 0; i--) chain = { id: `bq${i}`, type: "blockquote", children: [chain] };
+    const wrap: Block = { id: "wrap", type: "blockquote", children: [{ id: "wp", type: "paragraph", content: [] }] };
+    const state = stateOf({ blocks: [wrap, chain] });
+    const ops = [{ type: "move_block", blockId: "wrap", parentId: "deep", index: 0 }];
+    const expectedBlocks = { wrap: hashOf(state, "wrap"), deep: hashOf(state, "deep") };
+    const error = errorOf(planAgentEdit(state, { kind: "patch", ops, expectedBlocks }, agent));
+    expect(error.code).toBe("too_deep");
+    expect(error.details).toMatchObject({ opIndex: 0 });
+  });
+
+  it("fails with invalid_request and the op's index when an op is not a plain object", () => {
+    const state = stateOf();
+    const error = errorOf(planAgentEdit(state, { kind: "patch", ops: [{ type: "remove_block", blockId: "p1" }, "nope"], expectedBlocks: { p1: hashOf(state, "p1") } }, agent));
+    expect(error.code).toBe("invalid_request");
+    expect(error.details).toMatchObject({ opIndex: 1 });
+  });
+});
+
 describe("patch: ops without a parentId", () => {
   it("need the top-level hash, as a null parentId does", () => {
     const state = stateOf();
