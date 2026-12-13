@@ -24,7 +24,7 @@ const ids = (doc: Doc) => doc.blocks.map((block) => block.id);
 
 /** Reads the slide, plans the update with what the read returned, and applies it. */
 function update(state: EditorState, index: number, change: Record<string, unknown>) {
-  const read = value(readSlide(state.doc, { index }));
+  const read = value(readSlide(state.doc, { index, ...change }));
   const request = value(planSlideUpdate(state.doc, { index, ...change, expectedBlocks: read.expectedBlocks }));
   return value(runAgentEdit(state, request, agent)).state;
 }
@@ -113,7 +113,8 @@ describe("planSlideUpdate", () => {
 
   it("replaces the title text and keeps its level, and one undo restores it", () => {
     const before = stateOf(h("a", 2, "Old title"), p("a1"));
-    const after = update(before, 0, { title: "New title" });
+    // A level 2 heading is a title when the deck splits at level 2.
+    const after = update(before, 0, { title: "New title", headingLevel: 2 });
     expect(after.doc.blocks[0]).toMatchObject({ id: "a", type: "heading", attrs: { level: 2 }, content: [{ text: "New title" }] });
     expect(after.doc.blocks[1]).toEqual(before.doc.blocks[1]);
     expect(value(undo(after, agent)).state.doc).toEqual(before.doc);
