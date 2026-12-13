@@ -43,7 +43,8 @@ document starts or stops holding unknown content, so a toggle is said once, by t
 
 Nothing is announced when the selection moves (the marks there were not toggled), or for changes from
 collaborators or agents. Collaboration announcements (someone joined, someone is editing here) are #278.
-Pages that mount the view without `<molat-editor>`, like the playground's main page, don't announce yet (#279).
+Pages that mount the view with `mountView` alone don't get these announcements; the playground's demo page uses
+`<molat-editor>`, so its editors are named and announce (`apps/playground/e2e/accessibility.spec.ts`).
 
 ## Keyboard map
 

@@ -65,6 +65,15 @@ describe("<molat-editor>'s text box", () => {
     expect(surface.getAttribute("aria-label")).toBe("Notes");
   });
 
+  test("treats a blank aria-labelledby as no name, and keeps the default", () => {
+    const { element, surface } = editorElement(`aria-labelledby=" "`);
+    expect(surface.getAttribute("aria-label")).toBe("Editor");
+    element.setAttribute("aria-labelledby", "");
+    expect(surface.getAttribute("aria-label")).toBe("Editor");
+    element.setAttribute("aria-labelledby", "title");
+    expect(surface.hasAttribute("aria-label")).toBe(false);
+  });
+
   test("goes back to the default name when the page's label is removed", () => {
     const { element, surface } = editorElement(`aria-label="Notes"`);
     expect(surface.getAttribute("aria-label")).toBe("Notes");
@@ -186,14 +195,17 @@ describe("formatting announcements", () => {
     const noticeText = notice.textContent;
     expect(noticeText).not.toBe("");
 
+    // Any write to the notice, even of the same words, can make a screen reader say it again.
+    const writes = new MutationObserver(() => {});
+    writes.observe(notice, { childList: true, characterData: true, subtree: true });
     surface.focus();
     select(element.controller as Editor, 0, 5);
     surface.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
     vi.advanceTimersByTime(1000);
     expect(region.textContent).toBe("Bold on");
-    // The notice is written only when it changes, so the same event doesn't make it speak again.
+    expect(writes.takeRecords()).toEqual([]);
+    writes.disconnect();
     expect(notice.textContent).toBe(noticeText);
-    expect(notice.textContent).not.toContain("Bold");
   });
 
   test("an agent's formatting isn't announced as the person's own", () => {
