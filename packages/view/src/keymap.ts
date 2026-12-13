@@ -19,6 +19,10 @@ export const defaultKeymap: Keymap = {
   "Mod-z": { command: "undo" },
   "Shift-Mod-z": { command: "redo" },
   "Mod-y": { command: "redo" },
+  // Number-row keys, read by position (see keyNameOf): Shift+8 is "*" in US English and "8" in French.
+  "Shift-Mod-7": { command: "toggleList", args: { type: "ordered_list" } },
+  "Shift-Mod-8": { command: "toggleList", args: { type: "bullet_list" } },
+  "Shift-Mod-9": { command: "toggleList", args: { type: "task_list" } },
   Tab: { command: "indent", fallThrough: true },
   "Shift-Tab": { command: "outdent", fallThrough: true },
 };
@@ -50,11 +54,22 @@ export function normalizeKeyName(name: string, isApple: boolean): string {
   return [...MODIFIER_ORDER.filter((m) => mods.has(m)), key].join("-");
 }
 
+/** One or two letters (or combining signs), none of them Latin: what a non-Latin layout gives a letter key. */
+function isOtherScriptLetter(key: string): boolean {
+  return /^[\p{L}\p{M}]{1,2}$/u.test(key) && !/\p{Script=Latin}/u.test(key);
+}
+
 /** The canonical key name of a keyboard event. */
 export function keyNameOf(event: KeyboardEvent, isApple: boolean): string {
   let key = event.key;
   // With Alt (Option on macOS) the key is a symbol; the physical letter is what shortcuts mean.
   if (event.altKey && /^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
+  // With Ctrl or Cmd a number-row key is a shortcut by position: the character it gives varies by layout and with Shift.
+  else if ((event.ctrlKey || event.metaKey) && /^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
+  // With Ctrl or Cmd, a letter of another script (Russian и at B, a Hindi vowel sign, Arabic's two-letter لا)
+  // means the Latin letter at that position. Any Latin letter, accented ones included (BÉPO à, Turkish ç),
+  // keeps its label, so Dvorak and BÉPO follow the keycaps; punctuation keeps its name.
+  else if ((event.ctrlKey || event.metaKey) && /^Key[A-Z]$/.test(event.code) && isOtherScriptLetter(key)) key = event.code.slice(3);
   const mods: string[] = [];
   if (event.altKey) mods.push("Alt");
   if (event.ctrlKey) mods.push("Ctrl");

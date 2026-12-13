@@ -1,0 +1,337 @@
+{
+  "blocks": [
+    {
+      "id": "n1",
+      "type": "heading",
+      "attrs": {
+        "level": 1
+      },
+      "content": [
+        {
+          "text": "Quarterly plan"
+        }
+      ]
+    },
+    {
+      "id": "n2",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "We shipped the "
+        },
+        {
+          "text": "editor",
+          "marks": [
+            {
+              "type": "bold"
+            }
+          ]
+        },
+        {
+          "text": ", the "
+        },
+        {
+          "text": "sync server",
+          "marks": [
+            {
+              "type": "italic"
+            }
+          ]
+        },
+        {
+          "text": " and "
+        },
+        {
+          "text": "three",
+          "marks": [
+            {
+              "type": "underline"
+            }
+          ]
+        },
+        {
+          "text": " "
+        },
+        {
+          "text": "highlighted",
+          "marks": [
+            {
+              "type": "highlight",
+              "attrs": {
+                "color": "#ffff00"
+              }
+            }
+          ]
+        },
+        {
+          "text": " things. See the "
+        },
+        {
+          "text": "roadmap",
+          "marks": [
+            {
+              "type": "link",
+              "attrs": {
+                "href": "https://molat.dev/roadmap"
+              }
+            }
+          ]
+        },
+        {
+          "text": "."
+        }
+      ]
+    },
+    {
+      "id": "n3",
+      "type": "bullet_list",
+      "children": [
+        {
+          "id": "n4",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n5",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "First goal"
+                }
+              ]
+            },
+            {
+              "id": "n6",
+              "type": "bullet_list",
+              "children": [
+                {
+                  "id": "n7",
+                  "type": "list_item",
+                  "children": [
+                    {
+                      "id": "n8",
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "text": "A detail of it"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n9",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n10",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Second goal"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n11",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "Steps:"
+        }
+      ]
+    },
+    {
+      "id": "n12",
+      "type": "ordered_list",
+      "children": [
+        {
+          "id": "n13",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n14",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Install"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n15",
+          "type": "list_item",
+          "children": [
+            {
+              "id": "n16",
+              "type": "paragraph",
+              "content": [
+                {
+                  "text": "Run "
+                },
+                {
+                  "text": "molat init",
+                  "marks": [
+                    {
+                      "type": "code"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "n17",
+      "type": "paragraph",
+      "content": [
+        {
+          "text": "H"
+        },
+        {
+          "text": "2",
+          "marks": [
+            {
+              "type": "subscript"
+            }
+          ]
+        },
+        {
+          "text": "O and E=mc"
+        },
+        {
+          "text": "2",
+          "marks": [
+            {
+              "type": "superscript"
+            }
+          ]
+        },
+        {
+          "text": ", "
+        },
+        {
+          "text": "old",
+          "marks": [
+            {
+              "type": "strike"
+            }
+          ]
+        },
+        {
+          "text": " "
+        },
+        {
+          "text": "styled bold",
+          "marks": [
+            {
+              "type": "bold"
+            }
+          ]
+        },
+        {
+          "text": "."
+        }
+      ]
+    },
+    {
+      "id": "n18",
+      "type": "table",
+      "children": [
+        {
+          "id": "n19",
+          "type": "table_row",
+          "children": [
+            {
+              "id": "n20",
+              "type": "table_cell",
+              "children": [
+                {
+                  "id": "n21",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Owner",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n22",
+              "type": "table_cell",
+              "children": [
+                {
+                  "id": "n23",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Due",
+                      "marks": [
+                        {
+                          "type": "bold"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "n24",
+          "type": "table_row",
+          "children": [
+            {
+              "id": "n25",
+              "type": "table_cell",
+              "children": [
+                {
+                  "id": "n26",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "Ann"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "id": "n27",
+              "type": "table_cell",
+              "children": [
+                {
+                  "id": "n28",
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "text": "March"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -60,7 +60,7 @@ If `match`, `frame`, a widget or `imageSource` throws, `<molat-embed>` shows the
 - **Click to load.** Players show a thumbnail and a play button. No provider script, frame or cookie loads until the reader activates it. The thumbnail itself is an image from the provider (for YouTube, `i.ytimg.com`) unless you proxy or turn off images. YouTube uses `youtube-nocookie.com`; Vimeo gets `dnt=1`.
 - **Sandboxed frames.** Every iframe has a `sandbox` with the fewest tokens the provider needs (never `allow-top-navigation`), an `allow` list per provider, `loading="lazy"` and `referrerpolicy="strict-origin-when-cross-origin"` (YouTube and Google Maps require a referrer; no provider gets the full page URL).
 - **Reserved space.** The frame box has its aspect ratio or height before anything loads.
-- **Posts are static cards.** X, Bluesky, Threads, Instagram, Reddit and Gist show author, avatar, text, media, date and a link, built from server-fetched oEmbed and OpenGraph data. The official widget is opt-in (`<molat-embed widgets>`). It runs in a `srcdoc` frame without `allow-same-origin`, under its own CSP that allows only that provider's scripts and frames.
+- **Posts are static cards.** X, Bluesky, Threads, Instagram, Reddit and Gist show author, avatar, text, media, date and a link, built from server-fetched oEmbed and OpenGraph data. The official widget is opt-in (`<molat-embed widgets>`). It runs in a `srcdoc` frame without `allow-same-origin`, under its own CSP that allows only that provider's scripts and frames, plus one first-party script that reports the content's height (see [Widget height](#widget-height)).
 - **Text is text.** Every string is cleaned (control and bidi-override characters removed, length capped) and rendered with `textContent`. URLs must be http(s) without credentials. Provider HTML is kept only for providers with a widget, and only ever shown in the sandboxed `srcdoc` frame.
 - **Images.** Thumbnails, avatars and media load with `referrerpolicy="no-referrer"`. That hides your page from the image host, but the host still sees the reader's IP address.
 
@@ -72,6 +72,14 @@ By default, the facade and cards load their images straight from provider CDNs a
 - **No images.** `<molat-embed thumbnails="none">` loads no images. Players show the play button and caption on a plain backdrop, and cards show text only.
 
 Posts are cards in both modes; the opt-in `widgets` attribute loads provider scripts and is not part of this mode.
+
+## Widget height
+
+An opt-in widget's frame takes the height of its content. Its `srcdoc` carries one first-party script, allowed by hash (`WIDGET_SIZE_SCRIPT_HASH`), which posts `{ type: "molat-embed-size", height }` to the page whenever the document's height changes. The message holds only a number.
+
+- `<molat-embed>` accepts the message only from its own widget frame, and only with a finite number. It clamps the height to 80–4000 px and sets it at once, with no animation.
+- Each new height is dispatched as a bubbling, composed `molat-embed-resize` event with `detail: { height }`. Store it in the block's `height`: the frame starts at `embed.height`, else at the last height seen for that URL on the page (up to 500 URLs), else 560 px, so a widget seen before loads without shifting the page.
+- Readers see the widget at different widths, so they can report different heights for the same post. If every reader saves each `molat-embed-resize` to the shared block, the stored height can flip between their values. Save it from one reader only (for example the one who inserted the embed), or only when no height is stored yet.
 
 ## Server unfurl
 
@@ -88,7 +96,7 @@ Every request:
 
 Options: `cache` (any `{ get, set(key, value, ttlSeconds) }`; `memoryCache(maxEntries, now, maxBytes)` for one process, bounded by entries and by bytes), `ttlSeconds` (default one day), `timeoutMs`, `maxBytes`, `maxRedirects`, `ports`, `accessTokens` (oEmbed tokens by provider name, e.g. `{ instagram: "…" }`), `providers`, `signal` (stops the unfurl early), and for tests `resolve` and `isAllowedAddress`.
 
-Errors are `UnfurlError` with a `code`: `invalid-url`, `blocked-address`, `blocked-port`, `too-many-redirects`, `timeout`, `too-large`, `unsupported-content`, `upstream-status`, `network`. The handler answers 400 for the first three, 504 for timeouts and 502 otherwise.
+Errors are `UnfurlError` with a `code`: `invalid-url`, `blocked-address`, `blocked-port`, `too-many-redirects`, `blocked-redirect` (`fetchImage` with `followsRedirect` only), `timeout`, `too-large`, `unsupported-content`, `upstream-status`, `network`. The handler answers 400 for the first three, 504 for timeouts and 502 otherwise.
 
 `createUnfurlHandler` has no caller checks or rate limits; mount it only behind your own. An open unfurl endpoint is a fetch proxy for anyone who finds it.
 
@@ -146,6 +154,48 @@ Settings, as environment variables:
 
 `MOLAT_TRUSTED_PROXIES` is 0 by default, so the address is the socket's peer and a client can't choose its own budget by writing the header. Behind one reverse proxy, set it to 1.
 
+### Images from your own origin
+
+molat-server also serves `GET /image?url=<image>`. Point the element at it, and readers' browsers never contact provider image hosts or the sites link cards point to:
+
+```js
+element.imageSource = (url) => "/image?url=" + encodeURIComponent(url);
+```
+
+An `<img>` can't send a token, so the route limits *what* it fetches rather than *who* asks:
+
+- **Only known images.** It serves images on a provider's declared image hosts (the `img-src` column below, over https on the default port), and the thumbnail, image and avatar of an `/unfurl` answer, for `MOLAT_IMAGE_CACHE_SECONDS` after that answer. Any other URL gets 404 without a fetch.
+  - A provider-host image may redirect only to another provider image host; a redirect anywhere else gets 404. Images from an `/unfurl` answer follow redirects, since a signed-in caller chose them.
+  - The list of `/unfurl` images lives in each server process's memory. A restart empties it, and with several instances each has its own, so `/image` answers 404 for an image another instance unfurled. Run one instance, route a document's readers to the same instance, or have the client unfurl again when an image fails. An app that stores `EmbedData` and never unfurls again loses its card images once they expire.
+- **The same address checks as `/unfurl`.** Every fetch goes through `fetchPublic`: no private, loopback or metadata addresses, on any redirect.
+- **Only raster images, checked by their declared type and their bytes.** The upstream `Content-Type` must be PNG, JPEG, GIF, WebP or AVIF, and so must the first bytes; the answer's type comes from the bytes. HTML and SVG are refused (415), and so is an image served with a generic type such as `application/octet-stream` or with no `Content-Type`.
+  - The size declared in the header must be readable, at most 16,384 pixels a side and `MOLAT_IMAGE_MAX_PIXELS` in all (413).
+  - The body may be at most `MOLAT_IMAGE_MAX_BYTES` (413).
+  - A GIF's size counts its first frame where that frame reaches past the logical screen, as browsers draw it. An AVIF's widest and tallest images are both held to the caps.
+  - Animated AVIF (the `avis` brand, or a `moov` track) is refused, since its frame sizes live outside the header read here. So is an AVIF with more than 64 boxes on a level or a malformed box.
+  - Reading the header is bounded work, tested against hostile files.
+- **Inert answers.** Upstream headers are never copied. Answers carry the checked type, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Referrer-Policy: no-referrer`.
+- **Limits.** Each address (IPv4, or an IPv6 /64) has a budget, and fetches are queued fairly across addresses, as for `/unfurl`.
+  - Cached images and images already being fetched cost nothing.
+  - A client that disconnects drops its fetch, unless another client is waiting for it.
+  - Refusals are 429 (budget, or too many in progress) and 503 (queue full, or waited too long), with `Retry-After`. Fetch failures are 400, 413, 415, 502 or 504.
+- **Failed images disappear.** `<molat-embed>` removes an image that fails to load, so a refusal shows no broken-image icon.
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `MOLAT_IMAGES` | `off` removes the route | `on` |
+| `MOLAT_IMAGE_ADDRESS_PER_SECOND` | Tokens each address gains per second | 20 |
+| `MOLAT_IMAGE_ADDRESS_BURST` | Most tokens an address can hold | 600 |
+| `MOLAT_IMAGE_MAX_CONCURRENT` | Fetches at once | 16 |
+| `MOLAT_IMAGE_MAX_RUNNING_PER_ADDRESS` | Fetches one address runs at once | 4 |
+| `MOLAT_IMAGE_MAX_QUEUED` | Fetches waiting, server-wide | 512 |
+| `MOLAT_IMAGE_MAX_IN_PROGRESS_PER_ADDRESS` | Fetches one address has running or waiting | 64 |
+| `MOLAT_IMAGE_QUEUE_SECONDS` | Longest wait for an image, queue and fetch together | 10 |
+| `MOLAT_IMAGE_MAX_BYTES` | Largest image fetched | 5242880 (5 MiB) |
+| `MOLAT_IMAGE_MAX_PIXELS` | Most pixels an image may declare | 40000000 |
+| `MOLAT_IMAGE_CACHE_BYTES` | Memory the image cache may hold | 67108864 (64 MiB) |
+| `MOLAT_IMAGE_CACHE_SECONDS` | How long images stay cached, and images from `/unfurl` stay allowed | 86400 |
+
 ## Content-Security-Policy
 
 What your page's CSP needs for each provider. Only list the providers you enable.
@@ -185,9 +235,9 @@ frame-src https://www.youtube-nocookie.com https://player.vimeo.com https://www.
 img-src 'self' https://i.ytimg.com https://i.vimeocdn.com https://cdn.loom.com https://static-cdn.jtvnw.net https://*.tiktokcdn.com https://*.tiktokcdn-us.com https://pbs.twimg.com https://abs.twimg.com https://cdn.bsky.app https://*.cdninstagram.com https://*.fbcdn.net https://*.redd.it https://*.redditmedia.com https://media.licdn.com https://i.scdn.co https://image-cdn-ak.spotifycdn.com https://image-cdn-fa.spotifycdn.com https://i1.sndcdn.com https://*.mzstatic.com https://*.figma.com https://shots.codepen.io https://assets.codepen.io https://codesandbox.io;
 ```
 
-If you proxy images through `imageSource`, `img-src 'self'` is enough. Card images also come from any site a link card points to; without a proxy that needs `img-src https:`.
+If you proxy images through `imageSource`, for example to molat-server's `/image`, `img-src 'self'` is enough. Card images also come from any site a link card points to; without a proxy that needs `img-src https:`.
 
-**Opt-in widgets.** A `srcdoc` frame inherits the embedding page's CSP, so turning on `widgets` also needs the provider's script and frame origins in your `script-src` and `frame-src`: `https://platform.x.com https://platform.twitter.com` (X), `https://embed.bsky.app` (Bluesky), `https://www.threads.com https://www.threads.net` (Threads), `https://www.instagram.com` (Instagram), `https://embed.reddit.com` (Reddit), `https://gist.github.com` plus `style-src https://github.githubassets.com` (Gist). The script hosts for X, Bluesky and Reddit match the markup their oEmbed endpoints return as of December 2026.
+**Opt-in widgets.** A `srcdoc` frame inherits the embedding page's CSP, so turning on `widgets` also needs the provider's script and frame origins in your `script-src` and `frame-src`: `https://platform.x.com https://platform.twitter.com` (X), `https://embed.bsky.app` (Bluesky), `https://www.threads.com https://www.threads.net` (Threads), `https://www.instagram.com` (Instagram), `https://embed.reddit.com` (Reddit), `https://gist.github.com` plus `style-src https://github.githubassets.com` (Gist). The script hosts for X, Bluesky and Reddit match the markup their oEmbed endpoints return as of December 2026. Add the widget size script's hash too, `WIDGET_SIZE_SCRIPT_HASH` (quoted, e.g. `'sha256-…'`), or widgets keep their starting height.
 
 ## Notes per provider
 

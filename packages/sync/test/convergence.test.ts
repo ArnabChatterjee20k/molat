@@ -43,7 +43,8 @@ describe("convergence", () => {
   it("random concurrent operations on 2-3 replicas converge to one valid Doc", () => {
     fc.assert(
       fc.property(fc.integer({ min: 2, max: 3 }), fc.array(step, { maxLength: 40 }), fc.array(fc.nat(), { maxLength: 20 }), capacity, (count, steps, finalPicks, textCapacity) => {
-        const net = new Network(textCapacity);
+        // Every update the binding sends must pass the relay check.
+        const net = new Network(textCapacity, true);
         const replicas = Array.from({ length: count }, (_, i) => net.add(`r${i}`, i + 1));
         const ids = new IdSource();
         seed(replicas[0]!);

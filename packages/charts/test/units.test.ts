@@ -1,0 +1,318 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import fc from "fast-check";
+import { ChartError } from "../src/error.ts";
+import { describe, expect, it } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { largestTriangleThreeBuckets } from "../src/downsample.ts";
+import { compactNumber, formatDate, formatNumber, plainNumber } from "../src/format.ts";
+import { linearTicks, logTicks, timeTicks } from "../src/scale.ts";
+import { histogramBins } from "../src/render/bars.ts";
+import { escapeText, fitText, num } from "../src/svg.ts";
+import { DARK_THEME, inkOn, LIGHT_THEME } from "../src/theme.ts";
+
+describe("ticks", () => {
+  it("picks 1, 2 or 5 times a power of ten and covers the data", () => {
+    expect(linearTicks(0, 9_587, 5)).toMatchObject({ min: 0, max: 10_000, values: [0, 2_000, 4_000, 6_000, 8_000, 10_000] });
+    expect(linearTicks(0.1, 0.3, 4).values).toEqual([0.1, 0.15, 0.2, 0.25, 0.3]);
+    const flat = linearTicks(5, 5, 4);
+    expect(flat.min).toBeLessThan(5);
+    expect(flat.max).toBeGreaterThan(5);
+    expect(linearTicks(2019, 2024, 10, true).values.every(Number.isInteger)).toBe(true);
+    fc.assert(
+      fc.property(fc.double({ min: -1e9, max: 1e9, noNaN: true }), fc.double({ min: -1e9, max: 1e9, noNaN: true }), fc.integer({ min: 2, max: 10 }), (a, b, count) => {
+        const [low, high] = a <= b ? [a, b] : [b, a];
+        const ticks = linearTicks(low, high, count);
+        expect(ticks.min).toBeLessThanOrEqual(low);
+        expect(ticks.max).toBeGreaterThanOrEqual(high);
+        expect(ticks.values.length).toBeLessThanOrEqual(52);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("returns for spans so small their power of ten underflows to zero", () => {
+    expect(linearTicks(-5e-324, 5e-324, 2).values.length).toBeLessThanOrEqual(52);
+    expect(linearTicks(-5e-324, 0, 2).min).toBeLessThanOrEqual(-5e-324);
+  });
+
+  it("puts log ticks on powers of ten", () => {
+    expect(logTicks(800, 60_000).values).toEqual([100, 1_000, 10_000, 100_000]);
+    expect(logTicks(3, 40).values).toEqual([1, 2, 5, 10, 20, 50, 100]);
+  });
+
+  it("puts time ticks on calendar boundaries", () => {
+    const year = timeTicks(Date.UTC(2020, 0, 1), Date.UTC(2024, 0, 1), 5);
+    expect(year.format).toBe("YYYY");
+    expect(year.values.map((value) => new Date(value).getUTCFullYear())).toEqual([2020, 2021, 2022, 2023, 2024]);
+    const months = timeTicks(Date.UTC(2024, 0, 15), Date.UTC(2024, 11, 1), 6);
+    expect(months.format).toBe("MMM YYYY");
+    expect(months.values.every((value) => new Date(value).getUTCDate() === 1)).toBe(true);
+    expect(timeTicks(0, 6 * 3_600_000, 6).format).toBe("HH:mm");
+  });
+});
+
+describe("ticks near the limits of numbers", () => {
+  it("stays finite and bounded for values near the largest number", () => {
+    for (const [min, max] of [[0, 1.7e308], [-1.7e308, 0], [-1.7e308, 1.7e308]] as const) {
+      const ticks = linearTicks(min, max, 5);
+      expect(ticks.values.length).toBeGreaterThan(0);
+      expect(ticks.values.length).toBeLessThan(20);
+      for (const value of [...ticks.values, ticks.min, ticks.max]) expect(Number.isFinite(value)).toBe(true);
+    }
+  });
+
+  it("labels a time axis shorter than a minute", () => {
+    const at = Date.UTC(2024, 0, 1, 10, 0, 10);
+    const ticks = timeTicks(at, at + 40_000, 5);
+    expect(ticks.values.length).toBeGreaterThan(1);
+    expect(formatDate(ticks.values[0]!, ticks.format)).toMatch(/^10:00:\d\d$/);
+  });
+
+  it("moves up a unit when rounding reaches a thousand", () => {
+    expect(compactNumber(999_950)).toBe("1M");
+    expect(compactNumber(999_999_999)).toBe("1B");
+    expect(compactNumber(999_940)).toBe("999.9K");
+    expect(compactNumber(-999_950)).toBe("-1M");
+    expect(compactNumber(999.96)).toBe("1K");
+    expect(compactNumber(999.94)).toBe("999.9");
+  });
+});
+
+describe("histogram bins", () => {
+  // Every value sits in a bin whose edges hold it, and the bin counts add up.
+  function expectEveryValueInItsBin(values: number[], wanted: number): void {
+    const bins = histogramBins(values, wanted);
+    expect(bins.counts.length).toBeLessThanOrEqual(200);
+    const counts = bins.counts.map(() => 0);
+    for (const value of values) {
+      const i = bins.indexOf(value);
+      const tolerance = bins.step * 1e-9;
+      expect(bins.start + i * bins.step).toBeLessThanOrEqual(value + tolerance);
+      expect(bins.start + (i + 1) * bins.step).toBeGreaterThanOrEqual(value - tolerance);
+      counts[i]!++;
+    }
+    expect(counts).toEqual(bins.counts);
+  }
+
+  it("keeps values that differ only in the last digits inside their bin", () => {
+    expectEveryValueInItsBin([999999.9999999834, 999999.9999999835], 1);
+    expectEveryValueInItsBin([999999.9999999729, 999999.9999999728], 1);
+    expectEveryValueInItsBin([-999999.9999999834, -999999.9999999835], 1);
+    expectEveryValueInItsBin([1e6, 1e6 + 1.1641532182693481e-10, 1e6 + 2.3283064365386963e-10], 7);
+  });
+
+  // The float `steps` places above a positive number.
+  function floatsAbove(value: number, steps: number): number {
+    const view = new DataView(new ArrayBuffer(8));
+    view.setFloat64(0, value);
+    view.setBigUint64(0, view.getBigUint64(0) + BigInt(steps));
+    return view.getFloat64(0);
+  }
+
+  // Every bin is wider than a float step: its edges differ, so no label reads "x to x".
+  function expectDistinctEdges(values: number[], wanted: number): void {
+    expectEveryValueInItsBin(values, wanted);
+    const bins = histogramBins(values, wanted);
+    for (let i = 0; i < bins.counts.length; i++) {
+      expect(bins.start + i * bins.step).toBeLessThan(bins.start + (i + 1) * bins.step);
+    }
+  }
+
+  it("makes every bin wider than a float step when the values span a few dozen float steps", () => {
+    for (const base of [2 ** 20, 1e15, 123456.789]) {
+      for (const steps of [65, 70, 130, 1000]) {
+        for (const wanted of [1, 7, 50, 200]) {
+          const top = floatsAbove(base, steps);
+          expectDistinctEdges([base, top], wanted);
+          expectDistinctEdges([-top, -base], wanted);
+          expectDistinctEdges([base, floatsAbove(base, steps >> 1), top], wanted);
+        }
+      }
+    }
+  });
+
+  it("makes every bin wider than a float step for values close together, at any size", () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: 1, max: 1e15, noNaN: true }),
+        fc.integer({ min: 0, max: 2000 }),
+        fc.integer({ min: 1, max: 200 }),
+        fc.boolean(),
+        (base, steps, wanted, isNegative) => {
+          const top = floatsAbove(base, steps);
+          expectDistinctEdges(isNegative ? [-top, -base] : [base, top], wanted);
+        },
+      ),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("never starts the first bin above the smallest value", () => {
+    // 10 - 0.9e-9 rounds up to 10 on a grid of 1, which is above the smallest value.
+    const min = 10 - 0.9e-9;
+    const bins = histogramBins([min, 11.5, 12], 2);
+    expect(bins.start).toBeLessThanOrEqual(min);
+    expect(bins.step).toBe(1);
+    expect(bins.indexOf(min)).toBe(0);
+    expectEveryValueInItsBin([min, 11.5, 12], 2);
+  });
+
+  it("stays within 200 bins when the first edge moves down to the smallest value", () => {
+    // Counted from the grid edge 10 these need exactly 200 bins of 1; counted from the smallest value, 201.
+    const values = [10 - 0.9e-9, 100, 210 - 1.5e-9];
+    const bins = histogramBins(values, 200);
+    expect(bins.counts.length).toBeLessThanOrEqual(200);
+    expect(bins.start).toBeLessThanOrEqual(values[0]!);
+    expectEveryValueInItsBin(values, 200);
+  });
+
+  it("uses all 200 bins when the data needs them", () => {
+    const bins = histogramBins([0, 199], 200);
+    expect(bins.counts.length).toBe(200);
+    expect(bins.step).toBe(1);
+    expectEveryValueInItsBin([0, 100, 199], 200);
+  });
+
+  it("puts equal values in one bin", () => {
+    expect(histogramBins([5, 5, 5], 10).counts).toEqual([3]);
+    expect(histogramBins([999999.9999999834, 999999.9999999834], 10).counts).toEqual([2]);
+  });
+
+  it("puts every value in a bin whose range holds it, in at most 200 bins", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.double({ min: -1e6, max: 1e6, noNaN: true }), { minLength: 1, maxLength: 300 }),
+        fc.integer({ min: 1, max: 200 }),
+        (values, wanted) => {
+          expectEveryValueInItsBin(values, wanted);
+        },
+      ),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("refuses a range too large for a number with ChartError, for any values inside it", () => {
+    fc.assert(
+      fc.property(fc.array(fc.double({ min: -1e308, max: 1e308, noNaN: true }), { maxLength: 20 }), (middle) => {
+        expect(() => histogramBins([-1e308, ...middle, 1e308], 10)).toThrow(ChartError);
+      }),
+      { numRuns: propertyRuns() },
+    );
+    expect(histogramBins([-8e307, 8e307], 200).counts.length).toBeLessThanOrEqual(200);
+  });
+
+  it("bins a span near the largest number, or refuses it with ChartError, for any bin count", () => {
+    expect(() => histogramBins([-1.7e308, 0], 1)).toThrow(ChartError);
+    expect(() => histogramBins([0, 1.7e308], 1)).toThrow(ChartError);
+    fc.assert(
+      fc.property(
+        fc.array(fc.double({ min: -1.7e308, max: 1.7e308, noNaN: true }), { minLength: 1, maxLength: 20 }),
+        fc.integer({ min: 1, max: 200 }),
+        (values, wanted) => {
+          try {
+            expect(histogramBins(values, wanted).counts.length).toBeLessThanOrEqual(200);
+          } catch (error) {
+            expect(error).toBeInstanceOf(ChartError);
+          }
+        },
+      ),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+describe("theme contrast", () => {
+  const luminance = (hex: string) => {
+    const channel = (offset: number) => {
+      const value = Number.parseInt(hex.slice(offset, offset + 2), 16) / 255;
+      return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
+  };
+  const contrast = (a: string, b: string) => {
+    const [high, low] = [luminance(a), luminance(b)].sort((p, q) => q - p);
+    return (high! + 0.05) / (low! + 0.05);
+  };
+
+  for (const theme of [LIGHT_THEME, DARK_THEME]) {
+    const name = theme === LIGHT_THEME ? "light" : "dark";
+    it(`labels every fill with at least 4.5:1 contrast (${name})`, () => {
+      for (const fill of [...theme.series, theme.muted, ...theme.sequential, ...theme.ordinal]) {
+        expect(contrast(inkOn(fill), fill), fill).toBeGreaterThanOrEqual(4.5);
+      }
+    });
+
+    it(`draws series, muted and ordinal marks at 3:1 or more against the surface (${name})`, () => {
+      for (const fill of [...theme.series, theme.muted, ...theme.ordinal]) {
+        expect(contrast(fill, theme.surface), fill).toBeGreaterThanOrEqual(3);
+      }
+    });
+  }
+});
+
+describe("number and date text", () => {
+  it("groups thousands and trims zeros", () => {
+    expect(plainNumber(1234567.891)).toBe("1,234,568");
+    expect(plainNumber(12.5)).toBe("12.5");
+    expect(plainNumber(0.000123)).toBe("0.00012");
+    expect(plainNumber(-0.0001, 2)).toBe("0");
+    expect(compactNumber(12_900)).toBe("12.9K");
+    expect(compactNumber(4_200_000)).toBe("4.2M");
+    expect(formatNumber(-1500, { type: "currency", unit: "€" })).toBe("-€1,500");
+    expect(formatNumber(12, { type: "percent" })).toBe("12%");
+    expect(formatNumber(2024, { type: "number", isYearLike: true })).toBe("2024");
+    expect(formatNumber(0.5, { type: "number" }, { style: "percent", decimals: 1 })).toBe("0.5%");
+  });
+
+  it("writes UTC dates", () => {
+    const time = Date.UTC(2024, 2, 5, 14, 7);
+    expect(formatDate(time)).toBe("2024-03-05 14:07");
+    expect(formatDate(Date.UTC(2024, 2, 5))).toBe("2024-03-05");
+    expect(formatDate(time, "MMM D")).toBe("Mar 5");
+    expect(formatDate(time, "D MMM YYYY")).toBe("5 Mar 2024");
+  });
+});
+
+describe("downsampling", () => {
+  it("keeps the ends, the count asked for, and the peaks", () => {
+    const points = Array.from({ length: 10_000 }, (_, i) => ({ x: i, y: i === 4_321 ? 1_000 : i === 7_777 ? -1_000 : Math.sin(i / 50) }));
+    const kept = largestTriangleThreeBuckets(points, 200);
+    expect(kept).toHaveLength(200);
+    expect(kept[0]).toBe(points[0]);
+    expect(kept.at(-1)).toBe(points.at(-1));
+    expect(kept).toContain(points[4_321]);
+    expect(kept).toContain(points[7_777]);
+    expect(kept.every((point, i) => i === 0 || point.x > kept[i - 1]!.x)).toBe(true);
+  });
+});
+
+describe("SVG text", () => {
+  it("escapes markup and replaces characters XML cannot hold", () => {
+    expect(escapeText(`<a href="x">'&'</a>`)).toBe("&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;");
+    expect(escapeText("\u0000😀\udc00")).toBe("�😀�");
+    expect(num(-0.001)).toBe("0");
+    expect(num(Number.NaN)).toBe("0");
+    expect(num(1e25)).toBe("1000000000");
+    expect(num(12.345)).toBe("12.35");
+  });
+
+  it("cuts text to fit with an ellipsis", () => {
+    expect(fitText("Short", 100, 11)).toBe("Short");
+    expect(fitText("A rather long category name", 60, 11)).toMatch(/…$/);
+    expect(fitText("x".repeat(100_000), 50, 11).length).toBeLessThan(20);
+  });
+});
+
+describe("runtime", () => {
+  it("imports nothing from Node or the DOM, so it runs in workers and browsers", () => {
+    const dir = join(import.meta.dirname, "..", "src");
+    const files = readdirSync(dir, { recursive: true }).filter((name): name is string => typeof name === "string" && name.endsWith(".ts"));
+    expect(files.length).toBeGreaterThan(10);
+    for (const file of files) {
+      const source = readFileSync(join(dir, file), "utf8").replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+      for (const [, specifier] of source.matchAll(/from\s+"([^"]+)"/g)) expect(specifier, `${file} imports ${specifier}`).toMatch(/^(\.{1,2}\/|@molat\/engine$)/);
+      expect(source, file).not.toMatch(/\b(Buffer|process|require|document|window|globalThis|Intl)\b/);
+    }
+  });
+});

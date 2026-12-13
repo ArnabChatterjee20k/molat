@@ -1,19 +1,23 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
+import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
-import { followTogether, isAffectedByLater, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
+import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
-import { contentLength, contentText, inlineAt, markEqual } from "./inline.ts";
+import { contentLength, contentText, inlineAt, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
-import { fail } from "./result.ts";
+import { fail, ok } from "./result.ts";
 import type { BlockSpec } from "./schema.ts";
-import { caret, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
+import type { RunOptions } from "./editor-state.ts";
+import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
+import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { insertTableCommand, tableCommands } from "./table-commands.ts";
+import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState } from "./state.ts";
 
@@ -23,6 +27,7 @@ export interface CommandArgs {
   deleteBackward: undefined;
   deleteForward: undefined;
   deleteSelection: undefined;
+  replaceSelectedBlocks: undefined;
   splitBlock: undefined;
   joinBackward: undefined;
   joinForward: undefined;
@@ -36,46 +41,28 @@ export interface CommandArgs {
   insertHardBreak: undefined;
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
   selectAll: undefined;
+  insertTable: { readonly rows?: number; readonly columns?: number; readonly headerRow?: boolean } | undefined;
+  insertRowBefore: TableCommandArgs;
+  insertRowAfter: TableCommandArgs;
+  insertColumnBefore: TableCommandArgs;
+  insertColumnAfter: TableCommandArgs;
+  deleteRow: TableCommandArgs;
+  deleteColumn: TableCommandArgs;
+  deleteTable: TableCommandArgs;
+  mergeCells: { readonly cellIds?: readonly BlockId[] } | undefined;
+  splitCell: TableCommandArgs;
+  toggleHeaderRow: TableCommandArgs;
+  toggleHeaderColumn: TableCommandArgs;
+  setColumnWidth: { readonly width: number | null; readonly cellId?: BlockId };
+  toggleCaption: TableCommandArgs;
   undo: undefined;
   redo: undefined;
 }
 
+/** Table commands act on the cell holding the selection's head, or on `cellId`. */
+export type TableCommandArgs = { readonly cellId?: BlockId } | undefined;
+
 export type CommandName = keyof CommandArgs;
-
-// A command builds a draft. A step that fails aborts the whole command; the state stays as it was.
-class Abort {
-  readonly error: MolatError;
-
-  constructor(error: MolatError) {
-    this.error = error;
-  }
-}
-
-function abort(code: string, message: string, fix?: string, details?: Record<string, unknown>): never {
-  throw new Abort(fail(code, message, fix, details).error);
-}
-
-function notApplicable(message: string, fix?: string): never {
-  return abort("command_not_applicable", message, fix);
-}
-
-function badArgs(command: string, message: string, fix: string): never {
-  return abort("invalid_arguments", `${command}: ${message}`, fix);
-}
-
-function step(d: Draft, op: Operation): AppliedOperation {
-  const result = addOperation(d, op);
-  if (!result.ok) throw new Abort(result.error);
-  return result.value;
-}
-
-const view = (d: Draft): DocView => d.run.view;
-
-function block(d: Draft, id: BlockId): Block {
-  const found = blockOf(view(d), id);
-  if (!found) return abort("block_not_found", `No block with id "${id}".`);
-  return found;
-}
 
 function specOf(d: Draft, type: string): BlockSpec | undefined {
   return d.state.schema.blocks.get(type);
@@ -260,6 +247,26 @@ function rangeHasMark(d: Draft, segments: readonly Segment[], type: string, attr
   return covered > 0;
 }
 
+/** Known attrs only: the part of a mark's attrs this schema can read. */
+function knownAttrs(d: Draft, mark: Mark): Attrs {
+  const specs = d.state.schema.marks.get(mark.type)?.attrs;
+  return Object.fromEntries(Object.entries(mark.attrs ?? {}).filter(([name]) => ownValue(specs, name) !== undefined));
+}
+
+/**
+ * `mark`, or, when the range already has the same mark with attrs this schema doesn't know
+ * (and the same known attrs), `mark` with those attrs, so applying it doesn't drop them.
+ */
+function keepingUnknownAttrs(d: Draft, segment: Segment, mark: Mark): Mark {
+  if (!attrsEqual(knownAttrs(d, mark), mark.attrs ?? {})) return mark;
+  for (const inline of sliceContent(block(d, segment.blockId).content ?? [], segment.from, segment.to)) {
+    for (const existing of inline.marks ?? []) {
+      if (existing.type === mark.type && !attrsEqual(existing.attrs, mark.attrs) && attrsEqual(knownAttrs(d, existing), mark.attrs ?? {})) return { ...mark, attrs: existing.attrs! };
+    }
+  }
+  return mark;
+}
+
 function setMark(d: Draft, mark: Mark): void {
   const point = caretOf(d);
   if (point) {
@@ -273,7 +280,7 @@ function setMark(d: Draft, mark: Mark): void {
     if (segment.to <= segment.from) continue;
     const allowed = marksAllowed(d, block(d, segment.blockId).type);
     if (allowed && !allowed.has(mark.type)) continue;
-    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark });
+    step(d, { type: "add_mark", blockId: segment.blockId, from: segment.from, to: segment.to, mark: keepingUnknownAttrs(d, segment, mark) });
     changed = true;
   }
   if (!changed) notApplicable(`Mark "${mark.type}" cannot be applied to the selection.`);
@@ -297,6 +304,7 @@ function removeMark(d: Draft, type: string, attrs: Attrs | undefined): void {
 function itemOf(d: Draft, id: BlockId): { item: Block; list: Block } | null {
   let current: BlockId | null = id;
   while (current !== null) {
+    if (isTextRegion(block(d, current).type)) return null;
     const parentId = parentOf(d, current);
     if (parentId === null) return null;
     const parent = block(d, parentId);
@@ -313,10 +321,77 @@ function isItem(d: Draft, id: BlockId | null): boolean {
   return parentId !== null && specOf(d, block(d, parentId).type)?.list === true;
 }
 
+// Tables: text stays in its cell or caption. Joins, deletes, splits and wraps never cross a
+// cell's edge, and never remove, merge or move a row, column or cell (see tableGrid).
+
+/** Whether blocks of this type hold text that never moves out of them: a table cell or caption. */
+function isTextRegion(type: string): boolean {
+  return isTableCellType(type) || type === "table_caption";
+}
+
+/** The cell or caption a block is in (itself, for a caption), or null outside tables. */
+function regionOf(d: Draft, id: BlockId): BlockId | null {
+  for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
+    if (isTextRegion(block(d, current).type)) return current;
+  }
+  return null;
+}
+
+/** Leaves a cell holding one empty text block, or a caption empty. */
+function clearRegion(d: Draft, id: BlockId): void {
+  const region = block(d, id);
+  if (region.content) {
+    const length = contentLength(region.content);
+    if (length > 0) step(d, { type: "remove_inline", blockId: id, offset: 0, length });
+    return;
+  }
+  const children = region.children!;
+  const first = children[0];
+  let keep: BlockId;
+  if (first?.content && specOf(d, first.type)?.kind === "text") {
+    keep = first.id;
+    const length = contentLength(first.content);
+    if (length > 0) step(d, { type: "remove_inline", blockId: keep, offset: 0, length });
+  } else {
+    keep = newBlockId(d);
+    step(d, { type: "insert_block", parentId: id, index: 0, block: { id: keep, type: d.state.schema.defaultBlock, content: [] } });
+  }
+  for (const child of block(d, id).children!) if (child.id !== keep) step(d, { type: "remove_block", blockId: child.id });
+}
+
+/**
+ * When a join would cross a cell's edge: an empty block that can go is removed and the caret
+ * moves to `target` (the other side); otherwise nothing happens. An empty block that is the only
+ * way out of a table (right after a table that ends its container, or right before one that starts
+ * it) stays, and only the caret moves.
+ */
+function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
+  const own = block(d, id);
+  const place = placeOf(view(d), id)!;
+  const parent = place.parentId === null ? null : block(d, place.parentId);
+  const isOnlyInCell = parent !== null && isTableCellType(parent.type) && parent.children!.length === 1;
+  if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell) return notApplicable("The caret is at the edge of a table cell.");
+  const siblings = siblingsOf(view(d), place.parentId);
+  const isLastAfterTable = place.index === siblings.length - 1 && siblings[place.index - 1]?.type === "table";
+  const isFirstBeforeTable = place.index === 0 && siblings[1]?.type === "table";
+  if (isLastAfterTable || isFirstBeforeTable) {
+    setCaret(d, target);
+    return;
+  }
+  step(d, { type: "remove_block", blockId: id });
+  removeEmptyAncestors(d, place.parentId);
+  setCaret(d, target);
+}
+
 function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
   while (parentId !== null) {
     const parent = block(d, parentId);
     if ((parent.children?.length ?? 1) > 0) return;
+    if (isTableCellType(parent.type)) {
+      // A cell always keeps a text block, so the grid has no gap.
+      step(d, { type: "insert_block", parentId, index: 0, block: { id: newBlockId(d), type: d.state.schema.defaultBlock, content: [] } });
+      return;
+    }
     const next = parentOf(d, parentId);
     step(d, { type: "remove_block", blockId: parentId });
     parentId = next;
@@ -333,14 +408,15 @@ function conformContent(d: Draft, blockId: BlockId, targetType: string): void {
     const allowed = new Set(spec.marks);
     const present = new Set<string>();
     for (const inline of target.content) for (const mark of inline.marks ?? []) present.add(mark.type);
-    for (const type of present) if (!allowed.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
+    // Marks the schema doesn't know are kept: they are content this editor can't judge.
+    for (const type of present) if (!allowed.has(type) && d.state.schema.marks.has(type)) step(d, { type: "remove_mark", blockId, from: 0, to: length, markType: type });
   }
   if (spec.atoms) {
     const allowed = new Set(spec.atoms);
     const atoms: { offset: number; type: string }[] = [];
     let offset = 0;
     for (const inline of block(d, blockId).content!) {
-      if (!isTextRun(inline) && !allowed.has(inline.type)) atoms.push({ offset, type: inline.type });
+      if (!isTextRun(inline) && !allowed.has(inline.type) && d.state.schema.atoms.has(inline.type)) atoms.push({ offset, type: inline.type });
       offset += isTextRun(inline) ? inline.text.length : 1;
     }
     for (let i = atoms.length - 1; i >= 0; i--) {
@@ -371,12 +447,82 @@ function ensureDocNotEmpty(d: Draft): void {
 function removeBlocks(d: Draft, ids: readonly BlockId[]): void {
   const existing = ids.filter((id) => blockOf(view(d), id));
   const roots = existing.filter((id) => !existing.some((other) => other !== id && isWithin(view(d), id, other)));
+  let changed = 0;
   for (const id of roots) {
-    const parentId = parentOf(d, id);
-    step(d, { type: "remove_block", blockId: id });
-    removeEmptyAncestors(d, parentId);
+    const type = block(d, id).type;
+    // Selected cells and rows are emptied, not removed; columns go only through deleteColumn.
+    if (type === "table_column") continue;
+    if (isTableCellType(type)) clearRegion(d, id);
+    else if (type === "table_row") {
+      for (const cell of block(d, id).children!) if (isTableCellType(cell.type)) clearRegion(d, cell.id);
+    } else {
+      const parentId = parentOf(d, id);
+      step(d, { type: "remove_block", blockId: id });
+      removeEmptyAncestors(d, parentId);
+    }
+    changed++;
   }
+  if (changed === 0) return notApplicable("Nothing selected can be deleted.", "Use deleteColumn to remove a column.");
   ensureDocNotEmpty(d);
+}
+
+/** The first block of unknown type in `root`'s tree (or `root` itself), if any. */
+function unknownBlockIn(d: Draft, root: Block): Block | undefined {
+  const stack: Block[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!specOf(d, current.type)) return current;
+    for (const child of current.children ?? []) stack.push(child);
+  }
+  return undefined;
+}
+
+/**
+ * Typing over selected blocks: replaces them with one empty default block, at the place of the
+ * first of them in document order (in its parent; in a list, a new item holding it), and puts the
+ * caret in it. Content the schema doesn't know is never removed by typing: the user can't see
+ * what it holds, so it takes an explicit Backspace or Delete.
+ */
+function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
+  const existing = ids.filter((id) => blockOf(view(d), id));
+  const roots = existing.filter((id) => !existing.some((other) => other !== id && isWithin(view(d), id, other)));
+  if (roots.length === 0) return notApplicable("No selected block exists.");
+  refuseUnknownSelected(d, roots);
+  const first = roots.reduce((a, b) => (compareBlocks(view(d), a, b) <= 0 ? a : b));
+  const firstType = block(d, first).type;
+  if (isTableStructureType(firstType) && firstType !== "table") {
+    // Cells, rows, columns and captions can't hold a new paragraph: they are cleared, never removed.
+    // The caret goes in the first selected block, in document order, that can hold one: a caption
+    // (it comes first in its table), else the first cleared cell (for a row, its first cell).
+    const ordered = [...roots].sort((a, b) => compareBlocks(view(d), a, b));
+    const captions = ordered.filter((id) => block(d, id).type === "table_caption");
+    for (const id of captions) clearRegion(d, id);
+    const others = ordered.filter((id) => !captions.includes(id));
+    if (others.length > 0) removeBlocks(d, others);
+    for (const id of ordered) {
+      if (!blockOf(view(d), id)) continue; // removed along with the selection
+      const type = block(d, id).type;
+      const cell = isTableCellType(type) ? block(d, id) : type === "table_row" ? block(d, id).children!.find((child) => isTableCellType(child.type)) : undefined;
+      const text = type === "table_caption" ? block(d, id) : cell ? (cell.content ? cell : firstTextIn(cell)) : undefined;
+      if (text) return setCaret(d, { blockId: text.id, offset: 0 });
+    }
+    return;
+  }
+  const place = placeOf(view(d), first)!;
+  const schema = d.state.schema;
+  const textBlock: Block = { id: newBlockId(d), type: schema.defaultBlock, content: [] };
+  const parentType = place.parentId === null ? null : block(d, place.parentId).type;
+  const itemType = parentType === null ? undefined : schema.listItems.get(parentType);
+  const inserted = itemType ? { id: newBlockId(d), type: itemType, children: [textBlock] } : textBlock;
+  step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: inserted });
+  removeBlocks(d, roots);
+  setCaret(d, { blockId: textBlock.id, offset: 0 });
+}
+
+/** What typing does to a blocks selection before the text goes in; the view runs it when a composition starts over one. */
+function replaceSelectedBlocksCommand(d: Draft): void {
+  if (d.selection?.kind !== "blocks") return notApplicable("replaceSelectedBlocks needs a blocks selection.", "Select whole blocks first.");
+  replaceSelectedBlocks(d, d.selection.blockIds);
 }
 
 function deleteRange(d: Draft, from: Point, to: Point): void {
@@ -388,13 +534,23 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
   if (to.offset > 0) step(d, { type: "remove_inline", blockId: to.blockId, offset: 0, length: to.offset });
   const fromLength = lengthOf(d, from.blockId);
   if (fromLength > from.offset) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: fromLength - from.offset });
+  // Tables holding either end keep their rows and cells: covered cells and captions are emptied.
+  const partTables = new Set<BlockId>();
+  for (const end of [from.blockId, to.blockId]) {
+    for (let id: BlockId | null = end; id !== null; id = parentOf(d, id)) if (block(d, id).type === "table") partTables.add(id);
+  }
+  const isInPartTable = (id: BlockId): boolean => partTables.has(parentOf(d, id) ?? "");
   // Remove whole blocks between the two ends; descend into blocks that contain the end.
   const between: BlockId[] = [];
+  const cleared: BlockId[] = [];
   let current = nextBlock(view(d), from.blockId);
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
+    else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
     else {
-      between.push(current.id);
+      if (isTableStructureType(current.type) && current.type !== "table" && (isInPartTable(current.id) || isInPartTable(parentOf(d, current.id)!))) {
+        if (current.type !== "table_column") cleared.push(current.id);
+      } else between.push(current.id);
       current = nextBlock(view(d), current.id, true);
     }
   }
@@ -403,21 +559,88 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
     step(d, { type: "remove_block", blockId: id });
     removeEmptyAncestors(d, parentId);
   }
-  joinText(d, to.blockId, from.blockId);
+  for (const id of cleared) clearRegion(d, id);
+  if (regionOf(d, from.blockId) === regionOf(d, to.blockId)) joinText(d, to.blockId, from.blockId);
   setCaret(d, from);
 }
 
-function deleteSelectionCommand(d: Draft): void {
+/** The outermost block of unknown type that holds `id` (or is it), if any. */
+function unknownAround(d: Draft, id: BlockId): BlockId | null {
+  let found: BlockId | null = null;
+  for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
+    if (!specOf(d, block(d, current).type)) found = current;
+  }
+  return found;
+}
+
+/** The nearest text block after (or before) `id`, not inside it, that isn't inside content the schema doesn't know. */
+function editableTextNear(d: Draft, id: BlockId, side: "after" | "before"): Block | undefined {
+  let text = side === "after" ? nextTextBlock(view(d), id) : previousTextBlock(view(d), id);
+  while (text) {
+    const unknown = unknownAround(d, text.id);
+    if (unknown === null) return text;
+    text = side === "after" ? nextTextBlock(view(d), unknown) : previousTextBlock(view(d), unknown);
+  }
+  return undefined;
+}
+
+/**
+ * Removes the selected blocks. Backspace leaves the caret at the start of the editable text after
+ * them, where it was before the block was selected, as when Backspace removes an atom block; Delete
+ * (and deleteSelection) at the end of the editable text before them. Falls back to the other side.
+ */
+function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" | "before"): void {
+  const existing = ids.filter((id) => blockOf(view(d), id));
+  const ordered = [...existing].sort((a, b) => compareBlocks(view(d), a, b));
+  const after = ordered.length > 0 ? editableTextNear(d, ordered[ordered.length - 1]!, "after") : undefined;
+  const before = ordered.length > 0 ? editableTextNear(d, ordered[0]!, "before") : undefined;
+  // Blocks removed from inside a cell or caption leave the caret in it: it is never carried across the cell's edge.
+  const region = ordered.length > 0 ? regionOf(d, ordered[0]!) : null;
+  removeBlocks(d, existing);
+  const isAllowed = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id) && (region === null || regionOf(d, text.id) === region);
+  const startOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: 0 } : null);
+  const endOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
+  let point = side === "after" ? startOf(after) ?? endOf(before) : endOf(before) ?? startOf(after);
+  if (!point && region !== null && blockOf(view(d), region)) {
+    // Nothing editable on either side within the region: its first or last text (a cell emptied of its blocks gets a new paragraph).
+    const own = block(d, region);
+    point = side === "after" ? startOf(own.content ? own : firstTextIn(own)) : endOf(own.content ? own : lastTextIn(own));
+  }
+  if (!point) {
+    const live = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id);
+    point = side === "after" ? (live(after) ? { blockId: after.id, offset: 0 } : null) : live(before) ? { blockId: before.id, offset: lengthOf(d, before.id) } : null;
+    point ??= side === "after" ? (live(before) ? { blockId: before.id, offset: lengthOf(d, before.id) } : null) : live(after) ? { blockId: after.id, offset: 0 } : null;
+  }
+  if (point) setCaret(d, point);
+}
+
+function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): void {
   const selection = d.selection;
   if (!selection) return notApplicable("Nothing is selected.");
-  if (selection.kind === "blocks") return removeBlocks(d, selection.blockIds);
+  if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
   deleteRange(d, from, to);
 }
 
+/**
+ * Before a command puts new content in place of the selection (typing, Enter, a hard break, an
+ * atom). Selected blocks that hold content the schema doesn't know are never replaced that way:
+ * the user can't see what they hold, so only an explicit Backspace or Delete removes them.
+ */
 function deleteSelectionIfAny(d: Draft): void {
+  if (d.selection?.kind === "blocks") refuseUnknownSelected(d, d.selection.blockIds);
   if (d.selection && !caretOf(d)) deleteSelectionCommand(d);
+}
+
+function refuseUnknownSelected(d: Draft, ids: readonly BlockId[]): void {
+  for (const id of ids) {
+    const selected = blockOf(view(d), id);
+    const unknown = selected && unknownBlockIn(d, selected);
+    if (unknown) {
+      return abort("read_only_content", `Block "${unknown.id}" is content this editor's schema doesn't know; typing, Enter or an insert doesn't replace it.`, "Delete it with Backspace or Delete first, or edit outside it.", { blockId: unknown.id });
+    }
+  }
 }
 
 function textOf(d: Draft, id: BlockId): string {
@@ -438,7 +661,7 @@ function liftItem(d: Draft, itemId: BlockId): void {
   if (index < items.length - 1) {
     const tailId = newBlockId(d);
     const listPlace = placeOf(view(d), listId)!;
-    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     items.slice(index + 1).forEach((item, i) => step(d, { type: "move_block", blockId: item.id, parentId: tailId, index: i }));
   }
   const children = block(d, itemId).children!.map((child) => child.id);
@@ -459,7 +682,7 @@ function outdentItem(d: Draft, itemId: BlockId): void {
   if (following.length > 0) {
     const nestedId = newBlockId(d);
     const item = block(d, itemId);
-    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), children: [] } });
+    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     following.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
   }
   const outerList = parentOf(d, parentItemId)!;
@@ -486,13 +709,15 @@ function focusPoint(d: Draft): Point {
 function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const text = args.text;
   if (typeof text !== "string" || text.length === 0) return badArgs("insertText", "text must be a non-empty string.", 'Pass { text: "..." }.');
-  deleteSelectionIfAny(d);
+  if (d.selection?.kind === "blocks") replaceSelectedBlocks(d, d.selection.blockIds);
+  else deleteSelectionIfAny(d);
   let point = requireCaret(d);
   const target = block(d, point.blockId);
   if (!target.content) return notApplicable("The caret is not in a text block.");
   point = { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) };
   const marks = typingMarks(d, point);
-  const lines = specOf(d, target.type)?.code ? [text] : text.split(/\r\n|\r|\n/);
+  // A caption is one line: pasted line breaks become spaces.
+  const lines = specOf(d, target.type)?.code ? [text] : target.type === "table_caption" ? [text.replace(/\r\n|\r|\n/g, " ")] : text.split(/\r\n|\r|\n/);
   lines.forEach((line, i) => {
     if (i > 0) {
       setCaret(d, point);
@@ -507,7 +732,7 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
 }
 
 function deleteBackwardCommand(d: Draft): void {
-  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d);
+  if (d.selection && !caretOf(d)) return deleteSelectionCommand(d, "after");
   const point = requireCaret(d);
   if (point.offset === 0) return joinBackwardCommand(d);
   const text = textOf(d, point.blockId);
@@ -529,20 +754,53 @@ function deleteForwardCommand(d: Draft): void {
   setCaret(d, { blockId: point.blockId, offset: start });
 }
 
+/**
+ * The text block a join reaches at the first or last edge of `start`, or the outermost block of
+ * unknown type met first on the way there. Content this schema doesn't know can't be joined into
+ * or out of, and the user can't see what it holds, so the join selects it whole instead; a second
+ * Backspace or Delete then removes it.
+ */
+function edgeOf(d: Draft, start: Block, edge: "first" | "last"): Block | undefined {
+  const stack: Block[] = [start];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!specOf(d, current.type) || current.content) return current;
+    const children = current.children ?? [];
+    // Pushed so the child at the edge is visited first.
+    if (edge === "first") for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+    else for (const child of children) stack.push(child);
+  }
+  return undefined;
+}
+
+function selectBlock(d: Draft, id: BlockId): void {
+  d.selection = { kind: "blocks", blockIds: [id] };
+}
+
 function joinBackwardCommand(d: Draft): void {
   const point = requireCaret(d);
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
   const id = point.blockId;
   const place = placeOf(view(d), id)!;
+  if (isTextRegion(block(d, id).type) || (place.index === 0 && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
+    return notApplicable("The caret is at the start of a table cell.");
+  }
   if (place.index === 0 && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
   if (place.index > 0) {
     const previous = siblingsOf(view(d), place.parentId)[place.index - 1]!;
     if (specOf(d, previous.type)?.kind === "atom") {
+      if (isTableStructureType(previous.type)) return notApplicable("The caret is at the start of a table cell.");
       step(d, { type: "remove_block", blockId: previous.id });
       return;
     }
-    const target = lastTextIn(previous);
+    const target = edgeOf(d, previous, "last");
     if (!target) return notApplicable("There is no text block before the caret to join with.");
+    // The cell edge comes first: content past it, known or not, is never selected or joined from here.
+    if (regionOf(d, target.id) !== regionOf(d, id)) {
+      const text = editableTextNear(d, id, "before");
+      return stopAtRegion(d, id, text ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
+    }
+    if (!specOf(d, target.type)) return selectBlock(d, target.id);
     const offset = joinText(d, id, target.id);
     setCaret(d, { blockId: target.id, offset });
     return;
@@ -566,12 +824,20 @@ function joinForwardCommand(d: Draft): void {
   if (point.offset !== lengthOf(d, point.blockId)) return notApplicable("joinForward needs the caret at the end of a block.");
   const next = nextBlock(view(d), point.blockId, true);
   if (!next) return notApplicable("The caret is at the end of the document.");
+  const region = regionOf(d, point.blockId);
   if (specOf(d, next.type)?.kind === "atom") {
+    if (isTableStructureType(next.type) || regionOf(d, next.id) !== region) return notApplicable("The caret is at the end of a table cell.");
     step(d, { type: "remove_block", blockId: next.id });
     return;
   }
-  const source = firstTextIn(next);
+  const source = edgeOf(d, next, "first");
   if (!source) return notApplicable("There is no text block after the caret to join with.");
+  // The cell edge comes first: content past it, known or not, is never selected or joined from here.
+  if (regionOf(d, source.id) !== region) {
+    const text = editableTextNear(d, point.blockId, "after");
+    return stopAtRegion(d, point.blockId, text ? { blockId: text.id, offset: 0 } : null);
+  }
+  if (!specOf(d, source.type)) return selectBlock(d, source.id);
   joinText(d, source.id, point.blockId);
   setCaret(d, point);
 }
@@ -581,6 +847,7 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   deleteSelectionIfAny(d);
   const point = requireCaret(d);
   const target = block(d, point.blockId);
+  if (target.type === "table_caption") return notApplicable("A caption is one line.");
   const spec = specOf(d, target.type);
   const text = textOf(d, target.id);
   const offset = snapOffset(text, point.offset);
@@ -634,13 +901,13 @@ function selectedTextBlocks(d: Draft): BlockId[] {
 function setBlockTypeCommand(d: Draft, args: Record<string, unknown>): void {
   const type = args.type;
   const spec = typeof type === "string" ? specOf(d, type) : undefined;
-  if (typeof type !== "string" || !spec || spec.kind !== "text") {
-    const textTypes = [...d.state.schema.blocks].filter(([, s]) => s.kind === "text").map(([name]) => name);
+  if (typeof type !== "string" || !spec || spec.kind !== "text" || isTableStructureType(type)) {
+    const textTypes = [...d.state.schema.blocks].filter(([name, s]) => s.kind === "text" && !isTableStructureType(name)).map(([name]) => name);
     return badArgs("setBlockType", `${JSON.stringify(type)} is not a text block type.`, `Use one of: ${textTypes.join(", ")}.`);
   }
   const attrs = args.attrs;
   if (!isAttrsArg(attrs)) return badArgs("setBlockType", "attrs must be an object.", "Pass attrs as a JSON object.");
-  const ids = selectedTextBlocks(d);
+  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
   for (const id of ids) {
     const current = block(d, id);
@@ -654,7 +921,7 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
   const type = args.type;
   const itemType = typeof type === "string" ? d.state.schema.listItems.get(type) : undefined;
   if (typeof type !== "string" || !itemType) return badArgs("toggleList", `${JSON.stringify(type)} is not a list type.`, `Use one of: ${[...d.state.schema.listItems.keys()].join(", ")}.`);
-  const ids = selectedTextBlocks(d);
+  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
   const owners = ids.map((id) => itemOf(d, id));
   if (owners.every((owner) => owner && owner.list.type === type)) {
@@ -674,7 +941,17 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
     }
     return;
   }
-  // Wrap the selected children of the deepest common container in a new list, one item each.
+  // Each cell's blocks are wrapped on their own, so no list reaches across cells.
+  const groups = new Map<BlockId | null, BlockId[]>();
+  for (const id of ids) {
+    const region = regionOf(d, id);
+    groups.set(region, [...(groups.get(region) ?? []), id]);
+  }
+  for (const group of groups.values()) wrapInList(d, group, type, itemType);
+}
+
+/** Wraps the children of the deepest common container of `ids` in a new list, one item each. */
+function wrapInList(d: Draft, ids: readonly BlockId[], type: string, itemType: string): void {
   const first = ids[0]!;
   const last = ids[ids.length - 1]!;
   let container = parentOf(d, first);
@@ -759,6 +1036,7 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   }
   // A block atom (image, horizontal rule) goes after the caret's block, replacing that block when it is empty.
   const target = block(d, point.blockId);
+  if (target.type === "table_caption") return notApplicable("A caption holds only text and inline atoms.");
   const place = placeOf(view(d), target.id)!;
   const atomId = newBlockId(d);
   step(d, { type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: atomId, type, ...attrsField } });
@@ -772,6 +1050,28 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   const id = newBlockId(d);
   step(d, { type: "insert_block", parentId: atomPlace.parentId, index: atomPlace.index + 1, block: { id, type: schema.defaultBlock, content: [] } });
   setCaret(d, { blockId: id, offset: 0 });
+}
+
+/** In a cell or caption, selects its text first; when that is already selected, the whole document. */
+function selectAllCommand(d: Draft): void {
+  const selection = d.selection;
+  const headId = selection?.kind === "text" ? selection.head.blockId : null;
+  const region = headId === null ? null : regionOf(d, headId);
+  // Only a selection within one cell or caption grows to that cell first; a range across cells selects the document.
+  if (region !== null && selection?.kind === "text" && regionOf(d, selection.anchor.blockId) === region) {
+    const first = firstTextIn(block(d, region));
+    const last = lastTextIn(block(d, region));
+    if (first && last) {
+      const anchor = { blockId: first.id, offset: 0 };
+      const head = { blockId: last.id, offset: lengthOf(d, last.id) };
+      const { from, to } = orderedRange(view(d), selection.anchor, selection.head);
+      if (!pointsEqual(from, anchor) || !pointsEqual(to, head)) {
+        d.selection = { kind: "text", anchor, head };
+        return;
+      }
+    }
+  }
+  d.selection = wholeDocSelection(view(d).doc);
 }
 
 function toggleMarkCommand(d: Draft, args: Record<string, unknown>): void {
@@ -788,7 +1088,8 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   insertText: insertTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
-  deleteSelection: deleteSelectionCommand,
+  deleteSelection: (d: Draft) => deleteSelectionCommand(d),
+  replaceSelectedBlocks: replaceSelectedBlocksCommand,
   splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
   joinForward: joinForwardCommand,
@@ -804,9 +1105,12 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   outdent: outdentCommand,
   insertHardBreak: insertHardBreakCommand,
   insertAtom: insertAtomCommand,
-  selectAll: (d) => {
-    d.selection = wholeDocSelection(view(d).doc);
+  selectAll: selectAllCommand,
+  insertTable: (d, args) => {
+    deleteSelectionIfAny(d);
+    insertTableCommand(d, args, requireCaret(d));
   },
+  ...tableCommands,
 };
 
 /** Names of every built-in command. */
@@ -849,6 +1153,7 @@ function replayUnmapped(
   conflict: (cause: MolatError) => Result<never>,
 ): Result<AppliedTransaction> {
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const mirrors: number[] = [];
   for (let i = own.length - 1; i >= 0; i--) {
     const inverse = invertOperation(own[i]!.applied.op);
@@ -886,20 +1191,93 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const own = logRange(history, step.start, step.end);
   const later = logRange(history, step.end);
   if (path === "auto" && !isAffectedByLater(own, later)) return replayUnmapped(state, actor, mode, options, step, own, later, conflict);
+  const linear = path === "auto" ? replayAroundLater(state, actor, mode, options, step, own, later, conflict) : null;
+  if (linear) return linear;
 
   // Only the step's own ops and those that later links revert get undone in the chains below.
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
   const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict));
-  return (
-    replayed ??
-    conflict({
-      code: "too_complex",
-      message: `Restoring this step around the changes made since would take more than ${REPLAY_WORK_LIMIT} position updates.`,
-      fix: "Discard the step, or make the change again by hand.",
-    })
-  );
+  return replayed ?? tooComplex(conflict);
+}
+
+function tooComplex(conflict: (cause: MolatError) => Result<never>): Result<never> {
+  return conflict({
+    code: "too_complex",
+    message: `Restoring this step around the changes made since would take more than ${REPLAY_WORK_LIMIT} position updates.`,
+    fix: "Discard the step, or make the change again by hand.",
+  });
+}
+
+/**
+ * Undo or redo when later changes edited text in the step's blocks, in time linear in the step
+ * times those edits. Going from the step's last op to its first, each op's inverse moves past
+ * the later edits, applies, and the edits move back past its plain inverse. Null when a later
+ * change is not an inline edit (see LaterTextEdits): the caller maps through everything instead.
+ */
+export function replayAroundLater(
+  state: EditorState,
+  actor: Actor,
+  mode: "undo" | "redo",
+  options: ApplyOptions,
+  step: HistoryStep,
+  own: readonly ChainLink[],
+  later: readonly ChainLink[],
+  conflict: (cause: MolatError) => Result<never>,
+): Result<AppliedTransaction> | null {
+  const edits = LaterTextEdits.of(own, later);
+  if (!edits) return null;
+  const draft = startDraft(state, actor);
+  draft.origin = "restore";
+  const mirrors: number[] = [];
+  const undone: ChainLink[] = [];
+  const mirrored = new Set<number>();
+  for (const link of later) if (link.mirror !== undefined) mirrored.add(link.mirror);
+  // Bounded like mapping, for steps that are long and edited many times since.
+  const done = withReplayLimits(mirrored, REPLAY_WORK_LIMIT, (): Result<never> | "applied" | "unsupported" => {
+    for (let i = own.length - 1; i >= 0; i--) {
+      const inverse = invertOperation(own[i]!.applied.op);
+      if (!inverse.ok) return conflict(inverse.error);
+      for (const op of new Rebase(inverse.value).through(edits.links(inverse.value)).result()) {
+        const applied = addOperation(draft, op);
+        if (!applied.ok) return conflict(applied.error);
+        undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
+        mirrors.push(own[i]!.id);
+      }
+      if (!edits.moveBefore(inverse.value)) return "unsupported";
+    }
+    return "applied";
+  });
+  // Out of work, or not exact: mapping decides (and is bounded itself).
+  if (done === null || done === "unsupported") return null;
+  if (done !== "applied") return done;
+  if (mirrors.length === 0) return conflict({ code: "target_gone", message: "Everything the step changed was removed since." });
+  // The selection before the step follows the step, the later changes and the inverses just
+  // applied, as mapping carries it. The later edits moved back before the step can't stand in for
+  // the step and its inverses here: text the step put between the point and a later insertion is
+  // gone there, so the two would meet at one offset and the point could land on the wrong side (#220).
+  const before = step.selection;
+  const willReturn = new Set(mirrored);
+  for (const link of own) willReturn.add(link.id);
+  // Each removal that collapses the point adds work to every link after it, so a long step can
+  // run out of budget. Then the point follows the later changes with the edits in the step's
+  // blocks moved back before the step: linear, and exact unless #220's case meets a long step.
+  const follow = (chain: readonly (readonly ChainLink[])[], returning: ReadonlySet<number>) =>
+    withReplayLimits(returning, REPLAY_WORK_LIMIT, () =>
+      before.kind === "text" ? [before.anchor, before.head].map((point) => chain.reduce((rebase, links) => rebase.through(links), new PointRebase(point)).result()) : [],
+    );
+  let points: ReturnType<typeof follow> = null;
+  if (before.kind === "text") {
+    points = follow([own, later, undone], willReturn);
+    if (!points) {
+      const moved = new Map(edits.links().map((link) => [link.id, link]));
+      points = follow([later.map((link) => moved.get(link.id) ?? link)], mirrored);
+    }
+  }
+  const [anchor, head] = points ?? [];
+  const selection: Selection | null = before.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : before;
+  return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
 }
 
 function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", options: ApplyOptions, step: HistoryStep, conflict: (cause: MolatError) => Result<never>): Result<AppliedTransaction> {
@@ -919,6 +1297,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   for (const point of selected) point.through(logRange(history, step.start, step.end));
   followTogether(pending, selected, logRange(history, step.end));
   const draft = startDraft(state, actor);
+  draft.origin = "restore";
   const undone: ChainLink[] = [];
   const mirrors: number[] = [];
   for (const [i, rebase] of pending.entries()) {
@@ -946,21 +1325,44 @@ export function discardHistoryStep(state: EditorState, actor: Actor, stack: "und
  * or an error: "command_not_applicable" when the command does not apply here, "invalid_arguments",
  * "unknown_command", or an operation or schema error.
  */
-export function runCommand<N extends CommandName>(state: EditorState, name: N, args: CommandArgs[N], actor: Actor, options?: ApplyOptions): Result<AppliedTransaction>;
-export function runCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, options?: ApplyOptions): Result<AppliedTransaction>;
-export function runCommand(state: EditorState, name: string, args: unknown, actor: Actor, options: ApplyOptions = {}): Result<AppliedTransaction> {
-  if (name === "undo") return undo(state, actor, options);
-  if (name === "redo") return redo(state, actor, options);
+export function runCommand<N extends CommandName>(state: EditorState, name: N, args: CommandArgs[N], actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
+export function runCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
+export function runCommand(state: EditorState, name: string, args: unknown, actor: Actor, options: ApplyOptions & RunOptions = {}): Result<AppliedTransaction> {
+  const { before, ...apply } = options;
+  if (before !== undefined && (name === "undo" || name === "redo")) return fail("invalid_arguments", `${name} can't apply ops before it.`, `Apply the ops with apply(), then run ${name}.`, { command: name });
+  if (name === "undo") return undo(state, actor, apply);
+  if (name === "redo") return redo(state, actor, apply);
   const body = Object.prototype.hasOwnProperty.call(bodies, name) ? bodies[name as keyof typeof bodies] : undefined;
   if (!body) return fail("unknown_command", `Unknown command "${name}".`, `Use one of: ${commandNames.join(", ")}.`, { command: name });
   const draft = startDraft(state, actor);
+  if (before !== undefined) {
+    const applied = applyBefore(draft, before);
+    if (!applied.ok) return applied;
+  }
   try {
     body(draft, (args ?? {}) as Record<string, unknown>);
   } catch (error) {
     if (error instanceof Abort) return { ok: false, error: error.error };
     throw error;
   }
-  return finishDraft(draft, options);
+  return finishDraft(draft, apply);
+}
+
+/** Applies `RunOptions.before` to a command's draft, so the command starts from the doc after it. */
+export function applyBefore(draft: Draft, before: RunOptions["before"]): Result {
+  if (typeof before !== "object" || before === null || !Array.isArray(before.ops)) {
+    return fail("invalid_arguments", "before is { ops, selectionAfter? }.", "Pass the ops to apply first as before.ops.");
+  }
+  for (let i = 0; i < before.ops.length; i++) {
+    const result = addOperation(draft, before.ops[i]!);
+    if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, beforeOpIndex: i } } };
+  }
+  if (before.selectionAfter !== undefined) {
+    const valid = checkSelectionIn(draft.run.view, before.selectionAfter);
+    if (!valid.ok) return valid;
+    draft.selection = before.selectionAfter;
+  }
+  return ok();
 }
 
 /** Whether a command would succeed now. Nothing is applied. */

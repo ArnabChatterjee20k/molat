@@ -65,7 +65,7 @@ const initial = [paragraph("p0", "abcdefgh"), paragraph("p1", "ijklmnop"), parag
 
 /** Runs `steps` on `count` replicas, settles, and checks convergence and every typed character's order. */
 function checkTextIntent(count: number, steps: readonly Step[], finalPicks: readonly number[]): void {
-  const net = new Network();
+  const net = new Network(undefined, true);
   const replicas = Array.from({ length: count }, (_, i) => net.add(`r${i}`, i + 1));
   replicas[0]!.edit(initial.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
   net.settle();
