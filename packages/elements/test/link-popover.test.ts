@@ -22,6 +22,11 @@ describe("normalizeHref", () => {
     ["TEL:5551234", "TEL:5551234"],
     ["/docs/intro", "/docs/intro"],
     ["#section-2", "#section-2"],
+    // Protocol-relative: another host, written the way exports and every page will read it.
+    ["//example.com/a", "https://example.com/a"],
+    ["//example.com", "https://example.com"],
+    ["\\\\example.com/a", "https://example.com/a"],
+    ["/\\example.com/a", "https://example.com/a"],
     ["", ""],
   ])("%j becomes %j", (typed, href) => {
     expect(normalizeHref(typed)).toBe(href);
@@ -43,6 +48,16 @@ describe("normalizeHref", () => {
     "&#x6A;avascript:alert(1)",
     "javascript&colon;alert(1)",
     "data&#58;text/html,hi",
+    // Another host only once references are decoded: refused rather than guessed at.
+    "/&#47;example.com",
+    "&#47;&#47;example.com",
+    "/&#9;/example.com",
+    "//",
+    // Protocol-relative with no host before the port or path, also once references are decoded.
+    "//:80",
+    "//&#47;example.com",
+    "//&#92;example.com",
+    "//&#9;/example.com",
   ])("refuses %j", (typed) => {
     expect(normalizeHref(typed)).toBeNull();
   });
