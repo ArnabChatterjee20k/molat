@@ -335,4 +335,30 @@ describe("a split-off block whose original cannot give it a type", () => {
     expect(storedDoc(b)).toEqual(storedDoc(a));
     expect(storedDoc(a).blocks.find((block) => block.id === "m")?.type).toBe("paragraph");
   });
+
+  it("the default block type is not allowed where the split-off block is shown: it gets the first text type the parent allows", () => {
+    const schema: SchemaSpec = {
+      ...testSchema,
+      blocks: { ...testSchema.blocks, box: { kind: "container", children: ["line", "line2"] }, line: { kind: "text" }, line2: { kind: "text" } },
+      topLevel: [...testSchema.topLevel, "box"],
+    };
+    const line = (id: string, content = "hello"): Block => ({ id, type: "line", content: [{ text: content }] });
+    const { net, a, b } = pair([{ id: "bx", type: "box", children: [line("x")] }, p("y", "other")], schema);
+    a.edit([{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n", newBlockType: "line", newBlockAttrs: {} }]);
+    a.edit([{ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "!" }] }]);
+    a.edit([{ type: "set_block", blockId: "n", blockType: "line2", attrs: {} }]);
+    a.edit([{ type: "remove_block", blockId: "n" }]);
+    net.deliver(2);
+    net.deliver(0);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
+    net.deliver(1);
+    expect(blocksOf(b.ydoc).has("n")).toBe(false);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    const stored = storedDoc(a);
+    expect(stored.blocks[0]?.children?.find((block) => block.id === "m")?.type).toBe("line");
+    expect(schemaProblems(stored, schema)).toEqual([]);
+  });
 });
