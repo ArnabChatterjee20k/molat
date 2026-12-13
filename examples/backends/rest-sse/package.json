@@ -1,0 +1,19 @@
+{
+  "name": "@molat/example-backend-rest-sse",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Example: the @molat/backend UpdateChannel and PresenceChannel over REST and Server-Sent Events, with a small Node server on SQLite.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/server-index.ts"
+  },
+  "sideEffects": false,
+  "dependencies": {
+    "@molat/backend": "*",
+    "@molat/engine": "*"
+  },
+  "devDependencies": {
+    "@molat/backend-conformance": "*"
+  }
+}
