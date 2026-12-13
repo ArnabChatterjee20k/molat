@@ -304,11 +304,12 @@ describe("PPTX export", () => {
     expect(paragraphs(slide).at(-1)).toBe("deep");
   });
 
-  it("exports a document nested 40,000 levels deep in under 12 times the CPU time of one nested 5,000 levels deep", async () => {
+  it("exports a document nested 40,000 levels deep in under 20 times the CPU time of one nested 5,000 levels deep", async () => {
     // The absolute budget above is loose on purpose (runners differ), so it can't tell a slow runner from a quadratic
-    // step. Work linear in the depth takes 8 times as long for 8 times the depth (about 7 measured); a step that scans
-    // what it has already visited takes 17 or more, on any runner. This process's CPU time, the sizes take turns after
+    // step. Work linear in the depth takes 8 times as long for 8 times the depth (7 to 11 measured: the 5,000-level run is short, so noise inflates it); a step that scans
+    // what it has already visited takes about 40 (39.8 measured). This process's CPU time, the sizes take turns after
     // one warm-up each, and the fastest of three is compared.
+    // 20, not 12: a clean run read 11.1, and the injected quadratic read 39.8, so 20 keeps room on both sides.
     const small: Doc = { blocks: [nestedBlock(5_000)] };
     const large: Doc = { blocks: [nestedBlock(40_000)] };
     await exportPptx(small);
@@ -326,6 +327,6 @@ describe("PPTX export", () => {
       largeMs = Math.min(largeMs, await ms(large));
     }
     console.log(`pptx export, nested 5,000 vs 40,000 levels: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time, fastest of 3`);
-    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(12);
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(20);
   });
 });
