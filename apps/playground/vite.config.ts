@@ -11,6 +11,6 @@ export default defineConfig({
     proxy: { "/unfurl": server, "/image": server },
   },
   build: {
-    rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), embeds: resolve(import.meta.dirname, "embeds.html") } },
+    rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), editing: resolve(import.meta.dirname, "editing.html"), embeds: resolve(import.meta.dirname, "embeds.html") } },
   },
 });
