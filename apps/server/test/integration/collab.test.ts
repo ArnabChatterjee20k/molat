@@ -249,7 +249,107 @@ describe.skipIf(!databaseUrl)("collaboration against Postgres and MinIO", () => 
     roomA.leave(alice);
     await roomA.close();
   });
+
+  it("compaction leaves waiting rows alone; settling turns an applied one into an ordinary row and deletes a dropped one (#127)", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const written = (text: string): Uint8Array => {
+      const doc = new Y.Doc();
+      doc.getText("body").insert(0, text);
+      return Y.encodeStateAsUpdate(doc);
+    };
+    await store.appendUpdate(documentId, written("applied"));
+    const keptId = (await store.appendUpdate(documentId, written("waiting one"), { isWaiting: true })) as string;
+    const droppedId = (await store.appendUpdate(documentId, written("waiting two"), { isWaiting: true })) as string;
+    const snapshot = await store.compact(documentId, written("applied"), null);
+    const inSnapshot = new Y.Doc();
+    Y.applyUpdate(inSnapshot, snapshot.state);
+    expect(inSnapshot.getText("body").toString()).not.toContain("waiting");
+
+    const stored = await store.load(documentId);
+    expect(stored.updates).toHaveLength(0);
+    expect(stored.waitingUpdates?.map((row) => row.id)).toEqual([keptId, droppedId]);
+
+    await store.settleWaitingUpdates(documentId, { applied: [keptId], dropped: [droppedId] });
+    const settled = await store.load(documentId);
+    expect(settled.waitingUpdates).toEqual([]);
+    expect(settled.updates).toHaveLength(1);
+  });
+
+  it("an applied waiting update, and an edit stored after it, both survive a reload that finds the waiting row unsettled (#127)", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const source = new Y.Doc();
+    const x = source.getArray("x");
+    const written = (client: number, write: () => void): Uint8Array => {
+      source.clientID = client;
+      const updates: Uint8Array[] = [];
+      const collect = (update: Uint8Array) => updates.push(update);
+      source.on("update", collect);
+      write();
+      source.off("update", collect);
+      return Y.mergeUpdates(updates);
+    };
+    const m = written(1, () => x.insert(0, ["m"]));
+    const w = written(2, () => {
+      x.insert(1, [new Y.Map()]);
+      x.insert(2, [new Y.Map()]);
+    });
+    const d = written(3, () => x.insert(3, ["d"]));
+    const roomOptions = { flushIntervalMs: 10_000, compactAfterUpdates: 1000 };
+    const room = await Room.load(documentId, { ...store, settleWaitingUpdates: async () => {} }, roomOptions, createMetrics());
+    const editor = fakeEditor("alice");
+    room.join(editor);
+    room.receive(editor, updateMessage(w));
+    await room.flush();
+    room.receive(editor, updateMessage(m));
+    await room.flush();
+    room.receive(editor, updateMessage(d));
+    await room.flush();
+
+    const reloaded = await Room.load(documentId, store, roomOptions, createMetrics());
+    expect(reloaded.doc.getArray("x").length).toBe(4);
+    expect(reloaded.doc.store.pendingStructs).toBeNull();
+    await reloaded.close();
+    await room.close();
+  });
+
+  it("keeps a waiting update out of the snapshot, so it still waits after a reload and completes when its missing part arrives (#127)", async () => {
+    const documentId = `it-${randomUUID()}`;
+    const store = createPersistentStore(sql, s3, bucket);
+    const source = new Y.Doc();
+    source.clientID = 7;
+    const edits: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => edits.push(update));
+    for (const text of ["aaaaa", "bbbbb", "ccccc"]) source.getText("body").insert(source.getText("body").length, text);
+    const [first, second, third] = edits;
+    const alice = fakeEditor("alice");
+    const roomA = await Room.load(documentId, store, { flushIntervalMs: 10_000, compactAfterUpdates: 1 }, createMetrics());
+    roomA.join(alice);
+    roomA.receive(alice, updateMessage(third!));
+    await roomA.flush();
+    await roomA.close();
+    expect(await snapshotVersion(documentId)).not.toBeNull();
+
+    const roomB = await Room.load(documentId, store, { flushIntervalMs: 10_000, compactAfterUpdates: 1000 }, createMetrics());
+    expect(roomB.doc.getText("body").toString()).toBe("");
+    expect(roomB.doc.store.pendingStructs).toBeNull();
+    expect(roomB.doc.store.pendingDs).toBeNull();
+    const bob = fakeEditor("bob");
+    roomB.join(bob);
+    roomB.receive(bob, updateMessage(first!));
+    roomB.receive(bob, updateMessage(second!));
+    expect(roomB.doc.getText("body").toString()).toBe("aaaaabbbbbccccc");
+    await roomB.close();
+  });
 });
+
+function updateMessage(update: Uint8Array): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, messageType.sync);
+  syncProtocol.writeUpdate(encoder, update);
+  return encoding.toUint8Array(encoder);
+}
 
 function fakeEditor(actor: string): Peer {
   return { authorization: { actor, access: "edit" }, send() {}, close() {} };

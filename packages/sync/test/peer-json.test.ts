@@ -8,7 +8,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import type { Block, Doc, JsonValue, Operation } from "@molat/engine";
-import { bindYDoc, createPresence, isSafePeerUpdate, readDoc } from "../src/index.ts";
+import { assessPeerUpdate, bindYDoc, classifyPeerUpdate, createPresence, isSafePeerUpdate, readDoc } from "../src/index.ts";
 import { jsonLimits } from "../src/peer-json.ts";
 import { blocksOf, canonicalJson, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
@@ -888,5 +888,288 @@ describe("the writer stores attrs the way its peers read them", () => {
       }),
       { numRuns: propertyRuns() },
     );
+  });
+});
+
+/** A v1 update with no structs and one delete range, written by hand. */
+function rangeOnly(client: number, clock: number, len: number): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 0); // clients with structs
+  encoding.writeVarUint(encoder, 1); // clients in the delete set
+  encoding.writeVarUint(encoder, client);
+  encoding.writeVarUint(encoder, 1); // ranges
+  encoding.writeVarUint(encoder, clock);
+  encoding.writeVarUint(encoder, len);
+  return encoding.toUint8Array(encoder);
+}
+
+/** A v1 update with one struct of `client` at `clock` (a plain value in root map "far") and, optionally, one delete range. */
+function farStruct(client: number, clock: number, range?: { clock: number; len: number }): Uint8Array {
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 1); // clients with structs
+  encoding.writeVarUint(encoder, 1); // structs of this client
+  encoding.writeVarUint(encoder, client);
+  encoding.writeVarUint(encoder, clock);
+  encoding.writeUint8(encoder, 8 | 32); // ContentAny, with a parent key
+  encoding.writeVarUint(encoder, 1); // the parent is a root name
+  encoding.writeVarString(encoder, "far");
+  encoding.writeVarString(encoder, "k");
+  encoding.writeVarUint(encoder, 1); // one value
+  encoding.writeAny(encoder, 1);
+  if (range === undefined) encoding.writeVarUint(encoder, 0);
+  else {
+    encoding.writeVarUint(encoder, 1);
+    encoding.writeVarUint(encoder, client);
+    encoding.writeVarUint(encoder, 1);
+    encoding.writeVarUint(encoder, range.clock);
+    encoding.writeVarUint(encoder, range.len);
+  }
+  return encoding.toUint8Array(encoder);
+}
+
+/** `levels` Y.Arrays nested under root "x", each built by `insert(0, [0, inner])`, so every inner array has a neighbour and no written parent. */
+function arrayChainUpdate(levels: number, client = 9): Uint8Array {
+  const doc = new Y.Doc();
+  doc.clientID = client;
+  doc.transact(() => {
+    let array = new Y.Array<unknown>();
+    doc.getArray("x").insert(0, [array]);
+    for (let i = 1; i < levels; i++) {
+      const inner = new Y.Array<unknown>();
+      array.insert(0, [0, inner]);
+      array = inner;
+    }
+  });
+  return Y.encodeStateAsUpdate(doc);
+}
+
+/** The updates one client writes, one per edit, in order. */
+function editsOf(make: (doc: Y.Doc) => Array<() => void>, client = 7): Uint8Array[] {
+  const doc = new Y.Doc();
+  doc.clientID = client;
+  const updates: Uint8Array[] = [];
+  doc.on("update", (update: Uint8Array) => updates.push(update));
+  for (const edit of make(doc)) edit();
+  return updates;
+}
+
+describe("classifyPeerUpdate: apply, wait or refuse", () => {
+  const threeEdits = (): Uint8Array[] =>
+    editsOf((doc) => [() => doc.getText("t").insert(0, "one "), () => doc.getText("t").insert(4, "two "), () => doc.getText("t").insert(8, "three")]);
+
+  it("an update that integrates at once is `apply`, also when it is a duplicate of one already applied", () => {
+    const [first, second] = threeEdits();
+    const doc = new Y.Doc();
+    expect(classifyPeerUpdate(first!, { doc })).toBe("apply");
+    Y.applyUpdate(doc, first!);
+    expect(classifyPeerUpdate(first!, { doc })).toBe("apply");
+    expect(classifyPeerUpdate(second!, { doc })).toBe("apply");
+  });
+
+  it("an update that builds on what the document lacks is `wait`, and `apply` once that has been applied; the strict check stays false until then", () => {
+    const [first, second, third] = threeEdits();
+    const doc = new Y.Doc();
+    expect(classifyPeerUpdate(third!, { doc })).toBe("wait");
+    expect(isSafePeerUpdate(third!, { doc })).toBe(false);
+    Y.applyUpdate(doc, first!);
+    expect(classifyPeerUpdate(third!, { doc })).toBe("wait");
+    Y.applyUpdate(doc, second!);
+    expect(classifyPeerUpdate(third!, { doc })).toBe("apply");
+    expect(isSafePeerUpdate(third!, { doc })).toBe(true);
+    expect(doc.store.pendingStructs).toBeNull();
+  });
+
+  it("a delete of content the document doesn't have yet is `wait`", () => {
+    const [insert, remove] = editsOf((doc) => [() => doc.getText("t").insert(0, "abcdef"), () => doc.getText("t").delete(1, 4)]);
+    const doc = new Y.Doc();
+    expect(classifyPeerUpdate(remove!, { doc })).toBe("wait");
+    Y.applyUpdate(doc, insert!);
+    expect(classifyPeerUpdate(remove!, { doc })).toBe("apply");
+  });
+
+  it("an update that is unsafe on its own is `refuse`, whether or not it also waits", () => {
+    const doc = new Y.Doc();
+    expect(classifyPeerUpdate(rangeOnly(5, 0, 0), { doc })).toBe("refuse");
+    expect(classifyPeerUpdate(new Uint8Array([200, 1]), { doc })).toBe("refuse");
+    const [first, second] = editsOf((edited) => {
+      let value: unknown = 1;
+      for (let i = 0; i < 70; i++) value = { a: value };
+      return [() => edited.getText("t").insert(0, "abc"), () => edited.getText("t").format(0, 1, { comment: value })];
+    });
+    // The second update also waits for the first, and its mark value is too deep either way.
+    expect(classifyPeerUpdate(second!, { doc })).toBe("refuse");
+    Y.applyUpdate(doc, first!);
+    expect(classifyPeerUpdate(second!, { doc })).toBe("refuse");
+    expect(classifyPeerUpdate(first!, { doc, maxBytes: 3 })).toBe("refuse");
+  });
+
+  it("a deep chain of nested Y.Arrays (insert(0, [0, inner])) is `refuse` alone, beside another client's missing struct, and while the document holds pending structs", () => {
+    const chain = arrayChainUpdate(20_000);
+    const [, missing] = editsOf((doc) => [() => doc.getText("t").insert(0, "a"), () => doc.getText("t").insert(1, "b")], 11);
+    const beside = Y.mergeUpdates([chain, missing!]);
+    expect(classifyPeerUpdate(chain, { doc: new Y.Doc() })).toBe("refuse");
+    expect(classifyPeerUpdate(beside, { doc: new Y.Doc() })).toBe("refuse");
+    // The document holds pending structs only here, where they are applied by hand.
+    const holding = new Y.Doc();
+    Y.applyUpdate(holding, missing!);
+    expect(holding.store.pendingStructs).not.toBeNull();
+    expect(classifyPeerUpdate(beside, { doc: holding })).toBe("refuse");
+    expect(classifyPeerUpdate(chain, { doc: holding })).toBe("refuse");
+  });
+
+  it("a type placed by a neighbour that hasn't arrived is `wait`, then `apply` or `refuse` by where that neighbour turns out to be", () => {
+    // Under a root: legitimate.
+    const [list, rootItem] = editsOf((doc) => [() => doc.getArray("blocks").insert(0, [1]), () => doc.getArray("blocks").insert(1, [new Y.Map()])]);
+    const root = new Y.Doc();
+    expect(classifyPeerUpdate(rootItem!, { doc: root })).toBe("wait");
+    Y.applyUpdate(root, list!);
+    expect(classifyPeerUpdate(rootItem!, { doc: root })).toBe("apply");
+    // Inside another type: refused once that is known.
+    const array = new Y.Array<unknown>();
+    const [outer, inner, nested] = editsOf(
+      (doc) => [() => doc.getArray("blocks").insert(0, [array]), () => array.insert(0, [1]), () => array.insert(1, [new Y.Map()])],
+      8,
+    );
+    const inside = new Y.Doc();
+    expect(classifyPeerUpdate(nested!, { doc: inside })).toBe("wait");
+    Y.applyUpdate(inside, outer!);
+    Y.applyUpdate(inside, inner!);
+    expect(classifyPeerUpdate(nested!, { doc: inside })).toBe("refuse");
+  });
+
+  it("a struct at clock 2^40 and a delete range up to it `wait`: a struct that waits doesn't make the range known", () => {
+    const doc = new Y.Doc();
+    const peer = new Y.Doc();
+    peer.clientID = 12;
+    peer.getMap("m").set("a", 1);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+    const update = farStruct(12, 2 ** 40, { clock: 1, len: 2 ** 40 - 1 });
+    expect(update.byteLength).toBeLessThan(64);
+    expect(classifyPeerUpdate(update, { doc })).toBe("wait");
+    expect(isSafePeerUpdate(update, { doc })).toBe(false);
+    expect(classifyPeerUpdate(rangeOnly(12, 1, 2 ** 50), { doc })).toBe("wait");
+    expect(doc.store.pendingDs).toBeNull();
+  });
+
+  it("a delete range inside the update's own block is `apply`, and one past it `wait`", () => {
+    const doc = new Y.Doc();
+    expect(classifyPeerUpdate(farStruct(12, 0, { clock: 0, len: 1 }), { doc })).toBe("apply");
+    expect(classifyPeerUpdate(farStruct(12, 0, { clock: 0, len: 2 }), { doc })).toBe("wait");
+  });
+
+  it("classifies 5,000 structs waiting on each other within budget", () => {
+    const source = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    for (let i = 0; i < 5_000; i++) source.getText("t").insert(i, "x");
+    const doc = new Y.Doc();
+    const tail = Y.mergeUpdates(updates.slice(1));
+    classifyPeerUpdate(tail, { doc });
+    const start = performance.now();
+    expect(classifyPeerUpdate(tail, { doc })).toBe("wait");
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+
+  it("classifies a few hundred KB of waiting structs within budget", () => {
+    const doc = new Y.Doc();
+    const source = new Y.Doc();
+    source.getMap("m").set("first", 0);
+    const known = Y.encodeStateVector(source);
+    source.transact(() => {
+      for (let i = 0; i < 20_000; i++) source.getMap("m").set(`k${i}`, i);
+    });
+    // Everything after the first struct, which the document lacks: all of it waits.
+    const tail = Y.encodeStateAsUpdate(source, known);
+    expect(tail.byteLength).toBeGreaterThan(100_000);
+    classifyPeerUpdate(tail, { doc });
+    const start = performance.now();
+    expect(classifyPeerUpdate(tail, { doc })).toBe("wait");
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+});
+
+describe("assessPeerUpdate: what a waiting update waits for", () => {
+  /** The updates one client writes by appending one letter each time. */
+  function letters(client: number, count: number): Uint8Array[] {
+    const source = new Y.Doc();
+    source.clientID = client;
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    for (let i = 0; i < count; i++) source.getText("t").insert(i, "x");
+    return updates;
+  }
+
+  it("agrees with classifyPeerUpdate, and an update that applies or is refused needs nothing", () => {
+    const [first, second] = letters(5, 2);
+    const doc = new Y.Doc();
+    expect(assessPeerUpdate(first!, { doc })).toEqual({ verdict: "apply", needs: new Map(), clients: [5] });
+    expect(assessPeerUpdate(second!, { doc }).verdict).toBe(classifyPeerUpdate(second!, { doc }));
+  });
+
+  it("an update that starts above the document's state needs the state to reach where it starts", () => {
+    const [, second, third] = letters(5, 3);
+    const doc = new Y.Doc();
+    const assessment = assessPeerUpdate(third!, { doc });
+    expect(assessment.verdict).toBe("wait");
+    expect(assessment.needs).toEqual(new Map([[5, 2]]));
+    expect(assessPeerUpdate(second!, { doc }).needs).toEqual(new Map([[5, 1]]));
+  });
+
+  it("a missing origin needs the client's state to pass it, and the need is met once the document has it", () => {
+    const [first, second] = letters(5, 2);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, first!);
+    // Client 6 writes after client 5's second letter, which the document lacks.
+    const source = new Y.Doc();
+    source.clientID = 6;
+    Y.applyUpdate(source, first!);
+    Y.applyUpdate(source, second!);
+    const written: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => written.push(update));
+    source.getText("t").insert(2, "y");
+    const assessment = assessPeerUpdate(written[0]!, { doc });
+    expect(assessment.verdict).toBe("wait");
+    expect(assessment.needs).toEqual(new Map([[5, 2]]));
+    expect(assessment.clients).toEqual([6]);
+    Y.applyUpdate(doc, second!);
+    expect(assessPeerUpdate(written[0]!, { doc }).verdict).toBe("apply");
+  });
+
+  it("a delete range past the known clocks needs the state to reach its end, but not the update's own block", () => {
+    const doc = new Y.Doc();
+    const source = new Y.Doc();
+    source.clientID = 9;
+    source.getText("t").insert(0, "abc");
+    const known = Y.encodeStateVector(source);
+    source.getText("t").delete(0, 1);
+    // Deletes a struct the document lacks, in a delete set alone.
+    const assessment = assessPeerUpdate(Y.encodeStateAsUpdate(source, known), { doc });
+    expect(assessment.verdict).toBe("wait");
+    expect(assessment.needs).toEqual(new Map([[9, 1]]));
+  });
+
+  it("a delete range inside its own update's block waits for nothing but the block's own needs", () => {
+    const [first, second] = letters(5, 2);
+    const source = new Y.Doc();
+    source.clientID = 5;
+    Y.applyUpdate(source, first!);
+    Y.applyUpdate(source, second!);
+    source.getText("t").delete(1, 1);
+    const assessment = assessPeerUpdate(Y.encodeStateAsUpdate(source), { doc: new Y.Doc() });
+    expect(assessment.verdict).toBe("apply");
+    expect(assessment.needs.size).toBe(0);
+  });
+
+  it("assesses 5,000 structs waiting on each other within budget", () => {
+    const source = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    for (let i = 0; i < 5_000; i++) source.getText("t").insert(i, "x");
+    const doc = new Y.Doc();
+    const tail = Y.mergeUpdates(updates.slice(1));
+    assessPeerUpdate(tail, { doc });
+    const start = performance.now();
+    expect(assessPeerUpdate(tail, { doc }).verdict).toBe("wait");
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
 });

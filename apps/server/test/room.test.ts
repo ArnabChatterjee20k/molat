@@ -76,7 +76,7 @@ function gatedStore() {
           update,
           settle: (isStored) => {
             if (!isStored) return reject(new Error("write failed"));
-            void durable.appendUpdate(documentId, update).then(resolve);
+            void durable.appendUpdate(documentId, update).then(() => resolve());
           },
         });
       }),
@@ -881,7 +881,12 @@ describe("Room", () => {
     expect(store.documents.get("doc")!.updates).toHaveLength(0);
     const reloaded = await Room.load("doc", store, options, createMetrics());
     expect(reloaded.doc.getText("body").toString()).toBe("");
-    Y.applyUpdate(reloaded.doc, first);
+    // The waiting row is checked again on load and waits in the room's queue, outside Yjs, until the missing part arrives.
+    expect(reloaded.doc.store.pendingStructs).toBeNull();
+    const other = fakePeer("edit");
+    reloaded.join(other);
+    reloaded.receive(other, updateMessage(first));
+    expect(other.closedWith).toBeNull();
     expect(reloaded.doc.getText("body").toString()).toBe("one two");
   });
 
