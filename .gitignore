@@ -12,3 +12,6 @@ dist/
 .next/
 test-support/next-smoke/server.log
 test-support/next-smoke/next-env.d.ts
+
+# Benchmark output (CI artifact)
+bench-results/

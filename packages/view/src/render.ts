@@ -458,22 +458,31 @@ export class BlockTree {
 
   /**
    * Places `wanted` as the children of `parent`, in order, moving only those out of place, then
-   * drops the rest (including anything the browser inserted on its own).
+   * drops the rest (including anything the browser inserted on its own). A child that is not wanted
+   * is dropped where it stands, so removing one block doesn't move every block after it.
    */
   #place(parent: HTMLElement, wanted: readonly HTMLElement[], dropped: RenderedBlock[]): void {
+    let isWanted: Set<Node> | undefined;
     let cursor: ChildNode | null = parent.firstChild;
     for (const el of wanted) {
+      if (cursor !== el) {
+        isWanted ??= new Set(wanted);
+        while (cursor && cursor !== el && !isWanted.has(cursor)) cursor = this.#drop(cursor, dropped);
+      }
       if (cursor === el) cursor = el.nextSibling;
       else parent.insertBefore(el, cursor);
     }
-    while (cursor) {
-      const next: ChildNode | null = cursor.nextSibling;
-      const id = cursor.nodeType === 1 ? (cursor as Element).getAttribute(BLOCK_ATTR) : null;
-      const entry = id ? this.#rendered.get(id) : undefined;
-      if (entry && entry.dom === cursor) dropped.push(entry);
-      cursor.remove();
-      cursor = next;
-    }
+    while (cursor) cursor = this.#drop(cursor, dropped);
+  }
+
+  /** Removes a child that is no longer wanted and returns the sibling that followed it. */
+  #drop(child: ChildNode, dropped: RenderedBlock[]): ChildNode | null {
+    const next = child.nextSibling;
+    const id = child.nodeType === 1 ? (child as Element).getAttribute(BLOCK_ATTR) : null;
+    const entry = id ? this.#rendered.get(id) : undefined;
+    if (entry && entry.dom === child) dropped.push(entry);
+    child.remove();
+    return next;
   }
 
   #renderBlock(

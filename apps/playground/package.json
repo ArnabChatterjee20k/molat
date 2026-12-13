@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "bench": "playwright test -c playwright.bench.config.ts"
   },
   "dependencies": {
     "@molat/charts": "*",
