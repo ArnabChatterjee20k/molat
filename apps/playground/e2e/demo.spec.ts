@@ -80,8 +80,20 @@ test("bold from the toolbar in one pane shows up in the other", async ({ page })
   await expect(pane(page, "b").block("title").locator("strong")).toHaveText("Welcome to Molat");
 });
 
+test("Quote from the toolbar in one pane shows up in the other, and toggles off", async ({ page }) => {
+  const a = pane(page, "a");
+  await a.select("start");
+  const quote = a.toolbar.getByRole("button", { name: "Quote" });
+  await quote.click();
+  await expect(quote).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('#pane-a blockquote [data-block-id="start"]')).toHaveCount(1);
+  await expect(page.locator('#pane-b blockquote [data-block-id="start"]')).toHaveCount(1);
+  await quote.click();
+  await expect(quote).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator("#pane-b blockquote")).toHaveCount(0);
+});
+
 test("a block chosen from the slash menu in one pane shows up in the other", async ({ page }) => {
-  // A heading: on the engine today the menu disables Quote (#274).
   await expect(page.locator("#pane-b h2")).toHaveCount(0);
   await pane(page, "a").select("start");
   await page.keyboard.press("Enter");

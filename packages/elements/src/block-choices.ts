@@ -64,15 +64,22 @@ const inserted = (value: string, label: string, glyph: string, keywords: string[
 
 export const paragraphChoice = textStyle("paragraph", "Text", "Aa", ["paragraph", "plain", "body"]);
 
+const headingChoices = [heading(1), heading(2), heading(3)];
+const codeBlockChoice = textStyle("code_block", "Code block", "</>", ["code", "pre", "snippet"]);
+
 /** The styles a text block can take, in the toolbar's block select. */
-export const textBlockChoices: readonly BlockChoice[] = [
-  paragraphChoice,
-  heading(1),
-  heading(2),
-  heading(3),
-  textStyle("blockquote", "Quote", "“", ["blockquote", "citation"]),
-  textStyle("code_block", "Code block", "</>", ["code", "pre", "snippet"]),
-];
+export const textBlockChoices: readonly BlockChoice[] = [paragraphChoice, ...headingChoices, codeBlockChoice];
+
+/** Puts the selected blocks in a quote, or takes them out of the one they're in. */
+export const quoteChoice: BlockChoice = {
+  value: "blockquote",
+  label: "Quote",
+  keywords: ["blockquote", "citation"],
+  glyph: "“",
+  command: "toggleContainer",
+  args: { type: "blockquote" },
+  current: { name: "blockquote" },
+};
 
 export const listChoices: readonly BlockChoice[] = [
   list("bullet_list", "Bulleted list", "•", ["bullet", "unordered", "ul"]),
@@ -80,9 +87,15 @@ export const listChoices: readonly BlockChoice[] = [
   list("task_list", "To-do list", "☐", ["task", "todo", "checkbox", "checklist"]),
 ];
 
+/** Choices that put blocks in a container and take them out again: the toolbar's toggles. */
+export const containerChoices: readonly BlockChoice[] = [...listChoices, quoteChoice];
+
 /** Everything the slash menu offers. */
 export const slashChoices: readonly BlockChoice[] = [
-  ...textBlockChoices,
+  paragraphChoice,
+  ...headingChoices,
+  quoteChoice,
+  codeBlockChoice,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
   {
