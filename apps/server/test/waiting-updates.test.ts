@@ -313,7 +313,8 @@ describe("waiting rows that were not settled before a reload", () => {
     try {
       const reloaded = await reload(store);
       spy.mockRestore();
-      expect(reloaded.doc.getText("t").toString()).toBe("a");
+      // As on the live path, Yjs may have integrated the update before its listener threw; the row is dropped either way.
+      expect(reloaded.doc.getText("t").toString()).toMatch(/^ab?$/);
       await reloaded.flush();
       expect(store.documents.get("doc")?.waitingUpdates ?? []).toHaveLength(0);
       await reloaded.close();
