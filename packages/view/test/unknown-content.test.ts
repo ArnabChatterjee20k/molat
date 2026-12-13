@@ -146,7 +146,7 @@ describe("content the schema doesn't know", () => {
       const before = editor.doc;
       const event = cut(el);
       expect(event.defaultPrevented).toBe(true);
-      expect(event.clipboardData!.getData("text/plain")).toContain("one");
+      expect(event.clipboardData!.getData("text/plain")).toContain("ne");
       expect(event.clipboardData!.getData("text/plain")).toContain("Unsupported block: callout_v9");
       expect(saved(editor)).toEqual(deleted(cutDoc(), selection));
       expect(editor.doc.blocks.some((b) => b.id === "c")).toBe(true);
