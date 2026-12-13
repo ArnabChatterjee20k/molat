@@ -132,7 +132,7 @@ getArray("reviewMarks"): one record per element
 - Reading: one walk of a shared text, then per client one sweep over its items and its record
   runs in clock order (each run enters and leaves a heap once), building a piece's attributes only
   where a mark's value changes. Records come from peers: malformed ones are skipped, reading stops
-  after 200,000 records or 500,000 runs, and at most 200,000 mark values are put on one shared
+  after 200,000 records or 500,000 runs, and at most 20,000 mark values are put on one shared
   text's pieces; past that the rest show their formatting only, the same on every replica.
 - Records of deleted text stay in the array (deleted characters never come back: undo inserts
   new ones).

@@ -19,7 +19,7 @@ export const reviewMarkTypes: ReadonlySet<string> = new Set([COMMENT_MARK, INSER
  * lists), records and runs read, and mark values put on the pieces of one shared text (the size
  * of what reading it builds). Past a cap the rest is ignored, the same way on every replica.
  */
-export const reviewLimits = { runsPerRecord: reviewRunsPerRecord, records: 200_000, runs: 500_000, work: 200_000 } as const;
+export const reviewLimits = { runsPerRecord: reviewRunsPerRecord, records: 200_000, runs: 500_000, work: 20_000 } as const;
 
 /** Whether a formatting key stands for a review mark. */
 export function isReviewKey(key: string): boolean {
