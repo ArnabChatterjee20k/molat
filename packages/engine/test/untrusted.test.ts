@@ -195,7 +195,7 @@ describe("sparse lists", () => {
     expect(loaded.ms).toBeLessThan(timeBudgetMs());
   });
 
-  it("refuses an operation with a list of length 2^32-1 holding one item, with invalid_operation, within the time budget", () => {
+  it("refuses an operation with a list of length 2^32-1 holding one item, with schema_violation, within the time budget", () => {
     const doc = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } }).doc;
     const ops = (n: number): Operation[] => [
       { type: "insert_block", parentId: null, index: 0, block: { id: "n", type: "paragraph", content: sparse(n, { text: "a" }) } } as unknown as Operation,
@@ -204,7 +204,7 @@ describe("sparse lists", () => {
     for (const op of ops(10)) applyOperation(doc, op, defaultSchema); // warm-up
     for (const op of ops(longest)) {
       const { value, ms } = timed(() => applyOperation(doc, op, defaultSchema));
-      expect(!value.ok && value.error.code).toBe("invalid_operation");
+      expect(!value.ok && value.error.code).toBe("schema_violation");
       expect(ms).toBeLessThan(timeBudgetMs());
     }
   });
