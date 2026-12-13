@@ -13,7 +13,7 @@ function setup(blocks: Block[] = [paragraph("p1", "Before"), paragraph("p2", "Af
   return { editor, original: editor.doc };
 }
 
-function start(editor: Editor, options: { at?: "caret" | { after: string }; maxPendingLength?: number; asSuggestion?: { author: Actor } } = {}): StreamSession {
+function start(editor: Editor, options: { at?: "caret" | { after: string }; maxPendingLength?: number; asSuggestion?: { author: Actor }; actor?: Actor } = {}): StreamSession {
   const started = startStreamSession({ controller: editor, schema: editor.schema.spec, ...options });
   if (!started.ok) throw new Error(started.error.message);
   return started.value;
@@ -248,6 +248,40 @@ describe("a stream session in suggestion mode", () => {
       expect(editor.doc).toEqual(original);
       expect(session.state).toBe("cancelled");
     }
+  });
+
+  test("cancel of a suggested answer is not an undo step: undo does not bring it back (#479)", () => {
+    for (const isSuggestingEditor of [false, true]) {
+      const { editor, original } = setup();
+      // The person's own earlier edit gives the undo something to take back; it must still be the only thing undo touches.
+      expect(editor.run("insertText", { text: "!" }).ok).toBe(true);
+      if (isSuggestingEditor) editor.run("setSuggesting", { on: true });
+      const session = start(editor, { asSuggestion: { author: agent } });
+      session.push("One\n\nTwo\n\n");
+      expect(findSuggestions(editor.doc)).toHaveLength(1);
+      expect(session.cancel().ok).toBe(true);
+      expect(findSuggestions(editor.doc)).toHaveLength(0);
+      expect(editor.doc.blocks.map(textOf)).toEqual(["Before!", "After"]);
+      editor.run("setSuggesting", { on: false });
+      editor.run("undo");
+      editor.run("undo");
+      expect(editor.doc.blocks.map((block) => block.id)).toEqual(original.blocks.map((block) => block.id));
+      expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "After"]);
+    }
+  });
+
+  test("with an actor, the agent writes directly: the person's undo leaves the answer, and cancel takes it out", () => {
+    const { editor, original } = setup();
+    editor.run("setSuggesting", { on: true });
+    const session = start(editor, { actor: agent });
+    session.push("One\n\nTwo\n\n");
+    assertValid(editor);
+    expect(findSuggestions(editor.doc)).toHaveLength(0);
+    expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
+    editor.run("undo");
+    expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
+    expect(session.cancel().ok).toBe(true);
+    expect(editor.doc.blocks.map((block) => block.id)).toEqual(original.blocks.map((block) => block.id));
   });
 
   test("toggled mid-stream, each insert follows the mode at that time, and cancel takes out all of it", () => {
