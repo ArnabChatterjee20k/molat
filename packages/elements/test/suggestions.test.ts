@@ -378,7 +378,7 @@ describe("<molat-suggestions-panel>", () => {
 
     row.querySelector<HTMLButtonElement>('[data-action="reject"]')!.click();
     await settle();
-    expect(controller.runs.at(-1)).toEqual({ command: "rejectSuggestion", args: { suggestion: "s2" } });
+    expect(controller.runs.at(-1)).toEqual({ command: "rejectSuggestions", args: { suggestions: ["s2"] } });
     expect(textOf(controller, "p2")).toBe("Second  and x");
   });
 });
