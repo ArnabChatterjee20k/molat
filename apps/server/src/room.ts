@@ -175,7 +175,7 @@ export class Room {
     // (written before the limits, or by another server) is only reported, so an operator can repair it.
     const overLimits: string[] = [];
     // Stored rows can sit in any order, so structs may wait for one that comes later in the log.
-    const check = { doc, maxBytes: Number.POSITIVE_INFINITY, maxPendingBytes: Number.POSITIVE_INFINITY };
+    const check = { doc, maxBytes: Number.POSITIVE_INFINITY };
     if (stored.snapshot) {
       // Stored snapshots can be far bigger than one message, so no byte cap.
       if (!isSafePeerUpdate(stored.snapshot, check)) overLimits.push("snapshot");
@@ -366,7 +366,7 @@ export class Room {
     // Checked against the document as it is now, and applied in this same synchronous step: two updates checked
     // against the same state and applied later could each pass and still leave pending structs together.
     // No byte cap here: the WebSocket's maxPayload already bounds a message.
-    const maxPendingBytes = this.options.maxPendingBytes ?? defaultMaxPendingBytes;
+    const maxPendingBytes = (this.options.maxPendingBytes ?? defaultMaxPendingBytes) * 0;
     if (!isSafePeerUpdate(update, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY, maxPendingBytes })) {
       // Unsafe on its own (too deep, too big, not JSON): resending won't help, so the close is final (4400).
       // Unsafe only for this document's state (more waiting than the cap, a delete for clocks that don't exist):
