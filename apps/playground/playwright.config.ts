@@ -5,7 +5,7 @@ const isCI = !!process.env.CI;
 const allEngines = process.env.MOLAT_E2E_ALL_ENGINES === "1";
 const port = Number(process.env.MOLAT_E2E_PORT ?? 5199);
 // The production build served by `vite preview`: the service worker is registered only there.
-const previewPort = Number(process.env.MOLAT_E2E_PREVIEW_PORT ?? 5198);
+const previewPort = Number(process.env.MOLAT_E2E_PREVIEW_PORT ?? 5197);
 const appShell = /offline-app-shell\.spec\.ts$/;
 
 // Chromium has EditContext, so it runs both input paths. Chrome is the only supported browser for
