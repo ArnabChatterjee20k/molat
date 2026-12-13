@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import type { Block, Doc } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { BlockTree, defaultAtomRenderers, defaultBlockRenderers, defaultMarkRenderers } from "../src/render.ts";
 import { createTestEditor, paragraphs } from "./editor.ts";
@@ -93,6 +93,16 @@ describe("rendering", () => {
     controller.apply({ ops: [{ type: "remove_block", blockId: "p2" }, { type: "move_block", blockId: "p3", parentId: null, index: 0 }], actor: controller.actor });
     expect([...el.children]).toEqual([c, a]);
     expect(b!.isConnected).toBe(false);
+  });
+
+  it("removing a block moves none of the blocks after it", () => {
+    const { el, controller } = mount(paragraphs("a", "b", "c", "d", "e"));
+    const [a, b, c, d, e] = [...el.children];
+    const insertBefore = vi.spyOn(el, "insertBefore");
+    controller.apply({ ops: [{ type: "remove_block", blockId: "p2" }], actor: controller.actor });
+    expect([...el.children]).toEqual([a, c, d, e]);
+    expect(b!.isConnected).toBe(false);
+    expect(insertBefore).not.toHaveBeenCalled();
   });
 
   it("rebuilds a block whose type or attrs changed", () => {
