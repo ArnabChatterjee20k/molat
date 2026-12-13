@@ -199,7 +199,8 @@ describe("another editor's data-type on table parts", () => {
   test("is ignored, so the table reads as a table", () => {
     const d = unwrap(fromHTML(`<table><tr data-type="row"><td data-type="cell"></td><td data-type="cell">b</td></tr></table>`, schema, { createId: countingIds() }));
     expect(validateDoc(d, schema).ok).toBe(true);
-    expect(d.blocks[0]!.children![0]!.children!.map((cell) => cell.type)).toEqual(["table_cell", "table_cell"]);
+    expect(d.blocks[0]!.children!.map((child) => child.type)).toEqual(["table_column", "table_column", "table_row"]);
+    expect(d.blocks[0]!.children![2]!.children!.map((cell) => cell.type)).toEqual(["table_cell", "table_cell"]);
   });
 });
 

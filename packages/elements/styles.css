@@ -47,6 +47,7 @@
 molat-toolbar,
 molat-bubble-menu,
 molat-link-popover,
+molat-chart-panel,
 molat-slash-menu,
 molat-suggestion-card,
 molat-table-menu,
@@ -177,7 +178,8 @@ molat-toolbar .molat-bar {
 /* Bubble menu and link popover: grow out of the selection, leave faster than they came. */
 
 .molat-bubble-menu-content,
-.molat-link-popover-content {
+.molat-link-popover-content,
+.molat-chart-panel-content {
   padding: 0;
   transform-origin: var(--transform-origin);
   transition:
@@ -186,13 +188,15 @@ molat-toolbar .molat-bar {
 }
 
 .molat-bubble-menu-content[data-starting-style],
-.molat-link-popover-content[data-starting-style] {
+.molat-link-popover-content[data-starting-style],
+.molat-chart-panel-content[data-starting-style] {
   opacity: 0;
   transform: scale(0.97);
 }
 
 .molat-bubble-menu-content[data-ending-style],
-.molat-link-popover-content[data-ending-style] {
+.molat-link-popover-content[data-ending-style],
+.molat-chart-panel-content[data-ending-style] {
   opacity: 0;
   transform: scale(0.97);
   transition-duration: 100ms;
@@ -200,7 +204,8 @@ molat-toolbar .molat-bar {
 
 /* Opened or closed from the keyboard (data-molat-instant, set by the elements): no motion. */
 .molat-bubble-menu-content[data-molat-instant],
-.molat-link-popover-content[data-molat-instant] {
+.molat-link-popover-content[data-molat-instant],
+.molat-chart-panel-content[data-molat-instant] {
   transition: none;
 }
 
@@ -459,6 +464,226 @@ molat-toolbar .molat-bar {
   color: var(--molat-danger);
   font-weight: 400;
   font-size: 12px;
+}
+
+/* Chart panel: type picker, settings and CSV side by side, scrolling inside the popover. */
+
+.molat-chart-panel-content {
+  width: min(720px, calc(100vw - 16px));
+  max-height: min(var(--available-height, 640px), 640px);
+  overflow: auto;
+}
+
+.molat-chart-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+}
+
+.molat-chart-types {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(88px, 1fr));
+  gap: 6px;
+}
+
+.molat-chart-type {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--molat-border);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: 500 12px/1.2 var(--molat-font);
+  cursor: pointer;
+}
+
+.molat-chart-type[aria-pressed="true"] {
+  border-color: var(--molat-accent);
+  box-shadow: inset 0 0 0 1px var(--molat-accent);
+}
+
+.molat-chart-type:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.molat-chart-type:focus-visible,
+.molat-chart-swatch:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: 1px;
+}
+
+.molat-chart-preview {
+  display: block;
+  min-height: 24px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.molat-chart-preview svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.molat-chart-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.molat-chart-settings,
+.molat-chart-values {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.molat-chart-mapping {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.molat-chart-values legend,
+.molat-chart-label,
+.molat-chart-field > span {
+  color: var(--molat-text-muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.molat-chart-field,
+.molat-chart-data {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.molat-chart-input,
+.molat-chart-csv {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--molat-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 400 13px/1.4 var(--molat-font);
+}
+
+.molat-chart-input {
+  min-height: 28px;
+}
+
+.molat-chart-csv {
+  min-height: 200px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  white-space: pre;
+}
+
+.molat-chart-input:focus-visible,
+.molat-chart-csv:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -1px;
+}
+
+.molat-chart-csv[aria-invalid="true"] {
+  border-color: var(--molat-danger);
+}
+
+.molat-chart-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 400;
+}
+
+.molat-chart-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.molat-chart-color-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
+.molat-chart-swatches {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+
+.molat-chart-swatch {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  cursor: pointer;
+  font-size: 0;
+}
+
+.molat-chart-swatch-auto {
+  width: auto;
+  padding: 0 6px;
+  border-color: var(--molat-border);
+  border-radius: 9px;
+  background: transparent;
+  color: inherit;
+  font: 400 11px/1 var(--molat-font);
+}
+
+.molat-chart-swatch[aria-pressed="true"] {
+  border-color: var(--molat-text);
+}
+
+.molat-chart-error,
+.molat-chart-note {
+  margin: 0;
+  font-weight: 400;
+  font-size: 12px;
+}
+
+.molat-chart-error {
+  color: var(--molat-danger);
+}
+
+.molat-chart-note {
+  color: var(--molat-text-muted);
+}
+
+.molat-chart-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.molat-chart-text-button {
+  width: auto;
+  padding: 0 12px;
+  border: 1px solid var(--molat-border);
+}
+
+.molat-chart-text-button:disabled {
+  opacity: 0.5;
 }
 
 /* Tooltips: a short wait before the first, then the rest appear at once. */
@@ -1098,6 +1323,7 @@ molat-editor figure img {
   .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
   .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
   .molat-suggestion-card-content:is([data-starting-style], [data-ending-style]),
+  .molat-chart-panel-content:is([data-starting-style], [data-ending-style]),
   .molat-table-picker-content:is([data-starting-style], [data-ending-style]),
   .molat-menu:is([data-starting-style], [data-ending-style]),
   [data-slot="tooltip-content"][data-tooltip-for]:is([data-starting-style], [data-ending-style]) {

@@ -1,5 +1,5 @@
-import { createEditor, defaultSchema, validateDoc } from "@molat/engine";
-import type { Block, Doc, Editor, Selection } from "@molat/engine";
+import { createEditor, defaultSchema, findSuggestions, validateDoc } from "@molat/engine";
+import type { Actor, Block, Doc, Editor, Selection } from "@molat/engine";
 import { describe, expect, test } from "vitest";
 import { fromMarkdown, startStreamSession } from "../src/index.ts";
 import type { StreamSession } from "../src/index.ts";
@@ -13,7 +13,7 @@ function setup(blocks: Block[] = [paragraph("p1", "Before"), paragraph("p2", "Af
   return { editor, original: editor.doc };
 }
 
-function start(editor: Editor, options: { at?: "caret" | { after: string }; maxPendingLength?: number } = {}): StreamSession {
+function start(editor: Editor, options: { at?: "caret" | { after: string }; maxPendingLength?: number; asSuggestion?: { author: Actor } } = {}): StreamSession {
   const started = startStreamSession({ controller: editor, schema: editor.schema.spec, ...options });
   if (!started.ok) throw new Error(started.error.message);
   return started.value;
@@ -203,5 +203,112 @@ describe("a stream session", () => {
     expect(json).not.toContain('"insertion"');
     expect(json).not.toContain('"comment"');
     expect(json).toContain("y");
+  });
+});
+
+const agent: Actor = { kind: "agent", id: "writer", model: "test-model" };
+
+describe("a stream session in suggestion mode", () => {
+  const textOf = (block: Block): string => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
+
+  test("with the editor suggesting, the answer is one suggested insertion by the editor's actor, and the document stays valid", () => {
+    const { editor } = setup();
+    expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    const session = start(editor);
+    expect(session.push("# Title\n\nSome **bold** text\n\n- one\n- two\n\n").ok).toBe(true);
+    expect(session.finish().ok).toBe(true);
+    assertValid(editor);
+    expect(session.state).toBe("finished");
+    const suggestions = findSuggestions(editor.doc);
+    expect(suggestions).toHaveLength(1);
+    expect(suggestions[0]!.author).toEqual(editor.actor);
+    expect(suggestions[0]!.insertions.length).toBeGreaterThanOrEqual(4);
+    expect(suggestions[0]!.deletions).toEqual([]);
+  });
+
+  test("with asSuggestion the agent is the author, even when the editor is not suggesting", () => {
+    const { editor } = setup();
+    const session = start(editor, { asSuggestion: { author: agent } });
+    expect(session.push("One\n\nTwo\n\n").ok).toBe(true);
+    assertValid(editor);
+    const [suggestion] = findSuggestions(editor.doc);
+    expect(suggestion!.author).toEqual(agent);
+    expect(suggestion!.insertions.map((range) => range.blockId)).toEqual(session.blockIds);
+    expect(editor.doc.blocks.map(textOf)).toEqual(["Before", "One", "Two", "After"]);
+  });
+
+  test("cancel removes the blocks directly, not as a suggestion", () => {
+    for (const asSuggestion of [undefined, { author: agent }]) {
+      const { editor, original } = setup();
+      editor.run("setSuggesting", { on: true });
+      const session = start(editor, asSuggestion ? { asSuggestion } : {});
+      session.push("One\n\nTwo\n\n");
+      expect(findSuggestions(editor.doc)).toHaveLength(1);
+      expect(session.cancel().ok).toBe(true);
+      expect(editor.doc).toEqual(original);
+      expect(session.state).toBe("cancelled");
+    }
+  });
+
+  test("toggled mid-stream, each insert follows the mode at that time, and cancel takes out all of it", () => {
+    const { editor, original } = setup();
+    const session = start(editor);
+    session.push("Plain\n\n");
+    expect(findSuggestions(editor.doc)).toHaveLength(0);
+    editor.run("setSuggesting", { on: true });
+    session.push("Suggested\n\n");
+    expect(findSuggestions(editor.doc)).toHaveLength(1);
+    editor.run("setSuggesting", { on: false });
+    session.push("Plain again\n\n");
+    assertValid(editor);
+    expect(session.blockIds).toHaveLength(3);
+    expect(session.cancel().ok).toBe(true);
+    expect(editor.doc).toEqual(original);
+  });
+
+  test("a code block, a table and a quote are valid as suggestions", () => {
+    const { editor } = setup();
+    const session = start(editor, { asSuggestion: { author: agent } });
+    session.push("```ts\nconst a = 1;\n```\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quote\n\n");
+    session.finish();
+    assertValid(editor);
+    expect(session.state).toBe("finished");
+  });
+});
+
+describe("a stream session after the document moved on", () => {
+  test("when the last inserted block is wrapped in a quote, the next blocks go after the quote", () => {
+    const { editor } = setup();
+    const session = start(editor);
+    session.push("One\n\nTwo\n\n");
+    const [one, two] = session.blockIds;
+    const place = editor.doc.blocks.findIndex((block) => block.id === two);
+    const wrapped = editor.apply({
+      ops: [
+        { type: "remove_block", blockId: two! },
+        { type: "insert_block", parentId: null, index: place, block: { id: "q1", type: "blockquote", children: [paragraph(two!, "Two")] } },
+      ],
+      actor: editor.actor,
+    });
+    expect(wrapped.ok).toBe(true);
+    session.push("Three\n\nFour\n\n");
+    assertValid(editor);
+    const ids = editor.doc.blocks.map((block) => block.id);
+    expect(ids.slice(0, 3)).toEqual(["p1", one, "q1"]);
+    expect(editor.doc.blocks[3]!.type).toBe("paragraph");
+    expect(editor.doc.blocks.at(-1)!.id).toBe("p2");
+    expect(ids).toHaveLength(6);
+  });
+
+  test("a caret move between pushes leaves one undo step", () => {
+    const { editor, original } = setup();
+    const session = start(editor);
+    session.push("One\n\n");
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: caretIn("p2", 1), addToHistory: false });
+    session.push("Two\n\n");
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: caretIn("p1", 1), addToHistory: false });
+    session.push("Three\n\n");
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc.blocks.map((block) => block.id)).toEqual(original.blocks.map((block) => block.id));
   });
 });

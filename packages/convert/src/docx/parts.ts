@@ -37,6 +37,7 @@ export const styleIds = {
   listParagraph: "ListParagraph",
   inlineCode: "InlineCode",
   hyperlink: "Hyperlink",
+  caption: "Caption",
 } as const;
 
 export interface Relationship {
@@ -133,6 +134,15 @@ export function stylesXml(): string {
       el("w:basedOn", { "w:val": styleIds.normal }) +
         el("w:qFormat") +
         el("w:pPr", undefined, el("w:spacing", { "w:after": 60 }) + el("w:ind", { "w:left": indentStep })),
+    ),
+    paragraphStyle(
+      styleIds.caption,
+      "caption",
+      el("w:basedOn", { "w:val": styleIds.normal }) +
+        el("w:next", { "w:val": styleIds.normal }) +
+        el("w:qFormat") +
+        el("w:pPr", undefined, el("w:keepNext") + el("w:spacing", { "w:after": 120 })) +
+        el("w:rPr", undefined, el("w:i") + el("w:sz", { "w:val": 20 }) + el("w:szCs", { "w:val": 20 })),
     ),
     el(
       "w:style",

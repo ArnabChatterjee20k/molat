@@ -251,14 +251,25 @@
       "children": [
         {
           "id": "n19",
+          "type": "table_column"
+        },
+        {
+          "id": "n20",
+          "type": "table_column"
+        },
+        {
+          "id": "n21",
           "type": "table_row",
           "children": [
             {
-              "id": "n20",
+              "id": "n22",
               "type": "table_cell",
+              "attrs": {
+                "column": "n19"
+              },
               "children": [
                 {
-                  "id": "n21",
+                  "id": "n23",
                   "type": "paragraph",
                   "content": [
                     {
@@ -274,11 +285,14 @@
               ]
             },
             {
-              "id": "n22",
+              "id": "n24",
               "type": "table_cell",
+              "attrs": {
+                "column": "n20"
+              },
               "children": [
                 {
-                  "id": "n23",
+                  "id": "n25",
                   "type": "paragraph",
                   "content": [
                     {
@@ -296,15 +310,18 @@
           ]
         },
         {
-          "id": "n24",
+          "id": "n26",
           "type": "table_row",
           "children": [
             {
-              "id": "n25",
+              "id": "n27",
               "type": "table_cell",
+              "attrs": {
+                "column": "n19"
+              },
               "children": [
                 {
-                  "id": "n26",
+                  "id": "n28",
                   "type": "paragraph",
                   "content": [
                     {
@@ -315,11 +332,14 @@
               ]
             },
             {
-              "id": "n27",
+              "id": "n29",
               "type": "table_cell",
+              "attrs": {
+                "column": "n20"
+              },
               "children": [
                 {
-                  "id": "n28",
+                  "id": "n30",
                   "type": "paragraph",
                   "content": [
                     {

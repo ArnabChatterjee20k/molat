@@ -9,7 +9,7 @@ import { el, fitText, isolate, num, textEl, textWidth, tooltip } from "../svg.ts
 import type { Table } from "../table.ts";
 import { AXIS_SIZE, axisTitles, bandLabels, dot, horizontalGrid, linePath, scaleFor, strokePath, valueTicks, verticalGrid } from "./axes.ts";
 import { groupedSummary, groupedTable, omittedNote, tooLargeNote } from "./bars.ts";
-import { type Box, type ChartContext, type ChartPlan, emptyPlot, type LegendItem, TABULAR } from "./frame.ts";
+import { type Box, type ChartContext, type ChartPlan, emptyPlot, type HoverLine, type LegendItem, MAX_HOVER_ITEMS, TABULAR } from "./frame.ts";
 
 const LABEL_SIZE = 11;
 const MAX_CATEGORY_POINTS = 1_000;
@@ -182,6 +182,20 @@ function drawLines(box: Box, data: GroupedData, context: ChartContext, isArea: b
     const xScale = scaleFor(ticks, plot.x, plot.x + plot.width);
     xOf = (c) => xScale.map(xs[c]!);
     parts.push(verticalGrid(ticks, xScale, plot, context, false));
+  }
+
+  // What a tooltip says at each x, from the prepared values (every nth x when there are very many).
+  context.hover.plot = plot;
+  const stride = Math.max(1, Math.ceil(data.categories.length / MAX_HOVER_ITEMS));
+  for (let c = 0; c < data.categories.length; c += stride) {
+    const lines: (HoverLine & { y: number })[] = [];
+    data.series.forEach((series, s) => {
+      const value = series.values[c];
+      const top = tops[s]![c];
+      if (value == null || top == null || (isLog && value <= 0)) return;
+      lines.push({ text: `${series.name}: ${context.formatValue(value, data.valueKind)}`, color: context.colorOf(series, count), y: yScale.map(top) });
+    });
+    if (lines.length > 0) context.hover.columns.push({ x: xOf(c), heading: context.formatX(data.categories[c]!.value, data.xKind), lines });
   }
 
   const budget = Math.max(50, Math.round(plot.width * 2));

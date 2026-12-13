@@ -12,8 +12,11 @@ const spec = defaultSchemaSpec;
 /** Blocks with their ids left out, since a stream makes its own. */
 function withoutIds(blocks: readonly Block[]): unknown[] {
   return blocks.map((block) => {
-    const { id: _id, children, ...rest } = block;
-    return children ? { ...rest, children: withoutIds(children) } : rest;
+    const { id: _id, children, attrs, ...rest } = block;
+    // A cell's column is the id of a column, so it goes with the ids.
+    const { column: _column, ...otherAttrs } = attrs ?? {};
+    const kept = Object.keys(otherAttrs).length ? { attrs: otherAttrs } : {};
+    return children ? { ...rest, ...kept, children: withoutIds(children) } : { ...rest, ...kept };
   });
 }
 
@@ -48,6 +51,72 @@ describe("createMarkdownStreamReader", () => {
       expect(error).toBeNull();
       expect(withoutIds(blocks)).toEqual(expected);
     }
+  });
+
+  describe("units that hold blank lines", () => {
+    const answer = [
+      "Intro.",
+      "",
+      "<!-- block:callout -->",
+      "First inside",
+      "",
+      "Second inside",
+      "<!-- /block:callout -->",
+      "",
+      "<!--",
+      "a comment",
+      "",
+      "with a blank line",
+      "-->",
+      "",
+      "Middle.",
+      "",
+      "```js",
+      "code",
+      "    ```",
+      "",
+      "more code",
+      "```",
+      "",
+      "Done.",
+      "",
+    ].join("\n");
+    const whole = fromMarkdown(answer, spec);
+    if (!whole.ok) throw new Error(whole.error.message);
+
+    test("split in two at every position, it returns the same blocks as reading the whole text", () => {
+      for (let at = 0; at <= answer.length; at++) {
+        const { blocks, error } = readInPieces([answer.slice(0, at), answer.slice(at)]);
+        expect(error).toBeNull();
+        expect(withoutIds(blocks)).toEqual(withoutIds(whole.value.blocks));
+      }
+    });
+
+    test("a fallback block stays one unit across its blank line, and is returned at its closer", () => {
+      const reader = createMarkdownStreamReader(spec);
+      const open = reader.push("<!-- block:callout -->\nFirst\n\nSecond\n");
+      expect(open.ok && open.value).toEqual([]);
+      const closed = reader.push("<!-- /block:callout -->\n\n");
+      expect(closed.ok && closed.value.map((block) => block.type)).toEqual(["callout"]);
+      expect(closed.ok && closed.value[0]!.children).toHaveLength(2);
+    });
+
+    test("a comment with a blank line inside waits for its end", () => {
+      const reader = createMarkdownStreamReader(spec);
+      const open = reader.push("<!--\none\n\ntwo\n\nAfter?\n\n");
+      expect(open.ok && open.value).toEqual([]);
+      expect(reader.pending).toContain("After?");
+      const closed = reader.push("-->\n\nNext\n\n");
+      expect(closed.ok && closed.value.map((block) => block.type)).toEqual(expect.arrayContaining(["paragraph"]));
+    });
+
+    test("a top-level fence is not closed by a line indented four spaces", () => {
+      const reader = createMarkdownStreamReader(spec);
+      const notClosed = reader.push("```\ncode\n    ```\n\n");
+      expect(notClosed.ok && notClosed.value).toEqual([]);
+      const closed = reader.push("```\n");
+      expect(closed.ok && closed.value.map((block) => block.type)).toEqual(["code_block"]);
+    });
   });
 
   test("one character at a time, it returns the same blocks", () => {
