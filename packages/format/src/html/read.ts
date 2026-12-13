@@ -4,8 +4,8 @@ import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/en
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withMarks } from "../inline.ts";
 import { markOfElement, readDataAttrs } from "../tags.ts";
+import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
-import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
 import { own } from "../own.ts";
 
 /**
@@ -389,7 +389,7 @@ function withIdentity(draft: Draft, element: Element): Draft {
 function imageDraft(element: Element): Draft | null {
   const src = element.attribs.src;
   // Google Docs draws task checkboxes as images.
-  if (!src || !isSafeImageUrl(src) || element.attribs["aria-roledescription"] === "checkbox") return null;
+  if (!src || !isSafeSrc(src) || element.attribs["aria-roledescription"] === "checkbox") return null;
   const attrs: Record<string, JsonValue> = { src };
   for (const key of ["alt", "title"] as const) {
     if (element.attribs[key]) attrs[key] = element.attribs[key];

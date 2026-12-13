@@ -64,7 +64,7 @@ describe("writers never output an unsafe URL", () => {
   });
 
   test("toMarkdown keeps character references in URLs literal", () => {
-    const d = doc(p(t("x", link("a&#58;b?c=1&amp;d=2&e"))), image({ src: "i&lt;.png", title: "t &amp; u" }));
+    const d = doc(p(t("x", link("/a&#58;b?c=1&amp;d=2&e"))), image({ src: "i&lt;.png", title: "t &amp; u" }));
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).not.toMatch(/(?<!\\)&(#|amp|lt)/);
     expect(fromMarkdown(markdown, schema)).toEqual({ ok: true, value: d });

@@ -4,8 +4,8 @@ import { parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
 import type { Attrs, JsonValue, Mark } from "@molat/engine";
 import { hasAttrs, mark } from "./inline.ts";
-import { isSafeLinkUrl } from "@molat/engine";
 import { own } from "./own.ts";
+import { isSafeHref } from "./url.ts";
 
 export function escapeHtmlText(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -81,7 +81,7 @@ export function markOfElement(name: string, attribs: Readonly<Record<string, str
   if (attribs["data-mark"]) return mark(attribs["data-mark"], extra);
   if (name === "a") {
     const href = attribs.href;
-    if (href === undefined || !isSafeLinkUrl(href)) return null;
+    if (href === undefined || !isSafeHref(href)) return null;
     const attrs: Record<string, JsonValue> = { ...extra, href };
     if (attribs.title !== undefined) attrs.title = attribs.title;
     return mark("link", attrs);

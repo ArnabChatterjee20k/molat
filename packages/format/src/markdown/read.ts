@@ -15,7 +15,7 @@ import { mergeData } from "./merge-data.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withMarks } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
-import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
+import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 
 /**
@@ -294,7 +294,7 @@ class MarkdownReader {
       }
     };
     const pushImage = (src: string, alt: string | null | undefined, title: string | null | undefined, extra?: Record<string, JsonValue>): void => {
-      if (!isSafeImageUrl(src)) return;
+      if (!isSafeSrc(src)) return;
       const attrs: Record<string, JsonValue> = { src };
       if (alt) attrs.alt = alt;
       if (title) attrs.title = title;
@@ -412,13 +412,13 @@ const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img",
 
 function isSeparated(node: PhrasingContent | undefined, withTags: (url: string) => string): boolean {
   if (!node) return false;
-  if (node.type === "image") return isSafeImageUrl(withTags(node.url));
+  if (node.type === "image") return isSafeSrc(withTags(node.url));
   if (node.type === "imageReference") return true;
   return node.type === "html" && (readIdComment(node.value) !== null || readTag(node.value)?.name === "img");
 }
 
 function linkMarks(url: string, title: string | null | undefined): Mark[] {
-  if (!isSafeLinkUrl(url)) return [];
+  if (!isSafeHref(url)) return [];
   return [mark("link", title ? { href: url, title } : { href: url })];
 }
 
