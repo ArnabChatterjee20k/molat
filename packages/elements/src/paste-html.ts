@@ -42,27 +42,31 @@ function knownInlines(content: readonly Inline[], schema: SchemaSpec): Inline[] 
  * block, or, for a container, its known children; an unknown atom block goes.
  */
 export function withoutUnknownNames(blocks: readonly Block[], schema: SchemaSpec): Block[] {
-  // Explicit stack, so deep input can't overflow it: each frame is a list still to convert and where it goes.
+  // Explicit stack of lists being converted, each with how far it has got: the top list is finished
+  // before the one below resumes, so blocks keep their document order.
   const root: Block[] = [];
-  const stack: { source: readonly Block[]; target: Block[]; depth: number }[] = [{ source: blocks, target: root, depth: 0 }];
+  const stack: { source: readonly Block[]; next: number; target: Block[]; depth: number }[] = [{ source: blocks, next: 0, target: root, depth: 0 }];
   while (stack.length > 0) {
-    const { source, target, depth } = stack.pop()!;
-    if (depth > MAX_LEVELS) continue;
-    for (const block of source) {
-      const spec = has(schema.blocks, block.type) ? schema.blocks[block.type] : undefined;
-      if (!spec) {
-        if (block.content) target.push({ id: block.id, type: schema.defaultBlock, content: knownInlines(block.content, schema) });
-        else if (block.children) stack.push({ source: block.children, target, depth: depth + 1 });
-        continue;
-      }
-      const base = { id: block.id, type: block.type, ...knownAttrs(block.attrs, spec) };
-      if (spec.kind === "text") target.push({ ...base, content: knownInlines(block.content ?? [], schema) });
-      else if (spec.kind === "container") {
-        const children: Block[] = [];
-        target.push({ ...base, children });
-        stack.push({ source: block.children ?? [], target: children, depth: depth + 1 });
-      } else target.push(base);
+    const frame = stack[stack.length - 1]!;
+    if (frame.next >= frame.source.length || frame.depth > MAX_LEVELS) {
+      stack.pop();
+      continue;
     }
+    const block = frame.source[frame.next++]!;
+    const { target, depth } = frame;
+    const spec = has(schema.blocks, block.type) ? schema.blocks[block.type] : undefined;
+    if (!spec) {
+      if (block.content) target.push({ id: block.id, type: schema.defaultBlock, content: knownInlines(block.content, schema) });
+      else if (block.children) stack.push({ source: block.children, next: 0, target, depth: depth + 1 });
+      continue;
+    }
+    const base = { id: block.id, type: block.type, ...knownAttrs(block.attrs, spec) };
+    if (spec.kind === "text") target.push({ ...base, content: knownInlines(block.content ?? [], schema) });
+    else if (spec.kind === "container") {
+      const children: Block[] = [];
+      target.push({ ...base, children });
+      stack.push({ source: block.children ?? [], next: 0, target: children, depth: depth + 1 });
+    } else target.push(base);
   }
   return root;
 }
