@@ -121,6 +121,16 @@ export class MolatSyncStatus extends ElementBase {
     else if (this.isConnected) this.#start();
   }
 
+  /** The badge's short label, or "" with no provider. */
+  get label(): string {
+    return this.#parts?.label.textContent ?? "";
+  }
+
+  /** The sentence the tooltip shows, or "" with no provider. */
+  get detail(): string {
+    return this.#parts?.detail.textContent ?? "";
+  }
+
   connectedCallback(): void {
     adoptEarlyProperties(this, ["provider"]);
     this.#start();

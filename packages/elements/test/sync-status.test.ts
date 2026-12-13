@@ -32,8 +32,9 @@ async function mountBadge(provider: SyncStatusSource | null): Promise<MolatSyncS
   return element;
 }
 
-const label = (element: Element) => element.querySelector(".molat-sync-label")?.textContent;
-const detail = (element: Element) => element.querySelector("ui-tooltip-content")?.textContent;
+// ui-sdk may move the open tooltip out of the element, so read the text from the element itself.
+const label = (element: MolatSyncStatus) => element.label;
+const detail = (element: MolatSyncStatus) => element.detail;
 
 afterEach(async () => {
   vi.useRealTimers();
