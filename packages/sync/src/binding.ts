@@ -439,9 +439,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const children = block.children ?? [];
     // Blocks a peer put under this id while it was removed are hidden; the inserted block
     // replaces them, so delete them rather than let them reappear on other replicas only.
+    // Children hidden because they sit past MAX_BLOCK_DEPTH stay: they are kept, only not shown.
     const inserted = new Set(children.map((child) => child.id));
-    for (const stored of [...(storedChildren.get(block.id) ?? [])]) {
-      if (!inserted.has(stored) && !shownParent.has(stored)) dropHidden(stored);
+    if (shownLevelOf(block.id) < MAX_BLOCK_DEPTH) {
+      for (const stored of [...(storedChildren.get(block.id) ?? [])]) {
+        if (!inserted.has(stored) && !shownParent.has(stored)) dropHidden(stored);
+      }
     }
     const keys = keysBetween(null, null, children.length);
     children.forEach((child, i) => writeBlock(child, block.id, i, keys[i]!));
@@ -600,6 +603,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         writePosition(entry, op.parentId, order);
         setStored(op.blockId, { parent: op.parentId, order });
         place(op.blockId, op.parentId, order);
+        movedLocally.push(op.blockId);
         return;
       }
       case "set_block": {
@@ -685,12 +689,62 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
+  /** Blocks a local move_block placed in the current local transaction. */
+  let movedLocally: BlockId[] = [];
+
+  /**
+   * A shown stored block as the editor would get it, with its stored children that placement
+   * shows, each placed as it is added. Bounded: shown blocks sit at most MAX_BLOCK_DEPTH deep.
+   */
+  const revealed = (id: BlockId): Block => {
+    const { type, attrs } = typeAndAttrsOf(id);
+    const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
+    const block: Block = { ...shallow, type, ...attrsField(attrs) };
+    if (block.children === undefined) return block;
+    const shown: Sibling[] = [];
+    for (const child of storedChildren.get(id) ?? []) {
+      if (!shownParent.has(child) && entries.has(child) && placementOf(child, positionOf).isShown) shown.push({ id: child, order: positions.get(child)!.order });
+    }
+    shown.sort(sortSiblings);
+    const children = shown.map((child) => {
+      place(child.id, id, child.order);
+      return revealed(child.id);
+    });
+    return { ...block, children };
+  };
+
+  /**
+   * After a local move, stored blocks below the moved one that were hidden past MAX_BLOCK_DEPTH
+   * can now be within it. Peers show them (they place from stored state), so this replica shows
+   * them too, as a remote transaction.
+   */
+  const revealBelow = (moved: readonly BlockId[], origin: unknown): void => {
+    const ops: Operation[] = [];
+    for (const top of moved) {
+      if (!shownParent.has(top)) continue;
+      for (const id of shownSubtree(top)) {
+        for (const child of [...(storedChildren.get(id) ?? [])]) {
+          if (shownParent.has(child) || !entries.has(child)) continue;
+          const placement = placementOf(child, positionOf);
+          if (!placement.isShown || placement.parent !== id) continue;
+          const index = place(child, id, positions.get(child)!.order);
+          ops.push({ type: "insert_block", parentId: id, index, block: revealed(child) });
+        }
+      }
+    }
+    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
+  };
+
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
     if (ops.length === 0) return;
+    movedLocally = [];
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       for (const op of ops) applyOne(op);
     }, origin ?? null);
+    const moved = movedLocally;
+    movedLocally = [];
+    revealBelow(moved, origin ?? null);
   };
 
   // ---- Y.Doc events → operations ------------------------------------------------------------

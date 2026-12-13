@@ -19,7 +19,8 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  * - A block whose parent chain reaches a missing block is not shown: a concurrent delete of an
  *   ancestor wins over an insert or move into that subtree.
  * - Parent pointers that form a cycle (two concurrent moves, each into the other) are broken at
- *   the cycle's smallest block id, which is shown at the top level. Nothing in the cycle is lost.
+ *   the cycle's smallest block id, which is shown at the top level. A cycle longer than
+ *   MAX_BLOCK_DEPTH is hidden whole, every member included (see the next rule).
  * - A block whose chain passes more than MAX_BLOCK_DEPTH blocks before it reaches the top level
  *   or a cycle is not shown: the engine allows no deeper nesting, and a peer can store chains of
  *   any length. Its shown blocks then sit at most MAX_BLOCK_DEPTH levels deep, and the walk is
