@@ -364,21 +364,28 @@ function createdBy(op: Record<string, unknown>, into: Set<string>): void {
  * The keys a list of ops needs in `expectedBlocks`, leaving out blocks created by earlier ops of the list.
  * A container's hash covers its child ids, not their content, so every block the ops remove (found by
  * running them on a scratch copy) needs its own hash, including blocks moved into a removed block.
- * `failure` is the first op that cannot apply to the document, with `details.opIndex`; the keys stop there.
+ * `failure` is the first op that cannot apply to the document, with `details.opIndex`; ops after it add only the keys they address.
  */
-function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<{ readonly keys: unknown[]; readonly failure?: Result }> {
+function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<{ readonly keys: unknown[]; readonly failure: Result | undefined }> {
   const created = new Set<string>();
   const removed = new Set<string>();
   const keys: unknown[] = [];
   const run = startRun(state.doc, state.schema);
+  let failure: Result | undefined;
   for (let index = 0; index < ops.length; index++) {
     const op = ops[index];
     if (!isPlainObject(op)) {
-      return ok({ keys, failure: invalidRequest(`Operation ${index} must be an object.`, "See the Operation type.", { opIndex: index }) });
+      failure ??= invalidRequest(`Operation ${index} must be an object.`, "See the Operation type.", { opIndex: index });
+      continue;
     }
     for (const key of addressedBy(op)) if (typeof key !== "string" || !created.has(key)) keys.push(key);
+    createdBy(op, created);
+    if (failure) continue;
     const applied = runOperation(run, op as unknown as Operation);
-    if (!applied.ok) return ok({ keys, failure: { ok: false, error: { ...applied.error, details: { ...applied.error.details, opIndex: index } } } });
+    if (!applied.ok) {
+      failure = { ok: false, error: { ...applied.error, details: { ...applied.error.details, opIndex: index } } };
+      continue;
+    }
     if (applied.value.removedIds) {
       for (const id of applied.value.removedIds) {
         if (created.has(id) || removed.has(id)) continue;
@@ -387,9 +394,8 @@ function keysNeededBy(state: EditorState, ops: readonly unknown[]): Result<{ rea
       }
       if (removed.size > agentLimits.expectedBlocks) return tooLargeInside();
     }
-    createdBy(op, created);
   }
-  return ok({ keys });
+  return ok({ keys, failure });
 }
 
 function tooLargeInside() {
