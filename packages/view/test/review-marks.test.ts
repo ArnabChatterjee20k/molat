@@ -230,8 +230,16 @@ describe("editing and selection through marked text", () => {
   it("maps selection through marked text with the EditContext input too", () => {
     const win = window as unknown as { EditContext?: unknown };
     win.EditContext = class extends EventTarget {
-      updateText(): void {}
-      updateSelection(): void {}
+      text = "";
+      selectionStart = 0;
+      selectionEnd = 0;
+      updateText(start: number, end: number, text: string): void {
+        this.text = this.text.slice(0, start) + text + this.text.slice(end);
+      }
+      updateSelection(start: number, end: number): void {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+      }
       updateControlBounds(): void {}
       updateSelectionBounds(): void {}
       updateCharacterBounds(): void {}

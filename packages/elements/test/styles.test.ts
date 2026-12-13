@@ -128,8 +128,9 @@ describe("styles.css", () => {
       const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
       return (hi! + 0.05) / (lo! + 0.05);
     };
-    const light = rules().find(({ selector }) => selector === ":root")!.body;
-    const dark = rules().filter(({ selector }) => selector === ":root")[1]!.body;
+    const roots = rules().filter(({ selector }) => selector.endsWith(":root"));
+    const light = roots[0]!.body;
+    const dark = roots[1]!.body;
     for (const body of [light, dark]) {
       const token = (name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`).exec(body)![1]!;
       for (const name of ["--molat-insertion-color", "--molat-deletion-color"]) {
