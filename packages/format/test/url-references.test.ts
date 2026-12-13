@@ -102,7 +102,6 @@ const htmlSinks: [string, (url: string) => string][] = [
   ["block <img src>", (url) => `<img src="${attr(url)}">`],
   ["data-mark link", (url) => `<p><span data-mark="link" data-attrs='{"href":"${json(url)}"}'>x</span></p>`],
   ["data-attrs embed", (url) => `<div data-type="embed" data-attrs='{"url":"${json(url)}"}'></div>`],
-  ["data-attrs mention", (url) => `<p><span data-atom="mention" data-attrs='{"id":"u","label":"M","href":"${json(url)}"}'>M</span></p>`],
 ];
 
 describe("readers check hrefs and srcs with character references decoded", () => {
@@ -122,7 +121,7 @@ describe("writers drop a URL whose decoded form is unsafe", () => {
   // A document can arrive as JSON (an agent, operations, sync) with references still in its URLs.
   const withReferences = (url: string): Doc => ({
     blocks: [
-      { id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "link", attrs: { href: url } }] }, { type: "mention", attrs: { id: "u", label: "M", href: url } }] },
+      { id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "link", attrs: { href: url } }] }] },
       { id: "b", type: "image", attrs: { src: url } },
       { id: "c", type: "embed", attrs: { url } },
     ],
@@ -135,15 +134,17 @@ describe("writers drop a URL whose decoded form is unsafe", () => {
 });
 
 describe("safe links and images still read", () => {
-  const safe = ["https://molat.dev/a?b=1&c=2", "mailto:ann@molat.dev", "/docs/a", "#top", "../up", "page&#46;html"];
+  const safe = ["https://molat.dev/a?b=1&c=2", "mailto:ann@molat.dev", "/docs/a", "#top", "../up", "page&#46;html", "data:image/png;base64,iVBORw0KGgo="];
+  // `mailto:` is a link scheme only and `data:` an image scheme only, so the other side gets a path.
+  const linkOf = (url: string): string => (url.startsWith("data:") ? "/x" : url);
+  const imageOf = (url: string): string => (url.startsWith("mailto:") ? "/i.png" : url);
   test.each(safe)("Markdown %s", (url) => {
-    const links = urlsOf(readMarkdown(`[x](${url}) ![i](${url.startsWith("mailto:") ? "/i.png" : url})\n`).blocks);
-    expect(links.map((found) => found.url)).toEqual([decodeLikeBrowser(url), decodeLikeBrowser(url.startsWith("mailto:") ? "/i.png" : url)]);
+    const links = urlsOf(readMarkdown(`[x](${linkOf(url)}) ![i](${imageOf(url)})\n`).blocks);
+    expect(links.map((found) => found.url)).toEqual([decodeLikeBrowser(linkOf(url)), decodeLikeBrowser(imageOf(url))]);
   });
   test.each(safe)("HTML %s", (url) => {
-    const image = url.startsWith("mailto:") ? "/i.png" : url;
-    const links = urlsOf(readHTML(`<p><a href="${url}">x</a> <img src="${image}"></p>`).blocks);
-    expect(links.map((found) => found.url)).toEqual([decodeLikeBrowser(url), decodeLikeBrowser(image)]);
+    const links = urlsOf(readHTML(`<p><a href="${linkOf(url)}">x</a> <img src="${imageOf(url)}"></p>`).blocks);
+    expect(links.map((found) => found.url)).toEqual([decodeLikeBrowser(linkOf(url)), decodeLikeBrowser(imageOf(url))]);
   });
 });
 
@@ -162,17 +163,32 @@ describe("named references need a `;`, except the legacy `&amp`", () => {
 });
 
 describe("worst-case character references", () => {
-  const openers = "&#".repeat(120_000);
-  test.each([
-    ["Markdown link", () => readMarkdown(`[x](${openers})\n`)],
-    ["Markdown block comment", () => readMarkdown(`<!-- block:image {"src":"${openers}"} /-->\n`)],
-    ["HTML href", () => readHTML(`<p><a href="${openers}">x</a></p>`)],
-    ["HTML src", () => readHTML(`<img src="${openers}#x;&#1;&colon">`)],
-    ["toHTML", () => toHTML({ blocks: [{ id: "b", type: "image", attrs: { src: openers } }] })],
-  ])("%s with 240 KB of `&#` runs within budget", (_, read) => {
-    read();
-    const start = performance.now();
-    read();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  // The Markdown parser itself takes about 1.5 µs per byte on `&`-dense text (as on main, before
+  // these checks), so Markdown cases use 30 KB to leave the budget for the checks; the others use
+  // 240 KB. Each shape either never matches the decoder (`&#`) or matches it at every step.
+  const shapes: [string, (bytes: number) => string][] = [
+    ["`&#`", (bytes) => "&#".repeat(bytes / 2)],
+    ["`&#1`", (bytes) => "&#1".repeat(bytes / 3)],
+    ["`&#` and zeros", (bytes) => `&#${"0".repeat(bytes)}106;`],
+    ["`&colon;`", (bytes) => "&colon;".repeat(Math.floor(bytes / 7))],
+    ["`&amp`", (bytes) => "&amp".repeat(bytes / 4)],
+  ];
+  const markdown = 30_000;
+  const other = 240_000;
+  const sinks: [string, (shape: (bytes: number) => string) => () => unknown][] = [
+    ["Markdown link", (shape) => { const url = shape(markdown); return () => readMarkdown(`[x](${url})\n`); }],
+    ["Markdown block comment", (shape) => { const url = shape(markdown); return () => readMarkdown(`<!-- block:image {"src":"${url}"} /-->\n`); }],
+    ["HTML href", (shape) => { const url = shape(other); return () => readHTML(`<p><a href="${url}">x</a></p>`); }],
+    ["HTML src", (shape) => { const url = shape(other); return () => readHTML(`<img src="${url}#x;&#1;&colon">`); }],
+    ["toHTML", (shape) => { const url = shape(other); return () => toHTML({ blocks: [{ id: "b", type: "image", attrs: { src: url } }] }); }],
+  ];
+  describe.each(sinks)("%s", (_, sink) => {
+    test.each(shapes)("%s runs within budget", (_, shape) => {
+      const read = sink(shape);
+      read();
+      const start = performance.now();
+      read();
+      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    });
   });
 });

@@ -56,12 +56,15 @@ export function withSafeUrls(blocks: readonly Block[]): Block[] {
 
 /**
  * Numeric and the named character references that can spell a scheme or a separator, decoded the way
- * a browser does in an attribute: any letter case, `;` optional, any number of digits (so leading
- * zeros cannot hide one), and zero, surrogate or out-of-range code points as U+FFFD. One pass.
+ * a browser does in an attribute: any letter case, any number of digits (so leading zeros cannot hide
+ * one), and zero, surrogate or out-of-range code points as U+FFFD. `;` is optional for numeric
+ * references and for `amp`, the only one of these names on HTML's legacy list; every other name needs
+ * it, so `foo&colon=bar` stays a relative URL. One pass.
  */
 function decodeCharacterReferences(text: string): string {
   if (!text.includes("&")) return text;
-  return text.replace(/&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(colon|sol|bsol|tab|newline|amp|plus|period|num|quest|percnt));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
+  return text.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|(colon|sol|bsol|tab|newline|plus|period|num|quest|percnt);|(amp);?)/gi, (whole, hex?: string, decimal?: string, named?: string, legacy?: string) => {
+    const name = named ?? legacy;
     if (name) return namedReferences.get(name.toLowerCase()) ?? whole;
     const code = codePointOf(hex ?? decimal!, hex ? 16 : 10);
     return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
