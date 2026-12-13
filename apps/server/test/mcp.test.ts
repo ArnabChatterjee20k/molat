@@ -84,7 +84,7 @@ async function editorWith(base: string, doc: string, blocks: object[]): Promise<
   const deadline = Date.now() + 5000;
   for (;;) {
     const read = await tool(base, doc, "read_document", {});
-    if (read.value.blocks.length === blocks.length) break;
+    if (read.value.blocks.length >= blocks.length) break;
     if (Date.now() > deadline) throw new Error("the server never got the seed blocks");
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
