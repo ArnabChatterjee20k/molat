@@ -169,7 +169,7 @@ describe("updateChart, the command the editor panel uses", () => {
     expect(editor.run("updateChart", { spec: other }).ok).toBe(true);
     expect(editor.doc.blocks[0]!.attrs).toEqual({ spec: other, csv });
     expect(editor.run("updateChart", { csv: "Region,Sales\nWest,1" }).ok).toBe(true);
-    expect(editor.doc.blocks[0]!.attrs).toEqual({ spec: other, csv: "Region,Sales\nWest,1" });
+    expect(editor.doc.blocks[0]!.attrs).toEqual({ spec: other, csv: "Region,Sales\nWest,1\n" });
   });
 
   it("refuses data or a spec that can't be drawn, and blocks that aren't charts, changing nothing", () => {

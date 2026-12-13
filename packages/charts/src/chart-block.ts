@@ -122,7 +122,9 @@ export const chartBlock = defineBlock({
       const current = block.attrs as { spec?: JsonValue; csv?: string } | undefined;
       const checked = readChartInput("updateChart", args.csv === undefined ? current?.csv : args.csv, args.spec === undefined ? current?.spec : args.spec);
       if ("error" in checked) return checked;
-      return ok({ ops: [{ type: "set_block", blockId: block.id, attrs: { ...block.attrs, spec: checked.spec, csv: checked.csv } }] });
+      // Data the call didn't change is kept as stored, so changing only the spec doesn't rewrite the CSV.
+      const csv = args.csv === undefined ? current?.csv : checked.csv;
+      return ok({ ops: [{ type: "set_block", blockId: block.id, attrs: { ...block.attrs, spec: checked.spec, csv } }] });
     },
   },
 });

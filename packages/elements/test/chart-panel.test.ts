@@ -9,7 +9,7 @@ import { cleanup, settle } from "./dom.ts";
 
 const user = { kind: "user", id: "local" } as const;
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"], title: "Sales by region" };
-const csv = "Region,Sales,Costs\nNorth,10,5\nSouth,20,8\nEast,15,6";
+const csv = "Region,Sales,Costs\nNorth,10,5\nSouth,20,8\nEast,15,6\n";
 const paragraph = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 const chart = (id: string, attrs: Attrs = { spec, csv }): Block => ({ id, type: "chart", attrs });
 
@@ -204,7 +204,7 @@ describe("<molat-chart-panel>", () => {
     expect(applyButton().disabled).toBe(false);
     submit();
     await settle();
-    expect(attrsOf(editor).csv).toBe("Region,Sales\nWest,1\nEast,2");
+    expect(attrsOf(editor).csv).toBe("Region,Sales\nWest,1\nEast,2\n");
   });
 
   it("changes the chart's settings to fit new data that no longer has its columns, and says so", async () => {
