@@ -2,7 +2,7 @@
 // Timing is opt-in and lives in this page only: the view and engine carry no timing code.
 import { createEditor, isTextRun, type Block, type Editor } from "@molat/engine";
 import { mountView, type EditorView, type InputMode } from "@molat/view";
-import { buildBenchDoc } from "./bench-doc.ts";
+import { buildBenchDoc, buildManyBlocksDoc } from "./bench-doc.ts";
 
 interface BenchHandles {
   readonly wordCount: number;
@@ -37,7 +37,9 @@ const input = (params.get("input") as InputMode | null) ?? "auto";
 const targetWords = Number(params.get("words") ?? 200_000);
 
 const builtAt = performance.now();
-const built = buildBenchDoc(targetWords);
+// `blocks=N` builds N one-word paragraphs instead (the first-render benchmark, #181).
+const manyBlocks = Number(params.get("blocks") ?? 0);
+const built = manyBlocks > 0 ? buildManyBlocksDoc(manyBlocks) : buildBenchDoc(targetWords);
 const createdAt = performance.now();
 const editor = createEditor({ doc: built.doc });
 const mountedAt = performance.now();

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { agentLimits, blockHash, createEditor, createState, findBlock, planAgentEdit, readDoc, runAgentEdit, searchDoc, topLevelHash, undo } from "../src/index.ts";
-import type { Block, Doc, EditorState, MolatError, Result } from "../src/index.ts";
+import { agentLimits, blockHash, createEditor, createState, findBlock, findSuggestions, planAgentEdit, readDoc, runAgentEdit, runCommand, searchDoc, topLevelHash, undo } from "../src/index.ts";
+import type { Block, Doc, EditorState, Inline, Mark, MolatError, Result } from "../src/index.ts";
 
 const agent = { kind: "agent", id: "writer", model: "test-model", runId: "run-1" } as const;
 
@@ -225,6 +225,41 @@ describe("replace", () => {
     const state = stateOf();
     const result = valueOf(runAgentEdit(state, { kind: "replace", blockId: "p1", from: 16, to: 20, text: "ready", expectedBlocks: { p1: hashOf(state, "p1") } }, agent));
     expect(findBlock(result.state.doc, "p1")!.content).toEqual([{ text: "Offline sync is " }, { text: "ready", marks: [{ type: "bold" }] }, { text: "." }]);
+  });
+
+  describe("starting inside someone else's suggestion (#385)", () => {
+    const user = { kind: "user", id: "u1" } as const;
+    const ins: Mark = { type: "insertion", attrs: { suggestion: "s1", author: { kind: "user", id: "u1" } } };
+    const del: Mark = { type: "deletion", attrs: { suggestion: "s1", author: { kind: "user", id: "u1" } } };
+    const bold: Mark = { type: "bold" };
+    const comment: Mark = { type: "comment", attrs: { thread: "t1" } };
+    const replaced = (content: Inline[]) => {
+      const state = stateOf({ blocks: [{ id: "p1", type: "paragraph", content }] });
+      return valueOf(runAgentEdit(state, { kind: "replace", blockId: "p1", from: 1, to: 3, text: "XY", expectedBlocks: { p1: hashOf(state, "p1") } }, agent)).state;
+    };
+    const resolved = (state: EditorState, command: "acceptSuggestion" | "rejectSuggestion") => {
+      const result = valueOf(runCommand(state, command, { suggestion: "s1" }, user));
+      return findBlock(result.state.doc, "p1")!.content;
+    };
+
+    it("does not put the agent's text in the user's insertion", () => {
+      const state = replaced([{ text: "ab", marks: [bold, ins] }, { text: "cd" }]);
+      expect(findBlock(state.doc, "p1")!.content).toEqual([{ text: "a", marks: [bold, ins] }, { text: "XY", marks: [bold] }, { text: "d" }]);
+      expect(findSuggestions(state.doc).map((s) => s.insertions)).toEqual([[{ blockId: "p1", from: 0, to: 1 }]]);
+      expect(resolved(state, "rejectSuggestion")).toEqual([{ text: "XY", marks: [bold] }, { text: "d" }]);
+    });
+
+    it("does not put the agent's text in the user's deletion", () => {
+      const state = replaced([{ text: "ab", marks: [del] }, { text: "cd" }]);
+      expect(findBlock(state.doc, "p1")!.content).toEqual([{ text: "a", marks: [del] }, { text: "XYd" }]);
+      expect(findSuggestions(state.doc).map((s) => s.deletions)).toEqual([[{ blockId: "p1", from: 0, to: 1 }]]);
+      expect(resolved(state, "acceptSuggestion")).toEqual([{ text: "XYd" }]);
+    });
+
+    it("keeps a comment anchor on the first replaced unit, as other marks", () => {
+      const state = replaced([{ text: "abcd", marks: [comment, ins] }]);
+      expect(findBlock(state.doc, "p1")!.content).toEqual([{ text: "a", marks: [comment, ins] }, { text: "XY", marks: [comment] }, { text: "d", marks: [comment, ins] }]);
+    });
   });
 
   it("replaces with content, and deletes with empty text", () => {

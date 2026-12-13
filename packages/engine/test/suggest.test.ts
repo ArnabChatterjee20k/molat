@@ -124,6 +124,24 @@ describe("typing in suggestion mode", () => {
     expect(found.map((s) => s.author?.id)).toEqual(["writer", "u1"]);
   });
 
+  it("keeps its text when the other actor's suggestion around it is rejected (#495)", () => {
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [t("a"), t("bc", insertion("s9", agent))] }] };
+    const editor = editorOn(doc, caretAt("b1", 2));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expectOk(editor.run("rejectSuggestion", { suggestion: "s9" }));
+    expect(outline(editor.doc)).toEqual(["a{+1:X}"]);
+    expect(findSuggestions(editor.doc).map((s) => s.author?.id)).toEqual(["u1"]);
+  });
+
+  it("joins its own pending insertion when typed inside it later, so rejecting it takes that text too", () => {
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [t("a"), t("bc", insertion("s1", user))] }] };
+    const editor = editorOn(doc, caretAt("b1", 2));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["a{+1:bXc}"]);
+    expectOk(editor.run("rejectSuggestion", { suggestion: "s1" }));
+    expect(outline(editor.doc)).toEqual(["a"]);
+  });
+
   it("does not take suggestion marks from the text beside it", () => {
     const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [t("ab", deletion("s9", agent))] }] };
     const editor = editorOn(doc, caretAt("b1", 1));
