@@ -1,0 +1,214 @@
+# Molat Markdown
+
+Molat Markdown is CommonMark plus three GFM extensions (tables, task lists, strikethrough), where
+every block can carry its id in an HTML comment. Agents read and write it like any Markdown; the
+comments make every block addressable, and Markdown renderers hide them.
+
+```md
+# Groceries <!-- b:h1 -->
+
+Buy these **today**: <!-- b:p1 -->
+
+- [ ] Milk <!-- b:l1/i1/p2 -->
+- [x] Eggs <!-- b:i2/p3 -->
+```
+
+`toMarkdown(doc, { ids: true })` writes this; `fromMarkdown(text, schema)` reads it back (as a `Result`) to the same
+document, ids included. Without `ids`, the output is plain Markdown.
+
+## 1. Block ids
+
+**Syntax.** `<!-- b:ID -->`, or a path `<!-- b:OUTER/…/INNER -->` when several blocks start on the
+same line. An id is 1-64 characters from `A-Z a-z 0-9 _ -`. Spaces inside the comment are optional
+when reading.
+
+**Where it goes.** Each id comment belongs to an *anchor* block:
+
+| Anchor | Placement |
+|---|---|
+| paragraph, heading, image | end of the block's line: `Text <!-- b:p1 -->` |
+| code block | after the info string on the opening fence: ```` ```ts <!-- b:c1 --> ```` |
+| horizontal rule | on its own line right before it: `<!-- b:r1 -->` then `---` |
+| empty paragraph | `<p></p> <!-- b:p1 -->` (Markdown has no empty paragraph) |
+| block written with the fallback syntax (§4) | inside its opening comment |
+
+**Paths.** A container (list, list item, blockquote, table, row, cell) has no line of its own: it
+starts where its first child starts. So the anchor's comment also names the containers that start
+on its line, outermost first. Ids are matched from the inside out: the last id is the anchor's, the
+one before it is the anchor's parent's (if the anchor is that parent's first child), and so on.
+In the example above, `l1/i1/p2` is list `l1`, item `i1`, paragraph `p2`; the second item only needs
+`i2/p3`.
+
+**Reading is forgiving.**
+- A block without an id gets a fresh one.
+- An id that already appeared earlier in the text is ignored (the block gets a fresh id), so a copied
+  line never creates a duplicate.
+- A path longer than the chain of blocks starting on that line loses its extra outer ids; a shorter
+  path leaves the outer containers to get fresh ids.
+- An id comment on its own line attaches to the block right after it (used for rules, accepted for
+  any block).
+- An id outside the character set (from HTML, say, or one starting with `$`) is not kept. When
+  writing, a path holds only the ids after the last such id, so the others still match.
+
+**Why an HTML comment and not `{#id}`.**
+
+| | `{#id}` trailing attribute | `<!-- b:id -->` |
+|---|---|---|
+| Hidden by renderers (GitHub, VS Code, CommonMark) | no: shown as text except in Pandoc/kramdown headings | yes |
+| Valid on every block type (lists, code, rules, tables) | no standard placement | yes, with the placements above |
+| Reads as metadata to a model | looks like content it may "fix" | an HTML comment is plainly not prose |
+| Tokens, one 6-character id (cl100k, measured) | 9 | 9 |
+| Tokens, three ids on one line | 26 (three attributes) | 20 (one path) |
+
+The id itself costs most of the tokens, so the comment's syntax costs nothing extra, and paths make
+list-heavy documents cheaper than one marker per block. The "reads as metadata" row is our reasoning,
+not a measurement; the round-trip tests check that whatever an agent keeps, the reader matches.
+
+## 2. Blocks
+
+Names are the engine's default schema (issue 2) plus GFM tables.
+
+| Block | Markdown |
+|---|---|
+| paragraph | text line; empty: `<p></p>` |
+| heading (level 1-6) | `#` … `######` (ATX only when writing; setext is read) |
+| blockquote | `> ` |
+| bullet_list / list_item | `- ` |
+| ordered_list (start) / list_item | `1. ` (start from attrs.start) |
+| task_list / task_item (checked) | `- [ ] ` / `- [x] ` |
+| code_block (language) | fenced with backticks, info string = language |
+| horizontal_rule | `---` |
+| image (src, alt, title, width, height) | `![alt](src "title")`; `<img …>` when it has width/height |
+| table / table_row / table_header, table_cell | GFM table; first row is the header row |
+
+Lists are written tight. Two sibling lists of the same kind alternate markers (`-`/`*`, `1.`/`1)`)
+so they don't merge into one. Soft line breaks read as a space.
+
+## 3. Inline
+
+| Mark / atom | Markdown |
+|---|---|
+| bold, italic, strike, code | `**b**`, `*i*`, `~~s~~`, `` `c` `` |
+| link (href, title) | `[text](href "title")` |
+| underline, subscript, superscript, highlight | `<u>`, `<sub>`, `<sup>`, `<mark>` |
+| hard_break | `\` at line end; `<br>` in headings, table cells, code and at the end of a block. A `\n` inside text is written as a hard break. |
+
+When `**`/`*`/`~~` would not read back as the same marks (for example bold text that ends in a
+space, or flanking punctuation), the writer uses `<strong>`, `<em>` and `<s>` instead. Reading
+accepts all of these tags plus `<b>`, `<i>`, `<del>`, `<ins>`, `<code>`, `<a href>`, `<br>`.
+
+Bare URLs are text, not links (GFM autolink literals are off): a URL inside plain text would
+otherwise come back as a link. `<https://…>` autolinks and `[text](url)` are links. Reference-style
+links and images are read and resolved.
+
+## 4. Fallback syntax (lossless for anything else)
+
+**Marks** Markdown can't express (unknown types, extra attrs, overlapping marks of one type):
+`<span data-mark="TYPE" data-attrs='{"k":"v"}'>text</span>`. A known tag mark with attrs keeps its
+tag: `<mark data-attrs='{"color":"#ff0"}'>`.
+
+**Atoms** other than hard_break: `<span data-atom="TYPE" data-attrs='{"id":"u1","label":"Ann"}'>Ann</span>`.
+The text inside is the `label` attr when there is one (so the line still reads well) and is ignored
+when reading.
+
+**Blocks** Markdown can't express (unknown types, attrs beyond the table above, shapes such as a
+table cell with two paragraphs):
+
+```md
+<!-- block:callout b:c1 {"tone":"info"} -->
+Text of a text block, or the children of a container, in Molat Markdown.
+<!-- /block:callout -->
+
+<!-- block:embed b:e1 {"url":"https://…"} /-->
+```
+
+The opening comment holds the type (`A-Z a-z 0-9 _ . : -`), the id path and the attrs as JSON
+(`>` written as `\u003e`; in `data-attrs`, `&` and `'` are HTML entities). A text block whose
+content is plain multi-line text (code, math) puts it in a fence between the comments, so its
+newlines stay newlines. Atom blocks use the self-closing form.
+
+An opener pairs with the nearest following close of the same type that no inner opener has
+claimed, as brackets do. An opener with no close reads as the self-closing form: it never takes
+in the blocks after it.
+
+JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
+plus `&#32;` for a leading or trailing space.
+
+## 5. Schema
+
+Reading takes the schema and returns a document valid for it:
+- attrs not declared by the schema are dropped; attrs equal to their default are omitted;
+- marks and atoms the schema or the block doesn't allow are dropped;
+- a text block type the schema lacks becomes the default block; a container the schema lacks is
+  replaced by its children; an atom block the schema lacks is dropped;
+- a child its parent doesn't allow is wrapped in the parent's first allowed child type when that
+  works, or replaced by its own children;
+- an empty container gets an empty default block when it allows one, and is dropped otherwise;
+- the marks on a run are ordered as the schema lists mark types.
+
+## 6. HTML
+
+`toHTML(doc)` writes semantic HTML (`p`, `h1`-`h6`, `ul`/`ol`/`li`, `pre><code`, `table`, …) with
+`data-block-id` on every block, the same tag marks as §3, `data-attrs` for attrs HTML has no
+attribute for, and `data-type` for block types with no element.
+
+`fromHTML(html, schema)` reads it back losslessly, and cleans up pasted HTML from Word, Google Docs
+and Notion: styles are dropped except what maps to a mark (`font-weight`, `font-style`,
+`text-decoration`, `vertical-align`, background color on inline text → highlight (on a block it is
+shading, so it is dropped), monospace font → code), Word list
+paragraphs (`mso-list`) become nested lists, Google Docs' `font-weight:normal` wrapper doesn't bold
+the document, and comments, `<style>` and Office tags are dropped.
+
+A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a named color, taken
+from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
+as lower-case `#rrggbb` (or `#rrggbbaa`). White and fully transparent backgrounds are no highlight.
+
+Whitespace collapses as in a browser unless the HTML came from `toHTML` (it has `data-block-id`), in
+which case it is kept exactly.
+
+## 7. URLs
+
+URLs are checked against an allowlist, the same one as `isSafeLinkUrl` / `isSafeImageUrl` in
+`@molat/engine`. Links (`href`, `url`): http, https, mailto, tel or relative. Images (`src`): http,
+https, blob, relative, or a base64 `data:image/` URL of a raster type (png, jpeg, gif, webp, avif;
+never SVG). Control characters and whitespace are ignored when reading the scheme. The schema can't
+mark an attr as a URL yet, so the attrs checked are those named `href`, `url` and `src` on any block,
+mark or atom.
+
+- Readers drop what fails, wherever it came from (a tag, `data-attrs` or fallback JSON): a mark
+  (its text stays), an atom, or a block.
+- Writers (`toMarkdown`, `toHTML`) drop the same things first, so their output is safe for a
+  document that never went through a reader.
+- `validateDoc` reports each one as `unsafe_url`.
+- The checks see URLs with character references decoded (`javascript&#58;` is `javascript:`), and
+  the Markdown writer escapes an `&` that would start a reference, so a URL reads back as written.
+
+So `ftp:`, `file:` and `blob:` links come out as plain text.
+
+## 8. Limits
+
+Readers take time linear in their input, return `Result<Doc>`, and never throw. The errors are:
+
+| code | when |
+|---|---|
+| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread) |
+| `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included) |
+| `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
+| `unreadable` | a bug in the reader; `details.cause` holds the original message |
+
+`validateDoc` reports a `too_deep` problem at the block where it stops checking.
+
+**Dense emphasis.** A paragraph, heading or table row whose text holds more than 1000 `*`, `_`
+and `~` characters reads them all as literal text: the reader backslash-escapes them before
+parsing, because pairing that many delimiters takes quadratic time. Code spans, HTML and autolinks
+in it are unchanged, and link destinations read the same; a shortcut reference such as `[a_b]` in
+such a block no longer matches its definition. `toMarkdown` never writes such a block: past the same count
+it writes emphasis as `<strong>`, `<em>` and `<s>` and escapes every `_`, so its output reads back
+exactly.
+
+**Unclosed HTML.** In a paragraph, heading or table row, an inline `<!--`, `<?`, `<![CDATA[`,
+`<!X` or `<tag` that has no closer after it is text whatever the reader does, but finding that out
+means scanning to the end of the paragraph for each one. When a run of lines holds more than 8
+`<`, the reader escapes those openers first, which reads the same and takes linear time. A `<` that
+may start a `<…>` link destination is left alone up to 8 times per paragraph; past that it is
+escaped too, so such a link reads as text. Molat's writer escapes literal `<` itself.

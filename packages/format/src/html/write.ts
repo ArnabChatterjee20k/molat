@@ -1,0 +1,134 @@
+import { isTextRun } from "@molat/engine";
+import type { Attrs, Block, Doc, Inline } from "@molat/engine";
+import { hasAttrs, markKey, normalizeInlines } from "../inline.ts";
+import { withSafeUrls } from "../url.ts";
+import { atomHtml, dataAttrs, escapeHtmlAttr, escapeHtmlText, markHtml } from "../tags.ts";
+
+/** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. */
+export function toHTML(doc: Doc): string {
+  return withSafeUrls(doc.blocks).map(writeBlock).join("");
+}
+
+/** Element and the attrs it writes as HTML attributes, per block type; other attrs go in data-attrs. */
+function elementOf(block: Block): { tag: string; attributes: string; rest: Attrs } {
+  const { type } = block;
+  const attrs: Record<string, unknown> = { ...block.attrs };
+  const take = (key: string): unknown => {
+    const value = attrs[key];
+    delete attrs[key];
+    return value;
+  };
+  switch (type) {
+    case "paragraph":
+      return { tag: "p", attributes: "", rest: attrs as Attrs };
+    case "heading": {
+      const level = attrs.level;
+      if (Number.isInteger(level) && (level as number) >= 1 && (level as number) <= 6) {
+        take("level");
+        return { tag: `h${level}`, attributes: "", rest: attrs as Attrs };
+      }
+      break;
+    }
+    case "blockquote":
+      return { tag: "blockquote", attributes: "", rest: attrs as Attrs };
+    case "bullet_list":
+      return { tag: "ul", attributes: "", rest: attrs as Attrs };
+    case "ordered_list": {
+      const start = attrs.start;
+      if (Number.isInteger(start)) {
+        take("start");
+        return { tag: "ol", attributes: ` start="${start}"`, rest: attrs as Attrs };
+      }
+      return { tag: "ol", attributes: "", rest: attrs as Attrs };
+    }
+    case "task_list":
+      return { tag: "ul", attributes: ` data-type="task_list"`, rest: attrs as Attrs };
+    case "list_item":
+      return { tag: "li", attributes: "", rest: attrs as Attrs };
+    case "task_item": {
+      const checked = typeof attrs.checked === "boolean" ? (take("checked") as boolean) : false;
+      return { tag: "li", attributes: ` data-checked="${checked}"`, rest: attrs as Attrs };
+    }
+    case "horizontal_rule":
+      return { tag: "hr", attributes: "", rest: attrs as Attrs };
+    case "image": {
+      let attributes = "";
+      for (const key of ["src", "alt", "title"]) {
+        if (typeof attrs[key] === "string") attributes += ` ${key}="${escapeHtmlAttr(take(key) as string)}"`;
+      }
+      for (const key of ["width", "height"]) {
+        const value = attrs[key];
+        if ((typeof value === "number" && Number.isInteger(value) && value >= 0) || (typeof value === "string" && value !== "" && !/^\d+$/.test(value))) {
+          attributes += ` ${key}="${escapeHtmlAttr(String(take(key)))}"`;
+        }
+      }
+      return { tag: "img", attributes, rest: attrs as Attrs };
+    }
+    case "table":
+      return { tag: "table", attributes: "", rest: attrs as Attrs };
+    case "table_row":
+      return { tag: "tr", attributes: "", rest: attrs as Attrs };
+    case "table_header":
+      return { tag: "th", attributes: "", rest: attrs as Attrs };
+    case "table_cell":
+      return { tag: "td", attributes: "", rest: attrs as Attrs };
+  }
+  // A type HTML has no element for.
+  return { tag: block.content ? "p" : "div", attributes: ` data-type="${escapeHtmlAttr(type)}"`, rest: (block.attrs ?? {}) as Attrs };
+}
+
+function writeBlock(block: Block): string {
+  if (block.type === "code_block" && block.content?.every(isTextRun) && (block.attrs?.language === undefined || typeof block.attrs.language === "string" || block.attrs.language === null)) {
+    const { language, ...rest } = block.attrs ?? {};
+    const code = block.content.map((run) => (run as { text: string }).text).join("");
+    const codeClass = typeof language === "string" ? ` class="language-${escapeHtmlAttr(language)}"` : "";
+    // A newline right after <pre> is dropped by HTML parsers, so a leading newline is written twice.
+    const body = escapeHtmlText(code.startsWith("\n") ? `\n${code}` : code);
+    const marks = block.content.some((run) => run.marks?.length);
+    if (!marks && !/\s/.test(typeof language === "string" ? language : "")) {
+      return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}><code${codeClass}>${body}</code></pre>`;
+    }
+  }
+  const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block);
+  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${dataAttrs(hasAttrs(rest) ? rest : undefined)}>`;
+  if (tag === "img" || tag === "hr") return open;
+  let inner = "";
+  if (block.content) inner = writeInlineHtml(block.content);
+  else if (block.children) inner = block.children.map(writeBlock).join("");
+  if (block.type === "task_item") inner = `<input type="checkbox" disabled${block.attrs?.checked === true ? " checked" : ""}>${inner}`;
+  return `${open}${inner}</${tag}>`;
+}
+
+/** Inline content as HTML: marks as nested tags, opening the longest-running marks first. */
+export function writeInlineHtml(inlines: readonly Inline[]): string {
+  const content = normalizeInlines(inlines);
+  let out = "";
+  const stack: { key: string; close: string }[] = [];
+  const keySets = content.map((inline) => new Set((inline.marks ?? []).map(markKey)));
+  const keysAt = (i: number): Set<string> => keySets[i] ?? new Set();
+  const runLength = (key: string, from: number): number => {
+    let n = 0;
+    while (from + n < content.length && keysAt(from + n).has(key)) n++;
+    return n;
+  };
+  content.forEach((inline, i) => {
+    const keys = keysAt(i);
+    let keep = 0;
+    while (keep < stack.length && keys.has(stack[keep]!.key)) keep++;
+    while (stack.length > keep) out += stack.pop()!.close;
+    const open = new Set(stack.map((entry) => entry.key));
+    const toOpen = (inline.marks ?? [])
+      .filter((m) => !open.has(markKey(m)))
+      .sort((a, b) => runLength(markKey(b), i) - runLength(markKey(a), i) || (a.type === "code" ? 1 : 0) - (b.type === "code" ? 1 : 0) || markKey(a).localeCompare(markKey(b)));
+    for (const m of toOpen) {
+      const html = markHtml(m);
+      out += html.open;
+      stack.push({ key: markKey(m), close: html.close });
+    }
+    if (isTextRun(inline)) out += escapeHtmlText(inline.text);
+    else if (inline.type === "hard_break" && !hasAttrs(inline.attrs)) out += "<br>";
+    else out += atomHtml(inline.type, inline.attrs);
+  });
+  while (stack.length) out += stack.pop()!.close;
+  return out;
+}

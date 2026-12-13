@@ -1,0 +1,476 @@
+import { Parser } from "htmlparser2";
+import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
+import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
+import { mark, normalizeInlines, withMarks } from "../inline.ts";
+import { markOfElement, readDataAttrs } from "../tags.ts";
+import { isSafeSrc } from "../url.ts";
+import { highlightColor } from "../color.ts";
+import { own } from "../own.ts";
+
+/**
+ * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
+ * Word, Google Docs, Notion or a web page cleaned up (see SPEC.md §6). Fails with `too_deep` when
+ * elements nest more than `maxDepth` levels; never throws.
+ */
+export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
+  return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema), schema, options));
+}
+
+export function readHtmlDrafts(html: string, schema?: SchemaSpec): Draft[] {
+  const dom = parseShallow(html);
+  const holdsBlocks = elementsHoldingBlocks(dom.children);
+  // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
+  const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
+  return new HtmlReader(keepsWhitespace, holdsBlocks, schema).blocks(dom.children, []);
+}
+
+/**
+ * The HTML parsed into a tree, stopping with `too_deep` as soon as more than `maxDepth` elements
+ * are open: the parser's cost per element grows with the number open.
+ */
+function parseShallow(html: string): Document {
+  const handler = new DomHandler();
+  let open = 0;
+  const openTag = handler.onopentag.bind(handler);
+  const closeTag = handler.onclosetag.bind(handler);
+  handler.onopentag = (name, attribs) => {
+    if (++open > maxDepth) throw tooDeep("The HTML");
+    openTag(name, attribs);
+  };
+  handler.onclosetag = () => {
+    open--;
+    closeTag();
+  };
+  new Parser(handler).end(html);
+  return handler.root;
+}
+
+/**
+ * The elements with a block element somewhere inside, found in one pass without recursion.
+ * Fails with `too_deep` past `maxDepth`, before any recursive reading starts.
+ */
+function elementsHoldingBlocks(roots: readonly ChildNode[]): WeakSet<Element> {
+  const holds = new WeakSet<Element>();
+  const order: { element: Element; parent: Element | undefined }[] = [];
+  const stack: { node: ChildNode; parent: Element | undefined; depth: number }[] = roots.map((node) => ({ node, parent: undefined, depth: 1 }));
+  while (stack.length) {
+    const { node, parent, depth } = stack.pop()!;
+    if (depth > maxDepth) throw tooDeep("The HTML");
+    if (!isTag(node)) continue;
+    order.push({ element: node, parent });
+    for (const child of node.children) stack.push({ node: child, parent: node, depth: depth + 1 });
+  }
+  // Children come after their parents in `order`, so walking it backwards visits children first.
+  for (let i = order.length - 1; i >= 0; i--) {
+    const { element, parent } = order[i]!;
+    if (parent && (isBlockElement(element) || holds.has(element))) holds.add(parent);
+  }
+  return holds;
+}
+
+const ignored = new Set(["head", "style", "script", "title", "meta", "link", "xml", "template", "noscript", "input", "button", "select", "textarea", "svg", "iframe", "object"]);
+const transparentBlocks = new Set([
+  "html", "body", "div", "section", "article", "main", "header", "footer", "nav", "aside", "figure", "dl", "details",
+  "center", "form", "fieldset", "address", "thead", "tbody", "tfoot", "colgroup", "caption",
+]);
+const textBlocks = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd", "figcaption", "summary", "legend"]);
+const otherBlocks = new Set(["blockquote", "ul", "ol", "li", "pre", "hr", "table", "tr", "td", "th"]);
+
+function isBlockElement(node: ChildNode): boolean {
+  if (!isTag(node)) return false;
+  return transparentBlocks.has(node.name) || textBlocks.has(node.name) || otherBlocks.has(node.name) || node.attribs["data-type"] !== undefined;
+}
+
+type Piece = Inline | { image: Draft };
+
+interface WordListParagraph {
+  readonly listId: string;
+  readonly level: number;
+  readonly isOrdered: boolean;
+}
+
+class HtmlReader {
+  /** True between Word's `<!--[if !supportLists]-->` and `<!--[endif]-->`: the typed list marker. */
+  private inListMarker = false;
+  private listMarker = "";
+  private readonly wordLists = new WeakMap<Draft, WordListParagraph>();
+
+  private readonly keepsWhitespace: boolean;
+  private readonly holdsBlocks: WeakSet<Element>;
+  private readonly schema: SchemaSpec | undefined;
+
+  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, schema?: SchemaSpec) {
+    this.keepsWhitespace = keepsWhitespace;
+    this.holdsBlocks = holdsBlocks;
+    this.schema = schema;
+  }
+
+  blocks(nodes: readonly ChildNode[], marks: readonly Mark[]): Draft[] {
+    const drafts: Draft[] = [];
+    let pieces: Piece[] = [];
+    const flush = (): void => {
+      // Whitespace between block elements is layout, not text.
+      const isBlank = pieces.every((piece) => "text" in piece && !piece.text.trim());
+      if (!isBlank) drafts.push(...this.textBlocks("paragraph", undefined, pieces, false));
+      pieces = [];
+    };
+    for (const node of nodes) {
+      if (this.isMarkerComment(node)) continue;
+      if (isTag(node) && !ignored.has(node.name) && (isBlockElement(node) || this.holdsBlocks.has(node))) {
+        flush();
+        drafts.push(...(isBlockElement(node) ? this.element(node, marks) : this.blocks(node.children, this.marksOf(node, marks))));
+      } else {
+        this.inline(node, marks, pieces);
+      }
+    }
+    flush();
+    return this.groupWordLists(drafts);
+  }
+
+  private isMarkerComment(node: ChildNode): boolean {
+    if (node.type !== "comment") return false;
+    if (/\[if !supportLists\]/i.test(node.data)) {
+      this.inListMarker = true;
+      this.listMarker = "";
+    } else if (/\[endif\]/i.test(node.data)) {
+      this.inListMarker = false;
+    }
+    return true;
+  }
+
+  private element(element: Element, outerMarks: readonly Mark[]): Draft[] {
+    const marks = this.marksOf(element, outerMarks);
+    const name = element.name;
+    const type = element.attribs["data-type"];
+    let drafts: Draft[];
+    if (type && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
+    else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
+    else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
+    else if (name === "blockquote") drafts = [{ type: "blockquote", children: this.blocks(element.children, marks) }];
+    else if (name === "ul" || name === "ol") drafts = [this.list(element, marks)];
+    else if (name === "li") drafts = [this.listItem(element, marks).draft];
+    else if (name === "pre") drafts = [this.codeBlock(element)];
+    else if (name === "hr") drafts = [{ type: "horizontal_rule" }];
+    else if (name === "table") drafts = [this.table(element, marks)];
+    else if (name === "tr") drafts = [this.row(element, marks)];
+    else if (name === "td" || name === "th") drafts = [this.cell(element, marks)];
+    else drafts = this.blocks(element.children, marks);
+    if (drafts.length === 1 && (type || !transparentBlocks.has(name))) withIdentity(drafts[0]!, element);
+    return drafts;
+  }
+
+  private typedBlock(type: string, element: Element, marks: readonly Mark[]): Draft {
+    const kind = own(this.schema?.blocks, type)?.kind;
+    if (kind === "text") return { type, content: this.content(element.children, marks).inlines };
+    if (kind === "atom") return { type };
+    return { type, children: this.blocks(element.children, marks) };
+  }
+
+  private textElement(element: Element, marks: readonly Mark[]): Draft[] {
+    const heading = /^h([1-6])$/.exec(element.name);
+    const type = heading ? "heading" : "paragraph";
+    const attrs = heading ? { level: Number(heading[1]) } : undefined;
+    const { pieces, marker } = this.content(element.children, marks);
+    const drafts = this.textBlocks(type, attrs, pieces, this.keepsWhitespace);
+    const wordList = /mso-list:\s*(l\d+)\s+level(\d+)/i.exec(element.attribs.style ?? "");
+    if (wordList && drafts[0]) {
+      const isOrdered = /^\(?[0-9a-zA-Z]{1,5}[.)]$/.test(marker.replace(/\s/g, ""));
+      // Word nests lists 9 levels at most; a deeper level reads as the 9th.
+      this.wordLists.set(drafts[0], { listId: wordList[1]!, level: Math.min(Number(wordList[2]), 9), isOrdered });
+    }
+    return drafts;
+  }
+
+  /** Text blocks from inline pieces, split around images. Empty blocks are kept only when asked. */
+  private textBlocks(type: string, attrs: Draft["attrs"], pieces: readonly Piece[], keepsEmpty: boolean): Draft[] {
+    const drafts: Draft[] = [];
+    let run: Inline[] = [];
+    const flush = (): void => {
+      const content = this.keepsWhitespace ? normalizeInlines(run) : collapseSpaces(run);
+      if (content.length) drafts.push({ type, ...(attrs ? { attrs } : {}), content });
+      run = [];
+    };
+    for (const piece of pieces) {
+      if ("image" in piece) {
+        flush();
+        drafts.push(piece.image);
+      } else {
+        run.push(piece);
+      }
+    }
+    flush();
+    if (!drafts.length && keepsEmpty) drafts.push({ type, ...(attrs ? { attrs } : {}), content: [] });
+    return drafts;
+  }
+
+  /** Inline content of an element's children, plus Word's typed list marker if there was one. */
+  private content(nodes: readonly ChildNode[], marks: readonly Mark[]): { pieces: Piece[]; inlines: Inline[]; marker: string } {
+    const pieces: Piece[] = [];
+    this.listMarker = "";
+    for (const node of nodes) this.inline(node, marks, pieces);
+    const inlines = pieces.filter((piece): piece is Inline => !("image" in piece));
+    return { pieces, inlines: this.keepsWhitespace ? normalizeInlines(inlines) : collapseSpaces(inlines), marker: this.listMarker };
+  }
+
+  private inline(node: ChildNode, marks: readonly Mark[], pieces: Piece[]): void {
+    if (this.isMarkerComment(node)) return;
+    if (node.type === "text") {
+      if (this.inListMarker) {
+        this.listMarker += node.data;
+        return;
+      }
+      const text = this.keepsWhitespace ? node.data : node.data.replace(/[\s ]+/g, " ");
+      if (text) pieces.push(withMarks({ text }, marks));
+      return;
+    }
+    if (!isTag(node) || ignored.has(node.name)) return;
+    if (this.inListMarker) {
+      node.children.forEach((child) => this.inline(child, marks, pieces));
+      return;
+    }
+    const { name, attribs } = node;
+    if (name === "br") {
+      pieces.push(withMarks({ type: "hard_break" }, marks));
+    } else if (name === "img") {
+      const image = imageDraft(node);
+      if (image) pieces.push({ image });
+    } else if (attribs["data-atom"]) {
+      const attrs = readDataAttrs(attribs["data-attrs"]);
+      pieces.push(withMarks(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, marks));
+    } else {
+      const inner = this.marksOf(node, marks);
+      node.children.forEach((child) => this.inline(child, inner, pieces));
+    }
+  }
+
+  /** The marks inside an element: its tag's mark, then what its style adds or turns off. */
+  private marksOf(element: Element, outer: readonly Mark[]): Mark[] {
+    let marks = [...outer];
+    const tagMark = markOfElement(element.name, element.attribs);
+    if (tagMark) marks = tagMark.type === "link" ? [...marks.filter((m) => m.type !== "link"), tagMark] : [...marks, tagMark];
+    const style = parseStyle(element.attribs.style);
+    const add = (m: Mark): void => {
+      if (!marks.some((existing) => existing.type === m.type)) marks.push(m);
+    };
+    const remove = (...types: string[]): void => {
+      marks = marks.filter((m) => !types.includes(m.type));
+    };
+    const weight = style["font-weight"];
+    if (weight && /^(bold|bolder|[6-9]00)$/.test(weight)) add(mark("bold"));
+    else if (weight && /^(normal|lighter|[1-5]00)$/.test(weight)) remove("bold");
+    const fontStyle = style["font-style"];
+    if (fontStyle && /^(italic|oblique)/.test(fontStyle)) add(mark("italic"));
+    else if (fontStyle === "normal") remove("italic");
+    const decoration = style["text-decoration-line"] ?? style["text-decoration"];
+    if (decoration) {
+      if (/\bnone\b/.test(decoration)) remove("underline", "strike");
+      // Links are underlined by their style; that underline is not a mark.
+      if (/\bunderline\b/.test(decoration) && !marks.some((m) => m.type === "link")) add(mark("underline"));
+      if (/\bline-through\b/.test(decoration)) add(mark("strike"));
+    }
+    const align = style["vertical-align"];
+    if (align === "super") add(mark("superscript"));
+    else if (align === "sub") add(mark("subscript"));
+    else if (align === "baseline") remove("superscript", "subscript");
+    // On a block (a shaded cell or paragraph) a background is layout, not a highlight.
+    const background = isBlockElement(element) ? undefined : (style["mso-highlight"] ?? style["background-color"] ?? style.background);
+    const highlight = background === undefined ? undefined : highlightColor(background);
+    if (highlight) {
+      remove("highlight");
+      marks.push(mark("highlight", { color: highlight }));
+    }
+    if (/\b(courier|consolas|monaco|menlo|monospace)\b/i.test(style["font-family"] ?? "")) add(mark("code"));
+    return marks;
+  }
+
+  private list(element: Element, marks: readonly Mark[]): Draft {
+    const items: { draft: Draft; checked: boolean | undefined }[] = [];
+    for (const child of element.children) {
+      if (isTag(child) && child.name === "li") {
+        items.push(this.listItem(child, marks));
+        continue;
+      }
+      if (child.type === "text" && !child.data.trim()) continue;
+      // Google Docs puts nested lists directly in the list, not in an item: they belong to the item before.
+      const nested = this.blocks([child], marks);
+      if (!nested.length) continue;
+      const last = items[items.length - 1];
+      if (last) last.draft.children!.push(...nested);
+      else items.push({ draft: { type: "list_item", children: nested }, checked: undefined });
+    }
+    const isTask = element.attribs["data-type"] === "task_list" || items.some((item) => item.checked !== undefined);
+    if (isTask) {
+      return { type: "task_list", children: items.map(({ draft, checked }) => ({ ...draft, type: "task_item", attrs: { ...draft.attrs, checked: checked ?? false } })) };
+    }
+    const draft: Draft = { type: element.name === "ol" ? "ordered_list" : "bullet_list", children: items.map((item) => item.draft) };
+    const start = Number(element.attribs.start);
+    if (element.name === "ol" && Number.isInteger(start) && start !== 1) draft.attrs = { start };
+    return draft;
+  }
+
+  private listItem(element: Element, marks: readonly Mark[]): { draft: Draft; checked: boolean | undefined } {
+    const draft = withIdentity({ type: "list_item", children: this.blocks(element.children, marks) }, element);
+    return { draft, checked: checkedState(element) };
+  }
+
+  private codeBlock(element: Element): Draft {
+    const code = element.children.find((child): child is Element => isTag(child) && child.name === "code");
+    const classes = `${element.attribs.class ?? ""} ${code?.attribs.class ?? ""}`;
+    const language = element.attribs["data-language"] ?? /\b(?:language|lang)-([^\s]+)/.exec(classes)?.[1];
+    // A newline right after <pre> is not part of the content.
+    const text = codeText(element.children).replace(/^\n/, "");
+    const draft: Draft = { type: "code_block", content: text ? [{ text }] : [] };
+    if (language) draft.attrs = { language };
+    return draft;
+  }
+
+  private table(element: Element, marks: readonly Mark[]): Draft {
+    const rows: Draft[] = [];
+    const collect = (nodes: readonly ChildNode[]): void => {
+      for (const node of nodes) {
+        if (!isTag(node)) continue;
+        if (node.name === "tr") rows.push(this.element(node, marks)[0]!);
+        else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot") collect(node.children);
+      }
+    };
+    collect(element.children);
+    return { type: "table", children: rows };
+  }
+
+  private row(element: Element, marks: readonly Mark[]): Draft {
+    const cells = element.children.filter((child): child is Element => isTag(child) && (child.name === "td" || child.name === "th"));
+    return { type: "table_row", children: cells.map((cell) => this.element(cell, marks)[0]!) };
+  }
+
+  private cell(element: Element, marks: readonly Mark[]): Draft {
+    const children = this.blocks(element.children, marks);
+    return { type: element.name === "th" ? "table_header" : "table_cell", children: children.length ? children : [{ type: "paragraph", content: [] }] };
+  }
+
+  /** Turns runs of Word list paragraphs (`mso-list:l0 level2`) into nested lists. */
+  private groupWordLists(drafts: Draft[]): Draft[] {
+    const result: Draft[] = [];
+    let open: { info: WordListParagraph; list: Draft }[] = [];
+    for (const draft of drafts) {
+      const info = this.wordLists.get(draft);
+      if (!info) {
+        open = [];
+        result.push(draft);
+        continue;
+      }
+      const item: Draft = { type: "list_item", children: [draft] };
+      while (open.length && open[open.length - 1]!.info.level > info.level) open.pop();
+      const top = open[open.length - 1];
+      if (top && top.info.level === info.level && top.info.isOrdered === info.isOrdered && top.info.listId === info.listId) {
+        top.list.children!.push(item);
+        continue;
+      }
+      if (top && top.info.level === info.level) open.pop();
+      const list: Draft = { type: info.isOrdered ? "ordered_list" : "bullet_list", children: [item] };
+      const parent = open[open.length - 1];
+      if (parent) parent.list.children![parent.list.children!.length - 1]!.children!.push(list);
+      else result.push(list);
+      open.push({ info, list });
+    }
+    return result;
+  }
+}
+
+/** The draft with the id and data-attrs its element carries (HTML written by toHTML). */
+function withIdentity(draft: Draft, element: Element): Draft {
+  const id = element.attribs["data-block-id"];
+  const attrs = readDataAttrs(element.attribs["data-attrs"]);
+  if (id) draft.idPath = [id];
+  if (attrs) draft.attrs = { ...draft.attrs, ...attrs };
+  return draft;
+}
+
+function imageDraft(element: Element): Draft | null {
+  const src = element.attribs.src;
+  // Google Docs draws task checkboxes as images.
+  if (!src || !isSafeSrc(src) || element.attribs["aria-roledescription"] === "checkbox") return null;
+  const attrs: Record<string, JsonValue> = { src };
+  for (const key of ["alt", "title"] as const) {
+    if (element.attribs[key]) attrs[key] = element.attribs[key];
+  }
+  for (const key of ["width", "height"] as const) {
+    const size = element.attribs[key];
+    if (size) attrs[key] = /^\d+$/.test(size) ? Number(size) : size;
+  }
+  return withIdentity({ type: "image", attrs }, element);
+}
+
+/** Checked state of a task list item, from any of the forms editors write; undefined when not a task. */
+function checkedState(li: Element): boolean | undefined {
+  const flag = li.attribs["data-checked"] ?? (li.attribs.role === "checkbox" ? li.attribs["aria-checked"] : undefined);
+  if (flag !== undefined) return flag === "true";
+  const find = (nodes: readonly ChildNode[]): boolean | undefined => {
+    for (const node of nodes) {
+      if (!isTag(node) || node.name === "ul" || node.name === "ol") continue;
+      if (node.name === "input" && node.attribs.type?.toLowerCase() === "checkbox") return node.attribs.checked !== undefined;
+      const classes = ` ${node.attribs.class ?? ""} `;
+      if (/ checkbox /.test(classes)) return / checkbox-on /.test(classes);
+      const inner = find(node.children);
+      if (inner !== undefined) return inner;
+    }
+    return undefined;
+  };
+  return find(li.children);
+}
+
+function codeText(nodes: readonly ChildNode[]): string {
+  return nodes
+    .map((node) => {
+      if (node.type === "text") return node.data;
+      if (!isTag(node)) return "";
+      if (node.name === "br") return "\n";
+      return codeText(node.children);
+    })
+    .join("");
+}
+
+function parseStyle(style: string | undefined): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const declaration of (style ?? "").split(";")) {
+    const colon = declaration.indexOf(":");
+    if (colon < 0) continue;
+    const property = declaration.slice(0, colon).trim().toLowerCase();
+    const value = declaration.slice(colon + 1).replace(/!important/i, "").trim();
+    if (property && value) result[property] = value.toLowerCase().startsWith("#") || /^[a-z-]+$/i.test(value) ? value.toLowerCase() : value;
+  }
+  return result;
+}
+
+/** Collapses spaces as a browser would: no double spaces, none at the edges or next to a line break. */
+function collapseSpaces(inlines: readonly Inline[]): Inline[] {
+  const result: Inline[] = [];
+  let afterSpace = true;
+  for (const inline of inlines) {
+    if (!("text" in inline)) {
+      if (inline.type === "hard_break") trimEnd(result);
+      result.push(inline);
+      afterSpace = inline.type === "hard_break";
+      continue;
+    }
+    let text = inline.text;
+    if (afterSpace) text = text.replace(/^ /, "");
+    if (!text) continue;
+    result.push({ ...inline, text });
+    afterSpace = text.endsWith(" ");
+  }
+  trimEnd(result);
+  while (result.length && "type" in result[result.length - 1]! && (result[result.length - 1] as { type: string }).type === "hard_break") {
+    result.pop();
+    trimEnd(result);
+  }
+  return normalizeInlines(result);
+}
+
+function trimEnd(inlines: Inline[]): void {
+  const last = inlines[inlines.length - 1];
+  if (!last || !("text" in last)) return;
+  const text = last.text.replace(/ $/, "");
+  if (text) inlines[inlines.length - 1] = { ...last, text };
+  else inlines.pop();
+}
