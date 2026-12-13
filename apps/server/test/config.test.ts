@@ -62,6 +62,8 @@ describe("readConfig", () => {
       acceptQueryToken: true,
       reauthorizeIntervalMs: 60_000,
       reauthorizeMaxStaleMs: 900_000,
+      restorePointIntervalMs: 3_600_000,
+      restorePointKeepMs: 30 * 86_400_000,
       adminToken: undefined,
     });
   });
@@ -193,6 +195,16 @@ describe("readConfig", () => {
     expect(() => readConfig({ ...minimal, MOLAT_REAUTHORIZE_INTERVAL_MS: "500" })).toThrowError(/MOLAT_REAUTHORIZE_INTERVAL_MS must be 0 or at least 1000/);
     expect(readConfig({ ...minimal, MOLAT_REAUTHORIZE_MAX_STALE_MS: "0" }).reauthorizeMaxStaleMs).toBe(0);
     expect(() => readConfig({ ...minimal, MOLAT_REAUTHORIZE_MAX_STALE_MS: "30000" })).toThrowError(/MOLAT_REAUTHORIZE_MAX_STALE_MS must be 0 or at least/);
+  });
+
+  it("reads the restore point settings", () => {
+    expect(readConfig(minimal)).toMatchObject({ restorePointIntervalMs: 3_600_000, restorePointKeepMs: 30 * 86_400_000 });
+    expect(readConfig({ ...minimal, MOLAT_RESTORE_POINT_INTERVAL_MS: "600000", MOLAT_RESTORE_POINT_DAYS: "7" })).toMatchObject({
+      restorePointIntervalMs: 600_000,
+      restorePointKeepMs: 7 * 86_400_000,
+    });
+    expect(() => readConfig({ ...minimal, MOLAT_RESTORE_POINT_INTERVAL_MS: "1000" })).toThrowError(/MOLAT_RESTORE_POINT_INTERVAL_MS/);
+    expect(() => readConfig({ ...minimal, MOLAT_RESTORE_POINT_DAYS: "0" })).toThrowError(/MOLAT_RESTORE_POINT_DAYS/);
   });
 
   it("uses path-style S3 addressing when a custom endpoint is set, unless told otherwise", () => {

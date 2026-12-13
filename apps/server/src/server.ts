@@ -63,8 +63,13 @@ export interface CollabServerOptions extends RoomOptions {
    * from its last successful check; past it the connection is closed with 4401. 0 keeps it open. Default 15 min.
    */
   reauthorizeMaxStaleMs?: number;
-  /** When set, `POST /admin/reauthorize` is served to requests with `Authorization: Bearer <adminToken>`. */
+  /**
+   * When set, `POST /admin/reauthorize`, `GET /admin/documents/<id>/restore-points` and
+   * `POST /admin/documents/<id>/restore` are served to requests with `Authorization: Bearer <adminToken>`.
+   */
   adminToken?: string;
+  /** Write a snapshot of an edited document at least this often, so restore points keep up. Default none. */
+  snapshotIntervalMs?: number;
 }
 
 /** Which open connections `reauthorize` checks. Absent fields match every connection. */
@@ -135,6 +140,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     maxDocumentBytes: options.maxDocumentBytes ?? defaultLimits.maxDocumentBytes,
     syncRequestRate: options.roomSyncRequestRate ?? defaultLimits.roomSyncRequestRate,
     ...(options.encodeIntervalMs === undefined ? {} : { encodeIntervalMs: options.encodeIntervalMs }),
+    ...(options.snapshotIntervalMs === undefined ? {} : { snapshotIntervalMs: options.snapshotIntervalMs }),
   };
   const messageRate = options.messageRate ?? defaultLimits.messageRate;
   const byteRate = options.byteRate ?? defaultLimits.byteRate;
@@ -198,6 +204,11 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     if (path === "/admin/reauthorize") {
       void serveReauthorize(request, response).catch((error: unknown) => {
         logEvent("error", "admin.reauthorize_failed", { error });
+        if (!response.headersSent) response.writeHead(500).end();
+      });
+    } else if (restorePath.test(path)) {
+      void serveRestore(request, response, path).catch((error: unknown) => {
+        logEvent("error", "admin.restore_failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
     } else if (path === "/unfurl" && unfurl !== null) {
@@ -559,6 +570,45 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
   }
 
+  /** `GET …/restore-points` lists a document's restore points; `POST …/restore` brings the document back to one. */
+  async function serveRestore(request: IncomingMessage, response: ServerResponse, path: string): Promise<void> {
+    if (!adminToken) return void response.writeHead(404).end();
+    const [, documentId, action] = restorePath.exec(path)!;
+    const method = action === "restore" ? "POST" : "GET";
+    if (request.method !== method) return void response.writeHead(405, { allow: method }).end();
+    if (!isToken(bearerToken(request.headers.authorization), adminToken)) {
+      return void response.writeHead(401, { "www-authenticate": "Bearer" }).end();
+    }
+    if (!documentIdPattern.test(documentId!)) return void response.writeHead(404).end();
+    if (!store.listRestorePoints || !store.loadRestorePoint || !store.recordRestore) return void response.writeHead(404).end();
+    const json = (status: number, value: unknown): void =>
+      void response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+    if (action === "restore-points") {
+      const points = await store.listRestorePoints(documentId!);
+      return json(200, { restorePoints: points.map(({ version, createdAt }) => ({ version, createdAt: createdAt.toISOString() })) });
+    }
+    const body = await readBody(request, maxAdminBodyBytes);
+    if (body === null) return void response.writeHead(413, { connection: "close" }).end();
+    const wanted = restoreRequest(body);
+    if (!wanted) return json(400, { error: 'expected {"version": number, "requestedBy"?: string}' });
+    if (isShuttingDown) return void response.writeHead(503).end();
+    const state = await store.loadRestorePoint(documentId!, wanted.version);
+    if (!state) return json(404, { error: "no such restore point" });
+    // Recorded before it is applied, so no restore goes unaudited; a failed restore leaves a row for one not done.
+    await store.recordRestore(documentId!, wanted);
+    // Shutdown may have started during the awaits above, and no longer tracks new rooms.
+    if (isShuttingDown) return void response.writeHead(503).end();
+    // Held like a connection, so the room stays loaded until the restore is stored, and closes after if no one is in it.
+    const entry = enterRoom(documentId!);
+    try {
+      await (await entry.room).restore(state);
+    } finally {
+      releaseRoom(entry);
+    }
+    logEvent("info", "admin.restore", { documentId, ...wanted });
+    json(200, { version: wanted.version });
+  }
+
   return {
     http,
     metrics,
@@ -628,6 +678,27 @@ function connectionFilter(body: string): ConnectionFilter | null {
     else return null;
   }
   return entries.length > 0 ? filter : null;
+}
+
+/** `/admin/documents/<id>/restore-points` or `/admin/documents/<id>/restore`. */
+const restorePath = /^\/admin\/documents\/([^/]+)\/(restore-points|restore)$/;
+
+/**
+ * The body of a restore request: `{"version": number, "requestedBy"?: string}`. Null otherwise. `requestedBy` is the name
+ * the caller claims: it is not verified (anyone with the admin token can send any name) until real auth (#65).
+ */
+function restoreRequest(body: string): { version: number; requestedBy: string | null } | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+  const { version, requestedBy, ...rest } = parsed as Record<string, unknown>;
+  if (Object.keys(rest).length > 0 || !Number.isSafeInteger(version) || (version as number) < 1) return null;
+  if (requestedBy !== undefined && (typeof requestedBy !== "string" || requestedBy.length > 256)) return null;
+  return { version: version as number, requestedBy: requestedBy ?? null };
 }
 
 /** Compares in constant time, so response timing doesn't reveal how much of the token matched. */

@@ -9,7 +9,7 @@ import {
 } from "@aws-sdk/client-s3";
 import type { Sql } from "postgres";
 import * as Y from "yjs";
-import type { DocumentStore, StoredDocument } from "./document-store.ts";
+import type { DocumentStore, RestorePoint, StoredDocument } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 
 /** Object key of a document's snapshot. */
@@ -17,8 +17,18 @@ export function snapshotKey(documentId: string, version: number): string {
   return `documents/${documentId}/snapshots/${version}.bin`;
 }
 
+/** How often a snapshot is kept as a restore point, and for how long. */
+export interface RestorePointPolicy {
+  /** A snapshot becomes a restore point when the document's newest one is at least this old. */
+  intervalMs: number;
+  /** Restore points older than this are deleted at the document's next snapshot. */
+  keepMs: number;
+}
+
+export const defaultRestorePointPolicy: RestorePointPolicy = { intervalMs: 60 * 60_000, keepMs: 30 * 24 * 60 * 60_000 };
+
 /** The production store: updates in Postgres (`document_updates`), snapshots in S3-compatible storage. */
-export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): DocumentStore {
+export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string, restorePoints = defaultRestorePointPolicy): DocumentStore {
   return {
     async load(documentId) {
       for (let attempt = 1; ; attempt++) {
@@ -63,6 +73,13 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
           if (updated.count !== 1) throw new Error(`snapshot of ${documentId} changed during compaction`);
           // Exactly the rows merged above; rows committed since then stay for the next snapshot.
           await tx`delete from document_updates where id = any(${rows.map((row) => row.id)}::bigint[])`;
+          await tx`
+            insert into document_restore_points (document_id, version)
+            select ${documentId}, ${version}
+            where not exists (
+              select 1 from document_restore_points
+              where document_id = ${documentId} and created_at > now() - make_interval(secs => ${restorePoints.intervalMs / 1000})
+            )`;
         });
       } catch (error) {
         // The commit may have landed even though we saw an error (a connection lost after COMMIT), so delete
@@ -70,8 +87,32 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
         if (!(await pointsTo(documentId, version).catch(() => true))) await deleteSnapshot(documentId, key);
         throw error;
       }
-      if (previous !== null) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
+      if (previous !== null && !(await isRestorePoint(documentId, previous))) await deleteSnapshot(documentId, snapshotKey(documentId, previous));
+      await pruneRestorePoints(documentId, version).catch((error: unknown) => logEvent("warn", "restore_points.prune_failed", { documentId, error }));
       return { version, state: snapshot };
+    },
+
+    async listRestorePoints(documentId) {
+      const rows = await sql<{ version: string; created_at: Date }[]>`
+        select version::text, created_at from document_restore_points where document_id = ${documentId} order by version desc`;
+      return rows.map((row): RestorePoint => ({ version: Number(row.version), createdAt: row.created_at }));
+    },
+
+    async loadRestorePoint(documentId, version) {
+      if (!(await isRestorePoint(documentId, version))) return null;
+      try {
+        return await readSnapshot(documentId, version);
+      } catch (error) {
+        // Pruned between the two reads.
+        if ((error as { name?: string }).name === "NoSuchKey") return null;
+        throw error;
+      }
+    },
+
+    async recordRestore(documentId, record) {
+      await sql`
+        insert into document_audit (document_id, action, detail)
+        values (${documentId}, 'restore', ${sql.json({ version: record.version, requestedBy: record.requestedBy })})`;
     },
 
     async isReady() {
@@ -97,6 +138,21 @@ export function createPersistentStore(sql: Sql, s3: S3Client, bucket: string): D
       const version = document.snapshot_version === null ? null : Number(document.snapshot_version);
       return { exists: true, version, rows: [...rows] };
     });
+  }
+
+  async function isRestorePoint(documentId: string, version: number): Promise<boolean> {
+    const [row] = await sql`select 1 from document_restore_points where document_id = ${documentId} and version = ${version}`;
+    return row !== undefined;
+  }
+
+  /** Deletes restore points past the policy's age, and their objects, except the live snapshot's. */
+  async function pruneRestorePoints(documentId: string, liveVersion: number): Promise<void> {
+    const pruned = await sql<{ version: string }[]>`
+      delete from document_restore_points
+      where document_id = ${documentId} and version <> ${liveVersion}
+        and created_at < now() - make_interval(secs => ${restorePoints.keepMs / 1000})
+      returning version::text`;
+    for (const row of pruned) await deleteSnapshot(documentId, snapshotKey(documentId, Number(row.version)));
   }
 
   async function pointsTo(documentId: string, version: number): Promise<boolean> {

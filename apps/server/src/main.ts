@@ -29,7 +29,7 @@ const s3 = new S3Client({
 });
 
 const server = createCollabServer({
-  store: createPersistentStore(sql, s3, config.s3.bucket),
+  store: createPersistentStore(sql, s3, config.s3.bucket, { intervalMs: config.restorePointIntervalMs, keepMs: config.restorePointKeepMs }),
   authorize: createTokenAuthorizer(config.authSecret),
   maxMessageBytes: config.maxMessageBytes,
   flushIntervalMs: config.flushIntervalMs,
@@ -52,6 +52,7 @@ const server = createCollabServer({
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,
   reauthorizeMaxStaleMs: config.reauthorizeMaxStaleMs,
   ...(config.adminToken ? { adminToken: config.adminToken } : {}),
+  snapshotIntervalMs: config.restorePointIntervalMs,
 });
 const address = await server.listen(config.port, config.host);
 logEvent("info", "server.listening", { host: address.address, port: address.port });

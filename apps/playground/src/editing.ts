@@ -55,6 +55,33 @@ const plain: Doc = {
   ],
 };
 
+/** A paragraph, a captioned table (a header row, a cell merged over two columns) and a paragraph, for the table e2e tests (`?doc=table`). */
+const cell = (id: string, text: string, column: string, type = "table_cell", colspan = 1): Block => ({
+  id,
+  type,
+  attrs: colspan > 1 ? { column, colspan } : { column },
+  children: [{ id: `p${id}`, type: "paragraph", content: [{ text }] }],
+});
+const withTable: Doc = {
+  blocks: [
+    { id: "before", type: "paragraph", content: [{ text: "Before" }] },
+    {
+      id: "t",
+      type: "table",
+      children: [
+        { id: "cap", type: "table_caption", content: [{ text: "Quarterly" }] },
+        { id: "c0", type: "table_column" },
+        { id: "c1", type: "table_column", attrs: { width: 160 } },
+        { id: "c2", type: "table_column" },
+        { id: "r0", type: "table_row", attrs: { header: true }, children: [cell("h1", "Name", "c0", "table_header"), cell("h2", "Q1", "c1", "table_header"), cell("h3", "Q2", "c2", "table_header")] },
+        { id: "r1", type: "table_row", children: [cell("a", "Apples", "c0"), cell("b", "Both quarters", "c1", "table_cell", 2)] },
+        { id: "r2", type: "table_row", children: [cell("d", "Dates", "c0"), cell("e", "Early", "c1"), cell("f", "Fine", "c2")] },
+      ],
+    },
+    { id: "after", type: "paragraph", content: [{ text: "After" }] },
+  ],
+};
+
 /** The document as plain text, one line per text block, atoms as "[type]". */
 function docText(doc: Doc): string {
   const lines: string[] = [];
@@ -70,7 +97,8 @@ function docText(doc: Doc): string {
 
 const params = new URLSearchParams(location.search);
 const input = (params.get("input") as InputMode | null) ?? "auto";
-const editor = createEditor({ doc: params.get("doc") === "plain" ? plain : sample });
+const docName = params.get("doc");
+const editor = createEditor({ doc: docName === "plain" ? plain : docName === "table" ? withTable : sample });
 const calls: CommandCall[] = [];
 const run = editor.run.bind(editor);
 // The headless editor can't measure or focus, so the view does; every command run is recorded for the tests.
@@ -83,7 +111,7 @@ const controller = Object.assign(editor, {
   rectOf: (target: Parameters<Editor["rectOf"]>[0]) => view.rectOf(target),
   focus: () => view.focus(),
 });
-const view = mountView(document.getElementById("editor")!, controller, { input });
+const view = mountView(document.getElementById("editor")!, controller, { input, ...(docName === "table" ? { schema: editor.schema.spec } : {}) });
 window.molat = { controller, view, text: () => docText(controller.doc) };
 
 document.getElementById("mode")!.textContent = view.inputMode;
