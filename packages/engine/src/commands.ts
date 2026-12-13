@@ -554,13 +554,24 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
     for (let id: BlockId | null = end; id !== null; id = parentOf(d, id)) if (block(d, id).type === "table") partTables.add(id);
   }
   const isInPartTable = (id: BlockId): boolean => partTables.has(parentOf(d, id) ?? "");
-  // Remove whole blocks between the two ends; descend into blocks that contain the end.
+  // Remove whole blocks between the two ends; descend into blocks that contain the end. Content the
+  // schema doesn't know is never removed by a range: unknown blocks stay with everything inside
+  // them, and known containers that hold one are kept, with their known blocks removed.
   const between: BlockId[] = [];
   const cleared: BlockId[] = [];
+  let keepsUnknown = false;
   let current = nextBlock(view(d), from.blockId);
   while (current && current.id !== to.blockId) {
     if (isWithin(view(d), to.blockId, current.id)) current = nextBlock(view(d), current.id);
-    else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
+    else if (!specOf(d, current.type)) {
+      keepsUnknown = true;
+      current = nextBlock(view(d), current.id, true);
+    } else if (unknownBlockIn(d, current)) {
+      // A table kept for what it holds is a table the range only partly covers: its columns, rows and cells stay, and cells are emptied.
+      if (current.type === "table") partTables.add(current.id);
+      keepsUnknown = true;
+      current = nextBlock(view(d), current.id);
+    } else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
     else {
       if (isTableStructureType(current.type) && current.type !== "table" && (isInPartTable(current.id) || isInPartTable(parentOf(d, current.id)!))) {
         if (current.type !== "table_column") cleared.push(current.id);
@@ -574,7 +585,8 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
     removeEmptyAncestors(d, parentId);
   }
   for (const id of cleared) clearRegion(d, id);
-  if (regionOf(d, from.blockId) === regionOf(d, to.blockId)) joinText(d, to.blockId, from.blockId);
+  // The two ends don't join across content the schema doesn't know.
+  if (!keepsUnknown && regionOf(d, from.blockId) === regionOf(d, to.blockId)) joinText(d, to.blockId, from.blockId);
   setCaret(d, from);
 }
 

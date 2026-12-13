@@ -2,7 +2,7 @@
 import * as Y from "yjs";
 import type { Attrs, Block, BlockId, Inline, InlineAtom, JsonValue, Mark, SchemaSpec, TextRun } from "@molat/engine";
 import type { Segment } from "./segments.ts";
-import { canonicalJson, readPeerAttrs } from "./peer-json.ts";
+import { canonicalJson, isPlainObject, readPeerAttrs } from "./peer-json.ts";
 import { isOrderKey } from "./order-key.ts";
 
 export { canonicalJson };
@@ -19,6 +19,8 @@ export type BlockKind = "text" | "container" | "atom";
 export const field = {
   type: "type",
   attrs: "attrs",
+  /** Fields this editor does not interpret (`Block.extra`): one JSON object, written with the entry. */
+  extra: "extra",
   kind: "kind",
   parent: "parent",
   order: "order",
@@ -54,9 +56,38 @@ export function readType(entry: Y.Map<unknown>): string {
   return typeof type === "string" ? type : "";
 }
 
+/**
+ * Attrs and extra are stored as one JSON object under a fixed key. Yjs reads `value.constructor`
+ * of an object it stores in a Y.Map, so an own key called "constructor" would make it throw.
+ * The names of the object's own keys (top level only) therefore get a "\u001e" in front when they
+ * are "constructor" or already start with one; readers take it off again.
+ */
+export function toStoredFields(fields: Attrs | undefined): Record<string, unknown> {
+  const stored: Record<string, unknown> = {};
+  for (const key of Object.keys(fields ?? {})) {
+    const name = key === "constructor" || key.startsWith("\u001e") ? "\u001e" + key : key;
+    Object.defineProperty(stored, name, { value: (fields as Record<string, unknown>)[key], enumerable: true, writable: true, configurable: true });
+  }
+  return stored;
+}
+
+function fromStoredFields(value: unknown): unknown {
+  if (!isPlainObject(value)) return value;
+  const fields: Record<string, unknown> = {};
+  for (const key of Object.keys(value)) {
+    Object.defineProperty(fields, key.startsWith("\u001e") ? key.slice(1) : key, { value: value[key], enumerable: true, writable: true, configurable: true });
+  }
+  return fields;
+}
+
+/** A block's `extra`, or undefined when it has none. */
+export function readExtra(entry: Y.Map<unknown>): Attrs | undefined {
+  return readPeerAttrs(fromStoredFields(entry.get(field.extra)));
+}
+
 /** A block's attrs, or undefined when it has none. */
 export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
-  return readPeerAttrs(entry.get(field.attrs));
+  return readPeerAttrs(fromStoredFields(entry.get(field.attrs)));
 }
 
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
@@ -95,7 +126,7 @@ export function writeTextPlace(entry: Y.Map<unknown>, place: TextPlace): void {
 export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: Attrs | undefined): void {
   entry.set(field.type, type);
   // Stored as every reader reads it (see peer-json.ts), so the writer and its peers agree.
-  entry.set(field.attrs, { ...(readPeerAttrs(attrs) ?? {}) });
+  entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
 }
 
 /** Parent and order are always written together, so concurrent moves keep a matching pair. */
@@ -108,6 +139,8 @@ export function writePosition(entry: Y.Map<unknown>, parent: BlockId | null, ord
 export function createEntry(block: Block, parent: BlockId | null, order: string, place: TextPlace | undefined, storesType = true): Y.Map<unknown> {
   const entry = new Y.Map<unknown>();
   if (storesType) writeTypeAndAttrs(entry, block.type, block.attrs);
+  const extra = readPeerAttrs(block.extra);
+  if (extra !== undefined) entry.set(field.extra, toStoredFields(extra));
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);
@@ -133,6 +166,40 @@ const noMarkRules: MarkEncoding = { overlapping: new Set(), conflicts: new Map()
 
 const overlapSeparator = "\u001f";
 
+/**
+ * Formatting keys the binding owns start with one "\u001e". `extraKey` is the key of a text run's
+ * `extra` in its formatting attributes, and, inside a mark's value, of the mark's `extra`. A mark
+ * type that could be mistaken for one of these, for the overlap separator or for a name every object
+ * inherits (`__proto__`, `constructor`, `toString`, ...) is stored escaped: see `typeToKey`. Yjs looks
+ * formatting keys up on a plain object, so an inherited name would read as already set and a mark
+ * of that type would spread to the text typed after it.
+ */
+export const extraKey = "\u001eextra";
+
+const escapedTypePrefix = "\u001e\u001e";
+const needsEscaping = /[\u001d-\u001f]/;
+
+/** The formatting key part for a mark type: the type itself, or an escaped form when it needs one. */
+function typeToKey(type: string): string {
+  if (!(type in Object.prototype) && !needsEscaping.test(type)) return type;
+  return escapedTypePrefix + type.replace(/[\u001d-\u001f]/g, (char) => "\u001d" + String(char.charCodeAt(0) - 0x1c));
+}
+
+function keyToType(key: string): string {
+  if (!key.startsWith(escapedTypePrefix)) return key;
+  return key.slice(escapedTypePrefix.length).replace(/\u001d([123])/g, (_, digit: string) => String.fromCharCode(0x1c + Number(digit)));
+}
+
+/** Whether a formatting key stands for a mark (the other keys are the binding's own, see `extraKey`). */
+export function isMarkKey(key: string): boolean {
+  return !key.startsWith("\u001e") || key.startsWith(escapedTypePrefix);
+}
+
+/** A mark's attrs as stored: the reserved key is left out, so it can only mean the mark's extra. */
+export function readMarkAttrs(attrs: unknown): Attrs | undefined {
+  return readPeerAttrs(attrs, undefined, extraKey);
+}
+
 export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
   const overlapping = new Set<string>();
   const conflicts = new Map<string, Set<string>>();
@@ -155,23 +222,29 @@ export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
 }
 
 export function markKey(mark: Mark, marks: MarkEncoding): string {
-  return marks.overlapping.has(mark.type) ? mark.type + overlapSeparator + canonicalJson(readPeerAttrs(mark.attrs) ?? {}) : mark.type;
+  return marks.overlapping.has(mark.type) ? typeToKey(mark.type) + overlapSeparator + canonicalJson(readMarkAttrs(mark.attrs) ?? {}) : typeToKey(mark.type);
 }
 
+/** A mark's attrs, or `true`; with `extra`, the attrs and the extra under `extraKey`. Each has its own value budget, as in the engine. */
 function markValue(mark: Mark): JsonValue {
-  return (readPeerAttrs(mark.attrs) as JsonValue | undefined) ?? true;
+  const attrs = readPeerAttrs(mark.attrs, undefined, extraKey);
+  const extra = readPeerAttrs(mark.extra);
+  if (extra === undefined) return (attrs as JsonValue | undefined) ?? true;
+  return { ...attrs, [extraKey]: extra } as JsonValue;
 }
 
 /** The mark type a formatting key stands for. */
 export function markTypeOfKey(key: string): string {
   const at = key.indexOf(overlapSeparator);
-  return at === -1 ? key : key.slice(0, at);
+  return keyToType(at === -1 ? key : key.slice(0, at));
 }
 
 export function markFromAttribute(key: string, value: unknown): Mark {
   const type = markTypeOfKey(key);
-  const attrs = readPeerAttrs(value);
-  return attrs === undefined ? { type } : { type, attrs };
+  const hasExtra = isPlainObject(value) && Object.hasOwn(value, extraKey);
+  const attrs = readPeerAttrs(value, undefined, extraKey);
+  const extra = hasExtra ? readPeerAttrs((value as Record<string, unknown>)[extraKey]) : undefined;
+  return { type, ...(attrs === undefined ? {} : { attrs }), ...(extra === undefined ? {} : { extra }) };
 }
 
 export function marksToAttributes(marks: readonly Mark[] | undefined, encoding: MarkEncoding): Record<string, unknown> {
@@ -188,7 +261,7 @@ export function marksToAttributes(marks: readonly Mark[] | undefined, encoding: 
 export function attributesToMarks(attributes: Record<string, unknown> | undefined, encoding: MarkEncoding = noMarkRules): Mark[] {
   const marks: Mark[] = [];
   for (const [key, value] of Object.entries(attributes ?? {})) {
-    if (value === null || value === undefined) continue;
+    if (value === null || value === undefined || !isMarkKey(key)) continue;
     marks.push(markFromAttribute(key, value));
   }
   if (encoding.conflicts.size === 0) return marks.sort(compareMarks);
@@ -206,8 +279,8 @@ function beats(a: string, b: string, encoding: MarkEncoding): boolean {
 
 export function compareMarks(a: Mark, b: Mark): number {
   if (a.type !== b.type) return a.type < b.type ? -1 : 1;
-  const left = canonicalJson(a.attrs ?? {});
-  const right = canonicalJson(b.attrs ?? {});
+  const left = canonicalJson(a.attrs ?? {}) + "\u0000" + canonicalJson(a.extra ?? {});
+  const right = canonicalJson(b.attrs ?? {}) + "\u0000" + canonicalJson(b.extra ?? {});
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
@@ -222,14 +295,17 @@ export interface DeltaInsert {
 /** An inline atom is stored as a Y.Text embed: `{ type, attrs? }`. */
 export function atomToEmbed(atom: InlineAtom): Record<string, unknown> {
   const attrs = readPeerAttrs(atom.attrs);
-  return attrs === undefined ? { type: atom.type } : { type: atom.type, attrs };
+  const extra = readPeerAttrs(atom.extra);
+  return { type: atom.type, ...(attrs === undefined ? {} : { attrs }), ...(extra === undefined ? {} : { extra }) };
 }
 
 export function embedToAtom(embed: object, marks: Mark[]): InlineAtom {
-  const { type, attrs } = embed as { type?: unknown; attrs?: unknown };
-  const atom: { type: string; attrs?: Attrs; marks?: Mark[] } = { type: typeof type === "string" ? type : "" };
+  const { type, attrs, extra } = embed as { type?: unknown; attrs?: unknown; extra?: unknown };
+  const atom: { type: string; attrs?: Attrs; marks?: Mark[]; extra?: Attrs } = { type: typeof type === "string" ? type : "" };
   const accepted = readPeerAttrs(attrs);
   if (accepted !== undefined) atom.attrs = accepted;
+  const acceptedExtra = readPeerAttrs(extra);
+  if (acceptedExtra !== undefined) atom.extra = acceptedExtra;
   if (marks.length > 0) atom.marks = marks;
   return atom;
 }
@@ -239,6 +315,8 @@ export function inlinesToDelta(inlines: readonly Inline[], encoding: MarkEncodin
   for (const inline of inlines) {
     const attributes = marksToAttributes(inline.marks, encoding);
     if (isText(inline)) {
+      const extra = readPeerAttrs(inline.extra);
+      if (extra !== undefined) attributes[extraKey] = extra;
       if (inline.text.length > 0) delta.push({ insert: inline.text, attributes });
     } else {
       delta.push({ insert: atomToEmbed(inline), attributes });
@@ -258,14 +336,29 @@ export function segmentInlines(segment: Segment | undefined, encoding: MarkEncod
       continue;
     }
     if (unit.text.length === 0) continue;
+    const extra = runExtra(unit.attributes);
     const last = inlines[inlines.length - 1];
-    if (last !== undefined && isText(last) && sameMarks(last.marks ?? [], marks)) {
+    if (last !== undefined && isText(last) && sameMarks(last.marks ?? [], marks) && sameExtra(last.extra, extra)) {
       inlines[inlines.length - 1] = { ...last, text: last.text + unit.text };
     } else {
-      inlines.push(marks.length > 0 ? { text: unit.text, marks } : { text: unit.text });
+      inlines.push(textRun(unit.text, marks, extra));
     }
   }
   return inlines;
+}
+
+/** A text run's `extra`, from the formatting attributes of its text. */
+export function runExtra(attributes: Record<string, unknown> | undefined): Attrs | undefined {
+  return attributes === undefined ? undefined : readPeerAttrs(attributes[extraKey]);
+}
+
+export function sameExtra(a: Attrs | undefined, b: Attrs | undefined): boolean {
+  return a === b || canonicalJson(a ?? {}) === canonicalJson(b ?? {});
+}
+
+/** A text run with the fields it has. */
+export function textRun(text: string, marks: readonly Mark[], extra: Attrs | undefined): TextRun {
+  return { text, ...(marks.length > 0 ? { marks: [...marks] } : {}), ...(extra === undefined ? {} : { extra }) };
 }
 
 export function sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
@@ -274,9 +367,11 @@ export function sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
 
 /** A block as stored, without children. `content` is its segment's inlines for a text block. */
 export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[]): Block {
-  const block: { id: BlockId; type: string; attrs?: Attrs; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
+  const block: { id: BlockId; type: string; attrs?: Attrs; extra?: Attrs; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
   const attrs = readAttrs(entry);
   if (attrs !== undefined) block.attrs = attrs;
+  const extra = readExtra(entry);
+  if (extra !== undefined) block.extra = extra;
   const kind = readKind(entry);
   if (kind === "text") block.content = [...content];
   if (kind === "container") block.children = [];

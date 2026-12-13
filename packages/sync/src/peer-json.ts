@@ -183,18 +183,18 @@ function normalized(value: unknown): unknown {
  * Attrs as every replica reads them: without the attributes that are too deep, too big or not
  * plain JSON, and normalized (see `normalized`). Used for local values before they are stored
  * too, so the writer stores what its peers will read. Undefined when nothing is left, or when
- * `value` is not a plain object at all.
+ * `value` is not a plain object at all. `extra` fields (see `Block.extra`) are read the same way.
+ * Several values can share one `budget` (values left; it is spent), and `omit` names a key to leave out.
  */
-export function readPeerAttrs(value: unknown): Attrs | undefined {
+export function readPeerAttrs(value: unknown, budget: { nodes: number } = { nodes: jsonLimits.nodes }, omit?: string): Attrs | undefined {
   if (!isPlainObject(value)) return undefined;
-  const budget = { nodes: jsonLimits.nodes };
   const attrs: Record<string, unknown> = {};
   let count = 0;
   for (const key of Object.keys(value)) {
     const item = value[key];
     // An undefined value is no attribute: left out without spending the budget. A "__proto__"
     // key is refused: lib0 decodes it as the prototype, so peers could not read it back.
-    if (item === undefined || key === "__proto__" || !isAcceptable(item, budget)) continue;
+    if (item === undefined || key === "__proto__" || key === omit || !isAcceptable(item, budget)) continue;
     const name = wellFormed(key);
     if (!Object.hasOwn(attrs, name)) count++;
     defineKey(attrs, name, normalized(item));
@@ -258,7 +258,7 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   if (check.doc !== undefined && !(isFullyIntegrable(structs, byClient, check.doc) && deletesKnownClocks(deletes, byClient, check.doc))) return false;
   const isUnderRoot = rootPlacement(byClient, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
-  // an atom embed `{ type, attrs }` adds two levels and three values.
+  // an atom embed `{ type, attrs, extra }` adds two levels and four values.
   const maxDepth = jsonLimits.depth + 2;
   for (const struct of structs) {
     if (!(struct instanceof Y.Item)) continue;
@@ -277,7 +277,12 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     // Block attrs live in a Y.Map, whose values keep undefined; readers leave those keys out.
     // Other Y.Map fields (type, order, ...) are read only as strings, so the same rule is harmless there.
     const isAttrs = content instanceof Y.ContentAny;
-    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth, isAttrs)) return false;
+    // Slack for what wraps the values a reader counts. A mark's value or an atom's embed can hold
+    // attrs and extra, each with its own budget of `nodes` (as in the engine): two budgets, plus the
+    // values of the wrappers (a mark value and its extra object: 2; an embed with type, attrs and
+    // extra: 4). Block attrs and extra are separate entries with one budget each.
+    const wrapping = content instanceof Y.ContentEmbed ? 2 * jsonLimits.nodes + 4 : content instanceof Y.ContentFormat ? 2 * jsonLimits.nodes + 3 : jsonLimits.nodes + 3;
+    for (const value of values) if (!isAcceptable(value, { nodes: wrapping }, maxDepth, isAttrs)) return false;
   }
   return true;
 }
