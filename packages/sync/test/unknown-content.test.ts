@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import type { Block, Doc, Inline, JsonValue, Mark, Operation } from "@molat/engine";
+import { applyOperation, createSchema, invertOperations, type Block, type Doc, type Inline, type JsonValue, type Mark, type Operation } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { isSafePeerUpdate, readDoc } from "../src/index.ts";
@@ -12,6 +12,7 @@ import { jsonLimits } from "../src/peer-json.ts";
 import { blocksOf, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { canonicalDoc } from "./support/reference-applier.ts";
+import { testSchema } from "./support/schema.ts";
 
 type Extra = { [key: string]: JsonValue };
 
@@ -307,6 +308,103 @@ describe("extra from a peer is untrusted", () => {
   });
 });
 
+describe("add_mark keeps the extra of a mark the range already has, as the engine does", () => {
+  const schema = createSchema(testSchema);
+
+  /** Applies `ops` with the engine's own applyOperation, so the editor side is what a real editor holds. */
+  function engineApply(doc: Doc, ops: readonly Operation[]): Doc {
+    let next = doc;
+    for (const op of ops) {
+      const result = applyOperation(next, op, schema);
+      if (!result.ok) throw new Error(`engine refused ${op.type}: ${result.error.message}`);
+      next = result.value.doc;
+    }
+    return next;
+  }
+
+  it("Bold over a selection that is partly bold: both Y.Docs, both editors and a reload keep the extra", () => {
+    const { net, a, b } = pair();
+    let editorA: Doc = { blocks: [] };
+    let editorB: Doc = { blocks: [] };
+    const editA = (ops: Operation[]): void => {
+      editorA = engineApply(editorA, ops);
+      a.binding.applyOperations(ops);
+    };
+    editA(insertAll([p("t", [{ text: "ab", marks: [{ type: "bold", extra: { e: 1 } }] }, { text: "cd" }])]));
+    net.settle();
+    editorB = engineApply(editorB, b.received.flatMap((transaction) => transaction.ops));
+    b.received.length = 0;
+    editA([{ type: "add_mark", blockId: "t", from: 0, to: 4, mark: { type: "bold" } }]);
+    net.settle();
+    editorB = engineApply(editorB, b.received.flatMap((transaction) => transaction.ops));
+
+    const expected = canonicalDoc({ blocks: [p("t", [{ text: "ab", marks: [{ type: "bold", extra: { e: 1 } }] }, { text: "cd", marks: [{ type: "bold" }] }])] });
+    expect(canonicalDoc(editorA)).toEqual(expected);
+    expect(canonicalDoc(editorB)).toEqual(expected);
+    expect(canonicalDoc(readDoc(a.ydoc, a.schema))).toEqual(expected);
+    expect(canonicalDoc(readDoc(b.ydoc, b.schema))).toEqual(expected);
+    const reloaded = new Y.Doc();
+    Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(b.ydoc));
+    expect(canonicalDoc(readDoc(reloaded, b.schema))).toEqual(expected);
+  });
+
+  it("a link with the same href keeps its extra; a different href replaces the mark, extra and all", () => {
+    const { net, a, b } = pair();
+    a.edit(insertAll([p("t", [{ text: "abcd", marks: [{ type: "link", attrs: { href: "x" }, extra: { rel: "me" } }] }])]));
+    net.settle();
+    a.edit([{ type: "add_mark", blockId: "t", from: 0, to: 2, mark: { type: "link", attrs: { href: "x" } } }]);
+    net.settle();
+    expect(storedDoc(b).blocks[0]!.content).toEqual([{ text: "abcd", marks: [{ type: "link", attrs: { href: "x" }, extra: { rel: "me" } }] }]);
+    a.edit([{ type: "add_mark", blockId: "t", from: 0, to: 2, mark: { type: "link", attrs: { href: "y" } } }]);
+    net.settle();
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(b).blocks[0]!.content).toEqual([
+      { text: "ab", marks: [{ type: "link", attrs: { href: "y" } }] },
+      { text: "cd", marks: [{ type: "link", attrs: { href: "x" }, extra: { rel: "me" } }] },
+    ]);
+  });
+});
+
+describe("an atom's attrs and extra share the value budget, and the peer check agrees", () => {
+  const values = (count: number): JsonValue => Array.from({ length: count - 1 }, (_, i) => i);
+  const atomWith = (attrsCount: number, extraCount: number): Block =>
+    p("t", [{ type: "mention", attrs: { v: values(attrsCount) }, extra: { v: values(extraCount) } }]);
+
+  it("at the cap (attrs and extra sum to jsonLimits.nodes values): written, accepted by isSafePeerUpdate, round trips", () => {
+    const { net, a, b } = pair();
+    const before = Y.encodeStateVector(a.ydoc);
+    a.edit(insertAll([atomWith(jsonLimits.nodes / 2 + 1, jsonLimits.nodes / 2 - 1)]));
+    // Each side counts its own object too, so these hold jsonLimits.nodes values between them.
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc, before), { doc: b.ydoc })).toBe(true);
+    net.settle();
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(b).blocks[0]!.content![0]).toMatchObject({ type: "mention", extra: { v: values(jsonLimits.nodes / 2 - 1) } });
+  });
+
+  it("one over the cap: the binding drops the extra it has no room for, and what it writes passes isSafePeerUpdate", () => {
+    const { net, a, b } = pair();
+    const before = Y.encodeStateVector(a.ydoc);
+    a.edit(insertAll([atomWith(jsonLimits.nodes / 2 + 1, jsonLimits.nodes / 2)]));
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc, before), { doc: b.ydoc })).toBe(true);
+    net.settle();
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(b).blocks[0]!.content![0]).toEqual({ type: "mention", attrs: { v: values(jsonLimits.nodes / 2 + 1) } });
+  });
+
+  it("an embed a peer wrote with one value more than the cap is refused by isSafePeerUpdate", () => {
+    const { net, a, b } = pair();
+    a.edit(insertAll([p("t", [{ text: "x" }])]));
+    net.settle();
+    const before = Y.encodeStateVector(a.ydoc);
+    a.ydoc.transact(() => {
+      const text = textsOf(a.ydoc).values().next().value as Y.Text;
+      const at = (text.toDelta() as Array<{ insert: string | object }>).findIndex((op) => op.insert === "x");
+      text.insertEmbed(at + 1, { type: "mention", attrs: { v: values(jsonLimits.nodes / 2 + 1) }, extra: { v: values(jsonLimits.nodes / 2 + 1) } }, {});
+    });
+    expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc, before), { doc: b.ydoc })).toBe(false);
+  });
+});
+
 // ---- Property: any document with unknown content and extra survives two Y.Docs ---------------
 
 const jsonLeaf: fc.Arbitrary<JsonValue> = fc.oneof(fc.string({ maxLength: 5 }), fc.integer({ min: -1000, max: 1000 }), fc.boolean(), fc.constant(null));
@@ -375,6 +473,134 @@ describe("property: unknown content and extra round trip through two Y.Docs", ()
         const joiner = new Y.Doc();
         Y.applyUpdate(joiner, Y.encodeStateAsUpdate(b.ydoc));
         expect(canonicalDoc(readDoc(joiner, b.schema))).toEqual(expected);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+// ---- Property: random edits next to extra, with undo ------------------------------------------
+
+interface EditStep {
+  readonly kind: number;
+  readonly who: boolean;
+  readonly a: number;
+  readonly b: number;
+  readonly c: number;
+  readonly extra: Extra | undefined;
+}
+
+const editStep: fc.Arbitrary<EditStep> = fc.record({
+  kind: fc.nat(7),
+  who: fc.boolean(),
+  a: fc.nat(),
+  b: fc.nat(),
+  c: fc.nat(),
+  extra: fields,
+});
+
+const knownTextTypes = new Set(["paragraph", "heading"]);
+
+interface Located {
+  readonly block: Block;
+  readonly siblings: readonly Block[];
+  readonly index: number;
+}
+
+function locateAll(blocks: readonly Block[]): Located[] {
+  const found: Located[] = [];
+  const stack: Array<readonly Block[]> = [blocks];
+  while (stack.length > 0) {
+    const list = stack.pop()!;
+    list.forEach((block, index) => {
+      found.push({ block, siblings: list, index });
+      if (block.children !== undefined) stack.push(block.children);
+    });
+  }
+  return found;
+}
+
+const textLength = (block: Block): number => (block.content ?? []).reduce((sum, inline) => sum + ("text" in inline ? inline.text.length : 1), 0);
+
+describe("property: edits next to extra keep it, and undo restores it", () => {
+  const schema = createSchema(testSchema);
+
+  it("add_mark and remove_mark over partial ranges, split, merge, typing, removal and undo", () => {
+    fc.assert(
+      fc.property(fc.array(fc.oneof(leafBlock, containerBlock), { minLength: 1, maxLength: 3 }), fc.array(editStep, { maxLength: 12 }), fc.integer({ min: 2, max: 4 }), (generated, steps, capacity) => {
+        const net = new Network(capacity);
+        const a = net.add("a", 1);
+        const b = net.add("b", 2);
+        a.edit(insertAll(withIds(generated)));
+        net.settle();
+        const undo: Operation[][] = [];
+        let nextId = 0;
+        const check = (label: string): void => {
+          expect(storedDoc(a), `${label}: a stored`).toEqual(editorDoc(a));
+          expect(storedDoc(b), `${label}: b stored`).toEqual(editorDoc(a));
+          expect(editorDoc(b), `${label}: b editor`).toEqual(editorDoc(a));
+        };
+        check("after the insert");
+        for (const step of steps) {
+          const replica = step.who ? b : a;
+          const texts = locateAll(replica.doc.blocks).filter(({ block }) => knownTextTypes.has(block.type) && block.content !== undefined);
+          if (step.kind === 7) {
+            const inverse = undo.pop();
+            if (inverse !== undefined) replica.edit(inverse);
+            net.settle();
+            check("after undo");
+            continue;
+          }
+          if (texts.length === 0) continue;
+          const { block, siblings, index } = texts[step.a % texts.length]!;
+          const length = textLength(block);
+          const from = length === 0 ? 0 : step.b % length;
+          const to = length === 0 ? 0 : from + 1 + (step.c % (length - from));
+          const extra = step.extra;
+          let ops: Operation[] = [];
+          switch (step.kind) {
+            case 0:
+            case 1:
+              if (length > 0) ops = [{ type: "add_mark", blockId: block.id, from, to, mark: step.kind === 0 ? { type: "bold", ...(extra ? { extra } : {}) } : { type: "link", attrs: { href: step.c % 2 ? "x" : "y" }, ...(extra ? { extra } : {}) } }];
+              break;
+            case 2:
+              if (length > 0) ops = [{ type: "remove_mark", blockId: block.id, from, to, markType: step.c % 2 ? "bold" : "link" }];
+              break;
+            case 3:
+              ops = [{ type: "split_block", blockId: block.id, offset: length === 0 ? 0 : step.b % (length + 1), newBlockId: `s${nextId++}`, ...(extra ? { newBlockExtra: extra } : {}) }];
+              break;
+            case 4: {
+              const next = siblings[index + 1];
+              if (next !== undefined && knownTextTypes.has(next.type) && next.content !== undefined) ops = [{ type: "merge_block", blockId: next.id, intoBlockId: block.id }];
+              break;
+            }
+            case 5:
+              ops = [{ type: "insert_inline", blockId: block.id, offset: length === 0 ? 0 : step.b % (length + 1), inlines: [{ text: "ab", ...(extra ? { extra } : {}) }] }];
+              break;
+            case 6:
+              if (length > 0) ops = [{ type: "remove_inline", blockId: block.id, offset: from, length: to - from }];
+              break;
+          }
+          if (ops.length === 0) continue;
+          // The engine fills in what an op needs to be inverted; an op it refuses is skipped.
+          let doc: Doc = replica.doc;
+          const filled: Operation[] = [];
+          for (const op of ops) {
+            const result = applyOperation(doc, op, schema);
+            if (!result.ok) break;
+            doc = result.value.doc;
+            filled.push(result.value.operation);
+          }
+          if (filled.length !== ops.length) continue;
+          const inverse = invertOperations(filled);
+          replica.edit(ops);
+          if (inverse.ok) undo.push([...inverse.value]);
+          net.settle();
+          check(`after ${ops[0]!.type}`);
+        }
+        const joiner = new Y.Doc();
+        Y.applyUpdate(joiner, Y.encodeStateAsUpdate(b.ydoc));
+        expect(canonicalDoc(readDoc(joiner, b.schema))).toEqual(editorDoc(a));
       }),
       { numRuns: propertyRuns() },
     );

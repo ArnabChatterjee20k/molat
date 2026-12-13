@@ -61,8 +61,10 @@ function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void
       const content = textOf(find(root, op.blockId).block);
       within(op, op.to, content.length);
       for (const unit of content.slice(op.from, op.to)) {
-        unit.marks = unit.marks.filter((mark) => !conflicts(mark.type) && (mark.type !== op.mark.type || (overlaps && !sameAttrs(mark.attrs, op.mark.attrs))));
-        unit.marks.push(cleanMark(op.mark));
+        // As the engine: a mark with the same type and attrs stays as it is, with its extra.
+        const same = unit.marks.find((mark) => mark.type === op.mark.type && sameAttrs(mark.attrs, op.mark.attrs));
+        unit.marks = unit.marks.filter((mark) => mark !== same && !conflicts(mark.type) && (mark.type !== op.mark.type || (overlaps && !sameAttrs(mark.attrs, op.mark.attrs))));
+        unit.marks.push(same ?? cleanMark(op.mark));
       }
       return;
     }
