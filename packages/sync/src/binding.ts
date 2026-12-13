@@ -1243,7 +1243,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const shared = sharedTexts.get(key);
       if (shared === undefined || shared.text !== event.target || reread.has(shared)) continue;
       reread.add(shared);
-      record(key, shared.segments.apply(effectiveDelta(event.delta as DeltaOp[], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()))));
+      // Without records (and none just removed from it), the text shows its formatting: Yjs's delta is already what it shows.
+      const hasNoRecords = reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared);
+      const delta = hasNoRecords ? (event.delta as DeltaOp[]) : effectiveDelta(event.delta as DeltaOp[], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
+      record(key, shared.segments.apply(delta));
     }
     const marked = reviewTexts === "all" ? sharedTexts.values() : reviewTexts;
     for (const shared of marked) {

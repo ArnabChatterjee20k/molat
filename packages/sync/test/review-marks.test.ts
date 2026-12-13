@@ -8,7 +8,8 @@
 // - a review mark stays on its text until a command removes it (removeComment, accept, reject, undo);
 // - a suggestion mark never reaches text that the editor adding it saw and left out;
 // - text whose suggestion was accepted or rejected doesn't get that suggestion back, unless an
-//   editor that hadn't seen the accept or reject gives it back (an undo of its own accept).
+//   editor that hadn't seen the accept or reject gives it back, or undoes its own accept or reject
+//   of the same suggestion made concurrently.
 //
 // Every character typed is unique (a fresh CJK code unit), so the checks can follow text by character.
 import { isDeepStrictEqual } from "node:util";
@@ -487,8 +488,11 @@ function checkSettled(room: Room, ledger: Ledger): void {
       const seen = final.get(char);
       if (!seen || (ledger.restored.get(char) ?? 0) > 0) continue;
       for (const key of resolve.keys) {
-        // Another editor gave it back without having seen this accept or reject (an undo of its own).
-        const isGivenBack = (ledger.givenAt.get(`${char} ${key}`) ?? []).some((at) => at.replica !== resolve.replica && !hasSeen(at, resolve.at));
+        // Another editor gave it back without having seen this accept or reject, or by undoing its
+        // own accept or reject of the same suggestion made at the same time as this one.
+        const undidItsOwn = (replica: number): boolean =>
+          ledger.resolved.some((other) => other.replica === replica && other.isUndone && other.keys[0] === resolve.keys[0] && !hasSeen(other.at, resolve.at) && !hasSeen(resolve.at, other.at));
+        const isGivenBack = (ledger.givenAt.get(`${char} ${key}`) ?? []).some((at) => at.replica !== resolve.replica && (!hasSeen(at, resolve.at) || undidItsOwn(at.replica)));
         if (!isGivenBack) expect([...seen.keys], `${key} stays resolved on U+${char.charCodeAt(0).toString(16)}`).not.toContain(key);
       }
     }
@@ -585,6 +589,10 @@ describe("review marks under concurrent edits", () => {
 
   it("a peer types next to a suggestion that is being accepted: the text after it stays accepted", () => {
     runRoom(resolving, "concurrent", 2, [{ kind: "act", replica: 1, seed: 135803456 }, { kind: "act", replica: 0, seed: 981131727 }], [], 0);
+  });
+
+  it("two editors accept a suggestion at once, then one undoes its accept: the suggestion is back", () => {
+    runRoom(resolving, "concurrent", 2, [{ kind: "act", replica: 0, seed: 26 }, { kind: "act", replica: 1, seed: 26 }, { kind: "deliver", pick: 205920987 }, { kind: "act", replica: 0, seed: 14 }], [], 0);
   });
 
   it("undoing an accept puts the text back without a peer's concurrent comment on it", () => {
