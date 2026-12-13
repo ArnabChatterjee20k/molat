@@ -21,6 +21,8 @@ packages/elements   <molat-editor> and the toolbar, menus and popovers built on 
 packages/sync       Yjs ↔ document binding, presence
 packages/present    presentation mode: document → slides (no DOM)
 packages/backend    what the editor needs from a backend: small optional contracts (types plus BackendError; rules in docs/backend/)
+packages/backend-conformance  Vitest kit that checks an adapter against those rules, plus an in-memory reference backend
+packages/backend-molat        the contracts over molat-server's WebSocket
 apps/server         molat-server: collaboration rooms, persistence (Postgres + MinIO/S3), REST, MCP
 apps/playground     Vite app with every feature, for manual testing and demos
 ```

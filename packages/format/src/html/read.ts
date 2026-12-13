@@ -2,8 +2,8 @@ import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
-import { mark, normalizeInlines, withMarks } from "../inline.ts";
-import { markOfElement, readDataAttrs } from "../tags.ts";
+import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
+import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
@@ -142,9 +142,9 @@ class HtmlReader {
   private element(element: Element, outerMarks: readonly Mark[]): Draft[] {
     const marks = this.marksOf(element, outerMarks);
     const name = element.name;
-    const type = element.attribs["data-type"];
+    const type = blockTypeOf(element, this.schema);
     let drafts: Draft[];
-    if (type && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
+    if (type !== undefined && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
     else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
     else if (name === "blockquote") drafts = [{ type: "blockquote", children: this.blocks(element.children, marks) }];
@@ -156,12 +156,17 @@ class HtmlReader {
     else if (name === "tr") drafts = [this.row(element, marks)];
     else if (name === "td" || name === "th") drafts = [this.cell(element, marks)];
     else drafts = this.blocks(element.children, marks);
-    if (drafts.length === 1 && (type || !transparentBlocks.has(name))) withIdentity(drafts[0]!, element);
+    if (drafts.length === 1 && (type !== undefined || !transparentBlocks.has(name))) withIdentity(drafts[0]!, element);
     return drafts;
   }
 
+  /**
+   * A block named by `data-type`. Its kind comes from the schema; for a type the schema doesn't know,
+   * from the element as toHTML writes it: a text element or one with `data-text` holds text, an
+   * empty element without `data-container` is an atom block, anything else a container.
+   */
   private typedBlock(type: string, element: Element, marks: readonly Mark[]): Draft {
-    const kind = own(this.schema?.blocks, type)?.kind;
+    const kind = own(this.schema?.blocks, type)?.kind ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
     if (kind === "text") return { type, content: this.content(element.children, marks).inlines };
     if (kind === "atom") return { type };
     return { type, children: this.blocks(element.children, marks) };
@@ -236,8 +241,9 @@ class HtmlReader {
       const image = imageDraft(node);
       if (image) pieces.push({ image });
     } else if (attribs["data-atom"]) {
-      const attrs = readDataAttrs(attribs["data-attrs"]);
-      pieces.push(withMarks(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, marks));
+      const attrs = readJsonObject(attribs["data-attrs"]);
+      const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
+      pieces.push(withMarks(atom, marks));
     } else {
       const inner = this.marksOf(node, marks);
       node.children.forEach((child) => this.inline(child, inner, pieces));
@@ -285,23 +291,30 @@ class HtmlReader {
   }
 
   private list(element: Element, marks: readonly Mark[]): Draft {
-    const items: { draft: Draft; checked: boolean | undefined }[] = [];
+    const items: { draft: Draft; checked: boolean | undefined; isTyped?: boolean }[] = [];
     for (const child of element.children) {
+      // A block of a type the list doesn't hold, as toHTML writes it: an `<li>` with data-type and an id.
+      const childType = isTag(child) && child.name === "li" ? blockTypeOf(child, this.schema) : undefined;
+      if (childType !== undefined && !own(this.schema?.blocks, childType)) {
+        items.push({ draft: this.element(child as Element, marks)[0]!, checked: undefined, isTyped: true });
+        continue;
+      }
       if (isTag(child) && child.name === "li") {
         items.push(this.listItem(child, marks));
         continue;
       }
       if (child.type === "text" && !child.data.trim()) continue;
-      // Google Docs puts nested lists directly in the list, not in an item: they belong to the item before.
+      // Google Docs puts nested lists directly in the list, not in an item: they belong to the item
+      // before, unless that is a block of unknown type, which is kept as it was written.
       const nested = this.blocks([child], marks);
       if (!nested.length) continue;
       const last = items[items.length - 1];
-      if (last) last.draft.children!.push(...nested);
+      if (last && !last.isTyped) last.draft.children!.push(...nested);
       else items.push({ draft: { type: "list_item", children: nested }, checked: undefined });
     }
     const isTask = element.attribs["data-type"] === "task_list" || items.some((item) => item.checked !== undefined);
     if (isTask) {
-      return { type: "task_list", children: items.map(({ draft, checked }) => ({ ...draft, type: "task_item", attrs: { ...draft.attrs, checked: checked ?? false } })) };
+      return { type: "task_list", children: items.map(({ draft, checked, isTyped }) => (isTyped ? draft : { ...draft, type: "task_item", attrs: { ...draft.attrs, checked: checked ?? false } })) };
     }
     const draft: Draft = { type: element.name === "ol" ? "ordered_list" : "bullet_list", children: items.map((item) => item.draft) };
     const start = Number(element.attribs.start);
@@ -377,12 +390,24 @@ class HtmlReader {
   }
 }
 
-/** The draft with the id and data-attrs its element carries (HTML written by toHTML). */
+/**
+ * The block type an element's `data-type` names, if it is one to read. A type the schema doesn't
+ * know counts only on an element with an id, as toHTML writes it: other editors use data-type for
+ * their own names, and such an element is read by its tag.
+ */
+function blockTypeOf(element: Element, schema: SchemaSpec | undefined): string | undefined {
+  const type = element.attribs["data-type"];
+  return type !== undefined && (own(schema?.blocks, type) || element.attribs["data-block-id"] !== undefined) ? type : undefined;
+}
+
+/** The draft with the id, data-attrs and data-extra its element carries (HTML written by toHTML). */
 function withIdentity(draft: Draft, element: Element): Draft {
   const id = element.attribs["data-block-id"];
-  const attrs = readDataAttrs(element.attribs["data-attrs"]);
+  const attrs = readJsonObject(element.attribs["data-attrs"]);
+  const extra = readJsonObject(element.attribs["data-extra"]);
   if (id) draft.idPath = [id];
   if (attrs) draft.attrs = { ...draft.attrs, ...attrs };
+  if (extra) draft.extra = extra;
   return draft;
 }
 

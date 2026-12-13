@@ -2,15 +2,35 @@ import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, Doc, Inline } from "@molat/engine";
 import { hasAttrs, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
-import { atomHtml, dataAttrs, escapeHtmlAttr, escapeHtmlText, markHtml } from "../tags.ts";
+import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, runExtraHtml } from "../tags.ts";
 
 /** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. */
 export function toHTML(doc: Doc): string {
-  return withSafeUrls(doc.blocks).map(writeBlock).join("");
+  return withSafeUrls(doc.blocks).map((block) => writeBlock(block, undefined)).join("");
+}
+
+/**
+ * The element a block of a type HTML has no element for is written as, by where it sits: the
+ * element its parent holds (an HTML parser moves anything else out of a table, and readers look
+ * only for these there), else `<p>` for a text block and `<div>` otherwise.
+ */
+function unknownTagIn(parentType: string | undefined, isText: boolean): string {
+  switch (parentType) {
+    case "bullet_list":
+    case "ordered_list":
+    case "task_list":
+      return "li";
+    case "table":
+      return "tr";
+    case "table_row":
+      return "td";
+    default:
+      return isText ? "p" : "div";
+  }
 }
 
 /** Element and the attrs it writes as HTML attributes, per block type; other attrs go in data-attrs. */
-function elementOf(block: Block): { tag: string; attributes: string; rest: Attrs } {
+function elementOf(block: Block, parentType: string | undefined): { tag: string; attributes: string; rest: Attrs } {
   const { type } = block;
   const attrs: Record<string, unknown> = { ...block.attrs };
   const take = (key: string): unknown => {
@@ -73,28 +93,32 @@ function elementOf(block: Block): { tag: string; attributes: string; rest: Attrs
     case "table_cell":
       return { tag: "td", attributes: "", rest: attrs as Attrs };
   }
-  // A type HTML has no element for.
-  return { tag: block.content ? "p" : "div", attributes: ` data-type="${escapeHtmlAttr(type)}"`, rest: (block.attrs ?? {}) as Attrs };
+  // A type HTML has no element for (see unknownTagIn). The shape is in the markup: `data-text` on a
+  // text block written as anything but `<p>`, and `data-container` on an empty container so it
+  // doesn't read as an atom block.
+  const tag = unknownTagIn(parentType, block.content !== undefined);
+  const shape = block.content ? (tag === "p" ? "" : " data-text") : block.children?.length === 0 ? " data-container" : "";
+  return { tag, attributes: ` data-type="${escapeHtmlAttr(type)}"${shape}`, rest: (block.attrs ?? {}) as Attrs };
 }
 
-function writeBlock(block: Block): string {
+function writeBlock(block: Block, parentType: string | undefined): string {
   if (block.type === "code_block" && block.content?.every(isTextRun) && (block.attrs?.language === undefined || typeof block.attrs.language === "string" || block.attrs.language === null)) {
     const { language, ...rest } = block.attrs ?? {};
     const code = block.content.map((run) => (run as { text: string }).text).join("");
     const codeClass = typeof language === "string" ? ` class="language-${escapeHtmlAttr(language)}"` : "";
     // A newline right after <pre> is dropped by HTML parsers, so a leading newline is written twice.
     const body = escapeHtmlText(code.startsWith("\n") ? `\n${code}` : code);
-    const marks = block.content.some((run) => run.marks?.length);
-    if (!marks && !/\s/.test(typeof language === "string" ? language : "")) {
-      return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}><code${codeClass}>${body}</code></pre>`;
+    const isPlain = block.content.every((run) => !run.marks?.length && !hasAttrs(run.extra));
+    if (isPlain && !/\s/.test(typeof language === "string" ? language : "")) {
+      return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}><code${codeClass}>${body}</code></pre>`;
     }
   }
-  const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block);
-  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${dataAttrs(hasAttrs(rest) ? rest : undefined)}>`;
+  const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType);
+  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}>`;
   if (tag === "img" || tag === "hr") return open;
   let inner = "";
   if (block.content) inner = writeInlineHtml(block.content);
-  else if (block.children) inner = block.children.map(writeBlock).join("");
+  else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type)).join("");
   if (block.type === "task_item") inner = `<input type="checkbox" disabled${block.attrs?.checked === true ? " checked" : ""}>${inner}`;
   return `${open}${inner}</${tag}>`;
 }
@@ -125,9 +149,11 @@ export function writeInlineHtml(inlines: readonly Inline[]): string {
       out += html.open;
       stack.push({ key: markKey(m), close: html.close });
     }
-    if (isTextRun(inline)) out += escapeHtmlText(inline.text);
-    else if (inline.type === "hard_break" && !hasAttrs(inline.attrs)) out += "<br>";
-    else out += atomHtml(inline.type, inline.attrs);
+    if (isTextRun(inline)) {
+      const text = escapeHtmlText(inline.text);
+      out += hasAttrs(inline.extra) ? `${runExtraHtml(inline.extra).open}${text}${runExtraHtml(inline.extra).close}` : text;
+    } else if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) out += "<br>";
+    else out += atomHtml(inline.type, inline.attrs, inline.extra);
   });
   while (stack.length) out += stack.pop()!.close;
   return out;
