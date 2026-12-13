@@ -34,6 +34,12 @@ const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
+  acceptSuggestion: () => ({ suggestion: "s1" }),
+  rejectSuggestion: () => ({ suggestion: "s1" }),
+  acceptSuggestions: () => ({ suggestions: ["s1"] }),
+  rejectSuggestions: () => ({ suggestions: ["s1"] }),
+  addComment: () => ({ thread: "t1" }),
+  removeComment: () => ({ thread: "t1" }),
 };
 
 function randomSelection(doc: Doc, r: Random): Selection {
@@ -99,7 +105,7 @@ describe("text commands around tables (property)", () => {
           const detail = `${name} ${JSON.stringify(args)} on ${JSON.stringify(state.selection)}`;
           expect(result.ok, `${detail}: ${result.ok ? "" : result.error.code + " " + result.error.message}`).toBe(possible);
           if (!result.ok) {
-            expect(["command_not_applicable", "schema_violation"], detail).toContain(result.error.code);
+            expect(["command_not_applicable", "schema_violation", "suggestion_not_found", "thread_not_found"], detail).toContain(result.error.code);
             continue;
           }
           state = result.value.state;
