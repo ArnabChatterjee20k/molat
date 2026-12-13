@@ -4,6 +4,7 @@ import { isPortableId, writeColumnsComment, writeIdComment } from "../ids.ts";
 import { hasAttrs, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
 import { blockTypeToken } from "./block-comment.ts";
+import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown } from "./read.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withReviewMarksResolved, type SuggestionsMode } from "../review-marks.ts";
@@ -94,6 +95,14 @@ class MarkdownWriter {
 
   private block(block: Block, parentType: string | null, outer: readonly BlockId[], alternate: boolean): string[] {
     const path = [...outer, block.id];
+    if (block.type === "chart") {
+      const body = chartFenceBody(block);
+      if (!body) return this.fallback(block, path);
+      let longestRun = 0;
+      for (const line of body) for (const run of line.match(/`+/g) ?? []) longestRun = Math.max(longestRun, run.length);
+      const fence = "`".repeat(Math.max(3, longestRun + 1));
+      return [joinSpace(`${fence}${chartFenceLanguage}`, this.idComment(path)), ...body, fence];
+    }
     if (!isNative(block, parentType)) return this.fallback(block, path);
     const id = this.idComment(path);
     switch (block.type) {
@@ -259,7 +268,7 @@ function isNative(block: Block, parentType: string | null): boolean {
       return (
         Array.isArray(block.content) &&
         block.content.every((inline) => isTextRun(inline) && !inline.marks?.length && !hasAttrs(inline.extra)) &&
-        (attrs.language === undefined || attrs.language === null || (typeof attrs.language === "string" && /^[^\s`]+$/.test(attrs.language)))
+        (attrs.language === undefined || attrs.language === null || (typeof attrs.language === "string" && attrs.language !== chartFenceLanguage && /^[^\s`]+$/.test(attrs.language)))
       );
     case "horizontal_rule":
       return !block.content && !block.children;
