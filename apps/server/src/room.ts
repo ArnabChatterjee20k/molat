@@ -345,6 +345,13 @@ export class Room {
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
+    // A read-only client's update is never applied, so it needs no safety check, and the close it earns is 4403.
+    if (!canEdit(peer.authorization.access)) {
+      // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
+      // refuse only an update that would change the document.
+      if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
+      return;
+    }
     // Checked against the document as it is now, and applied in this same synchronous step: two updates checked
     // against the same state and applied later could each pass and still leave pending structs together.
     // No byte cap here: the WebSocket's maxPayload already bounds a message.
@@ -353,12 +360,6 @@ export class Room {
       // Unsafe only for this document's state (a gap, a missing dependency): the client resyncs (4510) and sends again.
       if (isSafePeerUpdate(update, { maxBytes: Number.POSITIVE_INFINITY })) this.refuse(peer, "unsafe-update", closeCode.outOfSync, "update out of sync");
       else this.refuse(peer, "unsafe-update", closeCode.malformedMessage);
-      return;
-    }
-    if (!canEdit(peer.authorization.access)) {
-      // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
-      // refuse only an update that would change the document.
-      if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
       return;
     }
     if (this.wouldExceedSizeLimit(update, peer)) {
