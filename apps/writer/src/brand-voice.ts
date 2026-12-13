@@ -57,7 +57,7 @@ export function deriveSkillMarkdown(sample: string): string {
       longestWords = words.length;
       longest = sentence;
     }
-    for (const word of words) if (word.length >= 5 && !commonWords.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
+    for (const word of words) if (word.length >= 5 && word.length <= 30 && !commonWords.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
   }
   const target = Math.max(1, Math.round(totalWords / Math.max(1, sentences.length)));
   // Most used first; ties in the order they first appeared (a Map keeps that order and the sort is stable).

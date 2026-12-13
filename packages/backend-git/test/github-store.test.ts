@@ -133,6 +133,81 @@ describe("saves", () => {
     expect(textOfFile(fake, "vault/race.md")).toBe("someone else got there first\n");
   });
 
+  test("a 409 where the file is unchanged (the branch moved) is unavailable with a short wait, and saving again works", async () => {
+    const { fake, store } = setup();
+    const { version } = await store.save("moving", paragraphDoc("base"), null);
+    fake.movesBranchDuringNextWrite = true;
+    const error = await rejection(store.save("moving", paragraphDoc("mine"), version));
+    expect(error.kind).toBe("unavailable");
+    expect(error.retryAfterMs).toBeGreaterThan(0);
+    expect(error.retryAfterMs).toBeLessThanOrEqual(2000);
+    const again = await store.save("moving", paragraphDoc("mine"), version);
+    expect(textOfFile(fake, "vault/moving.md")).toContain("mine");
+    expect(again.version).toBe(blobId(fake.files.get("vault/moving.md")!));
+  });
+
+  test("a 409 where the file changed too is still a conflict", async () => {
+    const { fake, store } = setup();
+    const { version } = await store.save("both", paragraphDoc("base"), null);
+    fake.override = (request) => {
+      if (request.method !== "PUT") return undefined;
+      fake.override = undefined;
+      fake.commitFile("vault/both.md", "someone else got there first\n");
+      fake.movesBranchDuringNextWrite = true;
+      return undefined;
+    };
+    expect((await rejection(store.save("both", paragraphDoc("mine"), version))).kind).toBe("conflict");
+  });
+
+  test("a token() that never returns fails each queued save instead of holding the queue", async () => {
+    const fake = createFakeGitHub();
+    const { store } = setup({ fake, limits: { requestTimeoutMs: 20 }, store: { token: () => new Promise<string>(() => undefined) } });
+    const first = rejection(store.save("hung", paragraphDoc("one"), null));
+    const second = rejection(store.save("hung-too", paragraphDoc("two"), null));
+    expect((await first).kind).toBe("offline");
+    expect((await second).kind).toBe("offline");
+    expect(fake.requests.length).toBe(0);
+  });
+
+  test("saves of one store run one after another", async () => {
+    const fake = createFakeGitHub();
+    let inFlight = 0;
+    let mostInFlight = 0;
+    const slowFetch: typeof fetch = async (input, init) => {
+      if (init?.method !== "PUT") return fake.fetch(input, init);
+      inFlight++;
+      mostInFlight = Math.max(mostInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      try {
+        return await fake.fetch(input, init);
+      } finally {
+        inFlight--;
+      }
+    };
+    const { store } = setup({ fake, store: { fetch: slowFetch } });
+    const { version } = await store.save("queued", paragraphDoc("base"), null);
+    const first = store.save("queued", paragraphDoc("one"), version);
+    const second = store.save("queued", paragraphDoc("two"), version);
+    const third = store.save("other", paragraphDoc("three"), null);
+    const settled = await Promise.allSettled([first, second, third]);
+    expect(mostInFlight).toBe(1);
+    expect(settled.map((entry) => entry.status)).toEqual(["fulfilled", "rejected", "fulfilled"]);
+    expect(textOfFile(fake, "vault/queued.md")).toContain("one");
+    expect(fake.files.has("vault/other.md")).toBe(true);
+  });
+
+  test("a create whose branch vanished between the write and the re-read is not-found", async () => {
+    const { fake, store } = setup();
+    fake.override = (request) => {
+      if (request.method === "PUT") {
+        fake.override = (later) => (later.url.pathname.includes("/contents/") || later.url.pathname.includes("/branches/") ? jsonResponse(404, { message: "Not Found" }) : undefined);
+        return jsonResponse(409, { message: "branch moved" });
+      }
+      return undefined;
+    };
+    expect((await rejection(store.save("vanishing", paragraphDoc("x"), null))).kind).toBe("not-found");
+  });
+
   test("two creates of the same document: the one GitHub refuses (422, sha not supplied) is a conflict", async () => {
     const { fake, store } = setup();
     fake.override = (request) => {
@@ -157,6 +232,22 @@ describe("saves", () => {
     const doc: Doc = { blocks: Array.from({ length: 200 }, (_, at) => ({ id: `b${at}`, type: "paragraph", content: [{ text: "word ".repeat(10) }] })) };
     expect((await rejection(store.save("big", doc, null))).kind).toBe("too-large");
     expect(fake.requests.some((request) => request.method === "PUT")).toBe(false);
+  });
+
+  test("a document saved under the Markdown work limit loads again, and one over it is refused before any write", async () => {
+    const { fake, store } = setup({ limits: { maxMarkdownWork: 150_000 } });
+    const paragraphs = (count: number): Doc => ({ blocks: Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: [{ text: "Short line." }] })) });
+    // About 55 work per short paragraph with its id comment: 2500 is 137k, 3400 is 187k.
+    await store.save("under", paragraphs(2_500), null);
+    expect((await store.load("under"))?.doc.blocks).toHaveLength(2_500);
+    expect((await rejection(store.save("over", paragraphs(3_400), null))).kind).toBe("too-large");
+    expect(fake.files.has("vault/over.md")).toBe(false);
+  });
+
+  test("a file over the Markdown work limit is refused on load as too-large", async () => {
+    const { fake, store } = setup({ limits: { maxMarkdownWork: 5_000 } });
+    fake.commitFile("vault/dense.md", "*a ".repeat(5_000));
+    expect((await rejection(store.load("dense"))).kind).toBe("too-large");
   });
 
   test("create saves under a fresh draft id", async () => {
@@ -278,6 +369,10 @@ describe("document ids", () => {
     expect(() => createGitHubStore({ ...base, repo: ".." })).toThrow(RangeError);
     expect(() => createGitHubStore({ ...base, branch: "a..b" })).toThrow(RangeError);
     expect(() => createGitHubStore({ ...base, branch: "x y" })).toThrow(RangeError);
+    for (const name of [".hidden", "a/.b", "topic.lock", "a/b.lock/c"]) {
+      expect(() => createGitHubStore({ ...base, branch: name }), name).toThrow(RangeError);
+    }
+    expect(() => createGitHubStore({ ...base, branch: "release/v1.2" })).not.toThrow();
     expect(() => createGitHubStore({ ...base, apiBaseUrl: "http://api.github.com" })).toThrow(RangeError);
     expect(() => createGitHubStore({ ...base, apiBaseUrl: "https://user:pass@api.github.com" })).toThrow(RangeError);
     expect(() => createGitHubStore({ ...base, limits: { maxFileBytes: 2 * 1024 * 1024 } })).toThrow(RangeError);
@@ -334,6 +429,13 @@ describe("errors from the API", () => {
     const wrongBranch = createGitHubStore({ owner: fake.owner, repo: fake.repo, branch: "gone", token: fake.token, actor: editor, fetch: fake.fetch });
     expect((await rejection(wrongBranch.load("nothing"))).kind).toBe("not-found");
     expect((await rejection(wrongBranch.save("nothing", paragraphDoc("x"), null))).kind).toBe("not-found");
+  });
+
+  test("a branch deleted while the store is in use makes loads not-found again", async () => {
+    const { fake, store } = setup();
+    expect(await store.load("nothing")).toBeNull();
+    fake.override = (request) => (request.url.pathname.includes("/contents/") || request.url.pathname.includes("/branches/") ? jsonResponse(404, { message: "Not Found" }) : undefined);
+    expect((await rejection(store.load("nothing"))).kind).toBe("not-found");
   });
 
   test("a rejected save is mapped too: 401, 403 and 404 on the write", async () => {

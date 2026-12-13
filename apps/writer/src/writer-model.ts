@@ -2,6 +2,7 @@
 // task to a stream of text; the demo model (stub-model.ts) is another one. No DOM.
 import { createAnthropicProvider, createGeminiProvider, createOpenAICompatibleProvider } from "@molat/ai";
 import type { ModelProvider } from "@molat/ai";
+import { gapCharacters } from "./plain-text.ts";
 import { checkKinds } from "./check-result.ts";
 import { styleGuidesForPrompt } from "./skill.ts";
 import type { Skill } from "./skill.ts";
@@ -78,7 +79,7 @@ const checkSkillNote = 'Each edit may carry "skill": the name of the style guide
 
 /** The system and user text of a task. Skills go in the system text, fenced as data after the task's own instructions. */
 export function promptFor(task: WriterTask): { system: string; user: string; maxOutputTokens: number } {
-  if (task.kind === "learn") return { system: learnSystem, user: `<sample>\n${task.sample.replace(/<\s*(?:\/\s*)?sample/gi, (match) => `&lt;${match.slice(1)}`)}\n</sample>`, maxOutputTokens: 2048 };
+  if (task.kind === "learn") return { system: learnSystem, user: `<sample>\n${task.sample.replace(new RegExp(`<${gapCharacters}*(?:/${gapCharacters}*)?sample`, "gi"), (match) => `&lt;${match.slice(1)}`)}\n</sample>`, maxOutputTokens: 2048 };
   const guides = styleGuidesForPrompt(task.skills ?? []);
   const withGuides = (system: string, note = "") => (guides === "" ? system : [system, note, guides].filter((part) => part !== "").join("\n"));
   if (task.kind === "draft") return { system: withGuides(draftSystem), user: `<brief>\n${task.brief}\n</brief>`, maxOutputTokens: 4096 };
