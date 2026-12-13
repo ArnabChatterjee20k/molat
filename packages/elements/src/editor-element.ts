@@ -1,4 +1,5 @@
 import type { EditorChange, EditorController } from "@molat/engine";
+import { trackInput } from "./input-modality.ts";
 
 // On the server there is no HTMLElement; the classes still load and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -33,6 +34,7 @@ export abstract class EditorElement extends ElementBase {
   }
 
   connectedCallback(): void {
+    trackInput();
     if (!this.#isBuilt) {
       this.#isBuilt = true;
       this.build();
