@@ -25,8 +25,9 @@ function readInPieces(pieces: readonly string[]): { blocks: Block[]; error: stri
     if (!result.ok) return { blocks, error: result.error.code };
     blocks.push(...result.value);
     // Whatever has been returned so far is a valid document.
-    const valid = validateAgainstSchema({ blocks }, defaultSchema);
-    if (!valid.ok) throw new Error(`invalid after a piece: ${valid.error.message}`);
+    // An empty document is not valid, but nothing has been returned yet.
+    const valid = blocks.length === 0 ? null : validateAgainstSchema({ blocks }, defaultSchema);
+    if (valid && !valid.ok) throw new Error(`invalid after a piece: ${valid.error.message}`);
   }
   return { blocks, error: null };
 }
