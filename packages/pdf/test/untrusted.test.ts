@@ -294,14 +294,14 @@ describe("worst-case input", () => {
     expect(readImageHeader(png)?.work).toBe(4096 * (1 + 4096 * 4) + 4096 * 4096 * 4 * 4 + 4096 * 4096 * 2 + imageWorkPerImage);
     const sources = Array.from({ length: 4 }, (_, i) => `https://img.example/${i}.png`);
     const skipped: SkippedImage[] = [];
-    const { ms, result } = await timed(() =>
-      exportPdf(doc(...sources.map((src) => image(src, null))), { loadImage: () => ({ bytes: png, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) }),
-    );
+    const { ms, result } = await timed(() => {
+      skipped.length = 0; // each run reports its own skipped images
+      return exportPdf(doc(...sources.map((src) => image(src, null))), { loadImage: () => ({ bytes: png, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) });
+    });
     expect(result).toBeInstanceOf(Uint8Array);
     expect(ms).toBeLessThan(timeBudgetMs());
-    const second = skipped.slice(skipped.length / 2);
-    expect(second.filter((image) => image.reason === "over_budget").map((image) => image.src)).toEqual(sources.slice(1));
-    expect(second.filter((image) => image.reason === "unreadable")).toHaveLength(1);
+    expect(skipped.filter((image) => image.reason === "over_budget").map((image) => image.src)).toEqual(sources.slice(1));
+    expect(skipped.filter((image) => image.reason === "unreadable")).toHaveLength(1);
 
     // 2,001 images: the last is over the 2,000-image cap. JPEGs keep this quick; tiny PNGs count the same.
     skipped.length = 0;
@@ -317,10 +317,11 @@ describe("worst-case input", () => {
     // 4096 × 4096 RGBA of zeros: 64 MiB of rows from a file of about 65 KB.
     const flat = zeroPng(4096, 4096, 6, 8, 4096 * (1 + 4096 * 4));
     const skipped: SkippedImage[] = [];
-    const { ms } = await timed(() =>
-      exportPdf(doc(image("https://img.example/flat.png", null)), { loadImage: () => ({ bytes: flat, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) }),
-    );
-    expect(skipped.map((image) => image.reason)).toEqual(["too_large", "too_large"]);
+    const { ms } = await timed(() => {
+      skipped.length = 0; // each run reports its own skipped images
+      return exportPdf(doc(image("https://img.example/flat.png", null)), { loadImage: () => ({ bytes: flat, mime: "image/png" }), onImageSkipped: (image) => skipped.push(image) });
+    });
+    expect(skipped.map((image) => image.reason)).toEqual(["too_large"]);
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
@@ -356,14 +357,15 @@ describe("worst-case input", () => {
 
       const overCap = paddedPng(type, maxPngChunks);
       const skipped: SkippedImage[] = [];
-      const exported = await timed(() =>
-        exportPdf(doc(image("https://img.example/padded.png", null)), { loadImage: () => ({ bytes: overCap, mime: "image/png" }), onImageSkipped: (skip) => skipped.push(skip) }),
-      );
+      const exported = await timed(() => {
+        skipped.length = 0; // each run reports its own skipped images
+        return exportPdf(doc(image("https://img.example/padded.png", null)), { loadImage: () => ({ bytes: overCap, mime: "image/png" }), onImageSkipped: (skip) => skipped.push(skip) });
+      });
       expect(exported.result).toBeInstanceOf(Uint8Array);
       expect(exported.ms).toBeLessThan(timeBudgetMs());
       expect(readImageHeader(overCap)).toBeNull();
       expect(await decodeImage(overCap)).toBeNull();
-      expect(skipped.map((skip) => skip.reason)).toEqual(["unsupported", "unsupported"]);
+      expect(skipped.map((skip) => skip.reason)).toEqual(["unsupported"]);
     }
   });
 
