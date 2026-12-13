@@ -531,7 +531,7 @@ function refuseUnknownSelected(d: Draft, ids: readonly BlockId[]): void {
     const selected = blockOf(view(d), id);
     const unknown = selected && unknownBlockIn(d, selected);
     if (unknown) {
-      return abort("read_only_content", `Block "${unknown.id}" is content this editor's schema doesn't know; typing doesn't remove it.`, "Delete it with Backspace or Delete first, or type outside it.", { blockId: unknown.id });
+      return abort("read_only_content", `Block "${unknown.id}" is content this editor's schema doesn't know; typing, Enter or an insert doesn't replace it.`, "Delete it with Backspace or Delete first, or edit outside it.", { blockId: unknown.id });
     }
   }
 }
