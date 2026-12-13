@@ -1,6 +1,7 @@
-// Which link targets and image sources the writers may put in a file. Word and PowerPoint resolve
-// them outside the page, so each one must pass the engine's check both as written and with
-// character references decoded, and must not name another host without a scheme.
+// Which link targets and image sources the writers may put in a file and the readers may take from
+// one. Word and PowerPoint resolve them outside the page, so each one must pass the engine's check
+// both as written and with character references decoded, and must not name another host without a
+// scheme.
 import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
 
 /** Whether a link's href may be written as a hyperlink. */
@@ -25,7 +26,7 @@ function isNetworkPath(url: string): boolean {
  */
 function decodeCharacterReferences(text: string): string {
   if (!text.includes("&")) return text;
-  return text.replace(/&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(colon|sol|bsol|tab|newline|amp));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
+  return text.replace(/&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(colon|sol|bsol|tab|newline|amp|plus|period));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
     if (name) return namedReferences.get(name.toLowerCase()) ?? whole;
     const code = codePointOf(hex ?? decimal!, hex ? 16 : 10);
     return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "�";
@@ -38,4 +39,4 @@ function codePointOf(digits: string, radix: 16 | 10): number {
   return significant.length > 7 ? Infinity : significant === "" ? 0 : parseInt(significant, radix);
 }
 
-const namedReferences = new Map([["colon", ":"], ["sol", "/"], ["bsol", "\\"], ["tab", "\t"], ["newline", "\n"], ["amp", "&"]]);
+const namedReferences = new Map([["colon", ":"], ["sol", "/"], ["bsol", "\\"], ["tab", "\t"], ["newline", "\n"], ["amp", "&"], ["plus", "+"], ["period", "."]]);
