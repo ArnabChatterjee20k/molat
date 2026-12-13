@@ -334,7 +334,7 @@ describe("Molat Markdown spans", () => {
     return markdown;
   };
   const read = (markdown: string, keepReviewMarks = true): Doc => unwrap(fromMarkdown(markdown, schema, { keepReviewMarks, createId: countingIds() }));
-  const contentOf = (markdown: string): Inline[] => read(markdown).blocks[0]!.content!;
+  const contentOf = (markdown: string): readonly Inline[] => read(markdown).blocks[0]!.content!;
 
   test("the exact syntax, with the compact and the JSON author forms", () => {
     const written = (author: object): string => toMarkdown(doc(p(t("x", insertion("s1", author)))), { suggestions: "markup" });
