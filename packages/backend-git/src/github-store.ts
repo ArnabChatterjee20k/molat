@@ -10,6 +10,8 @@ import type { GitHistoryEntry } from "./store.ts";
 export interface GitHubLimits {
   /** The largest document file, in bytes. At most 1 MiB, which is what the contents API returns inline. */
   readonly maxFileBytes: number;
+  /** The most parsing work one document file may need (`maxWork` of `fromMarkdown`). Saves over it are refused, so every saved document loads again. */
+  readonly maxMarkdownWork: number;
   /** The most documents `listDocuments` returns. */
   readonly maxListedDocuments: number;
   /** The most bytes of one API answer the store reads; a longer answer is dropped and the call is `unavailable`. */
@@ -20,6 +22,7 @@ export interface GitHubLimits {
 
 export const defaultGitHubLimits: GitHubLimits = {
   maxFileBytes: 256 * 1024,
+  maxMarkdownWork: 300_000,
   maxListedDocuments: 10_000,
   maxResponseBytes: 8 * 1024 * 1024,
   requestTimeoutMs: 30_000,
@@ -460,6 +463,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     return readMarkdownFile(textDecoder.decode(bytes), {
       schema,
       maxLength: limits.maxFileBytes,
+      maxWork: limits.maxMarkdownWork,
       ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
     }).doc;
   }
@@ -486,7 +490,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     }
 
     const existingText = existing === null ? "" : textDecoder.decode(existing.bytes);
-    const bytes = textEncoder.encode(writeMarkdownFile(doc, existingText));
+    const bytes = textEncoder.encode(writeMarkdownFile(doc, existingText, limits.maxMarkdownWork));
     if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);
     if (existing !== null && bytes.length === existing.bytes.length && (await blobIdOf(bytes)) === existing.sha) return { version: existing.sha };
 

@@ -366,7 +366,7 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
 describe("fallback comments, data-extra and their JSON stay linear on hostile input", () => {
   // Read with a limit that lets them in. Markdown cases are 200 KB: parsing that much plain
   // Markdown already takes a good part of the budget; HTML cases are 300 KB.
-  const options = { maxLength: 1 << 20 };
+  const options = { maxLength: 1 << 20, maxWork: Number.POSITIVE_INFINITY };
   const fill = (unit: string, length = 200_000): string => unit.repeat(Math.ceil(length / unit.length));
   const deepJson = (length: number): string => `{"a":${"[".repeat(length / 2)}${"]".repeat(length / 2)}}`;
 

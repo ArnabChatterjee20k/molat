@@ -13,6 +13,12 @@ import { assertPlainPath, locateDocument, resolveWorkspaceFolder, segmentsOfDocu
 export interface GitLimits {
   /** The largest document file, in bytes. */
   readonly maxFileBytes: number;
+  /**
+   * The most parsing work one document file may need (`maxWork` of `fromMarkdown`). Saves over it are
+   * refused, so every document the store saves can be loaded again. The default fits 256 KiB of
+   * ordinary paragraphs with their id comments.
+   */
+  readonly maxMarkdownWork: number;
   /** The most files in the workspace (tracked, plus untracked and not ignored). */
   readonly maxFiles: number;
   /** The most bytes in all those files together. */
@@ -23,6 +29,7 @@ export interface GitLimits {
 
 export const defaultGitLimits: GitLimits = {
   maxFileBytes: 256 * 1024,
+  maxMarkdownWork: 300_000,
   maxFiles: 10_000,
   maxTotalBytes: 256 * 1024 * 1024,
   gitTimeoutMs: 30_000,
@@ -218,6 +225,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     return readMarkdownFile(bytes.toString("utf8"), {
       schema,
       maxLength: limits.maxFileBytes,
+      maxWork: limits.maxMarkdownWork,
       ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
     });
   }
@@ -305,7 +313,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       }
 
       const existingText = existing === null ? "" : existing.toString("utf8");
-      const bytes = Buffer.from(writeMarkdownFile(doc, existingText), "utf8");
+      const bytes = Buffer.from(writeMarkdownFile(doc, existingText, limits.maxMarkdownWork), "utf8");
       if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);
       if (existing !== null && bytes.equals(existing)) return { version: versionOfBytes(existing) };
 

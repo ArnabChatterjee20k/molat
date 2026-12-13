@@ -129,7 +129,7 @@ describe("a chart block in Markdown", () => {
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).toContain("<!-- block:chart");
     expect(markdown).not.toContain("```chart");
-    expect(read(markdown, { maxLength: 2_000_000 })).toEqual(d);
+    expect(read(markdown, { maxLength: 2_000_000, maxWork: Number.POSITIVE_INFINITY })).toEqual(d);
   });
 
   test("a chart with CSV just under the cap is written as a fence and read back", () => {
@@ -140,6 +140,16 @@ describe("a chart block in Markdown", () => {
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).toContain("```chart");
     expect(read(markdown, { maxLength: 2_000_000 })).toEqual(d);
+  });
+
+  test("a chart with a CSV of many short numeric rows near the cap is refused under the default work limit, and reads when it is lifted", () => {
+    const csv = `a,b\n${"1,2\n".repeat(Math.floor((MAX_INLINE_CSV_LENGTH - 4) / 4))}`;
+    expect(csv.length).toBeLessThanOrEqual(MAX_INLINE_CSV_LENGTH);
+    const d = doc(chart("c", { type: "column", x: "a", y: ["b"] }, csv));
+    const markdown = toMarkdown(d, { ids: true });
+    expect(markdown).toContain("```chart");
+    expect(fromMarkdown(markdown, schema, { maxLength: 2_000_000 })).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(read(markdown, { maxLength: 2_000_000, maxWork: Number.POSITIVE_INFINITY })).toEqual(d);
   });
 
   test("a code block whose language is chart stays a code block", () => {
@@ -199,7 +209,7 @@ describe("reading a chart fence from anyone", () => {
     ["a CSV past the inline cap", fence(`${validSpec}\na,b\n${"1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32\n".repeat(MAX_INLINE_CSV_LENGTH / 80)}`)],
   ];
   test.each(hostile)("%s reads within budget without throwing", (_name, markdown) => {
-    const { result, ms } = fastest(() => fromMarkdown(markdown, schema, { maxLength }));
+    const { result, ms } = fastest(() => fromMarkdown(markdown, schema, { maxLength, maxWork: Number.POSITIVE_INFINITY }));
     expect(result.ok).toBe(true);
     expect(ms).toBeLessThan(budget);
   });
@@ -211,7 +221,7 @@ describe("reading a chart fence from anyone", () => {
     const d = doc(chart("c", { type: "column", x: "Name", y: ["Value"] }, csv));
     const written = fastest(() => toMarkdown(d, { ids: true }));
     expect(written.ms).toBeLessThan(budget);
-    const readBack = fastest(() => fromMarkdown(written.result, schema, { maxLength }));
+    const readBack = fastest(() => fromMarkdown(written.result, schema, { maxLength, maxWork: Number.POSITIVE_INFINITY }));
     expect(readBack.ms).toBeLessThan(budget);
     expect(unwrap(readBack.result)).toEqual(d);
   });

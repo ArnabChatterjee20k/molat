@@ -234,6 +234,22 @@ describe("saves", () => {
     expect(fake.requests.some((request) => request.method === "PUT")).toBe(false);
   });
 
+  test("a document saved under the Markdown work limit loads again, and one over it is refused before any write", async () => {
+    const { fake, store } = setup({ limits: { maxMarkdownWork: 150_000 } });
+    const paragraphs = (count: number): Doc => ({ blocks: Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: [{ text: "Short line." }] })) });
+    // About 55 work per short paragraph with its id comment: 2500 is 137k, 3400 is 187k.
+    await store.save("under", paragraphs(2_500), null);
+    expect((await store.load("under"))?.doc.blocks).toHaveLength(2_500);
+    expect((await rejection(store.save("over", paragraphs(3_400), null))).kind).toBe("too-large");
+    expect(fake.files.has("vault/over.md")).toBe(false);
+  });
+
+  test("a file over the Markdown work limit is refused on load as too-large", async () => {
+    const { fake, store } = setup({ limits: { maxMarkdownWork: 5_000 } });
+    fake.commitFile("vault/dense.md", "*a ".repeat(5_000));
+    expect((await rejection(store.load("dense"))).kind).toBe("too-large");
+  });
+
   test("create saves under a fresh draft id", async () => {
     const { fake, store } = setup();
     const one = await store.create!(paragraphDoc("one"));
