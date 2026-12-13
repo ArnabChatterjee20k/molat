@@ -3,7 +3,7 @@ import "@ui-sdk/web/popover";
 import { isRangeSelection } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { markInstant } from "./input-modality.ts";
-import { focusText, screenRectOf } from "./shown-views.ts";
+import { focusText, isInText, screenRectOf } from "./shown-views.ts";
 import {
   authorLabel,
   changeOf,
@@ -57,6 +57,8 @@ export class MolatSuggestionCard extends EditorElement {
   /** Suggestions whose details are being looked up. */
   readonly #pending = new Set<string>();
   #stopHoverEvents: (() => void) | null = null;
+  /** Whether a pointer press in the text is under way: the person placing the caret, not leaving the card. */
+  #isPressingText = false;
   #content!: HTMLElement;
   #body!: HTMLElement;
 
@@ -105,6 +107,11 @@ export class MolatSuggestionCard extends EditorElement {
     });
     this.#popover().addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
+      // A press in the text is the person placing the caret: the card follows the caret, it isn't dismissed.
+      if (!value && reason === "outside-press" && this.#isPressingText) {
+        event.preventDefault();
+        return;
+      }
       if (value || reason === "imperative") return;
       markInstant(this.#content);
       this.#dismissedOver = this.#shown?.id ?? null;
@@ -131,6 +138,14 @@ export class MolatSuggestionCard extends EditorElement {
   #listenForPointer(): () => void {
     const events = new AbortController();
     const doc = this.ownerDocument;
+    // On the window, which ui-sdk's outside-press check may run on before the document sees the press.
+    const top: EventTarget = doc.defaultView ?? doc;
+    const press = { signal: events.signal, capture: true };
+    top.addEventListener("pointerdown", (event) => (this.#isPressingText = this.controller !== null && isInText(this.controller, event.target as Node | null)), press);
+    // Cleared after the click that follows, which is when the popover decides.
+    const release = () => setTimeout(() => (this.#isPressingText = false));
+    top.addEventListener("pointerup", release, press);
+    top.addEventListener("pointercancel", release, press);
     doc.addEventListener(
       "pointerover",
       (event) => {
@@ -263,10 +278,11 @@ export class MolatSuggestionCard extends EditorElement {
 
     const parts: HTMLElement[] = [author, change];
     if (details?.reason) parts.push(make("p", "molat-suggestion-reason", shortened(details.reason, 400)));
-    const alternatives = suggestion.insertions.length > 0 ? (details?.alternatives ?? []).slice(0, MAX_ALTERNATIVES).filter((wording) => wording !== "") : [];
+    // Each wording keeps its place in the list, so an empty one before it doesn't shift the buttons.
+    const alternatives = suggestion.insertions.length > 0 ? (details?.alternatives ?? []).slice(0, MAX_ALTERNATIVES).map((wording, index) => ({ wording, index })).filter((entry) => entry.wording !== "") : [];
     if (alternatives.length > 0) {
       const list = make("ul", "molat-suggestion-alternatives");
-      for (const [index, wording] of alternatives.entries()) {
+      for (const { wording, index } of alternatives) {
         const item = doc.createElement("li");
         const pick = make("button", "molat-button molat-suggestion-alternative", shortened(wording));
         pick.setAttribute("type", "button");
@@ -302,6 +318,13 @@ export class MolatSuggestionCard extends EditorElement {
     const button = (event.target as Element).closest?.("button");
     if (!controller || !id || !button) return;
     const action = button.getAttribute("data-action");
+    // The button under the keyboard's focus goes away with the suggestion: the text takes focus back.
+    const hadFocus = this.#content.contains(this.ownerDocument.activeElement);
+    this.#act(controller, id, button, action);
+    if (hadFocus) focusText(controller);
+  }
+
+  #act(controller: EditorController, id: string, button: Element, action: string | null): void {
     if (action === "accept") controller.run("acceptSuggestion", { suggestion: id });
     else if (action === "reject") controller.run("rejectSuggestion", { suggestion: id });
     else if (button.hasAttribute("data-alternative")) this.#useAlternative(controller, id, Number(button.getAttribute("data-alternative")));

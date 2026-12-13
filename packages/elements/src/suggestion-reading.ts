@@ -59,15 +59,28 @@ function caretOf(selection: Selection): Point | null {
   return selection.kind === "text" ? selection.head : null;
 }
 
-function touches(range: TextRange, point: Point): boolean {
-  return range.blockId === point.blockId && range.from <= point.offset && point.offset <= range.to;
+function covers(range: TextRange, point: Point): boolean {
+  return range.blockId === point.blockId && range.from <= point.offset && point.offset < range.to;
 }
 
-/** The first suggestion, in document order, whose text the caret is in or right at the end of. Null for a range selection or no caret. */
+function endsAt(range: TextRange, point: Point): boolean {
+  return range.blockId === point.blockId && range.to === point.offset;
+}
+
+/**
+ * The suggestion whose text the caret is in, else the first one it is right at the end of. Where one
+ * suggestion ends and the next begins, the caret belongs to the one that starts there. Null for a range selection or no caret.
+ */
 export function suggestionAtCaret(doc: Doc, selection: Selection): Suggestion | null {
   const caret = caretOf(selection);
   if (!caret || selection.kind !== "text" || selection.anchor.blockId !== caret.blockId || selection.anchor.offset !== caret.offset) return null;
-  return suggestionsIn(doc).find((suggestion) => suggestion.insertions.some((range) => touches(range, caret)) || suggestion.deletions.some((range) => touches(range, caret))) ?? null;
+  const all = suggestionsIn(doc);
+  const ranges = (suggestion: Suggestion) => [...suggestion.insertions, ...suggestion.deletions];
+  return (
+    all.find((suggestion) => ranges(suggestion).some((range) => covers(range, caret))) ??
+    all.find((suggestion) => ranges(suggestion).some((range) => endsAt(range, caret))) ??
+    null
+  );
 }
 
 /** The first range of a suggestion in document order: its insertions and deletions share blocks, so the earlier of the two firsts. */

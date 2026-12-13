@@ -4,10 +4,14 @@ import { findSuggestions, isTextRun, type Actor, type Block, type Doc, type Mark
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
 import type { MolatEditor, MolatSuggestionCard } from "../src/index.ts";
+import { suggestionAtCaret } from "../src/suggestion-reading.ts";
 import { button, cleanup, isPressed, mount, settle } from "./dom.ts";
 import { caret, createTestEditor, type TestEditor } from "./editor.ts";
 
-afterEach(cleanup);
+afterEach(async () => {
+  delete (window as unknown as { EditContext?: unknown }).EditContext;
+  await cleanup();
+});
 
 const ada: Actor = { kind: "user", id: "ada" };
 const writer: Actor = { kind: "agent", id: "writer", model: "m1" };
@@ -380,5 +384,112 @@ describe("<molat-suggestions-panel>", () => {
     await settle();
     expect(controller.runs.at(-1)).toEqual({ command: "rejectSuggestions", args: { suggestions: ["s2"] } });
     expect(textOf(controller, "p2")).toBe("Second  and x");
+  });
+});
+
+/** A stand-in for Chromium's EditContext, enough for the view to mount on it. */
+class FakeEditContext extends EventTarget {
+  text = "";
+  selectionStart = 0;
+  selectionEnd = 0;
+  updateText(): void {}
+  updateSelection(): void {}
+  updateControlBounds(): void {}
+  updateSelectionBounds(): void {}
+  updateCharacterBounds(): void {}
+}
+
+describe("review round: shortcuts, pressing, seams, alternatives, focus", () => {
+  test("Mod+Alt+Enter accepts without splitting the block when the view uses EditContext", async () => {
+    (window as unknown as { EditContext?: unknown }).EditContext = FakeEditContext;
+    const element = document.createElement("molat-editor") as MolatEditor;
+    element.viewOptions = { input: "editcontext" };
+    document.body.append(element);
+    const controller = setup(8);
+    element.controller = controller;
+    await settle();
+    expect(element.view!.inputMode).toBe("editcontext");
+    const event = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
+    element.view!.dom.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(controller.runs.map((run) => run.command)).toEqual(["acceptSuggestion"]);
+    expect(controller.doc.blocks).toHaveLength(2);
+    expect(textOf(controller, "p1")).toBe("Hello planet!");
+    expect(controller.run("undo").ok).toBe(true);
+    expect(controller.doc.blocks).toHaveLength(2);
+    expect(findSuggestions(controller.doc)).toHaveLength(3);
+  });
+
+  test("pressing in the text over a suggestion keeps its card open", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    document.body.append(element);
+    const cardElement = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(cardElement);
+    const controller = setup(8);
+    element.controller = cardElement.controller = controller;
+    await settle();
+    expect(cardElement.suggestion).toBe("s1");
+    element.view!.dom.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    (cardElement.querySelector("ui-popover") as HTMLElement & { api: { setOpen(open: boolean, options?: { reason: string }): boolean } }).api.setOpen(false, { reason: "outside-press" });
+    await settle();
+    expect(cardElement.suggestion).toBe("s1");
+    // And once the press ends, a press elsewhere dismisses it again.
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    (cardElement.querySelector("ui-popover") as HTMLElement & { api: { setOpen(open: boolean, options?: { reason: string }): boolean } }).api.setOpen(false, { reason: "outside-press" });
+    await settle();
+    expect(cardElement.suggestion).toBeNull();
+  });
+
+  const seamDoc = (): Doc => ({
+    blocks: [{ id: "p1", type: "paragraph", content: [{ text: "ab", marks: [insertion("s1", ada)] }, { text: "cd", marks: [insertion("s2", ada)] }] }],
+  });
+
+  test("at the seam between two suggestions the caret belongs to the one that starts there", () => {
+    const doc = seamDoc();
+    expect(suggestionAtCaret(doc, caret("p1", 0))?.id).toBe("s1");
+    expect(suggestionAtCaret(doc, caret("p1", 1))?.id).toBe("s1");
+    expect(suggestionAtCaret(doc, caret("p1", 2))?.id).toBe("s2");
+    expect(suggestionAtCaret(doc, caret("p1", 4))?.id).toBe("s2");
+  });
+
+  test("Mod+Alt+Backspace at a seam rejects the suggestion that starts there", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    document.body.append(element);
+    const controller = createTestEditor({ doc: seamDoc(), selection: caret("p1", 2) });
+    element.controller = controller;
+    await settle();
+    element.view!.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", code: "Backspace", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    expect(controller.runs.at(-1)).toEqual({ command: "rejectSuggestion", args: { suggestion: "s2" } });
+    expect(textOf(controller, "p1")).toBe("ab");
+  });
+
+  test("an empty alternative doesn't shift which wording a button applies", async () => {
+    const controller = setup(8);
+    const root = await mount(`<molat-suggestion-card></molat-suggestion-card>`, controller);
+    (root.querySelector("molat-suggestion-card") as MolatSuggestionCard).details = async () => ({ alternatives: ["", "bounds", "springs"] });
+    await lookupDone();
+    const buttons = [...card().querySelectorAll<HTMLButtonElement>("[data-alternative]")];
+    expect(buttons.map((alternative) => alternative.textContent)).toEqual(["bounds", "springs"]);
+    buttons[1]!.click();
+    await settle();
+    expect(textOf(controller, "p1")).toBe("Hello springs!");
+  });
+
+  test("after Alt+F10 and a press on Accept, the text has focus again", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    document.body.append(element);
+    const cardElement = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(cardElement);
+    const controller = setup(8);
+    element.controller = cardElement.controller = controller;
+    await settle();
+    const surface = element.view!.dom;
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", altKey: true, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(cardButton("accept"));
+    cardButton("accept").click();
+    await settle();
+    expect(textOf(controller, "p1")).toBe("Hello planet!");
+    expect(surface.contains(document.activeElement)).toBe(true);
   });
 });
