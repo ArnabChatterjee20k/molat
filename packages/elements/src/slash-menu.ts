@@ -358,6 +358,40 @@ export class MolatSlashMenu extends EditorElement {
     this.#isComposing = false;
   };
 
+  /** Runs the choice's command with the typed value. Empty closes; a refusal keeps the field open. */
+  #submit(): void {
+    const controller = this.controller;
+    const choice = this.#asking;
+    if (!controller || !choice?.input) return;
+    const typed = this.#prompt.input.value.trim();
+    // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
+    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? normalizeHref(typed) : typed;
+    // An address the link rules refuse never reaches the command, which may not check it again.
+    if (value === null) {
+      this.#showError(messages.invalid);
+      return;
+    }
+    if (value !== "") {
+      const args = argsWith(choice, value);
+      if (!args) {
+        this.#showError(choice.refusedValueMessage ?? messages.invalid);
+        return;
+      }
+      // The "/query" goes with the value, unless someone changed it while the field was open.
+      const query = this.#queryStillThere(controller, this.#askedQuery);
+      const result = controller.run(choice.command, args, removing(query));
+      if (!result.ok) {
+        this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
+        return;
+      }
+    }
+    this.#asking = null;
+    this.#askedQuery = null;
+    markInstant(this.#prompt.content);
+    this.#prompt.popover.api.close();
+    focusText(controller);
+  }
+
   #showError(message: string | null): void {
     const { input, error } = this.#prompt;
     error.hidden = message === null;
