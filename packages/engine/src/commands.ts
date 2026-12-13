@@ -560,25 +560,25 @@ function hasUnknownAtom(d: Draft, target: Block): boolean {
   return (target.content ?? []).some((inline) => isUnknownAtom(d, inline));
 }
 
-/** Removes `length` of a block's content from `offset`, except inline atoms the schema doesn't know: they stay, in place. */
+/**
+ * Removes `length` of a block's content from `offset`, except inline atoms the schema doesn't
+ * know: they stay, in order, at `offset`. Two operations however many atoms there are (remove the
+ * range, put the atoms back), so the cost is linear in the block.
+ */
 function removeInlineKeepingUnknownAtoms(d: Draft, blockId: BlockId, offset: number, length: number): void {
   const end = offset + length;
-  const pieces: [number, number][] = [];
-  let pieceStart = -1;
+  const kept: Inline[] = [];
   let position = 0;
   for (const inline of block(d, blockId).content ?? []) {
     const start = position;
     position += inlineLength(inline);
     if (position <= offset) continue;
     if (start >= end) break;
-    if (isUnknownAtom(d, inline)) {
-      if (pieceStart >= 0) pieces.push([pieceStart, start]);
-      pieceStart = -1;
-    } else if (pieceStart < 0) pieceStart = Math.max(start, offset);
+    if (isUnknownAtom(d, inline)) kept.push(inline);
   }
-  if (pieceStart >= 0) pieces.push([pieceStart, end]);
-  // Last piece first, so the offsets of the others stay valid.
-  for (let i = pieces.length - 1; i >= 0; i--) step(d, { type: "remove_inline", blockId, offset: pieces[i]![0], length: pieces[i]![1] - pieces[i]![0] });
+  if (kept.length === length) return; // nothing but atoms to keep
+  step(d, { type: "remove_inline", blockId, offset, length });
+  if (kept.length > 0) step(d, { type: "insert_inline", blockId, offset, inlines: kept });
 }
 
 /** True when the range is exactly one inline atom of a type the schema doesn't know. */
