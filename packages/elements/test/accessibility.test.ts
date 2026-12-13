@@ -125,6 +125,23 @@ describe("formatting announcements", () => {
     expect(region.textContent).toBe("");
   });
 
+  test("a collaborator's formatting, arriving through sync, isn't announced", () => {
+    const { editor, surface, region } = editorElement();
+    surface.focus();
+    select(editor, 0, 5);
+    editor.applyRemote({ ops: [{ type: "add_mark", blockId: "p1", from: 0, to: 5, mark: { type: "bold" } }], actor: { kind: "user", id: "ana" }, addToHistory: false });
+    expect(editor.isActive("bold")).toBe(true);
+    expect(region.textContent).toBe("");
+  });
+
+  test("one toggle that swaps marks says both", () => {
+    const { editor, surface, region } = editorElement();
+    surface.focus();
+    select(editor, 0, 4, "p2");
+    editor.run("toggleMark", { type: "code" });
+    expect(region.textContent).toBe("Bold off, Code on");
+  });
+
   test("an agent's formatting isn't announced as the person's own", () => {
     const { editor, surface, region } = editorElement();
     surface.focus();

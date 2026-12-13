@@ -20,7 +20,7 @@ export function createAnnouncementRegion(owner: Document): HTMLElement {
  * Null when nothing should be said: the selection moved (the marks there are new, not toggled), the
  * change came from someone else (a collaborator, an agent), or no announced mark changed.
  */
-export function formatAnnouncement(change: EditorChange, marksBefore: ReadonlySet<string>, marksAfter: ReadonlySet<string>): string | null {
+function formatAnnouncement(change: EditorChange, marksBefore: ReadonlySet<string>, marksAfter: ReadonlySet<string>): string | null {
   if (change.selectionChanged || change.actor.kind === "agent" || change.transaction.addToHistory === false) return null;
   const said: string[] = [];
   for (const mark of markControls) {
@@ -32,7 +32,7 @@ export function formatAnnouncement(change: EditorChange, marksBefore: ReadonlySe
 }
 
 /** The announced marks that are on at the selection now. */
-export function marksOn(controller: EditorController): Set<string> {
+function marksOn(controller: EditorController): Set<string> {
   return new Set(markControls.filter((mark) => controller.isActive(mark.type)).map((mark) => mark.type));
 }
 

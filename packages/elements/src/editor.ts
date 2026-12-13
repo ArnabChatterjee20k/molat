@@ -65,6 +65,7 @@ export interface MolatEditorEventMap {
  * inside itself with @molat/view, then reports changes as DOM events. The controller is the one
  * you set, or else its own editor (with history), made from `doc` or `value` (with neither, it
  * shows nothing). A document set before the element first joins the page loads when it does.
+ * Formatting toggles made in the text box ("Bold on") are read out from a polite status beside it.
  * The element's own attributes stay with whoever renders it (a framework, a template).
  */
 export class MolatEditor extends ElementBase {
