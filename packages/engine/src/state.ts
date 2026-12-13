@@ -1,3 +1,4 @@
+import { quotedId } from "./quoted-id.ts";
 import { commitRun, invertOperation, runOperation, startRun } from "./apply-operation.ts";
 import type { AppliedOperation, OperationRun } from "./apply-operation.ts";
 import { blockHash, topLevelHash } from "./block-hash.ts";
@@ -172,13 +173,6 @@ export function addOperation(draft: Draft, op: Operation): Result<AppliedOperati
   }
   if (draft.selection) draft.selection = mapSelection(draft.selection, result.value);
   return result;
-}
-
-/** An id from a caller, for a message: cut to 64 characters so a message never grows with the request. */
-function quotedId(id: string): string {
-  let end = Math.min(id.length, 64);
-  if (end < id.length && end > 0 && id.charCodeAt(end - 1) >= 0xd800 && id.charCodeAt(end - 1) <= 0xdbff) end--;
-  return `"${id.slice(0, end)}${end < id.length ? "..." : ""}"`;
 }
 
 /** Fails with `version_conflict` when a block (or the top-level order, under ROOT_KEY) no longer has the expected hash. */
