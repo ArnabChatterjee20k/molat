@@ -1054,7 +1054,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       } else if (op.type === "move_block") {
         touched.add(op.blockId);
         if (op.parentId !== null) touched.add(op.parentId);
-        if (op.from.parentId !== null) touched.add(op.from.parentId);
+        if (op.from !== undefined && op.from.parentId !== null) touched.add(op.from.parentId);
       } else if (op.type === "remove_block") {
         const parent = shownParent.get(op.blockId);
         if (parent !== undefined && parent !== null) touched.add(parent);
