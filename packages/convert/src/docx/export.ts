@@ -1,9 +1,10 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isSafeImageUrl, isSafeLinkUrl, isTextRun, textFormOf } from "@molat/engine";
+import { isTextRun, textFormOf } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
+import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import {
   contentTypesXml,
   indentStep,
@@ -138,7 +139,7 @@ async function loadImages(
   const collect = (list: readonly Block[]) => {
     for (const block of list) {
       const src = block.attrs?.src;
-      if (block.type === "image" && typeof src === "string" && src && isExportableImageSrc(src)) sources.add(src);
+      if (block.type === "image" && typeof src === "string" && src && isLoadableImageSrc(src)) sources.add(src);
       if (block.children) collect(block.children);
     }
   };
@@ -166,42 +167,10 @@ async function loadImages(
   });
 }
 
-/**
- * Whether an image block's `src` may be loaded or linked. `data:` sources are only ever embedded, so
- * they go to the loader as before; every other source must pass `isSafeImageUrl` both as written and
- * with character references decoded, and must not be a network path (`//host` or `\\host`).
- */
-function isExportableImageSrc(src: string): boolean {
-  if (/^data:/i.test(src)) return true;
-  return [src, decodeCharacterReferences(src)].every((form) => isSafeImageUrl(form) && !isNetworkPath(form));
+/** Whether an image block's `src` may be loaded or linked. `data:` sources are only ever embedded, so they go to the loader as before. */
+function isLoadableImageSrc(src: string): boolean {
+  return /^data:/i.test(src) || isExportableImageSrc(src);
 }
-
-/** Whether the URL names another host without a scheme: `//host/share` or `\\host\share`. */
-function isNetworkPath(url: string): boolean {
-  return /^[\\/]{2}/.test(url.replace(/[\u0000- \u007f]/g, ""));
-}
-
-/**
- * Numeric and the few named character references that can spell a scheme or path separator. Like a
- * browser, it takes any number of digits (so leading zeros cannot hide a reference) and turns zero,
- * surrogate and out-of-range code points into U+FFFD.
- */
-function decodeCharacterReferences(text: string): string {
-  if (!text.includes("&")) return text;
-  return text.replace(/&(?:#[xX]([0-9a-fA-F]+)|#([0-9]+)|(colon|sol|bsol|tab|newline|amp));?/gi, (whole, hex?: string, decimal?: string, name?: string) => {
-    if (name) return namedReferences.get(name.toLowerCase()) ?? whole;
-    const code = codePointOf(hex ?? decimal!, hex ? 16 : 10);
-    return code > 0 && code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : "\ufffd";
-  });
-}
-
-/** The value of a run of digits, or Infinity when it has more significant digits than any code point needs. */
-function codePointOf(digits: string, radix: 16 | 10): number {
-  const significant = digits.replace(/^0+/, "");
-  return significant.length > 7 ? Infinity : significant === "" ? 0 : parseInt(significant, radix);
-}
-
-const namedReferences = new Map([["colon", ":"], ["sol", "/"], ["bsol", "\\"], ["tab", "\t"], ["newline", "\n"], ["amp", "&"]]);
 
 /** How many images `loadImage` fetches at once. */
 const imageLoadConcurrency = 4;
@@ -368,7 +337,7 @@ function codeBlockXml(block: Block, place: Placement): string {
 /** The run's link target, when documents may link to it; a refused link is written as plain text. */
 function linkHref(marks: readonly Mark[] | undefined): string | undefined {
   const href = marks?.find((mark) => mark.type === "link")?.attrs?.href;
-  return typeof href === "string" && href && isSafeLinkUrl(href) ? href : undefined;
+  return typeof href === "string" && href && isExportableHref(href) ? href : undefined;
 }
 
 function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {
