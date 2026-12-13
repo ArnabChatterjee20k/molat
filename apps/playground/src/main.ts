@@ -2,6 +2,7 @@
 // by passing every Yjs update straight to the other copy (what a server would relay).
 import "@molat/elements";
 import "@molat/elements/styles.css";
+import { chartBlock } from "@molat/charts";
 import type { MolatEditor, MolatSlashMenu } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
@@ -68,14 +69,16 @@ const input = (new URLSearchParams(location.search).get("input") as InputMode | 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
 function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   const element = document.getElementById(id) as MolatEditor;
-  const editor = createEditor({ doc: readDoc(ydoc), actor });
+  const editor = createEditor({ doc: readDoc(ydoc), actor, blocks: [chartBlock] });
   bindEditor(ydoc, editor);
-  element.viewOptions = { actor, input };
+  element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   const pane = element.closest(".pane")!;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover")) {
     control.controller = editor;
   }
+  // The slash menu offers "Chart" (a sample CSV drawn as a chart).
+  pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
   return editor;
 }
 
