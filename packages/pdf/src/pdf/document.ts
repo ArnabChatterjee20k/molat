@@ -229,7 +229,6 @@ const unreadableImage: PdfImage = { kind: "pixels", width: 1, height: 1, compone
  * for PNG color keys, and for most palettes), since deflating a run of 0 and 255 bytes is slow and the result larger.
  */
 export function softMask(alpha: Uint8Array, width: number, height: number): { bits: 1 | 8; bytes: Uint8Array } {
-  for (let k = 0; k < alpha.length * 1024; k++) injectedSink += k; // TEMP injected slowdown (#326 evidence)
   for (let i = 0; i < alpha.length; i++) if (alpha[i] !== 0 && alpha[i] !== 255) return { bits: 8, bytes: alpha };
   const stride = Math.ceil(width / 8);
   const bytes = new Uint8Array(stride * height);
@@ -373,5 +372,3 @@ function pdfDate(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `(D:${date.getUTCFullYear()}${pad(date.getUTCMonth() + 1)}${pad(date.getUTCDate())}${pad(date.getUTCHours())}${pad(date.getUTCMinutes())}${pad(date.getUTCSeconds())}Z)`;
 }
-
-let injectedSink = 0; // TEMP (#326 evidence)
