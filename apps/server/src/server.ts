@@ -11,6 +11,7 @@ import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { createMcpRoute, type McpOptions } from "./mcp.ts";
 import { readBody } from "./read-body.ts";
 import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
+import { assetPath, createAssetRoute, type AssetOptions } from "./assets.ts";
 import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
@@ -57,6 +58,11 @@ export interface CollabServerOptions extends RoomOptions {
    * the engine's agent operations. Callers authenticate like WebSocket clients. See docs/connect-an-agent.md.
    */
   mcp?: McpOptions;
+  /**
+   * Serves `POST /assets/<documentId>` (an image upload, for callers with edit access) and
+   * `GET /assets/<documentId>/<name>` (the stored image) when set. See docs/backend/optional-stores.md.
+   */
+  assets?: AssetOptions;
   /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
   trustedProxies?: number;
   /** Accept the deprecated `?token=` query parameter. Default true, until clients send the token as a subprotocol. */
@@ -213,6 +219,15 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
           },
           onRateLimited: () => countLimitHit(metrics, "mcp-requests"),
         });
+  const assets =
+    options.assets === undefined
+      ? null
+      : createAssetRoute({
+          ...options.assets,
+          authorize,
+          isDocumentId: (id) => documentIdPattern.test(id),
+          onRateLimited: () => countLimitHit(metrics, "asset-uploads"),
+        });
   const trustedProxies = options.trustedProxies ?? 0;
 
   const wss = new WebSocketServer({
@@ -236,6 +251,12 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     } else if (mcp !== null && mcpPath.test(path)) {
       void mcp.handle(request, response, mcpPath.exec(path)![1]!).catch((error: unknown) => {
         logEvent("error", "mcp.failed", { error });
+        if (!response.headersSent) response.writeHead(500).end();
+      });
+    } else if (assets !== null && assetPath.test(path)) {
+      const [, documentId, name] = assetPath.exec(path)!;
+      void assets.handle(request, response, documentId!, name).catch((error: unknown) => {
+        logEvent("error", "assets.failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
     } else if (path === "/unfurl" && unfurl !== null) {

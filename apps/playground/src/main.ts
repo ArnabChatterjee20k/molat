@@ -4,6 +4,7 @@ import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
 import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
+import { createMolatAssetStore } from "@molat/backend-molat";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource, type SyncStatusValue } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
@@ -70,6 +71,11 @@ function seed(ydoc: Y.Doc, doc: Doc): void {
 const memoryBackend = createMemoryBackend();
 const documentId = "playground-welcome";
 
+// With `#token=<token for playground-welcome>` in the address, images chosen or pasted are uploaded to molat-server
+// (proxied at /assets by the dev server) and inserted. Without it the Image popover takes a link only.
+const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
+const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
+
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
@@ -79,6 +85,8 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   bindEditor(ydoc, editor);
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
+  element.assets = assets;
+  element.documentId = documentId;
   const pane = element.closest(".pane")!;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;

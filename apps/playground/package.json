@@ -13,6 +13,7 @@
   "dependencies": {
     "@molat/backend": "*",
     "@molat/backend-conformance": "*",
+    "@molat/backend-molat": "*",
     "@molat/charts": "*",
     "@molat/elements": "*",
     "@molat/embeds": "*",
