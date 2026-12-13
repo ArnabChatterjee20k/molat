@@ -50,6 +50,19 @@ function tableOf(controller: TestEditor): Block {
   return controller.doc.blocks.find((block) => block.type === "table")!;
 }
 
+/** The table as what a reader sees: each block's id, type, spans, header flag, width and text, with an unset attr and its default alike. */
+function summary(controller: TestEditor): string[] {
+  const lines: string[] = [];
+  const visit = (block: Block, depth: number) => {
+    const attrs = block.attrs ?? {};
+    const text = (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("");
+    lines.push(`${" ".repeat(depth)}${block.id} ${block.type} ${attrs.colspan ?? 1}x${attrs.rowspan ?? 1} h=${Boolean(attrs.header)} w=${attrs.width ?? null} ${text}`);
+    for (const child of block.children ?? []) visit(child, depth + 1);
+  };
+  for (const block of controller.doc.blocks) visit(block, 0);
+  return lines;
+}
+
 function columnWidth(controller: TestEditor, columnId: BlockId): unknown {
   return tableOf(controller).children!.find((child) => child.id === columnId)!.attrs?.width;
 }
@@ -284,15 +297,15 @@ describe("<molat-table-menu>", () => {
       controller.select(caret("p11", 0));
     }
     await settle();
-    const before = JSON.stringify(controller.doc);
+    const before = summary(controller);
     const runsBefore = controller.runs.length;
 
     await choose(command);
     expect(controller.runs.slice(runsBefore)).toEqual([{ command, args: {} }]);
-    expect(JSON.stringify(controller.doc)).not.toBe(before);
+    expect(summary(controller)).not.toEqual(before);
 
     controller.run("undo");
-    expect(JSON.stringify(controller.doc)).toBe(before);
+    expect(summary(controller)).toEqual(before);
   });
 
   test("an item the controller refuses doesn't run", async () => {

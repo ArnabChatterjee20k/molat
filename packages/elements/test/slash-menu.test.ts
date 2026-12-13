@@ -339,7 +339,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
       element.blocks = [poll, quiet];
       return element;
     });
-    expect(new Set(session.values()).size).toBe(12);
+    expect(new Set(session.values()).size).toBe(13);
     await expectKeyboardWorks(session);
   });
 
