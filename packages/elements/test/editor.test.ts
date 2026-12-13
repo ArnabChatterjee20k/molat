@@ -180,7 +180,7 @@ describe("<molat-editor>", () => {
     editor.setAttribute("aria-label", "Draft");
     expect(surface.getAttribute("aria-label")).toBe("Draft");
     editor.removeAttribute("aria-label");
-    expect(surface.hasAttribute("aria-label")).toBe(false);
+    expect(surface.getAttribute("aria-label")).toBe("Editor");
   });
 
   it("reads viewOptions when the view mounts", () => {
