@@ -311,14 +311,27 @@ describe("typing over selected blocks", () => {
     expect(typed.ok ? "ok" : typed.error.code).toBe("command_not_applicable");
   });
 
+  it("a multi-line paste over a selected unknown block (insertText, splitBlock, insertText) leaves it in place", () => {
+    const blocks = [p("p1", "one"), { id: "c", type: "callout_v9", children: [p("cp", "inside")] }, p("p2", "two")];
+    const editor = editorOf(blocks, blocksSelected("c"));
+    const codes = ([["insertText", { text: "a" }], ["splitBlock", undefined], ["insertText", { text: "b" }]] as const).map(([command, args]) => {
+      const result = editor.run(command, args);
+      return result.ok ? "ok" : result.error.code;
+    });
+    expect(codes).toEqual(["read_only_content", "read_only_content", "read_only_content"]);
+    expect(editor.doc.blocks).toEqual(blocks);
+    expect(editor.selection).toEqual(blocksSelected("c"));
+  });
+
   it("never removes content the schema doesn't know: typing over it is refused", () => {
     const unknown: Block = { id: "c", type: "callout_v9", children: [p("cp", "inside")] };
     const quote: Block = { id: "q", type: "blockquote", children: [p("qp", "a"), structuredClone(unknown)] };
     for (const [blocks, selected] of [[[unknown, p("p2", "two")], "c"], [[quote, p("p2", "two")], "q"]] as const) {
       const editor = editorOf([...blocks], blocksSelected(selected));
-      for (const [command, args] of [["insertText", { text: "x" }], ["replaceSelectedBlocks", undefined]] as const) {
+      const replacing = [["insertText", { text: "x" }], ["replaceSelectedBlocks", undefined], ["splitBlock", undefined], ["insertHardBreak", undefined], ["insertAtom", { type: "mention", attrs: { id: "u1" } }]] as const;
+      for (const [command, args] of replacing) {
         const result = editor.run(command, args);
-        expect(result.ok ? "ok" : result.error.code).toBe("read_only_content");
+        expect(result.ok ? "ok" : result.error.code, command).toBe("read_only_content");
         expect(editor.doc.blocks).toEqual(blocks);
       }
     }

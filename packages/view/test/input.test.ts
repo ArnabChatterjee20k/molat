@@ -164,6 +164,20 @@ describe("paste", () => {
     expect(docText(controller.doc)).toBe("ax\nyb");
     expect(controller.calls.map((c) => c.command)).toEqual(["insertText", "splitBlock", "insertText"]);
   });
+
+  it("stops the fallback at the first refused command (a selected block the editor won't replace)", () => {
+    for (const text of ["x\ny", "\ny"]) {
+      const { el, controller } = mount(paragraphs("ab", "cd"), { kind: "blocks", blockIds: ["p2"] });
+      vi.spyOn(controller, "can").mockImplementation((command) => command !== "paste");
+      const run = controller.run.bind(controller);
+      vi.spyOn(controller, "run").mockImplementation((command, args) =>
+        command === "insertText" || command === "splitBlock" ? { ok: false, error: { code: "read_only_content", message: "refused" } } : run(command, args),
+      );
+      paste(el, { "text/plain": text });
+      expect(docText(controller.doc)).toBe("ab\ncd");
+      expect(vi.mocked(controller.run).mock.calls.map(([command]) => command), text).toEqual([text.startsWith("\n") ? "splitBlock" : "insertText"]);
+    }
+  });
 });
 
 describe("composition (contenteditable)", () => {
