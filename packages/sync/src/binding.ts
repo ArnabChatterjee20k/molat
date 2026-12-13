@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type JsonValue, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   blocksOf,
@@ -29,7 +29,7 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { readPeerAttrs } from "./peer-json.ts";
+import { isHighSurrogate, isLowSurrogate, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
@@ -203,6 +203,79 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
   /** Type and attrs of a shown block, as the editor's Doc has them. */
   const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
+
+  /**
+   * Whether a shown block's entry has no stored type and the editor shows it with none: the
+   * binding never saw its type, because a peer's type for it is still waiting for an earlier update.
+   */
+  const isTypeUnseen = (id: BlockId): boolean => entries.get(id)?.has(field.type) === false && typeAndAttrsOf(id).type === "";
+
+  /** Split-off blocks stored with no type, by the block they were split from (see split_block). */
+  const awaitingType = new Map<BlockId, { source: BlockId; attrs: Attrs | undefined }>();
+
+  /** The attrs a block of `type` starts with: the schema's defaults. */
+  const defaultAttrsOf = (type: string): Attrs => {
+    const specs = options.schema !== undefined && Object.hasOwn(options.schema.blocks, type) ? options.schema.blocks[type]!.attrs : undefined;
+    const attrs: Record<string, JsonValue> = {};
+    for (const [name, spec] of Object.entries(specs ?? {})) if (spec.default !== undefined) attrs[name] = spec.default;
+    return attrs;
+  };
+
+  /**
+   * The type a split-off block gets when its original cannot give it one: the schema's default
+   * block type if `parentType` (null: the top level) allows it, else the first text block type
+   * it allows, else none (the block stays as it is). With no schema, none.
+   */
+  const fallbackTypeFor = (parentType: string | null): string | undefined => {
+    const schema = options.schema;
+    if (schema === undefined) return undefined;
+    if (allowsChild(parentType, schema.defaultBlock)) return schema.defaultBlock;
+    const candidates = parentType === null ? schema.topLevel : Object.hasOwn(schema.blocks, parentType) ? (schema.blocks[parentType]!.children ?? []) : [];
+    return candidates.find((name) => Object.hasOwn(schema.blocks, name) && schema.blocks[name]!.kind === "text");
+  };
+
+  /**
+   * Gives each split-off block waiting for a type the type and attrs its original has now stored,
+   * and returns the `set_block` that brings the editor in step. A block whose type came from
+   * somewhere else (a peer's or a local change) or that is gone stops waiting. When the original
+   * is gone (merged or removed) or its type does not fit where the split-off block is shown, the
+   * block gets the schema's default block type instead, or the first text type its parent allows
+   * when that parent refuses the default (with no schema, or no such type, it stays as it is).
+   */
+  const settleAwaitingTypes = (): Operation[] => {
+    const ops: Operation[] = [];
+    for (const [id, { source, attrs }] of [...awaitingType]) {
+      const entry = entries.get(id);
+      const from = entries.get(source);
+      if (entry === undefined || entry.has(field.type)) {
+        awaitingType.delete(id);
+        continue;
+      }
+      if (!shownParent.has(id)) continue;
+      if (from !== undefined && !from.has(field.type)) continue;
+      awaitingType.delete(id);
+      const parent = shownParent.get(id) ?? null;
+      let type: string;
+      let nextAttrs: Attrs | undefined;
+      if (from !== undefined && allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, readType(from))) {
+        type = readType(from);
+        nextAttrs = attrs !== undefined ? attrs : readAttrs(from);
+      } else {
+        const fallback = fallbackTypeFor(parent === null ? null : typeAndAttrsOf(parent).type);
+        if (fallback === undefined) continue;
+        type = fallback;
+        nextAttrs = defaultAttrsOf(type);
+      }
+      const before = typeAndAttrsOf(id);
+      ydoc.transact((transaction) => {
+        ownTransactions.add(transaction);
+        writeTypeAndAttrs(entry, type, nextAttrs);
+      }, null);
+      typesAndAttrs.set(id, { type, attrs: nonEmpty(nextAttrs) });
+      ops.push({ type: "set_block", blockId: id, blockType: type, attrs: nextAttrs ?? {}, previous: { blockType: before.type, ...attrsField(before.attrs) } });
+    }
+    return ops;
+  };
 
   /** Whether the schema lets a block of `parentType` (null: the top level) hold a `childType`. Types it doesn't know hold and go anywhere. */
   const allowsChild = (parentType: string | null, childType: string): boolean => {
@@ -481,13 +554,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /** Writes a block's entry, and its children. A text block's segment must already exist at `textPlace`. */
-  const writeEntry = (block: Block, parent: BlockId | null, order: string, textPlace: TextPlace | undefined): void => {
+  const writeEntry = (block: Block, parent: BlockId | null, order: string, textPlace: TextPlace | undefined, storesType = true): void => {
     if (entries.has(block.id)) {
       if (shownParent.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
     }
-    entries.set(block.id, createEntry(block, parent, order, textPlace));
+    entries.set(block.id, createEntry(block, parent, order, textPlace, storesType));
     setStored(block.id, { parent, order });
     typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
     if (textPlace !== undefined) places.set(block.id, textPlace);
@@ -669,7 +742,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const current = typeAndAttrsOf(op.blockId);
         const type = op.blockType ?? current.type;
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
-        writeTypeAndAttrs(entry, type, attrs);
+        // The type shown for it was never stored (see isTypeUnseen): writing it would
+        // outrank the peer's type that is still on its way.
+        if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, { ...(attrs ?? {}) });
+        else writeTypeAndAttrs(entry, type, attrs);
         typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
         return;
       }
@@ -707,7 +783,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           ...attrsField(op.newBlockAttrs !== undefined ? op.newBlockAttrs : current.attrs),
           content: [],
         };
-        writeEntry(newBlock, parent, order, textPlace);
+        // If the original's type was never stored, the copy would store the empty type for good.
+        // The split-off block stores none instead, and takes the original's type when it lands.
+        const copiesUnseenType = (op.newBlockType === undefined || op.newBlockType === "") && isTypeUnseen(op.blockId);
+        writeEntry(newBlock, parent, order, textPlace, !copiesUnseenType);
+        if (copiesUnseenType) awaitingType.set(op.newBlockId, { source: op.blockId, attrs: op.newBlockAttrs });
         return;
       }
       case "merge_block": {
@@ -804,11 +884,100 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     placedLocally = [];
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
-      for (const op of ops) applyOne(op);
+      // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
+      for (const op of ops) applyOne(wellFormedOperation(op));
+      settleSurrogates(transaction);
     }, origin ?? null);
     const moved = placedLocally;
     placedLocally = [];
     revealBelow(moved, origin ?? null);
+  };
+
+  /**
+   * Whether Yjs will join `left` and `right` into one string item when `transaction` ends, so it
+   * encodes their text as one string. It joins adjacent string items this client wrote in the
+   * transaction when the second was inserted right after the first (Yjs's `Item.mergeWith`).
+   */
+  const isJoinedAtEnd = (left: Y.Item | null, right: Y.Item | null, before: number): boolean =>
+    left !== null &&
+    right !== null &&
+    left.right === right &&
+    left.id.clock >= before &&
+    left.id.client === right.id.client &&
+    left.id.clock + left.length === right.id.clock &&
+    Y.compareIDs(right.origin, left.lastId) &&
+    Y.compareIDs(left.rightOrigin, right.rightOrigin) &&
+    !left.deleted &&
+    !right.deleted &&
+    left.redone === null &&
+    right.redone === null &&
+    left.content instanceof Y.ContentString &&
+    right.content instanceof Y.ContentString;
+
+  /**
+   * Replaces each surrogate half this transaction wrote that Yjs will encode alone with U+FFFD,
+   * as peers will read it. `wellFormedOperation` leaves only an inserted text's first low half
+   * and last high half; one of those stays only when Yjs joins its item with the neighbour that
+   * holds the other half, as when one batch inserts the two halves of a pair one after the other.
+   * Visits only the items this transaction wrote, plus one walk and one edit of a shared text that
+   * needs a fix.
+   */
+  const settleSurrogates = (transaction: Y.Transaction): void => {
+    const before = transaction.beforeState.get(ydoc.clientID) ?? 0;
+    const structs = (ydoc.store.clients.get(ydoc.clientID) ?? []) as ReadonlyArray<Y.Item | Y.GC>;
+    const lone = new Map<SharedText, Map<Y.Item, number[]>>();
+    for (let i = structs.length - 1; i >= 0 && structs[i]!.id.clock >= before; i--) {
+      const item = structs[i]!;
+      if (!(item instanceof Y.Item) || item.deleted || !(item.content instanceof Y.ContentString)) continue;
+      const shared = item.parent instanceof Y.Text ? byYText.get(item.parent) : undefined;
+      if (shared === undefined) continue;
+      const { str } = item.content;
+      const offsets: number[] = [];
+      if (isLowSurrogate(str.charCodeAt(0))) {
+        const left = item.left;
+        const isPaired = isJoinedAtEnd(left, item, before) && isHighSurrogate((left!.content as Y.ContentString).str.charCodeAt(left!.length - 1));
+        if (!isPaired) offsets.push(0);
+      }
+      const last = str.length - 1;
+      if (isHighSurrogate(str.charCodeAt(last))) {
+        const right = item.right;
+        const isPaired = isJoinedAtEnd(item, right, before) && isLowSurrogate((right!.content as Y.ContentString).str.charCodeAt(0));
+        if (!isPaired) offsets.push(last);
+      }
+      if (offsets.length === 0) continue;
+      const items = lone.get(shared) ?? new Map<Y.Item, number[]>();
+      items.set(item, offsets);
+      lone.set(shared, items);
+    }
+    for (const [shared, items] of lone) {
+      // Where each lone half is in the shared text, and the formatting it has there.
+      const fixes: Array<{ at: number; attributes: Attributes }> = [];
+      const attributes = new Map<string, unknown>();
+      let index = 0;
+      for (let item = shared.text._start; item !== null; item = item.right) {
+        if (item.deleted) continue;
+        if (item.content instanceof Y.ContentFormat) {
+          if (item.content.value === null) attributes.delete(item.content.key);
+          else attributes.set(item.content.key, item.content.value);
+          continue;
+        }
+        for (const offset of items.get(item) ?? []) fixes.push({ at: index + offset, attributes: Object.fromEntries(attributes) });
+        if (item.countable) index += item.length;
+      }
+      if (fixes.length === 0) continue;
+      // One edit for all of them: each replaces one code unit with one, so the offsets stay valid.
+      const delta: DeltaOp[] = [];
+      let done = 0;
+      for (const { at, attributes: formatting } of fixes) {
+        if (at > done) delta.push({ retain: at - done });
+        delta.push({ delete: 1 }, { insert: "\uFFFD", attributes: formatting });
+        done = at + 1;
+      }
+      // `applyDelta` walks the text once; `edit` would find each position from the start, since
+      // Yjs does not use its position cache for an insert with attributes.
+      shared.text.applyDelta(delta);
+      shared.segments.apply(delta);
+    }
   };
 
   // ---- Y.Doc events → operations ------------------------------------------------------------
@@ -1107,6 +1276,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // A segment this change did not build (a duplicate boundary that became the first): all new.
       ops.push(...textOperations(id, before, rebuilt.get(after) ?? piecesOf(after), encoding));
     }
+    ops.push(...settleAwaitingTypes());
     return ops;
   };
 
@@ -1138,13 +1308,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Anchors for presence -----------------------------------------------------------------
 
   const anchorPoint = (point: Point): unknown => {
-    const found = shownParent.has(point.blockId) ? segmentOf(point.blockId) : undefined;
+    const blockId = wellFormed(point.blockId);
+    const found = shownParent.has(blockId) ? segmentOf(blockId) : undefined;
     let position: unknown = null;
     if (found !== undefined) {
       const index = found.shared.segments.indexIn(found.segment, Math.min(Math.max(point.offset, 0), found.segment.length));
       position = Y.relativePositionToJSON(Y.createRelativePositionFromTypeIndex(found.shared.text, index));
     }
-    const anchor: Anchor = { blockId: point.blockId, offset: point.offset, position };
+    const anchor: Anchor = { blockId, offset: point.offset, position };
     return anchor;
   };
 
@@ -1181,7 +1352,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     applyOperations,
     anchorPoint,
     resolveAnchor,
-    isShown: (id) => shownParent.has(id),
+    isShown: (id) => shownParent.has(wellFormed(id)),
     destroy: () => {
       entries.unobserveDeep(entriesObserver);
       textsMap.unobserveDeep(textsObserver);
