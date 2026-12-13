@@ -203,6 +203,44 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** Type and attrs of a shown block, as the editor's Doc has them. */
   const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
 
+  /**
+   * Whether a shown block's entry has no stored type and the editor shows it with none: the
+   * binding never saw its type, because a peer's type for it is still waiting for an earlier update.
+   */
+  const isTypeUnseen = (id: BlockId): boolean => entries.get(id)?.has(field.type) === false && typeAndAttrsOf(id).type === "";
+
+  /** Split-off blocks stored with no type, by the block they were split from (see split_block). */
+  const awaitingType = new Map<BlockId, { source: BlockId; attrs: Attrs | undefined }>();
+
+  /**
+   * Gives each split-off block waiting for a type the type and attrs its original has now stored,
+   * and returns the `set_block` that brings the editor in step. A block whose type came from
+   * somewhere else (a peer's or a local change) or that is gone stops waiting.
+   */
+  const settleAwaitingTypes = (): Operation[] => {
+    const ops: Operation[] = [];
+    for (const [id, { source, attrs }] of [...awaitingType]) {
+      const entry = entries.get(id);
+      const from = entries.get(source);
+      if (entry === undefined || from === undefined || entry.has(field.type)) {
+        awaitingType.delete(id);
+        continue;
+      }
+      if (!from.has(field.type) || !shownParent.has(id)) continue;
+      awaitingType.delete(id);
+      const type = readType(from);
+      const nextAttrs = attrs !== undefined ? attrs : readAttrs(from);
+      const before = typeAndAttrsOf(id);
+      ydoc.transact((transaction) => {
+        ownTransactions.add(transaction);
+        writeTypeAndAttrs(entry, type, nextAttrs);
+      }, null);
+      typesAndAttrs.set(id, { type, attrs: nonEmpty(nextAttrs) });
+      ops.push({ type: "set_block", blockId: id, blockType: type, attrs: nextAttrs ?? {}, previous: { blockType: before.type, ...attrsField(before.attrs) } });
+    }
+    return ops;
+  };
+
   /** Whether the schema lets a block of `parentType` (null: the top level) hold a `childType`. Types it doesn't know hold and go anywhere. */
   const allowsChild = (parentType: string | null, childType: string): boolean => {
     const blocks = options.schema?.blocks;
@@ -476,13 +514,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
 
   /** Writes a block's entry, and its children. A text block's segment must already exist at `textPlace`. */
-  const writeEntry = (block: Block, parent: BlockId | null, order: string, textPlace: TextPlace | undefined): void => {
+  const writeEntry = (block: Block, parent: BlockId | null, order: string, textPlace: TextPlace | undefined, storesType = true): void => {
     if (entries.has(block.id)) {
       if (shownParent.has(block.id)) throw new Error(`sync: block id "${block.id}" is already in the document`);
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
     }
-    entries.set(block.id, createEntry(block, parent, order, textPlace));
+    entries.set(block.id, createEntry(block, parent, order, textPlace, storesType));
     setStored(block.id, { parent, order });
     typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
     if (textPlace !== undefined) places.set(block.id, textPlace);
@@ -664,7 +702,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const current = typeAndAttrsOf(op.blockId);
         const type = op.blockType ?? current.type;
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
-        writeTypeAndAttrs(entry, type, attrs);
+        // The type shown for it was never stored (see isTypeUnseen): writing it would
+        // outrank the peer's type that is still on its way.
+        if (op.blockType === undefined && isTypeUnseen(op.blockId)) entry.set(field.attrs, { ...(attrs ?? {}) });
+        else writeTypeAndAttrs(entry, type, attrs);
         typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
         return;
       }
@@ -702,7 +743,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           ...attrsField(op.newBlockAttrs !== undefined ? op.newBlockAttrs : current.attrs),
           content: [],
         };
-        writeEntry(newBlock, parent, order, textPlace);
+        // If the original's type was never stored, the copy would store the empty type for good.
+        // The split-off block stores none instead, and takes the original's type when it lands.
+        const copiesUnseenType = op.newBlockType === undefined && isTypeUnseen(op.blockId);
+        writeEntry(newBlock, parent, order, textPlace, !copiesUnseenType);
+        if (copiesUnseenType) awaitingType.set(op.newBlockId, { source: op.blockId, attrs: op.newBlockAttrs });
         return;
       }
       case "merge_block": {
@@ -791,6 +836,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         }
       }
     }
+    ops.push(...settleAwaitingTypes());
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
   };
 

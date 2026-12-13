@@ -153,6 +153,10 @@ gets `set_block` plus a full text replace for that block.
   fit anywhere). When it stops fitting, for example because the parent's new type landed first
   (a `bullet_list` retyped to `task_list` while its item's new `task_item` type still waits), the
   block shows as stored, with no type, as `readDoc` reads it, until its type arrives.
+  A block whose type the binding never saw shows with no type. A local split of it stores no
+  `type` or `attrs` on the split-off block (the editor shows it the same), and a local attrs-only
+  `set_block` on it stores only `attrs`, so the peer's type still wins. When the original's type
+  lands, the binding writes the split-off block the same type and attrs and tells the editor.
 
 ## Known limits of this layout
 
