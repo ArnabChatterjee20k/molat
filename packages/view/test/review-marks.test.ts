@@ -40,7 +40,9 @@ describe("comment mark", () => {
   });
 
   it("leaves a thread id that is not a valid id off the element", () => {
-    const { el } = mount(docOf(para([{ text: "x", marks: [{ type: "comment", attrs: { thread: '"><script>' } }] }])));
+    // The engine refuses such a mark, but a view can be handed blocks from anywhere.
+    const el = document.createElement("div");
+    renderReadOnly(el).update(docOf(para([{ text: "x", marks: [{ type: "comment", attrs: { thread: '"><script>' } }] }])).blocks);
     const span = el.querySelector('[data-mark="comment"]')!;
     expect(span.hasAttribute("data-comment-thread")).toBe(false);
     expect(el.querySelector("script")).toBeNull();
@@ -91,7 +93,8 @@ describe("suggestion marks", () => {
 
   it("describes a mark with a malformed author without failing", () => {
     const bad: Mark = { type: "insertion", attrs: { suggestion: "s1", author: "nobody" } };
-    const { el } = mount(docOf(para([{ text: "new", marks: [bad] }])));
+    const el = document.createElement("div");
+    renderReadOnly(el).update(docOf(para([{ text: "new", marks: [bad] }])).blocks);
     expect(el.querySelector("ins")!.getAttribute("aria-description")).toBe("Suggested insertion by unknown author");
   });
 
