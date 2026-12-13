@@ -580,6 +580,62 @@ describe("<molat-slash-menu> asking for a URL", () => {
     await settle();
     expect(editor.doc.blocks[1]!.attrs).toEqual({ url: "https://youtu.be/abc" });
   });
+
+  /** A bookmark whose command takes any url, so only the menu stands between a refused address and the doc. */
+  async function mountLenientBookmark() {
+    const received: unknown[] = [];
+    const lenient = defineBlock({
+      type: "bookmark",
+      spec: { kind: "atom", attrs: { url: { default: "", validate: (value) => typeof value === "string" && value.length <= 200 } } },
+      menu: { label: "Bookmark", command: "insertBookmark", input: { name: "url", label: "Paste a link" } },
+      commands: {
+        insertBookmark: (context, args) => {
+          received.push(args.url);
+          if (context.selection.kind !== "text") return fail("command_not_applicable", "insertBookmark needs a caret.");
+          const place = findPlace(context.doc, context.selection.head.blockId)!;
+          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "bookmark", attrs: { url: String(args.url) } } }] });
+        },
+      },
+    });
+    const editor = createEditor({ blocks: [lenient], doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] } });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, editor);
+    const element = root.querySelector("molat-slash-menu")!;
+    element.blocks = [lenient];
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+    for (const char of "/book") {
+      editor.run("insertText", { text: char });
+      await settle();
+    }
+    expect(menu.api.choose("block:bookmark")).toBe(true);
+    await settle();
+    const content = document.querySelector(".molat-slash-prompt-content") as HTMLElement;
+    const input = content.querySelector("input")!;
+    const error = content.querySelector(".molat-prompt-error") as HTMLElement;
+    const submit = async (value: string) => {
+      input.value = value;
+      content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+    };
+    return { editor, element, input, error, received, submit };
+  }
+
+  test.each(["javascript:alert(1)", "javascript&#58;alert(1)", "ftp://example.com/file", "/&#47;example.com"])("a refused address %j shows the field's error and runs no command", async (typed) => {
+    const { editor, element, input, error, received, submit } = await mountLenientBookmark();
+    await submit(typed);
+    expect(received).toEqual([]);
+    expect(editor.doc.blocks).toHaveLength(1);
+    expect(element.isAsking).toBe(true);
+    expect(error.hidden).toBe(false);
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  test("a protocol-relative address gets https:", async () => {
+    const { editor, received, submit } = await mountLenientBookmark();
+    await submit("//example.com/a");
+    expect(received).toEqual(["https://example.com/a"]);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ url: "https://example.com/a" });
+  });
 });
 
 describe("<molat-slash-menu> Divider and Image, with the engine", () => {

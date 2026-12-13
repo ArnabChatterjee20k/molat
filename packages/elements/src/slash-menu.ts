@@ -221,7 +221,12 @@ export class MolatSlashMenu extends EditorElement {
     if (!controller || !choice?.input) return;
     const typed = this.#prompt.input.value.trim();
     // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? (normalizeHref(typed) ?? typed) : typed;
+    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? normalizeHref(typed) : typed;
+    // An address the link rules refuse never reaches the command, which may not check it again.
+    if (value === null) {
+      this.#showError(messages.invalid);
+      return;
+    }
     if (value !== "") {
       const args = argsWith(choice, value);
       if (!args) {

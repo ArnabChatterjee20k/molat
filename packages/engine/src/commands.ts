@@ -491,14 +491,19 @@ function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
   const first = roots.reduce((a, b) => (compareBlocks(view(d), a, b) <= 0 ? a : b));
   const firstType = block(d, first).type;
   if (isTableStructureType(firstType) && firstType !== "table") {
-    // Cells, rows and columns can't hold a new paragraph: they are cleared, and the caret goes in the first cleared cell.
+    // Cells, rows, columns and captions can't hold a new paragraph: they are cleared, never removed.
+    // The caret goes in the first selected block, in document order, that can hold one: a caption
+    // (it comes first in its table), else the first cleared cell (for a row, its first cell).
     const ordered = [...roots].sort((a, b) => compareBlocks(view(d), a, b));
-    removeBlocks(d, roots);
+    const captions = ordered.filter((id) => block(d, id).type === "table_caption");
+    for (const id of captions) clearRegion(d, id);
+    const others = ordered.filter((id) => !captions.includes(id));
+    if (others.length > 0) removeBlocks(d, others);
     for (const id of ordered) {
-      if (!blockOf(view(d), id)) continue; // a caption or an other block removed with the selection
+      if (!blockOf(view(d), id)) continue; // removed along with the selection
       const type = block(d, id).type;
       const cell = isTableCellType(type) ? block(d, id) : type === "table_row" ? block(d, id).children!.find((child) => isTableCellType(child.type)) : undefined;
-      const text = cell ? (cell.content ? cell : firstTextIn(cell)) : undefined;
+      const text = type === "table_caption" ? block(d, id) : cell ? (cell.content ? cell : firstTextIn(cell)) : undefined;
       if (text) return setCaret(d, { blockId: text.id, offset: 0 });
     }
     return;
