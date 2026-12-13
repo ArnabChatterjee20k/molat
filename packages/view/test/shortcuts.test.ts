@@ -120,6 +120,34 @@ describe("letter shortcuts across layouts", () => {
     expect(keyNameOf(new KeyboardEvent("keydown", { key: "\u093e", code: "KeyE", ctrlKey: true }), false)).toBe("Mod-e");
   });
 
+  it("Arabic: the key at B gives two letters (لا), and Ctrl with it is still bold", () => {
+    const { el, editor } = mount();
+    selectAll(editor);
+    expect(pressLetter(el, "\u0644\u0627", "KeyB").defaultPrevented).toBe(true);
+    expect(isBold(editor)).toBe(true);
+  });
+
+  it.each([
+    ["BÉPO", "à", "KeyZ", "Mod-à"],
+    ["BÉPO", "é", "KeyW", "Mod-é"],
+    ["Neo2", "ü", "KeyZ", "Mod-ü"],
+    ["Turkish F", "ç", "KeyB", "Mod-ç"],
+    ["Turkish F", "ğ", "KeyE", "Mod-ğ"],
+    ["Turkish Q", "ı", "KeyI", "Mod-ı"],
+  ])("%s: Ctrl with the accented Latin letter %s (at %s) keeps its label, so no shortcut at that position fires", (_layout, key, code, name) => {
+    expect(keyNameOf(new KeyboardEvent("keydown", { key, code, ctrlKey: true }), false)).toBe(name);
+  });
+
+  it("BÉPO and Turkish F: Ctrl+à doesn't undo and Ctrl+ç doesn't make bold, though they sit at QWERTY's Z and B", () => {
+    const { el, editor } = mount();
+    selectAll(editor);
+    expect(pressLetter(el, "ç", "KeyB").defaultPrevented).toBe(false);
+    expect(isBold(editor)).toBe(false);
+    editor.run("toggleMark", { type: "bold" });
+    expect(pressLetter(el, "à", "KeyZ").defaultPrevented).toBe(false);
+    expect(isBold(editor)).toBe(true);
+  });
+
   it("falls back to position only for letters of another script, with Ctrl or Cmd", () => {
     // French AZERTY: the key at QWERTY's M gives a comma, so Ctrl+, stays Ctrl+, not Mod+M.
     expect(keyNameOf(new KeyboardEvent("keydown", { key: ",", code: "KeyM", ctrlKey: true }), false)).toBe("Mod-,");
