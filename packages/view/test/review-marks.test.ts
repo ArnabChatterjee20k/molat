@@ -2,6 +2,7 @@
 import { createEditor } from "@molat/engine";
 import type { Actor, Block, Doc, Mark, Point, Selection } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
+import { contrast, darkSurface, over, parsePaint, resolveLightDark, reviewStacks, white } from "../../../test-support/contrast.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { mountView, renderReadOnly, type EditorView } from "../src/index.ts";
 
@@ -74,6 +75,7 @@ describe("comment mark", () => {
     const { el } = mount(docOf(para([{ text: "see " }, { text: "this", marks: [comment("th-9")] }, { text: " now" }])));
     const span = el.querySelector('[data-block-id="p"] span[data-mark="comment"]')!;
     expect(span.getAttribute("data-comment-thread")).toBe("th-9");
+    expect(span.getAttribute("aria-description")).toBe("Commented text");
     expect(span.textContent).toBe("this");
     expect(el.querySelector('[data-block-id="p"]')!.textContent).toBe("see this now");
   });
@@ -226,13 +228,21 @@ describe("styling", () => {
     expect(css).not.toMatch(/transition|animation/);
   });
 
-  it("falls back to readable colours on a dark page when the elements stylesheet is absent", () => {
+  it("keeps its fallback colours readable on a light page and on a dark page, whatever the operating system prefers", () => {
     mount(docOf(para([{ text: "x" }])));
     const css = document.getElementById("molat-view-styles")!.textContent!;
-    expect(css).toMatch(/@media \(prefers-color-scheme: dark\) \{[^@]*--molat-view-insertion-color: #[0-9a-f]{6}/);
-    expect(css).toMatch(/var\(--molat-insertion-color, var\(--molat-view-insertion-color\)\)/);
-    expect(css).toMatch(/var\(--molat-deletion-color, var\(--molat-view-deletion-color\)\)/);
+    // The scheme comes from the host page (color-scheme), so a light-only page on a dark system stays light.
+    expect(css).not.toMatch(/prefers-color-scheme/);
+    const value = (name: string) => new RegExp(`--molat-view-${name}:\\s*(light-dark\\([^;]+\\));`).exec(css)![1]!;
     expect(css).not.toMatch(/var\(--molat-(insertion|deletion)-color, #/);
+    for (const [scheme, page] of [["light", white], ["dark", darkSurface]] as const) {
+      const paint = (name: string) => parsePaint(resolveLightDark(value(name), scheme));
+      for (const { layers, text } of reviewStacks()) {
+        let background = page;
+        for (const layer of layers) background = over(paint(layer === "comment" ? "comment-background" : `${layer}-background`), background);
+        expect(contrast(paint(`${text}-color`).color, background), `${scheme} ${layers.join(" > ")}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 });
 

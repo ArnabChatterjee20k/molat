@@ -1,6 +1,7 @@
 // Checks the default stylesheet against the design rules in AGENTS.md.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
+import { contrast, darkSurface, over, parsePaint, resolveLightDark, reviewStacks, white } from "../../../test-support/contrast.ts";
 
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -116,39 +117,23 @@ describe("styles.css", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transform:\s*none/);
   });
 
-  test("review mark text keeps 4.5:1 contrast on the surface, alone and under a comment highlight, in light and dark", () => {
-    type Color = [number, number, number];
-    const parse = (value: string): { color: Color; alpha: number } => {
-      const hex = /^#([0-9a-f]{6})$/.exec(value);
-      if (hex) return { color: [0, 2, 4].map((i) => parseInt(hex[1]!.slice(i, i + 2), 16)) as Color, alpha: 1 };
-      const rgb = /^rgb\((\d+) (\d+) (\d+)(?: \/ ([\d.]+))?\)$/.exec(value)!;
-      return { color: [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])], alpha: rgb[4] === undefined ? 1 : Number(rgb[4]) };
-    };
-    const over = (top: string, below: Color): Color => {
-      const { color, alpha } = parse(top);
-      return [0, 1, 2].map((i) => color[i]! * alpha + below[i]! * (1 - alpha)) as Color;
-    };
-    const luminance = (rgb: Color) => {
-      const [r, g, b] = rgb.map((v) => {
-        const channel = v / 255;
-        return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-    };
-    const contrast = (a: Color, b: Color) => {
-      const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-      return (hi! + 0.05) / (lo! + 0.05);
-    };
-    const roots = rules().filter(({ selector }) => selector.endsWith(":root"));
-    for (const [theme, body] of [["light", roots[0]!.body], ["dark", roots[1]!.body]] as const) {
-      const token = (name: string) => new RegExp(`${name}:\\s*([^;]+);`).exec(body)![1]!.trim();
-      const surface = parse(token("--molat-surface")).color;
-      const underComment = over(token("--molat-comment-background"), surface);
-      for (const kind of ["insertion", "deletion"]) {
-        const text = token(`--molat-${kind}-color`);
-        const tint = token(`--molat-${kind}-background`);
-        expect(contrast(parse(text).color, over(tint, surface)), `${theme} ${kind}`).toBeGreaterThanOrEqual(4.5);
-        expect(contrast(parse(text).color, over(tint, underComment)), `${theme} ${kind} in a comment`).toBeGreaterThanOrEqual(4.5);
+  test("review mark colours follow the page's colour scheme, not the operating system's", () => {
+    for (const name of ["comment-background", "insertion-color", "insertion-background", "deletion-color", "deletion-background"]) {
+      expect(css, name).toMatch(new RegExp(`--molat-${name}:\\s*light-dark\\(`));
+    }
+    const media = /@media \(prefers-color-scheme: dark\) \{([^@]*?\n  \})\n\}/.exec(css)?.[1] ?? "";
+    expect(media).not.toMatch(/--molat-(comment|insertion|deletion)-/);
+  });
+
+  test("review mark text keeps 4.5:1 contrast in every stack of highlights, on a light and on a dark page", () => {
+    const body = rules().find(({ selector }) => selector.endsWith(":root"))!.body;
+    const token = (name: string, scheme: "light" | "dark") => parsePaint(resolveLightDark(new RegExp(`--molat-${name}:\\s*([^;]+);`).exec(body)![1]!, scheme));
+    for (const [scheme, page] of [["light", white], ["dark", darkSurface]] as const) {
+      for (const { layers, text } of reviewStacks()) {
+        let background = page;
+        for (const layer of layers) background = over(token(layer === "comment" ? "comment-background" : `${layer}-background`, scheme), background);
+        const ratio = contrast(token(`${text}-color`, scheme).color, background);
+        expect(ratio, `${scheme} ${layers.join(" > ")}`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
