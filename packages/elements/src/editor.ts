@@ -2,6 +2,8 @@ import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, 
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
+import { trackInput } from "./input-modality.ts";
+import { listenForLinkShortcut } from "./link-shortcut.ts";
 
 // On the server there is no HTMLElement; the class still loads and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -291,6 +293,7 @@ export class MolatEditor extends ElementBase {
   }
 
   connectedCallback(): void {
+    trackInput();
     adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "schema", "doc", "value", "controller"]);
     if (!this.#hasConnected) {
       // The schema is in now, whatever order a framework set things in: load the last doc or value.
@@ -434,6 +437,7 @@ export class MolatEditor extends ElementBase {
     this.#view = mountView(surface, controller, options);
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
+    listenForLinkShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }
