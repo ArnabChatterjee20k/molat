@@ -798,8 +798,8 @@ describe("Room", () => {
     writes[0]?.settle(true);
   });
 
-  it("keeps an update Yjs can't integrate yet unconfirmed until its missing part arrives and both are stored", async () => {
-    const { store, writes } = gatedStore();
+  it("stores an update Yjs can't integrate yet, and confirms it only once it is stored", async () => {
+    const { store, durable, writes } = gatedStore();
     const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, createMetrics());
     const editor = Object.assign(fakePeer("edit"), { wantsSavedCount: true });
     room.join(editor);
@@ -810,23 +810,23 @@ describe("Room", () => {
     const afterFirst = Y.encodeStateVector(local);
     local.getText("body").insert(3, " two");
     const second = Y.encodeStateAsUpdate(local, afterFirst);
-    // The second update starts after clocks the room doesn't have: Yjs keeps it aside, and nothing is queued for storage.
+    // The second update starts after clocks the room doesn't have: Yjs keeps it aside and fires no update event.
     room.receive(editor, updateMessage(second));
     room.receive(editor, stepOneMessage());
-    await tick();
-    await tick();
     expect(room.doc.getText("body").toString()).toBe("");
-    expect(writes).toHaveLength(0);
-    expect(received(editor, joined)).toEqual([]);
-    // The missing part arrives: both integrate, are stored, and only then are confirmed.
-    room.receive(editor, updateMessage(first));
-    await tick();
-    expect(room.doc.getText("body").toString()).toBe("one two");
-    expect(received(editor, joined)).toEqual([]);
     await waitFor(() => writes.length === 1);
+    // It is being written, so it isn't confirmed yet.
+    expect(received(editor, joined)).toEqual([]);
     writes[0]!.settle(true);
-    await waitFor(() => received(editor, joined).includes("saved 2") && received(editor, joined).includes("sync 1"));
-    expect(received(editor, joined).filter((type) => type.startsWith("saved"))).toEqual(["saved 2"]);
+    await waitFor(() => received(editor, joined).includes("saved 1") && received(editor, joined).includes("sync 1"));
+    // What was stored replays to the whole document once the missing part is stored too.
+    room.receive(editor, updateMessage(first));
+    await waitFor(() => writes.length === 2);
+    writes[1]!.settle(true);
+    await waitFor(() => durable.documents.get("doc")?.updates.length === 2);
+    const replica = new Y.Doc();
+    for (const update of (await durable.load("doc")).updates) Y.applyUpdate(replica, update);
+    expect(replica.getText("body").toString()).toBe("one two");
   });
 
   it("does not send a saved count for a corrupt update before closing the connection", async () => {

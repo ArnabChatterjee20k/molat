@@ -89,13 +89,8 @@ export interface Peer {
 
 /** What durability a room owes one peer: a held sync request, and the saved counts it asked for. */
 interface PeerProgress {
-  /**
-   * The room's update sequence number once this peer's latest update message was applied; infinite while Yjs keeps
-   * content from this peer aside (`isWaitingOnMissingContent`), so nothing is confirmed until that content is stored.
-   */
+  /** The room's update sequence number once this peer's latest update message was applied. */
   lastSeq: number;
-  /** True while the peer sent an update that depends on content the room doesn't have yet. */
-  isWaitingOnMissingContent: boolean;
   /** Sync update messages received from this peer. */
   received: number;
   /** The last count sent in a `saved` message. */
@@ -253,7 +248,7 @@ export class Room {
   join(peer: Peer): void {
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     this.peers.set(peer, new Set());
-    this.progress.set(peer, { lastSeq: 0, isWaitingOnMissingContent: false, received: 0, savedCount: 0, counts: [] });
+    this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, counts: [] });
     const sync = encoding.createEncoder();
     encoding.writeVarUint(sync, messageType.sync);
     syncProtocol.writeSyncStep1(sync, this.doc);
@@ -397,14 +392,11 @@ export class Room {
     // A message that was refused or threw is not counted: only a message the room applied can be confirmed.
     if (!this.peers.has(peer)) return;
     progress.received += 1;
-    // Yjs keeps an update with a gap or a missing dependency aside; it fires no update event and is never stored
-    // until the missing content arrives, so this peer's confirmations wait for that.
-    // A message that left more aside than there was marks its sender; an unrelated message doesn't.
-    if (store.pendingStructs !== null || store.pendingDs !== null) {
-      if (pendingBytes(store) > pendingBefore) progress.isWaitingOnMissingContent = true;
-    }
-    this.releasePeersWaitingOnMissingContent();
-    progress.lastSeq = progress.isWaitingOnMissingContent ? Number.POSITIVE_INFINITY : this.updateSeq;
+    // Yjs keeps an update with a gap or a missing dependency aside and fires no update event for it, so nothing would
+    // store it. Queue the message itself: it is replayed in order when the room loads, and until it is stored this
+    // peer's confirmations wait like for any other update. A message that changes what is kept aside is such a message.
+    if ((store.pendingStructs !== null || store.pendingDs !== null) && pendingBytes(store) !== pendingBefore) this.queueForStorage(update);
+    progress.lastSeq = this.updateSeq;
     if (peer.wantsSavedCount) {
       const last = progress.counts.at(-1);
       // Messages that changed nothing new share an entry, which keeps the list as short as the unsaved updates.
@@ -412,21 +404,6 @@ export class Room {
         last.seq = progress.lastSeq;
         last.count = progress.received;
       } else progress.counts.push({ seq: progress.lastSeq, count: progress.received });
-      if (progress.lastSeq <= this.savedSeq) this.release(peer, progress);
-      else this.requestFlush();
-    }
-  }
-
-  /** Once Yjs has integrated everything it kept aside, the peers that sent it wait for the store like any other. */
-  private releasePeersWaitingOnMissingContent(): void {
-    if (this.doc.store.pendingStructs !== null || this.doc.store.pendingDs !== null) return;
-    for (const [peer, progress] of this.progress) {
-      if (!progress.isWaitingOnMissingContent) continue;
-      progress.isWaitingOnMissingContent = false;
-      // The content that was kept aside has integrated by now, so every update up to the latest covers it.
-      if (progress.lastSeq === Number.POSITIVE_INFINITY) progress.lastSeq = this.updateSeq;
-      if (progress.held && progress.held.seq === Number.POSITIVE_INFINITY) progress.held.seq = this.updateSeq;
-      for (const entry of progress.counts) if (entry.seq === Number.POSITIVE_INFINITY) entry.seq = this.updateSeq;
       if (progress.lastSeq <= this.savedSeq) this.release(peer, progress);
       else this.requestFlush();
     }
@@ -753,6 +730,11 @@ export class Room {
     if (origin === fromStore) return;
     this.metrics.updatesReceived += 1;
     this.metrics.updateBytesReceived += update.byteLength;
+    this.queueForStorage(update);
+  }
+
+  /** Numbers an update and queues it for the next write. */
+  private queueForStorage(update: Uint8Array): void {
     this.updateSeq += 1;
     this.pendingUpdates.push({ update, seq: this.updateSeq });
     this.scheduleFlush();
