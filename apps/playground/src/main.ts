@@ -77,11 +77,11 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   element.viewOptions = { actor, input };
   element.controller = editor;
   const pane = element.closest(".pane")!;
+  // The slash menu removes the typed "/query" itself, as this pane's person.
+  pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.actor = actor;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover")) {
     control.controller = editor;
   }
-  // The slash menu removes the typed "/query" itself, as this pane's person.
-  pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.actor = actor;
   return editor;
 }
 
