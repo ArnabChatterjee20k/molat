@@ -202,7 +202,7 @@ export function readPeerAttrs(value: unknown): Attrs | undefined {
   return count > 0 ? (attrs as Attrs) : undefined;
 }
 
-/** Options for `isSafePeerUpdate`. */
+/** Options for `isSafePeerUpdate` and `classifyPeerUpdate`. */
 export interface PeerUpdateCheck {
   /**
    * The document the update will be applied to. With it, the update is also refused when it would
@@ -213,25 +213,17 @@ export interface PeerUpdateCheck {
   readonly doc?: Y.Doc;
   /** Largest update accepted, in bytes. Defaults to `jsonLimits.maxUpdateBytes`. */
   readonly maxBytes?: number;
-  /**
-   * With `doc`: how many bytes of structs and deletes waiting for state the document lacks may be held
-   * at once, counting what `doc` already holds and this update. An update that leaves structs pending
-   * is accepted while the total stays within it; Yjs keeps them until what they build on arrives.
-   * Defaults to 0: such an update is refused. Updates that leave nothing pending never count against it.
-   * A delete range for clocks that haven't arrived is held only while it ends within this many clocks
-   * above what is known for that client, so it can't reach what the client writes later.
-   * Placement under a root can't be checked for a type whose neighbour hasn't arrived: it is accepted
-   * unchecked, so it is the cap that bounds what could sit unchecked. A type with an ID as its parent
-   * is always nested inside another type and is refused, whether or not that parent has arrived.
-   * The held bytes are Yjs's own (V2) encoding, so this is a bound up to a constant factor of the V1 size.
-   */
-  readonly maxPendingBytes?: number;
 }
 
-/** The bytes Yjs holds for `doc` while it waits for the state they build on. Zero when nothing waits. */
-export function pendingBytesOf(doc: Y.Doc): number {
-  return (doc.store.pendingStructs?.update.byteLength ?? 0) + (doc.store.pendingDs?.byteLength ?? 0);
-}
+/**
+ * What a relay does with an update, given the document it would be applied to:
+ * - `apply`: it passes `isSafePeerUpdate`, so Yjs integrates all of it at once;
+ * - `wait`: it can't be applied yet, and the only reasons are dependencies the document lacks (see
+ *   `classifyPeerUpdate`); keep its bytes outside the document and classify them again after the
+ *   document changes;
+ * - `refuse`: it is unsafe on its own, or can never become safe.
+ */
+export type PeerUpdateVerdict = "apply" | "wait" | "refuse";
 
 /**
  * Whether a Yjs (v1) update from a peer is one this package can read and Yjs can handle without a
@@ -249,47 +241,56 @@ export function pendingBytesOf(doc: Y.Doc): number {
  *   the document's state for that client, or an origin, right origin or parent that resolves
  *   neither in the document nor to a struct of the same update that is integrated before it.
  *   Yjs would park such structs and later merge them with whatever fills the gap, so what was
- *   checked here is not what ends up in the document. A refused sender resyncs (sync step 1 and 2)
- *   and sends again. With `maxPendingBytes`, such an update is accepted instead while the bytes
- *   waiting in `doc` plus this update stay within it (see `PeerUpdateCheck`);
+ *   checked here is not what ends up in the document. `classifyPeerUpdate` tells such an update
+ *   from an unsafe one, so a relay can keep it aside until what it builds on arrives;
  * - a delete range of length zero (Yjs throws while applying it, and never writes one);
  * - with `doc`, a delete range that ends above both the document's state for that client and the
  *   end of that client's block in the update: Yjs would keep it as a pending delete set that never
  *   clears, is re-read on every later update, is copied into every state encoding, and deletes
- *   what that client writes later. With `maxPendingBytes` it is accepted instead, counted against that
- *   limit like waiting structs and only while it ends within that many clocks above the known ones,
- *   because the insert it deletes from may simply still be on the way;
+ *   what that client writes later;
  * - subdocuments, which the binding never writes.
  *
  * The answer holds only for the document state it was checked against: check and apply in the
  * same synchronous step, and check again after any other update has been applied.
  */
 export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}): boolean {
-  if (update.byteLength > (check.maxBytes ?? jsonLimits.maxUpdateBytes)) return false;
+  return classify(update, check) === "apply";
+}
+
+/**
+ * Sorts an update into `apply`, `wait` or `refuse` for `check.doc`. `apply` is exactly what
+ * `isSafePeerUpdate` accepts. `wait` means every check that can be made without the missing state
+ * passes (size, decoding, structure, JSON limits, nested types, empty ranges), and the update
+ * fails only because it would leave structs pending or deletes clocks the document does not hold
+ * yet. A delete range counts as known only up to the document's state for its client, and up to
+ * the end of that client's block in the update only when the whole update integrates at once, so a
+ * struct that itself waits (say, at clock 2^40) never makes a range known. A Y type that a missing
+ * neighbour would place waits too, and is placed (or refused) when classified again. Anything else
+ * is `refuse`, including a dependency cycle and a struct Yjs would never integrate (a skip).
+ * Linear in the update's size.
+ */
+export function classifyPeerUpdate(update: Uint8Array, check: PeerUpdateCheck & { readonly doc: Y.Doc }): PeerUpdateVerdict {
+  return classify(update, check);
+}
+
+function classify(update: Uint8Array, check: PeerUpdateCheck): PeerUpdateVerdict {
+  if (update.byteLength > (check.maxBytes ?? jsonLimits.maxUpdateBytes)) return "refuse";
   let structs: ReturnType<typeof Y.decodeUpdate>["structs"];
   let deletes: ReturnType<typeof Y.decodeUpdate>["ds"];
   try {
     ({ structs, ds: deletes } = Y.decodeUpdate(update));
   } catch {
-    return false;
+    return "refuse";
   }
   const byClient = structsByClient(structs);
-  if (byClient === undefined) return false;
-  if (hasEmptyDeleteRange(deletes)) return false;
-  let isWaitingOnStructs = false;
-  if (check.doc !== undefined) {
-    // Structs or deletes for clocks the document doesn't hold yet (what they build on is still on the way)
-    // wait: Yjs keeps them pending until those clocks arrive. Held only while the bytes stay within
-    // `maxPendingBytes`, and a delete only while its clocks stay within that many above the known ones.
-    isWaitingOnStructs = !isFullyIntegrable(structs, byClient, check.doc);
-    const deleteReach = reachOfDeletes(deletes, byClient, check.doc);
-    const maxPending = check.maxPendingBytes ?? 0;
-    if (isWaitingOnStructs || deleteReach > 0) {
-      if (pendingBytesOf(check.doc) + update.byteLength > maxPending) return false;
-      if (deleteReach > maxPending) return false;
-    }
-  }
-  const isUnderRoot = rootPlacement(byClient, check.doc, isWaitingOnStructs);
+  if (byClient === undefined) return "refuse";
+  if (hasEmptyDeleteRange(deletes)) return "refuse";
+  const { doc } = check;
+  const integration = doc === undefined ? "ok" : integrationOf(structs, byClient, doc);
+  if (integration === "never") return "refuse";
+  let isWaiting = integration === "waits";
+  if (doc !== undefined && !deletesKnownClocks(deletes, byClient, doc, integration === "ok")) isWaiting = true;
+  const placement = rootPlacement(byClient, doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
   // an atom embed `{ type, attrs }` adds two levels and three values.
   const maxDepth = jsonLimits.depth + 2;
@@ -297,9 +298,15 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     if (!(struct instanceof Y.Item)) continue;
     const content: unknown = struct.content;
     // The binding never writes subdocuments, and their options are JSON too.
-    if (content instanceof Y.ContentDoc) return false;
+    if (content instanceof Y.ContentDoc) return "refuse";
     if (content instanceof Y.ContentType) {
-      if (!isUnderRoot(struct)) return false;
+      const place = placement(struct);
+      if (place === "nested") return "refuse";
+      // A neighbour that is in neither the document nor the update: the type is placed once it arrives.
+      if (place === "unknown") {
+        if (integration === "ok") return "refuse";
+        isWaiting = true;
+      }
       continue;
     }
     const values =
@@ -310,9 +317,9 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     // Block attrs live in a Y.Map, whose values keep undefined; readers leave those keys out.
     // Other Y.Map fields (type, order, ...) are read only as strings, so the same rule is harmless there.
     const isAttrs = content instanceof Y.ContentAny;
-    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth, isAttrs)) return false;
+    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth, isAttrs)) return "refuse";
   }
-  return true;
+  return isWaiting ? "wait" : "apply";
 }
 
 type Struct = ReturnType<typeof Y.decodeUpdate>["structs"][number];
@@ -358,42 +365,47 @@ function hasEmptyDeleteRange(deletes: ReturnType<typeof Y.decodeUpdate>["ds"]): 
 }
 
 /**
- * How far the update's delete ranges reach above the clocks that exist once the update is applied: for
- * each range, its end minus the larger of the document's state for that client and the end of that
- * client's block in the update; the most over all ranges, and 0 when every range is for known clocks.
- * Linear in the number of ranges.
+ * Whether every delete range of the update is for clocks that exist once the update is applied:
+ * at or below the document's state for that client, or, when the whole update integrates at once
+ * (`countsUpdate`), the larger of that and the end of that client's block in the update. When the
+ * update waits, its block is not counted: it may start far above anything the document holds, and
+ * Yjs would keep the range as pending and delete what that client writes later. Linear in the
+ * number of ranges.
  */
-function reachOfDeletes(
+function deletesKnownClocks(
   deletes: ReturnType<typeof Y.decodeUpdate>["ds"],
   byClient: ReadonlyMap<number, readonly Struct[]>,
   doc: Y.Doc,
-): number {
-  let reach = 0;
+  countsUpdate: boolean,
+): boolean {
   for (const [client, ranges] of deletes.clients) {
-    const list = byClient.get(client);
+    const list = countsUpdate ? byClient.get(client) : undefined;
     const last = list?.[list.length - 1];
     const known = Math.max(Y.getState(doc.store, client), last === undefined ? 0 : last.id.clock + last.length);
-    for (const range of ranges) reach = Math.max(reach, range.clock + range.len - known);
+    for (const range of ranges) if (range.clock + range.len > known) return false;
   }
-  return reach;
+  return true;
 }
 
 /**
- * Whether Yjs would integrate every struct of the update when applying it to `doc`, leaving none
- * pending: each client's block starts at or below the document's state for that client, each
- * struct's dependencies are in the document or in the update, and none of them wait on each other
- * in a circle. Skip structs (a gap Yjs was told about) are refused. Each struct and dependency is
- * visited once, so the work is linear in the update.
+ * How Yjs would integrate the update into `doc`: `ok` when every struct integrates at once, leaving
+ * none pending (each client's block starts at or below the document's state for that client, each
+ * struct's dependencies are in the document or in the update, and none wait on each other in a
+ * circle); `waits` when it would leave some pending because a block starts above the state or a
+ * dependency is missing; `never` for what no later state can integrate: a circle, and a skip (a
+ * gap the sender announced). Each struct and dependency is visited once, so the work is linear in
+ * the update.
  */
-function isFullyIntegrable(structs: readonly Struct[], byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc): boolean {
+function integrationOf(structs: readonly Struct[], byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc): "ok" | "waits" | "never" {
+  let waits = false;
   const previous = new Map<Struct, Struct>();
   for (const [client, list] of byClient) {
-    if (list[0]!.id.clock > Y.getState(doc.store, client)) return false;
+    if (list[0]!.id.clock > Y.getState(doc.store, client)) waits = true;
     for (let i = 1; i < list.length; i++) previous.set(list[i]!, list[i - 1]!);
   }
   // 1: being visited, 2: done. A struct met again while visiting is part of a circle.
   const progress = new Map<Struct, 1 | 2>();
-  const waitsFor = (struct: Struct): Struct[] | undefined => {
+  const needsOf = (struct: Struct): Struct[] | undefined => {
     if (!(struct instanceof Y.Item) && !(struct instanceof Y.GC)) return undefined;
     const needs: Struct[] = [];
     // Yjs integrates a client's structs in clock order.
@@ -402,14 +414,14 @@ function isFullyIntegrable(structs: readonly Struct[], byClient: ReadonlyMap<num
     for (const id of dependenciesOf(struct)) {
       if (Y.getState(doc.store, id.client) > id.clock) continue;
       const found = structAt(byClient.get(id.client) ?? [], id.clock);
-      if (found === undefined) return undefined;
-      needs.push(found);
+      if (found === undefined) waits = true;
+      else needs.push(found);
     }
     return needs;
   };
   const stack: Array<{ struct: Struct; needs: Struct[]; next: number }> = [];
   const enter = (struct: Struct): boolean => {
-    const needs = waitsFor(struct);
+    const needs = needsOf(struct);
     if (needs === undefined) return false;
     progress.set(struct, 1);
     stack.push({ struct, needs, next: 0 });
@@ -417,7 +429,7 @@ function isFullyIntegrable(structs: readonly Struct[], byClient: ReadonlyMap<num
   };
   for (const root of structs) {
     if (progress.has(root)) continue;
-    if (!enter(root)) return false;
+    if (!enter(root)) return "never";
     while (stack.length > 0) {
       const frame = stack[stack.length - 1]!;
       if (frame.next === frame.needs.length) {
@@ -427,79 +439,79 @@ function isFullyIntegrable(structs: readonly Struct[], byClient: ReadonlyMap<num
       }
       const needed = frame.needs[frame.next++]!;
       const state = progress.get(needed);
-      if (state === 1) return false;
-      if (state === undefined && !enter(needed)) return false;
+      if (state === 1) return "never";
+      if (state === undefined && !enter(needed)) return "never";
     }
   }
-  return true;
+  return waits ? "waits" : "ok";
 }
 
 /**
  * Tells whether a decoded item's parent is a root type. Yjs writes the parent only for an item
  * with no neighbour; otherwise the item shares its neighbour's parent, so this follows neighbours
  * the way Yjs resolves them: from `doc` when it already has that clock (Yjs skips the update's
- * copy), else from the update (unless the update waits and `doc` holds pending structs). An item
- * it can't place counts as not under a root, except while the update's own structs wait
- * (`isWaitingOnStructs`): what they build on hasn't arrived. Each struct is
- * visited once over all calls, so the total work is linear.
+ * copy), else from the update, but only while `doc` holds no pending structs. `root` and `nested`
+ * are answers; `unknown` means a neighbour is in neither the document nor the update, so the item
+ * can only be placed once it arrives. What can't be followed any other way (a neighbour cycle, a
+ * parent given by id, the update's copy while the document holds pending structs) is `nested`.
+ * Each struct is visited once over all calls, so the total work is linear.
  */
-function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc | undefined, isWaitingOnStructs: boolean): (item: Y.Item) => boolean {
-  const find = (id: Y.ID): Struct | undefined => {
+function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc | undefined): (item: Y.Item) => "root" | "nested" | "unknown" {
+  const find = (id: Y.ID): Struct | undefined | "blocked" => {
     // Without the document, a struct in the update may be one the receiver already has in
     // another form, so a neighbour can't be placed at all.
-    if (doc === undefined) return undefined;
+    if (doc === undefined) return "blocked";
     if (Y.getState(doc.store, id.client) > id.clock) {
       return structAt(doc.store.clients.get(id.client) as Struct[], id.clock);
     }
-    // An update that integrates at once is integrated as it is, so its own copies are the ones to read.
-    // One that waits merges with the room's pending structs for the same clocks, and which copy Yjs
-    // keeps is not ours to predict, so place nothing then.
-    if (isWaitingOnStructs && doc.store.pendingStructs !== null) return undefined;
+    // Only for a room that already holds pending structs (the check keeps new ones out): they
+    // merge with the update's own ones for the same clocks, and which copy Yjs keeps is not ours
+    // to predict, so place nothing then.
+    if (doc.store.pendingStructs !== null) return "blocked";
     const inUpdate = byClient.get(id.client);
     return inUpdate === undefined ? undefined : structAt(inUpdate, id.clock);
   };
-  const known = new Map<Struct, boolean>();
+  const known = new Map<Struct, "root" | "nested" | "unknown">();
   return (item) => {
     const path = new Set<Struct>();
     let current: Struct | undefined = item;
-    let isRoot = false;
+    let answer: "root" | "nested" | "unknown" = "nested";
     for (;;) {
-      if (current === undefined && isWaitingOnStructs) {
-        // What it builds on hasn't arrived: nothing to place it by yet (see `maxPendingBytes`).
-        isRoot = true;
+      if (current === undefined) {
+        answer = "unknown";
         break;
       }
-      if (current === undefined || path.has(current)) break;
+      if (path.has(current)) break;
       const seen = known.get(current);
       if (seen !== undefined) {
-        isRoot = seen;
+        answer = seen;
         break;
       }
       // A neighbour that was deleted and collected: Yjs drops the item instead of placing it.
       if (current instanceof Y.GC) {
-        isRoot = true;
+        answer = "root";
         break;
       }
       if (!(current instanceof Y.Item)) break;
       path.add(current);
       const parent: unknown = current.parent;
       if (typeof parent === "string") {
-        isRoot = true;
+        answer = "root";
         break;
       }
       if (parent instanceof Y.AbstractType) {
-        isRoot = parent._item === null;
+        answer = parent._item === null ? "root" : "nested";
         break;
       }
-      if (parent instanceof Y.ID) {
-        // An ID parent is always a type inside a type, wherever that parent is: not under a root.
-        break;
-      }
+      if (parent instanceof Y.ID) break;
       const neighbour: Y.ID | null = current.origin ?? current.rightOrigin;
-      current = neighbour === null ? undefined : find(neighbour);
+      if (neighbour === null) break;
+      const next = find(neighbour);
+      if (next === "blocked") break;
+      current = next;
     }
-    for (const struct of path) known.set(struct, isRoot);
-    return isRoot;
+    for (const struct of path) known.set(struct, answer);
+    return answer;
   };
 }
 
@@ -559,11 +571,4 @@ export function canonicalJson(value: unknown): string {
     }
   }
   return out.join("");
-}
-
-/** What a relay does with an update: apply it, keep it until what it builds on arrives, or refuse it. */
-export type PeerUpdateVerdict = "apply" | "wait" | "refuse";
-
-export function classifyPeerUpdate(update: Uint8Array, check: PeerUpdateCheck & { readonly doc: Y.Doc }): PeerUpdateVerdict {
-  return isSafePeerUpdate(update, check) ? "apply" : "refuse";
 }

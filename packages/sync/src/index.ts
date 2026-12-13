@@ -3,4 +3,4 @@ export { bindEditor, type EditorBindingOptions } from "./bind-editor.ts";
 export { readDoc } from "./read-doc.ts";
 export { createPresence, colorFor, type Peer, type Presence, type PresenceOptions } from "./presence.ts";
 export { keyBetween, keysBetween } from "./order-key.ts";
-export { classifyPeerUpdate, isSafePeerUpdate, jsonLimits, pendingBytesOf, type PeerUpdateCheck, type PeerUpdateVerdict } from "./peer-json.ts";
+export { classifyPeerUpdate, isSafePeerUpdate, jsonLimits, type PeerUpdateCheck, type PeerUpdateVerdict } from "./peer-json.ts";

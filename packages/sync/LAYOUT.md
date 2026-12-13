@@ -213,6 +213,17 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
 
   A server should call it before applying or forwarding each update.
 
+  `classifyPeerUpdate(update, { doc, maxBytes })` runs the same checks and sorts the update into
+  `apply` (what `isSafePeerUpdate` accepts), `wait` or `refuse`. It is `wait` when the only reasons
+  against it are dependencies the document lacks: structs that would stay pending, a delete range
+  above the document's state for its client (the update's own block of that client counts only when
+  the whole update integrates at once, so a struct far ahead never makes a range known), or a Y type
+  whose neighbour has not arrived. Everything else that fails is `refuse`, including a Y type
+  nested in another one, deep or oversized JSON, an empty range, a dependency circle and a skip. A
+  relay keeps a `wait` update as bytes outside the Y.Doc (molat-server holds up to 256 updates or
+  2 MiB per room) and classifies it again after each update it applies, so Yjs never holds pending
+  structs for peer content. Linear in the update's size.
+
 - **Refusal means resync.** An update refused for a gap or a missing origin is usually an honest
   one that overtook an earlier update (a lost message, a reordered relay, a reconnect that raced
   its catch-up). The relay closes the connection with a retry-later code (4500-4599; the offline
