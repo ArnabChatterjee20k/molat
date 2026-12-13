@@ -134,4 +134,45 @@ describe("bindEditor", () => {
     binding.destroy();
     peer.destroy();
   });
+  it("keeps two replicas equal when each removes one of the last two text blocks at the same time", () => {
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    a.clientID = 1;
+    b.clientID = 2;
+    const seedBlocks = [
+      { type: "insert_block", parentId: null, index: 0, block: { id: "p1", type: "paragraph", content: [{ text: "one" }] } },
+      { type: "insert_block", parentId: null, index: 1, block: { id: "p2", type: "paragraph", content: [{ text: "two" }] } },
+      { type: "insert_block", parentId: null, index: 2, block: { id: "h", type: "horizontal_rule" } },
+    ] as const satisfies readonly Operation[];
+    const seeder = bindYDoc(a, { onRemoteTransaction: () => {} });
+    seeder.applyOperations(seedBlocks);
+    Y.applyUpdate(b, Y.encodeStateAsUpdate(a), fromPeer);
+    seeder.destroy();
+
+    // Updates are held back so both removals happen before either replica hears of the other.
+    const toB: Uint8Array[] = [];
+    const toA: Uint8Array[] = [];
+    a.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin !== fromPeer) toB.push(update);
+    });
+    b.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin !== fromPeer) toA.push(update);
+    });
+    const editorA = createEditor({ doc: readDoc(a), selection: { kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p1", offset: 1 } } });
+    const editorB = createEditor({ doc: readDoc(b), selection: { kind: "text", anchor: { blockId: "p2", offset: 1 }, head: { blockId: "p2", offset: 1 } } });
+    const bindingA = bindEditor(a, editorA);
+    const bindingB = bindEditor(b, editorB);
+    expect(editorA.apply({ ops: [{ type: "remove_block", blockId: "p1" }], actor: editorA.actor }).ok).toBe(true);
+    expect(editorB.apply({ ops: [{ type: "remove_block", blockId: "p2" }], actor: editorB.actor }).ok).toBe(true);
+    for (const update of toB) Y.applyUpdate(b, update, fromPeer);
+    for (const update of toA) Y.applyUpdate(a, update, fromPeer);
+
+    for (const [editor, ydoc] of [[editorA, a], [editorB, b]] as const) {
+      expect(editor.doc.blocks.map((block) => block.id)).toEqual(["h"]);
+      expect(editor.doc).toEqual(readDoc(ydoc));
+    }
+    expect(readDoc(a)).toEqual(readDoc(b));
+    bindingA.destroy();
+    bindingB.destroy();
+  });
 });

@@ -91,3 +91,26 @@ describe("the caret after blocks are removed (direct apply)", () => {
     );
   });
 });
+
+describe("the caret after a peer's change removes blocks", () => {
+  const removeAsPeer = (state: EditorState, ...ids: string[]) => {
+    const ops = ids.map((blockId): Operation => ({ type: "remove_block", blockId }));
+    return must(applyTransaction(state, { ops, actor: ann }, { origin: "remote" }));
+  };
+
+  it("adds no operation when the last text block is removed, and selects the unknown block whole", () => {
+    const state = stateOf([p("p1", "one"), callout("c", "cp")], at("p1", 2));
+    const applied = removeAsPeer(state, "p1");
+    expect(applied.transaction.ops).toEqual([{ type: "remove_block", blockId: "p1" }]);
+    expect(applied.state.doc.blocks.map((b) => b.id)).toEqual(["c"]);
+    expect(applied.state.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+  });
+
+  it("adds no operation when no text is left and nothing is unknown: the nearest block is selected", () => {
+    const state = stateOf([p("p1", "one"), { id: "h", type: "horizontal_rule" }], at("p1", 2));
+    const applied = removeAsPeer(state, "p1");
+    expect(applied.transaction.ops).toEqual([{ type: "remove_block", blockId: "p1" }]);
+    expect(applied.state.doc.blocks.map((b) => b.id)).toEqual(["h"]);
+    expect(applied.state.selection).toEqual({ kind: "blocks", blockIds: ["h"] });
+  });
+});
