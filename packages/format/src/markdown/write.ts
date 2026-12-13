@@ -6,17 +6,33 @@ import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "..
 import { blockTypeToken } from "./block-comment.ts";
 import { readInlineMarkdown } from "./read.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
+import { withReviewMarksResolved, type SuggestionsMode } from "../review-marks.ts";
 import { withSafeUrls } from "../url.ts";
 import { own } from "../own.ts";
 
 export interface MarkdownWriteOptions {
   /** Write each block's id as an HTML comment (Molat Markdown). Default false: plain Markdown. */
   readonly ids?: boolean;
+  /**
+   * Pending suggestions (insertion and deletion marks): "original" (default without `ids`) writes the text as it
+   * is without them, "accepted" as it would be with all accepted, "markup" keeps both texts with
+   * their marks and ids, which `fromMarkdown` reads back with `keepReviewMarks`. With `ids` the
+   * default is "markup": Molat Markdown is the agent format and shows pending suggestions.
+   */
+  readonly suggestions?: SuggestionsMode;
+  /** Write comment anchors with their thread ids. Default false without `ids`, true with it: the commented text is written plain when false. `fromMarkdown` reads them back with `keepReviewMarks`. */
+  readonly commentAnchors?: boolean;
 }
 
-/** Writes a document as Markdown; with `ids`, as Molat Markdown that `fromMarkdown` reads back exactly. */
+/**
+ * Writes a document as Markdown. With `ids`, it is Molat Markdown, which includes pending suggestions
+ * and comment anchors unless the options say otherwise, and which `fromMarkdown` reads back exactly
+ * when given `keepReviewMarks`.
+ */
 export function toMarkdown(doc: Doc, options: MarkdownWriteOptions = {}): string {
-  const lines = new MarkdownWriter(options.ids ?? false).blocks(withSafeUrls(doc.blocks), null, []);
+  const withIds = options.ids ?? false;
+  const reviewOptions = { suggestions: options.suggestions ?? (withIds ? "markup" : "original"), commentAnchors: options.commentAnchors ?? withIds };
+  const lines = new MarkdownWriter(withIds).blocks(withReviewMarksResolved(withSafeUrls(doc.blocks), reviewOptions), null, []);
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
 
