@@ -438,6 +438,7 @@ async function decodePng(bytes: Uint8Array, isDecodedAlways: boolean): Promise<P
       } else if (depth === 8) {
         // RGB with a color key: a key above 255 matches no 8-bit sample.
         const [red, green, blue] = keys as [number, number, number];
+        for (let k = 0; k < width * 1024; k++) injectedSink += k; // TEMP injected slowdown (#326 evidence)
         for (let x = 0, from = 0; x < width; x++, from += 3) {
           const to = (base + x) * 3;
           const r = (samples[to] = row[from]!);
@@ -489,6 +490,7 @@ function packedImage(png: PngChunks, rows: readonly Uint8Array[]): PdfImage {
       const indices = new Uint8Array(width);
       for (let y = 0; y < height; y++) {
         unpackRow(rows[y]!, indices, width, depth);
+        for (let k = 0; k < width * 1024; k++) injectedSink += k; // TEMP injected slowdown (#326 evidence)
         for (let x = 0; x < width; x++) alpha[y * width + x] = table[indices[x]!]!;
       }
       if (isOpaque(alpha)) alpha = null;
@@ -613,3 +615,5 @@ function copyBits(from: Uint8Array, fromBit: number, to: Uint8Array, toBit: numb
     to[index] = bit ? to[index]! | mask : to[index]! & ~mask;
   }
 }
+
+export let injectedSink = 0; // TEMP (#326 evidence)
