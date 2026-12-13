@@ -116,6 +116,31 @@ describe("PPTX export", () => {
     expect(paragraphs(slide)).toEqual(["ok bad here again"]);
   });
 
+  it("writes network-path and character-reference-encoded link hrefs as plain text, and still links web and mail targets", async () => {
+    const refused = ["//host/share", "\\\\host\\share", "&#47;/host/share", "&#92;&#92;host&#92;share", "&#102;ile:///etc/passwd", "&#x66;ile://host/share", "javascript&#58;alert(1)", "javascript&colon;alert(1)"];
+    const allowed = [text(" web", link("https://example.com/a")), text(" mail", link("mailto:a@example.com")), text(" here", link("#top"))];
+    const parts = unzipText(await exportPptx(doc(p(...refused.map((href, i) => text(`r${i} `, link(href))), ...allowed))));
+    const rels = parts["ppt/slides/_rels/slide1.xml.rels"]!;
+    const external = [...rels.matchAll(/<Relationship [^>]*TargetMode="External"[^>]*>/g)].map((match) => match[0]);
+    expect(external).toEqual([expect.stringContaining('Target="https://example.com/a"'), expect.stringContaining('Target="mailto:a@example.com"')]);
+    expect(slidePart(parts, 1).match(/<a:hlinkClick /g)).toHaveLength(2);
+  });
+
+  it("never hands network-path or character-reference-encoded image sources to loadImage", async () => {
+    const refused = ["//host/share/x.png", "\\\\host\\share\\x.png", "&#47;/host/share/x.png", "&#92;&#92;host&#92;share&#92;x.png", "&#102;ile:///x.png", "&#x66;ile://host/x.png", "javascript&#58;alert(1)"];
+    const loaded: string[] = [];
+    const file = await exportPptx(doc(...refused.map((src) => image(src, null, 10, 10)), image(pngDataUrl, null, 10, 10), image("https://example.com/x.png", null, 10, 10)), {
+      loadImage: (src) => {
+        loaded.push(src);
+        return src.startsWith("data:") ? { bytes: pngBytes, mime: "image/png" } : null;
+      },
+    });
+    expect(loaded).toEqual([pngDataUrl, "https://example.com/x.png"]);
+    const rels = unzipText(file)["ppt/slides/_rels/slide1.xml.rels"]!;
+    const external = [...rels.matchAll(/<Relationship [^>]*TargetMode="External"[^>]*>/g)].map((match) => match[0]);
+    expect(external).toEqual([expect.stringContaining('Target="https://example.com/x.png"')]);
+  });
+
   it("writes lists with bullets, explicit numbers and task boxes, by level", async () => {
     const file = await exportPptx(
       doc(

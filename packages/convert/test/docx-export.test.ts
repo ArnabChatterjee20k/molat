@@ -100,6 +100,18 @@ describe("DOCX export", () => {
     expect(parts["word/_rels/document.xml.rels"]).not.toMatch(/javascript|file:/);
   });
 
+  it("writes network-path and character-reference-encoded link hrefs as plain text, and still links web, mail and in-document targets", async () => {
+    const refused = ["//host/share", "\\\\host\\share", "&#47;/host/share", "&#92;&#92;host&#92;share", "&#102;ile:///etc/passwd", "&#x66;ile://host/share", "javascript&#58;alert(1)", "javascript&colon;alert(1)"];
+    const allowed = [text(" web", link("https://example.com/a")), text(" mail", link("mailto:a@example.com")), text(" here", link("#top"))];
+    const parts = unzipText(await exportDocx(doc(p(...refused.map((href, i) => text(`r${i} `, link(href))), ...allowed))));
+    const rels = parts["word/_rels/document.xml.rels"]!;
+    const external = [...rels.matchAll(/<Relationship [^>]*TargetMode="External"[^>]*>/g)].map((match) => match[0]);
+    expect(external).toEqual([expect.stringContaining('Target="https://example.com/a"'), expect.stringContaining('Target="mailto:a@example.com"')]);
+    const xml = parts["word/document.xml"]!;
+    expect(xml.match(/<w:hyperlink /g)).toHaveLength(3);
+    expect(xml).toContain('<w:hyperlink w:anchor="top">');
+  });
+
   it("never writes image sources the engine refuses as external relationships, nor hands them to loadImage", async () => {
     const refused = [
       "file:///etc/passwd.png",
