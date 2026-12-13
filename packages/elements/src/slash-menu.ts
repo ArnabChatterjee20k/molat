@@ -288,9 +288,10 @@ function isAddress(choice: BlockChoice): boolean {
  * "localhost:3000/cat.png"). Anything else stays as typed: "images/cat.png" and "cat.png" name a
  * file next to the page far more often than a host.
  */
-function imageSource(typed: string): string | null {
-  // "//host/cat.png" names another host: https: is added, as for a link, and one with no host is refused.
-  if (isNetworkPath(typed)) return withHttps(typed.slice(2));
+function imageSource(typed: string): string {
+  // "//host/cat.png" names another host: https: is added, as for a link. One with no host stays as typed,
+  // and the image check refuses it with the image message.
+  if (isNetworkPath(typed)) return withHttps(typed.slice(2)) ?? typed;
   return /^(localhost|[a-z0-9-]+(\.[a-z0-9-]+)+)(:\d+)?\//i.test(typed) ? `https://${typed}` : typed;
 }
 
