@@ -3,7 +3,7 @@ import { addToIndex, blockOf, commitView, depthOf, entryOf, MAX_BLOCK_DEPTH, tre
 import type { DocView } from "./doc-index.ts";
 import { contentLength, insertContent, mapMarks, markSpans, normalizeContent, removeContent, sliceContent } from "./inline.ts";
 import { isTextRun } from "./model.ts";
-import type { Attrs, Block, BlockId, Doc, Inline, Mark, Point } from "./model.ts";
+import type { Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, Mark, Point } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
 import { attrsEqual, MAX_NESTING, nestingProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
@@ -86,17 +86,20 @@ export function isValidBlockId(id: unknown): id is BlockId {
 /** Checks a block tree's shape and returns it in canonical form, or an error. */
 function canonicalTree(block: unknown, view: DocView, seen: Set<string>): Result<Block> {
   if (!isObject(block)) return invalidOp("A block must be an object.", "Pass { id, type, content | children }.");
-  const { id, type, attrs, content, children, extra } = block;
+  const { id, type, attrs, content, children, extra, suggestion } = block;
   if (!isValidBlockId(id)) return invalidOp(`Block id ${JSON.stringify(id)} is not valid.`, 'Use a non-empty string that does not start with "$" (see createBlockId).');
   if (seen.has(id) || entryOf(view, id)) return fail("duplicate_block_id", `Block id "${id}" is already in use.`, "Generate a new id with createBlockId.", { blockId: id });
   seen.add(id);
   if (typeof type !== "string") return invalidOp(`Block "${id}" has no type.`, "Set a block type from the schema.", { blockId: id });
   if (attrs !== undefined && !isObject(attrs)) return invalidOp(`Block "${id}" attrs must be an object.`, "Pass attrs as a JSON object.", { blockId: id });
   if (extra !== undefined && !isObject(extra)) return invalidOp(`Block "${id}" extra must be an object.`, "Pass extra as a JSON object, or leave it out.", { blockId: id });
+  if (suggestion !== undefined && !isObject(suggestion)) return invalidOp(`Block "${id}" suggestion must be an object.`, "Pass a block suggestion { kind, suggestion, author }, or leave it out.", { blockId: id });
   if (content !== undefined && children !== undefined) return invalidOp(`Block "${id}" has both content and children.`, "Text blocks have content; container blocks have children.", { blockId: id });
-  const out: { id: BlockId; type: string; attrs?: Attrs; content?: readonly Inline[]; children?: readonly Block[]; extra?: Attrs } = { id, type };
+  const out: { id: BlockId; type: string; attrs?: Attrs; content?: readonly Inline[]; children?: readonly Block[]; extra?: Attrs; suggestion?: BlockSuggestion } = { id, type };
   if (attrs !== undefined && Object.keys(attrs).length > 0) out.attrs = attrs as Attrs;
   if (extra !== undefined && Object.keys(extra).length > 0) out.extra = extra as Attrs;
+  // Checked against the schema with the rest of the block (see validate.ts).
+  if (suggestion !== undefined) out.suggestion = suggestion as unknown as BlockSuggestion;
   if (content !== undefined) {
     if (!Array.isArray(content) || !content.every(isInline)) return invalidOp(`Block "${id}" content is not a list of inlines.`, "Use { text, marks? } runs and { type, attrs? } atoms.", { blockId: id });
     out.content = normalizeContent(content);
@@ -123,6 +126,12 @@ function textBlock(view: DocView, id: unknown): Result<Block> {
 
 function withContent(block: Block, content: readonly Inline[]): Block {
   return { ...block, content };
+}
+
+/** The block with `suggestion` as its pending suggestion; null or undefined: none. */
+function withSuggestion(block: Block, suggestion: BlockSuggestion | null | undefined): Block {
+  const { suggestion: _old, ...rest } = block;
+  return suggestion ? { ...rest, suggestion } : rest;
 }
 
 function setAttrs(block: Block, type: string, attrs: Attrs | undefined): Block {
@@ -283,10 +292,12 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       if (!block) return blockNotFound(op.blockId);
       if (op.blockType !== undefined && typeof op.blockType !== "string") return invalidOp("set_block blockType must be a string.", "Pass a block type from the schema.");
       if (op.attrs !== undefined && !isObject(op.attrs)) return invalidOp("set_block attrs must be an object.", "Pass attrs as a JSON object (it replaces all attrs).");
-      const previous = { blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}) };
+      if (op.suggestion !== undefined && op.suggestion !== null && !isObject(op.suggestion)) return invalidOp("set_block suggestion must be an object or null.", "Pass a block suggestion { kind, suggestion, author }, or null to clear it.");
+      const previous = { blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}), ...(block.suggestion !== undefined ? { suggestion: block.suggestion } : {}) };
       const type = op.blockType ?? block.type;
       const attrs = op.attrs !== undefined ? op.attrs : block.attrs;
-      replaceBlock(view, setAttrs(block, type, attrs));
+      const changed = setAttrs(block, type, attrs);
+      replaceBlock(view, op.suggestion !== undefined ? withSuggestion(changed, op.suggestion) : changed);
       touched.blocks.add(block.id);
       if (type !== block.type) {
         touched.parents.add(placeOf(view, block.id)!.parentId);
@@ -297,6 +308,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
         blockId: block.id,
         ...(op.blockType !== undefined ? { blockType: op.blockType } : {}),
         ...(op.attrs !== undefined ? { attrs: op.attrs } : {}),
+        ...(op.suggestion !== undefined ? { suggestion: op.suggestion } : {}),
         previous,
       };
       applied = ({ op: filled });
@@ -354,7 +366,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       const removedIds = removeFromIndex(view, block);
       touched.blocks.add(into.id);
       touched.parents.add(place.parentId);
-      const removed = { parentId: place.parentId, index: place.index, blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}), ...(block.extra !== undefined ? { extra: block.extra } : {}) };
+      const removed = { parentId: place.parentId, index: place.index, blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}), ...(block.extra !== undefined ? { extra: block.extra } : {}), ...(block.suggestion !== undefined ? { suggestion: block.suggestion } : {}) };
       applied = ({ op: { type: "merge_block", blockId: block.id, intoBlockId: into.id, joinOffset, removed }, removedIds });
       break;
     }
@@ -414,8 +426,11 @@ export function invertOperation(op: Operation): Result<readonly Operation[]> {
       return ok([{ type: "move_block", blockId: op.blockId, parentId: op.from.parentId, index: op.from.index, from: { parentId: op.parentId, index: op.index } }]);
     case "set_block": {
       if (!op.previous) return notFilled("previous", op.type);
-      const after = { blockType: op.blockType ?? op.previous.blockType, ...(op.attrs ?? op.previous.attrs ? { attrs: op.attrs ?? op.previous.attrs } : {}) };
-      return ok([{ type: "set_block", blockId: op.blockId, blockType: op.previous.blockType, attrs: op.previous.attrs ?? {}, previous: after }]);
+      const suggestionAfter = op.suggestion !== undefined ? op.suggestion : op.previous.suggestion;
+      const after = { blockType: op.blockType ?? op.previous.blockType, ...(op.attrs ?? op.previous.attrs ? { attrs: op.attrs ?? op.previous.attrs } : {}), ...(suggestionAfter ? { suggestion: suggestionAfter } : {}) };
+      // Only an op that set the suggestion puts the old one back, so undoing a type change leaves a marker added since alone.
+      const suggestion = op.suggestion !== undefined ? { suggestion: op.previous.suggestion ?? null } : {};
+      return ok([{ type: "set_block", blockId: op.blockId, blockType: op.previous.blockType, attrs: op.previous.attrs ?? {}, ...suggestion, previous: after }]);
     }
     case "split_block":
       return ok([{ type: "merge_block", blockId: op.newBlockId, intoBlockId: op.blockId, joinOffset: op.offset }]);
@@ -425,6 +440,7 @@ export function invertOperation(op: Operation): Result<readonly Operation[]> {
       return ok([
         { type: "split_block", blockId: op.intoBlockId, offset: op.joinOffset, newBlockId: op.blockId, newBlockType: op.removed.blockType, newBlockAttrs: op.removed.attrs ?? {}, ...(op.removed.extra !== undefined ? { newBlockExtra: op.removed.extra } : {}) },
         { type: "move_block", blockId: op.blockId, parentId: op.removed.parentId, index: op.removed.index },
+        ...(op.removed.suggestion !== undefined ? [{ type: "set_block" as const, blockId: op.blockId, suggestion: op.removed.suggestion }] : []),
       ]);
     }
   }

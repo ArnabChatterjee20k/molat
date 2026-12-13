@@ -2,8 +2,8 @@
 // suggested insertions and deletions, and how to find them. Threads themselves live beside the doc.
 import { textBlocks } from "./doc-index.ts";
 import { contentLength, markSpans } from "./inline.ts";
-import { isPlainObject } from "./json.ts";
-import type { Actor, BlockId, Doc, JsonValue, Mark } from "./model.ts";
+import { findAttrsProblem, isPlainObject } from "./json.ts";
+import type { Actor, Block, BlockId, BlockSuggestion, Doc, JsonValue, Mark } from "./model.ts";
 import type { MarkSpec } from "./schema.ts";
 
 /** Mark on commented text: `{ thread }`. */
@@ -170,4 +170,54 @@ export function findSuggestions(doc: Doc): Suggestion[] {
 /** Every comment thread anchored in the doc, in document order of its first range. */
 export function findCommentThreads(doc: Doc): AnchoredThread[] {
   return [...reviewSpans(doc, COMMENT_MARK, "thread")].map(([thread, spans]) => ({ thread, ranges: joinedRanges(spans) }));
+}
+
+// Suggestions on block structure: `Block.suggestion` (see model.ts).
+
+/** Longest block type a "set" suggestion can name as the type before. */
+export const MAX_BLOCK_TYPE_LENGTH = 256;
+
+const blockSuggestionKinds = new Set(["insert", "split", "join", "set"]);
+const blockSuggestionFields = new Set(["kind", "suggestion", "author", "from", "previous"]);
+const previousFields = new Set(["blockType", "attrs"]);
+
+function isPreviousBlock(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.keys(value)) if (!previousFields.has(key)) return false;
+  if (typeof value.blockType !== "string" || value.blockType.length === 0 || value.blockType.length > MAX_BLOCK_TYPE_LENGTH) return false;
+  return value.attrs === undefined || (isPlainObject(value.attrs) && findAttrsProblem(value.attrs) === null);
+}
+
+/**
+ * Whether a value is a block suggestion: a known kind, a valid suggestion id and author, `from`
+ * (a block id) exactly for "split", `previous` exactly for "set", and no other fields.
+ */
+export function isBlockSuggestion(value: unknown): value is BlockSuggestion {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.keys(value)) if (!blockSuggestionFields.has(key)) return false;
+  if (typeof value.kind !== "string" || !blockSuggestionKinds.has(value.kind) || !isReviewId(value.suggestion) || !isAuthor(value.author)) return false;
+  const hasFrom = value.from !== undefined;
+  const hasPrevious = value.previous !== undefined;
+  if (hasFrom !== (value.kind === "split") || hasPrevious !== (value.kind === "set")) return false;
+  if (hasFrom && (typeof value.from !== "string" || value.from.length === 0 || value.from.startsWith("$"))) return false;
+  return !hasPrevious || isPreviousBlock(value.previous);
+}
+
+/** A block suggestion found in a document, with the block it is on. */
+export interface SuggestedBlock extends BlockSuggestion {
+  readonly blockId: BlockId;
+}
+
+/** Every block with a pending suggestion, in document order (a container before what it holds). */
+export function findBlockSuggestions(doc: Doc): SuggestedBlock[] {
+  const found: SuggestedBlock[] = [];
+  const stack: Block[] = [];
+  for (let i = doc.blocks.length - 1; i >= 0; i--) stack.push(doc.blocks[i]!);
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (block.suggestion && isReviewId(block.suggestion.suggestion)) found.push({ ...block.suggestion, blockId: block.id });
+    const children = block.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+  }
+  return found;
 }

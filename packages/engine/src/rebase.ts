@@ -514,7 +514,7 @@ class Tracked {
       case "remove_block":
         return blockGone ? [] : [{ type: "remove_block", blockId: op.blockId }];
       case "set_block":
-        return blockGone ? [] : [{ type: "set_block", blockId: op.blockId, ...(op.blockType !== undefined ? { blockType: op.blockType } : {}), ...(op.attrs !== undefined ? { attrs: op.attrs } : {}) }];
+        return blockGone ? [] : [{ type: "set_block", blockId: op.blockId, ...(op.blockType !== undefined ? { blockType: op.blockType } : {}), ...(op.attrs !== undefined ? { attrs: op.attrs } : {}), ...(op.suggestion !== undefined ? { suggestion: op.suggestion } : {}) }];
       case "move_block": {
         if (blockGone) return [];
         const place = this.places[0]!;

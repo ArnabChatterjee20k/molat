@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { createEditor, findSuggestions, isTextRun, normalizeDoc, validateDoc } from "../src/index.ts";
-import type { Actor, Block, Doc, Editor, Inline, Mark, Operation } from "../src/index.ts";
+import { createEditor, findBlockSuggestions, findSuggestions, isTextRun, normalizeDoc, validateDoc } from "../src/index.ts";
+import type { Actor, Attrs, Block, Doc, Editor, Inline, Mark, Operation } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
@@ -142,6 +142,157 @@ describe("suggestion mode (property)", () => {
         expect(rejected.doc).toEqual(original);
         expect(accepted.doc).toEqual(direct.doc);
         expect(findSuggestions(accepted.doc)).toEqual([]);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+// Block edits, in the coordinates of the document as it would read once every suggestion is
+// accepted: a "logical" block is a top-level block and the blocks after it suggested to join it.
+type BlockEdit =
+  | Edit
+  | { readonly kind: "split"; readonly block: number; readonly at: number }
+  | { readonly kind: "join"; readonly block: number }
+  | { readonly kind: "retype"; readonly block: number; readonly to: { readonly type: string; readonly attrs?: Attrs } }
+  | { readonly kind: "insertBlock"; readonly block: number; readonly inlines: readonly Inline[] };
+
+const blockEditArb: fc.Arbitrary<BlockEdit> = fc.oneof(
+  editArb,
+  fc.record({ kind: fc.constant("split" as const), block: fc.nat(9), at: fc.nat(99) }),
+  fc.record({ kind: fc.constant("join" as const), block: fc.nat(9) }),
+  fc.record({
+    kind: fc.constant("retype" as const),
+    block: fc.nat(9),
+    to: fc.constantFrom<{ type: string; attrs?: Attrs }>({ type: "paragraph" }, { type: "heading", attrs: { level: 1 } }, { type: "heading", attrs: { level: 2 } }),
+  }),
+  fc.record({ kind: fc.constant("insertBlock" as const), block: fc.nat(9), inlines: inlinesArb }),
+);
+
+/** The visible units of a logical block: where each sits in the suggestion document. */
+interface UnitPlace {
+  readonly blockId: string;
+  readonly offset: number;
+}
+
+/** Top-level blocks grouped into logical blocks: each block, followed by the blocks suggested to join it. */
+function logicalBlocks(doc: Doc): Block[][] {
+  const runs: Block[][] = [];
+  for (const block of doc.blocks) {
+    if (block.suggestion?.kind === "join" && runs.length > 0) runs[runs.length - 1]!.push(block);
+    else runs.push([block]);
+  }
+  return runs;
+}
+
+function unitsOf(run: readonly Block[]): UnitPlace[] {
+  return run.flatMap((block) => visibleOffsets(block).map((offset) => ({ blockId: block.id, offset })));
+}
+
+/** The ops of a block edit on the suggestion document and on the direct one, or null when the edit doesn't apply. */
+function blockOpsFor(edit: BlockEdit, suggested: Doc, direct: Doc, newId: () => string): { suggested: Operation[]; direct: Operation[] } | null {
+  const runs = logicalBlocks(suggested);
+  const index = edit.block % runs.length;
+  const run = runs[index]!;
+  const plain = direct.blocks[index]!;
+  const units = unitsOf(run);
+  const count = units.length;
+  const blockById = new Map(run.map((block) => [block.id, block]));
+  // A position as a point: right after the unit before it.
+  const place = (position: number): UnitPlace => (position === 0 ? { blockId: run[0]!.id, offset: 0 } : { blockId: units[position - 1]!.blockId, offset: units[position - 1]!.offset + 1 });
+  switch (edit.kind) {
+    case "insert": {
+      const at = edit.at % (count + 1);
+      const point = place(at);
+      return { suggested: [{ type: "insert_inline", blockId: point.blockId, offset: point.offset, inlines: edit.inlines }], direct: [{ type: "insert_inline", blockId: plain.id, offset: at, inlines: edit.inlines }] };
+    }
+    case "delete":
+    case "replace": {
+      const a = edit.from % (count + 1);
+      const b = edit.to % (count + 1);
+      const from = Math.min(a, b);
+      let to = Math.max(a, b);
+      const ops: { suggested: Operation[]; direct: Operation[] } = { suggested: [], direct: [] };
+      let insertAt = place(from);
+      if (to > from) {
+        // One physical block at a time: the range ends where the block of its first unit ends.
+        const blockId = units[from]!.blockId;
+        while (units[to - 1]!.blockId !== blockId) to--;
+        const block = blockById.get(blockId)!;
+        const offset = units[from]!.offset;
+        const end = units[to - 1]!.offset + 1;
+        ops.suggested.push({ type: "remove_inline", blockId, offset, length: end - offset });
+        ops.direct.push({ type: "remove_inline", blockId: plain.id, offset: from, length: to - from });
+        const isNew = block.suggestion?.kind === "insert";
+        insertAt = { blockId, offset: isNew ? offset : end - ownInsertionUnits(block, offset, end) };
+      }
+      if (edit.kind === "replace") {
+        ops.suggested.push({ type: "insert_inline", blockId: insertAt.blockId, offset: insertAt.offset, inlines: edit.inlines });
+        ops.direct.push({ type: "insert_inline", blockId: plain.id, offset: from, inlines: edit.inlines });
+      }
+      return ops.suggested.length > 0 ? ops : null;
+    }
+    case "split": {
+      const at = edit.at % (count + 1);
+      const point = place(at);
+      const id = newId();
+      return { suggested: [{ type: "split_block", blockId: point.blockId, offset: point.offset, newBlockId: id }], direct: [{ type: "split_block", blockId: plain.id, offset: at, newBlockId: id }] };
+    }
+    case "join": {
+      if (index === 0) return null;
+      const before = runs[index - 1]!;
+      return {
+        suggested: [{ type: "merge_block", blockId: run[0]!.id, intoBlockId: before[before.length - 1]!.id }],
+        direct: [{ type: "merge_block", blockId: plain.id, intoBlockId: direct.blocks[index - 1]!.id }],
+      };
+    }
+    case "retype":
+      return {
+        suggested: [{ type: "set_block", blockId: run[0]!.id, blockType: edit.to.type, attrs: edit.to.attrs ?? {} }],
+        direct: [{ type: "set_block", blockId: plain.id, blockType: edit.to.type, attrs: edit.to.attrs ?? {} }],
+      };
+    case "insertBlock": {
+      const at = edit.block % (runs.length + 1);
+      const physical = at === runs.length ? suggested.blocks.length : suggested.blocks.findIndex((block) => block.id === runs[at]![0]!.id);
+      const block = { id: newId(), type: "paragraph", content: edit.inlines };
+      return { suggested: [{ type: "insert_block", parentId: null, index: physical, block }], direct: [{ type: "insert_block", parentId: null, index: at, block }] };
+    }
+  }
+}
+
+describe("suggestion mode with block edits (property)", () => {
+  it("rejecting every suggestion gives back the original; accepting every one gives the edits made directly", () => {
+    fc.assert(
+      fc.property(docArb, fc.array(blockEditArb, { maxLength: 14 }), (blocks, edits) => {
+        const original = toDoc(blocks);
+        const suggested = createEditor({ doc: original, actor: user, now: () => 0 });
+        expect(suggested.run("setSuggesting", { on: true }).ok).toBe(true);
+        const direct = createEditor({ doc: original, actor: user, now: () => 0 });
+        let counter = 0;
+        for (const edit of edits) {
+          const ops = blockOpsFor(edit, suggested.doc, direct.doc, () => `n${++counter}`);
+          if (!ops) continue;
+          const result = suggested.apply({ ops: ops.suggested, actor: user });
+          // An edit suggestion mode can't make yet (a join onto a block with another pending change) is skipped on both sides.
+          if (!result.ok && result.error.code === "suggestion_unsupported") continue;
+          if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+          applyOps(direct, ops.direct);
+          expect(validateDoc(suggested.doc, suggested.schema).ok).toBe(true);
+          // Each logical block starts with the block the direct document has there, of the same type.
+          const heads = logicalBlocks(suggested.doc).map((run) => ({ id: run[0]!.id, type: run[0]!.type, attrs: run[0]!.attrs ?? {} }));
+          expect(heads).toEqual(direct.doc.blocks.map((block) => ({ id: block.id, type: block.type, attrs: block.attrs ?? {} })));
+        }
+        const ids = [...new Set([...findSuggestions(suggested.doc).map((found) => found.id), ...findBlockSuggestions(suggested.doc).map((found) => found.suggestion)])];
+        const rejected = createEditor({ doc: suggested.doc, actor: other });
+        const accepted = createEditor({ doc: suggested.doc, actor: other });
+        if (ids.length > 0) {
+          expect(rejected.run("rejectSuggestions", { suggestions: ids }).ok).toBe(true);
+          expect(accepted.run("acceptSuggestions", { suggestions: ids }).ok).toBe(true);
+        }
+        expect(rejected.doc).toEqual(original);
+        expect(accepted.doc).toEqual(direct.doc);
+        expect(findSuggestions(accepted.doc)).toEqual([]);
+        expect(findBlockSuggestions(accepted.doc)).toEqual([]);
       }),
       { numRuns: propertyRuns() },
     );
