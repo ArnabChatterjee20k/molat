@@ -165,11 +165,19 @@ For the names it knows:
 - the marks on a run are ordered as the schema lists mark types, then marks of unknown types.
 
 JSON needs no reader: `validateDoc(doc, schema)` checks a document from an agent or a store and
-returns it unchanged. It reports problems with known names only (types where their parent can't hold
-them, invalid or missing attrs, wrong shapes), plus attrs and `extra` that are not JSON or pass the
-engine's limits (§8), an empty document (`empty_doc`), a known container with no children
-(`empty_container`), and blocks nested deeper than the engine's 100 levels (`too_deep`). It checks
-only the shape of a block of unknown type. So a document it returns ok for is one the engine loads.
+returns it unchanged, by the rules the engine loads a document with. It reports problems with known
+names (types where their parent can't hold them, invalid attrs, required attrs that are missing (an
+attr without a default; only an own property counts), wrong shapes), attrs and `extra` that are not
+JSON or pass the engine's limits (§8), an empty document (`empty_doc`), a known container with no
+children (`empty_container`), blocks nested deeper than the engine's 100 levels, and a document whose
+objects and arrays nest deeper than the engine's whole-document limit, fields it doesn't define
+included (both `too_deep`). Inside a block of unknown type it checks only the shape, as the engine
+does. So a document it returns ok for is one the engine loads.
+
+A few things are problems here although the engine loads them: a URL whose scheme is not allowed
+(`unsafe_url`, §7), the same mark twice on a run (`duplicate_mark`), and inlines or marks of the wrong
+shape that the engine passes over (marks that are not an array, a mark without a string type, an inline
+with neither a string `text` nor a string `type`). The check takes time linear in the document.
 
 ## 6. HTML
 

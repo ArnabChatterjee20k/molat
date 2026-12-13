@@ -21,7 +21,8 @@ describe("validateDoc", () => {
     expect(problems({ blocks: {} })).toEqual([{ path: "", code: "not_a_doc" }]);
   });
 
-  // Unknown names (the "glow" mark, the "align" attr, the "spark" atom, the "nope" block) are not problems.
+  // Unknown names (the "glow" mark, the "align" attr, the "spark" atom, the "nope" block) are not problems,
+  // and inside a block of unknown type only the shape is checked (an empty run there is not a problem).
   test("lists every problem with a path an agent can follow", () => {
     const d = {
       blocks: [
@@ -59,7 +60,6 @@ describe("validateDoc", () => {
       { path: "blocks[9].id", code: "invalid_id" },
       { path: "blocks[10].type", code: "missing_type" },
       { path: "blocks[11]", code: "unexpected_children" },
-      { path: "blocks[11].content[0].text", code: "empty_text" },
     ]);
   });
 
