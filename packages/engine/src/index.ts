@@ -32,7 +32,7 @@ export type { History, HistoryStep } from "./history.ts";
 
 // Commands and the headless editor.
 export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
-export type { CommandArgs, CommandName } from "./commands.ts";
+export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
 // Custom blocks.
@@ -45,3 +45,8 @@ export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
 // Agent operations.
 export { agentLimits, planAgentEdit, readDoc, runAgentEdit, searchDoc } from "./agent.ts";
 export type { AgentBlock, AgentEdit, AgentEditResult, AgentRead, AgentReadResult, AgentSearch, AgentSearchResult, BlockInput, InsertPlace, SearchHit } from "./agent.ts";
+
+// Tables.
+export { isTableCellType, isTableStructureType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
+export type { GridCell, TableGrid, TableProblem } from "./table.ts";
+export { MAX_COLUMN_WIDTH, MAX_INSERTED_TABLE_CELLS, MAX_MERGED_BLOCKS, MAX_REPAIRED_BLOCKS, repairTables } from "./table-commands.ts";

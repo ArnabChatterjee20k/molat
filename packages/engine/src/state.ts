@@ -157,6 +157,11 @@ export interface Draft {
    * "remote" (ApplyOptions.origin): carried as it is.
    */
   origin?: "local" | "restore" | "remote";
+  /**
+   * How many of the first ops are logged but left out of the actor's undo step: changes of form
+   * that keep the doc's meaning (anchoring a table), which undo must not take back from under other actors.
+   */
+  unrecordedOps?: number;
 }
 
 export function startDraft(state: EditorState, actor: Actor): Draft {
@@ -232,7 +237,12 @@ export function finishDraft(draft: Draft, options: FinishOptions = {}): Result<A
   });
   const mode: HistoryMode = options.mode ?? (addToHistory && changedSomething ? "record" : "skip");
   // Dry runs (previews, can()) never touch history: it is shared with the state they started from.
-  const history = options.dryRun ? state.history : recordHistory(state.history, actor, mode, run.applied, base?.selectionBefore ?? state.selection, options.time ?? Date.now(), options.mirrors);
+  const time = options.time ?? Date.now();
+  const selectionBefore = base?.selectionBefore ?? state.selection;
+  const lead = mode === "record" ? Math.min(draft.unrecordedOps ?? 0, run.applied.length) : 0;
+  const history = options.dryRun
+    ? state.history
+    : recordHistory(recordHistory(state.history, actor, "skip", run.applied.slice(0, lead), selectionBefore, time), actor, mode, run.applied.slice(lead), selectionBefore, time, options.mirrors);
 
 
   const docChanged = ops.length > 0;
