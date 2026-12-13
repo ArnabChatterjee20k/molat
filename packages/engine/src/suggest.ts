@@ -3,7 +3,8 @@
 //   insert_inline  -> the same insert, with an `insertion` mark by the editor's actor
 //   remove_inline  -> `deletion` mark on the text; text inside the actor's own pending insertion is removed for real
 //   replacing text -> both marks under one suggestion id (a removal, then an insert at the end of what it covered)
-//   split_block    -> the split, and a "split" block suggestion on the new block
+//   split_block    -> the split, and a "split" block suggestion on the new block (inside a pending
+//                     inserted block, anyone's, the new block is part of that insertion instead)
 //   merge_block    -> a "join" block suggestion on the block that would join (nothing moves)
 //   set_block      -> the change, and a "set" block suggestion holding the type and attrs before
 //                     (one that sets or clears `suggestion` itself is refused)
@@ -183,7 +184,9 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   const view = d.run.view;
   const target = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
   if (!target?.content) return plain(d, op);
-  const inserted = ownInsertedAround(view, target.id, mode.actor);
+  // Inside a pending new block (anyone's) the new block is new content too: rejecting that block
+  // removes both, and no split of it can be left behind holding its text.
+  const inserted = insertedAround(view, target.id);
   let split = op;
   // Text that joins the block before once accepted splits off as that block's type, as it would there.
   if (!inserted && op.newBlockType === undefined && target.suggestion?.kind === "join") {
@@ -195,7 +198,7 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   // Splits made off this block before now follow its tail, which the new block holds.
   const repointed = repointSplits(d, target.id, op.newBlockId);
   if (!repointed.ok) return repointed;
-  // Inside an own new container the new block is new already; next to an own new block it is part of it.
+  // Inside a new container the new block is new already; split off a new block it is part of that block's suggestion.
   if (inserted && inserted.id !== target.id) return ok();
   const suggestion = inserted ? inserted.suggestion! : blockSuggestionOf(mode, "split", { from: target.id });
   return plain(d, { type: "set_block", blockId: op.newBlockId, suggestion });

@@ -369,6 +369,37 @@ describe("text joined into a suggested new block is never removed with it", () =
     expect(codeOf(suggesting.run("deleteBackward"))).toBe("suggestion_unsupported");
   });
 
+  it("Enter inside someone else's suggested new line is part of that new line: rejecting it removes all of it", () => {
+    const doc = withSuggestedLine();
+    const insert = findBlockSuggestions(doc)[0]!.suggestion;
+    const editor = createEditor({ doc, selection: caretAt("x", 2), actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("splitBlock"));
+    expect(outline(editor.doc)).toEqual(["ne", "w", "ab"]);
+    expect(findBlockSuggestions(editor.doc).map(({ kind, suggestion }) => ({ kind, suggestion }))).toEqual([
+      { kind: "insert", suggestion: insert },
+      { kind: "insert", suggestion: insert },
+    ]);
+    expect(render(reviewOne(editor.doc, insert, false))).toBe("<p>ab</p>");
+    const accepted = reviewOne(editor.doc, insert, true);
+    expect(outline(accepted)).toEqual(["ne", "w", "ab"]);
+    expect(findBlockSuggestions(accepted)).toEqual([]);
+  });
+
+  it("deleting a range that starts inside a suggested new container moves nothing original, so it goes ahead", () => {
+    const editor = editorOn("<p>|ab</p>", agent);
+    const quote = { id: "q", type: "blockquote", children: [{ id: "q1", type: "paragraph", content: [{ text: "q" }] }] };
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: quote }], actor: agent }));
+    const range = { kind: "text" as const, anchor: { blockId: "q1", offset: 0 }, head: { blockId: "b1", offset: 2 } };
+    for (const [command, args] of [["deleteSelection", undefined], ["insertText", { text: "z" }]] as const) {
+      const direct = createEditor({ doc: editor.doc, selection: range, actor: user, now: () => 0 });
+      expectOk(direct.run(command, args));
+      expect(kinds(direct.doc)).toEqual(["insert"]);
+      expect(validateDoc(direct.doc, direct.schema).ok).toBe(true);
+      resolveAll(direct.doc, false);
+    }
+  });
+
   it("in suggestion mode, an op can't set or clear a block suggestion itself", () => {
     const editor = editorOn("<p>ab|cd</p>", agent);
     expectOk(editor.run("splitBlock"));

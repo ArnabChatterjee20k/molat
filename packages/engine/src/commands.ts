@@ -527,6 +527,8 @@ function markAsInserted(d: Draft, blockId: BlockId, insert: BlockSuggestion): vo
  *   insertion instead, and its marker becomes the type change the merge makes (or goes). Into a
  *   block inside a pending inserted container the two can't be kept apart, so that merge is refused;
  * - split suggestions made off the source now point at the target.
+ * An empty source moves nothing, so it needs none of the care above (select-all and Delete from
+ * inside a suggested new container leaves one).
  * `resolving` holds the suggestion ids a review command is resolving now: their blocks need no care.
  * Returns the offset where the source's text starts.
  */
@@ -534,7 +536,8 @@ function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: Spli
   const pending = (found: Block | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
   const sourceInserted = pending(insertedAround(view(d), sourceId));
   const targetInserted = pending(insertedAround(view(d), targetId));
-  if (targetInserted && targetInserted.id !== sourceInserted?.id) {
+  const movesText = lengthOf(d, sourceId) > 0;
+  if (targetInserted && targetInserted.id !== sourceInserted?.id && movesText) {
     if (targetInserted.id !== targetId) {
       return abort(
         "command_not_applicable",
