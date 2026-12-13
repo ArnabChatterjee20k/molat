@@ -286,9 +286,15 @@ export class Connection {
     if (message.step === syncStep.update) for (const listener of this.updateListeners) listener(message.payload);
   }
 
-  /** Learns how far the server is, from one of its answers. */
+  /** Learns how far the server is, from one of its answers. An answer that isn't a Yjs update is refused with `invalid`. */
   learn(reply: Uint8Array, from: StateVector): StateVector {
-    const reached = reachedClocks(reply, from);
+    let reached: StateVector;
+    try {
+      reached = reachedClocks(reply, from);
+    } catch (cause) {
+      this.socket?.close(4400, "malformed message from the server");
+      throw new BackendError("invalid", "molat-server answered with something that isn't a Yjs update", { cause });
+    }
     this.known = mergeStateVectors(this.known, reached);
     return reached;
   }

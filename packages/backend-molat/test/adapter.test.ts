@@ -6,7 +6,7 @@ import { createManualClock } from "@molat/backend-conformance";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createMolatBackend, type WebSocketConstructor, type WebSocketLike } from "../src/index.ts";
-import { messageType, syncStep } from "../src/wire.ts";
+import { messageType, syncMessage, syncStep } from "../src/wire.ts";
 import { startServer, type TestServer } from "./molat-server.ts";
 
 const servers: TestServer[] = [];
@@ -232,5 +232,34 @@ describe("presence", () => {
     await waitFor(() => !seesAlice());
     await waitFor(() => sockets.length === 2 && sockets[1]!.readyState === 1);
     await waitFor(seesAlice, 1500);
+  });
+});
+
+describe("a malformed answer", () => {
+  it("rejects loadSince with invalid, never a stray error, when the server's step 2 isn't an update", async () => {
+    // A server that answers every step 1 with bytes that don't decode as a Yjs update.
+    const Garbling = function (): WebSocketLike {
+      const socket: WebSocketLike = {
+        binaryType: "arraybuffer",
+        readyState: 1,
+        onopen: null,
+        onmessage: null,
+        onclose: null,
+        onerror: null,
+        send(data: Uint8Array) {
+          if (data[0] !== messageType.sync || data[1] !== syncStep.stateVector) return;
+          const reply = syncMessage(syncStep.missing, new Uint8Array([5, 200, 1, 2]));
+          setTimeout(() => socket.onmessage?.({ data: reply.buffer.slice(reply.byteOffset, reply.byteOffset + reply.byteLength) }), 0);
+        },
+        close() {},
+      };
+      setTimeout(() => socket.onopen?.({}), 0);
+      return socket;
+    } as unknown as WebSocketConstructor;
+    const who = actor();
+    const channel = createMolatBackend({ url: "ws://127.0.0.1:1", identity: { actor: who, token: async () => "token" }, timeoutMs: 2000, WebSocket: Garbling }).updates!(documentId());
+    channels.push(channel);
+    const error = await rejection(channel.loadSince(null));
+    expect(isBackendError(error) && error.kind).toBe("invalid");
   });
 });
