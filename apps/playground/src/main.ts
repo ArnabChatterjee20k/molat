@@ -1,5 +1,6 @@
 // The demo: two <molat-editor> panes on the real engine, each with its own Y.Doc, kept in step
 // by passing every Yjs update straight to the other copy (what a server would relay).
+import "./register-service-worker.ts";
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";

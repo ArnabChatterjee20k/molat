@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Molat playground: offline</title>
+    <style>
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0 auto; max-width: 760px; padding: 24px; color: #1a1a1a; }
+      header { display: flex; gap: 12px; align-items: baseline; font-size: 13px; color: #666; }
+      #editor { border: 1px solid #ddd; border-radius: 8px; padding: 12px 16px; min-height: 240px; }
+      #editor:focus-within { border-color: #888; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Molat playground</strong>
+      <a href="./">demo</a>
+      <span>offline: the document is kept in this browser and the page opens with no network</span>
+    </header>
+    <div id="editor"></div>
+    <script type="module" src="/src/offline.ts"></script>
+  </body>
+</html>

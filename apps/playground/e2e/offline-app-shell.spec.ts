@@ -1,0 +1,49 @@
+import { expect, test } from "@playwright/test";
+
+// Runs against the production build (`vite preview`), because the service worker is registered only there:
+// see the chromium-offline-app-shell project in playwright.config.ts.
+
+test("a cold reload with no network opens and edits a document stored by @molat/offline", async ({ page, context }) => {
+  await page.goto("/offline.html");
+  await page.waitForFunction(() => !!window.molatOffline);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+
+  await page.locator('[data-block-id="note"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" edited");
+  expect(await page.evaluate(() => window.molatOffline.text())).toBe("Offline note edited");
+
+  await context.setOffline(true);
+  // Closing the provider waits for its last write to the local copy.
+  await page.evaluate(() => window.molatOffline.provider.destroy());
+
+  await page.reload();
+  await page.waitForFunction(() => !!window.molatOffline);
+  expect(await page.evaluate(() => window.molatOffline.text())).toBe("Offline note edited");
+
+  await page.locator('[data-block-id="note"]').click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  expect(await page.evaluate(() => window.molatOffline.text())).toBe("Offline note edited!");
+});
+
+test("the cache holds only built files, never API responses", async ({ page }) => {
+  await page.goto("/offline.html");
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  // The page asks for an API path through the worker; it must pass through and stay out of the cache.
+  await page.evaluate(() => fetch("/unfurl?doc=x").catch(() => undefined));
+
+  const cached = await page.evaluate(async () => {
+    const names = await caches.keys();
+    const paths: string[] = [];
+    for (const name of names) for (const request of await (await caches.open(name)).keys()) paths.push(new URL(request.url).pathname);
+    return { names, paths };
+  });
+  expect(cached.names).toHaveLength(1);
+  expect(cached.names[0]).toMatch(/^molat-playground-/);
+  expect(cached.paths).toContain("/offline.html");
+  expect(cached.paths.some((path) => path.startsWith("/assets/"))).toBe(true);
+  expect(cached.paths.filter((path) => /collab|unfurl|image/.test(path))).toEqual([]);
+});
