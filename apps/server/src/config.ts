@@ -29,6 +29,8 @@ export interface Config {
   maxIdleRooms: number;
   /** When set, /metrics asks for it as a bearer token. */
   metricsToken: string | undefined;
+  /** POST /mcp/<documentId>. Off removes the route, so agents cannot connect. */
+  mcp: { isEnabled: boolean };
   /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
   unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
   /** GET /image. Off removes the route, so card and thumbnail images load from their own hosts. */
@@ -85,6 +87,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const imagesSwitch = optional("MOLAT_IMAGES");
   if (imagesSwitch !== undefined && imagesSwitch !== "on" && imagesSwitch !== "off") {
     problems.push(`MOLAT_IMAGES must be "on" or "off", got "${imagesSwitch}"`);
+  }
+  const mcpSwitch = optional("MOLAT_MCP");
+  if (mcpSwitch !== undefined && mcpSwitch !== "on" && mcpSwitch !== "off") {
+    problems.push(`MOLAT_MCP must be "on" or "off", got "${mcpSwitch}"`);
   }
   const unfurlSwitch = optional("MOLAT_UNFURL");
   if (unfurlSwitch !== undefined && unfurlSwitch !== "on" && unfurlSwitch !== "off") {
@@ -152,6 +158,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     roomIdleMs: integer("MOLAT_ROOM_IDLE_MS", 5000, 0, 60 * 60 * 1000),
     maxIdleRooms: integer("MOLAT_MAX_IDLE_ROOMS", 1000, 0, 1_000_000),
     metricsToken,
+    mcp: { isEnabled: mcpSwitch !== "off" },
     unfurl: {
       isEnabled: unfurlSwitch !== "off",
       limits: {

@@ -48,7 +48,7 @@ const server = createCollabServer({
   ...(config.unfurl.isEnabled
     ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
     : {}),
-  mcp: {},
+  ...(config.mcp.isEnabled ? { mcp: {} } : {}),
   acceptQueryToken: config.acceptQueryToken,
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,
   reauthorizeMaxStaleMs: config.reauthorizeMaxStaleMs,

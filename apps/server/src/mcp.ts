@@ -37,7 +37,7 @@ export interface McpEdit {
   readonly documentId: string;
   /** The tool that made it, e.g. "replace_text". */
   readonly tool: string;
-  /** Who made it: always `kind: "agent"`, with the `Molat-Agent-Model` and `Molat-Run-Id` headers of the request. */
+  /** Who made it: the principal's own kind (agents are tokens of kind "agent"), with the `Molat-Agent-Model` and `Molat-Run-Id` headers of the request. */
   readonly actor: Actor;
   /** The blocks the edit changed or created. */
   readonly blockIds: readonly string[];
@@ -136,6 +136,10 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
     if (!authorization || (authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt)) {
       return void send(response, 401, errorBody(null, errorCode.unavailable, "A valid bearer token for this document is required."), { "www-authenticate": "Bearer" });
     }
+    const version = request.headers["mcp-protocol-version"];
+    if (version !== undefined && !protocolVersions.some((supported) => supported === version)) {
+      return void send(response, 400, errorBody(null, errorCode.invalidRequest, `Unsupported MCP-Protocol-Version. Supported: ${protocolVersions.join(", ")}.`));
+    }
     const model = request.headers["molat-agent-model"];
     const runId = request.headers["molat-run-id"];
     for (const value of [model, runId]) {
@@ -202,7 +206,8 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
           return void send(response, 200, resultBody(requestId, failure({ code: "forbidden", message: `${tool.name} needs edit access.`, fix: "Use a token with edit access to this document." })));
         }
         const actor: Actor = {
-          kind: "agent",
+          // The principal's own kind (a token with none is a user): a client cannot make itself an agent.
+          kind: authorization.kind ?? "user",
           id: authorization.actor,
           ...(typeof model === "string" ? { model } : {}),
           ...(typeof runId === "string" ? { runId } : {}),

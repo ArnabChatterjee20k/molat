@@ -11,6 +11,7 @@ Content-Type: application/json
 ```
 
 - Streamable HTTP, JSON responses only (no event stream). `GET` and `DELETE` answer 405.
+- `MCP-Protocol-Version` is optional; when sent it must be `2025-06-18`, `2025-03-26` or `2024-11-05`, or the call fails with 400. `initialize` answers with the version it speaks.
 - JSON-RPC 2.0, one request per call: a batch (a JSON array) is refused. Methods: `initialize`, `ping`, `tools/list`, `tools/call`. Notifications get `202`.
 - The server is stateless: there is no session id, and each call is checked on its own.
 
@@ -18,7 +19,7 @@ Optional headers name the agent in the edits it makes: `Molat-Agent-Model` (for 
 
 ## Auth
 
-The token goes to the server's `Authorize` hook with the document id, like a WebSocket client's. An edit is made by the actor the hook returns, as `{ kind: "agent", id, model?, runId? }`: an MCP caller is always an agent, whatever `kind` the hook returned. Issuing agent tokens is up to you; with the development authorizer, `signToken(secret, { sub, doc, access, exp, kind: "agent" })` makes one.
+The token goes to the server's `Authorize` hook with the document id, like a WebSocket client's. A missing, invalid, expired or wrong-document token gets HTTP 401 with `WWW-Authenticate: Bearer`. An edit is made by the actor the hook returns, as `{ kind, id, model?, runId? }`. `kind` is the principal's own (a token with none is a `user`): a client cannot make itself an agent, so issue agent tokens with `kind: "agent"`. Issuing them is up to you; with the development authorizer, `signToken(secret, { sub, doc, access, exp, kind: "agent" })` makes one.
 
 | Tool | Needs access |
 |---|---|
@@ -40,13 +41,15 @@ Inputs are JSON Schemas in `tools/list`; the rules are those of the engine's age
 
 Every edit tool takes `expectedBlocks`, the hashes from `read_document` or `search_document` of each block the edit addresses (and `$root`'s `rootHash` when it gives a top-level index), and an optional `dryRun`. A dry run checks the edit and returns the operations it would make, and changes nothing.
 
+An applied edit returns `blocks` (as they are now), `rootHash` and `saved`. `saved: true` means the edit is stored. `saved: false` means it was applied and sent to connected editors, but writing it to storage failed; the server keeps it and retries, so do not repeat the edit.
+
 If a block changed since it was read, the call fails with `version_conflict`; read again and retry. `expected_blocks_missing` lists the hashes the edit still needs.
 
 ## Errors
 
-A bad call is a tool result with `isError: true`. Its `structuredContent.error` is the engine's error as it is: `{ code, message, fix?, details? }`. Codes include `invalid_request`, `too_large`, `too_deep`, `block_not_found`, `offset_out_of_range`, `version_conflict`, `expected_blocks_missing` and `forbidden` (the token's access is too low). A patch that removes more blocks than `expectedBlocks` can hold fails with `too_large` and `details.field: "ops"`, `details.limit: "removed blocks"`.
+A bad call is a tool result with `isError: true`. Its `structuredContent.error` is the engine's error as it is: `{ code, message, fix?, details? }`. Codes include `invalid_request`, `too_large`, `too_deep`, `block_not_found`, `offset_out_of_range`, `version_conflict`, `expected_blocks_missing` and `forbidden` (the token's access is too low). The server adds `document_unavailable` (the document could not be loaded), `document_unreadable` (it holds content the server cannot edit), `document_too_large` (no room left under the size limit), `command_failed` (a custom block command threw or returned no operations) and `internal_error`; `internal_error` is worth a retry or a report to the operator. A patch that removes more blocks than `expectedBlocks` can hold fails with `too_large` and `details.field: "ops"`, `details.limit: "removed blocks"`.
 
-Protocol problems are JSON-RPC errors: `-32700` (not JSON), `-32600` (not a request, a batch, too large or too deeply nested), `-32601` (unknown method), `-32602` (unknown tool, bad parameters), `-32000` (rate limited or shutting down).
+Protocol problems are JSON-RPC errors: `-32700` (not JSON), `-32600` (not a request, a batch, too large or too deeply nested), `-32601` (unknown method), `-32602` (unknown tool, bad parameters), `-32000` (unauthorized, rate limited or shutting down).
 
 ## Limits
 
@@ -54,7 +57,9 @@ Protocol problems are JSON-RPC errors: `-32700` (not JSON), `-32600` (not a requ
 - Calls per actor: 20 a second sustained, 100 at once (`mcp.rate`); past it, HTTP 429 with `Retry-After`.
 - An edit that would take the document past `maxDocumentBytes` fails with `document_too_large`.
 
-## Turning it on
+## Turning it on or off
+
+The shipped `molat-server` serves the endpoint unless it is started with `MOLAT_MCP=off`. When you embed the server yourself, it is off until you pass `mcp`:
 
 ```ts
 createCollabServer({ /* ... */, mcp: { blocks: [pollBlock] } }); // `mcp: {}` for the built-in tools only
