@@ -24,6 +24,7 @@ export interface CommandArgs {
   deleteBackward: undefined;
   deleteForward: undefined;
   deleteSelection: undefined;
+  replaceSelectedBlocks: undefined;
   splitBlock: undefined;
   joinBackward: undefined;
   joinForward: undefined;
@@ -401,6 +402,46 @@ function removeBlocks(d: Draft, ids: readonly BlockId[]): void {
   ensureDocNotEmpty(d);
 }
 
+/** The first block of unknown type in `root`'s tree (or `root` itself), if any. */
+function unknownBlockIn(d: Draft, root: Block): Block | undefined {
+  const stack: Block[] = [root];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!specOf(d, current.type)) return current;
+    for (const child of current.children ?? []) stack.push(child);
+  }
+  return undefined;
+}
+
+/**
+ * Typing over selected blocks: replaces them with one empty default block, at the place of the
+ * first of them in document order (in its parent; in a list, a new item holding it), and puts the
+ * caret in it. Content the schema doesn't know is never removed by typing: the user can't see
+ * what it holds, so it takes an explicit Backspace or Delete.
+ */
+function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
+  const existing = ids.filter((id) => blockOf(view(d), id));
+  const roots = existing.filter((id) => !existing.some((other) => other !== id && isWithin(view(d), id, other)));
+  if (roots.length === 0) return notApplicable("No selected block exists.");
+  refuseUnknownSelected(d, roots);
+  const first = roots.reduce((a, b) => (compareBlocks(view(d), a, b) <= 0 ? a : b));
+  const place = placeOf(view(d), first)!;
+  const schema = d.state.schema;
+  const textBlock: Block = { id: newBlockId(d), type: schema.defaultBlock, content: [] };
+  const parentType = place.parentId === null ? null : block(d, place.parentId).type;
+  const itemType = parentType === null ? undefined : schema.listItems.get(parentType);
+  const inserted = itemType ? { id: newBlockId(d), type: itemType, children: [textBlock] } : textBlock;
+  step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: inserted });
+  removeBlocks(d, roots);
+  setCaret(d, { blockId: textBlock.id, offset: 0 });
+}
+
+/** What typing does to a blocks selection before the text goes in; the view runs it when a composition starts over one. */
+function replaceSelectedBlocksCommand(d: Draft): void {
+  if (d.selection?.kind !== "blocks") return notApplicable("replaceSelectedBlocks needs a blocks selection.", "Select whole blocks first.");
+  replaceSelectedBlocks(d, d.selection.blockIds);
+}
+
 function deleteRange(d: Draft, from: Point, to: Point): void {
   if (from.blockId === to.blockId) {
     if (to.offset > from.offset) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: to.offset - from.offset });
@@ -475,8 +516,24 @@ function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): 
   deleteRange(d, from, to);
 }
 
+/**
+ * Before a command puts new content in place of the selection (typing, Enter, a hard break, an
+ * atom). Selected blocks that hold content the schema doesn't know are never replaced that way:
+ * the user can't see what they hold, so only an explicit Backspace or Delete removes them.
+ */
 function deleteSelectionIfAny(d: Draft): void {
+  if (d.selection?.kind === "blocks") refuseUnknownSelected(d, d.selection.blockIds);
   if (d.selection && !caretOf(d)) deleteSelectionCommand(d);
+}
+
+function refuseUnknownSelected(d: Draft, ids: readonly BlockId[]): void {
+  for (const id of ids) {
+    const selected = blockOf(view(d), id);
+    const unknown = selected && unknownBlockIn(d, selected);
+    if (unknown) {
+      return abort("read_only_content", `Block "${unknown.id}" is content this editor's schema doesn't know; typing, Enter or an insert doesn't replace it.`, "Delete it with Backspace or Delete first, or edit outside it.", { blockId: unknown.id });
+    }
+  }
 }
 
 function textOf(d: Draft, id: BlockId): string {
@@ -545,7 +602,8 @@ function focusPoint(d: Draft): Point {
 function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const text = args.text;
   if (typeof text !== "string" || text.length === 0) return badArgs("insertText", "text must be a non-empty string.", 'Pass { text: "..." }.');
-  deleteSelectionIfAny(d);
+  if (d.selection?.kind === "blocks") replaceSelectedBlocks(d, d.selection.blockIds);
+  else deleteSelectionIfAny(d);
   let point = requireCaret(d);
   const target = block(d, point.blockId);
   if (!target.content) return notApplicable("The caret is not in a text block.");
@@ -873,6 +931,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
   deleteSelection: (d: Draft) => deleteSelectionCommand(d),
+  replaceSelectedBlocks: replaceSelectedBlocksCommand,
   splitBlock: (d) => splitBlockCommand(d),
   joinBackward: joinBackwardCommand,
   joinForward: joinForwardCommand,
