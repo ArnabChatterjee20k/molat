@@ -721,8 +721,18 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
 
 /** Container types `toggleContainer` takes: containers that are neither lists nor list items (e.g. blockquote). */
 function wrapperTypes(d: Draft): string[] {
-  const itemTypes = new Set(d.state.schema.listItems.values());
-  return [...d.state.schema.blocks].filter(([name, spec]) => spec.kind === "container" && !spec.list && !itemTypes.has(name)).map(([name]) => name);
+  const schema = d.state.schema;
+  const itemTypes = new Set(schema.listItems.values());
+  // Something that holds the container must also be able to hold one of its children, or there is
+  // nothing to wrap and nowhere to lift to (a table, its rows and cells).
+  const holdersOf = (type: string): (readonly string[])[] => [
+    ...(schema.topLevel.has(type) ? [[...schema.topLevel]] : []),
+    ...[...schema.blocks.values()].filter((spec) => spec.kind === "container" && spec.children?.includes(type)).map((spec) => spec.children!),
+  ];
+  return [...schema.blocks]
+    .filter(([name, spec]) => spec.kind === "container" && !spec.list && !itemTypes.has(name))
+    .filter(([name, spec]) => holdersOf(name).some((held) => spec.children?.some((child) => held.includes(child))))
+    .map(([name]) => name);
 }
 
 /** The blocks a structure command acts on: the selected blocks, or the text blocks a text selection touches. */
@@ -761,8 +771,11 @@ function childRange(d: Draft, containerId: BlockId | null, ids: readonly BlockId
   return { start, end };
 }
 
-/** Moves the children of a container that hold `ids` out to its parent; the children after them stay in a copy of the container. */
-function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[]): void {
+/**
+ * Moves the children of a container that hold `ids` out to its parent; the children after them stay
+ * in a copy of the container. When the container goes, `replaced` records the blocks that took its place.
+ */
+function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[], replaced: Map<BlockId, BlockId[]>): void {
   const container = block(d, containerId);
   const children = container.children!.map((child) => child.id);
   const { start, end } = childRange(d, containerId, ids);
@@ -775,7 +788,10 @@ function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[]): voi
   }
   const at = placeOf(view(d), containerId)!.index + 1;
   children.slice(start, end + 1).forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId, index: at + i }));
-  if (block(d, containerId).children!.length === 0) step(d, { type: "remove_block", blockId: containerId });
+  if (block(d, containerId).children!.length === 0) {
+    step(d, { type: "remove_block", blockId: containerId });
+    replaced.set(containerId, children.slice(start, end + 1));
+  }
 }
 
 function canHold(d: Draft, containerId: BlockId | null, type: string): boolean {
@@ -796,33 +812,48 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const ids = selectedBlocks(d);
   if (ids.length === 0) return notApplicable("No block is selected.");
+  const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
+  const replaced = new Map<BlockId, BlockId[]>();
   const owners = ids.map((id) => nearestOfType(d, id, type));
   if (owners.every((owner) => owner !== null)) {
-    const distinct = [...new Set(owners as BlockId[])];
-    // A container inside another one being lifted moves out with it, so each block leaves one level.
-    const outermost = distinct.filter((id) => !distinct.some((other) => other !== id && isWithin(view(d), id, other)));
-    for (const id of outermost) liftOutOf(d, id, ids);
-    return;
-  }
-  let container = parentOf(d, ids[0]!);
-  while (container !== null && !ids.every((id) => isWithin(view(d), id, container!))) container = parentOf(d, container);
-  while (container !== null && !canHold(d, container, type)) container = parentOf(d, container);
-  if (!canHold(d, container, type)) return notApplicable(`A ${type} can't go here.`);
-  const { start, end } = childRange(d, container, ids);
-  const wrapped = siblingsOf(view(d), container).slice(start, end + 1);
-  const wrapperId = newBlockId(d);
-  step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, children: [] } });
-  let index = 0;
-  for (const child of wrapped) {
-    // Only a plain container of the same type merges in; one with attrs or unknown fields stays nested.
-    const merges = child.type === type && attrsEqual(child.attrs, undefined) && child.extra === undefined;
-    if (!merges) {
-      step(d, { type: "move_block", blockId: child.id, parentId: wrapperId, index: index++ });
-      continue;
+    // A container inside another one being lifted moves out with it, so each block leaves one level:
+    // group the blocks by the outermost lifted container they are in, and lift each group once.
+    const lifting = new Set(owners as BlockId[]);
+    const groups = new Map<BlockId, BlockId[]>();
+    ids.forEach((id, i) => {
+      let outermost = owners[i]!;
+      for (let current = parentOf(d, outermost); current !== null; current = parentOf(d, current)) if (lifting.has(current)) outermost = current;
+      const group = groups.get(outermost);
+      if (group) group.push(id);
+      else groups.set(outermost, [id]);
+    });
+    for (const [containerId, group] of groups) liftOutOf(d, containerId, group, replaced);
+  } else {
+    // The nearest container that holds every selected block and is not one of them.
+    let container = parentOf(d, ids[0]!);
+    while (container !== null && !ids.every((id) => id !== container && isWithin(view(d), id, container!))) container = parentOf(d, container);
+    while (container !== null && !canHold(d, container, type)) container = parentOf(d, container);
+    if (!canHold(d, container, type)) return notApplicable(`A ${type} can't go here.`);
+    const { start, end } = childRange(d, container, ids);
+    const wrapped = siblingsOf(view(d), container).slice(start, end + 1);
+    const wrapperId = newBlockId(d);
+    step(d, { type: "insert_block", parentId: container, index: start, block: { id: wrapperId, type, children: [] } });
+    let index = 0;
+    for (const child of wrapped) {
+      // Only a plain container of the same type merges in; one with attrs or unknown fields stays nested.
+      const merges = child.type === type && attrsEqual(child.attrs, undefined) && child.extra === undefined;
+      if (!merges) {
+        step(d, { type: "move_block", blockId: child.id, parentId: wrapperId, index: index++ });
+        continue;
+      }
+      const grandchildren = block(d, child.id).children!.map((grandchild) => grandchild.id);
+      for (const id of grandchildren) step(d, { type: "move_block", blockId: id, parentId: wrapperId, index: index++ });
+      step(d, { type: "remove_block", blockId: child.id });
+      replaced.set(child.id, grandchildren);
     }
-    for (const grandchild of block(d, child.id).children!) step(d, { type: "move_block", blockId: grandchild.id, parentId: wrapperId, index: index++ });
-    step(d, { type: "remove_block", blockId: child.id });
   }
+  // A blocks selection keeps covering the same blocks: a container that went is replaced by what it held.
+  if (selected) d.selection = { kind: "blocks", blockIds: [...new Set(selected.flatMap((id) => replaced.get(id) ?? [id]))].filter((id) => blockOf(view(d), id)) };
 }
 
 function indentCommand(d: Draft): void {

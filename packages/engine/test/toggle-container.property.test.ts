@@ -1,8 +1,10 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
-import { applyTransaction, canRunCommand, createState, isActive, runCommand, undo, validateDoc } from "../src/index.ts";
+import { applyTransaction, canRunCommand, createSchema, createState, isActive, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, BlockId, Doc, Selection } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { schema as tableSchema } from "../../format/test/schema.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
 
@@ -121,4 +123,101 @@ describe("toggleContainer (property)", () => {
       expect(!result.ok && result.error.fix, String(type)).toContain("blockquote");
     }
   });
+
+  it("gives the same document for a blocks selection in any order, a block and its descendant included", () => {
+    fc.assert(
+      fc.property(docs, fc.array(fc.nat(), { minLength: 1, maxLength: 4 }), fc.boolean(), (doc, picks, withParent) => {
+        const all = walk(doc).map(({ block }) => block.id);
+        const parents = new Map<BlockId, BlockId>();
+        for (const { block } of walk(doc)) for (const child of block.children ?? []) parents.set(child.id, block.id);
+        const first = all[picks[0]! % all.length]!;
+        // Half the time, also select the first block's parent, so a block and its descendant are both listed.
+        const extra = withParent && parents.has(first) ? [parents.get(first)!] : [];
+        const chosen = [...new Set([...picks.map((pick) => all[pick % all.length]!), ...extra])];
+        const results = [chosen, [...chosen].reverse()].map((blockIds) => {
+          const state = createState({ doc, selection: { kind: "blocks", blockIds } });
+          const result = runCommand(state, "toggleContainer", { type: "blockquote" }, user, { time: 1 });
+          expect(result.ok).toBe(canRunCommand(state, "toggleContainer", { type: "blockquote" }, user));
+          if (!result.ok) return result.error.code;
+          const valid = validateDoc(result.value.state.doc, result.value.state.schema);
+          expect(valid.ok, valid.ok ? "" : valid.error.message).toBe(true);
+          const undone = undo(result.value.state, user, { time: 2 });
+          expect(undone.ok && undone.value.state.doc).toEqual(doc);
+          // New container ids differ between runs; compare the shape and the ids that were there before.
+          return JSON.stringify(result.value.state.doc, (key, value) => (key === "id" && typeof value === "string" && !all.includes(value) ? "new" : value));
+        });
+        expect(results[1]).toBe(results[0]);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  }, 60_000);
+
+  it("wraps the same blocks whichever order a block and its descendant are listed in", () => {
+    const para = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+    const doc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [para("a"), para("b")] }] }] };
+    const shapes = [["a", "i"], ["i", "a"]].map((blockIds) => {
+      const result = runCommand(createState({ doc, selection: { kind: "blocks", blockIds } }), "toggleContainer", { type: "blockquote" }, user);
+      if (!result.ok) throw new Error(result.error.message);
+      return JSON.stringify(result.value.state.doc, (key, value) => (key === "id" && !["l", "i", "a", "b"].includes(value) ? "new" : value));
+    });
+    expect(shapes[0]).toBe(shapes[1]);
+    // The item itself is selected, so the wrapper goes around the list, which can't hold a quote directly.
+    expect(JSON.parse(shapes[0]!).blocks[0].type).toBe("blockquote");
+  });
+
+  it("keeps a blocks selection on the same blocks when it lifts or merges a selected quote", () => {
+    const para = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
+    const doc: Doc = { blocks: [{ id: "q", type: "blockquote", children: [para("a"), para("b")] }, para("c")] };
+    const lifted = runCommand(createState({ doc, selection: { kind: "blocks", blockIds: ["q"] } }), "toggleContainer", { type: "blockquote" }, user);
+    if (!lifted.ok) throw new Error(lifted.error.message);
+    expect(lifted.value.state.selection).toEqual({ kind: "blocks", blockIds: ["a", "b"] });
+    // So a second press puts both back in a quote.
+    const again = runCommand(lifted.value.state, "toggleContainer", { type: "blockquote" }, user);
+    if (!again.ok) throw new Error(again.error.message);
+    expect(again.value.state.doc.blocks.map((block) => block.children?.map((child) => child.id) ?? block.id)).toEqual([["a", "b"], "c"]);
+
+    const merged = runCommand(createState({ doc, selection: { kind: "blocks", blockIds: ["q", "c"] } }), "toggleContainer", { type: "blockquote" }, user);
+    if (!merged.ok) throw new Error(merged.error.message);
+    expect(merged.value.state.doc.blocks[0]!.children!.map((child) => child.id)).toEqual(["a", "b", "c"]);
+    expect(merged.value.state.selection).toEqual({ kind: "blocks", blockIds: ["a", "b", "c"] });
+  });
+
+  it("refuses structural containers whose children can't stand beside them (tables), up front", () => {
+    const schema = createSchema(tableSchema);
+    const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "a" }] }] };
+    const state = createState({ schema, doc, selection: { kind: "text", anchor: { blockId: "p", offset: 0 }, head: { blockId: "p", offset: 0 } } });
+    for (const type of ["table", "table_row", "table_cell", "table_header"]) {
+      expect(canRunCommand(state, "toggleContainer", { type }, user), type).toBe(false);
+      const result = runCommand(state, "toggleContainer", { type }, user);
+      expect(!result.ok && result.error.code, type).toBe("invalid_arguments");
+      expect(!result.ok && result.error.fix, type).not.toContain("table");
+    }
+    // A container that can hold what stands beside it still works.
+    expect(canRunCommand(state, "toggleContainer", { type: "callout" }, user)).toBe(true);
+  });
+
+  it("lifts 10,000 separate quotes within the time budget", () => {
+    // 100 outer quotes of 100 quotes each, so the sibling lists stay short: this times the command's
+    // own work over many quotes, not the cost of moving a block among 10,000 siblings (issue 307).
+    const many = (outer: number, inner: number): Doc => ({
+      blocks: Array.from({ length: outer }, (_, o) => ({
+        id: `o${o}`,
+        type: "blockquote",
+        children: Array.from({ length: inner }, (_, i) => ({ id: `q${o}_${i}`, type: "blockquote", children: [{ id: `p${o}_${i}`, type: "paragraph", content: [{ text: "x" }] }] })),
+      })),
+    });
+    const offAll = (outer: number, inner: number) => {
+      const doc = many(outer, inner);
+      const head = { blockId: `p${outer - 1}_${inner - 1}`, offset: 1 };
+      const state = createState({ doc, selection: { kind: "text", anchor: { blockId: "p0_0", offset: 0 }, head } });
+      const start = performance.now();
+      const result = runCommand(state, "toggleContainer", { type: "blockquote" }, user, { time: 1 });
+      const ms = performance.now() - start;
+      // Each paragraph left its own quote and now sits straight in its outer quote.
+      expect(result.ok && result.value.state.doc.blocks.every((block) => block.children!.every((child) => child.type === "paragraph"))).toBe(true);
+      return ms;
+    };
+    offAll(10, 50); // warm-up
+    expect(offAll(100, 100)).toBeLessThan(timeBudgetMs());
+  }, 60_000);
 });
