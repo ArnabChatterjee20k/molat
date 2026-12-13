@@ -936,6 +936,22 @@ describe("isSafePeerUpdate and pending structs", () => {
     expect(isSafePeerUpdate(onlyDeletes, { doc, maxPendingBytes: 1_000_000 })).toBe(false);
   });
 
+  it("counts clocks held in waiting structs as existing for a delete that arrives later", () => {
+    const source = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    source.getText("t").insert(0, "abc");
+    source.getText("t").insert(3, "def");
+    source.getText("t").delete(1, 4);
+    const [, second, remove] = updates;
+    const doc = new Y.Doc();
+    // The first insert hasn't arrived; the delete is for clocks it holds and the second insert's block ends past.
+    expect(isSafePeerUpdate(remove!, { doc, maxPendingBytes: 1000 })).toBe(false);
+    Y.applyUpdate(doc, second!);
+    expect(isSafePeerUpdate(remove!, { doc, maxPendingBytes: 1000 })).toBe(true);
+    expect(isSafePeerUpdate(remove!, { doc })).toBe(false);
+  });
+
   it("checks an update with many structs waiting on each other within budget", () => {
     const source = new Y.Doc();
     const updates: Uint8Array[] = [];
