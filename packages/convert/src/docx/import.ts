@@ -590,6 +590,8 @@ function readTable(tbl: XmlElement, captionParagraph: XmlElement | undefined, ct
   }
   if (columnCount > maxTableColumns) throw tableTooLarge(`it has more than ${maxTableColumns} columns`);
   if (columnCount === 0 || byRow.length === 0) return undefined;
+  // Slots, merged ones too, are what the empty cells below fill; refuse before making any.
+  if (columnCount * byRow.length > maxTableCells) throw tableTooLarge(`it has more than ${maxTableCells} cells, counting merged ones`);
 
   const columnIds = Array.from({ length: columnCount }, () => ctx.createId());
   const columns: MutableBlock[] = columnIds.map((id, index) => ({

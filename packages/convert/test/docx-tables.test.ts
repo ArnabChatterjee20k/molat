@@ -177,7 +177,14 @@ describe("DOCX tables: round trip (doc → docx → doc)", () => {
 
   it("keeps two vertically merged cells side by side apart", async () => {
     const input = doc(
-      table([100, 100], [{ cells: [cell(0, "a", { rowspan: 2 }), cell(1, "b", { rowspan: 3 })] }, { cells: [cell(0, "c")] }, { cells: [cell(0, "d")] }]),
+      table(
+        [100, 100, 100],
+        [
+          { cells: [cell(0, "a", { rowspan: 2 }), cell(1, "b", { rowspan: 3 }), cell(2, "z")] },
+          { cells: [cell(2, "y")] },
+          { cells: [cell(0, "c"), cell(2, "w")] },
+        ],
+      ),
       p(),
     );
     const back = await roundTrip(input);
@@ -317,10 +324,10 @@ describe("DOCX tables: import", () => {
     expect(rows[1]!.cells.map((c) => c[0] ?? "")).toEqual(["", "b"]);
   });
 
-  it("starts a merge with a continuation that has nothing above it", async () => {
+  it("starts a merge with a continuation that has nothing above it, and removes the row it leaves empty", async () => {
     const back = await importBody(tbl([1000], tr(tc("x", "<w:vMerge/>")) + tr(tc("", "<w:vMerge/>")) + tr(tc("y"))));
     expectWellFormed(back);
-    expect(shape(back.blocks[0]!).rows.map((row) => row.cells)).toEqual([[["x", 1, 2]], [], [["y", 1, 1]]]);
+    expect(shape(back.blocks[0]!).rows.map((row) => row.cells)).toEqual([[["x", 1, 1]], [["y", 1, 1]]]);
   });
 
   it("starts a row after the columns gridBefore skips", async () => {
