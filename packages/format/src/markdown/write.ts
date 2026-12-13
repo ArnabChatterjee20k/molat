@@ -86,7 +86,8 @@ class MarkdownWriter {
     switch (block.type) {
       case "paragraph": {
         if (!block.content!.length) return [joinSpace("<p></p>", id)];
-        return appendToLast(writeInline(block.content!, "block").split("\n"), id);
+        const lines = writeInline(block.content!, "block").split("\n");
+        return id ? appendToLast(lines, id) : asParagraph(lines);
       }
       case "heading": {
         const text = writeInline(block.content!, "heading").replace(/#$/, "\\#");
@@ -179,7 +180,7 @@ class MarkdownWriter {
         const fence = "`".repeat(Math.max(3, longestRun + 1));
         return [`${head} -->`, fence, ...text.split("\n"), fence, close];
       }
-      const body = block.content.length ? writeInline(block.content, "block").split("\n") : [];
+      const body = block.content.length ? asParagraph(writeInline(block.content, "block").split("\n")) : [];
       return [`${head} -->`, ...body, close];
     }
     return [`${head} /-->`];
@@ -256,6 +257,14 @@ function isGfmTable(table: Block): boolean {
       return cell.children?.length === 1 && paragraph!.type === "paragraph" && !hasAttrs(paragraph!.attrs) && !hasAttrs(paragraph!.extra) && Array.isArray(paragraph!.content) && !paragraph!.children;
     });
   });
+}
+
+/**
+ * A paragraph's lines, made sure to read as one: a line holding only a tag (a lone `<br>`) would
+ * start an HTML block instead, so an empty comment goes after it.
+ */
+function asParagraph(lines: string[]): string[] {
+  return /^<[^<>]*>$/.test(lines[0]!) ? [`${lines[0]}<!-- -->`, ...lines.slice(1)] : lines;
 }
 
 function joinSpace(text: string, id: string): string {

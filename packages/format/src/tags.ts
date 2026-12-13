@@ -35,8 +35,8 @@ function jsonAttribute(name: string, value: Attrs | undefined): string {
 
 /**
  * The object in a JSON text from the input (`data-attrs`, `data-extra`, a fallback block comment),
- * or undefined when it is missing, not a JSON object, or past the engine's attr limits (nesting
- * and value count, so a document holding it always loads). Never throws.
+ * or undefined when it is missing, not a JSON object, or past the engine's limits for attrs
+ * (nesting and value count), which would make the engine refuse the document. Never throws.
  */
 export function readJsonObject(value: string | undefined): Record<string, JsonValue> | undefined {
   if (value === undefined) return undefined;
