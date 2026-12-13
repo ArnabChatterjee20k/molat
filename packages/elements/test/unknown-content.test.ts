@@ -57,9 +57,9 @@ describe("<molat-editor> with content its schema doesn't know", () => {
     expect(region.getAttribute("role")).toBe("status");
     // The live region is in the page empty first, and filled once screen readers have registered it.
     expect(region.textContent).toBe("");
-    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY - 1);
     expect(region.textContent).toBe("");
-    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
+    vi.advanceTimersByTime(1);
     expect(region.textContent).toBe(NOTICE);
     // Outside the text box and after it: it doesn't take focus, and appearing or going moves no text.
     expect(surface.contains(region)).toBe(false);

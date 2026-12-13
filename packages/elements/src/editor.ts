@@ -17,7 +17,13 @@ export const REMEMBERED_REPORTS = 8;
 
 const SURFACE_LABELS = ["aria-label", "aria-labelledby", "aria-describedby"];
 
-/** Shown above the text box while the document holds content the schema doesn't know. */
+/**
+ * How long after mounting the notice is first filled: a live region filled right after it is
+ * inserted is often missed, so screen readers get time to register it empty first.
+ */
+const NOTICE_FILL_DELAY = 150;
+
+/** Shown below the text box while the document holds content the schema doesn't know. */
 const UNKNOWN_CONTENT_NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
 
 /** Schemas compiled from view options' specs; null for a spec that doesn't compile. */
@@ -398,14 +404,14 @@ export class MolatEditor extends ElementBase {
     notice.className = "molat-unknown-notice";
     notice.setAttribute("role", "status");
     this.#notice = notice;
-    this.replaceChildren(notice, surface);
+    // Below the text box: appearing or going moves none of the text being read or typed.
+    this.replaceChildren(surface, notice);
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const options = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
     this.#view = mountView(surface, controller, options);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
-    // Filled once the empty live region is in the page, so screen readers announce it.
-    this.#scheduleNotice(0);
+    this.#scheduleNotice(NOTICE_FILL_DELAY);
   }
 
   /**
