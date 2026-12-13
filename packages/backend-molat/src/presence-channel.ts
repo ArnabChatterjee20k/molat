@@ -1,7 +1,7 @@
 // PresenceChannel over molat-server's awareness messages. The server stamps each state with the actor it checked.
 import { BackendError, maxPresenceStateBytes, presenceTiming, type PresenceChannel, type PresencePeer, type PresenceState } from "@molat/backend";
 import type { Actor } from "@molat/engine";
-import type { Connection } from "./connection.ts";
+import { maxPresenceIdsPerConnection, type Connection } from "./connection.ts";
 import { awarenessMessage, type AwarenessEntry } from "./wire.ts";
 
 /** Time, injectable so tests can move it forward. `every` returns a function that stops the timer. */
@@ -30,9 +30,9 @@ interface KnownPeer {
 }
 
 export class MolatPresenceChannel implements PresenceChannel {
-  /** This channel's awareness client id, random like y-protocols' (a Yjs client id). */
-  private readonly clientId = randomClientId();
-  private clock = 0;
+  /** This channel's awareness client id, from its connection; null when the connection has none left to give. */
+  private readonly clientId: number | null;
+  private clock: number;
   /** The state last published; undefined before the first publish. */
   private local: PresenceState | null | undefined;
   private readonly peers = new Map<number, KnownPeer>();
@@ -47,6 +47,9 @@ export class MolatPresenceChannel implements PresenceChannel {
     this.connection = connection;
     this.time = time;
     connection.holders += 1;
+    const taken = connection.takePresenceId();
+    this.clientId = taken?.id ?? null;
+    this.clock = taken?.clock ?? 0;
     this.stops.push(
       connection.onAwareness((entries) => this.receive(entries)),
       // The server forgets a connection's presence when it drops, so it is sent again on every connect, with a newer
@@ -68,6 +71,9 @@ export class MolatPresenceChannel implements PresenceChannel {
 
   async publish(state: PresenceState | null): Promise<void> {
     if (this.isClosed) throw new BackendError("offline", "the channel is closed");
+    if (this.clientId === null) {
+      throw new BackendError("invalid", `molat-server takes at most ${maxPresenceIdsPerConnection} presence channels open at once on one document`);
+    }
     if (state !== null) {
       const bytes = new TextEncoder().encode(JSON.stringify(state)).byteLength;
       if (bytes > maxPresenceStateBytes) throw new BackendError("too-large", `presence state is ${bytes} bytes; at most ${maxPresenceStateBytes}`);
@@ -93,11 +99,12 @@ export class MolatPresenceChannel implements PresenceChannel {
       this.sendLocal();
     }
     this.listeners.clear();
+    if (this.clientId !== null) this.connection.returnPresenceId(this.clientId, this.clock);
     this.connection.release();
   }
 
   private sendLocal(): void {
-    if (!this.connection.isOpen) return;
+    if (!this.connection.isOpen || this.clientId === null) return;
     const json = this.local ? JSON.stringify({ state: this.local }) : "null";
     this.connection.send(awarenessMessage(this.clientId, this.clock, json));
   }
@@ -165,6 +172,3 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function randomClientId(): number {
-  return crypto.getRandomValues(new Uint32Array(1))[0]!;
-}

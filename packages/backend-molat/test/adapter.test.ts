@@ -5,7 +5,11 @@ import type { Actor } from "@molat/engine";
 import { createManualClock } from "@molat/backend-conformance";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { documentConnections } from "../src/backend.ts";
+import { Connection } from "../src/connection.ts";
 import { createMolatBackend, type WebSocketConstructor, type WebSocketLike } from "../src/index.ts";
+import { MolatPresenceChannel, systemClock } from "../src/presence-channel.ts";
+import { MolatUpdateChannel } from "../src/update-channel.ts";
 import { messageType, syncMessage, syncStep } from "../src/wire.ts";
 import { startServer, type TestServer } from "./molat-server.ts";
 
@@ -261,5 +265,94 @@ describe("a malformed answer", () => {
     channels.push(channel);
     const error = await rejection(channel.loadSince(null));
     expect(isBackendError(error) && error.kind).toBe("invalid");
+  });
+});
+
+describe("presence ids", () => {
+  it("reuses a closed presence channel's id, so reopening presence never makes the server close the shared connection", async () => {
+    const target = await server();
+    const id = documentId();
+    const who = actor();
+    const backend = createMolatBackend({ url: target.url, identity: { actor: who, token: async () => target.token(who, "edit") }, timeoutMs: 2000 });
+    const updates = backend.updates!(id);
+    channels.push(updates);
+    const errors: string[] = [];
+    updates.onStatus((status) => {
+      if (status.error) errors.push(status.error.message);
+    });
+    await updates.loadSince(null);
+    // molat-server lets one connection hold 4 presence ids, and keeps an id until the connection closes.
+    for (let i = 0; i < 6; i++) {
+      const presence = backend.presence!(id);
+      await presence.publish({ round: i });
+      presence.close();
+    }
+    await updates.send(edit(new Y.Doc(), "still connected"));
+    expect(errors).toEqual([]);
+  });
+
+  it("refuses a fifth presence channel open at once on one document locally, and the connection stays up", async () => {
+    const target = await server();
+    const id = documentId();
+    const who = actor();
+    const backend = createMolatBackend({ url: target.url, identity: { actor: who, token: async () => target.token(who, "edit") }, timeoutMs: 2000 });
+    const updates = backend.updates!(id);
+    channels.push(updates);
+    const errors: string[] = [];
+    updates.onStatus((status) => {
+      if (status.error) errors.push(status.error.message);
+    });
+    const open = Array.from({ length: 4 }, () => backend.presence!(id));
+    channels.push(...open);
+    for (const [i, presence] of open.entries()) await presence.publish({ tab: i });
+    const fifth = backend.presence!(id);
+    channels.push(fifth);
+    const error = await rejection(fifth.publish({ tab: 4 }));
+    expect(isBackendError(error) && error.kind).toBe("invalid");
+    await updates.send(edit(new Y.Doc(), "still connected"));
+    expect(errors).toEqual([]);
+  });
+});
+
+describe("reconnecting", () => {
+  it("backs off more each time a server accepts the connection and then closes it", async () => {
+    let opened = 0;
+    // A server that accepts every connection and closes it at once (1011), as molat-server does when it can't load the room.
+    const Refusing = function (): WebSocketLike {
+      opened += 1;
+      const socket: WebSocketLike = { binaryType: "arraybuffer", readyState: 1, onopen: null, onmessage: null, onclose: null, onerror: null, send() {}, close() {} };
+      setTimeout(() => {
+        socket.onopen?.({});
+        setTimeout(() => socket.onclose?.({ code: 1011, reason: "document unavailable" }), 0);
+      }, 0);
+      return socket;
+    } as unknown as WebSocketConstructor;
+    const who = actor();
+    const channel = createMolatBackend({ url: "ws://127.0.0.1:1", identity: { actor: who, token: async () => "token" }, WebSocket: Refusing }).updates!(documentId());
+    channels.push(channel);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    // Growing delays (at least 125, 250, 500, 1000 ms) allow at most 5 connections in 3 s; no backoff allows over 12.
+    expect(opened).toBeLessThanOrEqual(5);
+  });
+});
+
+describe("document connections", () => {
+  it("forget a document once its last channel closes", async () => {
+    const target = await server();
+    const who = actor();
+    const connections = documentConnections(
+      (documentId) =>
+        new Connection({ url: target.url, documentId, token: async () => target.token(who, "edit"), WebSocket: globalThis.WebSocket as unknown as WebSocketConstructor, timeoutMs: 2000, isReadOnly: undefined, maxUpdateBytes: 1000 }),
+    );
+    const ids = [documentId(), documentId(), documentId()];
+    const open = ids.flatMap((id) => [new MolatUpdateChannel(connections.connectionFor(id), id, 1000), new MolatPresenceChannel(connections.connectionFor(id), systemClock)]);
+    expect(connections.size).toBe(3);
+    open[0]!.close();
+    expect(connections.size).toBe(3); // its presence channel still holds the first document's connection
+    for (const channel of open) channel.close();
+    expect(connections.size).toBe(0);
+    const again = new MolatUpdateChannel(connections.connectionFor(ids[0]!), ids[0]!, 1000);
+    channels.push(again);
+    expect(connections.size).toBe(1);
   });
 });

@@ -33,6 +33,9 @@ const tokenProtocolPrefix = "molat.token.";
 /** Characters a subprotocol may hold (an RFC 7230 token), so a token outside them can't be sent this way. */
 const subprotocolCharacters = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
+/** Presence ids molat-server lets one connection hold; it keeps each until the connection closes. */
+export const maxPresenceIdsPerConnection = 4;
+
 const firstRetryMs = 250;
 const maxRetryMs = 10_000;
 const open = 1;
@@ -90,6 +93,9 @@ export class Connection {
   private readonly updateListeners = new Set<(update: Uint8Array) => void>();
   private readonly awarenessListeners = new Set<(entries: readonly AwarenessEntry[]) => void>();
   private readonly openListeners = new Set<() => void>();
+  private readonly presenceIdsInUse = new Set<number>();
+  /** Ids a closed presence channel gave back, with the clock it reached, so the next channel carries on from there. */
+  private readonly freePresenceIds: { readonly id: number; readonly clock: number }[] = [];
 
   private readonly options: ConnectionOptions;
 
@@ -195,6 +201,22 @@ export class Connection {
     });
   }
 
+  /**
+   * A presence id for a new presence channel: a freed one first, since the server keeps every id this connection
+   * used. Null when the channels open on this document already hold as many as the server allows.
+   */
+  takePresenceId(): { readonly id: number; readonly clock: number } | null {
+    const reused = this.freePresenceIds.shift();
+    const taken = reused ?? (this.presenceIdsInUse.size < maxPresenceIdsPerConnection ? { id: randomPresenceId(), clock: 0 } : null);
+    if (taken) this.presenceIdsInUse.add(taken.id);
+    return taken;
+  }
+
+  /** Gives back a closed presence channel's id and the clock it reached. */
+  returnPresenceId(id: number, clock: number): void {
+    if (this.presenceIdsInUse.delete(id)) this.freePresenceIds.push({ id, clock });
+  }
+
   /** Called when a channel lets go; the last one closes the socket. */
   release(): void {
     this.holders -= 1;
@@ -236,7 +258,6 @@ export class Connection {
     const access = accessFromToken(token);
     const isReadOnly = this.options.isReadOnly ?? (access !== undefined && access !== "edit");
     socket.onopen = () => {
-      this.attempt = 0;
       this.known = new Map();
       this.setStatus({
         state: "online",
@@ -274,6 +295,9 @@ export class Connection {
       // The server's own step 1, sent on join: its state vector. No answer: this client holds no document.
       try {
         this.known = mergeStateVectors(this.known, Y.decodeStateVector(message.payload));
+        // The room loaded and joined, so this connection is healthy: the next drop retries from the shortest delay.
+        // (Resetting on open would retry every few hundred ms a server that accepts and then closes.)
+        this.attempt = 0;
       } catch {
         this.socket?.close(4400, "malformed message from the server");
       }
@@ -320,6 +344,10 @@ export class Connection {
     this.status = status;
     for (const listener of [...this.statusListeners]) listener(status);
   }
+}
+
+function randomPresenceId(): number {
+  return crypto.getRandomValues(new Uint32Array(1))[0]!;
 }
 
 /** The `access` claim of a JWT-shaped token, read only to show read-only mode early. The server still decides. */

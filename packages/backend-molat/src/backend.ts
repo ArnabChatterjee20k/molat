@@ -44,27 +44,45 @@ export function createMolatBackend(options: MolatBackendOptions): Backend {
   const maxUpdateBytes = (options.maxMessageBytes ?? defaultMaxMessageBytes) - syncUpdateFraming;
   const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
   const clock = options.clock ?? systemClock;
-  const connections = new Map<string, Connection>();
-
-  function connectionFor(documentId: string): Connection {
-    const existing = connections.get(documentId);
-    if (existing && existing.status.state !== "closed" && existing.holders > 0) return existing;
-    const connection = new Connection({
-      url,
-      documentId,
-      token,
-      WebSocket: WebSocket!,
-      timeoutMs,
-      isReadOnly: options.isReadOnly,
-      maxUpdateBytes,
-    });
-    connections.set(documentId, connection);
-    return connection;
-  }
+  const connections = documentConnections(
+    (documentId) =>
+      new Connection({
+        url,
+        documentId,
+        token,
+        WebSocket: WebSocket!,
+        timeoutMs,
+        isReadOnly: options.isReadOnly,
+        maxUpdateBytes,
+      }),
+  );
 
   return {
     identity,
-    updates: (documentId) => new MolatUpdateChannel(connectionFor(documentId), documentId, maxUpdateBytes),
-    presence: (documentId) => new MolatPresenceChannel(connectionFor(documentId), clock),
+    updates: (documentId) => new MolatUpdateChannel(connections.connectionFor(documentId), documentId, maxUpdateBytes),
+    presence: (documentId) => new MolatPresenceChannel(connections.connectionFor(documentId), clock),
+  };
+}
+
+/** The open connection of each document, shared by its channels. `size` is how many documents have one. */
+export function documentConnections(open: (documentId: string) => Connection) {
+  const connections = new Map<string, Connection>();
+  return {
+    get size(): number {
+      return connections.size;
+    },
+    connectionFor(documentId: string): Connection {
+      const existing = connections.get(documentId);
+      if (existing && existing.status.state !== "closed" && existing.holders > 0) return existing;
+      const connection = open(documentId);
+      connections.set(documentId, connection);
+      // Its last channel closed it: forget it, unless a newer connection for the document has taken its place.
+      const stop = connection.onStatus((status) => {
+        if (status.state !== "closed") return;
+        stop();
+        if (connections.get(documentId) === connection) connections.delete(documentId);
+      });
+      return connection;
+    },
   };
 }
