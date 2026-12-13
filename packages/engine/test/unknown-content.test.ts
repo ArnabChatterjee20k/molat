@@ -315,6 +315,7 @@ describe("Backspace after and Delete before a block of unknown type", () => {
     expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
     expect(codeOfRun(editor.run("deleteBackward"))).toBe("ok");
     expect(editor.doc.blocks.map((b) => b.id)).toEqual(["p1", "p2"]);
+    expect(editor.selection).toEqual(at("p1", 3));
     expect(codeOfRun(editor.run("undo"))).toBe("ok");
     expect(editor.doc).toEqual({ blocks });
     expect(editor.doc.blocks[1]).toEqual(callout);
@@ -328,6 +329,7 @@ describe("Backspace after and Delete before a block of unknown type", () => {
     expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
     expect(codeOfRun(editor.run("deleteForward"))).toBe("ok");
     expect(editor.doc.blocks.map((b) => b.id)).toEqual(["p1", "p2"]);
+    expect(editor.selection).toEqual(at("p1", 3));
     expect(codeOfRun(editor.run("undo"))).toBe("ok");
     expect(editor.doc).toEqual({ blocks });
   });
@@ -357,6 +359,16 @@ describe("Backspace after and Delete before a block of unknown type", () => {
     const back = editorOf([p("p1", "one"), empty, p("p2", "two")], at("p2", 0));
     expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
     expect(back.selection).toEqual({ kind: "blocks", blockIds: ["e"] });
+  });
+
+  it("selects an unknown block that holds text of its own", () => {
+    const textual: Block = { id: "f", type: "future_text", content: [{ text: "hi" }] };
+    const back = editorOf([p("p1", "one"), textual, p("p2", "two")], at("p2", 0));
+    expect(codeOfRun(back.run("deleteBackward"))).toBe("ok");
+    expect(back.selection).toEqual({ kind: "blocks", blockIds: ["f"] });
+    const forward = editorOf([p("p1", "one"), structuredClone(textual), p("p2", "two")], at("p1", 3));
+    expect(codeOfRun(forward.run("deleteForward"))).toBe("ok");
+    expect(forward.selection).toEqual({ kind: "blocks", blockIds: ["f"] });
   });
 
   it("works inside list items and containers", () => {

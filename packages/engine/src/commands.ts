@@ -1,5 +1,5 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
+import { blockOf, firstTextIn, isWithin, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
@@ -550,6 +550,29 @@ function deleteForwardCommand(d: Draft): void {
   setCaret(d, { blockId: point.blockId, offset: start });
 }
 
+/**
+ * The text block a join reaches at the first or last edge of `start`, or the outermost block of
+ * unknown type met first on the way there. Content this schema doesn't know can't be joined into
+ * or out of, and the user can't see what it holds, so the join selects it whole instead; a second
+ * Backspace or Delete then removes it.
+ */
+function edgeOf(d: Draft, start: Block, edge: "first" | "last"): Block | undefined {
+  const stack: Block[] = [start];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (!specOf(d, current.type) || current.content) return current;
+    const children = current.children ?? [];
+    // Pushed so the child at the edge is visited first.
+    if (edge === "first") for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+    else for (const child of children) stack.push(child);
+  }
+  return undefined;
+}
+
+function selectBlock(d: Draft, id: BlockId): void {
+  d.selection = { kind: "blocks", blockIds: [id] };
+}
+
 function joinBackwardCommand(d: Draft): void {
   const point = requireCaret(d);
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
@@ -562,7 +585,8 @@ function joinBackwardCommand(d: Draft): void {
       step(d, { type: "remove_block", blockId: previous.id });
       return;
     }
-    const target = lastTextIn(previous);
+    const target = edgeOf(d, previous, "last");
+    if (target && !specOf(d, target.type)) return selectBlock(d, target.id);
     if (!target) return notApplicable("There is no text block before the caret to join with.");
     const offset = joinText(d, id, target.id);
     setCaret(d, { blockId: target.id, offset });
@@ -591,7 +615,8 @@ function joinForwardCommand(d: Draft): void {
     step(d, { type: "remove_block", blockId: next.id });
     return;
   }
-  const source = firstTextIn(next);
+  const source = edgeOf(d, next, "first");
+  if (source && !specOf(d, source.type)) return selectBlock(d, source.id);
   if (!source) return notApplicable("There is no text block after the caret to join with.");
   joinText(d, source.id, point.blockId);
   setCaret(d, point);
