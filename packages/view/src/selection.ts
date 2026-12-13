@@ -1,5 +1,7 @@
 import type { BlockId, Point, Selection } from "@molat/engine";
+import { isTableCellType } from "@molat/engine";
 import { ATOM_ATTR, ATOM_CHAR, BLOCK_ATTR, FILLER_ATTR, type BlockTree, type RenderedBlock } from "./render.ts";
+import { cellsAround, cellsBetween, type CellPlace } from "./table.ts";
 
 /** A DOM boundary point, as in Range and Selection. */
 export interface DOMPosition {
@@ -115,6 +117,13 @@ function indexOf(node: Node): number {
   return i;
 }
 
+interface CellEnds {
+  readonly selection: Selection;
+  readonly anchor: BlockId;
+  readonly head: BlockId;
+  readonly order: number;
+}
+
 /** Maps between DOM positions and Molat points for one rendered document. */
 export class SelectionMapping {
   readonly #root: HTMLElement;
@@ -124,6 +133,14 @@ export class SelectionMapping {
    * apart from a text range by shape, so this range reads back as that selection.
    */
   #blockRange: { selection: Selection; start: DOMPosition; end: DOMPosition } | null = null;
+  /**
+   * The cell a cell selection started from and the one it reaches, which a blocks selection can't
+   * say: as last read from the DOM, and as last set by the view. Reading the DOM to compare it with
+   * a new selection must not forget the ends the view just set, so the two are kept apart.
+   */
+  #cellEndsRead: CellEnds | null = null;
+  #cellEndsSet: CellEnds | null = null;
+  #cellEndsCount = 0;
 
   constructor(root: HTMLElement, tree: BlockTree) {
     this.#root = root;
@@ -303,7 +320,47 @@ export class SelectionMapping {
     const anchor = this.pointFromDOM(sel.anchorNode, sel.anchorOffset);
     const head = this.pointFromDOM(sel.focusNode, sel.focusOffset);
     if (!anchor || !head) return null;
-    return { kind: "text", anchor, head };
+    return this.#cellSelection(anchor.blockId, head.blockId) ?? { kind: "text", anchor, head };
+  }
+
+  /** The cells a block is in, innermost first, each with its table's grid. */
+  cellsAround(id: BlockId): CellPlace[] {
+    return cellsAround((blockId) => this.#tree.get(blockId), this.#root, id, BLOCK_ATTR);
+  }
+
+  /**
+   * A range from one cell of a table to another (a drag, Shift+arrows) selects the cells of the
+   * rectangle between them, as a blocks selection the table commands act on. Ends in one cell, or
+   * not both in one table, stay a text selection.
+   */
+  #cellSelection(anchorId: BlockId, headId: BlockId): Selection | null {
+    if (anchorId === headId) return null;
+    const heads = this.cellsAround(headId);
+    if (heads.length === 0) return null;
+    for (const a of this.cellsAround(anchorId)) {
+      const h = heads.find((cell) => cell.table === a.table);
+      if (!h) continue;
+      if (h.place.block.id === a.place.block.id) return null;
+      const selection: Selection = { kind: "blocks", blockIds: cellsBetween(a.grid, a.place, h.place) };
+      this.#cellEndsRead = { selection, anchor: a.place.block.id, head: h.place.block.id, order: ++this.#cellEndsCount };
+      return selection;
+    }
+    return null;
+  }
+
+  /** Records which cells a cell selection runs from and to. */
+  noteCellEnds(selection: Selection, anchor: BlockId, head: BlockId): void {
+    this.#cellEndsSet = { selection, anchor, head, order: ++this.#cellEndsCount };
+  }
+
+  /** The cells a selection of cells runs from and to, or null when it isn't one. */
+  cellEnds(selection: Selection): { anchor: BlockId; head: BlockId } | null {
+    if (selection.kind !== "blocks") return null;
+    const matching = [this.#cellEndsRead, this.#cellEndsSet].filter((ends): ends is CellEnds => !!ends && sameSelection(ends.selection, selection));
+    const ends = matching.sort((a, b) => b.order - a.order)[0];
+    if (ends) return { anchor: ends.anchor, head: ends.head };
+    if (!selection.blockIds.every((id) => isTableCellType(this.#tree.get(id)?.block.type ?? ""))) return null;
+    return { anchor: selection.blockIds[0]!, head: selection.blockIds[selection.blockIds.length - 1]! };
   }
 
   /** Puts the DOM selection where `selection` says. Does nothing if the DOM already maps to it. */
@@ -325,8 +382,9 @@ export class SelectionMapping {
     if (!first?.dom.parentNode || !last?.dom.parentNode) return;
     const start = { node: first.dom.parentNode, offset: indexOf(first.dom) };
     const end = { node: last.dom.parentNode, offset: indexOf(last.dom) + 1 };
-    sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    // Recorded first: a selectionchange that fires during the call must already read it back as this selection.
     this.#blockRange = { selection, start, end };
+    sel.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
   }
 }
 

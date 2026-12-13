@@ -1,5 +1,6 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { gridOf, layoutOf, type TableLayout } from "./table.ts";
 
 /** The DOM of one rendered block. `contentDOM` holds the inlines (text block) or the children (container). */
 export interface BlockView {
@@ -50,6 +51,11 @@ export const UNKNOWN_BLOCK_ATTR = "data-molat-unknown";
 export const MAX_SHOWN_TYPE_LENGTH = 60;
 /** At most this much of an unknown block's text is shown in its placeholder. */
 export const MAX_SHOWN_TEXT_LENGTH = 300;
+/** Set on a placeholder cell drawn where a table's grid has empty slots (a row and a column inserted at once). */
+export const GAP_ATTR = "data-molat-gap";
+/** Widest a column is drawn, in CSS pixels (as `setColumnWidth` allows). */
+const MAX_COLUMN_WIDTH = 100_000;
+const ALIGNMENTS: ReadonlySet<string> = new Set(["left", "center", "right"]);
 /** Stands for an inline atom in the flat text of a block (one UTF-16 unit, like the atom's length). */
 export const ATOM_CHAR = "￼";
 
@@ -112,6 +118,24 @@ export const defaultBlockRenderers: Readonly<Record<string, BlockRenderer>> = {
     return { dom: pre, contentDOM: code };
   },
   horizontal_rule: (_b, d) => ({ dom: nonEditable(element(d, "hr")) }),
+  // A table's children are laid out by BlockTree from its grid: caption, columns, then rows.
+  table: (_b, d) => {
+    const wrapper = element(d, "div");
+    wrapper.className = "molat-table";
+    const table = element(d, "table");
+    wrapper.append(table);
+    return { dom: wrapper, contentDOM: table };
+  },
+  table_caption: (_b, d) => ({ dom: element(d, "caption") }),
+  table_column: (b, d) => {
+    const col = element(d, "col");
+    const width = b.attrs?.width;
+    if (typeof width === "number" && Number.isFinite(width) && width > 0) col.style.width = `${Math.min(width, MAX_COLUMN_WIDTH)}px`;
+    return { dom: col };
+  },
+  table_row: (_b, d) => ({ dom: element(d, "tr") }),
+  table_cell: (_b, d) => ({ dom: element(d, "td") }),
+  table_header: (_b, d) => ({ dom: element(d, "th") }),
   image: (b, d) => {
     const figure = nonEditable(element(d, "figure"));
     const img = element(d, "img");
@@ -340,6 +364,14 @@ function textPreview(block: Block, max: number): string {
   return shownText(text.trim(), max);
 }
 
+/** Sets a <td>/<th>'s spans; other elements (a custom renderer's) are left alone. */
+function setCellSpans(el: HTMLElement, rowspan: number, colspan: number): void {
+  if (el.tagName !== "TD" && el.tagName !== "TH") return;
+  const cell = el as HTMLTableCellElement;
+  if (cell.rowSpan !== rowspan) cell.rowSpan = rowspan;
+  if (cell.colSpan !== colspan) cell.colSpan = colspan;
+}
+
 export function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
   if (a === b) return true;
   return JSON.stringify(a ?? {}) === JSON.stringify(b ?? {});
@@ -355,6 +387,8 @@ export class BlockTree {
   readonly #renderers: Renderers;
   readonly #schema: SchemaSpec | undefined;
   #blocks: readonly Block[] | undefined;
+  /** The colgroup and tbody of each rendered <table>. */
+  readonly #tableParts = new WeakMap<HTMLElement, { readonly colgroup: HTMLElement; readonly tbody: HTMLElement }>();
   /** Blocks re-rendered by the last `update`, for tests and the composition guard. */
   lastRendered: BlockId[] = [];
 
@@ -413,8 +447,14 @@ export class BlockTree {
     const wanted: HTMLElement[] = [];
     for (const block of blocks) wanted.push(this.#renderBlock(block, force, preview, dropped).dom);
     for (const el of wanted) el.classList.toggle("molat-top", isTopLevel);
-    // Place wanted elements in order, moving only those out of place, then drop the rest
-    // (including anything the browser inserted on its own).
+    this.#place(parent, wanted, dropped);
+  }
+
+  /**
+   * Places `wanted` as the children of `parent`, in order, moving only those out of place, then
+   * drops the rest (including anything the browser inserted on its own).
+   */
+  #place(parent: HTMLElement, wanted: readonly HTMLElement[], dropped: RenderedBlock[]): void {
     let cursor: ChildNode | null = parent.firstChild;
     for (const el of wanted) {
       if (cursor === el) cursor = el.nextSibling;
@@ -435,6 +475,7 @@ export class BlockTree {
     force: ReadonlySet<BlockId>,
     preview: { blockId: BlockId; composition: CompositionPreview } | undefined,
     dropped: RenderedBlock[],
+    walksChildren = true,
   ): RenderedBlock {
     let entry = this.#rendered.get(block.id);
     const isForced = force.has(block.id) || preview?.blockId === block.id;
@@ -466,8 +507,118 @@ export class BlockTree {
       }
     }
     entry.block = block;
-    if (kind === "container") this.#reconcile(entry.contentDOM, block.children ?? [], false, force, preview, dropped);
+    if (kind === "container" && walksChildren) {
+      if (block.type === "table" && entry.contentDOM.tagName === "TABLE") this.#layoutTable(entry.contentDOM, block, force, preview, dropped);
+      else this.#reconcile(entry.contentDOM, block.children ?? [], false, force, preview, dropped);
+    }
     return entry;
+  }
+
+  /**
+   * Lays a table's children out as HTML wants them: the caption first, columns in a <colgroup>,
+   * rows in a <tbody>. Anything else the table holds (a second caption) is kept, hidden, so it
+   * isn't lost. When the grid can't be read (too_large), rows and cells are drawn without spans.
+   */
+  #layoutTable(
+    table: HTMLElement,
+    block: Block,
+    force: ReadonlySet<BlockId>,
+    preview: { blockId: BlockId; composition: CompositionPreview } | undefined,
+    dropped: RenderedBlock[],
+  ): void {
+    let parts = this.#tableParts.get(table);
+    if (!parts) {
+      const doc = table.ownerDocument;
+      parts = { colgroup: element(doc, "colgroup"), tbody: element(doc, "tbody") };
+      this.#tableParts.set(table, parts);
+    }
+    const grid = gridOf(block);
+    const layout = grid.ok ? layoutOf(grid.value) : null;
+    let caption: HTMLElement | null = null;
+    const columns: HTMLElement[] = [];
+    const rows: HTMLElement[] = [];
+    const hidden: HTMLElement[] = [];
+    for (const child of block.children ?? []) {
+      const isRow = child.type === "table_row";
+      const entry = this.#renderBlock(child, force, preview, dropped, !isRow);
+      let isShown = true;
+      if (isRow) {
+        this.#layoutRow(entry, child, layout, force, preview, dropped);
+        rows.push(entry.dom);
+      } else if (child.type === "table_column") columns.push(entry.dom);
+      else if (child.type === "table_caption" && caption === null) caption = entry.dom;
+      else {
+        isShown = false;
+        hidden.push(entry.dom);
+      }
+      if (entry.dom.hidden === isShown) entry.dom.hidden = !isShown;
+    }
+    this.#place(parts.colgroup, columns, dropped);
+    this.#place(parts.tbody, [...rows, ...hidden], dropped);
+    this.#place(table, caption ? [caption, parts.colgroup, parts.tbody] : [parts.colgroup, parts.tbody], dropped);
+  }
+
+  /**
+   * Lays out one row from the grid: shown cells in column order with their (clipped) spans, a
+   * placeholder for each run of gaps, and cells the grid doesn't show (an orphan, an overlap)
+   * hidden at the end, kept until repair moves their content.
+   */
+  #layoutRow(
+    entry: RenderedBlock,
+    row: Block,
+    layout: TableLayout | null,
+    force: ReadonlySet<BlockId>,
+    preview: { blockId: BlockId; composition: CompositionPreview } | undefined,
+    dropped: RenderedBlock[],
+  ): void {
+    const tr = entry.contentDOM;
+    const r = layout?.rowIndex.get(row.id);
+    const isHeaderRow = row.attrs?.header === true;
+    const placed: { column: number; el: HTMLElement }[] = [];
+    const hidden: HTMLElement[] = [];
+    for (const child of row.children ?? []) {
+      const cell = this.#renderBlock(child, force, preview, dropped).dom;
+      if (!layout) {
+        setCellSpans(cell, 1, 1);
+        if (cell.hidden) cell.hidden = false;
+        placed.push({ column: placed.length, el: cell });
+        continue;
+      }
+      const place = layout.grid.placeOfCell(child.id);
+      if (!place || place.row !== r) {
+        if (!cell.hidden) cell.hidden = true;
+        hidden.push(cell);
+        continue;
+      }
+      if (cell.hidden) cell.hidden = false;
+      setCellSpans(cell, place.rowspan, place.colspan);
+      const column = layout.grid.columns[place.column];
+      const align = column?.attrs?.align;
+      const textAlign = typeof align === "string" && ALIGNMENTS.has(align) ? align : "";
+      if (cell.style.textAlign !== textAlign) cell.style.textAlign = textAlign;
+      if (cell.tagName === "TH") {
+        const scope = isHeaderRow ? "col" : column?.attrs?.header === true ? "row" : "";
+        if (scope) cell.setAttribute("scope", scope);
+        else cell.removeAttribute("scope");
+      }
+      placed.push({ column: place.column, el: cell });
+    }
+    if (layout && r !== undefined) {
+      const spare = [...tr.children].filter((el): el is HTMLElement => el.hasAttribute(GAP_ATTR));
+      let next = 0;
+      for (const run of layout.gaps.get(r) ?? []) {
+        let gap = spare[next++];
+        if (!gap) {
+          gap = element(tr.ownerDocument, "td");
+          gap.setAttribute(GAP_ATTR, "");
+          gap.contentEditable = "false";
+        }
+        setCellSpans(gap, 1, run.span);
+        placed.push({ column: run.column, el: gap });
+      }
+    }
+    placed.sort((a, b) => a.column - b.column);
+    this.#place(tr, [...placed.map((item) => item.el), ...hidden], dropped);
   }
 
   #previewFor(

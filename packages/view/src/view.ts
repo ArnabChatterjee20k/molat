@@ -1,5 +1,5 @@
-import { ATTRS_CHANGE_EVENT } from "@molat/engine";
-import type { Actor, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
+import { ATTRS_CHANGE_EVENT, isTableCellType } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, BlockId, EditorChange, EditorController, Operation, Point, Rect, SchemaSpec, Selection, Transaction } from "@molat/engine";
 import { mapCompositionRange, type CompositionRange } from "./composition.ts";
 import { attachEditContext, hasEditContext, type EditContextInput } from "./edit-context.ts";
 import {
@@ -8,6 +8,7 @@ import {
   isApplePlatform,
   keyNameOf,
   markdownInputRules,
+  normalizeKeyName,
   type InputRule,
   type KeyBinding,
   type Keymap,
@@ -28,6 +29,7 @@ import {
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
 import { installStyles } from "./style.ts";
+import { cellsBetween, cellToward, gridOf, textEnds, type Direction } from "./table.ts";
 import { diffText, type TextChange } from "./text-change.ts";
 
 export type InputMode = "editcontext" | "contenteditable";
@@ -76,6 +78,8 @@ export function mountView(element: HTMLElement, controller: EditorController, op
 }
 
 const DEFAULT_ACTOR: Actor = { kind: "user", id: "local" };
+
+const ARROWS: Readonly<Record<string, Direction>> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
 
 /** Input types whose effect we can't express as one command: delete the browser's target range instead. */
 const RANGE_DELETES = new Set([
@@ -153,6 +157,8 @@ class View implements EditorView, InputHost {
 
   readonly #actor: Actor;
   readonly #keymap: Map<string, KeyBinding>;
+  /** Keys the app bound itself: they win over table navigation. */
+  readonly #ownKeys: ReadonlySet<string>;
   readonly #inputRules: readonly InputRule[];
   readonly #schema: SchemaSpec | undefined;
   readonly #customBlocks: readonly BlockDefinition[];
@@ -184,6 +190,7 @@ class View implements EditorView, InputHost {
     const win = element.ownerDocument.defaultView;
     this.#isApple = isApplePlatform(win?.navigator);
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
+    this.#ownKeys = new Set(Object.keys(options.keymap ?? {}).map((key) => normalizeKeyName(key, this.#isApple)));
     this.#inputRules = options.inputRules ?? markdownInputRules;
     this.#schema = options.schema;
     this.#customBlocks = options.customBlocks ?? [];
@@ -283,6 +290,8 @@ class View implements EditorView, InputHost {
     for (const el of this.#selectedBlockEls) el.classList.remove("molat-selected");
     this.#selectedBlockEls = [];
     const sel = this.controller.selection;
+    const isCells = sel.kind === "blocks" && sel.blockIds.every((id) => isTableCellType(this.tree.get(id)?.block.type ?? ""));
+    this.root.classList.toggle("molat-cells-selected", isCells);
     if (sel.kind !== "blocks") return;
     for (const id of sel.blockIds) {
       const entry = this.tree.get(id);
@@ -482,6 +491,213 @@ class View implements EditorView, InputHost {
     return true;
   }
 
+  // ---- Tables -----------------------------------------------------------------------------
+
+  /**
+   * Keys that move between cells (docs/accessibility.md, Tables). Tab and Shift+Tab go to the next
+   * and previous cell, selecting its text; Tab in the last cell adds a row. With cells selected,
+   * an arrow puts the caret in the cell reached last and Shift+arrow grows the selection by a
+   * cell. Left and Right at a cell's edge go to the previous or next cell in reading order, Up
+   * and Down on a cell's first or last line to the cell above or below (Chromium's own caret
+   * movement stops or wanders at cell edges). Other arrows are the browser's; a range it
+   * stretches across cells becomes a cell selection (SelectionMapping).
+   */
+  #handleTableKey(event: KeyboardEvent): boolean {
+    const name = keyNameOf(event, this.#isApple);
+    if (this.#ownKeys.has(name)) return false;
+    const isTab = name === "Tab" || name === "Shift-Tab";
+    const arrow = ARROWS[name.replace(/^Shift-/, "")];
+    if (!isTab && !arrow) return false;
+    this.readDOMSelection();
+    const sel = this.controller.selection;
+    const ends = this.mapping.cellEnds(sel);
+    const isShift = name.startsWith("Shift-");
+    let handled = false;
+    if (isTab) handled = this.#tabToCell(name === "Tab", sel, ends?.head);
+    else if (arrow && ends) handled = this.#arrowFromCells(arrow, isShift, ends);
+    else if ((arrow === "left" || arrow === "right") && !isShift && sel.kind === "text") handled = this.#arrowOverCellEdge(arrow, sel);
+    else if ((arrow === "up" || arrow === "down") && !isShift && sel.kind === "text") handled = this.#arrowOverRowEdge(arrow, sel);
+    if (handled) event.preventDefault();
+    return handled;
+  }
+
+  #tabToCell(isForward: boolean, sel: Selection, cellHead: BlockId | undefined): boolean {
+    const id = cellHead ?? (sel.kind === "text" ? sel.head.blockId : sel.blockIds[sel.blockIds.length - 1]!);
+    const entry = this.tree.get(id);
+    if (entry?.block.type === "table_caption") {
+      // The caption comes before the cells.
+      const table = this.mapping.blockAt(entry.dom.parentNode ?? entry.dom);
+      const grid = table?.block.type === "table" ? this.#gridOf(table.block.id) : null;
+      const first = grid?.cells[0];
+      if (!isForward || !first) return false;
+      this.#selectCellText(first.block);
+      return true;
+    }
+    const at = this.mapping.cellsAround(id)[0];
+    if (!at) return false;
+    // In a list inside the cell, Tab indents and Shift+Tab outdents when they can.
+    if (sel.kind === "text" && this.#isInListWithin(id, at.place.block.id) && this.run(isForward ? "indent" : "outdent")) return true;
+    const index = at.grid.cells.findIndex((cell) => cell.block.id === at.place.block.id);
+    const target = at.grid.cells[index + (isForward ? 1 : -1)];
+    if (target) {
+      this.#selectCellText(target.block);
+      return true;
+    }
+    if (!isForward) {
+      const caption = at.grid.caption;
+      if (!caption) return false;
+      this.#selectCellText(caption);
+      return true;
+    }
+    // Tab in the last cell adds a row and goes to its first cell; where no row can be added, it stays.
+    const cellId = at.place.block.id;
+    if (!this.controller.can("insertRowAfter", { cellId }) || !this.run("insertRowAfter", { cellId })) return true;
+    const grid = this.#gridOf(at.table.id);
+    const newRow = at.place.row + at.place.rowspan;
+    const first = grid?.cells.find((cell) => cell.row === newRow);
+    if (first) this.#selectCellText(first.block);
+    return true;
+  }
+
+  #arrowFromCells(direction: Direction, isExtending: boolean, ends: { anchor: BlockId; head: BlockId }): boolean {
+    const at = this.mapping.cellsAround(ends.head).find((cell) => cell.place.block.id === ends.head);
+    if (!at) return false;
+    if (!isExtending) {
+      const text = textEnds(at.place.block);
+      if (!text) return true;
+      const point = direction === "left" || direction === "up" ? { blockId: text.first.id, offset: 0 } : { blockId: text.last.id, offset: blockText(text.last).length };
+      this.setSelection({ kind: "text", anchor: point, head: point });
+      return true;
+    }
+    const anchor = at.grid.placeOfCell(ends.anchor);
+    const next = cellToward(at.grid, at.place, direction);
+    if (!anchor || !next) return true;
+    const selection: Selection = { kind: "blocks", blockIds: cellsBetween(at.grid, anchor, next) };
+    this.mapping.noteCellEnds(selection, ends.anchor, next.block.id);
+    this.setSelection(selection);
+    this.mapping.setDOMSelection(selection);
+    return true;
+  }
+
+  /**
+   * A collapsed caret at the end of a cell (Right) or its start (Left) goes to the start of the next
+   * cell or the end of the previous one, in reading order, with the caption first, and past the
+   * last (or first) to the text after (or before) the table. In right-to-left text the keys swap.
+   */
+  #arrowOverCellEdge(arrow: "left" | "right", sel: Selection & { kind: "text" }): boolean {
+    const { head } = sel;
+    if (head.blockId !== sel.anchor.blockId || head.offset !== sel.anchor.offset) return false;
+    const entry = this.tree.get(head.blockId);
+    if (!entry) return false;
+    const view = this.root.ownerDocument.defaultView;
+    const isRtl = view?.getComputedStyle(entry.dom).direction === "rtl";
+    const isForward = (arrow === "right") !== isRtl;
+    const length = blockText(entry.block).length;
+    const at = this.mapping.cellsAround(head.blockId)[0];
+    const region: Block | undefined = entry.block.type === "table_caption" ? entry.block : at?.place.block;
+    if (!region) return false;
+    const text = textEnds(region);
+    if (!text) return false;
+    const isAtEdge = isForward ? text.last.id === head.blockId && head.offset === length : text.first.id === head.blockId && head.offset === 0;
+    if (!isAtEdge) return false;
+    let target: Block | null = null;
+    let tableId: BlockId | null = null;
+    if (region.type === "table_caption") {
+      const table = this.mapping.blockAt(entry.dom.parentNode ?? entry.dom);
+      tableId = table?.block.type === "table" ? table.block.id : null;
+      const grid = tableId ? this.#gridOf(tableId) : null;
+      target = isForward ? (grid?.cells[0]?.block ?? null) : null;
+    } else if (at) {
+      tableId = at.table.id;
+      const index = at.grid.cells.findIndex((cell) => cell.block.id === region.id);
+      target = at.grid.cells[index + (isForward ? 1 : -1)]?.block ?? (isForward ? null : at.grid.caption);
+    }
+    let point: Point | null = null;
+    if (target) {
+      const ends = textEnds(target);
+      if (ends) point = isForward ? { blockId: ends.first.id, offset: 0 } : { blockId: ends.last.id, offset: blockText(ends.last).length };
+    } else if (tableId) {
+      // Out of the table: the text block after or before it.
+      const around = this.mapping.textBlockNeighbours(tableId);
+      const id = isForward ? around.after : around.before;
+      const outside = id ? this.tree.get(id) : undefined;
+      if (outside) point = { blockId: outside.block.id, offset: isForward ? 0 : blockText(outside.block).length };
+    }
+    if (!point) return false;
+    this.setSelection({ kind: "text", anchor: point, head: point });
+    return true;
+  }
+
+  /**
+   * A collapsed caret on the first line of a cell (Up) or its last line (Down) goes to the cell
+   * above or below, the one under the caret when the cell spans columns: to its end going up, its
+   * start going down. Past the first or last row it goes to the caption or the text around the table.
+   */
+  #arrowOverRowEdge(arrow: "up" | "down", sel: Selection & { kind: "text" }): boolean {
+    const { head } = sel;
+    if (head.blockId !== sel.anchor.blockId || head.offset !== sel.anchor.offset) return false;
+    const at = this.mapping.cellsAround(head.blockId)[0];
+    if (!at) return false;
+    const text = textEnds(at.place.block);
+    if (!text) return false;
+    const isUp = arrow === "up";
+    const edgeBlock = isUp ? text.first : text.last;
+    if (edgeBlock.id !== head.blockId) return false;
+    const caretRect = this.rectOf(sel);
+    const edgePoint = { blockId: edgeBlock.id, offset: isUp ? 0 : blockText(edgeBlock).length };
+    const edgeRect = this.rectOf({ kind: "text", anchor: edgePoint, head: edgePoint });
+    if (caretRect && edgeRect && Math.abs(caretRect.y - edgeRect.y) > Math.max(1, edgeRect.height / 2)) return false;
+    // The cell in the next row under the caret: a merged cell spans several columns.
+    let target: Block | null = null;
+    const row = isUp ? at.place.row - 1 : at.place.row + at.place.rowspan;
+    if (row >= 0 && row < at.grid.rows.length) {
+      for (let c = at.place.column; c < at.place.column + at.place.colspan && caretRect; c++) {
+        const cell = at.grid.cellAt(row, c);
+        const box = cell ? this.rectOf(cell.block.id) : null;
+        if (cell && box && caretRect.x >= box.x && caretRect.x < box.x + box.width) target = cell.block;
+      }
+      target ??= cellToward(at.grid, at.place, arrow)?.block ?? null;
+    }
+    if (!target && isUp) target = at.grid.caption;
+    let point: Point | null = null;
+    if (target) {
+      const ends = textEnds(target);
+      if (ends) point = isUp ? { blockId: ends.last.id, offset: blockText(ends.last).length } : { blockId: ends.first.id, offset: 0 };
+    } else {
+      // Out of the table: the text block before or after it.
+      const around = this.mapping.textBlockNeighbours(at.table.id);
+      const id = isUp ? around.before : around.after;
+      const entry = id ? this.tree.get(id) : undefined;
+      if (entry) point = { blockId: entry.block.id, offset: isUp ? blockText(entry.block).length : 0 };
+    }
+    if (!point) return false;
+    this.setSelection({ kind: "text", anchor: point, head: point });
+    return true;
+  }
+
+  /** Selects all the text of a cell or caption (a caret when it is empty). */
+  #selectCellText(block: Block): void {
+    const text = textEnds(block);
+    if (!text) return;
+    this.setSelection({ kind: "text", anchor: { blockId: text.first.id, offset: 0 }, head: { blockId: text.last.id, offset: blockText(text.last).length } });
+  }
+
+  #gridOf(tableId: BlockId) {
+    const table = this.tree.get(tableId)?.block;
+    const grid = table ? gridOf(table) : null;
+    return grid?.ok ? grid.value : null;
+  }
+
+  /** Whether a block sits in a list item inside the cell (not a list around the table). */
+  #isInListWithin(id: BlockId, cellId: BlockId): boolean {
+    const cell = this.tree.get(cellId)?.dom;
+    for (let n: Node | null = this.tree.get(id)?.dom ?? null; n && n !== cell; n = n.parentNode) {
+      const entry = n.nodeType === 1 ? this.mapping.blockAt(n) : undefined;
+      if (entry?.dom === n && (entry.block.type === "list_item" || entry.block.type === "task_item")) return true;
+    }
+    return false;
+  }
+
   // ---- Events -----------------------------------------------------------------------------
 
   #onKeyDown(event: KeyboardEvent): void {
@@ -489,6 +705,7 @@ class View implements EditorView, InputHost {
     // Nothing to do yet: input, if any, follows as beforeinput or a composition.
     if (this.isComposing || event.isComposing || event.keyCode === 229 || this.#isFromCustomElement(event)) return;
     this.#commitComposition();
+    if (this.#handleTableKey(event)) return;
     if (this.handleShortcut(event)) return;
     this.#editContext?.onKeyDown(event);
   }
