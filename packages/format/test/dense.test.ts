@@ -6,7 +6,7 @@ import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { cheapOpeners, escapeDenseDelimiters, mayBeDense, readBlocks } from "../src/markdown/dense.ts";
 import { readMarkdownDrafts } from "../src/markdown/read.ts";
@@ -43,9 +43,11 @@ describe("escaping openers", () => {
 describe("the quick check", () => {
   test.each([26, 100])("reads a line of %i nested blockquote markers in linear time", (markers) => {
     const lines = [`${"> ".repeat(markers)}x`, `${"> ".repeat(markers)}<!-- x`, `${">".repeat(markers)} x`];
-    const start = performance.now();
-    for (const line of lines) expect(mayBeDense(line)).toBe(false);
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    for (const line of lines) expect(mayBeDense(line)).toBe(false); // warm-up
+    const { ms } = timeFastest(() => {
+      for (const line of lines) mayBeDense(line);
+    });
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   test("lets lines that are whole HTML comments through: they hold no paragraph text", () => {

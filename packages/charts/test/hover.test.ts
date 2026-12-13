@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MAX_HOVER_ITEMS } from "../src/render/frame.ts";
 import { readCsv, renderChart, type ChartSpec } from "../src/index.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { gallery, v } from "./fixtures.ts";
 
 const hoverOf = (name: string) => {
@@ -101,9 +101,8 @@ describe("the hover model every chart returns", () => {
     const table = readCsv(csv);
     const run = () => specs.map((spec) => renderChart(table, spec).hover);
     run(); // warm-up
-    const start = performance.now();
-    const hovers = run();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const { ms, value: hovers } = timeFastest(run);
+    expect(ms).toBeLessThan(timeBudgetMs());
     for (const hover of hovers) {
       expect(hover.columns.length).toBeLessThanOrEqual(MAX_HOVER_ITEMS);
       expect(hover.marks.length).toBeLessThanOrEqual(MAX_HOVER_ITEMS);

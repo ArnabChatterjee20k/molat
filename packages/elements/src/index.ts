@@ -12,6 +12,9 @@ export { MolatPresentation, type SlideChangeDetail, type SlideNavigation } from 
 export { MolatPresenter, formatElapsed, type AudienceState } from "./presenter.ts";
 export { MolatSyncStatus, type SyncStatusSource, type SyncStatusValue, type SyncStatusErrorCode } from "./sync-status.ts";
 export { MolatSlashMenu } from "./slash-menu.ts";
+export { MolatSuggestionCard } from "./suggestion-card.ts";
+export { MolatSuggestionsPanel } from "./suggestions-panel.ts";
+export type { SuggestionDetailsLookup, SuggestionDetailsView } from "./suggestion-reading.ts";
 export { MolatStreamStatus } from "./stream-status.ts";
 export { startStreamSession, type StreamSession } from "@molat/format";
 export { MolatToolbar } from "./toolbar.ts";

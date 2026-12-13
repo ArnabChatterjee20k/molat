@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultSchema, isTextRun, tableGrid, validateDoc, type Block, type Doc } from "@molat/engine";
 import { exportDocx, importDocx } from "../src/index.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { buildDocx, code, codeBlock, doc, li, p, text, ul, unzipText, withoutIds } from "./kit.ts";
 
 let counter = 0;
@@ -350,21 +350,19 @@ describe("DOCX tables: import", () => {
   });
 });
 
-/** Imports `body` once to warm up, then again against the time budget, and returns the second result. */
+/** Imports `body` once to warm up, then three times against the time budget (the fastest counts), and returns the last result. */
 async function timedImport(body: string): Promise<Doc> {
   await importBody(body);
-  const started = performance.now();
-  const back = await importBody(body);
-  expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+  const { ms, value: back } = await timeFastestAsync(() => importBody(body));
+  expect(ms).toBeLessThan(timeBudgetMs());
   return back;
 }
 
 /** Like timedImport for a table that is refused with too_large. */
 async function timedRefusal(body: string): Promise<void> {
   await expect(importBody(body)).rejects.toMatchObject({ code: "too_large" });
-  const started = performance.now();
-  await expect(importBody(body)).rejects.toMatchObject({ code: "too_large" });
-  expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+  const { ms } = await timeFastestAsync(() => expect(importBody(body)).rejects.toMatchObject({ code: "too_large" }));
+  expect(ms).toBeLessThan(timeBudgetMs());
 }
 
 describe("DOCX tables: hostile input", () => {

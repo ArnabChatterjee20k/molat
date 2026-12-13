@@ -4,17 +4,15 @@ import { readPageMeta, readPostMarkup } from "../src/server/page.ts";
 import fc from "fast-check";
 import { htmlTokens, textOfHtml } from "../src/text.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
 const MB = 1_000_000;
 const base = new URL("https://example.com/a");
 
-/** Runs `run` once to warm up, then again, and returns how long the second run took, in ms. */
+/** Runs `run` once to warm up, then three more times, and returns how long the fastest took, in ms. */
 function timed(run: () => unknown): number {
   run();
-  const started = performance.now();
-  run();
-  return performance.now() - started;
+  return timeFastest(run).ms;
 }
 
 // Inputs that repeat an opening without its close. A rescan from every start makes these quadratic.

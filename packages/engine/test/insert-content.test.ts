@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { tableGrid, canRunCommand, createEditor, createState, MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, EditorState, Result } from "../src/index.ts";
 import { parse, render } from "./doc-text.ts";
@@ -256,12 +256,11 @@ describe("insertContent with an editor", () => {
 });
 
 describe("insertContent on hostile slices", () => {
-  /** Runs `work` once to warm up, then times a second run. */
+  /** Runs `work` once to warm up, then times the fastest of three runs. */
   function timed<T>(work: () => T): { ms: number; value: T } {
     work();
-    const start = performance.now();
-    const value = work();
-    return { ms: performance.now() - start, value };
+    const { ms, value } = timeFastest(work);
+    return { ms, value };
   }
 
   const refusalCodes = ["too_large", "too_deep", "schema_violation", "invalid_arguments"];

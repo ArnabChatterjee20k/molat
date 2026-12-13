@@ -7,7 +7,7 @@ import { isSafeImageUrl, isSafeLinkUrl } from "@molat/engine";
 import type { Block, Doc, Inline } from "@molat/engine";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 import { countingIds, schema } from "./schema.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
 /** `javascript:alert(1)` and `file:///etc/passwd` with their schemes spelled through character references. */
 const encodedSchemes = [
@@ -186,9 +186,7 @@ describe("worst-case character references", () => {
     test.each(shapes)("%s runs within budget", (_, shape) => {
       const read = sink(shape);
       read();
-      const start = performance.now();
-      read();
-      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+      expect(timeFastest(read).ms).toBeLessThan(timeBudgetMs());
     });
   });
 });

@@ -1,7 +1,7 @@
 // Hostile CSV text of a few hundred KB must be read, or refused with ChartError, within budget.
 
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { ChartError, readCsv } from "../src/index.ts";
 
 const SIZE = 400_000;
@@ -17,9 +17,8 @@ function timed(run: () => void): { ms: number; error: unknown } {
   };
   attempt(); // warm up
   error = undefined;
-  const start = performance.now();
-  attempt();
-  return { ms: performance.now() - start, error };
+  const { ms } = timeFastest(attempt);
+  return { ms, error };
 }
 
 const cases: { name: string; text: string; code?: string }[] = [

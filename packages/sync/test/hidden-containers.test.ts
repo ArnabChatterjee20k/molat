@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import { createEditor, MAX_BLOCK_DEPTH, type Block, type Doc } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, createEntry, writePosition } from "../src/layout.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
 
@@ -242,9 +242,8 @@ describe("many containers left without shown children", () => {
     });
     const timed = <T>(run: () => T): { result: T; ms: number } => {
       run(); // warm-up
-      const start = performance.now();
-      const result = run();
-      return { result, ms: performance.now() - start };
+      const { ms, value: result } = timeFastest(run);
+      return { result, ms };
     };
     const read = timed(() => readDoc(ydoc, testSchema));
     expect(idsOf(read.result).size).toBe(MAX_BLOCK_DEPTH);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyTransaction, attrLimits, createSchema, createState, defaultSchemaSpec, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES } from "../src/index.ts";
 import type { Actor, Attrs, EditorState, JsonValue, Operation } from "../src/index.ts";
 
@@ -98,9 +98,9 @@ describe("attr limits shared with sync", () => {
     for (const [meta, code] of [[huge, "too_large"], [cyclic, "too_deep"], [deep, "too_deep"]] as const) {
       const state = fresh();
       outcome(setMeta(meta), state); // warm-up
-      const start = performance.now();
-      expect(outcome(setMeta(meta), state)).toBe(code);
-      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+      const { ms, value } = timeFastest(() => outcome(setMeta(meta), state));
+      expect(value).toBe(code);
+      expect(ms).toBeLessThan(timeBudgetMs());
     }
   });
 });

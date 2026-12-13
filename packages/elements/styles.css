@@ -50,6 +50,7 @@ molat-link-popover,
 molat-comment-popover,
 molat-chart-panel,
 molat-slash-menu,
+molat-suggestion-card,
 molat-table-menu,
 molat-table-picker {
   display: contents;
@@ -141,7 +142,8 @@ molat-toolbar .molat-bar {
     background: var(--molat-pressed);
   }
   .molat-comment-button:hover:not(:disabled),
-  .molat-comment-item:hover {
+  .molat-comment-item:hover,
+  .molat-suggestions-show:hover {
     background: var(--molat-hover);
   }
   .molat-column-handle:hover::after {
@@ -212,6 +214,202 @@ molat-toolbar .molat-bar {
 .molat-chart-panel-content[data-molat-instant],
 .molat-comment-popover-content[data-molat-instant] {
   transition: none;
+}
+
+/* Suggestion card: grows out of the suggestion it is about, leaves faster than it came. */
+
+.molat-suggestion-card-content {
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px 8px;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms var(--molat-ease-out),
+    transform 150ms var(--molat-ease-out);
+}
+
+.molat-suggestion-card-content[data-starting-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.molat-suggestion-card-content[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+  transition-duration: 100ms;
+}
+
+/* Opened or closed from the keyboard (data-molat-instant, set by the elements): no motion. */
+.molat-suggestion-card-content[data-molat-instant] {
+  transition: none;
+}
+
+.molat-suggestion-card-body > p,
+.molat-suggestion-card-body > ul {
+  margin: 0 0 6px;
+}
+
+.molat-suggestion-author,
+.molat-suggestion-heading {
+  color: var(--molat-text-muted);
+  font-size: 12px;
+}
+
+.molat-suggestion-author strong {
+  color: var(--molat-text);
+  font-weight: 600;
+}
+
+.molat-suggestion-change,
+.molat-suggestion-reason {
+  overflow-wrap: anywhere;
+  font-weight: 400;
+}
+
+.molat-suggestion-deleted,
+.molat-suggestions-panel del {
+  color: var(--molat-deletion-color);
+  background: var(--molat-deletion-background);
+  text-decoration: line-through;
+}
+
+.molat-suggestion-inserted,
+.molat-suggestions-panel ins {
+  color: var(--molat-insertion-color);
+  background: var(--molat-insertion-background);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.molat-suggestion-alternatives {
+  padding: 0;
+  list-style: none;
+}
+
+.molat-suggestion-alternative {
+  width: 100%;
+  height: auto;
+  padding: 4px 6px;
+  justify-content: flex-start;
+  text-align: left;
+  font-weight: 400;
+}
+
+.molat-suggestion-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.molat-suggestion-action,
+.molat-suggestions-action {
+  width: auto;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+/* Suggestions panel: a plain list that sits beside the document. */
+
+.molat-suggestions-panel {
+  font: 400 13px/1.4 var(--molat-font);
+  color: var(--molat-text);
+}
+
+.molat-suggestions-header,
+.molat-suggestions-author-row,
+.molat-suggestions-item,
+.molat-suggestions-block-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.molat-suggestions-header {
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.molat-suggestions-title,
+.molat-suggestions-block-heading {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.molat-suggestions-bulk {
+  display: flex;
+  gap: 4px;
+}
+
+.molat-suggestions-authors,
+.molat-suggestions-blocks,
+.molat-suggestions-items {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.molat-suggestions-author-row {
+  padding: 2px 0;
+}
+
+.molat-suggestions-author-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.molat-suggestions-block {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--molat-border);
+}
+
+.molat-suggestions-block-heading {
+  color: var(--molat-text-muted);
+  font-weight: 500;
+}
+
+.molat-suggestions-count {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--molat-hover);
+  font-size: 12px;
+}
+
+.molat-suggestions-item {
+  padding: 2px 0;
+}
+
+.molat-suggestions-show {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.molat-suggestions-show:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: 1px;
+}
+
+.molat-suggestions-by {
+  color: var(--molat-text-muted);
+}
+
+.molat-suggestions-empty {
+  margin: 0;
+  color: var(--molat-text-muted);
 }
 
 /* Link popover */
@@ -1356,6 +1554,7 @@ molat-editor figure img {
   .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
   .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
   .molat-comment-popover-content:is([data-starting-style], [data-ending-style]),
+  .molat-suggestion-card-content:is([data-starting-style], [data-ending-style]),
   .molat-chart-panel-content:is([data-starting-style], [data-ending-style]),
   .molat-table-picker-content:is([data-starting-style], [data-ending-style]),
   .molat-menu:is([data-starting-style], [data-ending-style]),
