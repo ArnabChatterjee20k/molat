@@ -110,6 +110,13 @@ export interface Transaction {
   readonly selectionAfter?: Selection;
   /** Whether undo can revert this transaction. Default true. Remote changes and normalization set false. */
   readonly addToHistory?: boolean;
+  /**
+   * Adds this transaction to the actor's newest undo step instead of starting a new one, so one
+   * undo reverts both. Only when nothing was logged since that step (no other actor's change, no
+   * edit of the actor's own in between); otherwise it starts a new step. For a change made in
+   * several transactions, such as a streamed answer. Ignored with `addToHistory: false`.
+   */
+  readonly joinPreviousStep?: boolean;
 }
 
 /** Result of anything that can fail: commands, transactions, agent operations. */

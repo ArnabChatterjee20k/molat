@@ -19,6 +19,7 @@
     "@aws-sdk/client-s3": "^3.1189.0",
     "@molat/embeds": "*",
     "@molat/engine": "*",
+    "@molat/present": "*",
     "@molat/sync": "*",
     "lib0": "^0.2.121",
     "postgres": "^4.3.0",

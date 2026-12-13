@@ -118,7 +118,7 @@ describe("MCP protocol", () => {
 
     const list = await rpc(base, "d1", "tools/list");
     const names = list.json.result.tools.map((entry: { name: string }) => entry.name);
-    expect(names).toEqual(["read_document", "search_document", "insert_blocks", "replace_text", "patch_document"]);
+    expect(names).toEqual(["read_document", "search_document", "insert_blocks", "replace_text", "slides_outline", "slides_read", "slides_update", "patch_document"]);
     for (const entry of list.json.result.tools) {
       expect(entry.inputSchema.type).toBe("object");
       expect(typeof entry.description).toBe("string");
@@ -148,7 +148,7 @@ describe("MCP protocol", () => {
     expect(names).toContain("block_insertCounter");
     expect(names).toContain("read_document");
     const readOnly = (await rpc(base, "d1", "tools/list", undefined, token("d1", "read"))).json.result.tools.map((entry: { name: string }) => entry.name);
-    expect(readOnly).toEqual(["read_document", "search_document"]);
+    expect(readOnly).toEqual(["read_document", "search_document", "slides_outline", "slides_read"]);
   });
 
   it("refuses what it can't serve with JSON-RPC errors", async () => {
@@ -223,6 +223,53 @@ describe("MCP auth", () => {
       expect(refused.value.error.code, name).toBe("forbidden");
     }
     expect(textOf(editor)).toEqual(["hello world"]);
+  });
+});
+
+describe("MCP slide tools", () => {
+  const heading = (id: string, text: string) => ({ id, type: "heading", attrs: { level: 1 }, content: [{ text }] });
+
+  it("outlines, reads and updates a slide, and an editor sees the update", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [heading("h1", "Intro"), paragraph("a1", "one"), heading("h2", "Next"), paragraph("b1", "two"), paragraph("b2", "three")]);
+
+    const outline = await tool(base, "d1", "slides_outline", {});
+    expect(outline.isError).toBe(false);
+    expect(outline.value.total).toBe(2);
+    expect(outline.value.slides.map((slide: { title: string; blockIds: string[]; hasNotes: boolean }) => [slide.title, slide.blockIds, slide.hasNotes])).toEqual([
+      ["Intro", ["h1", "a1"], false],
+      ["Next", ["h2", "b1", "b2"], false],
+    ]);
+
+    const read = await tool(base, "d1", "slides_read", { index: 1 });
+    expect(read.value.title.id).toBe("h2");
+    expect(read.value.body.map((block: { id: string }) => block.id)).toEqual(["b1", "b2"]);
+
+    const dry = await tool(base, "d1", "slides_update", { index: 1, title: "Later", body: [paragraph("n1", "fresh")], expectedBlocks: read.value.expectedBlocks, dryRun: true });
+    expect(dry.isError).toBe(false);
+    expect(textOf(editor)).toEqual(["Intro", "one", "Next", "two", "three"]);
+
+    const updated = await tool(base, "d1", "slides_update", { index: 1, title: "Later", body: [paragraph("n1", "fresh")], expectedBlocks: read.value.expectedBlocks });
+    expect(updated.isError).toBe(false);
+    await waitFor(() => textOf(editor).join("|") === "Intro|one|Later|fresh");
+
+    // The hashes are from before the update: a second update with them is refused.
+    const stale = await tool(base, "d1", "slides_update", { index: 1, title: "Again", expectedBlocks: read.value.expectedBlocks });
+    expect(stale.isError).toBe(true);
+    expect(stale.value.error.code).toBe("version_conflict");
+  });
+
+  it("refuses a body that would split the slide, a missing slide, and an update without edit access", async () => {
+    const { base } = await start();
+    await editorWith(base, "d1", [heading("h1", "Intro"), paragraph("a1", "one")]);
+    const read = await tool(base, "d1", "slides_read", { index: 0 });
+    const split = await tool(base, "d1", "slides_update", { index: 0, body: [heading("x", "Other")], expectedBlocks: read.value.expectedBlocks });
+    expect(split.value.error.code).toBe("invalid_request");
+    const missing = await tool(base, "d1", "slides_read", { index: 5 });
+    expect(missing.value.error.code).toBe("slide_not_found");
+    const refused = await tool(base, "d1", "slides_update", { index: 0, title: "x", expectedBlocks: read.value.expectedBlocks }, token("d1", "read", "reader-bot"));
+    expect(refused.value.error.code).toBe("forbidden");
+    expect((await tool(base, "d1", "slides_outline", {}, token("d1", "read", "reader-bot"))).isError).toBe(false);
   });
 });
 

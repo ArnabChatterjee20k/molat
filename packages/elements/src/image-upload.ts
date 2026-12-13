@@ -1,4 +1,5 @@
-import { isSafeSrc } from "@molat/engine";
+import { isSafeSrc, type BlockId, type EditorController } from "@molat/engine";
+import { findBlock } from "./doc-reading.ts";
 
 /**
  * Where the editor puts an image file someone chose or pasted. The same shape as `AssetStore` in
@@ -6,6 +7,11 @@ import { isSafeSrc } from "@molat/engine";
  */
 export interface ImageUploader {
   upload(file: Blob, context: { readonly documentId: string; readonly name: string }): Promise<{ readonly url: string }>;
+  /**
+   * Optional. Forgets a file that was uploaded but never put in the document, because the person cancelled
+   * before the upload finished. Without it, a cancelled upload stays in the store.
+   */
+  remove?(url: string, context: { readonly documentId: string }): Promise<void>;
 }
 
 /** The image types a file can have: the raster types `isSafeImageUrl` also allows as data URLs. */
@@ -104,4 +110,50 @@ export async function uploadImage(uploader: ImageUploader, documentId: string, f
   // The editor loads only what it can show safely, and never inlines the bytes as a data: URL.
   if (typeof url !== "string" || !/^(https?:\/\/|\/(?!\/))/i.test(url) || !isSafeSrc(url)) return { ok: false, message: imageFileMessages.unsafe };
   return { ok: true, image: { src: url, width: size.width, height: size.height } };
+}
+
+/**
+ * The pixel size of the image at an address someone typed, read by loading it off the page without
+ * credentials or a referrer. Null when the address isn't one the editor shows safely, the image doesn't
+ * load, or it takes longer than ten seconds. Never throws.
+ */
+export function readLinkedImageSize(src: string): Promise<{ readonly width: number; readonly height: number } | null> {
+  if (typeof Image === "undefined" || typeof src !== "string" || src === "" || !isSafeSrc(src)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const image = new Image();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (size: { width: number; height: number } | null) => {
+      clearTimeout(timer);
+      image.onload = null;
+      image.onerror = null;
+      resolve(size);
+    };
+    timer = setTimeout(() => {
+      finish(null);
+      // Stops the download.
+      image.src = "";
+    }, sizeReadTimeoutMs);
+    image.onload = () => finish(isPositiveSize(image.naturalWidth) && isPositiveSize(image.naturalHeight) ? { width: image.naturalWidth, height: image.naturalHeight } : null);
+    image.onerror = () => finish(null);
+    image.crossOrigin = "anonymous";
+    image.referrerPolicy = "no-referrer";
+    image.src = src;
+  });
+}
+
+/**
+ * Gives the image block `blockId` the size of the picture its `src` names, once that is known. The page
+ * doesn't wait for it. The change stays out of undo history, so one undo still takes back the whole
+ * insert. Does nothing when the size can't be read, the block is gone, its `src` changed meanwhile, or it
+ * already has a size.
+ */
+export async function sizeLinkedImage(controller: EditorController, blockId: BlockId): Promise<void> {
+  const src = findBlock(controller.doc, blockId)?.attrs?.src;
+  if (typeof src !== "string") return;
+  const size = await readLinkedImageSize(src);
+  if (!size) return;
+  const block = findBlock(controller.doc, blockId);
+  const attrs = block?.attrs;
+  if (!block || block.type !== "image" || !attrs || attrs.src !== src || attrs.width !== undefined || attrs.height !== undefined) return;
+  controller.apply({ ops: [{ type: "set_block", blockId, attrs: { ...attrs, width: size.width, height: size.height } }], actor: controller.actor, selectionBefore: controller.selection, addToHistory: false });
 }

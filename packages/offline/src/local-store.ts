@@ -33,10 +33,30 @@ interface DocumentRecord extends SyncProgress {
   uncountedEdits?: number;
   /** The server's last rate limit on this document, so the next connection (any tab, after a reload) honours it. */
   rateLimit?: RateLimit;
+  /** The backend's update limit as last learned (see `withLocalCopy`), so edits made offline are checked against it. */
+  maxUpdateBytes?: number;
+  /** True once sending stopped for good because an update is over the limit; only discarding the copy ends it. */
+  isSendingStopped?: boolean;
 }
 
 interface UpdateRecord extends StoredBytes {
   documentId: string;
+  /** True once the backend confirmed it saved this update (or it came from the backend). Absent means not yet. */
+  isSaved?: boolean;
+}
+
+/** One stored update with the key it is stored under, and whether the backend has it. */
+export interface StoredUpdate {
+  key: IDBValidKey;
+  bytes: Uint8Array;
+  isSaved: boolean;
+}
+
+/** What `withLocalCopy` keeps beside the updates. */
+export interface CopyState {
+  /** The last backend limit learned, or null. */
+  maxUpdateBytes: number | null;
+  isSendingStopped: boolean;
 }
 
 /** `cleared`: the local copy was deleted (sign-out) while this store had it open; nothing more is written. */
@@ -195,6 +215,87 @@ export class LocalStore {
     const stored = await seal(update, this.key, this.documentId);
     await this.write([updatesStore], (tx) => {
       tx.objectStore(updatesStore).add({ documentId: this.documentId, ...stored } satisfies UpdateRecord);
+    });
+  }
+
+  /** Stores one update and returns its key. `isSaved` is true for an update that came from the backend. */
+  async appendRecord(update: Uint8Array, isSaved: boolean): Promise<IDBValidKey> {
+    const stored = await seal(update, this.key, this.documentId);
+    let key: IDBValidKey | undefined;
+    await this.write([updatesStore], (tx) => {
+      const request = tx.objectStore(updatesStore).add({ documentId: this.documentId, ...stored, ...(isSaved ? { isSaved } : {}) } satisfies UpdateRecord);
+      request.onsuccess = () => {
+        key = request.result;
+      };
+    });
+    if (key === undefined) throw new LocalStoreError("unavailable", "the update was not stored");
+    return key;
+  }
+
+  /** Every stored update, decrypted, in storage order, with its key and whether the backend has it. */
+  async loadRecords(): Promise<StoredUpdate[]> {
+    const { keys, records } = await this.readAll();
+    const updates = await this.openAll(records);
+    return updates.map((bytes, index) => ({ key: keys[index]!, bytes, isSaved: records[index]!.isSaved === true }));
+  }
+
+  /** Marks the updates under `keys` as saved by the backend. A key that is gone (compacted away) is skipped. */
+  async markSaved(keys: readonly IDBValidKey[]): Promise<void> {
+    if (keys.length === 0) return;
+    await this.write([updatesStore], (tx) => {
+      const store = tx.objectStore(updatesStore);
+      for (const key of keys) {
+        const get = store.get(key);
+        get.onsuccess = () => {
+          const record = get.result as UpdateRecord | undefined;
+          if (record && record.documentId === this.documentId) store.put({ ...record, isSaved: true }, key);
+        };
+      }
+    });
+  }
+
+  /** Merges every saved update into one saved record, so the copy stays small. Unsaved updates are left as they are. */
+  async compactSaved(): Promise<void> {
+    const { keys, records } = await this.readAll();
+    const indexes = records.flatMap((record, index) => (record.isSaved === true ? [index] : []));
+    if (indexes.length < 2) return;
+    const merged = Y.mergeUpdates(await this.openAll(indexes.map((index) => records[index]!)));
+    const sealed = await seal(merged, this.key, this.documentId);
+    await this.write([updatesStore], (tx) => {
+      const store = tx.objectStore(updatesStore);
+      for (const index of indexes) store.delete(keys[index]!);
+      store.add({ documentId: this.documentId, ...sealed, isSaved: true } satisfies UpdateRecord);
+    });
+  }
+
+  /** The learned limit and whether sending has stopped. */
+  async readCopyState(): Promise<CopyState> {
+    let record: DocumentRecord | undefined;
+    try {
+      await transact(this.db, [documentsStore], "readonly", (tx) => {
+        const get = tx.objectStore(documentsStore).get(this.documentId);
+        get.onsuccess = () => {
+          record = get.result as DocumentRecord | undefined;
+        };
+      });
+    } catch (error) {
+      throw asStoreError(error);
+    }
+    const stored = record as DocumentRecord | undefined;
+    const limit = stored?.maxUpdateBytes;
+    return {
+      maxUpdateBytes: typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : null,
+      isSendingStopped: stored?.isSendingStopped === true,
+    };
+  }
+
+  /** Keeps the learned limit and/or the stopped flag with the copy. */
+  async saveCopyState(change: Partial<CopyState>): Promise<void> {
+    await this.write([], (tx, record) => {
+      const next: DocumentRecord = { ...record };
+      if (change.maxUpdateBytes !== undefined && change.maxUpdateBytes !== null) next.maxUpdateBytes = change.maxUpdateBytes;
+      if (change.isSendingStopped !== undefined) next.isSendingStopped = change.isSendingStopped;
+      tx.objectStore(documentsStore).put(next);
     });
   }
 
