@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { createEditor } from "../src/index.ts";
+import { createEditor, tableGrid } from "../src/index.ts";
 import type { Block, Result, Selection } from "../src/index.ts";
 
 // A text range that crosses content of a type the schema doesn't know keeps that content: only the
@@ -14,6 +14,40 @@ const range = (from: ReturnType<typeof point>, to: ReturnType<typeof point>): Se
 const caret = (blockId: string, offset: number): Selection => range(point(blockId, offset), point(blockId, offset));
 const outcome = (result: Result<unknown>) => (result.ok ? "ok" : `${result.error.code}: ${result.error.message}`);
 const textOf = (block: Block | undefined) => (block?.content ?? []).map((inline) => ("text" in inline ? inline.text : `<${inline.type}>`)).join("");
+
+/** A table with two columns and two rows; the second cell of the first row holds `second`. */
+const table = (id: string, second: Block[]): Block => ({
+  id,
+  type: "table",
+  children: [
+    { id: `${id}c1`, type: "table_column" },
+    { id: `${id}c2`, type: "table_column" },
+    { id: `${id}r1`, type: "table_row", children: [
+      { id: `${id}a`, type: "table_cell", attrs: { column: `${id}c1` }, children: [p(`${id}ap`, "x")] },
+      { id: `${id}b`, type: "table_cell", attrs: { column: `${id}c2` }, children: second },
+    ] },
+    { id: `${id}r2`, type: "table_row", children: [
+      { id: `${id}d`, type: "table_cell", attrs: { column: `${id}c1` }, children: [p(`${id}dp`, "y")] },
+      { id: `${id}e`, type: "table_cell", attrs: { column: `${id}c2` }, children: [p(`${id}ep`, "z")] },
+    ] },
+  ],
+});
+
+/** What is wrong with the tables in a block tree, in the terms of the table-editing property test. */
+function tableProblems(blocks: readonly Block[]): string[] {
+  const problems: string[] = [];
+  const stack = [...blocks];
+  while (stack.length) {
+    const b = stack.pop()!;
+    stack.push(...(b.children ?? []));
+    if (b.type !== "table") continue;
+    const grid = tableGrid(b);
+    if (!grid.ok) problems.push(`${b.id}: ${grid.error.code}`);
+    else if (grid.value.problems.length) problems.push(`${b.id}: ${JSON.stringify(grid.value.problems)}`);
+    else if (grid.value.rows.length === 0 || grid.value.columnCount === 0) problems.push(`${b.id}: empty`);
+  }
+  return problems;
+}
 
 const commands: [string, Record<string, unknown> | undefined][] = [
   ["insertText", { text: "x" }],
@@ -117,6 +151,34 @@ describe("a text range across a block of unknown type", () => {
     expect(editor.doc.blocks).toEqual([{ id: "l", type: "bullet_list", children: [item("i1", [p("a", "o")]), item("i2", [callout(), p("b", "wo")])] }]);
   });
 
+  it("keeps the structure of a whole table between the ends that holds an unknown block in a cell", () => {
+    const editor = createEditor({ doc: { blocks: [p("p1", "one"), table("t", [callout()]), p("p2", "two")] }, selection: across });
+    expect(outcome(editor.run("insertText", { text: "q" }))).toBe("ok");
+    expect(tableProblems(editor.doc.blocks)).toEqual([]);
+    const kept = editor.doc.blocks.find((b) => b.id === "t")!;
+    expect(kept.children!.map((c) => c.id)).toEqual(["tc1", "tc2", "tr1", "tr2"]);
+    expect(kept.children![2]!.children!.map((c) => c.id)).toEqual(["ta", "tb"]);
+    expect(kept.children![2]!.children![1]!.children).toEqual([callout()]);
+    expect(textOf(editor.doc.blocks.find((b) => b.id === "p1"))).toBe("oq");
+    expect(outcome(editor.run("undo"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks: [p("p1", "one"), table("t", [callout()]), p("p2", "two")] });
+  });
+
+  it("keeps a table well-formed when the range ends inside it and it holds an unknown block", () => {
+    const editor = createEditor({ doc: { blocks: [p("p1", "one"), table("t", [callout(), p("tbp", "w")])] }, selection: range(point("p1", 1), point("tep", 1)) });
+    expect(outcome(editor.run("deleteSelection"))).toBe("ok");
+    expect(tableProblems(editor.doc.blocks)).toEqual([]);
+    expect(editor.doc.blocks.find((b) => b.id === "t")!.children!.map((c) => c.id)).toEqual(["tc1", "tc2", "tr1", "tr2"]);
+  });
+
+  it("keeps a whole list between the ends that holds an unknown block in an item", () => {
+    const item = (id: string, children: Block[]): Block => ({ id, type: "list_item", children });
+    const list: Block = { id: "l", type: "bullet_list", children: [item("i1", [p("a", "one")]), item("i2", [callout()]), item("i3", [p("b", "two")])] };
+    const editor = createEditor({ doc: { blocks: [p("p1", "one"), list, p("p2", "two")] }, selection: across });
+    expect(outcome(editor.run("insertText", { text: "q" }))).toBe("ok");
+    expect(editor.doc.blocks).toEqual([p("p1", "oq"), { id: "l", type: "bullet_list", children: [item("i2", [callout()])] }, p("p2", "wo")]);
+  });
+
   it("still removes a selected unknown block only through a blocks selection", () => {
     const editor = createEditor({ doc: { blocks: blocks() }, selection: { kind: "blocks", blockIds: ["c"] } });
     expect(outcome(editor.run("insertText", { text: "x" }))).toMatch(/^read_only_content/);
@@ -133,7 +195,7 @@ describe("a text range across a block of unknown type", () => {
 });
 
 describe("no command over a text range removes or changes an unknown block", () => {
-  // Top-level shapes: a paragraph, an unknown block, a quote holding paragraphs and an unknown block, an unknown block holding a quote.
+  // Top-level shapes: a paragraph, an unknown block, a quote holding paragraphs and an unknown block, an unknown block holding a quote, tables (with and without an unknown block in a cell) and a list with an unknown block in an item.
   const shape = (kind: number, n: number): Block => {
     switch (kind) {
       case 0:
@@ -142,6 +204,12 @@ describe("no command over a text range removes or changes an unknown block", () 
         return callout(`u${n}`);
       case 2:
         return { id: `q${n}`, type: "blockquote", children: [p(`qa${n}`, "alpha"), callout(`v${n}`), p(`qb${n}`, "beta")] };
+      case 4:
+        return table(`t${n}`, [callout(`w${n}`)]);
+      case 5:
+        return table(`t${n}`, [p(`tbp${n}`, "known")]);
+      case 6:
+        return { id: `l${n}`, type: "bullet_list", children: [{ id: `i${n}`, type: "list_item", children: [p(`la${n}`, "item"), callout(`x${n}`)] }, { id: `j${n}`, type: "list_item", children: [p(`lb${n}`, "next")] }] };
       default:
         return { id: `o${n}`, type: "panel_v9", children: [{ id: `i${n}`, type: "blockquote", children: [p(`ip${n}`, "deep")] }] };
     }
@@ -164,7 +232,7 @@ describe("no command over a text range removes or changes an unknown block", () 
 
   it("keeps every unknown block exactly, whatever the range and command", () => {
     fc.assert(
-      fc.property(fc.array(fc.integer({ min: 0, max: 3 }), { minLength: 1, maxLength: 6 }), fc.nat(), fc.nat(), fc.nat(), fc.nat(), fc.nat(), (kinds, a, b, x, y, c) => {
+      fc.property(fc.array(fc.integer({ min: 0, max: 7 }), { minLength: 1, maxLength: 6 }), fc.nat(), fc.nat(), fc.nat(), fc.nat(), fc.nat(), (kinds, a, b, x, y, c) => {
         const doc = { blocks: kinds.map((kind, n) => shape(kind, n)) };
         const texts = editableTexts(doc.blocks);
         if (texts.length === 0) return;
@@ -174,10 +242,13 @@ describe("no command over a text range removes or changes an unknown block", () 
         const editor = createEditor({ doc, selection: range(point(first.id, x % (lengthOf(first) + 1)), point(second.id, y % (lengthOf(second) + 1))) });
         const before = structuredClone(outermostUnknown(doc.blocks));
         const [name, args] = commands[c % commands.length]!;
-        editor.run(name, args);
+        const result = editor.run(name, args);
         expect(outermostUnknown(editor.doc.blocks)).toEqual(before);
-        expect(editor.run("undo").ok || true).toBe(true);
-        expect(outermostUnknown(editor.doc.blocks)).toEqual(before);
+        expect(tableProblems(editor.doc.blocks)).toEqual([]);
+        if (result.ok && JSON.stringify(editor.doc) !== JSON.stringify(doc)) {
+          expect(editor.run("undo").ok).toBe(true);
+          expect(editor.doc).toEqual(doc);
+        }
       }),
       { numRuns: propertyRuns() },
     );
