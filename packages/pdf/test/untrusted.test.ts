@@ -268,7 +268,7 @@ describe("worst-case input", () => {
     // The paths that spread transparency into one alpha byte a pixel (the color-key loop, the palette-alpha loop).
     const cases = [
       screenshotPng(1024, 1024, 2, 8, 0, new Uint8Array(6)), // key (0, 0, 0): most of the black image is clear
-      screenshotPng(1024, 1024, 3, 8, 0, Uint8Array.from({ length: 256 }, (_, i) => (i % 2 ? 255 : 128))), // partial alpha
+      screenshotPng(1024, 1024, 3, 8, 0, Uint8Array.from({ length: 256 }, (_, i) => (i === 0 ? 0 : 128))), // index 0 clear, the rest half
       screenshotPng(2048, 2048, 3, 1, 1, Uint8Array.of(0, 255)), // index 0 clear, index 1 opaque
     ];
     for (const png of cases) {
