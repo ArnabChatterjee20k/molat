@@ -14,16 +14,16 @@ const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
 /** `unit` repeated to `size` characters. */
 const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 
-/** How long the fastest of three reads of `markdown` takes, checking it ends in no reader bug. */
+/** How long the fastest of five reads of `markdown` takes, checking it ends in no reader bug. */
 const readMs = (markdown: string, maxLength: number): number => {
-  const { ms, value: result } = timeFastest(() => fromMarkdown(markdown, schema, { maxLength, maxWork: Number.POSITIVE_INFINITY }));
+  const { ms, value: result } = timeFastest(() => fromMarkdown(markdown, schema, { maxLength, maxWork: Number.POSITIVE_INFINITY }), 5);
   expect(result.ok || result.error.code).not.toBe("unreadable");
   return ms;
 };
 
 /**
  * How much longer reading `large` takes than reading `small`. `small` is read once to warm up;
- * each size then counts as the fastest of three reads, so one slow run on a busy machine can't
+ * each size then counts as the fastest of five reads, so one slow run on a busy machine can't
  * move the ratio, while work that grows faster than the input is slow on every run.
  */
 const growth = (small: string, large: string): number => {
