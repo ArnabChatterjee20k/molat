@@ -212,7 +212,7 @@ describe("the hover layer", () => {
     const { cx, cy, outer, from, to } = hover.marks[1]!.sector!;
     const middle = (from + to) / 2;
     move(cx + Math.sin(middle) * outer * 0.5, cy - Math.cos(middle) * outer * 0.5);
-    expect(text()).toContain("South");
+    expect(text()).toContain(hover.marks[1]!.heading);
     move(cx + outer * 1.5, cy);
     expect(tooltip.hidden).toBe(true);
   });

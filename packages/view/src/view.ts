@@ -350,7 +350,9 @@ class View implements EditorView, InputHost {
 
   #onMouseDown(event: MouseEvent): void {
     if (event.button !== 0 || !(event.target instanceof Node)) return;
-    const block = this.mapping.blockAt(event.target);
+    // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
+    let block = this.mapping.blockAt(event.target);
+    if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
     if (block?.kind !== "atom") return;
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
