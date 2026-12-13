@@ -1,5 +1,5 @@
 import { isTextRun } from "@molat/engine";
-import type { Attrs, Block, Doc, Inline } from "@molat/engine";
+import type { Attrs, Block, BlockId, Doc, Inline } from "@molat/engine";
 import { hasAttrs, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
 import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
@@ -29,8 +29,17 @@ function unknownTagIn(parentType: string | undefined, isText: boolean): string {
   }
 }
 
+/** What a table passes down to its rows and their cells. */
+interface TableContext {
+  readonly columns: ReadonlyMap<BlockId, Block>;
+  readonly isHeaderRow: boolean;
+}
+
+/** A positive number HTML can write as an attribute and read back as the same number. */
+const isWritableSize = (value: unknown): value is number => typeof value === "number" && value > 0 && /^\d+(\.\d+)?$/.test(String(value));
+
 /** Element and the attrs it writes as HTML attributes, per block type; other attrs go in data-attrs. */
-function elementOf(block: Block, parentType: string | undefined): { tag: string; attributes: string; rest: Attrs } {
+function elementOf(block: Block, parentType: string | undefined, table?: TableContext): { tag: string; attributes: string; rest: Attrs } {
   const { type } = block;
   const attrs: Record<string, unknown> = { ...block.attrs };
   const take = (key: string): unknown => {
@@ -88,10 +97,33 @@ function elementOf(block: Block, parentType: string | undefined): { tag: string;
       return { tag: "table", attributes: "", rest: attrs as Attrs };
     case "table_row":
       return { tag: "tr", attributes: "", rest: attrs as Attrs };
+    case "table_caption":
+      return { tag: "caption", attributes: "", rest: attrs as Attrs };
+    case "table_column": {
+      let attributes = "";
+      if (isWritableSize(attrs.width)) attributes += ` width="${take("width")}"`;
+      if (attrs.align === "left" || attrs.align === "center" || attrs.align === "right") attributes += ` align="${take("align")}"`;
+      return { tag: "col", attributes, rest: attrs as Attrs };
+    }
     case "table_header":
-      return { tag: "th", attributes: "", rest: attrs as Attrs };
-    case "table_cell":
-      return { tag: "td", attributes: "", rest: attrs as Attrs };
+    case "table_cell": {
+      const column = typeof attrs.column === "string" ? table?.columns.get(attrs.column) : undefined;
+      const isHeaderColumn = column?.attrs?.header === true;
+      const isHeaderCell = type === "table_header" || table?.isHeaderRow === true || isHeaderColumn;
+      let attributes = "";
+      for (const key of ["colspan", "rowspan"]) {
+        if (typeof attrs[key] === "number" && Number.isSafeInteger(attrs[key]) && (attrs[key] as number) >= 1) attributes += ` ${key}="${take(key)}"`;
+      }
+      if (isHeaderCell) {
+        // The scope names what the cell heads; a header cell outside a header row or column has none.
+        if (table?.isHeaderRow) attributes += ` scope="${Number(block.attrs?.colspan) > 1 ? "colgroup" : "col"}"`;
+        else if (isHeaderColumn) attributes += ` scope="${Number(block.attrs?.rowspan) > 1 ? "rowgroup" : "row"}"`;
+        if (type === "table_cell") attributes += ` data-type="table_cell"`;
+      }
+      const align = column?.attrs?.align;
+      if (align === "left" || align === "center" || align === "right") attributes += ` style="text-align:${align}"`;
+      return { tag: isHeaderCell ? "th" : "td", attributes, rest: attrs as Attrs };
+    }
   }
   // A type HTML has no element for (see unknownTagIn). The shape is in the markup: `data-text` on a
   // text block written as anything but `<p>`, and `data-container` on an empty container so it
@@ -101,7 +133,7 @@ function elementOf(block: Block, parentType: string | undefined): { tag: string;
   return { tag, attributes: ` data-type="${escapeHtmlAttr(type)}"${shape}`, rest: (block.attrs ?? {}) as Attrs };
 }
 
-function writeBlock(block: Block, parentType: string | undefined): string {
+function writeBlock(block: Block, parentType: string | undefined, table?: TableContext): string {
   if (block.type === "code_block" && block.content?.every(isTextRun) && (block.attrs?.language === undefined || typeof block.attrs.language === "string" || block.attrs.language === null)) {
     const { language, ...rest } = block.attrs ?? {};
     const code = block.content.map((run) => (run as { text: string }).text).join("");
@@ -113,14 +145,47 @@ function writeBlock(block: Block, parentType: string | undefined): string {
       return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}><code${codeClass}>${body}</code></pre>`;
     }
   }
-  const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType);
+  const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
   const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}>`;
-  if (tag === "img" || tag === "hr") return open;
+  if (tag === "img" || tag === "hr" || tag === "col") return open;
   let inner = "";
   if (block.content) inner = writeInlineHtml(block.content);
-  else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type)).join("");
+  else if (block.type === "table" && block.children) inner = writeTableChildren(block.children);
+  else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type, block.type === "table_row" ? table : undefined)).join("");
   if (block.type === "task_item") inner = `<input type="checkbox" disabled${block.attrs?.checked === true ? " checked" : ""}>${inner}`;
   return `${open}${inner}</${tag}>`;
+}
+
+/**
+ * A table's children in order: columns in `<colgroup>`s and the header rows before the first body
+ * row in a `<thead>`. Every row says whether it is a header row in its own attrs, so the groups
+ * are for HTML readers; toHTML's reader takes the table as the children are ordered.
+ */
+function writeTableChildren(children: readonly Block[]): string {
+  const columns = new Map<BlockId, Block>();
+  for (const child of children) if (child.type === "table_column") columns.set(child.id, child);
+  let out = "";
+  let group: "colgroup" | "thead" | null = null;
+  let canHead = true;
+  const closeGroup = (): void => {
+    if (group === "thead") canHead = false;
+    if (group) out += `</${group}>`;
+    group = null;
+  };
+  for (const child of children) {
+    const isColumn = child.type === "table_column";
+    const isHeaderRow = child.type === "table_row" && child.attrs?.header === true;
+    const wanted = isColumn ? "colgroup" : isHeaderRow && canHead ? "thead" : null;
+    if (wanted !== group) {
+      closeGroup();
+      if (wanted) out += `<${wanted}>`;
+      group = wanted;
+    }
+    if (child.type === "table_row" && !isHeaderRow) canHead = false;
+    out += writeBlock(child, "table", { columns, isHeaderRow });
+  }
+  closeGroup();
+  return out;
 }
 
 /** Inline content as HTML: marks as nested tags, opening the longest-running marks first. */

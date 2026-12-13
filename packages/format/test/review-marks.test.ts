@@ -7,7 +7,7 @@ import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { markKey, normalizeInlines } from "../src/inline.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
-import { block, doc, li, link, p, t, ul, unwrap } from "./docs.ts";
+import { block, doc, li, link, p, t, table, ul, unwrap } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
 import { countingIds, schema as baseSchema } from "./schema.ts";
 
@@ -377,14 +377,27 @@ describe("Molat Markdown spans", () => {
     expect(toMarkdown(doc(p(t("a ", insertion("s1")), t("b", "bold", insertion("s1")), t(" c", insertion("s1")))), { suggestions: "markup" })).toBe("{++a **b** c++}{>>s:s1 a:user:ann<<}\n");
   });
 
+  /** A two-by-two table whose cells carry a comment, an insertion and a deletion. */
+  const markedTable = (): Block => {
+    const base = table(["H", "I"], ["a", "b"]);
+    const [firstColumn, secondColumn, head, body] = base.children!;
+    const withContent = (cell: Block, content: Inline[]): Block => ({ ...cell, children: [{ ...cell.children![0]!, content }] });
+    return {
+      ...base,
+      children: [
+        firstColumn!,
+        secondColumn!,
+        { ...head!, children: [withContent(head!.children![0]!, [t("H", comment("t2"))]), head!.children![1]!] },
+        { ...body!, children: [withContent(body!.children![0]!, [t("a", insertion("s4"))]), withContent(body!.children![1]!, [t("b | b", deletion("s5", ann))])] },
+      ],
+    };
+  };
+
   test("marks in lists, quotes and tables", () => {
     const d = doc(
       block("blockquote", [p(t("quoted ", insertion("s1")), t("x", deletion("s2", ann)))]),
       ul(li(p(t("item "), t("one", comment("t1")))), li(p(t("two", insertion("s3"))))),
-      block("table", [
-        block("table_row", [block("table_header", [p(t("H", comment("t2")))]), block("table_header", [p(t("I"))])]),
-        block("table_row", [block("table_cell", [p(t("a", insertion("s4")))]), block("table_cell", [p(t("b | b", deletion("s5", ann)))])]),
-      ]),
+      markedTable(),
     );
     roundTrips(d);
   });

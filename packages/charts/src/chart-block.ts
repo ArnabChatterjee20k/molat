@@ -28,6 +28,26 @@ function isChartSpec(value: JsonValue): boolean {
   }
 }
 
+/**
+ * The CSV and spec a command was given, checked: the CSV reads, the spec is accepted (the best
+ * suggestion for the data when none is given), and the chart can be drawn from the two.
+ */
+function readChartInput(command: string, csv: unknown, given: unknown): { csv: string; spec: JsonValue } | ReturnType<typeof fail> {
+  if (typeof csv !== "string") return fail("invalid_arguments", `${command}: csv must be text.`, "Pass { csv: \"a,b\\n1,2\" }.");
+  if (csv.length > MAX_INLINE_CSV_LENGTH) {
+    return fail("invalid_arguments", `${command}: the CSV is ${csv.length} characters; a chart block keeps at most ${MAX_INLINE_CSV_LENGTH}.`, "Pass a smaller CSV.");
+  }
+  try {
+    const table = readCsv(csv);
+    const chosen = given === undefined ? suggestChart(table, { limit: 1 })[0]!.spec : parseChartSpec(given);
+    renderChart(table, chosen);
+    return { csv, spec: JSON.parse(JSON.stringify(chosen)) as JsonValue };
+  } catch (error) {
+    if (error instanceof ChartError) return fail("invalid_arguments", `${command}: ${error.message}`, "Pass a CSV with a header row and a spec that follows the chart spec and names columns of the CSV.");
+    throw error;
+  }
+}
+
 const chartAttrSpecs: Readonly<Record<string, AttrSpec>> = {
   spec: { validate: isChartSpec },
   csv: { validate: (value) => typeof value === "string" && value.length <= MAX_INLINE_CSV_LENGTH },
@@ -43,7 +63,7 @@ function titleOf(block: Block): string {
 /**
  * The chart block, for `createEditor({ blocks })`, `mountView(..., { customBlocks })` and the
  * writers. Stored as `{ type: "chart", attrs: { spec, csv } }` and shown by `<molat-chart>`
- * (call `defineMolatChart()` from @molat/elements once). In HTML it is the chart's data table;
+ * (it registers itself when @molat/elements is imported). In HTML it is the chart's data table;
  * in text formats, its title.
  */
 export const chartBlock = defineBlock({
@@ -65,32 +85,38 @@ export const chartBlock = defineBlock({
     /**
      * Inserts a chart after the block holding the selection (or after `after`, a block id).
      * Pass `csv` (at most MAX_INLINE_CSV_LENGTH characters) and optionally `spec`; without a
-     * spec the best suggestion for the data is used. `sample: true` uses SAMPLE_CSV.
+     * spec the best suggestion for the data is used. `sample: true` uses SAMPLE_CSV. The spec
+     * must fit the data: a column it names must exist, and so on.
      */
     insertChart: (context, args) => {
       const csv = args.sample === true && args.csv === undefined ? SAMPLE_CSV : args.csv;
-      if (typeof csv !== "string") return fail("invalid_arguments", "insertChart: csv must be text.", "Pass { csv: \"a,b\\n1,2\" } or { sample: true }.");
-      if (csv.length > MAX_INLINE_CSV_LENGTH) {
-        return fail("invalid_arguments", `insertChart: the CSV is ${csv.length} characters; a chart block keeps at most ${MAX_INLINE_CSV_LENGTH}.`, "Pass a smaller CSV.");
-      }
-      let spec: JsonValue;
-      try {
-        const table = readCsv(csv);
-        const chosen = args.spec === undefined ? suggestChart(table, { limit: 1 })[0]!.spec : parseChartSpec(args.spec);
-        spec = JSON.parse(JSON.stringify(chosen)) as JsonValue;
-      } catch (error) {
-        if (error instanceof ChartError) return fail("invalid_arguments", `insertChart: ${error.message}`, "Pass a CSV with a header row and a spec that follows the chart spec.");
-        throw error;
-      }
+      const checked = readChartInput("insertChart", csv, args.spec);
+      if ("error" in checked) return checked;
+      const { spec } = checked;
       const selection = context.selection;
       const anchor = typeof args.after === "string" ? args.after : selection.kind === "text" ? selection.head.blockId : selection.blockIds[selection.blockIds.length - 1];
       if (anchor === undefined || !findBlock(context.doc, anchor)) return fail("block_not_found", `insertChart: no block "${String(anchor)}".`, "Pass after: the id of an existing block.");
       const place = findPlace(context.doc, anchor)!;
       const id = context.createBlockId();
       return ok({
-        ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id, type: "chart", attrs: { spec, csv } } }],
+        ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id, type: "chart", attrs: { spec, csv: checked.csv } } }],
         selectionAfter: { kind: "blocks", blockIds: [id] },
       });
+    },
+    /**
+     * Changes a chart's data and spec in one step (one undo). `blockId` is the chart (the selected
+     * one when left out); `csv` and `spec` each keep the block's current value when left out. The
+     * spec must fit the data, as for insertChart.
+     */
+    updateChart: (context, args) => {
+      const selection = context.selection;
+      const id = typeof args.blockId === "string" ? args.blockId : selection.kind === "blocks" && selection.blockIds.length === 1 ? selection.blockIds[0] : undefined;
+      const block = id === undefined ? undefined : findBlock(context.doc, id);
+      if (!block || block.type !== "chart") return fail("block_not_found", `updateChart: no chart block "${String(id)}".`, "Pass blockId: the id of a chart block, or select one.");
+      const current = block.attrs as { spec?: JsonValue; csv?: string } | undefined;
+      const checked = readChartInput("updateChart", args.csv === undefined ? current?.csv : args.csv, args.spec === undefined ? current?.spec : args.spec);
+      if ("error" in checked) return checked;
+      return ok({ ops: [{ type: "set_block", blockId: block.id, attrs: { ...block.attrs, spec: checked.spec, csv: checked.csv } }] });
     },
   },
 });

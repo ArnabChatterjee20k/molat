@@ -1,6 +1,6 @@
 import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark } from "@molat/engine";
-import { writeIdComment } from "../ids.ts";
+import { isPortableId, writeColumnsComment, writeIdComment } from "../ids.ts";
 import { hasAttrs, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
 import { blockTypeToken } from "./block-comment.ts";
@@ -57,9 +57,6 @@ const nativeAttrs: Readonly<Record<string, readonly string[]>> = {
   horizontal_rule: noAttrs,
   image: ["src", "alt", "title", "width", "height"],
   table: noAttrs,
-  table_row: noAttrs,
-  table_header: noAttrs,
-  table_cell: noAttrs,
 };
 
 class MarkdownWriter {
@@ -157,17 +154,23 @@ class MarkdownWriter {
     return lines;
   }
 
+  /**
+   * A pipe table (see gfmTable). With ids, its own id is written on a line before it and its columns'
+   * ids on a `cols:` line; each row's id and each cell's go in the cell's own text.
+   */
   private table(table: Block, path: readonly BlockId[]): string[] {
-    const rows = table.children!.map((row, r) => {
+    const { columns, rows: tableRows } = gfmTable(table)!;
+    const head: string[] = [];
+    const tableId = this.idComment(path);
+    if (tableId) head.push(tableId);
+    if (this.withIds) {
+      const columnIds = writeColumnsComment(columns.map((column) => column.id));
+      if (columnIds) head.push(columnIds);
+    }
+    const rows = tableRows.map((row) => {
       const cells = row.children!.map((cell, c) => {
-        let cellPath = [...(r === 0 && c === 0 ? path : []), ...(c === 0 ? [row.id] : []), cell.id];
-        let content = cell.content;
-        if (!content) {
-          const paragraph = cell.children![0]!;
-          cellPath = [...cellPath, paragraph.id];
-          content = paragraph.content!;
-        }
-        return { content, idComment: this.idComment(cellPath) };
+        const paragraph = cell.children![0]!;
+        return { content: paragraph.content!, idComment: this.idComment([...(c === 0 ? [row.id] : []), cell.id, paragraph.id]) };
       });
       // The reader caps delimiters per row, so a row over the cap is written in its dense form.
       const write = (isDense: boolean): string[] =>
@@ -176,7 +179,22 @@ class MarkdownWriter {
       return countDelimiters(written.join("")) > maxDelimiters ? write(true) : written;
     });
     const line = (cells: readonly string[]): string => `| ${cells.join(" | ")} |`;
-    return [line(rows[0]!), line(rows[0]!.map(() => "---")), ...rows.slice(1).map(line)];
+    const delimiters = columns.map((column) => {
+      const align = column.attrs?.align;
+      return align === "left" ? ":---" : align === "right" ? "---:" : align === "center" ? ":---:" : "---";
+    });
+    return [...head, line(rows[0]!), line(delimiters), ...rows.slice(1).map(line)];
+  }
+
+  /** The table's columns' names in a cell's `column` attr: the id when it is written, else the column's place as `#index`. */
+  private columnTokens: ReadonlyMap<string, string> = new Map();
+
+  /** A block's attrs as the fallback syntax writes them: a cell's `column` by its column's token. */
+  private writtenAttrs(block: Block): Attrs | undefined {
+    const column = block.attrs?.column;
+    if ((block.type !== "table_cell" && block.type !== "table_header") || typeof column !== "string") return block.attrs;
+    const token = this.columnTokens.get(column);
+    return token === undefined || token === column ? block.attrs : { ...block.attrs, column: token };
   }
 
   /**
@@ -184,10 +202,26 @@ class MarkdownWriter {
    * reader without the type knows its shape), then the id path, the attrs and `extra:` as JSON.
    */
   private fallback(block: Block, path: readonly BlockId[]): string[] {
+    if (block.type !== "table" || !block.children) return this.fallbackLines(block, path);
+    const previous = this.columnTokens;
+    const tokens = new Map<string, string>();
+    block.children.filter((child) => child.type === "table_column").forEach((column, index) => {
+      if (!tokens.has(column.id)) tokens.set(column.id, this.withIds && isPortableId(column.id) ? column.id : `#${index}`);
+    });
+    this.columnTokens = tokens;
+    try {
+      return this.fallbackLines(block, path);
+    } finally {
+      this.columnTokens = previous;
+    }
+  }
+
+  private fallbackLines(block: Block, path: readonly BlockId[]): string[] {
+    const attrs = this.writtenAttrs(block);
     const ids = this.idComment(path).replace(/^<!-- (b:\S+) -->$/, " $1");
     const json = (value: Attrs): string => JSON.stringify(value).replace(/>/g, "\\u003e");
     const type = blockTypeToken(block.type);
-    const head = `<!-- block:${type}${block.content ? " text" : ""}${ids}${hasAttrs(block.attrs) ? ` ${json(block.attrs)}` : ""}${hasAttrs(block.extra) ? ` extra:${json(block.extra)}` : ""}`;
+    const head = `<!-- block:${type}${block.content ? " text" : ""}${ids}${hasAttrs(attrs) ? ` ${json(attrs)}` : ""}${hasAttrs(block.extra) ? ` extra:${json(block.extra)}` : ""}`;
     const close = `<!-- /block:${type} -->`;
     if (block.children) {
       const body = this.blocks(block.children, null, []);
@@ -221,7 +255,6 @@ function isNative(block: Block, parentType: string | null): boolean {
   if (!allowed || hasAttrs(block.extra) || Object.keys(block.attrs ?? {}).some((key) => !allowed.includes(key))) return false;
   const itemOf = Object.entries(listItemType).filter(([, item]) => item === block.type).map(([list]) => list);
   if (itemOf.length && !itemOf.includes(parentType ?? "")) return false;
-  if ((block.type === "table_row" || block.type === "table_header" || block.type === "table_cell") && parentType !== "table") return false;
   const attrs = block.attrs ?? {};
   switch (block.type) {
     case "paragraph":
@@ -254,7 +287,7 @@ function isNative(block: Block, parentType: string | null): boolean {
     case "task_item":
       return hasChildren(block) && (attrs.checked === undefined || typeof attrs.checked === "boolean");
     case "table":
-      return isGfmTable(block);
+      return gfmTable(block) !== null;
     default:
       return false;
   }
@@ -264,21 +297,36 @@ function hasChildren(block: Block): boolean {
   return Array.isArray(block.children) && block.children.length > 0 && !block.content;
 }
 
-/** A table GFM can hold: a header row, then body rows, all the same width, one line of text per cell. */
-function isGfmTable(table: Block): boolean {
-  const rows = table.children;
-  if (!rows?.length || table.content) return false;
-  const width = rows[0]!.children?.length ?? 0;
-  if (width === 0) return false;
-  return rows.every((row, r) => {
-    if (row.type !== "table_row" || hasAttrs(row.attrs) || hasAttrs(row.extra) || row.content || row.children?.length !== width) return false;
-    return row.children.every((cell) => {
-      if (cell.type !== (r === 0 ? "table_header" : "table_cell") || hasAttrs(cell.attrs) || hasAttrs(cell.extra)) return false;
-      if (cell.content) return !cell.children;
+const onlyKeys = (attrs: Attrs | undefined, keys: readonly string[]): boolean => Object.keys(attrs ?? {}).every((key) => keys.includes(key));
+const isBare = (block: Block): boolean => !hasAttrs(block.extra) && !block.content;
+
+/**
+ * A table a GFM pipe table holds exactly: columns (alignment only), then a header row, then body
+ * rows, each cell in its column with one paragraph, no spans, widths, caption or header column.
+ * Anything else is written with the fallback syntax, which keeps every attr.
+ */
+function gfmTable(table: Block): { columns: readonly Block[]; rows: readonly Block[] } | null {
+  const children = table.children;
+  if (!children?.length || table.content || hasAttrs(table.attrs) || hasAttrs(table.extra)) return null;
+  const columns = children.filter((child) => child.type === "table_column");
+  const rows = children.filter((child) => child.type === "table_row");
+  if (columns.length === 0 || rows.length === 0 || columns.length + rows.length !== children.length) return null;
+  if (children.slice(0, columns.length).some((child) => child.type !== "table_column")) return null;
+  const isPlainColumn = (column: Block): boolean => {
+    const align = column.attrs?.align;
+    return isBare(column) && !column.children && onlyKeys(column.attrs, ["align"]) && (align === undefined || align === "left" || align === "center" || align === "right");
+  };
+  if (!columns.every(isPlainColumn)) return null;
+  const isPlainRow = (row: Block, r: number): boolean => {
+    if (!isBare(row) || row.children?.length !== columns.length || !onlyKeys(row.attrs, ["header"])) return false;
+    if ((r === 0) !== (row.attrs?.header === true) || (row.attrs?.header !== undefined && row.attrs.header !== true)) return false;
+    return row.children.every((cell, c) => {
+      if (cell.type !== "table_cell" || !isBare(cell) || !onlyKeys(cell.attrs, ["column"]) || cell.attrs?.column !== columns[c]!.id) return false;
       const paragraph = cell.children?.[0];
       return cell.children?.length === 1 && paragraph!.type === "paragraph" && !hasAttrs(paragraph!.attrs) && !hasAttrs(paragraph!.extra) && Array.isArray(paragraph!.content) && !paragraph!.children;
     });
-  });
+  };
+  return rows.every(isPlainRow) ? { columns, rows } : null;
 }
 
 /**

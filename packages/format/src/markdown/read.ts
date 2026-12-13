@@ -8,7 +8,8 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import type { Definition, List, PhrasingContent, RootContent, Table } from "mdast";
 import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
-import { readIdComment } from "../ids.ts";
+import { readColumnsComment, readIdComment } from "../ids.ts";
+import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
 import type { ReviewToken } from "./review-markup.ts";
 import { withLinearEdits } from "./linear-edits.ts";
@@ -68,6 +69,8 @@ class MarkdownReader {
   private readonly schema: SchemaSpec | undefined;
   /** The inline tags and review markup escapeDenseMarkdown set aside, by stand-in. */
   private readonly tags: ReadonlyMap<string, SetAside>;
+  /** The grid slots of every table in this read, pipe tables and raw HTML ones alike. */
+  private readonly budget = new TableBudget();
 
   constructor(source: string, definitions: ReadonlyMap<string, Definition>, schema?: SchemaSpec, tags: ReadonlyMap<string, SetAside> = new Map()) {
     this.source = source;
@@ -115,6 +118,8 @@ class MarkdownReader {
   private siblingsInside(nodes: readonly RootContent[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
     const drafts: Draft[] = [];
     let pendingPath: string[] | undefined;
+    /** The ids a `<!-- cols:… -->` comment gave the columns of the table that follows. */
+    let pendingColumns: (string | null)[] | undefined;
     const push = (...items: Draft[]): void => {
       if (pendingPath && items[0] && !items[0].idPath) items[0].idPath = pendingPath;
       pendingPath = undefined;
@@ -123,13 +128,28 @@ class MarkdownReader {
     for (let i = start; i < end; i++) {
       const node = nodes[i]!;
       if (node.type !== "html") {
-        push(...this.block(node));
+        const blocks = this.block(node);
+        const table = blocks[0];
+        if (pendingColumns && table?.type === "table") {
+          const columns = pendingColumns;
+          table.children?.filter((child) => child.type === "table_column").forEach((column, c) => {
+            const id = columns[c];
+            if (id) column.idPath = [id];
+          });
+        }
+        pendingColumns = undefined;
+        push(...blocks);
         continue;
       }
       const html = node.value.trim();
       const path = readIdComment(html);
       if (path) {
         pendingPath = path;
+        continue;
+      }
+      const columnIds = readColumnsComment(html, maxTableColumns);
+      if (columnIds) {
+        pendingColumns = columnIds;
         continue;
       }
       const open = readBlockOpener(html);
@@ -161,7 +181,7 @@ class MarkdownReader {
         continue;
       }
       if (/^<!--/.test(html)) continue;
-      push(...readHtmlDrafts(html, this.schema));
+      push(...readHtmlDrafts(html, this.schema, this.budget));
     }
     return drafts;
   }
@@ -210,19 +230,26 @@ class MarkdownReader {
     return draft;
   }
 
+  /**
+   * A pipe table: its first row is the header row. A row longer than the header loses the extra
+   * cells and a shorter one is padded, as GFM reads them. Fails with `too_large` past the limits.
+   */
   private table(node: Table): Draft {
-    return {
-      type: "table",
-      children: node.children.map((row, rowIndex) => ({
-        type: "table_row",
-        children: row.children.map((cell) => {
-          const [paragraph] = this.paragraph("paragraph", undefined, cell.children);
-          const draft: Draft = { type: rowIndex === 0 ? "table_header" : "table_cell", children: paragraph ? [paragraph] : [] };
-          // The id path read from the cell's line belongs to the paragraph in it.
-          return draft;
-        }),
-      })),
-    };
+    const width = node.children[0]?.children.length ?? 0;
+    if (width > maxTableColumns || node.children.length * width > maxTableCells) throw tableTooLarge();
+    const rows: SourceRow[] = node.children.map((row, r) => ({
+      isHeader: r === 0,
+      cells: row.children.slice(0, width).map((cell): SourceCell => {
+        const [paragraph] = this.paragraph("paragraph", undefined, cell.children);
+        // The id path read from the cell's line belongs to the paragraph in it.
+        return { isHeaderCell: false, colspan: 1, rowspan: 1, children: paragraph ? [paragraph] : [] };
+      }),
+    }));
+    const columns: SourceColumns[] = Array.from({ length: width }, (_, c): SourceColumns => {
+      const align = node.align?.[c];
+      return align ? { span: 1, align: align as ColumnAlign } : { span: 1 };
+    });
+    return tableDraft(rows, columns, undefined, this.budget) ?? { type: "table", children: [] };
   }
 
   /** A text block from inline content; images in it become image blocks around it. */
