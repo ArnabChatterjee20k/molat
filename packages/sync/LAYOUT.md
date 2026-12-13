@@ -148,7 +148,11 @@ gets `set_block` plus a full text replace for that block.
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
-  the last value it saw until the new one arrives.
+  the last value it saw until the new one arrives. A kept `type` stays only while it fits where the
+  block is shown (its parent allows it and it allows its children; types the schema doesn't know
+  fit anywhere). When it stops fitting, for example because the parent's new type landed first
+  (a `bullet_list` retyped to `task_list` while its item's new `task_item` type still waits), the
+  block shows as stored, with no type, as `readDoc` reads it, until its type arrives.
 
 ## Known limits of this layout
 

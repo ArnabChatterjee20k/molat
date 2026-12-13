@@ -68,17 +68,11 @@ const input = (new URLSearchParams(location.search).get("input") as InputMode | 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
 function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   const element = document.getElementById(id) as MolatEditor;
-  // The headless editor can't measure or focus, so its view does: the menus need both (#285).
-  const editor = Object.assign(createEditor({ doc: readDoc(ydoc), actor }), {
-    rectOf: (target: Parameters<Editor["rectOf"]>[0]) => element.view?.rectOf(target) ?? null,
-    focus: () => element.view?.focus(),
-  });
+  const editor = createEditor({ doc: readDoc(ydoc), actor });
   bindEditor(ydoc, editor);
   element.viewOptions = { actor, input };
   element.controller = editor;
   const pane = element.closest(".pane")!;
-  // The slash menu removes the typed "/query" itself, as this pane's person.
-  pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.actor = actor;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover")) {
     control.controller = editor;
   }

@@ -1,5 +1,5 @@
 import type { Actor, Attrs, BlockId, Doc, Mark, Selection } from "./model.ts";
-import type { Result, Transaction } from "./operation.ts";
+import type { Operation, Result, Transaction } from "./operation.ts";
 
 /**
  * What UI elements (toolbar, menus, drag handle) need from an editor, and nothing more.
@@ -10,9 +10,11 @@ export interface EditorController {
   readonly selection: Selection;
   /** Increases by one with every applied transaction. */
   readonly version: number;
+  /** Who edits through this controller: `run` attributes its changes to this actor, and UI elements use it for transactions they apply. */
+  readonly actor: Actor;
 
   /** Runs a named command, e.g. "toggleMark" with `{ type: "bold" }`. */
-  run(command: string, args?: Readonly<Record<string, unknown>>): Result;
+  run(command: string, args?: Readonly<Record<string, unknown>>, options?: RunOptions): Result;
   /** Whether the command would succeed now; used to enable or disable buttons. */
   can(command: string, args?: Readonly<Record<string, unknown>>): boolean;
   /** Whether a mark is on the whole selection, or a block type/attrs is the current block. */
@@ -28,6 +30,16 @@ export interface EditorController {
   /** Screen rectangle of the selection or of a block, for positioning popovers. Null when not visible. */
   rectOf(target: Selection | BlockId): Rect | null;
   focus(): void;
+}
+
+/** Options for `EditorController.run`. */
+export interface RunOptions {
+  /**
+   * Ops applied just before the command, in the same transaction and undo step, such as a slash
+   * menu removing the typed "/query". The command starts from the doc after them, with the caret
+   * at `selectionAfter` when it is given. Not allowed with "undo" and "redo".
+   */
+  readonly before?: { readonly ops: readonly Operation[]; readonly selectionAfter?: Selection };
 }
 
 /** A rectangle in viewport pixels. Kept DOM-free so the engine compiles without the DOM lib. */

@@ -21,7 +21,8 @@ function pane(page: Page, id: PaneId) {
             return undefined;
           };
           const end = (find(editor.doc.blocks)?.content ?? []).reduce((length, inline) => length + ("text" in inline ? inline.text.length : 1), 0);
-          editor.focus();
+          // The pane's own editor is headless: its <molat-editor> focuses the text box.
+          (document.getElementById(`pane-${id}`) as HTMLElement & { view: { focus(): void } }).view.focus();
           editor.apply({
             ops: [],
             actor: editor.actor,
@@ -80,7 +81,7 @@ test("bold from the toolbar in one pane shows up in the other", async ({ page })
 });
 
 test("a block chosen from the slash menu in one pane shows up in the other", async ({ page }) => {
-  // A heading: on the engine today the menu disables Divider and Image (#40) and Quote (#274).
+  // A heading: on the engine today the menu disables Quote (#274).
   await expect(page.locator("#pane-b h2")).toHaveCount(0);
   await pane(page, "a").select("start");
   await page.keyboard.press("Enter");

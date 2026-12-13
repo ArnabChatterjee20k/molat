@@ -31,5 +31,3 @@ export const wrongErrorDetail: EditorProps = {
   // @ts-expect-error molat-error's detail is { code, message }
   "onmolat-error": (event) => event.detail.nope,
 };
-// @ts-expect-error the slash menu's actor is an Actor
-export const wrongActor: SvelteHTMLElements["molat-slash-menu"] = { actor: "me" };
