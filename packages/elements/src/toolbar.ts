@@ -23,7 +23,12 @@ import {
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
+<<<<<<< HEAD
 import { suggestionShortcuts } from "./suggestion-shortcuts.ts";
+=======
+import type { MolatTablePicker } from "./table-picker.ts";
+import "./table-picker.ts";
+>>>>>>> origin/main
 
 const containerIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
@@ -105,12 +110,16 @@ export class MolatToolbar extends EditorElement {
         ${containerToggles}
         <ui-toolbar-separator></ui-toolbar-separator>
         ${linkButtonHtml(tooltipId)}
+<<<<<<< HEAD
         <ui-toolbar-separator></ui-toolbar-separator>
         ${withTooltip(
           tooltipId,
           "suggest",
           `<ui-toggle data-suggesting><button type="button" class="molat-button" aria-label="${suggestHint.label}"${keyshortcutsAttribute(suggestHint)}>${icons.suggest}</button></ui-toggle>`,
         )}
+=======
+        <molat-table-picker></molat-table-picker>
+>>>>>>> origin/main
       </ui-toolbar>
       ${tooltipHtml(tooltipId)}
     `);
@@ -156,6 +165,7 @@ export class MolatToolbar extends EditorElement {
   protected update(controller: EditorController): void {
     this.#disconnectControls ??= connectControls(this, () => this.controller);
     syncMarkToggles(this, controller);
+    this.querySelector<MolatTablePicker>("molat-table-picker")!.controller = controller;
 
     for (const toggle of this.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-container]")) {
       const choice = containerChoices.find((candidate) => candidate.value === toggle.dataset.container)!;

@@ -105,6 +105,15 @@ export const slashChoices: readonly BlockChoice[] = [
     accepts: isImageLink,
     refusedValueMessage: "Enter an image link, like example.com/cat.png.",
   },
+  // Chosen in the slash menu, it opens the table size grid; the args are the grid's starting size.
+  {
+    value: "table",
+    label: "Table",
+    keywords: ["grid", "rows", "columns", "spreadsheet"],
+    glyph: "▦",
+    command: "insertTable",
+    args: { rows: 3, columns: 3, headerRow: true },
+  },
 ];
 
 /**

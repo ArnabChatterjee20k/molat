@@ -137,7 +137,7 @@ export type HistoryMode = "record" | "skip" | "undo" | "redo";
  * actor's undo step. "skip" only logs them (remote changes); "undo" and "redo" move the step across.
  * `mirrors[i]` is the id of the log entry that `applied[i]` reverts, for undo and redo.
  */
-export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly number[]): History {
+export function recordHistory(history: History, actor: Actor, mode: HistoryMode, applied: readonly AppliedOperation[], selectionBefore: Selection, time: number, mirrors?: readonly number[], joinsPreviousStep = false): History {
   // Undo and redo always pop their step, even when it applied nothing, so a step can never get stuck on top.
   if (applied.length === 0 && (mode === "record" || mode === "skip")) return history;
   const start = history.length;
@@ -153,7 +153,10 @@ export function recordHistory(history: History, actor: Actor, mode: HistoryMode,
   if (mode === "record") {
     const top = undo[undo.length - 1];
     const typing = top ? continuesTyping(top, applied, start, time) : undefined;
-    if (top && typing) undo = [...undo.slice(0, -1), { ...top, end: length, time, typing }];
+    if (top && joinsPreviousStep && top.end === start) {
+      const { typing: _typing, ...joined } = top;
+      undo = [...undo.slice(0, -1), { ...joined, end: length, time }];
+    } else if (top && typing) undo = [...undo.slice(0, -1), { ...top, end: length, time, typing }];
     else {
       const newTyping = typingOf(applied);
       undo = [...undo.slice(undo.length >= HISTORY_DEPTH ? 1 : 0), newTyping ? { ...step, typing: newTyping } : step];
