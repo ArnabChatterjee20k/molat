@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createEditor, createSchema, defaultSchemaSpec, defineBlock, type BlockDefinition } from "@molat/engine";
+import { createEditor, createSchema, defaultSchemaSpec, defineBlock, type BlockDefinition, type Doc, type Selection } from "@molat/engine";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import { MolatSlashMenu } from "../src/index.ts";
@@ -26,8 +26,8 @@ function schemaWithoutImage() {
   return createSchema({ ...spec, blocks, topLevel: spec.topLevel.filter((name) => name !== "image") } as typeof spec);
 }
 
-async function mountEditor(options: { assets?: ImageUploader; documentId?: string; schema?: ReturnType<typeof createSchema>; blocks?: readonly BlockDefinition[] } = {}) {
-  const editor = createEditor({ ...(options.schema ? { schema: options.schema } : {}), ...(options.blocks ? { blocks: options.blocks } : {}), doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }, ...(options.blocks ? [{ id: "c1", type: "stamp" }] : [])] }, selection: caret("p1", 0) });
+async function mountEditor(options: { assets?: ImageUploader; documentId?: string; schema?: ReturnType<typeof createSchema>; blocks?: readonly BlockDefinition[]; doc?: Doc; selection?: Selection } = {}) {
+  const editor = createEditor({ ...(options.schema ? { schema: options.schema } : {}), ...(options.blocks ? { blocks: options.blocks } : {}), doc: options.doc ?? { blocks: [{ id: "p1", type: "paragraph", content: [] }, ...(options.blocks ? [{ id: "c1", type: "stamp" }] : [])] }, selection: options.selection ?? caret("p1", 0) });
   const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
   const element = document.createElement("molat-editor");
   if (options.blocks) element.viewOptions = { customBlocks: options.blocks };
@@ -410,6 +410,76 @@ describe("an image upload that finishes after the popover closed", () => {
     expect(error().hidden).toBe(false);
     expect(error().textContent).toBe(imageFileMessages.failed);
     expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+  });
+
+  test("a background failure leaves focus in the text", async () => {
+    decodesAs(8, 8);
+    const { uploader, pending } = slowStore();
+    const { element, menu } = await mountEditor({ assets: uploader });
+    const surface = element.querySelector<HTMLElement>(".molat-editor-surface")!;
+    pasteInto(element, png());
+    await settle();
+    await settle();
+    await closePopover(menu);
+    surface.focus();
+    expect(document.activeElement).toBe(surface);
+    pending[0]!.reject(new Error("offline"));
+    await settle();
+    await settle();
+    expect(menu.isAsking).toBe(true);
+    expect(document.activeElement).toBe(surface);
+  });
+
+  test("a background failure leaves an upload chosen in the open popover alone", async () => {
+    decodesAs(8, 8);
+    const { uploader, pending, remove } = slowStore();
+    const { editor, element, menu, chooseImage, chooseFile, error } = await mountEditor({ assets: uploader });
+    pasteInto(element, png("a.png"));
+    await settle();
+    await settle();
+    await closePopover(menu);
+    await chooseImage();
+    await chooseFile(png("b.png"));
+    expect(pending).toHaveLength(2);
+    pending[0]!.reject(new Error("offline"));
+    await settle();
+    await settle();
+    // The popover still waits for B, and shows A's failure in its error line.
+    expect(menu.isAsking).toBe(true);
+    expect(error().textContent).toBe(imageFileMessages.failed);
+    pending[1]!.resolve({ url: "https://cdn.example.com/b.png" });
+    await settle();
+    await settle();
+    expect(editor.doc.blocks.filter((block) => block.type === "image").map((block) => block.attrs?.src)).toEqual(["https://cdn.example.com/b.png"]);
+    expect(remove).not.toHaveBeenCalled();
+    expect(menu.isAsking).toBe(false);
+  });
+
+  test("a pasted image whose place can't hold an image goes after the nearest ancestor that can, in one undo step", async () => {
+    decodesAs(8, 8);
+    const note = defineBlock({ type: "note", spec: { kind: "container", children: ["paragraph"] } });
+    const doc: Doc = {
+      blocks: [
+        { id: "n1", type: "note", children: [{ id: "np", type: "paragraph", content: [] }] },
+        { id: "bq", type: "blockquote", children: [{ id: "p1", type: "paragraph", content: [] }] },
+        { id: "p3", type: "paragraph", content: [] },
+      ],
+    };
+    const { uploader, pending } = slowStore();
+    const { editor, element, menu } = await mountEditor({ assets: uploader, blocks: [note], doc, selection: caret("p1", 0) });
+    pasteInto(element, png());
+    await settle();
+    await settle();
+    await closePopover(menu);
+    // The quote it was pasted into is deleted, so the nearest block left is the paragraph inside the note, which takes no image.
+    expect(editor.apply({ ops: [{ type: "remove_block", blockId: "bq" }], actor: editor.actor, selectionAfter: caret("p3", 0) }).ok).toBe(true);
+    pending[0]!.resolve({ url: "https://cdn.example.com/n.png" });
+    await settle();
+    await settle();
+    expect(editor.doc.blocks.map((block) => (block.type === "image" ? "image" : block.id))).toEqual(["n1", "image", "p3"]);
+    expect(editor.doc.blocks[0]!.children!.map((block) => block.id)).toEqual(["np"]);
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc.blocks.map((block) => block.id)).toEqual(["n1", "p3"]);
   });
 
   test("a chosen file is not inserted when the popover closed first, and its upload is deleted", async () => {

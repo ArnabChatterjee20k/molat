@@ -89,17 +89,3 @@ export function selectionStart(selection: Selection): Point | null {
   if (selection.anchor.blockId !== selection.head.blockId) return selection.anchor;
   return selection.anchor.offset <= selection.head.offset ? selection.anchor : selection.head;
 }
-
-/** The blocks from a top-level block down to the block with `id` (the block itself last), or null when there is none. */
-export function blockPath(doc: Doc, id: BlockId): readonly Block[] | null {
-  const search = (blocks: readonly Block[], above: readonly Block[]): readonly Block[] | null => {
-    for (const block of blocks) {
-      const path = [...above, block];
-      if (block.id === id) return path;
-      const inner = block.children && search(block.children, path);
-      if (inner) return inner;
-    }
-    return null;
-  };
-  return search(doc.blocks, []);
-}

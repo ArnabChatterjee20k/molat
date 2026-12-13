@@ -1,11 +1,11 @@
-import { createBlockId, type Attrs, type BlockDefinition, type BlockId, type Block, type EditorController, type RunOptions } from "@molat/engine";
+import { createBlockId, findPlace, type Attrs, type BlockDefinition, type BlockId, type Block, type EditorController, type RunOptions } from "@molat/engine";
 import "@ui-sdk/web/file-input";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
 import { argsWith, canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
 import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
 import { followBlock, type BlockFollower } from "./block-follower.ts";
-import { blockPath, blockText, findBlock } from "./doc-reading.ts";
+import { blockText, findBlock } from "./doc-reading.ts";
 import { editorTextAdapter, queryRemoval } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
@@ -257,11 +257,14 @@ export class MolatSlashMenu extends EditorElement {
     if (this.controller) this.#updateItems(this.controller);
   }
 
-  #ask(choice: BlockChoice, query: TypedQuery | null): void {
+  #ask(choice: BlockChoice, query: TypedQuery | null, keepsFocus = false): void {
     const { popover, content, input } = this.#prompt;
     const label = choice.input!.label;
     this.#asking = choice;
     this.#askedQuery = query;
+    // A popover opened to report a background failure leaves focus in the text.
+    if (keepsFocus) content.setAttribute("initial-focus", "none");
+    else content.removeAttribute("initial-focus");
     content.setAttribute("aria-label", choice.label);
     input.setAttribute("aria-label", label);
     input.placeholder = label;
@@ -356,11 +359,19 @@ export class MolatSlashMenu extends EditorElement {
     return insertImageAfter(controller, anchorId, attrs);
   }
 
-  /** Shows why an upload that finished after the popover closed failed, by opening the Image popover with the message. */
+  /**
+   * Shows why an upload that finished after the popover closed failed. A popover that is already open keeps its
+   * own upload and field and shows the message in its error line; otherwise the Image popover opens with the
+   * message, without taking focus from the text.
+   */
   #reportBackgroundFailure(message: string): void {
+    if (this.#asking) {
+      this.#showError(message);
+      return;
+    }
     const choice = this.#choices.find((candidate) => candidate.value === "image");
     if (!choice?.input) return;
-    this.#ask(choice, null);
+    this.#ask(choice, null, true);
     this.#showError(message);
   }
 
@@ -546,12 +557,13 @@ function watchInsertedImage(controller: EditorController): { stop(): BlockId | n
 /** Inserts an image block after the block `anchorId` (or after its nearest ancestor that takes one), else at the end of the document. */
 function insertImageAfter(controller: EditorController, anchorId: BlockId | null, attrs: Attrs): boolean {
   const doc = controller.doc;
-  const path = anchorId === null ? null : blockPath(doc, anchorId);
   const block: Block = { id: createBlockId((candidate) => findBlock(doc, candidate) !== undefined), type: "image", attrs };
   const places: { parentId: BlockId | null; index: number }[] = [];
-  for (let level = (path?.length ?? 0) - 1; level >= 0; level--) {
-    const parent = level === 0 ? null : path![level - 1]!;
-    places.push({ parentId: parent?.id ?? null, index: (parent ? (parent.children ?? []) : doc.blocks).indexOf(path![level]!) + 1 });
+  for (let id = anchorId; id !== null; ) {
+    const place = findPlace(doc, id);
+    if (!place) break;
+    places.push({ parentId: place.parentId, index: place.index + 1 });
+    id = place.parentId;
   }
   places.push({ parentId: null, index: doc.blocks.length });
   return places.some((place) => controller.apply({ ops: [{ type: "insert_block", ...place, block }], actor: controller.actor, selectionBefore: controller.selection }).ok);

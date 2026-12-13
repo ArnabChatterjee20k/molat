@@ -1,5 +1,4 @@
-import type { BlockId, Doc, EditorController } from "@molat/engine";
-import { findBlock } from "./doc-reading.ts";
+import { findBlock, type BlockId, type Doc, type EditorController } from "@molat/engine";
 
 /** A block followed through later edits. */
 export interface BlockFollower {
@@ -15,7 +14,9 @@ export function followBlock(controller: EditorController, blockId: BlockId | nul
   let before = controller.doc;
   const unsubscribe = controller.subscribe((change) => {
     const after = controller.doc;
-    if (change.docChanged && current !== null && !findBlock(after, current)) current = nearestSurvivor(before, after, current);
+    // Only a removal or a merge can take the block away; the engine's index makes the lookup cheap.
+    const mayRemove = change.transaction.ops.some((op) => op.type === "remove_block" || op.type === "merge_block");
+    if (mayRemove && current !== null && !findBlock(after, current)) current = nearestSurvivor(before, after, current);
     before = after;
   });
   return {
