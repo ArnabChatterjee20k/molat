@@ -211,6 +211,9 @@ export function attachEditContext(host: InputHost): EditContextInput {
     host.readDOMSelection();
     const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
     let command: string | null = null;
+    // Mod+Alt+Enter belongs to the page (the suggestion shortcut), not to the editor: it never splits a block.
+    const isPageShortcut = event.altKey && (event.ctrlKey || event.metaKey);
+    if (event.key === "Enter" && isPageShortcut) return;
     if (event.key === "Enter") command = event.shiftKey ? "insertHardBreak" : "splitBlock";
     else if (event.key === "Backspace" && plain) command = "deleteBackward";
     else if (event.key === "Delete" && plain) command = "deleteForward";

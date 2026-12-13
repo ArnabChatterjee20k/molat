@@ -1,0 +1,152 @@
+import type { EditorController, Suggestion } from "@molat/engine";
+import { blockText, findBlock } from "./doc-reading.ts";
+import { define, EditorElement, setMarkup } from "./editor-element.ts";
+import { escapeHtml } from "./formatting.ts";
+import { focusText } from "./shown-views.ts";
+import { authorLabel, changeOf, groupedByBlock, isSameAuthor, shortened, startOf, suggestionsIn } from "./suggestion-reading.ts";
+
+/** The most characters of a block's text shown as its heading. */
+const BLOCK_HEADING_LENGTH = 48;
+
+/**
+ * `<molat-suggestions-panel>`: every suggestion in the document, in order, grouped by the block it
+ * starts in with a count for each block. "Accept all" and "Reject all" (and the same for each
+ * author) resolve what they cover in one transaction, so one undo takes it back. Pressing a
+ * suggestion puts the caret at its start.
+ */
+export class MolatSuggestionsPanel extends EditorElement {
+  /** The document the list was last drawn from. */
+  #drawnFrom: unknown = null;
+  #list!: HTMLElement;
+
+  protected build(): void {
+    setMarkup(this, `
+      <section class="molat-suggestions-panel" aria-label="${escapeHtml(this.getAttribute("aria-label") ?? "Suggestions")}">
+        <div class="molat-suggestions-list"></div>
+      </section>
+    `);
+    this.#list = this.querySelector(".molat-suggestions-list")!;
+    // Pressing a button with a pointer keeps focus, and so the caret, in the text.
+    this.#list.addEventListener("mousedown", (event) => {
+      if ((event.target as Element).closest("button")) event.preventDefault();
+    });
+    this.#list.addEventListener("click", (event) => this.#onClick(event));
+  }
+
+  protected update(controller: EditorController): void {
+    // Selection moves don't change the list.
+    if (this.#drawnFrom === controller.doc) return;
+    this.#drawnFrom = controller.doc;
+    this.#draw(controller);
+  }
+
+  protected override release(): void {
+    this.#drawnFrom = null;
+    this.#list?.replaceChildren();
+  }
+
+  #draw(controller: EditorController): void {
+    const doc = controller.doc;
+    const owner = this.ownerDocument;
+    const make = (tag: string, className: string, text?: string): HTMLElement => {
+      const element = owner.createElement(tag);
+      if (className) element.className = className;
+      if (text !== undefined) element.textContent = text;
+      return element;
+    };
+    const button = (label: string, action: string, extra: Record<string, string> = {}): HTMLElement => {
+      const element = make("button", "molat-button molat-suggestions-action", label);
+      element.setAttribute("type", "button");
+      element.setAttribute("data-action", action);
+      for (const [name, value] of Object.entries(extra)) element.setAttribute(name, value);
+      return element;
+    };
+
+    const suggestions = suggestionsIn(doc);
+    const header = make("div", "molat-suggestions-header");
+    header.append(make("h2", "molat-suggestions-title", `Suggestions (${suggestions.length})`));
+    if (suggestions.length === 0) {
+      this.#list.replaceChildren(header, make("p", "molat-suggestions-empty", "No suggestions."));
+      return;
+    }
+    const everyone = make("div", "molat-suggestions-bulk");
+    everyone.append(button("Accept all", "accept-all"), button("Reject all", "reject-all"));
+    header.append(everyone);
+
+    // One row per author, with how many suggestions they made.
+    const authors: { author: Suggestion["author"]; count: number }[] = [];
+    for (const suggestion of suggestions) {
+      const known = authors.find((entry) => isSameAuthor(entry.author, suggestion.author));
+      if (known) known.count++;
+      else authors.push({ author: suggestion.author, count: 1 });
+    }
+    const byAuthor = make("ul", "molat-suggestions-authors");
+    for (const [index, entry] of authors.entries()) {
+      const row = make("li", "molat-suggestions-author-row");
+      row.setAttribute("data-author", String(index));
+      row.append(make("span", "molat-suggestions-author-name", `${authorLabel(entry.author)} (${entry.count})`), button("Accept", "accept-author", { "aria-label": `Accept all from ${authorLabel(entry.author)}` }), button("Reject", "reject-author", { "aria-label": `Reject all from ${authorLabel(entry.author)}` }));
+      byAuthor.append(row);
+    }
+
+    const blocks = make("ol", "molat-suggestions-blocks");
+    for (const group of groupedByBlock(doc, suggestions)) {
+      const item = make("li", "molat-suggestions-block");
+      item.setAttribute("data-block", group.blockId);
+      const heading = make("h3", "molat-suggestions-block-heading", shortened(blockText(findBlock(doc, group.blockId)).replace(/\s+/g, " ").trim() || "(empty block)", BLOCK_HEADING_LENGTH));
+      heading.append(make("span", "molat-suggestions-count", String(group.suggestions.length)));
+      const rows = make("ul", "molat-suggestions-items");
+      for (const suggestion of group.suggestions) {
+        const row = make("li", "molat-suggestions-item");
+        row.setAttribute("data-suggestion", suggestion.id);
+        const { inserted, deleted } = changeOf(doc, suggestion);
+        const show = make("button", "molat-suggestions-show", "");
+        show.setAttribute("type", "button");
+        show.setAttribute("data-action", "show");
+        show.append(make("span", "molat-suggestions-by", authorLabel(suggestion.author)));
+        if (deleted) show.append(make("del", "molat-suggestion-deleted", shortened(deleted, 80)));
+        if (inserted) show.append(make("ins", "molat-suggestion-inserted", shortened(inserted, 80)));
+        row.append(show, button("Accept", "accept"), button("Reject", "reject"));
+        rows.append(row);
+      }
+      item.append(heading, rows);
+      blocks.append(item);
+    }
+    this.#list.replaceChildren(header, byAuthor, blocks);
+  }
+
+  #onClick(event: Event): void {
+    const controller = this.controller;
+    const button = (event.target as Element).closest?.("button[data-action]");
+    if (!controller || !button) return;
+    const action = button.getAttribute("data-action")!;
+    const suggestions = suggestionsIn(controller.doc);
+    const idOfRow = button.closest("[data-suggestion]")?.getAttribute("data-suggestion");
+    if (action === "show") {
+      const suggestion = suggestions.find((candidate) => candidate.id === idOfRow);
+      if (!suggestion) return;
+      controller.apply({ ops: [], actor: controller.actor, selectionAfter: startOf(suggestion, controller.doc), addToHistory: false });
+      focusText(controller);
+      return;
+    }
+    let ids: string[];
+    if (action === "accept" || action === "reject") ids = idOfRow ? [idOfRow] : [];
+    else if (action === "accept-all" || action === "reject-all") ids = suggestions.map((suggestion) => suggestion.id);
+    else {
+      const row = button.closest("[data-author]");
+      const authors: Suggestion["author"][] = [];
+      for (const suggestion of suggestions) if (!authors.some((author) => isSameAuthor(author, suggestion.author))) authors.push(suggestion.author);
+      const author = authors[Number(row?.getAttribute("data-author"))];
+      ids = suggestions.filter((suggestion) => isSameAuthor(suggestion.author, author ?? null)).map((suggestion) => suggestion.id);
+    }
+    if (ids.length === 0) return;
+    controller.run(action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
+  }
+}
+
+define("molat-suggestions-panel", MolatSuggestionsPanel);
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "molat-suggestions-panel": MolatSuggestionsPanel;
+  }
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Molat playground: suggestions</title>
+    <style>
+      :root { color-scheme: light dark; --page-text: #1c1c1e; --page-muted: #6b6b72; --page-bg: #fafafa; --pane-bg: #ffffff; --pane-border: rgb(0 0 0 / 0.1); }
+      @media (prefers-color-scheme: dark) {
+        :root { --page-text: #ececf0; --page-muted: #9a9aa3; --page-bg: #151518; --pane-bg: #1f1f23; --pane-border: rgb(255 255 255 / 0.12); }
+      }
+      * { box-sizing: border-box; }
+      body { font: 16px/1.5 system-ui, sans-serif; margin: 0; padding: 24px 16px; color: var(--page-text); background: var(--page-bg); }
+      header, .intro, .layout { max-width: 1100px; margin: 0 auto; }
+      header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: var(--page-muted); }
+      header strong { color: var(--page-text); font-size: 15px; }
+      header a { color: inherit; }
+      .intro { font-size: 14px; color: var(--page-muted); margin-block: 8px 20px; }
+      .layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); gap: 20px; align-items: start; }
+      @media (max-width: 760px) { .layout { grid-template-columns: minmax(0, 1fr); } }
+      .main { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+      molat-editor { display: block; background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 320px; }
+      molat-editor .molat-editor-surface { min-height: 296px; outline: none; }
+      molat-editor:focus-within { border-color: var(--page-muted); }
+      aside { background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong>Molat playground</strong>
+      <a href="./">demo</a>
+      <a href="./editing.html">editing</a>
+      <span>suggestions</span>
+      <span>input: <span id="mode"></span></span>
+    </header>
+    <p class="intro">
+      Turn on <em>Suggest changes</em> (<kbd>Ctrl/⌘ Alt S</kbd>) and what you type or delete becomes a suggestion. Put the caret in a suggestion, or point at it, for its card:
+      <kbd>Ctrl/⌘ Alt Enter</kbd> accepts and <kbd>Ctrl/⌘ Alt Backspace</kbd> rejects the one at the caret.
+    </p>
+    <div class="layout">
+      <div class="main">
+        <molat-toolbar aria-label="Formatting"></molat-toolbar>
+        <molat-editor id="editor" aria-label="Document"></molat-editor>
+        <molat-suggestion-card id="card"></molat-suggestion-card>
+      </div>
+      <aside>
+        <molat-suggestions-panel id="panel" aria-label="Suggestions"></molat-suggestions-panel>
+      </aside>
+    </div>
+    <script type="module" src="/src/suggestions.ts"></script>
+  </body>
+</html>
