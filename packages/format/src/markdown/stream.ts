@@ -1,5 +1,6 @@
 import { createBlockId, ok } from "@molat/engine";
 import type { Block, BlockId, MolatError, Result, SchemaSpec } from "@molat/engine";
+import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { fromMarkdown } from "./read.ts";
 
 /** The most unfinished Markdown a stream reader holds, in UTF-16 code units, unless `maxPendingLength` says otherwise. */
@@ -52,6 +53,10 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   let holdsOpen = false;
   let isAfterBlank = false;
   let fence: Fence | null = null;
+  // Fallback blocks opened (`<!-- block:TYPE -->`) and not yet closed: blank lines inside them don't end the unit.
+  let openBlocks = 0;
+  // Inside an HTML comment that started on an earlier line and has not reached its `-->`.
+  let isInComment = false;
   // The last, unfinished line.
   let tail = "";
   // Finished units not read yet.
@@ -86,6 +91,29 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     holdsOpen = false;
     isAfterBlank = false;
     fence = null;
+    openBlocks = 0;
+    isInComment = false;
+  };
+
+  /** Follows the comment a line starts or ends: a fallback block's opener or closer, or a comment that goes on to the next line. */
+  const followComments = (line: string): void => {
+    if (isInComment) {
+      if (line.includes("-->")) isInComment = false;
+      return;
+    }
+    const text = line.trimEnd();
+    let start = 0;
+    while (start < text.length && start < 4 && text[start] === " ") start++;
+    if (start > 3 || !text.startsWith("<!--", start)) return;
+    if (!text.includes("-->", start + 4)) {
+      isInComment = true;
+      return;
+    }
+    const comment = text.slice(start);
+    const opener = readBlockOpener(comment);
+    if (opener) {
+      if (!opener.isSelfClosing) openBlocks++;
+    } else if (readBlockCloser(comment) !== null && openBlocks > 0) openBlocks--;
   };
 
   const add = (line: string): MolatError | null => {
@@ -97,11 +125,20 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
   const readLine = (line: string): MolatError | null => {
     if (fence) {
       const error = add(line);
-      if (!error && closesFence(line, fence)) endUnit();
+      if (!error && closesFence(line, fence)) {
+        fence = null;
+        if (openBlocks === 0) endUnit();
+      }
+      return error;
+    }
+    if (isInComment) {
+      const error = add(line);
+      followComments(line);
       return error;
     }
     if (isBlank(line)) {
       if (unit === "") return null;
+      if (openBlocks > 0) return add(line);
       if (!holdsOpen) {
         endUnit();
         return null;
@@ -113,6 +150,7 @@ export function createMarkdownStreamReader(schema: SchemaSpec, options: Markdown
     if (isAfterBlank && !goesOnAfterBlank(line)) endUnit();
     const opened = fenceOf(line, holdsOpen);
     const error = add(line);
+    if (!opened) followComments(line);
     if (opensAcrossBlank(line)) holdsOpen = true;
     isAfterBlank = false;
     if (opened) fence = opened;
@@ -185,13 +223,15 @@ function streamFinished(): MolatError {
 interface Fence {
   readonly char: string;
   readonly length: number;
+  /** Opened inside a list or quote, where the closing line may be indented any amount. */
+  readonly anyIndent: boolean;
 }
 
 /** The fence a line opens: three or more backticks or tildes, indented at most three spaces unless `anyIndent`. */
 function fenceOf(line: string, anyIndent: boolean): Fence | null {
   let start = 0;
   while (start < line.length && (line[start] === " " || line[start] === "\t")) start++;
-  if (!anyIndent && start > 3) return null;
+  if (!anyIndent && indentColumns(line, start) > 3) return null;
   const char = line[start];
   if (char !== "`" && char !== "~") return null;
   let end = start;
@@ -199,13 +239,21 @@ function fenceOf(line: string, anyIndent: boolean): Fence | null {
   if (end - start < 3) return null;
   // A backtick fence's info string has no backtick.
   if (char === "`" && line.indexOf("`", end) !== -1) return null;
-  return { char, length: end - start };
+  return { char, length: end - start, anyIndent };
 }
 
-/** A closing fence: the same character at least as many times, and nothing else. */
+/** The width of the first `end` characters of a line, a tab reaching the next multiple of four. */
+function indentColumns(line: string, end: number): number {
+  let columns = 0;
+  for (let i = 0; i < end; i++) columns += line[i] === "\t" ? 4 - (columns % 4) : 1;
+  return columns;
+}
+
+/** A closing fence: the same character at least as many times, and nothing else; at the top level indented at most three spaces. */
 function closesFence(line: string, fence: Fence): boolean {
   let start = 0;
   while (start < line.length && (line[start] === " " || line[start] === "\t")) start++;
+  if (!fence.anyIndent && indentColumns(line, start) > 3) return false;
   let end = start;
   while (line[end] === fence.char) end++;
   if (end - start < fence.length) return false;

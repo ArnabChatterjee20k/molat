@@ -1,7 +1,7 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, textFormOf } from "@molat/engine";
+import { isTextRun, tableGrid, textFormOf, type GridCell, type TableGrid } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
@@ -91,7 +91,8 @@ export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Pro
 /** The XML parts of the package, by path. */
 function writeDocxParts(doc: Doc, ctx: ExportContext): Record<string, string> {
   let body = blocksXml(doc.blocks, topLevel, ctx);
-  if (!body) body = el("w:p");
+  // A body that ends in a table needs a paragraph after it.
+  if (!body || body.endsWith("</w:tbl>")) body += el("w:p");
   const sectPr = el(
     "w:sectPr",
     undefined,
@@ -190,7 +191,12 @@ async function mapWithLimit<T, R>(items: readonly T[], limit: number, map: (item
 
 function blocksXml(blocks: readonly Block[], place: Placement, ctx: ExportContext): string {
   let xml = "";
-  for (const block of blocks) xml += blockXml(block, place, ctx);
+  for (const block of blocks) {
+    const next = blockXml(block, place, ctx);
+    // Word joins two tables with nothing between them into one.
+    if (xml.endsWith("</w:tbl>") && next.startsWith("<w:tbl>")) xml += el("w:p");
+    xml += next;
+  }
   return xml;
 }
 
@@ -208,6 +214,12 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
       return el("w:p", undefined, paragraphPropsXml({ place, hasBottomBorder: true }));
     case "image":
       return imageXml(block, place, ctx);
+    case "table": {
+      const table = tableXml(block, ctx);
+      if (table !== null) return table;
+      // A table too large to read as a grid keeps its text, cell by cell.
+      return blocksXml(allCellBlocks(block), place, ctx);
+    }
     case "blockquote": {
       const inner = blocksXml(block.children ?? [], { ...place, quoteDepth: place.quoteDepth + 1 }, ctx);
       return sdtXml(blockquoteTag, inner || paragraphXml([], { style: styleIds.quote, place: { ...place, quoteDepth: place.quoteDepth + 1 } }, ctx));
@@ -225,6 +237,91 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
       return "";
     }
   }
+}
+
+/** Width of the text area of the pages we write, in twips. Columns without a width share what the others leave. */
+const textWidthTwips = 9360;
+const twipsPerPixel = 15;
+/** Narrowest a column without a width may be made, in twips. */
+const minColumnTwips = 720;
+
+function allCellBlocks(table: Block): Block[] {
+  const blocks: Block[] = [];
+  for (const row of table.children ?? []) for (const cell of row.children ?? []) blocks.push(...(cell.children ?? []));
+  return blocks;
+}
+
+/** Column widths in twips: a column's own width, or an equal share of what the text area has left. */
+function columnTwips(grid: TableGrid): number[] {
+  const own = Array.from({ length: grid.columnCount }, (_, index): number | null => {
+    const width = grid.columns[index]?.attrs?.width;
+    return typeof width === "number" && width > 0 ? Math.max(1, Math.round(width * twipsPerPixel)) : null;
+  });
+  const fixed = own.reduce<number>((sum, width) => sum + (width ?? 0), 0);
+  const autoCount = own.filter((width) => width === null).length;
+  const share = autoCount > 0 ? Math.max(minColumnTwips, Math.floor((textWidthTwips - fixed) / autoCount)) : 0;
+  return own.map((width) => width ?? share);
+}
+
+const tableBorder = { "w:val": "single", "w:sz": 4, "w:space": 0, "w:color": "auto" } as const;
+
+/** A table as `w:tbl`, or null when it is too large to read as a grid. */
+function tableXml(table: Block, ctx: ExportContext): string | null {
+  const result = tableGrid(table);
+  if (!result.ok) return null;
+  const grid = result.value;
+  if (grid.columnCount === 0 || grid.rows.length === 0) return null;
+  const widths = columnTwips(grid);
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  const spanWidth = (cell: GridCell) => widths.slice(cell.column, cell.column + cell.colspan).reduce((sum, width) => sum + width, 0);
+
+  let xml = "";
+  const caption = grid.caption;
+  if (caption) xml += paragraphXml(caption.content ?? [], { style: styleIds.caption, place: topLevel }, ctx);
+  const props = el(
+    "w:tblPr",
+    undefined,
+    el("w:tblW", { "w:w": total, "w:type": "dxa" }) +
+      el(
+        "w:tblBorders",
+        undefined,
+        ["w:top", "w:left", "w:bottom", "w:right", "w:insideH", "w:insideV"].map((side) => el(side, tableBorder)).join(""),
+      ) +
+      el("w:tblLayout", { "w:type": "fixed" }) +
+      el("w:tblCellMar", undefined, el("w:left", { "w:w": 108, "w:type": "dxa" }) + el("w:right", { "w:w": 108, "w:type": "dxa" })),
+  );
+  const tblGrid = el("w:tblGrid", undefined, widths.map((width) => el("w:gridCol", { "w:w": width })).join(""));
+
+  let rows = "";
+  grid.rows.forEach((row, rowIndex) => {
+    let cells = "";
+    for (let column = 0; column < grid.columnCount; ) {
+      const cell = grid.cellAt(rowIndex, column);
+      if (cell === null) {
+        // A slot nobody covers is written as an empty cell.
+        cells += el("w:tc", undefined, el("w:tcPr", undefined, el("w:tcW", { "w:w": widths[column]!, "w:type": "dxa" })) + el("w:p"));
+        column++;
+        continue;
+      }
+      const span = cell.colspan > 1 ? el("w:gridSpan", { "w:val": cell.colspan }) : "";
+      const common = el("w:tcW", { "w:w": spanWidth(cell), "w:type": "dxa" }) + span;
+      if (cell.row !== rowIndex) {
+        // Covered by a cell from above: a continuation of its vertical merge.
+        cells += el("w:tc", undefined, el("w:tcPr", undefined, common + el("w:vMerge")) + el("w:p"));
+      } else {
+        const merge = cell.rowspan > 1 ? el("w:vMerge", { "w:val": "restart" }) : "";
+        let content = blocksXml(cell.block.children ?? [], topLevel, ctx);
+        // A cell ends with a paragraph; a nested table is followed by an empty one.
+        if (!content || content.endsWith("</w:tbl>")) content += el("w:p");
+        cells += el("w:tc", undefined, el("w:tcPr", undefined, common + merge) + content);
+      }
+      column = cell.column + cell.colspan;
+    }
+    const header = row.attrs?.header === true ? el("w:trPr", undefined, el("w:tblHeader")) : "";
+    rows += el("w:tr", undefined, header + cells);
+  });
+  xml += el("w:tbl", undefined, props + tblGrid + rows);
+  return xml;
 }
 
 /** A custom block's text form, or null when it has none (see textFormOf: bad output counts as none). */
