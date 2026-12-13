@@ -10,6 +10,7 @@ import {
   findBlock,
   MAX_NESTING,
   readDoc as readAgentDoc,
+  topLevelHash,
   runAgentEdit,
   schemaWithBlocks,
   searchDoc,
@@ -19,6 +20,7 @@ import {
   type Doc,
   type EditorState,
   type MolatError,
+  type Operation,
   type Result,
   type Schema,
   type Selection,
@@ -71,6 +73,8 @@ const protocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
 const defaultMaxBodyBytes = 1024 * 1024;
 /** The envelope (request, params, arguments) wraps what the engine allows, which it checks again exactly. */
 const maxRequestNesting = MAX_NESTING + 8;
+/** The key of the top level in `expectedBlocks`. */
+const rootKey = "$root";
 const maxHeaderValue = /^[\x20-\x7e]{1,128}$/;
 
 const errorCode = { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, unavailable: -32000 } as const;
@@ -260,14 +264,30 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
   async function edit(context: CallContext, toolName: string, plan: (doc: Doc) => Result<Planned>): Promise<ToolReply> {
     // Read, plan and write without awaiting in between, so no other change comes between the document that was read and the edit.
     let state: Result<Planned>;
+    let doc = readState(context.room);
+    // A document nobody has opened has no blocks, which no state can hold: it gets its empty first block, written with the edit.
+    let seed: Operation | undefined;
+    let emptyHash: string | undefined;
+    if (doc.blocks.length === 0) {
+      emptyHash = topLevelHash(doc);
+      const block = { id: createBlockId(() => false), type: schema.defaultBlock, content: [] };
+      seed = { type: "insert_block", parentId: null, index: 0, block };
+      doc = { blocks: [block] };
+    }
     try {
-      state = plan(readState(context.room));
+      state = plan(doc);
     } catch (error) {
       logEvent("warn", "mcp.document_unreadable", { documentId: context.documentId, error });
       return failure({ code: "document_unreadable", message: "The document holds content this server cannot edit.", fix: "Open it in an editor to repair it." });
     }
     if (!state.ok) return failure(state.error);
-    const planned = runAgentEdit(state.value.state, state.value.request, context.actor);
+    let request = state.value.request;
+    // The agent read the empty document, so its hash of the top level stands for the one with the first block.
+    const expected = request.expectedBlocks;
+    if (seed !== undefined && isRecord(expected) && expected[rootKey] === emptyHash) {
+      request = { ...request, expectedBlocks: { ...expected, [rootKey]: topLevelHash(doc) } };
+    }
+    const planned = runAgentEdit(state.value.state, request, context.actor);
     if (!planned.ok) return failure(planned.error);
     const { transaction, blocks, rootHash, dryRun } = planned.value;
     const view = { dryRun, actor: context.actor, blocks, rootHash };
@@ -276,7 +296,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
     const applied = await context.room.edit(origin, 2 * context.bodyBytes, (ydoc) => {
       const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
       try {
-        binding.applyOperations(transaction.ops, origin);
+        binding.applyOperations(seed === undefined ? transaction.ops : [seed, ...transaction.ops], origin);
       } finally {
         binding.destroy();
       }

@@ -32,7 +32,8 @@ async function start(mcp: NonNullable<CollabServerOptions["mcp"]> = {}, extra: P
     compactAfterUpdates: 1000,
     roomIdleMs: 0,
     ...extra,
-    mcp,
+    // Tests poll and call in quick succession; the rate limit has its own test.
+    mcp: { rate: { perSecond: 1000, burst: 1000 }, ...mcp },
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");
@@ -330,6 +331,16 @@ describe("MCP tools", () => {
     expect(readDoc(editor.doc).blocks[1]).toMatchObject({ type: "counter", attrs: { count: 3 } });
     const refused = await tool(base, "d1", "block_insertCounter", { args: { count: "many" }, expectedBlocks: { $root: rootHash } });
     expect(refused.value.error.code).toBe("invalid_arguments");
+  });
+
+  it("edits a document nobody has opened yet, which has no blocks", async () => {
+    const { base } = await start();
+    const empty = await tool(base, "d5", "read_document", {});
+    expect(empty.value.blocks).toEqual([]);
+    const done = await tool(base, "d5", "insert_blocks", { at: { parentId: null, index: 0 }, blocks: [paragraph("n1", "first")], expectedBlocks: { $root: empty.value.rootHash } });
+    expect(done.isError).toBe(false);
+    const after = await tool(base, "d5", "read_document", {});
+    expect(after.value.blocks.map((block: { id: string }) => block.id)[0]).toBe("n1");
   });
 
   it("refuses an edit the document has no room for", async () => {
