@@ -56,6 +56,19 @@ describe("unknown content and extra fields", () => {
     }
   });
 
+  it("ticks a task checkbox for task items only, not for an unknown block's checked attr", async () => {
+    const unknown: Block = { id: "u1", type: "callout", attrs: { checked: true }, content: [{ text: "other" }] };
+    const input: Doc = { blocks: [{ id: "l1", type: "task_list", children: [unknown] }] };
+    const docx = readPackage(await exportDocx(input));
+    expect(docx.text).toContain("other");
+    expect(docx.raw).toContain('<w14:checked w14:val="0"/>');
+    expect(docx.raw).not.toContain('<w14:checked w14:val="1"/>');
+    const pptx = readPackage(await exportPptx(input));
+    expect(pptx.text).toContain("other");
+    expect(pptx.text).toContain("☐");
+    expect(pptx.text).not.toContain("☑");
+  });
+
   it("importDocx never makes extra fields or names the schema doesn't know, even from a file it exported", async () => {
     for (const { seed, doc } of cases()) {
       const imported = await importDocx(await exportDocx(doc));
