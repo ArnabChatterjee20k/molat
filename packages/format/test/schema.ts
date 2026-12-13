@@ -35,7 +35,7 @@ export const schema: SchemaSpec = {
     highlight: { attrs: { color: { default: null } } },
     subscript: {},
     superscript: {},
-    comment: { attrs: { id: {} }, allowsOverlap: true },
+    note: { attrs: { id: {} }, allowsOverlap: true },
   },
   atoms: {
     hard_break: {},
