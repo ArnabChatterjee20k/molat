@@ -24,7 +24,12 @@ describe("image size", () => {
     const img = imageOf({ src: "https://example.com/a.png", width: 640, height: 480 });
     expect(img.getAttribute("width")).toBe("640");
     expect(img.getAttribute("height")).toBe("480");
-    expect(img.style.getPropertyValue("aspect-ratio").replace(/\s/g, "")).toBe("640/480");
+    expect(img.style.getPropertyValue("aspect-ratio").replace(/\s/g, "")).toBe("auto640/480");
+  });
+
+  it("falls back to the picture's own shape when the stored size is wrong, as `auto` does", () => {
+    const img = imageOf({ src: "https://example.com/a.png", width: 10, height: 10 });
+    expect(img.style.getPropertyValue("aspect-ratio")).toMatch(/^auto\b/);
   });
 
   it("sets no ratio without both sides", () => {

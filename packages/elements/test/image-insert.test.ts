@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createEditor } from "@molat/engine";
+import { createEditor, createSchema, defaultSchemaSpec } from "@molat/engine";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import { MolatSlashMenu } from "../src/index.ts";
@@ -15,8 +15,19 @@ afterEach(async () => {
 type TriggerMenu = HTMLElement & { api: { choose(value: string): boolean } };
 
 /** A real <molat-editor> on the engine, with a slash menu pointed at its text box. */
-async function mountEditor(options: { assets?: ImageUploader; documentId?: string } = {}) {
-  const editor = createEditor({ doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] }, selection: caret("p1", 0) });
+/** The default schema without an image block. */
+function schemaWithoutImage() {
+  const spec = defaultSchemaSpec;
+  const blocks = Object.fromEntries(
+    Object.entries(spec.blocks)
+      .filter(([name]) => name !== "image")
+      .map(([name, block]) => [name, "children" in block && Array.isArray(block.children) ? { ...block, children: block.children.filter((child: string) => child !== "image") } : block]),
+  );
+  return createSchema({ ...spec, blocks, topLevel: spec.topLevel.filter((name) => name !== "image") } as typeof spec);
+}
+
+async function mountEditor(options: { assets?: ImageUploader; documentId?: string; schema?: ReturnType<typeof createSchema> } = {}) {
+  const editor = createEditor({ ...(options.schema ? { schema: options.schema } : {}), doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] }, selection: caret("p1", 0) });
   const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
   const element = document.createElement("molat-editor");
   const menu = document.createElement("molat-slash-menu") as MolatSlashMenu;
@@ -107,7 +118,7 @@ describe("image popover on a <molat-editor>", () => {
     const img = element.querySelector<HTMLImageElement>("figure img")!;
     expect(img.getAttribute("width")).toBe("640");
     expect(img.getAttribute("height")).toBe("480");
-    expect(img.style.getPropertyValue("aspect-ratio").replace(/\s/g, "")).toBe("640/480");
+    expect(img.style.getPropertyValue("aspect-ratio").replace(/\s/g, "")).toBe("auto640/480");
   });
 
   test("a file that is not an image type is refused before upload", async () => {
@@ -166,5 +177,64 @@ describe("image popover on a <molat-editor>", () => {
     paste(without.element.querySelector(".molat-editor-surface")!, png());
     await settle();
     expect(without.editor.doc.blocks.some((block) => block.type === "image")).toBe(false);
+  });
+  const pasteOf = (target: Element, clipboard: { files: File[]; text?: string }) => {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    const items = clipboard.files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file }));
+    Object.defineProperty(event, "clipboardData", {
+      value: { files: clipboard.files, items, types: ["Files"], getData: (type: string) => (type === "text/plain" ? (clipboard.text ?? "") : "") },
+    });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  test("an image pasted into a schema without an image block is not uploaded", async () => {
+    decodesAs(8, 8);
+    const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
+    const { element, menu } = await mountEditor({ assets: { upload }, schema: schemaWithoutImage() });
+    pasteOf(element.querySelector(".molat-editor-surface")!, { files: [png()] });
+    await settle();
+    await settle();
+    expect(upload).not.toHaveBeenCalled();
+    expect(menu.isAsking).toBe(false);
+  });
+
+  test("an image pasted into a field inside the editor is left to that field", async () => {
+    decodesAs(8, 8);
+    const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
+    const { element, editor } = await mountEditor({ assets: { upload } });
+    const field = document.createElement("input");
+    element.querySelector(".molat-editor-surface")!.append(field);
+    const event = pasteOf(field, { files: [png()] });
+    await settle();
+    expect(event.defaultPrevented).toBe(false);
+    expect(upload).not.toHaveBeenCalled();
+    expect(editor.doc.blocks.some((block) => block.type === "image")).toBe(false);
+  });
+
+  test("a paste of text with a picture beside it pastes the text and never uploads", async () => {
+    decodesAs(8, 8);
+    const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
+    const { element, editor, menu } = await mountEditor({ assets: { upload } });
+    pasteOf(element.querySelector(".molat-editor-surface")!, { files: [png()], text: "ab" });
+    await settle();
+    await settle();
+    expect(upload).not.toHaveBeenCalled();
+    expect(menu.isAsking).toBe(false);
+    expect(editor.doc.blocks.some((block) => block.type === "image")).toBe(false);
+    expect(JSON.stringify(editor.doc)).toContain("ab");
+  });
+
+  test("an image pasted while the link field has focus is uploaded and inserted", async () => {
+    decodesAs(20, 10);
+    const upload = vi.fn(async () => ({ url: "https://cdn.example.com/s.png" }));
+    const { editor, chooseImage, urlInput, fileSection } = await mountEditor({ assets: { upload } });
+    await chooseImage();
+    expect(fileSection()!.querySelector("ui-file-input-dropzone")!.getAttribute("paste-target")).toBe(".molat-prompt-input");
+    pasteOf(urlInput(), { files: [png("shot.png")] });
+    await settle();
+    await settle();
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(editor.doc.blocks.some((block) => block.type === "image")).toBe(true);
   });
 });
