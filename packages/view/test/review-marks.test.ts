@@ -30,6 +30,45 @@ function mount(doc: Doc, input: "contenteditable" | "editcontext" = "contentedit
 const para = (content: Block["content"], id = "p"): Block => ({ id, type: "paragraph", content });
 const docOf = (...blocks: Block[]): Doc => ({ blocks });
 
+/** A stand-in for Chromium's EditContext that holds text and selection; `compose` plays the IME. */
+class StubEditContext extends EventTarget {
+  static last: StubEditContext | undefined;
+  text = "";
+  selectionStart = 0;
+  selectionEnd = 0;
+  constructor() {
+    super();
+    StubEditContext.last = this;
+  }
+  updateText(start: number, end: number, text: string): void {
+    this.text = this.text.slice(0, start) + text + this.text.slice(end);
+  }
+  updateSelection(start: number, end: number): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+  updateControlBounds(): void {}
+  updateSelectionBounds(): void {}
+  updateCharacterBounds(): void {}
+  compose(from: number, to: number, text: string): void {
+    this.updateText(from, to, text);
+    this.updateSelection(from + text.length, from + text.length);
+    this.dispatchEvent(Object.assign(new Event("textupdate"), { updateRangeStart: from, updateRangeEnd: to, text, selectionStart: from + text.length, selectionEnd: from + text.length }));
+  }
+}
+
+function withEditContext(run: () => void): void {
+  const win = window as unknown as { EditContext?: unknown };
+  win.EditContext = StubEditContext;
+  try {
+    run();
+  } finally {
+    view?.destroy();
+    view = undefined;
+    delete win.EditContext;
+  }
+}
+
 describe("comment mark", () => {
   it("is a highlighted span that carries its thread id", () => {
     const { el } = mount(docOf(para([{ text: "see " }, { text: "this", marks: [comment("th-9")] }, { text: " now" }])));
@@ -186,6 +225,15 @@ describe("styling", () => {
     expect(css).toMatch(/del\[data-mark="deletion"\] \{(?=[^}]*text-decoration-line: line-through)[^}]*var\(--molat-deletion-color/);
     expect(css).not.toMatch(/transition|animation/);
   });
+
+  it("falls back to readable colours on a dark page when the elements stylesheet is absent", () => {
+    mount(docOf(para([{ text: "x" }])));
+    const css = document.getElementById("molat-view-styles")!.textContent!;
+    expect(css).toMatch(/@media \(prefers-color-scheme: dark\) \{[^@]*--molat-view-insertion-color: #[0-9a-f]{6}/);
+    expect(css).toMatch(/var\(--molat-insertion-color, var\(--molat-view-insertion-color\)\)/);
+    expect(css).toMatch(/var\(--molat-deletion-color, var\(--molat-view-deletion-color\)\)/);
+    expect(css).not.toMatch(/var\(--molat-(insertion|deletion)-color, #/);
+  });
 });
 
 describe("editing and selection through marked text", () => {
@@ -228,23 +276,7 @@ describe("editing and selection through marked text", () => {
   });
 
   it("maps selection through marked text with the EditContext input too", () => {
-    const win = window as unknown as { EditContext?: unknown };
-    win.EditContext = class extends EventTarget {
-      text = "";
-      selectionStart = 0;
-      selectionEnd = 0;
-      updateText(start: number, end: number, text: string): void {
-        this.text = this.text.slice(0, start) + text + this.text.slice(end);
-      }
-      updateSelection(start: number, end: number): void {
-        this.selectionStart = start;
-        this.selectionEnd = end;
-      }
-      updateControlBounds(): void {}
-      updateSelectionBounds(): void {}
-      updateCharacterBounds(): void {}
-    };
-    try {
+    withEditContext(() => {
       const { view } = mount(marked, "editcontext");
       expect(view.inputMode).toBe("editcontext");
       for (const offset of [0, 2, 4, 6, 8, 10]) {
@@ -252,11 +284,7 @@ describe("editing and selection through marked text", () => {
         const dom = view.domFromPoint(point)!;
         expect(view.pointFromDOM(dom.node, dom.offset)).toEqual(point);
       }
-    } finally {
-      view?.destroy();
-      view = undefined;
-      delete win.EditContext;
-    }
+    });
   });
 
   it("renders a large run of marked text within the time budget", () => {
@@ -269,4 +297,43 @@ describe("editing and selection through marked text", () => {
     mount(doc);
     expect(performance.now() - started).toBeLessThan(timeBudgetMs());
   });
+});
+
+describe("typing inside a suggestion", () => {
+  const typed = (): Doc => docOf(para([{ text: "ab" }, { text: "cd", marks: [insertion()] }, { text: "ef", marks: [deletion()] }, { text: "gh" }]));
+  const caretAt = (offset: number): Selection => ({ kind: "text", anchor: { blockId: "p", offset }, head: { blockId: "p", offset } });
+  const place = (editor: ReturnType<typeof mount>["editor"], offset: number) => editor.apply({ ops: [], actor: ada, selectionAfter: caretAt(offset), addToHistory: false });
+
+  /** The text of the block, and whether the typed "X" carries a suggestion mark. */
+  function readBack(editor: ReturnType<typeof mount>["editor"]) {
+    const runs = (editor.doc.blocks[0]!.content ?? []).filter((inline): inline is { text: string; marks?: readonly Mark[] } => "text" in inline);
+    const x = runs.find((run) => run.text.includes("X"))!;
+    return { text: runs.map((run) => run.text).join(""), xIsSuggested: (x.marks ?? []).some((mark) => mark.type === "insertion" || mark.type === "deletion") };
+  }
+
+  for (const [name, offset, text] of [["an insertion", 3, "abcXdefgh"], ["a deletion", 5, "abcdeXfgh"]] as const) {
+    it(`takes a typed character inside ${name} through beforeinput`, () => {
+      const { editor, el, view } = mount(typed());
+      place(editor, offset);
+      const event = new InputEvent("beforeinput", { inputType: "insertText", data: "X", bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(readBack(editor)).toEqual({ text, xIsSuggested: false });
+      expect(editor.selection).toEqual(caretAt(offset + 1));
+      expect(view.selectionFromDOM()).toEqual(caretAt(offset + 1));
+      expect(el.textContent).toBe(text);
+    });
+
+    it(`takes a typed character inside ${name} through textupdate`, () => {
+      withEditContext(() => {
+        const { editor, el, view } = mount(typed(), "editcontext");
+        place(editor, offset);
+        StubEditContext.last!.compose(offset, offset, "X");
+        expect(readBack(editor)).toEqual({ text, xIsSuggested: false });
+        expect(editor.selection).toEqual(caretAt(offset + 1));
+        expect(view.selectionFromDOM()).toEqual(caretAt(offset + 1));
+        expect(el.textContent).toBe(text);
+      });
+    });
+  }
 });

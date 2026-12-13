@@ -116,25 +116,39 @@ describe("styles.css", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transform:\s*none/);
   });
 
-  test("review mark colours keep 4.5:1 contrast with the surface, in light and dark", () => {
-    const luminance = (hex: string) => {
-      const [r, g, b] = [1, 3, 5].map((i) => {
-        const channel = parseInt(hex.slice(i, i + 2), 16) / 255;
+  test("review mark text keeps 4.5:1 contrast on the surface, alone and under a comment highlight, in light and dark", () => {
+    type Color = [number, number, number];
+    const parse = (value: string): { color: Color; alpha: number } => {
+      const hex = /^#([0-9a-f]{6})$/.exec(value);
+      if (hex) return { color: [0, 2, 4].map((i) => parseInt(hex[1]!.slice(i, i + 2), 16)) as Color, alpha: 1 };
+      const rgb = /^rgb\((\d+) (\d+) (\d+)(?: \/ ([\d.]+))?\)$/.exec(value)!;
+      return { color: [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])], alpha: rgb[4] === undefined ? 1 : Number(rgb[4]) };
+    };
+    const over = (top: string, below: Color): Color => {
+      const { color, alpha } = parse(top);
+      return [0, 1, 2].map((i) => color[i]! * alpha + below[i]! * (1 - alpha)) as Color;
+    };
+    const luminance = (rgb: Color) => {
+      const [r, g, b] = rgb.map((v) => {
+        const channel = v / 255;
         return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
       });
       return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
     };
-    const contrast = (a: string, b: string) => {
+    const contrast = (a: Color, b: Color) => {
       const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
       return (hi! + 0.05) / (lo! + 0.05);
     };
     const roots = rules().filter(({ selector }) => selector.endsWith(":root"));
-    const light = roots[0]!.body;
-    const dark = roots[1]!.body;
-    for (const body of [light, dark]) {
-      const token = (name: string) => new RegExp(`${name}:\\s*(#[0-9a-f]{6})`).exec(body)![1]!;
-      for (const name of ["--molat-insertion-color", "--molat-deletion-color"]) {
-        expect(contrast(token(name), token("--molat-surface")), name).toBeGreaterThanOrEqual(4.5);
+    for (const [theme, body] of [["light", roots[0]!.body], ["dark", roots[1]!.body]] as const) {
+      const token = (name: string) => new RegExp(`${name}:\\s*([^;]+);`).exec(body)![1]!.trim();
+      const surface = parse(token("--molat-surface")).color;
+      const underComment = over(token("--molat-comment-background"), surface);
+      for (const kind of ["insertion", "deletion"]) {
+        const text = token(`--molat-${kind}-color`);
+        const tint = token(`--molat-${kind}-background`);
+        expect(contrast(parse(text).color, over(tint, surface)), `${theme} ${kind}`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(parse(text).color, over(tint, underComment)), `${theme} ${kind} in a comment`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });
