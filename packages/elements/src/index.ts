@@ -1,4 +1,5 @@
 // Importing this module registers every element.
+export { MolatChart } from "./chart.ts";
 export { MolatBubbleMenu } from "./bubble-menu.ts";
 export { DEFAULT_DOC_CHANGE_DELAY, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
 export { EditorElement } from "./editor-element.ts";
