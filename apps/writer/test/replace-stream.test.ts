@@ -2,7 +2,7 @@ import { contentText, createEditor, findSuggestions } from "@molat/engine";
 import type { Actor, Block, Editor } from "@molat/engine";
 import { toMarkdown } from "@molat/format";
 import { describe, expect, test } from "vitest";
-import { startSuggestedReplacement } from "../src/replace-stream.ts";
+import { maxReplacementChars, startSuggestedReplacement } from "../src/replace-stream.ts";
 
 const you: Actor = { kind: "user", id: "you" };
 const agent: Actor = { kind: "agent", id: "molat-writer", model: "test-model", runId: "run-1" };
@@ -82,5 +82,55 @@ describe("a suggested replacement written in pieces", () => {
     expect(startSuggestedReplacement(editor, { blockId: "nope", from: 0, to: 1 }, agent).ok).toBe(false);
     expect(code(5, 10)).toBe("ok");
     expect(code(6, 8)).toBe("overlaps_suggestion");
+  });
+
+  test("model text is untrusted: control characters, U+FFFC and lone surrogates never reach the document", () => {
+    const editor = setup();
+    const replacement = start(editor, 5, 31);
+    expect(replacement.push("We \u0000use\u0007 \uFFFCmany \uD800tools\uDC00.").ok).toBe(true);
+    expect(replacement.finish().ok).toBe(true);
+    const inserted = findSuggestions(editor.doc)[0]!.insertions[0]!;
+    const text = contentText(editor.doc.blocks[0]!.content!).slice(inserted.from, inserted.to);
+    expect(text).toBe("We use many tools.");
+  });
+
+  test("a surrogate pair split between two pieces is written whole", () => {
+    const editor = setup();
+    const replacement = start(editor, 5, 31);
+    const smile = "\u{1F600}";
+    replacement.push(`Hi ${smile.charAt(0)}`);
+    replacement.push(`${smile.charAt(1)}!`);
+    replacement.finish();
+    expect(toMarkdown(editor.doc, { suggestions: "accepted" }).trim()).toBe(`One. Hi ${smile}! Three.`);
+  });
+
+  test("more new text than the cap fails, and the caller can cancel back to the original", () => {
+    const editor = setup();
+    const before = editor.doc;
+    const cap = maxReplacementChars(26);
+    expect(cap).toBe(2_000);
+    const replacement = start(editor, 5, 31);
+    expect(replacement.push("x".repeat(cap)).ok).toBe(true);
+    const over = replacement.push("y");
+    expect(!over.ok && over.error.code).toBe("too_long");
+    expect(replacement.cancel().ok).toBe(true);
+    expect(editor.doc).toEqual(before);
+  });
+
+  test("the cap grows with a long selection but never passes 20,000", () => {
+    expect(maxReplacementChars(10)).toBe(2_000);
+    expect(maxReplacementChars(3_000)).toBe(6_000);
+    expect(maxReplacementChars(500_000)).toBe(20_000);
+  });
+
+  test("the person typing at the end of the block while the new words grow: the new words stay together", () => {
+    const editor = setup();
+    const replacement = start(editor, 5, 31);
+    replacement.push("We use ");
+    const end = contentText(editor.doc.blocks[0]!.content!).length;
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: end, inlines: [{ text: " TYPED" }] }], actor: you });
+    replacement.push("many tools.");
+    replacement.finish();
+    expect(toMarkdown(editor.doc, { suggestions: "accepted" }).trim()).toBe("One. We use many tools. Three. TYPED");
   });
 });

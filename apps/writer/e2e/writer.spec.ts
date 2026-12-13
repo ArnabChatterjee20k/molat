@@ -1,3 +1,4 @@
+import type { Page } from "@playwright/test";
 import { expect, openWriter, test, waitUntilIdle } from "./fixtures.ts";
 
 test.beforeEach(async ({ page, inputMode, browserName }) => {
@@ -113,4 +114,370 @@ test("Rewrite on the block with the caret suggests a replacement that the panel 
   await page.locator('molat-suggestions-panel [data-action="reject"]').first().click();
   await expect(surface.locator("ins")).toHaveCount(0);
   await expect(surface.locator("del")).toHaveCount(0);
+});
+
+test("a suggestion is rejected from the keyboard with Mod+Alt+Backspace", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await page.getByRole("button", { name: "Check" }).click();
+  await waitUntilIdle(page);
+  await expect(surface.locator("ins")).toHaveCount(6);
+
+  await page.locator('molat-suggestions-panel [data-action="show"]').first().click();
+  await page.keyboard.press("Control+Alt+Backspace");
+  await expect(surface.locator("ins")).toHaveCount(5);
+  await expect(surface.locator("del")).toHaveCount(5);
+  // Rejecting keeps the original words; the other five suggestions are still pending.
+  await expect(page.locator("molat-suggestions-panel")).toContainText("Suggestions (5)");
+});
+
+/** A model like a real provider's: it ends with an abort error when the person cancels. */
+async function useAbortingModel(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "abort-model",
+      isDemo: false,
+      async *run(task, signal) {
+        yield task.kind === "check" ? "{" : task.kind === "draft" ? "## Started\n\nWords." : "Put simply, ";
+        await new Promise<void>((_, reject) => {
+          const fail = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+          if (signal?.aborted) fail();
+          else signal?.addEventListener("abort", fail, { once: true });
+        });
+      },
+    }),
+  );
+}
+
+test("Cancel says Cancelled for Check, Rewrite and Draft even when the provider ends with an abort error", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  await useAbortingModel(page);
+
+  await page.getByRole("button", { name: "Check" }).click();
+  await expect.poll(() => page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+  await page.locator("#cancel").click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toHaveText("Cancelled.");
+
+  await surface.locator('[data-block-id="notes"]').click();
+  await page.getByRole("button", { name: "Rewrite" }).click();
+  await expect(surface.locator("ins", { hasText: "Put simply," })).toHaveCount(1);
+  await page.locator("#cancel").click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toHaveText("Cancelled.");
+  await expect(surface.locator("ins")).toHaveCount(0);
+  await expect(surface.locator("del")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Draft" }).click();
+  await expect(surface.locator("h2", { hasText: "Started" })).toBeVisible();
+  await page.locator(".molat-stream-status-cancel").click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toHaveText("Cancelled.");
+  await expect(surface.locator("h2")).toHaveCount(0);
+});
+
+test("a Rewrite cancelled while it is writing leaves the block as it was", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode, "&stubDelay=1500");
+  const surface = page.locator(".molat-editor-surface");
+  await surface.locator('[data-block-id="notes"]').click();
+  await page.getByRole("button", { name: "Rewrite" }).click();
+  await expect(surface.locator("ins", { hasText: "Put simply," })).toHaveCount(1);
+  await expect(surface.locator("del", { hasText: "My notes:" })).toHaveCount(1);
+  await page.locator("#cancel").click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toHaveText("Cancelled.");
+  await expect(surface.locator("ins")).toHaveCount(0);
+  await expect(surface.locator("del")).toHaveCount(0);
+  await expect(surface.locator('[data-block-id="notes"]')).toHaveText("My notes:");
+  await expect(page.locator("molat-suggestions-panel")).not.toContainText("Suggestions (1)");
+});
+
+test("the person typing after a replacement that is still growing keeps their words, and the new words stay together", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode, "&stubDelay=1500");
+  const surface = page.locator(".molat-editor-surface");
+  await surface.locator('[data-block-id="notes"]').click();
+  await page.getByRole("button", { name: "Rewrite" }).click();
+  await expect(surface.locator("ins", { hasText: "Put simply," })).toHaveCount(1);
+  await page.keyboard.press("End");
+  await page.keyboard.type(" buy milk");
+  await waitUntilIdle(page);
+  await page.locator('molat-suggestions-panel [data-action="accept"]').first().click();
+  await expect(surface.locator('[data-block-id="notes"]')).toHaveText("Put simply, my notes: buy milk");
+});
+
+test("an Escape that a menu already used does not cancel a running Rewrite; a plain Escape does", async ({ page, inputMode }) => {
+  await openWriter(page, inputMode, "&stubDelay=2500");
+  const surface = page.locator(".molat-editor-surface");
+  await surface.locator('[data-block-id="notes"]').click();
+  await page.getByRole("button", { name: "Rewrite" }).click();
+  await expect(surface.locator("ins", { hasText: "Put simply," })).toHaveCount(1);
+  // Something in the editor (a menu, say) uses the Escape and says so.
+  await page.evaluate(() => {
+    const used = (event: KeyboardEvent) => event.key === "Escape" && event.preventDefault();
+    (window as unknown as { usedEscape: typeof used }).usedEscape = used;
+    document.querySelector<HTMLElement>(".molat-editor-surface")!.addEventListener("keydown", used);
+  });
+  await page.keyboard.press("Escape");
+  expect(await page.evaluate(() => window.molatWriter.isBusy())).toBe(true);
+  await page.evaluate(() => document.querySelector<HTMLElement>(".molat-editor-surface")!.removeEventListener("keydown", (window as unknown as { usedEscape: (event: KeyboardEvent) => void }).usedEscape));
+  await page.keyboard.press("Escape");
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toHaveText("Cancelled.");
+});
+
+test("a Draft that fails partway can be removed with one button", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "flaky-model",
+      isDemo: false,
+      async *run() {
+        yield "## Part one\n\nSome words.\n\n## Part two\n\nMore";
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        throw new Error("provider down");
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toContainText("provider down");
+  await expect(page.locator("#status")).toContainText("still in the document");
+  await expect(surface.locator("h2", { hasText: "Part one" })).toHaveCount(1);
+  const remove = page.getByRole("button", { name: "Remove what the agent wrote" });
+  await expect(remove).toBeVisible();
+  await remove.click();
+  await expect(surface.locator("h2")).toHaveCount(0);
+  await expect(remove).toBeHidden();
+  await expect(page.locator("#status")).toHaveText("Removed what the agent wrote.");
+  await expect(surface.locator('[data-block-id="notes"]')).toHaveText("My notes:");
+});
+
+// ---- Writing skills
+
+const skillsButton = (page: Page) => page.getByRole("button", { name: /^Skills/ });
+
+async function installBuiltIn(page: Page, id: string, previewIncludes: string): Promise<void> {
+  const popover = page.locator("#skills-popover");
+  if (!(await popover.isVisible())) await skillsButton(page).click();
+  await popover.locator(`[data-preview="${id}"]`).click();
+  await expect(popover.locator("#skill-preview-text")).toContainText(previewIncludes);
+  await popover.getByRole("button", { name: "Install" }).click();
+  await popover.locator(`input[data-skill="${id}"]`).check();
+}
+
+test("installing Plain English from the built-in list changes the draft and the check, and the card names the skill", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const card = page.locator(".molat-suggestion-card-content");
+  await skillsButton(page).click();
+  // The whole skill is shown as text before it is installed.
+  const popover = page.locator("#skills-popover");
+  await popover.locator('[data-preview="plain-english"]').click();
+  await expect(popover.locator("#skill-preview-text")).toContainText("Before: In order to utilize the feature");
+  await expect(popover.locator("#skill-preview-text")).toContainText("## Don't");
+  await popover.getByRole("button", { name: "Install" }).click();
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  await expect(popover.locator("#skills-installed")).toContainText("Plain English");
+  await popover.locator('input[data-skill="plain-english"]').check();
+  await expect(skillsButton(page)).toHaveText("Skills (1 on)");
+  await page.keyboard.press("Escape");
+  await expect(popover).toBeHidden();
+
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toContainText("Skills on: Plain English");
+  await expect(surface).toContainText("In short: your work is saved on your device first");
+
+  await page.getByRole("button", { name: "Check" }).click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toContainText("6 suggestions");
+  await expect(surface.locator("ins", { hasText: /^quick$/ })).toHaveCount(1);
+  await expect(surface.locator("ins", { hasText: /^near-instant$/ })).toHaveCount(0);
+  await surface.locator("ins", { hasText: /^quick$/ }).hover();
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("Plain English");
+});
+
+test("Academic gives different drafting and check results than Plain English, and its name is on the card", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const card = page.locator(".molat-suggestion-card-content");
+  await installBuiltIn(page, "academic", "Qualify claims you cannot prove");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await expect(surface).toContainText("In summary, local-first persistence reduces data loss");
+  await expect(surface).not.toContainText("In short: your work is saved");
+
+  await page.getByRole("button", { name: "Check" }).click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toContainText("5 suggestions");
+  await expect(surface.locator("ins", { hasText: /^rapid$/ })).toHaveCount(1);
+  await expect(surface.locator("ins", { hasText: /^employ$/ })).toHaveCount(1);
+  await expect(surface.locator("ins", { hasText: /^a substantial proportion of edits$/ })).toHaveCount(1);
+  await expect(surface.locator("ins", { hasText: /^To$/ })).toHaveCount(0);
+  await surface.locator("ins", { hasText: /^rapid$/ }).hover();
+  await expect(card).toContainText("Academic");
+});
+
+test("a skill that is installed but off changes nothing", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const card = page.locator(".molat-suggestion-card-content");
+  await skillsButton(page).click();
+  const popover = page.locator("#skills-popover");
+  await popover.locator('[data-preview="punchy-marketing"]').click();
+  await popover.getByRole("button", { name: "Install" }).click();
+  await expect(popover.locator('input[data-skill="punchy-marketing"]')).not.toBeChecked();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await expect(surface).not.toContainText("Offline-first. Zero lost work.");
+  await page.getByRole("button", { name: "Check" }).click();
+  await waitUntilIdle(page);
+  await expect(surface.locator("ins", { hasText: /^near-instant$/ })).toHaveCount(1);
+  await surface.locator("ins", { hasText: /^near-instant$/ }).hover();
+  await expect(card).toBeVisible();
+  await expect(card).not.toContainText("Punchy marketing");
+});
+
+test("a skill from a local file is shown in full as text, then installed, turned on, and named on the card", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const card = page.locator(".molat-suggestion-card-content");
+  await skillsButton(page).click();
+  const popover = page.locator("#skills-popover");
+  const file = `---\nname: Brand voice\ndescription: Warm and direct.\n---\n\n# Brand voice\n\nBe warm.\n<img src=x onerror="window.skillRan = true">\n<script>window.skillRan = true</script>\n`;
+  await popover.locator("#skill-file").setInputFiles({ name: "brand-voice.md", mimeType: "text/markdown", buffer: Buffer.from(file) });
+  // Rendered as text: the markup is visible as characters and nothing in it ran.
+  await expect(popover.locator("#skill-preview-text")).toContainText('<img src=x onerror="window.skillRan = true">');
+  await expect(popover.locator("#skill-preview-text")).toContainText("<script>window.skillRan = true</script>");
+  await expect(popover.locator("#skill-preview img, #skill-preview script")).toHaveCount(0);
+  await expect(popover.locator("#skill-preview-source")).toContainText("From a file");
+  expect(await page.evaluate(() => (window as unknown as { skillRan?: boolean }).skillRan)).toBeUndefined();
+
+  await popover.getByRole("button", { name: "Install" }).click();
+  await popover.locator('input[data-skill="brand-voice"]').check();
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  await expect(surface).toContainText('Written to the "Brand voice" guide.');
+  await page.getByRole("button", { name: "Check" }).click();
+  await waitUntilIdle(page);
+  await expect(page.locator("#status")).toContainText("Skills on: Brand voice");
+  await surface.locator("ins", { hasText: /^use$/ }).hover();
+  await expect(card).toContainText("Brand voice");
+});
+
+test("a dropped file is read like a chosen one, and files that are not skills are refused with a reason", async ({ page }) => {
+  await skillsButton(page).click();
+  const popover = page.locator("#skills-popover");
+  const drop = (name: string, content: string) =>
+    page.evaluate(
+      ([fileName, text]) => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([text!], fileName!, { type: "text/markdown" }));
+        document.getElementById("skills-popover")!.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, bubbles: true, cancelable: true }));
+      },
+      [name, content],
+    );
+  await drop("notes.md", "Just some notes, no front matter.");
+  await expect(popover.locator("#skills-message")).toContainText("must start with a --- block");
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  await expect(popover.locator("#skills-installed")).toContainText("No skills installed yet.");
+
+  await popover.locator("#skill-file").setInputFiles({ name: "huge.md", mimeType: "text/markdown", buffer: Buffer.from("---\nname: Huge\n---\n" + "x".repeat(40_000)) });
+  await expect(popover.locator("#skills-message")).toContainText("at most 32768");
+  await expect(popover.locator("#skills-installed")).toContainText("No skills installed yet.");
+
+  await drop("ok.md", "---\nname: Dropped\n---\nBe kind.\n");
+  await expect(popover.locator("#skill-preview-title")).toHaveText("Dropped");
+  await popover.getByRole("button", { name: "Cancel" }).click();
+  await expect(popover.locator("#skill-preview")).toBeHidden();
+  await expect(popover.locator("#skills-installed")).toContainText("No skills installed yet.");
+});
+
+test("the skills popover opens and closes from the keyboard without animation, and grows from its trigger with a pointer", async ({ page }) => {
+  const popover = page.locator("#skills-popover");
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(popover).toBeVisible();
+  await expect(popover).not.toHaveClass(/is-pointer-open/);
+  await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => document.activeElement?.closest("#skills-popover") !== null)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(popover).toBeHidden();
+
+  await skillsButton(page).click();
+  await expect(popover).toBeVisible();
+  await expect(popover).toHaveClass(/is-pointer-open/);
+});
+
+test("the skills popover keeps focus in place from the keyboard: toggle twice, install, remove, cancel, Escape", async ({ page }) => {
+  const popover = page.locator("#skills-popover");
+  const box = (id: string) => popover.locator(`input[data-skill="${id}"]`);
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(popover).toBeVisible();
+
+  // Preview a built-in skill and install it, all from the keyboard.
+  await popover.locator('[data-preview="plain-english"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await popover.locator("#skill-install").focus();
+  await page.keyboard.press("Enter");
+  await expect(box("plain-english")).toBeFocused();
+
+  // Space twice on the same checkbox: it stays focused and ends where it began.
+  await page.keyboard.press("Space");
+  await expect(box("plain-english")).toBeChecked();
+  await expect(box("plain-english")).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(box("plain-english")).not.toBeChecked();
+  await expect(box("plain-english")).toBeFocused();
+
+  // Cancel in a preview gives focus back to the Preview button that opened it.
+  await popover.locator('[data-preview="academic"]').focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-preview-close").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator('[data-preview="academic"]')).toBeFocused();
+
+  // Install a second skill, then Remove the first: focus goes to the next skill's checkbox, then to the file button.
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-install").focus();
+  await page.keyboard.press("Enter");
+  await expect(box("academic")).toBeFocused();
+  await popover.locator('[data-remove="plain-english"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(box("plain-english")).toHaveCount(0);
+  await expect(box("academic")).toBeFocused();
+  await popover.locator('[data-remove="academic"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-file-button")).toBeFocused();
+
+  // Escape closes the popover and focus is back on the Skills button.
+  await page.keyboard.press("Escape");
+  await expect(popover).toBeHidden();
+  await expect(skillsButton(page)).toBeFocused();
+});
+
+test("Remove what the agent wrote, pressed from the keyboard, leaves focus in the editor", async ({ page }) => {
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "flaky-model",
+      isDemo: false,
+      async *run() {
+        yield "## Part one\n\nSome words.\n\n## Part two\n\nMore";
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        throw new Error("provider down");
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  const remove = page.getByRole("button", { name: "Remove what the agent wrote" });
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  await expect(remove).toBeHidden();
+  expect(await page.evaluate(() => document.activeElement?.closest("molat-editor") !== null)).toBe(true);
 });

@@ -30,10 +30,12 @@
       .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
       .actions .spacer { flex: 1; }
       button.primary { background: var(--accent); color: #fff; border-color: transparent; }
-      button { font: inherit; font-size: 14px; cursor: pointer; transition: transform 120ms ease-out, opacity 120ms ease-out; }
-      button:active:not(:disabled) { transform: scale(0.97); }
+      button[hidden] { display: none; }
+      button { font: inherit; font-size: 14px; cursor: pointer; transition: transform 120ms ease-out; }
+      /* The press scale is for the pointer: a button pressed with Space (focus-visible) does not animate. */
+      button:active:not(:disabled):not(:focus-visible) { transform: scale(0.97); }
       button:disabled { opacity: 0.5; cursor: default; }
-      @media (prefers-reduced-motion: reduce) { button { transition: none; } button:active:not(:disabled) { transform: none; } }
+      @media (prefers-reduced-motion: reduce) { button { transition: none; } button:active:not(:disabled):not(:focus-visible) { transform: none; } }
       molat-editor { display: block; background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; padding: 12px 16px; min-height: 360px; }
       molat-editor .molat-editor-surface { min-height: 336px; outline: none; }
       molat-editor:focus-within { border-color: var(--page-muted); }
@@ -44,6 +46,21 @@
       #kinds { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
       .kind-row { display: flex; gap: 6px; align-items: center; font-size: 13px; }
       .kind-row span { flex: 1; }
+      .skills-popover { position: fixed; inset: auto; margin: 0; padding: 12px 16px; overflow: auto; color: var(--page-text); background: var(--pane-bg); border: 1px solid var(--pane-border); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); font-size: 14px; }
+      .skills-popover.is-pointer-open:popover-open { animation: skills-grow 140ms ease-out; }
+      @keyframes skills-grow { from { opacity: 0; transform: scale(0.96); } }
+      @media (prefers-reduced-motion: reduce) { .skills-popover.is-pointer-open:popover-open { animation: none; } }
+      .skills-popover h2 { font-size: 14px; margin: 0 0 4px; }
+      .skills-popover h3 { font-size: 13px; margin: 12px 0 4px; }
+      .skills-popover ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+      .skills-popover .note, .skill-description, .skill-empty, #skills-message, #skill-preview-source { font-size: 12px; color: var(--page-muted); margin: 2px 0 0; }
+      .skill-top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+      .skill-label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+      #skill-preview { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--pane-border); }
+      #skill-preview-text { max-height: 220px; overflow: auto; margin: 6px 0; padding: 8px; font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--pane-border); border-radius: 6px; }
+      #skill-preview .row { display: flex; gap: 8px; }
+      .skills-popover .row { display: flex; flex-wrap: wrap; gap: 8px; }
+      #remove-partial { margin-top: 4px; align-self: flex-start; }
     </style>
   </head>
   <body>
@@ -79,11 +96,36 @@
           <button type="button" class="molat-button" id="cmd-shorten" data-agent>Shorten</button>
           <button type="button" class="molat-button" id="cmd-expand" data-agent>Expand</button>
           <button type="button" class="molat-button" id="cmd-continue" data-agent>Continue</button>
+          <button type="button" class="molat-button" id="skills-button" popovertarget="skills-popover">Skills</button>
+          <div id="skills-popover" class="skills-popover" popover aria-label="Writing skills">
+            <h2>Writing skills</h2>
+            <p class="note">A skill is a style guide in Markdown. It only shapes the wording: it cannot run anything or change where text goes.</p>
+            <ul id="skills-installed"></ul>
+            <h3>Built in</h3>
+            <ul id="skills-builtin"></ul>
+            <h3>From a file</h3>
+            <div class="row">
+              <button type="button" class="molat-button" id="skill-file-button">Choose a .md file…</button>
+              <input type="file" id="skill-file" accept=".md,.markdown,text/markdown,text/plain" hidden />
+            </div>
+            <p class="note">Or drop a file here. Installing from a web address is not available yet.</p>
+            <section id="skill-preview" hidden>
+              <h3 id="skill-preview-title"></h3>
+              <p id="skill-preview-source"></p>
+              <pre id="skill-preview-text"></pre>
+              <div class="row">
+                <button type="button" class="molat-button primary" id="skill-install">Install</button>
+                <button type="button" class="molat-button" id="skill-preview-close">Cancel</button>
+              </div>
+            </section>
+            <p id="skills-message"></p>
+          </div>
           <span class="spacer"></span>
           <button type="button" class="molat-button primary" id="check" data-agent>Check</button>
         </div>
         <p id="status"></p>
         <button type="button" class="molat-button" id="cancel" hidden>Cancel</button>
+        <button type="button" class="molat-button" id="remove-partial" hidden>Remove what the agent wrote</button>
         <molat-suggestion-card id="card"></molat-suggestion-card>
       </div>
       <aside>
