@@ -54,16 +54,18 @@ export async function exportSlidesPdf(doc: Doc, options: SlidesPdfOptions = {}):
   const root: StructNode = { role: "Document", children: [] };
   const pageItems: PageItem[][] = [];
   for (const blocks of slideBlocks) {
-    const layOut = (fontSize: number) => layoutBlocks(blocks, { fonts, images: sources, ...column, fontSize });
-    let laid = layOut(baseSize);
+    // Images are scaled down to `imageHeight`, so a picture does not push the title off the page.
+    const layOut = (fontSize: number, imageHeight: number) => layoutBlocks(blocks, { fonts, images: sources, ...column, height: imageHeight, fontSize });
+    let laid = layOut(baseSize, column.height);
     let pages = paginate(laid.fragments, column.height);
     if (pages.length > 1) {
-      // Set the text smaller in one step: height grows at least in step with the size, so this ratio fits.
+      // Shrink everything in one step: height grows at least in step with the size, so this ratio fits.
       const height = laid.fragments.reduce((sum, fragment) => sum + fragment.spaceBefore + fragment.height, 0);
-      const fitted = Math.max(Math.min(smallestSlideFontSize, baseSize), baseSize * (column.height / height) * 0.97);
+      const ratio = (column.height / height) * 0.97;
+      const fitted = Math.max(Math.min(smallestSlideFontSize, baseSize), baseSize * ratio);
       // Text more than six times too tall would not fit even at the smallest size, so it is only cut off.
-      if (fitted < baseSize && height <= maxOverflow * column.height) {
-        laid = layOut(fitted);
+      if (ratio < 1 && height <= maxOverflow * column.height) {
+        laid = layOut(fitted, column.height * Math.max(ratio, 0.1));
         pages = paginate(laid.fragments, column.height);
       }
     }

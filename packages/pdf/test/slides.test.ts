@@ -65,7 +65,7 @@ describe("exportSlidesPdf", () => {
     expect(skipped).toEqual([]);
     // The picture, and its soft mask when the PNG has an alpha channel.
     expect(imageObjects(bytes).length).toBeGreaterThan(0);
-    const size = /q ([\d.]+) 0 0 ([\d.]+) [\d.]+ [\d.]+ cm \/Im1 Do Q/.exec(pageContents(bytes)[0]!)!;
+    const size = /q ([\d.]+) 0 0 ([\d.]+) -?[\d.]+ -?[\d.]+ cm \/Im1 Do Q/.exec(pageContents(bytes)[0]!)!;
     expect(Number(size[1])).toBeLessThanOrEqual(slidePageSize.width - 96 + 0.01);
     expect(Number(size[2])).toBeLessThanOrEqual(slidePageSize.height - 96 + 0.01);
     expect(Number(size[1]) / Number(size[2])).toBeCloseTo(4 / 3, 2);
