@@ -974,9 +974,8 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
     if (!insertions.has(id) && !deletions.has(id)) {
       return abort("suggestion_not_found", `No suggestion with id "${id}".`, "Read the document again (findSuggestions) and use a current id.", { suggestion: id });
     }
-    // Loops, not spreads: one id can hold more spans than a call accepts as arguments.
-    for (const span of (accept ? insertions : deletions).get(id) ?? []) kept.push(span);
-    for (const span of (accept ? deletions : insertions).get(id) ?? []) removed.push(span);
+    kept.push(...((accept ? insertions : deletions).get(id) ?? []));
+    removed.push(...((accept ? deletions : insertions).get(id) ?? []));
   }
   const opsPerBlock = new Map<BlockId, number>();
   for (const span of [...kept, ...removed]) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
@@ -1017,7 +1016,7 @@ function removeCommentCommand(d: Draft, args: Record<string, unknown>): void {
   if (!spans) return abort("thread_not_found", `No comment thread "${thread}" is anchored in the document.`, "Read the document again (findCommentThreads) and use a current thread id.", { thread });
   const opsPerBlock = new Map<BlockId, number>();
   for (const span of spans) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
-  checkReviewWork(d, opsPerBlock, "Remove the comment from part of the text at a time with removeMark on a selection (unlike removeComment, undo records that).");
+  checkReviewWork(d, opsPerBlock, "Remove the comment from part of the text at a time (removeMark on a selection).");
   for (const span of spans) step(d, { type: "remove_mark", blockId: span.blockId, from: span.from, to: span.to, markType: COMMENT_MARK, attrs: span.mark.attrs ?? {} });
 }
 
