@@ -1,7 +1,7 @@
 import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark } from "@molat/engine";
 import { isPortableId, writeColumnsComment, writeIdComment } from "../ids.ts";
-import { hasAttrs, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
+import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
 import { blockTypeToken } from "./block-comment.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
@@ -119,7 +119,7 @@ class MarkdownWriter {
       }
       case "heading": {
         const text = writeInline(block.content!, "heading", false, this.writesReviewMarkup).replace(/#$/, "\\#");
-        return [joinSpace(`${"#".repeat(block.attrs!.level as number)}${text ? ` ${text}` : ""}`, id)];
+        return [joinSpace(`${"#".repeat(headingLevelOf(block.attrs) as number)}${text ? ` ${text}` : ""}`, id)];
       }
       case "code_block": {
         const code = block.content!.map((inline) => (isTextRun(inline) ? inline.text : "")).join("");
@@ -269,7 +269,7 @@ function isNative(block: Block, parentType: string | null): boolean {
     case "paragraph":
       return Array.isArray(block.content) && !block.children;
     case "heading":
-      return Array.isArray(block.content) && !block.children && Number.isInteger(attrs.level) && (attrs.level as number) >= 1 && (attrs.level as number) <= 6;
+      return Array.isArray(block.content) && !block.children && Number.isInteger(headingLevelOf(attrs)) && (headingLevelOf(attrs) as number) >= 1 && (headingLevelOf(attrs) as number) <= 6;
     case "code_block":
       return (
         Array.isArray(block.content) &&
