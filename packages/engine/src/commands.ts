@@ -423,12 +423,7 @@ function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
   const existing = ids.filter((id) => blockOf(view(d), id));
   const roots = existing.filter((id) => !existing.some((other) => other !== id && isWithin(view(d), id, other)));
   if (roots.length === 0) return notApplicable("No selected block exists.");
-  for (const id of roots) {
-    const unknown = unknownBlockIn(d, block(d, id));
-    if (unknown) {
-      return abort("read_only_content", `Block "${unknown.id}" is content this editor's schema doesn't know; typing doesn't remove it.`, "Delete it with Backspace or Delete first, or type outside it.", { blockId: unknown.id });
-    }
-  }
+  refuseUnknownSelected(d, roots);
   const first = roots.reduce((a, b) => (compareBlocks(view(d), a, b) <= 0 ? a : b));
   const place = placeOf(view(d), first)!;
   const schema = d.state.schema;
@@ -521,8 +516,24 @@ function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): 
   deleteRange(d, from, to);
 }
 
+/**
+ * Before a command puts new content in place of the selection (typing, Enter, a hard break, an
+ * atom). Selected blocks that hold content the schema doesn't know are never replaced that way:
+ * the user can't see what they hold, so only an explicit Backspace or Delete removes them.
+ */
 function deleteSelectionIfAny(d: Draft): void {
+  if (d.selection?.kind === "blocks") refuseUnknownSelected(d, d.selection.blockIds);
   if (d.selection && !caretOf(d)) deleteSelectionCommand(d);
+}
+
+function refuseUnknownSelected(d: Draft, ids: readonly BlockId[]): void {
+  for (const id of ids) {
+    const selected = blockOf(view(d), id);
+    const unknown = selected && unknownBlockIn(d, selected);
+    if (unknown) {
+      return abort("read_only_content", `Block "${unknown.id}" is content this editor's schema doesn't know; typing doesn't remove it.`, "Delete it with Backspace or Delete first, or type outside it.", { blockId: unknown.id });
+    }
+  }
 }
 
 function textOf(d: Draft, id: BlockId): string {

@@ -469,11 +469,13 @@ class View implements EditorView, InputHost {
       this.run("paste", args);
       return;
     }
+    // Stops at the first refused command: what follows would land somewhere unintended (or, over a
+    // selection the editor won't replace, take its place another way).
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
-    lines.forEach((line, i) => {
-      if (i > 0) this.run("splitBlock");
-      if (line) this.run("insertText", { text: line });
-    });
+    for (const [i, line] of lines.entries()) {
+      if (i > 0 && !this.run("splitBlock")) return;
+      if (line && !this.run("insertText", { text: line })) return;
+    }
   }
 
   handleShortcut(event: KeyboardEvent): boolean {

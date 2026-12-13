@@ -230,7 +230,7 @@ export class FakeController implements EditorController {
   }
 
   #insertUnits(state: State, make: (marks: readonly Mark[]) => Unit[]): Outcome {
-    const collapsed = this.#collapse(this.#replaceBlocks(state));
+    const collapsed = this.#collapse(state);
     if (collapsed.selection.kind !== "text") return "no_text_selection";
     const at = collapsed.selection.head;
     const marks = this.#storedMarks ?? this.#marksAt(collapsed.doc, at);
@@ -246,7 +246,8 @@ export class FakeController implements EditorController {
   #commands: Readonly<Record<string, Command>> = {
     insertText: (s, { text }) => {
       if (typeof text !== "string" || !text) return "invalid_args";
-      return this.#insertUnits(s, (marks) => [...text].flatMap((c) => [...(c.length === 2 ? [c[0]!, c[1]!] : [c])]).map((char) => ({ char, marks })));
+      // Like the engine: typing replaces selected blocks; a hard break or an atom deletes them first.
+      return this.#insertUnits(this.#replaceBlocks(s), (marks) => [...text].flatMap((c) => [...(c.length === 2 ? [c[0]!, c[1]!] : [c])]).map((char) => ({ char, marks })));
     },
     insertHardBreak: (s) => this.#insertUnits(s, () => [{ atom: { type: "hard_break" } }]),
     insertAtom: (s, { type, attrs }) => this.#insertUnits(s, () => [{ atom: { type: String(type), ...(attrs ? { attrs: attrs as Attrs } : {}) } }]),
