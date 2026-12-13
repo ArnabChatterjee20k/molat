@@ -1,6 +1,7 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
+import { listenForLinkShortcut } from "./link-shortcut.ts";
 
 // On the server there is no HTMLElement; the class still loads and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -410,6 +411,7 @@ export class MolatEditor extends ElementBase {
     const schema = this.#readingSchema(controller);
     const options = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
     this.#view = mountView(surface, controller, options);
+    listenForLinkShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }
