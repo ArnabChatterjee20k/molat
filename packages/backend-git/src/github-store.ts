@@ -217,7 +217,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
   if (!ownerOrRepoName.test(options.owner) || options.owner === "." || options.owner === "..") throw new RangeError("owner is not a GitHub user or organization name");
   if (!ownerOrRepoName.test(options.repo) || options.repo === "." || options.repo === "..") throw new RangeError("repo is not a GitHub repository name");
   const branch = options.branch;
-  if (typeof branch !== "string" || branch.length < 1 || branch.length > 255 || /[\u0000- \u007f~^:?*[\\]|\.\.|\/\/|^[-/]|[/.]$|@\{/.test(branch)) {
+  if (typeof branch !== "string" || branch.length < 1 || branch.length > 255 || /[\u0000-\u0020\u007f~^:?*[\\]|\.\.|\/\/|^[-/]|[/.]$|@\{/.test(branch)) {
     throw new RangeError("branch is not a valid branch name");
   }
   const folderSegments = options.folder === undefined || options.folder === "" ? [] : segmentsOfDocumentId(options.folder);
