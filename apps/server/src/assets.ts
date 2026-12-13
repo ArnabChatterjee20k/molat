@@ -1,0 +1,310 @@
+// Image uploads: `POST /assets/<documentId>` stores an image, `GET /assets/<documentId>/<name>` serves it back.
+import { randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, type S3Client } from "@aws-sdk/client-s3";
+import { imageSizeOf, imageTypeOf } from "@molat/embeds/server";
+import { canEdit, type Authorize } from "./auth.ts";
+import { defaultImageLimits } from "./image.ts";
+import { TokenBucket, type Rate } from "./limits.ts";
+
+/** Where uploaded images are kept. Keys are `<documentId>/<name>`; the type is never stored, it follows from the name. */
+export interface AssetStorage {
+  /** Stores `bytes`. `signal` aborts when the upload's deadline passes; a store that can't stop early may ignore it. */
+  put(key: string, bytes: Uint8Array, signal?: AbortSignal): Promise<void>;
+  /** The size in bytes of what is stored under `key`, or null when there is nothing. Reads none of the content. */
+  sizeOf(key: string): Promise<number | null>;
+  /** The stored image as a stream, or null when there is none under `key`. Stopping the iteration early releases it. */
+  open(key: string): Promise<StoredAsset | null>;
+}
+
+/** A stored image being read: its size, known before the first byte, and its content in order. */
+export interface StoredAsset {
+  readonly size: number;
+  readonly body: AsyncIterable<Uint8Array>;
+}
+
+export interface AssetOptions {
+  storage: AssetStorage;
+  /** Largest image accepted, in bytes. Default 10 MiB. */
+  maxBytes?: number;
+  /** Longest a body may take to arrive, in ms. Past it the upload is refused with 408. Default 30 s. */
+  bodyTimeoutMs?: number;
+  /** Uploads one actor may make. Past it: HTTP 429. Default 1 a second, 20 at once. */
+  rate?: Rate;
+  /** Uploads being read or stored at once, in all. Past it: HTTP 503. Default 8. */
+  maxConcurrent?: number;
+  /** Uploads one actor may have being read or stored at once. Past it: HTTP 429. Default 2. */
+  maxConcurrentPerActor?: number;
+  /** Largest image a header may claim, in pixels (width × height). Past it: HTTP 413. Default 40 million, as for `/image`. */
+  maxPixels?: number;
+  /** Longest storing an image may take, in ms. Past it the upload is refused with 504 and its slot is freed. Default 30 s. */
+  putTimeoutMs?: number;
+}
+
+export interface AssetRouteOptions extends AssetOptions {
+  authorize: Authorize;
+  isDocumentId(id: string): boolean;
+  /** Called when an upload is refused for its rate. */
+  onRateLimited?(): void;
+}
+
+export interface AssetRoute {
+  handle(request: IncomingMessage, response: ServerResponse, documentId: string, name: string | undefined): Promise<void>;
+}
+
+export const defaultMaxAssetBytes = 10 * 1024 * 1024;
+/** Longest side a header may claim, as for `/image`. */
+const maxSide = 16_384;
+export const defaultAssetRate: Rate = { perSecond: 1, burst: 20 };
+
+/** The extension of each type served; the type of a stored image is read back from it. */
+const extensionOf: Readonly<Record<string, string>> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif" };
+const typeOf = new Map(Object.entries(extensionOf).map(([type, extension]) => [extension, type]));
+/** What an upload is named: 128 random bits and the extension of its sniffed type. */
+const assetName = /^([0-9a-f]{32})\.(png|jpg|gif|webp|avif)$/;
+/** Where the route lives, and the part of it that names a file. */
+export const assetPath = /^\/assets\/([^/]+)(?:\/([^/]+))?$/;
+
+export function createAssetRoute(options: AssetRouteOptions): AssetRoute {
+  const { storage, authorize } = options;
+  const maxBytes = options.maxBytes ?? defaultMaxAssetBytes;
+  const bodyTimeoutMs = options.bodyTimeoutMs ?? 30_000;
+  const rate = options.rate ?? defaultAssetRate;
+  const maxConcurrent = options.maxConcurrent ?? 8;
+  const maxConcurrentPerActor = options.maxConcurrentPerActor ?? 2;
+  const maxPixels = options.maxPixels ?? defaultImageLimits.maxPixels;
+  const putTimeoutMs = options.putTimeoutMs ?? 30_000;
+  let running = 0;
+  /** Uploads being read or stored, by actor; an entry goes when its count reaches 0. */
+  const runningByActor = new Map<string, number>();
+  /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
+  const buckets = new Map<string, TokenBucket>();
+  const takeUpload = (actor: string): boolean => {
+    if (buckets.size > 1000) for (const [key, bucket] of buckets) if (bucket.isFull()) buckets.delete(key);
+    let bucket = buckets.get(actor);
+    if (!bucket) buckets.set(actor, (bucket = new TokenBucket(rate)));
+    return bucket.take(1);
+  };
+
+  async function upload(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void> {
+    // Every refusal ends the connection, so what the client still sends is not read.
+    const given = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
+    const authorization = given === undefined ? null : await authorize(given, documentId);
+    if (!authorization || (authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt)) {
+      return void refuseAndClose(request, response, 401, "A valid bearer token for this document is required.", { "www-authenticate": "Bearer" });
+    }
+    if (!canEdit(authorization.access)) return void refuseAndClose(request, response, 403, "Uploading needs edit access to the document.");
+    const { actor } = authorization;
+    // The cap on uploads in flight comes before the budget, so a refused request spends nothing.
+    if ((runningByActor.get(actor) ?? 0) >= maxConcurrentPerActor) {
+      return void refuseAndClose(request, response, 429, "Too many of your uploads are in progress; retry later.", { "retry-after": "1" });
+    }
+    if (!takeUpload(actor)) {
+      options.onRateLimited?.();
+      return void refuseAndClose(request, response, 429, "Too many uploads; retry later.", { "retry-after": String(Math.max(1, Math.ceil(1 / rate.perSecond))) });
+    }
+    // Refused before any of the body is read.
+    const declared = declaredLength(request);
+    if (declared === "invalid") return void refuseAndClose(request, response, 400, "Content-Length must be a number of bytes.");
+    if (declared !== null && declared > maxBytes) return void refuseAndClose(request, response, 413, `The image is larger than ${maxBytes} bytes.`);
+    if (running >= maxConcurrent) return void refuseAndClose(request, response, 503, "Too many uploads at once; retry later.", { "retry-after": "1" });
+    running++;
+    runningByActor.set(actor, (runningByActor.get(actor) ?? 0) + 1);
+    try {
+      const body = await readCapped(request, maxBytes, bodyTimeoutMs);
+      // Nobody is left to answer; this is not an error of ours.
+      if (body === "client-gone") return;
+      if (body === "too-large") return void refuseAndClose(request, response, 413, `The image is larger than ${maxBytes} bytes.`);
+      if (body === "too-slow") return void refuseAndClose(request, response, 408, "The image took too long to arrive.");
+      const type = imageTypeOf(body);
+      if (type === null) return void refuseAndClose(request, response, 415, "Only PNG, JPEG, GIF, WebP and AVIF images can be uploaded.");
+      // The header's claim decides: a file that can't say how big it is, or says too big, is never kept.
+      const size = imageSizeOf(body, type);
+      if (size === null) return void refuseAndClose(request, response, 415, "The image's size can't be read; the file is damaged or cut short.");
+      if (size.width > maxSide || size.height > maxSide || size.width * size.height > maxPixels) {
+        return void refuseAndClose(request, response, 413, `The image is ${size.width}×${size.height} pixels, more than is accepted.`);
+      }
+      const name = `${randomBytes(16).toString("hex")}.${extensionOf[type]}`;
+      if ((await putWithin(putTimeoutMs, (signal) => storage.put(`${documentId}/${name}`, body, signal))) === "too-slow") {
+        return void refuseAndClose(request, response, 504, "Storing the image took too long; retry later.");
+      }
+      response
+        .writeHead(201, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" })
+        .end(JSON.stringify({ url: `/assets/${documentId}/${name}` }));
+    } finally {
+      running--;
+      const left = (runningByActor.get(actor) ?? 1) - 1;
+      if (left > 0) runningByActor.set(actor, left);
+      else runningByActor.delete(actor);
+    }
+  }
+
+  async function serve(request: IncomingMessage, response: ServerResponse, documentId: string, name: string): Promise<void> {
+    const parts = assetName.exec(name);
+    if (!parts) return void response.writeHead(404).end();
+    const key = `${documentId}/${name}`;
+    const isHead = request.method === "HEAD";
+    // HEAD asks the store for the size alone; GET streams the content, never holding the whole image.
+    const stored = isHead ? await sizeOnly(storage, key) : await storage.open(key);
+    if (!stored) return void response.writeHead(404).end();
+    // An <img> sends no token: the 128-bit name is what grants reading. Type, disposition and name come from
+    // what was sniffed at upload (the extension), never from the uploader.
+    response.writeHead(200, {
+      "content-type": typeOf.get(parts[2]!)!,
+      "content-length": String(stored.size),
+      "x-content-type-options": "nosniff",
+      "content-disposition": `inline; filename="${name}"`,
+      "content-security-policy": "default-src 'none'; sandbox",
+      "cross-origin-resource-policy": "cross-origin",
+      "cache-control": "public, max-age=31536000, immutable",
+    });
+    if (stored.body === null) return void response.end();
+    try {
+      // On a client that hangs up, pipeline stops the source, which releases the stored object.
+      await pipeline(Readable.from(stored.body, { objectMode: false }), response);
+    } catch (error) {
+      if (response.destroyed || (error as { code?: string }).code === "ERR_STREAM_PREMATURE_CLOSE") return;
+      throw error;
+    }
+  }
+
+  return {
+    async handle(request, response, documentId, name) {
+      if (!options.isDocumentId(documentId)) return void response.writeHead(404).end();
+      if (name === undefined) {
+        if (request.method !== "POST") return void refuse(response, 405, "Use POST.", { allow: "POST" });
+        return upload(request, response, documentId);
+      }
+      if (request.method !== "GET" && request.method !== "HEAD") return void refuse(response, 405, "Use GET.", { allow: "GET, HEAD" });
+      return serve(request, response, documentId, name);
+    },
+  };
+}
+
+/** An S3-compatible bucket, under the `assets/` prefix. */
+export function createS3AssetStorage(s3: S3Client, bucket: string): AssetStorage {
+  const isMissing = (error: unknown) => ["NoSuchKey", "NotFound"].includes((error as { name?: string }).name ?? "");
+  return {
+    async put(key, bytes, signal) {
+      await s3.send(new PutObjectCommand({ Bucket: bucket, Key: `assets/${key}`, Body: bytes }), signal === undefined ? {} : { abortSignal: signal });
+    },
+    async sizeOf(key) {
+      try {
+        return (await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: `assets/${key}` }))).ContentLength ?? null;
+      } catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+    },
+    async open(key) {
+      try {
+        const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: `assets/${key}` }));
+        if (!object.Body) return null;
+        // In Node the body is a Readable, which is an async iterable of bytes.
+        const body = object.Body as unknown as AsyncIterable<Uint8Array> & { destroy?(): void };
+        if (object.ContentLength === undefined) {
+          body.destroy?.();
+          throw new Error("the bucket did not say how long the object is");
+        }
+        return { size: object.ContentLength, body };
+      } catch (error) {
+        if (isMissing(error)) return null;
+        throw error;
+      }
+    },
+  };
+}
+
+/** Storage in memory, for tests and local runs without a bucket. */
+export function createMemoryAssetStorage(): AssetStorage & { readonly objects: Map<string, Uint8Array> } {
+  const objects = new Map<string, Uint8Array>();
+  return {
+    objects,
+    async put(key, bytes) {
+      objects.set(key, bytes);
+    },
+    async sizeOf(key) {
+      return objects.get(key)?.byteLength ?? null;
+    },
+    async open(key) {
+      const bytes = objects.get(key);
+      return bytes === undefined ? null : { size: bytes.byteLength, body: (async function* () { yield bytes; })() };
+    },
+  };
+}
+
+/** The size of a stored image, shaped like an opened one but with no content to read. */
+async function sizeOnly(storage: AssetStorage, key: string): Promise<{ size: number; body: null } | null> {
+  const size = await storage.sizeOf(key);
+  return size === null ? null : { size, body: null };
+}
+
+/** Runs `store` with a signal that aborts after `ms`; "too-slow" when it hasn't finished by then, whether or not `store` heeds the signal. */
+async function putWithin(ms: number, store: (signal: AbortSignal) => Promise<void>): Promise<"stored" | "too-slow"> {
+  const signal = AbortSignal.timeout(ms);
+  const stored = store(signal).then(() => "stored" as const);
+  // If the deadline wins, the store's own failure (usually the abort) is not news.
+  stored.catch(() => {});
+  const late = new Promise<"too-slow">((resolve) => signal.addEventListener("abort", () => resolve("too-slow"), { once: true }));
+  return Promise.race([stored, late]);
+}
+
+/** The declared body length; null when absent (chunked), "invalid" when it isn't a plain number. */
+function declaredLength(request: IncomingMessage): number | null | "invalid" {
+  const header = request.headers["content-length"];
+  if (header === undefined) return null;
+  return /^\d{1,15}$/.test(header) ? Number(header) : "invalid";
+}
+
+/**
+ * Reads the body into one buffer, never holding more than `maxBytes`: it stops at the first byte past the cap
+ * or when `timeoutMs` has passed, whichever comes first, and keeps nothing of what it had read. It answers
+ * "client-gone" when the client hangs up first.
+ */
+function readCapped(request: IncomingMessage, maxBytes: number, timeoutMs: number): Promise<Buffer | "too-large" | "too-slow" | "client-gone"> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const finish = (result: Buffer | "too-large" | "too-slow" | "client-gone") => {
+      clearTimeout(timer);
+      request.off("data", onData);
+      request.off("end", onEnd);
+      request.off("error", onError);
+      request.off("close", onClose);
+      // A client that hangs up after the cap or deadline must not raise an unhandled error.
+      request.on("error", () => {});
+      request.pause();
+      resolve(result);
+    };
+    const onData = (chunk: Buffer) => {
+      size += chunk.byteLength;
+      if (size > maxBytes) return finish("too-large");
+      chunks.push(chunk);
+    };
+    const onEnd = () => finish(Buffer.concat(chunks, size));
+    // A client that hangs up mid-body (a reset, or a close before the end) has nobody left to answer.
+    const onError = () => finish("client-gone");
+    const onClose = () => finish("client-gone");
+    const timer = setTimeout(() => finish("too-slow"), timeoutMs);
+    request.on("data", onData);
+    request.on("end", onEnd);
+    request.on("error", onError);
+    request.on("close", onClose);
+  });
+}
+
+function refuse(response: ServerResponse, status: number, message: string, headers: Record<string, string> = {}): void {
+  response
+    .writeHead(status, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...headers })
+    .end(JSON.stringify({ error: message }));
+}
+
+/** Refuses and ends the connection once the answer is sent, so what the client still sends is not read. */
+function refuseAndClose(request: IncomingMessage, response: ServerResponse, status: number, message: string, headers: Record<string, string> = {}): void {
+  refuse(response, status, message, { ...headers, connection: "close" });
+  // A client that resets while the connection closes is not an error.
+  request.on("error", () => {});
+  response.once("finish", () => request.destroy());
+}

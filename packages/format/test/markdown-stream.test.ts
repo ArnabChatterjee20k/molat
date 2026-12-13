@@ -276,3 +276,51 @@ describe("createMarkdownStreamReader on hostile input", () => {
     expect(end.ok || typeof end.error.code === "string").toBe(true);
   });
 });
+
+describe("createMarkdownStreamReader with comments and suggestions", () => {
+  const answer = [
+    "Intro {++new++}{>>s:s1 a:user:ann<<} and {--old--}{>>s:s1 a:agent:claude m:m1 r:r1<<} text.",
+    "",
+    "- item **{==bold==}{>>t:t1<<}** and {++open",
+    "- second {++a **b** c++}{>>s:s2 a:{\"kind\":\"user\",\"id\":\"Ann Lee\"}<<}",
+    "",
+    "| A | B |",
+    "| --- | --- |",
+    "| {++c++}{>>s:s3 a:user:ann<<} | {==d==}{>>t:t2<<} |",
+    "",
+    "> quote {==q++}{>>t:t3<<} \\{>>t:t1<<}",
+    "",
+    "`{==code==}{>>t:t1<<}`",
+    "",
+    "```",
+    "{++fenced++}{>>s:s1 a:user:ann<<}",
+    "```",
+    "",
+    "End {++a",
+    "",
+    "b++}{>>s:s1 a:user:ann<<}",
+    "",
+  ].join("\n");
+  const whole = fromMarkdown(answer, spec);
+  if (!whole.ok) throw new Error(whole.error.message);
+
+  test("the spans read as their text, the marks are dropped, as in fromMarkdown", () => {
+    const text = JSON.stringify(whole.value.blocks);
+    expect(text).toContain("Intro new and old text.");
+    expect(text).not.toMatch(/suggestion|thread|author/);
+  });
+
+  test("split in two at every position, it returns the same blocks as reading the whole text", () => {
+    for (let at = 0; at <= answer.length; at++) {
+      const { blocks, error } = readInPieces([answer.slice(0, at), answer.slice(at)]);
+      expect(error).toBeNull();
+      expect(withoutIds(blocks)).toEqual(withoutIds(whole.value.blocks));
+    }
+  });
+
+  test("one character at a time, it returns the same blocks", () => {
+    const { blocks, error } = readInPieces([...answer]);
+    expect(error).toBeNull();
+    expect(withoutIds(blocks)).toEqual(withoutIds(whole.value.blocks));
+  });
+});

@@ -1,5 +1,6 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
+import type { ImageUploader } from "./image-upload.ts";
 import { readPastedHtml } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing } from "./shown-views.ts";
@@ -126,6 +127,8 @@ export class MolatEditor extends ElementBase {
   #hasConnected = false;
   /** The last `doc` or `value` set before the element first joined the page. */
   #sourceBeforeConnect: { readonly doc: Doc } | { readonly value: string } | null = null;
+  #assets: ImageUploader | null = null;
+  #documentId = "";
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
   /** The schema the mounted view reads the document with; the notice uses the same one. */
@@ -294,6 +297,28 @@ export class MolatEditor extends ElementBase {
     this.#docChangeDelay = validDelay(delay);
   }
 
+  /**
+   * Where image files are uploaded: a backend's `assets`, or any `{ upload(file, { documentId, name }) }`.
+   * The slash menu pointed at this editor reads it, so the Image file option appears and pasted images upload
+   * when it is set. A plain property: set it again or to null at any time.
+   */
+  get assets(): ImageUploader | null {
+    return this.#assets;
+  }
+
+  set assets(assets: ImageUploader | null | undefined) {
+    this.#assets = assets ?? null;
+  }
+
+  /** The id of the document shown, passed to `assets` with each upload. */
+  get documentId(): string {
+    return this.#documentId;
+  }
+
+  set documentId(documentId: string | null | undefined) {
+    this.#documentId = documentId ?? "";
+  }
+
   /** The mounted view, or null while there's no controller or the element is out of the page. */
   get view(): EditorView | null {
     return this.#view;
@@ -301,7 +326,7 @@ export class MolatEditor extends ElementBase {
 
   connectedCallback(): void {
     trackInput();
-    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "schema", "doc", "value", "controller"]);
+    adoptEarlyProperties(this, ["viewOptions", "docChangeDelay", "schema", "doc", "value", "controller", "assets", "documentId"]);
     if (!this.#hasConnected) {
       // The schema is in now, whatever order a framework set things in: load the last doc or value.
       this.#hasConnected = true;

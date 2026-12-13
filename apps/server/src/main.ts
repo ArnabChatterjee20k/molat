@@ -2,6 +2,7 @@ import { S3Client } from "@aws-sdk/client-s3";
 import postgres from "postgres";
 import { memoryCache } from "@molat/embeds/server";
 import { createTokenAuthorizer } from "./auth.ts";
+import { createS3AssetStorage } from "./assets.ts";
 import { readConfig } from "./config.ts";
 import { logEvent } from "./log.ts";
 import { createPersistentStore, migrate } from "./persistent-store.ts";
@@ -49,6 +50,7 @@ const server = createCollabServer({
     ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
     : {}),
   ...(config.mcp.isEnabled ? { mcp: {} } : {}),
+  ...(config.assets.isEnabled ? { assets: { storage: createS3AssetStorage(s3, config.s3.bucket), maxBytes: config.assets.maxBytes } } : {}),
   acceptQueryToken: config.acceptQueryToken,
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,
   reauthorizeMaxStaleMs: config.reauthorizeMaxStaleMs,

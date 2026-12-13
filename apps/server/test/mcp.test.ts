@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { defineBlock, fail, MAX_NESTING, ok, type Operation } from "@molat/engine";
+import { readCsv, writeCsv } from "@molat/charts";
 import { bindYDoc, readDoc } from "@molat/sync";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
@@ -118,7 +119,7 @@ describe("MCP protocol", () => {
 
     const list = await rpc(base, "d1", "tools/list");
     const names = list.json.result.tools.map((entry: { name: string }) => entry.name);
-    expect(names).toEqual(["read_document", "search_document", "insert_blocks", "replace_text", "slides_outline", "slides_read", "slides_update", "patch_document"]);
+    expect(names).toEqual(["read_document", "search_document", "insert_blocks", "replace_text", "slides_outline", "slides_read", "slides_update", "patch_document", "create_chart", "update_chart"]);
     for (const entry of list.json.result.tools) {
       expect(entry.inputSchema.type).toBe("object");
       expect(typeof entry.description).toBe("string");
@@ -217,6 +218,8 @@ describe("MCP auth", () => {
       ["replace_text", { blockId: "p1", text: "x", expectedBlocks: { p1: hash } }],
       ["insert_blocks", { at: { after: "p1" }, blocks: [paragraph("n", "x")], expectedBlocks: { p1: hash } }],
       ["patch_document", { ops: [], expectedBlocks: {} }],
+      ["create_chart", { at: { after: "p1" }, csv: "a,b\n1,2", expectedBlocks: { p1: hash } }],
+      ["update_chart", { blockId: "p1", csv: "a,b\n1,2", expectedBlocks: { p1: hash } }],
     ] as const) {
       const refused = await tool(base, "d1", name, args, reader);
       expect(refused.isError, name).toBe(true);
@@ -418,6 +421,199 @@ describe("MCP tools", () => {
     const big = await tool(small, "d9", "insert_blocks", { at: { parentId: null, index: 0 }, blocks: [paragraph("big", "y".repeat(5000))], expectedBlocks: { $root: hash } });
     expect(big.isError).toBe(true);
     expect(big.value.error.code).toBe("document_too_large");
+  });
+});
+
+const monthly = "Month,Revenue\r\n2024-01,100\r\n2024-02,120\r\n2024-03,90";
+const monthlyNormal = writeCsv(readCsv(monthly));
+const cell = (id: string, text: string, type = "table_cell") => ({ id, type, children: [paragraph(`${id}p`, text)] });
+const salesTable = {
+  id: "t1",
+  type: "table",
+  children: [
+    { id: "c1", type: "table_column" },
+    { id: "c2", type: "table_column" },
+    { id: "r1", type: "table_row", attrs: { header: true }, children: [{ ...cell("h1", "Region", "table_header"), attrs: { column: "c1" } }, { ...cell("h2", "Sales", "table_header"), attrs: { column: "c2" } }] },
+    { id: "r2", type: "table_row", children: [{ ...cell("a1", "North"), attrs: { column: "c1" } }, { ...cell("a2", "10"), attrs: { column: "c2" } }] },
+    { id: "r3", type: "table_row", children: [{ ...cell("b1", "South"), attrs: { column: "c1" } }, { ...cell("b2", "25"), attrs: { column: "c2" } }] },
+  ],
+};
+const chartsOf = (client: TestClient) => readDoc(client.doc).blocks.filter((block) => block.type === "chart");
+
+describe("MCP chart tools", () => {
+  it("creates a chart from CSV in normal form, picks a spec when none is given, and a dry run changes nothing", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [paragraph("p1", "intro")]);
+    const hash = (await tool(base, "d1", "read_document", { blockIds: ["p1"] })).value.blocks[0].hash;
+    const request = { at: { after: "p1" }, csv: monthly, expectedBlocks: { p1: hash } };
+
+    const preview = await tool(base, "d1", "create_chart", { ...request, dryRun: true });
+    expect(preview.isError).toBe(false);
+    expect(chartsOf(editor)).toHaveLength(0);
+
+    const created = await tool(base, "d1", "create_chart", request);
+    expect(created.isError).toBe(false);
+    await waitFor(() => chartsOf(editor).length === 1);
+    const chart = chartsOf(editor)[0]!;
+    expect(chart.attrs!.csv).toBe(monthlyNormal);
+    expect(chart.attrs!.csv).not.toBe(monthly);
+    expect(chart.attrs!.spec).toMatchObject({ version: 1, type: "line", x: "Month" });
+    expect(readDoc(editor.doc).blocks.map((block) => block.id)[0]).toBe("p1");
+    expect(readDoc(editor.doc).blocks[1]!.id).toBe(chart.id);
+  });
+
+  it("creates a chart with the given spec, and refuses a spec that does not fit with the chart error's code and message", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [paragraph("p1", "intro")]);
+    const hash = (await tool(base, "d1", "read_document", { blockIds: ["p1"] })).value.blocks[0].hash;
+    const at = { after: "p1" };
+    const expectedBlocks = { p1: hash };
+
+    const bad = await tool(base, "d1", "create_chart", { at, csv: monthly, spec: { version: 1, type: "line", x: "Nope", y: ["Revenue"] }, expectedBlocks });
+    expect(bad.isError).toBe(true);
+    expect(bad.value.error.code).toBe("unknown_column");
+    expect(bad.value.error.message).toContain("Nope");
+    const invalid = await tool(base, "d1", "create_chart", { at, csv: monthly, spec: { version: 1, type: "radar" }, expectedBlocks });
+    expect(invalid.value.error.code).toBe("invalid_spec");
+    const version = await tool(base, "d1", "create_chart", { at, csv: monthly, spec: { version: 9, type: "line" }, expectedBlocks });
+    expect(version.value.error.code).toBe("unsupported_version");
+    const empty = await tool(base, "d1", "create_chart", { at, csv: "", expectedBlocks });
+    expect(empty.value.error.code).toBe("empty_table");
+    const unclosed = await tool(base, "d1", "create_chart", { at, csv: 'a,b\n"1,2', expectedBlocks });
+    expect(unclosed.value.error.code).toBe("unclosed_quote");
+    expect(chartsOf(editor)).toHaveLength(0);
+
+    const spec = { version: 1, type: "column", x: "Month", y: ["Revenue"], title: "Revenue" };
+    const created = await tool(base, "d1", "create_chart", { at, csv: monthly, spec, expectedBlocks });
+    expect(created.isError).toBe(false);
+    await waitFor(() => chartsOf(editor).length === 1);
+    expect(chartsOf(editor)[0]!.attrs!.spec).toMatchObject(spec);
+  });
+
+  it("refuses bad arguments, a stale hash and text past the size cap before reading it", async () => {
+    const { base } = await start();
+    await editorWith(base, "d1", [paragraph("p1", "intro")]);
+    const hash = (await tool(base, "d1", "read_document", { blockIds: ["p1"] })).value.blocks[0].hash;
+    const at = { after: "p1" };
+    const expectedBlocks = { p1: hash };
+    const code = async (args: object) => (await tool(base, "d1", "create_chart", { at, expectedBlocks, ...args })).value.error.code;
+
+    expect(await code({})).toBe("invalid_request");
+    expect(await code({ csv: "a,b\n1,2", tableId: "t1" })).toBe("invalid_request");
+    expect(await code({ csv: 5 })).toBe("invalid_request");
+    expect(await code({ csv: "a,b\n1,2", spec: "line" })).toBe("invalid_request");
+    expect(await code({ csv: "a,b\n1,2", expectedBlocks: { p1: "stale" } })).toBe("version_conflict");
+    expect(await code({ csv: "a,b\n1,2", expectedBlocks: {} })).toBe("expected_blocks_missing");
+    expect(await code({ csv: "a,b\n1,2", at: { after: "ghost" }, expectedBlocks: { ghost: hash } })).toBe("version_conflict");
+    // Own names only: a column called "constructor" is an ordinary column.
+    const odd = await tool(base, "d1", "create_chart", { at, expectedBlocks, csv: "constructor,__proto__\nx,1\ny,2", dryRun: true });
+    expect(odd.isError).toBe(false);
+
+    const huge = await tool(base, "d1", "create_chart", { at, expectedBlocks, csv: "a,b\n" + "1,2\n".repeat(70_000) });
+    expect(huge.value.error.code).toBe("input_too_large");
+  });
+
+  it("refuses a CSV with an unclosed quote or too many columns within the time budget, with the chart error", async () => {
+    const { base } = await start();
+    await editorWith(base, "d1", [paragraph("p1", "intro")]);
+    const expectedBlocks = { p1: (await tool(base, "d1", "read_document", { blockIds: ["p1"] })).value.blocks[0].hash };
+    for (const [name, csv, expected] of [
+      ["unmatched quotes", 'a,b\n"' + "x,".repeat(100_000), "unclosed_quote"],
+      ["many columns", Array.from({ length: 20_000 }, (_, i) => `c${i}`).join(",") + "\n1", "too_many_columns"],
+    ] as const) {
+      const run = () => tool(base, "d1", "create_chart", { at: { after: "p1" }, expectedBlocks, csv, dryRun: true });
+      await run();
+      const { ms, value } = await timeFastestAsync(run);
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+      expect(value.value.error.code, name).toBe(expected);
+    }
+  });
+
+  it("creates a chart from a table block, and needs the table's hash", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [paragraph("p1", "intro"), salesTable]);
+    const read = await tool(base, "d1", "read_document", { blockIds: ["p1", "t1"] });
+    const hashes = Object.fromEntries(read.value.blocks.map((block: { id: string; hash: string }) => [block.id, block.hash]));
+    const fromTable = await tool(base, "d1", "create_chart", { at: { after: "t1" }, tableId: "t1", expectedBlocks: { t1: hashes.t1 } });
+    expect(fromTable.isError).toBe(false);
+    await waitFor(() => chartsOf(editor).length === 1);
+    expect(chartsOf(editor)[0]!.attrs!.csv).toBe(writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25")));
+    expect(chartsOf(editor)[0]!.attrs!.spec).toMatchObject({ version: 1, x: "Region" });
+
+    const noHash = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "t1", expectedBlocks: { p1: hashes.p1 } });
+    expect(noHash.value.error.code).toBe("expected_blocks_missing");
+    const stale = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "t1", expectedBlocks: { p1: hashes.p1, t1: "stale" } });
+    expect(stale.value.error.code).toBe("version_conflict");
+    const notTable = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "p1", expectedBlocks: { p1: hashes.p1 } });
+    expect(notTable.value.error.code).toBe("not_a_table");
+    const ghost = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "ghost", expectedBlocks: { p1: hashes.p1, ghost: "x" } });
+    expect(ghost.value.error.code).toBe("version_conflict");
+  });
+
+  it("refuses a table cell too long for a chart instead of cutting it", async () => {
+    const { base } = await start();
+    const longCell = { ...salesTable, children: salesTable.children.map((row) => (row.id === "r2" ? { ...row, children: [{ ...cell("a1", "N".repeat(40_000)), attrs: { column: "c1" } }, row.children![1]] } : row)) };
+    await editorWith(base, "d1", [paragraph("p1", "intro"), longCell]);
+    const read = await tool(base, "d1", "read_document", { blockIds: ["p1", "t1"] });
+    const hashes = Object.fromEntries(read.value.blocks.map((block: { id: string; hash: string }) => [block.id, block.hash]));
+    const refused = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "t1", expectedBlocks: { p1: hashes.p1, t1: hashes.t1 } });
+    expect(refused.value.error.code).toBe("cell_too_large");
+  });
+
+  it("lists the chart tools only when the chart block is the one they write", async () => {
+    const ownChart = defineBlock({ type: "chart", spec: { kind: "atom", attrs: { points: { default: 0, validate: (value) => Number.isInteger(value) } } } });
+    const { base } = await start({ blocks: [ownChart] });
+    const names = (await rpc(base, "d1", "tools/list")).json.result.tools.map((entry: { name: string }) => entry.name);
+    expect(names).toContain("patch_document");
+    expect(names).not.toContain("create_chart");
+    expect(names).not.toContain("update_chart");
+  });
+
+  it("updates a chart's data and spec in one step, keeps what is left out, and refuses what does not fit", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [paragraph("p1", "intro")]);
+    const rootHash = (await tool(base, "d1", "read_document", {})).value.rootHash;
+    await tool(base, "d1", "create_chart", { at: { parentId: null, index: 1 }, csv: monthly, spec: { version: 1, type: "column", x: "Month", y: ["Revenue"], title: "First" }, expectedBlocks: { $root: rootHash } });
+    await waitFor(() => chartsOf(editor).length === 1);
+    const id = chartsOf(editor)[0]!.id;
+    const hashOf = async () => (await tool(base, "d1", "read_document", { blockIds: [id] })).value.blocks[0].hash as string;
+
+    const specOnly = await tool(base, "d1", "update_chart", { blockId: id, spec: { version: 1, type: "line", x: "Month", y: ["Revenue"], title: "Second" }, expectedBlocks: { [id]: await hashOf() } });
+    expect(specOnly.isError).toBe(false);
+    await waitFor(() => (chartsOf(editor)[0]!.attrs!.spec as { title?: string }).title === "Second");
+    expect(chartsOf(editor)[0]!.attrs!.csv).toBe(monthlyNormal);
+
+    const dataOnly = await tool(base, "d1", "update_chart", { blockId: id, csv: "Month,Revenue\n2024-04,5\n2024-05,6", expectedBlocks: { [id]: await hashOf() } });
+    expect(dataOnly.isError).toBe(false);
+    await waitFor(() => chartsOf(editor)[0]!.attrs!.csv === writeCsv(readCsv("Month,Revenue\n2024-04,5\n2024-05,6")));
+    expect(chartsOf(editor)[0]!.attrs!.spec).toMatchObject({ type: "line", title: "Second" });
+
+    const both = await tool(base, "d1", "update_chart", { blockId: id, csv: "Day,Visits\nMon,3\nTue,4", spec: { version: 1, type: "bar", x: "Day", y: ["Visits"] }, expectedBlocks: { [id]: await hashOf() } });
+    expect(both.isError).toBe(false);
+    await waitFor(() => (chartsOf(editor)[0]!.attrs!.spec as { x?: string }).x === "Day");
+
+    const before = JSON.stringify(chartsOf(editor)[0]);
+    const misfit = await tool(base, "d1", "update_chart", { blockId: id, csv: "Month,Revenue\n2024-04,5", expectedBlocks: { [id]: await hashOf() } });
+    expect(misfit.isError).toBe(true);
+    expect(misfit.value.error.code).toBe("unknown_column");
+    const nothing = await tool(base, "d1", "update_chart", { blockId: id, expectedBlocks: { [id]: await hashOf() } });
+    expect(nothing.value.error.code).toBe("invalid_request");
+    const stale = await tool(base, "d1", "update_chart", { blockId: id, spec: { version: 1, type: "bar", x: "Day", y: ["Visits"] }, expectedBlocks: { [id]: "stale" } });
+    expect(stale.value.error.code).toBe("version_conflict");
+    const p1Hash = (await tool(base, "d1", "read_document", { blockIds: ["p1"] })).value.blocks[0].hash;
+    const notChart = await tool(base, "d1", "update_chart", { blockId: "p1", csv: "a,b\n1,2", expectedBlocks: { p1: p1Hash } });
+    expect(notChart.value.error.code).toBe("block_not_found");
+    const gone = await tool(base, "d1", "update_chart", { blockId: "ghost", csv: "a,b\n1,2", expectedBlocks: { ghost: "x" } });
+    expect(gone.value.error.code).toBe("version_conflict");
+
+    expect(JSON.stringify(chartsOf(editor)[0])).toBe(before);
+
+    // A spec-only update made on a read from before the CSV changed is a stale read, not a bad spec.
+    const readBefore = await hashOf();
+    const changed = await tool(base, "d1", "update_chart", { blockId: id, csv: "Month,Revenue\n2024-04,5", spec: { version: 1, type: "line", x: "Month", y: ["Revenue"] }, expectedBlocks: { [id]: readBefore } });
+    expect(changed.isError).toBe(false);
+    const late = await tool(base, "d1", "update_chart", { blockId: id, spec: { version: 1, type: "bar", x: "Day", y: ["Visits"] }, expectedBlocks: { [id]: readBefore } });
+    expect(late.value.error.code).toBe("version_conflict");
   });
 });
 

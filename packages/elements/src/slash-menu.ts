@@ -75,9 +75,12 @@ export class MolatSlashMenu extends EditorElement {
   #isComposing = false;
   #prompt!: { popover: PopoverElement; content: HTMLElement; input: HTMLInputElement; error: HTMLElement; file: HTMLElement; status: HTMLElement };
 
-  /** Where image files are uploaded (a backend's `assets`). Without it, Image takes a link only. */
+  /**
+   * Where image files are uploaded (a backend's `assets`). Without it, and without `assets` on the
+   * `<molat-editor>` this menu is pointed at, Image takes a link only. A value set here wins over the editor's.
+   */
   get assets(): ImageUploader | null {
-    return this.#assets;
+    return this.#assets ?? this.#editorElement()?.assets ?? null;
   }
 
   set assets(assets: ImageUploader | null | undefined) {
@@ -85,9 +88,14 @@ export class MolatSlashMenu extends EditorElement {
     this.#updateImageFile();
   }
 
-  /** The id of the document the editor shows, passed to `assets` with each upload. */
+  /** The id of the document the editor shows, passed to `assets` with each upload. Falls back to the `<molat-editor>`'s. */
   get documentId(): string {
-    return this.#documentId;
+    return this.#documentId || this.#editorElement()?.documentId || "";
+  }
+
+  /** The `<molat-editor>` this menu's surface is, or is inside. */
+  #editorElement(): { assets: ImageUploader | null; documentId: string } | null {
+    return (this.surface?.closest?.("molat-editor") as unknown as { assets: ImageUploader | null; documentId: string } | null) ?? null;
   }
 
   set documentId(documentId: string) {
@@ -288,7 +296,7 @@ export class MolatSlashMenu extends EditorElement {
   #updateImageFile(): void {
     const prompt = this.#prompt;
     if (!prompt) return;
-    prompt.file.hidden = !(this.#assets && this.#asking?.value === "image");
+    prompt.file.hidden = !(this.assets && this.#asking?.value === "image");
   }
 
   /** Forgets the upload in flight: its answer is dropped, and the status clears. */
@@ -316,12 +324,12 @@ export class MolatSlashMenu extends EditorElement {
    */
   async #insertFile(file: File, asked: TypedQuery | null, pasted: BlockFollower | null = null): Promise<void> {
     const controller = this.controller;
-    const assets = this.#assets;
+    const assets = this.assets;
     if (!controller || !assets) {
       pasted?.stop();
       return;
     }
-    const documentId = this.#documentId;
+    const documentId = this.documentId;
     const count = ++this.#uploadCount;
     this.#showError(null);
     this.#setUploading(true);
@@ -390,7 +398,7 @@ export class MolatSlashMenu extends EditorElement {
     const data = (event as ClipboardEvent).clipboardData;
     const controller = this.controller;
     const surface = this.#pasteTarget;
-    if (!this.#assets || !controller || !data || !surface || this.#isComposing || isViewComposing(surface)) return;
+    if (!this.assets || !controller || !data || !surface || this.#isComposing || isViewComposing(surface)) return;
     if (isPasteForOtherElement(event, surface)) return;
     const file = [...(data.files ?? [])].find((candidate) => candidate.type.startsWith("image/"));
     // Text on the clipboard with the picture (cells copied from a sheet) pastes as text.

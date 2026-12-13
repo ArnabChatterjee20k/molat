@@ -59,6 +59,7 @@ describe("readConfig", () => {
         },
         cacheSeconds: 86_400,
       },
+      assets: { isEnabled: true, maxBytes: 10 * 1024 * 1024 },
       trustedProxies: 0,
       acceptQueryToken: true,
       reauthorizeIntervalMs: 60_000,
@@ -145,6 +146,13 @@ describe("readConfig", () => {
     expect((readConfig({ ...minimal, MOLAT_MCP: "off" }) as unknown as { mcp?: unknown }).mcp).toEqual({ isEnabled: false });
     expect((readConfig({ ...minimal, MOLAT_MCP: "on" }) as unknown as { mcp?: unknown }).mcp).toEqual({ isEnabled: true });
     expect(() => readConfig({ ...minimal, MOLAT_MCP: "maybe" })).toThrowError(/MOLAT_MCP must be "on" or "off"/);
+  });
+
+  it("turns image uploads off with MOLAT_ASSETS=off, sets their size cap, and refuses other values", () => {
+    expect(readConfig({ ...minimal, MOLAT_ASSETS: "off" }).assets.isEnabled).toBe(false);
+    expect(readConfig({ ...minimal, MOLAT_ASSETS_MAX_BYTES: "2048" }).assets).toEqual({ isEnabled: true, maxBytes: 2048 });
+    expect(() => readConfig({ ...minimal, MOLAT_ASSETS: "maybe" })).toThrowError(/MOLAT_ASSETS must be "on" or "off"/);
+    expect(() => readConfig({ ...minimal, MOLAT_ASSETS_MAX_BYTES: "10" })).toThrowError(/MOLAT_ASSETS_MAX_BYTES/);
   });
 
   it("reads the unfurl limits and trusted proxies, and refuses values that make no sense", () => {
