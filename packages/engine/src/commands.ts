@@ -829,9 +829,22 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
     });
     for (const [containerId, group] of groups) liftOutOf(d, containerId, group, replaced);
   } else {
-    // The nearest container that holds every selected block and is not one of them.
-    let container = parentOf(d, ids[0]!);
-    while (container !== null && !ids.every((id) => id !== container && isWithin(view(d), id, container!))) container = parentOf(d, container);
+    // The nearest container that holds every selected block and is not one of them: rank the first
+    // block's ancestors once, then each block walks up to the nearest of them (blocks × depth).
+    const ranks = new Map<BlockId, number>();
+    const chain: BlockId[] = [];
+    for (let current = parentOf(d, ids[0]!); current !== null; current = parentOf(d, current)) {
+      ranks.set(current, chain.length);
+      chain.push(current);
+    }
+    let rank = 0;
+    for (const id of ids) {
+      let current = parentOf(d, id);
+      while (current !== null && !ranks.has(current)) current = parentOf(d, current);
+      rank = Math.max(rank, current === null ? chain.length : ranks.get(current)!);
+      if (rank === chain.length) break;
+    }
+    let container: BlockId | null = chain[rank] ?? null;
     while (container !== null && !canHold(d, container, type)) container = parentOf(d, container);
     if (!canHold(d, container, type)) return notApplicable(`A ${type} can't go here.`);
     const { start, end } = childRange(d, container, ids);

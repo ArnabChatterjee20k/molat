@@ -220,4 +220,26 @@ describe("toggleContainer (property)", () => {
     offAll(10, 50); // warm-up
     expect(offAll(100, 100)).toBeLessThan(timeBudgetMs());
   }, 60_000);
+
+  it("wraps 10,000 paragraphs deep in nested quotes within the time budget", () => {
+    // A 97-deep quote chain holding the paragraphs, then one unquoted paragraph: Quote is on, so it
+    // climbs from the first block to the top, which once re-checked every block at every level.
+    const deep = (count: number): Doc => {
+      let inner: Block[] = Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: [{ text: "x" }] }));
+      for (let level = 0; level < 97; level++) inner = [{ id: `q${level}`, type: "blockquote", children: inner }];
+      return { blocks: [...inner, { id: "last", type: "paragraph", content: [{ text: "x" }] }] };
+    };
+    const onAll = (count: number) => {
+      const state = createState({ doc: deep(count), selection: { kind: "text", anchor: { blockId: "p0", offset: 0 }, head: { blockId: "last", offset: 1 } } });
+      const start = performance.now();
+      const result = runCommand(state, "toggleContainer", { type: "blockquote" }, user, { time: 1 });
+      const ms = performance.now() - start;
+      // One quote at the top holds the rest of the chain and the last paragraph (the outermost quote merged in).
+      expect(result.ok && result.value.state.doc.blocks.map((block) => block.children?.map((child) => child.id))).toEqual([["q95", "last"]]);
+      return ms;
+    };
+    onAll(500); // warm-up
+    expect(onAll(10_000)).toBeLessThan(timeBudgetMs());
+  }, 60_000);
 });
+
