@@ -29,6 +29,11 @@ export class WaitQueue<Sender> {
     return this.bytes;
   }
 
+  /** The waiting updates' bytes, in arrival order. */
+  updates(): Uint8Array[] {
+    return this.entries.map((entry) => entry.update);
+  }
+
   /** Whether one more update of `byteLength` bytes would pass the count or byte bound. */
   wouldOverflow(byteLength: number): boolean {
     return this.entries.length + 1 > maxWaitingUpdates || this.bytes + byteLength > maxWaitingBytes;

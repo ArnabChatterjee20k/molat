@@ -980,7 +980,9 @@ export class Room {
   private async compact(): Promise<void> {
     try {
       await this.enqueue(async () => {
-        const state = Y.encodeStateAsUpdate(this.doc);
+        // The snapshot replaces the stored rows, the waiting updates' rows among them, so it holds those updates too, as sent
+        // and ahead of their gap; the queue keeps them as well, and the document does not.
+        const state = this.waiting.size === 0 ? Y.encodeStateAsUpdate(this.doc) : Y.mergeUpdates([Y.encodeStateAsUpdate(this.doc), ...this.waiting.updates()]);
         // Compaction encodes the whole document anyway, so the size limit gets an exact measure for free.
         this.measureDocument(state);
         const snapshot = await this.store.compact(this.documentId, state, this.snapshotVersion);
