@@ -8,8 +8,9 @@ we check both. Tracking issue: #93.
 | Part | Role and name | States and relations | Set by |
 | --- | --- | --- | --- |
 | Editing surface (`@molat/view`) | `textbox`, `aria-multiline="true"`; name it with `aria-label` or `aria-labelledby` on the element you mount into | Focusable (`contenteditable`, or `tabindex="0"` with EditContext). The role is taken off again when the view is destroyed. There is no read-only mode yet, so no `aria-readonly` (#280). | `mountView` |
-| `<molat-editor>` text box | Named by `aria-label` or `aria-labelledby` set on `<molat-editor>`; `aria-describedby` is copied too. With no name from the page it is named "Editor". | Kept in step when the attributes change. | `<molat-editor>` |
-| Formatting announcements | `status` region beside the text box (`aria-live="polite"`, `aria-atomic="true"`), visually hidden | See [Announcements](#announcements). | `<molat-editor>` |
+| `<molat-editor>` text box | Named by `aria-label` or `aria-labelledby` set on `<molat-editor>`; `aria-describedby` is copied too. With no name from the page (an empty or blank `aria-label` counts as none) it is named "Editor". | Kept in step when the attributes change. | `<molat-editor>` |
+| Unknown-content notice | `status` paragraph (`.molat-unknown-notice`) below the text box | Says once that the document holds content this editor can't display and keeps unchanged; written only when that changes. | `<molat-editor>` |
+| Formatting announcements | `status` region (`.molat-format-announcements`) after the text box (`aria-live="polite"`, `aria-atomic="true"`), visually hidden | See [Announcements](#announcements). | `<molat-editor>` |
 | `<molat-toolbar>` | `toolbar`, named "Formatting" (or the element's `aria-label`) | One tab stop with roving focus. Mark and list toggles report `aria-pressed`; unavailable buttons report `aria-disabled` and stay reachable. Icons are `aria-hidden`; every icon-only button has an `aria-label`. | ui-sdk `ui-toolbar`, `ui-toggle` |
 | Block type select | `combobox` named "Block type", controlling a `listbox` | Selected option, `aria-expanded`. | ui-sdk `ui-select` |
 | `<molat-bubble-menu>` | `dialog` named "Text formatting", holding a `toolbar` of the same name | Opens without taking focus, so focus stays in the text. | ui-sdk `ui-popover`, `ui-toolbar` |
@@ -29,6 +30,16 @@ or several at once ("Bold off, Italic off"). It speaks only while focus is in th
 - A toolbar button pressed with the pointer is announced, since focus stays in the text.
 - A toolbar toggle pressed with Enter or Space keeps focus, and the screen reader reads its new pressed state
   itself, so the live region stays quiet rather than say it twice.
+
+The comparison is of the marks at the selection before and after a change with the selection unchanged, so
+two more cases are announced too:
+
+- Undo and redo of a toggle: "Bold off" after undoing Mod+B over a range, "Bold on" after redoing it.
+- Mod+B at a caret, then Forward Delete: "Bold off". The bold set for the next typed text is dropped by the
+  edit, and the caret didn't move.
+
+Each says the marks as they now are. The unknown-content notice is a separate status that speaks only when the
+document starts or stops holding unknown content, so a toggle is said once, by this region.
 
 Nothing is announced when the selection moves (the marks there were not toggled), or for changes from
 collaborators or agents. Collaboration announcements (someone joined, someone is editing here) are #278.

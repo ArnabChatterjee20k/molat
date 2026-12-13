@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 // Roles, names and states of the editor and its elements, and the formatting announcements.
 import { createEditor, type Doc, type Editor } from "@molat/engine";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import type { MolatEditor } from "../src/index.ts";
 import { button, cleanup, isPressed, mount, settle } from "./dom.ts";
 import { caret, createFakeController, paragraph, range } from "./fake-controller.ts";
 
-afterEach(cleanup);
+afterEach(async () => {
+  vi.useRealTimers();
+  await cleanup();
+});
 
 const doc: Doc = {
   blocks: [
@@ -24,7 +27,7 @@ function editorElement(attributes = ""): { element: MolatEditor; editor: Editor;
   element.controller = editor;
   document.body.append(holder);
   const surface = element.view!.dom;
-  return { element, editor, surface, region: element.querySelector<HTMLElement>("[role=status]")! };
+  return { element, editor, surface, region: element.querySelector<HTMLElement>(".molat-format-announcements")! };
 }
 
 const select = (editor: Editor, from: number, to: number, blockId = "p1") =>
@@ -51,6 +54,15 @@ describe("<molat-editor>'s text box", () => {
     expect(surface.hasAttribute("aria-label")).toBe(false);
     element.removeAttribute("aria-labelledby");
     expect(surface.getAttribute("aria-label")).toBe("Editor");
+  });
+
+  test("treats an empty or blank aria-label as no name, and keeps the default", () => {
+    const { element, surface } = editorElement(`aria-label=""`);
+    expect(surface.getAttribute("aria-label")).toBe("Editor");
+    element.setAttribute("aria-label", "  ");
+    expect(surface.getAttribute("aria-label")).toBe("Editor");
+    element.setAttribute("aria-label", "Notes");
+    expect(surface.getAttribute("aria-label")).toBe("Notes");
   });
 
   test("goes back to the default name when the page's label is removed", () => {
@@ -84,6 +96,17 @@ describe("formatting announcements", () => {
     expect(region.textContent).toBe("Bold on");
     pressModB();
     expect(region.textContent).toBe("Bold off");
+  });
+
+  test("undo and redo of a toggle say the marks as they now are", () => {
+    const { editor, surface, region } = editorElement();
+    surface.focus();
+    select(editor, 0, 5);
+    editor.run("toggleMark", { type: "bold" });
+    editor.run("undo");
+    expect(region.textContent).toBe("Bold off");
+    editor.run("redo");
+    expect(region.textContent).toBe("Bold on");
   });
 
   test("a toggle at a caret, for the text typed next, is announced too", () => {
@@ -140,6 +163,37 @@ describe("formatting announcements", () => {
     select(editor, 0, 4, "p2");
     editor.run("toggleMark", { type: "code" });
     expect(region.textContent).toBe("Bold off, Code on");
+  });
+
+  test("beside the unknown-content notice, one toggle is said once, by the announcer alone", () => {
+    vi.useFakeTimers();
+    const holder = document.createElement("div");
+    document.body.append(holder);
+    const element = document.createElement("molat-editor");
+    holder.append(element);
+    element.doc = {
+      blocks: [
+        { id: "p1", type: "paragraph", content: [{ text: "Hello world" }] },
+        { id: "c", type: "callout_v9", children: [{ id: "cp", type: "paragraph", content: [{ text: "inside" }] }] },
+      ],
+    } as Doc;
+    const surface = element.view!.dom;
+    const notice = element.querySelector<HTMLElement>(".molat-unknown-notice")!;
+    const region = element.querySelector<HTMLElement>(".molat-format-announcements")!;
+    expect(notice).not.toBe(region);
+    expect(element.querySelectorAll("[role=status]")).toHaveLength(2);
+    vi.advanceTimersByTime(1000);
+    const noticeText = notice.textContent;
+    expect(noticeText).not.toBe("");
+
+    surface.focus();
+    select(element.controller as Editor, 0, 5);
+    surface.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true, bubbles: true, cancelable: true }));
+    vi.advanceTimersByTime(1000);
+    expect(region.textContent).toBe("Bold on");
+    // The notice is written only when it changes, so the same event doesn't make it speak again.
+    expect(notice.textContent).toBe(noticeText);
+    expect(notice.textContent).not.toContain("Bold");
   });
 
   test("an agent's formatting isn't announced as the person's own", () => {

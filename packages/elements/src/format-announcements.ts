@@ -6,7 +6,7 @@ import { markControls } from "./formatting.ts";
 /** The polite, visually hidden region the editor's announcements are read from. */
 export function createAnnouncementRegion(owner: Document): HTMLElement {
   const region = owner.createElement("div");
-  region.className = "molat-visually-hidden";
+  region.className = "molat-format-announcements molat-visually-hidden";
   region.setAttribute("role", "status");
   region.setAttribute("aria-live", "polite");
   region.setAttribute("aria-atomic", "true");
