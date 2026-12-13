@@ -150,10 +150,38 @@ describe("toMarkdown with suggestions and comment anchors", () => {
     expect(toMarkdown(reviewed(), { suggestions: "markup", commentAnchors: true })).toContain(`"thread":"t1"`);
   });
 
+  test("plain export defaults to the original text and no anchors", () => {
+    expect(toMarkdown(reviewed())).toBe(toMarkdown(reviewed(), { suggestions: "original", commentAnchors: false }));
+    expect(toMarkdown(reviewed(), { ids: false })).toBe("a oldc\n");
+  });
+
+  test("with ids the defaults are markup and anchors; explicit options win", () => {
+    const d = reviewed();
+    expect(toMarkdown(d, { ids: true })).toBe(toMarkdown(d, { ids: true, suggestions: "markup", commentAnchors: true }));
+    const md = toMarkdown(d, { ids: true });
+    for (const name of ["insertion", "deletion", "comment"]) expect(md).toContain(`data-mark="${name}"`);
+    expect(toMarkdown(d, { ids: true, suggestions: "original" })).not.toContain("insertion");
+    expect(toMarkdown(d, { ids: true, suggestions: "accepted" })).not.toContain("deletion");
+    expect(toMarkdown(d, { ids: true, commentAnchors: false })).not.toContain(`data-mark="comment"`);
+  });
+
+  test("toMarkdown with ids reads back exactly with keepReviewMarks", () => {
+    const d = reviewed();
+    expect(unwrap(fromMarkdown(toMarkdown(d, { ids: true }), schema, { keepReviewMarks: true }))).toEqual(d);
+  });
+
   test("a code block with a suggestion is a plain code block unless markup is asked", () => {
     const d = doc({ id: "c1", type: "code_block", content: [{ text: "let a;\n" }, { text: "let b;", marks: [insertion("s1")] }] });
     expect(toMarkdown(d)).toBe("```\nlet a;\n\n```\n");
     expect(toMarkdown(d, { suggestions: "accepted" })).toBe("```\nlet a;\nlet b;\n```\n");
+  });
+});
+
+describe("the drop matches mark names in any schema", () => {
+  test("a custom schema's own comment mark is dropped by default", () => {
+    const custom: SchemaSpec = { ...baseSchema, marks: { ...baseSchema.marks, comment: { attrs: { id: {} } } } };
+    const html = `<p>a <span data-mark="comment" data-attrs='{"id":"x"}'>b</span></p>`;
+    expect(reviewMarksIn(unwrap(fromHTML(html, custom, { createId: countingIds() })))).toEqual([]);
   });
 });
 

@@ -14,7 +14,8 @@ Buy these **today**: <!-- b:p1 -->
 ```
 
 `toMarkdown(doc, { ids: true })` writes this; `fromMarkdown(text, schema)` reads it back (as a `Result`) to the same
-document, ids included. Without `ids`, the output is plain Markdown.
+document, ids included, when the document's comments and suggestions are read with `keepReviewMarks` (§9).
+Without `ids`, the output is plain Markdown.
 
 ## 1. Block ids
 
@@ -269,7 +270,9 @@ escaped too, so such a link reads as text. Molat's writer escapes literal `<` it
 The engine's default schema has three review marks: `comment` `{ thread }`, `insertion` and
 `deletion` `{ suggestion, author }`. Input can come from anyone, so **readers drop them by
 default**: `fromHTML` and `fromMarkdown` keep the text and remove the marks. An insertion's text stays
-as plain text, and so does a deletion's, so nothing is lost. This holds for every syntax that can
+as plain text, and so does a deletion's, so nothing is lost. By default, then, a reviewed passage
+reads back with the old and the new text side by side (`a newoldc`). The drop matches the three mark
+names in any schema, so a custom schema's own `comment` mark is dropped too unless the caller opts in. This holds for every syntax that can
 carry a mark (`<span data-mark>`, `data-attrs`, `<ins data-suggestion>`, `<del data-suggestion>`,
 `<span data-comment>`), also inside blocks of an unknown type.
 
@@ -290,6 +293,9 @@ underline and strike. `toMarkdown(doc, options)` takes:
 | `commentAnchors` | `false` (default) | the commented text is written plain |
 | | `true` | anchors are written with their thread id (`<span data-mark="comment" data-attrs='{"thread":"t1"}'>`) |
 
-A document with suggestions or comments reads back exactly from `toMarkdown(doc, { ids: true,
-suggestions: "markup", commentAnchors: true })` with `fromMarkdown(text, schema, { keepReviewMarks: true })`.
+Defaults depend on `ids`. Without it (plain export), `suggestions` is `"original"` and `commentAnchors`
+is `false`. With `ids: true` (Molat Markdown, the agent format), `suggestions` is `"markup"` and
+`commentAnchors` is `true`, so a document with suggestions or comments reads back exactly from
+`toMarkdown(doc, { ids: true })` with `fromMarkdown(text, schema, { keepReviewMarks: true })`. Options
+passed explicitly win over these defaults.
 A CriticMarkup-style syntax (`{++ ++}`, `{-- --}`) for these marks is not defined yet.
