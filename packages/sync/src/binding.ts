@@ -30,7 +30,7 @@ import {
   type TextPlace,
 } from "./layout.ts";
 import { keyBetween, keysBetween } from "./order-key.ts";
-import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
+import { comesBefore, createPlacer, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 
 export interface BindingOptions {
@@ -268,8 +268,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Initial state ------------------------------------------------------------------------
 
   for (const id of entries.keys()) readStored(id);
+  const initialPlacer = createPlacer(positionOf);
   for (const id of positions.keys()) {
-    const placement = placementOf(id, positionOf);
+    const placement = initialPlacer.placementOf(id);
     if (!placement.isShown) continue;
     const sibling = { id, order: positions.get(id)!.order };
     siblingsOf(placement.parent).push(sibling);
@@ -853,17 +854,35 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
     // 4. Placement. Which blocks may now sit somewhere else: changed ones, anything near a cycle,
     // and the stored children of every block that appears or disappears.
+    // Stored positions and the shown tree do not change in this loop, so levels are worked out
+    // once per block from its parent's (see createPlacer).
     const next = new Map<BlockId, Placement>();
     const queue = [...structural, ...hoisted];
+    const placer = createPlacer(positionOf);
+    const shownLevels = new Map<BlockId, number>();
+    const shownLevelBefore = (id: BlockId): number => {
+      const chain: BlockId[] = [];
+      let level = 0;
+      for (let current: BlockId | null = id; current !== null && chain.length <= MAX_BLOCK_DEPTH; current = shownParent.get(current) ?? null) {
+        const found = shownLevels.get(current);
+        if (found !== undefined) {
+          level = found;
+          break;
+        }
+        chain.push(current);
+      }
+      for (let i = chain.length - 1; i >= 0; i--) shownLevels.set(chain[i]!, ++level);
+      return shownLevels.get(id)!;
+    };
     while (queue.length > 0) {
       const id = queue.pop()!;
       if (next.has(id)) continue;
-      const placement = placementOf(id, positionOf);
+      const placement = placer.placementOf(id);
       next.set(id, placement);
-      for (const member of cycleAbove(id, positionOf)) if (!next.has(member)) queue.push(member);
+      if (placer.reachesCycle(id)) for (const member of cycleAbove(id, positionOf)) if (!next.has(member)) queue.push(member);
       // A block that appears, disappears or changes level moves its stored children's level too,
       // which can take them past MAX_BLOCK_DEPTH or back.
-      if (shownParent.has(id) !== placement.isShown || (placement.isShown && placement.level !== shownLevelOf(id))) {
+      if (shownParent.has(id) !== placement.isShown || (placement.isShown && placement.level !== shownLevelBefore(id))) {
         for (const child of storedChildren.get(id) ?? []) if (!next.has(child)) queue.push(child);
       }
     }
