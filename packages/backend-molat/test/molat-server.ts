@@ -8,7 +8,7 @@ export interface TestServerOptions {
   /** Default: a store in memory. */
   store?: DocumentStore;
   maxMessageBytes?: number;
-  /** How long the server keeps updates in memory before writing them. Default 1000 ms, so a crash loses them. */
+  /** How long the server keeps updates in memory before writing them. Default 1000 ms. */
   flushIntervalMs?: number;
   compactAfterUpdates?: number;
 }

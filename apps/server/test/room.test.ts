@@ -149,7 +149,8 @@ describe("Room", () => {
     room.receive(editor, stepOneMessage());
     room.receive(editor, stepOneMessage());
     room.receive(reader, stepOneMessage());
-    expect(received(reader).filter((type) => type === "sync 1")).toHaveLength(1);
+    // The reader's request waits only for the room's next encode.
+    await waitFor(() => received(reader).filter((type) => type === "sync 1").length === 1);
     expect(received(editor, joined)).toEqual([]);
     await tick();
     expect(writes).toHaveLength(1);
@@ -684,6 +685,8 @@ describe("Room", () => {
       local.getText("body").insert(local.getText("body").length, "x");
       room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
       room.receive(editor, stepOne());
+      // The reply waits for the edit to be stored.
+      await room.flush();
     }
     await settle();
     expect(metrics.syncReplyEncodes - encodes).toBe(1);

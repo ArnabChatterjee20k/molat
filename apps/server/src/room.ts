@@ -543,23 +543,24 @@ export class Room {
     // sends such a vector on connect, before it has uploaded anything, so it is never closed for it.
     // A malformed vector throws here, before it reaches the encode timer, and the connection is refused as malformed.
     stateVector = limitStateVector(stateVector, this.doc.store.clients.size + stateVectorSlack);
+    // Read here, before the request is held or replaces another, so a malformed vector is refused at once.
+    const target = Y.decodeStateVector(stateVector);
     const progress = this.progress.get(peer);
     // A step 2 tells the client its edits are saved, so a request from a peer with updates still unsaved (or one
     // already held, which this one replaces) waits for the store, with everything it replaced; the whole reply is
     // sent then, logged updates first and the step 2 last. A peer with nothing unsaved (a new or read-only client) is answered at once.
     if (progress && (progress.held || progress.lastSeq > this.savedSeq)) return this.hold(peer, progress, stateVector);
-    this.answerStepOne(peer, stateVector, this.waiters.get(peer));
+    this.answerStepOne(peer, stateVector, this.waiters.get(peer), target);
   }
 
   /** Answers a request, or queues it for the next encode. `waiting` is the peer's queued earlier request, which this one replaces. */
-  private answerStepOne(peer: Peer, stateVector: Uint8Array, waiting: SyncWaiter | undefined): void {
+  private answerStepOne(peer: Peer, stateVector: Uint8Array, waiting: SyncWaiter | undefined, target = Y.decodeStateVector(stateVector)): void {
     if (waiting) {
       // The client needs only the answer to its latest request; the one it replaces gets an empty reply, sent first.
       waiting.stateVector = stateVector.slice();
       waiting.replaced += 1;
       return;
     }
-    const target = Y.decodeStateVector(stateVector);
     const want = this.wantOf(target);
     if (this.isKept(want)) return void this.answer(peer, want, target);
     this.waiters.set(peer, { peer, stateVector: stateVector.slice(), replaced: 0 });
