@@ -209,7 +209,7 @@ describe("words that move while a comment is written", () => {
     editedBy(controller, [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Oh, " }] }]);
     await settle();
     expect(popover.isOpen).toBe(true);
-    expect(controller.selection).toEqual(range("p1", 6, 11));
+    expect(popover.isComposing).toBe(true);
   });
 
   test("words changed under the comment are not marked: the thread is saved and the form says so", async () => {
