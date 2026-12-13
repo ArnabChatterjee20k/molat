@@ -19,6 +19,8 @@ import {
   readShallowBlock,
   readTextPlace,
   readTypeAndAttrs,
+  readAttrs,
+  hasStoredType,
   missingTypesFor,
   sameMarks,
   segmentInlines,
@@ -130,6 +132,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const positions = new Map<BlockId, StoredPosition>();
   const storedChildren = new Map<BlockId | null, Set<BlockId>>();
   const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
+  // Blocks whose entry has had no type since the binding first saw them: their type is inferred.
+  const inferredTypes = new Set<BlockId>();
   // Where each stored text block's entry says its content is.
   const places = new Map<BlockId, TextPlace>();
   // Every shared text as segments. Local edits update them as they write; remote ones from Yjs events.
@@ -173,6 +177,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (position === undefined) {
       positions.delete(id);
       typesAndAttrs.delete(id);
+      inferredTypes.delete(id);
       places.delete(id);
       return;
     }
@@ -194,9 +199,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const place = entry.has(field.boundary) || !places.has(id) ? readTextPlace(entry) : places.get(id);
     if (place !== undefined && readKind(entry) === "text") places.set(id, place);
     else places.delete(id);
-    // Type and attrs come from the stored state alone (a missing type reads as its kind's
-    // missing type, see MissingTypes), so the editor, readDoc and late joiners agree.
-    typesAndAttrs.set(id, readTypeAndAttrs(entry, missingTypes));
+    // A shown block keeps its last type while a peer's new one waits (see above). Only a block
+    // whose type was never seen gets an inferred one (see MissingTypes), re-inferred on every read.
+    const typed = typesAndAttrs.get(id);
+    if (hasStoredType(entry)) {
+      inferredTypes.delete(id);
+      typesAndAttrs.set(id, { type: entry.get(field.type) as string, attrs: entry.has(field.attrs) || typed === undefined ? readAttrs(entry) : typed.attrs });
+    } else if (typed === undefined || inferredTypes.has(id)) {
+      inferredTypes.add(id);
+      typesAndAttrs.set(id, readTypeAndAttrs(id, entries, missingTypes));
+    }
   };
 
   /** Type and attrs of a shown block, as the editor's Doc has them. */
@@ -426,6 +438,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     entries.set(block.id, createEntry(block, parent, order, textPlace));
     setStored(block.id, { parent, order });
     typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
+    inferredTypes.delete(block.id);
     if (textPlace !== undefined) places.set(block.id, textPlace);
     place(block.id, parent, order);
     const children = block.children ?? [];
@@ -599,7 +612,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const current = typeAndAttrsOf(op.blockId);
         const type = op.blockType ?? current.type;
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
-        writeTypeAndAttrs(entry, type, attrs);
+        if (op.blockType === undefined && !hasStoredType(entry)) {
+          // The type is only inferred (a peer's type is waiting, or was deleted): write the attrs
+          // alone, so a type nobody chose cannot win over the waiting one.
+          entry.set(field.attrs, { ...(attrs ?? {}) });
+        } else {
+          writeTypeAndAttrs(entry, type, attrs);
+          inferredTypes.delete(op.blockId);
+        }
         typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
         return;
       }
@@ -834,10 +854,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     for (const list of newChildren.values()) list.sort(sortSiblings);
     const snapshot = (id: BlockId): Block => {
-      const { type, attrs } = typeAndAttrsOf(id);
-      // Type and attrs as readStored read them (a missing type reads as its kind's missing type).
-      const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding), missingTypes);
-      const block: Block = { ...shallow, type, ...attrsField(attrs) };
+      // Type and attrs as readStored keeps them: the last seen while a new one waits, or inferred.
+      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding), typeAndAttrsOf(id));
       if (block.children === undefined) return block;
       const children = (newChildren.get(id) ?? []).map((child) => {
         place(child.id, id, child.order);

@@ -148,14 +148,21 @@ gets `set_block` plus a full text replace for that block.
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
-  the last value it saw until the new one arrives. A block's type and attrs are the exception:
-  they are always read from the stored state. An entry with no type (the old one deleted, the
-  new one still waiting, or deleted for good by a broken peer) reads as the schema's default
-  block type for a text block, or the schema's first container or atom type, with no attrs, in
-  the binding and in `readDoc` alike. So every reader shows the same valid block, its content
-  stays where it is, and a local split of it copies a valid type.
+  the last value it saw until the new one arrives, type and attrs included. A block it has never
+  seen a type for (it arrived with its type already deleted, or a reader loads such an entry)
+  gets an inferred type, in the binding and in `readDoc` alike: the first type of its kind that
+  its stored parent allows (`topLevel` at the top level), or else the schema's `defaultBlock`
+  for a text block and its first container or atom type, with no attrs. So the block shows with
+  a type that fits where it is, its content stays where it is, and a local split of it copies
+  that type. A local attrs-only `set_block` on such a block writes only the attrs, so the
+  inferred type is never stored over the peer's waiting one.
 
 ## Known limits of this layout
+
+- An entry whose type a broken peer deleted for good keeps the same place in the tree everywhere,
+  but its type can differ: a binding that saw its type keeps showing that one, while `readDoc`
+  and replicas that join later show the inferred type. Honest writes always store a type, so
+  once every update has arrived this cannot happen without such a peer.
 
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
   other from elsewhere in the document) copies the text, so text typed into the merged block at the same time is

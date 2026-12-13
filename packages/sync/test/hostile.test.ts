@@ -291,7 +291,7 @@ describe("a block entry without a type", () => {
     expect(checked.ok ? "valid" : checked.error.message).toBe("valid");
   });
 
-  it("a type deleted from a shown block: the editor, readDoc and a replica joining later agree", () => {
+  it("a type deleted from a shown block: the editor, readDoc and a replica joining later keep it and its content in the same tree", () => {
     const { net, a, b } = pair([quote("q", [p("c", "kid")]), p("y", "other")]);
     tamper(net, b, (ydoc) => blocksOf(ydoc).get("q")!.delete(field.type));
     const late = net.add("late", 3);

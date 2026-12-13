@@ -1,6 +1,6 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, markEncodingFor, missingTypesFor, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
+import { blocksOf, markEncodingFor, missingTypesFor, readTypeAndAttrs, readKind, readOrder, readParent, readShallowBlock, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, placementOf, type StoredPosition } from "./placement.ts";
 import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
 
@@ -44,7 +44,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     const siblings = childrenOf.get(parent) ?? [];
     siblings.sort((a, b) => (comesBefore(a, b, rankOf) ? -1 : comesBefore(b, a, rankOf) ? 1 : 0));
     return siblings.map(({ id }) => {
-      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding), missingTypes);
+      const block = readShallowBlock(id, entries.get(id)!, segmentInlines(segments.get(id)?.segment, encoding), readTypeAndAttrs(id, entries, missingTypes));
       return block.children !== undefined ? { ...block, children: build(id) } : block;
     });
   };
