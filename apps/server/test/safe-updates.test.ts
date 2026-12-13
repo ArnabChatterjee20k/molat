@@ -559,7 +559,7 @@ describe("peer updates that depend on state the room lacks", () => {
     await room.close();
   });
 
-  it("an update that makes Yjs throw closes only that connection with a retry-later code; the room goes on", async () => {
+  it("an update that makes Yjs throw stops the room: every connection is closed with a retry-later code and the room is dropped", async () => {
     const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const alice = fakePeer();
     const bob = fakePeer("edit", "bob");
@@ -575,13 +575,8 @@ describe("peer updates that depend on state the room lacks", () => {
     doc.getText("t").insert(0, "hi");
     room.receive(alice, syncMessage(Y.encodeStateAsUpdate(doc)));
     expect(alice.closedWith).toEqual({ code: 4510, reason: "update failed" });
-    expect(bob.closedWith).toBeNull();
-    expect(room.peerCount).toBe(1);
-    const other = new Y.Doc();
-    other.getText("u").insert(0, "ok");
-    room.receive(bob, syncMessage(Y.encodeStateAsUpdate(other)));
-    expect(bob.closedWith).toBeNull();
-    expect(room.doc.getText("u").toString()).toBe("ok");
+    expect(bob.closedWith).toEqual({ code: 4510, reason: "update failed" });
+    expect(room.peerCount).toBe(0);
     await room.close();
   });
 });
