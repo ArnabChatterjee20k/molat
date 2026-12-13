@@ -263,3 +263,33 @@ means scanning to the end of the paragraph for each one. When a run of lines hol
 `<`, the reader escapes those openers first, which reads the same and takes linear time. A `<` that
 may start a `<…>` link destination is left alone up to 8 times per paragraph; past that it is
 escaped too, so such a link reads as text. Molat's writer escapes literal `<` itself.
+
+## 9. Comments and suggestions
+
+The engine's default schema has three review marks: `comment` `{ thread }`, `insertion` and
+`deletion` `{ suggestion, author }`. Input can come from anyone, so **readers drop them by
+default**: `fromHTML` and `fromMarkdown` keep the text and remove the marks. An insertion's text stays
+as plain text, and so does a deletion's, so nothing is lost. This holds for every syntax that can
+carry a mark (`<span data-mark>`, `data-attrs`, `<ins data-suggestion>`, `<del data-suggestion>`,
+`<span data-comment>`), also inside blocks of an unknown type.
+
+Pass `{ keepReviewMarks: true }` to read back what our own writer wrote. Even then, a mark whose
+thread id or suggestion id is not 1-64 of `A-Z a-z 0-9 _ -`, or whose author is not an `Actor`
+(`kind` user, agent or system; `id`, `model`, `runId` 1-256 characters; no other keys), is dropped
+with its text kept.
+
+**Writing.** `toHTML` is lossless: `<ins data-suggestion="s1" data-author='{"kind":"user","id":"ann"}'>`,
+`<del …>` and `<span data-comment="t1">`. A plain `<ins>` or `<del>` (no `data-suggestion`) is still
+underline and strike. `toMarkdown(doc, options)` takes:
+
+| option | values | meaning |
+|---|---|---|
+| `suggestions` | `"original"` (default) | pending suggestions are not part of the document: insertions are left out, deletions stay as plain text |
+| | `"accepted"` | as if every suggestion were accepted: insertions are plain text, deletions are left out |
+| | `"markup"` | both texts stay, with their marks, ids and authors (`<span data-mark="insertion" data-attrs='…'>`, §4) |
+| `commentAnchors` | `false` (default) | the commented text is written plain |
+| | `true` | anchors are written with their thread id (`<span data-mark="comment" data-attrs='{"thread":"t1"}'>`) |
+
+A document with suggestions or comments reads back exactly from `toMarkdown(doc, { ids: true,
+suggestions: "markup", commentAnchors: true })` with `fromMarkdown(text, schema, { keepReviewMarks: true })`.
+A CriticMarkup-style syntax (`{++ ++}`, `{-- --}`) for these marks is not defined yet.
