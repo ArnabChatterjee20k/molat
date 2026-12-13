@@ -26,8 +26,18 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  *   block the local editor accepts shows on every replica, and a peer can store chains of any
  *   length without making the shown tree deeper. A block below a cycle member is one level
  *   below that member, however long the cycle is.
+ * - A block that has stored children, none of which is shown, is not shown either, and so on up
+ *   the chain. The usual cause is a container at MAX_BLOCK_DEPTH whose children all sit past the
+ *   limit: the editor's schema refuses a container with no children, so the container goes
+ *   with them and every replica (and `readDoc`) agrees on one tree the editor accepts. It shows
+ *   again as soon as one of its children does. A block with no stored child is not
+ *   affected, and a cycle's smallest block (shown at the top level, so not its stored parent's
+ *   child) does not count as a child of that parent.
  * - Otherwise a block is shown under its stored parent.
  */
+
+/** The ids of the blocks stored with `id` as their parent (any order). */
+export type ChildrenLookup = (id: BlockId) => Iterable<BlockId>;
 
 /** Places many blocks against one unchanging stored state (see the rules above). */
 export interface Placer {
@@ -43,9 +53,10 @@ export interface Placer {
 /**
  * Works each block out once, from its parent's result, so placing n blocks takes O(n) steps
  * however long the chains and cycles are. The stored positions must not change while the placer
- * is in use; make a new one for each batch.
+ * is in use; make a new one for each batch. Without `storedChildrenOf`, the rule about blocks left
+ * without shown children is not applied.
  */
-export function createPlacer(positionOf: PositionLookup): Placer {
+export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup): Placer {
   interface Resolved {
     readonly level: number;
     readonly isInCycle: boolean;
@@ -98,12 +109,36 @@ export function createPlacer(positionOf: PositionLookup): Placer {
     }
     return known.get(id) ?? missing;
   };
+  // Whether a block with stored children has none shown. Recursion only goes down through blocks
+  // within MAX_BLOCK_DEPTH, each one level below the last, so it is at most that deep; each block
+  // is worked out once and looks at each of its children once.
+  const emptied = new Map<BlockId, boolean>();
+  const isLeftWithoutShownChildren = (id: BlockId): boolean => {
+    if (storedChildrenOf === undefined) return false;
+    const known = emptied.get(id);
+    if (known !== undefined) return known;
+    let hasChild = false;
+    let hasShownChild = false;
+    for (const child of storedChildrenOf(id)) {
+      if (positionOf(child) === undefined) continue;
+      const resolved = resolve(child);
+      if (resolved.isInCycle && resolved.level === 1) continue;
+      hasChild = true;
+      if (resolved.level <= MAX_BLOCK_DEPTH && !isLeftWithoutShownChildren(child)) {
+        hasShownChild = true;
+        break;
+      }
+    }
+    const result = hasChild && !hasShownChild;
+    emptied.set(id, result);
+    return result;
+  };
   return {
     placementOf(id) {
       const position = positionOf(id);
       if (position === undefined) return { isShown: false };
       const { level, isInCycle } = resolve(id);
-      if (level > MAX_BLOCK_DEPTH) return { isShown: false };
+      if (level > MAX_BLOCK_DEPTH || isLeftWithoutShownChildren(id)) return { isShown: false };
       return { isShown: true, parent: isInCycle && level === 1 ? null : position.parent, level };
     },
     cycleOf: (id) => resolve(id).cycle,

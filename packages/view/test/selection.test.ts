@@ -2,7 +2,7 @@
 import type { Doc, Point, Selection } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
-import { FakeController, paragraphs } from "./fake-controller.ts";
+import { createTestEditor, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;
 afterEach(() => {
@@ -14,8 +14,9 @@ afterEach(() => {
 function mount(doc: Doc) {
   const el = document.createElement("div");
   document.body.append(el);
-  const controller = new FakeController(doc);
+  const controller = createTestEditor(doc);
   view = mountView(el, controller, { input: "contenteditable" });
+  controller.view = view;
   return { el, controller, view };
 }
 
@@ -27,14 +28,14 @@ const doc: Doc = {
       content: [
         { text: "ab" },
         { text: "cd", marks: [{ type: "bold" }] },
-        { type: "mention", attrs: { label: "x" } },
-        { type: "mention", attrs: { label: "y" } },
+        { type: "mention", attrs: { id: "x", label: "x" } },
+        { type: "mention", attrs: { id: "y", label: "y" } },
         { text: "ef", marks: [{ type: "italic" }, { type: "bold" }] },
         { type: "hard_break" },
       ],
     },
     { id: "empty", type: "paragraph", content: [] },
-    { id: "atomstart", type: "paragraph", content: [{ type: "mention", attrs: { label: "z" } }] },
+    { id: "atomstart", type: "paragraph", content: [{ type: "mention", attrs: { id: "z", label: "z" } }] },
     { id: "hr", type: "horizontal_rule" },
     {
       id: "q",
@@ -121,7 +122,15 @@ describe("selection mapping", () => {
       { kind: "text", anchor: { blockId: "qp", offset: 2 }, head: { blockId: "p", offset: 1 } },
       { kind: "text", anchor: { blockId: "empty", offset: 0 }, head: { blockId: "empty", offset: 0 } },
     ] satisfies Selection[]) {
-      controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: selection });
+      // happy-dom fires selectionchange from inside setBaseAndExtent, before it records the range's
+      // direction, so the view would read a backward selection back as a forward one. Browsers fire it later.
+      const dispatch = document.dispatchEvent.bind(document);
+      document.dispatchEvent = (event) => event.type === "selectionchange" || dispatch(event);
+      try {
+        controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: selection });
+      } finally {
+        document.dispatchEvent = dispatch;
+      }
       expect(view.selectionFromDOM()).toEqual(selection);
     }
   });

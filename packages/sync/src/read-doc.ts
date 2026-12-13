@@ -30,7 +30,16 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
     return found === undefined ? undefined : { text: found.text, ordinal: texts.get(found.text)!.ordinal(found.segment) };
   };
 
-  const placer = createPlacer((other) => positions.get(other));
+  const storedChildren = new Map<BlockId | null, BlockId[]>();
+  for (const [id, position] of positions) {
+    const siblings = storedChildren.get(position.parent);
+    if (siblings === undefined) storedChildren.set(position.parent, [id]);
+    else siblings.push(id);
+  }
+  const placer = createPlacer(
+    (other) => positions.get(other),
+    (parent) => storedChildren.get(parent) ?? [],
+  );
   const sortKeys = new Map<BlockId, string>();
   for (const [key, text] of texts) {
     const shown: TextBlockPosition[] = [];

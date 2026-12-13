@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
-import { FakeController, paragraphs } from "./fake-controller.ts";
+import { createTestEditor, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;
 afterEach(() => {
@@ -13,7 +13,7 @@ afterEach(() => {
 function mount() {
   const el = document.createElement("div");
   document.body.append(el);
-  view = mountView(el, new FakeController(paragraphs("hello")), { input: "contenteditable" });
+  view = mountView(el, createTestEditor(paragraphs("hello")), { input: "contenteditable" });
   return el;
 }
 
