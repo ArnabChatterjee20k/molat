@@ -20,6 +20,7 @@ import { markOfElement, readJsonObject, readTag } from "../tags.ts";
 import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
+import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
@@ -209,9 +210,12 @@ class MarkdownReader {
         const info = [node.lang, node.meta].filter(Boolean).join(" ");
         const idMatch = /<!--[\s\S]*?-->/.exec(info);
         const language = info.replace(/<!--[\s\S]*?-->/, "").trim().split(/\s+/)[0];
+        const idPath = idMatch ? readIdComment(idMatch[0]) : null;
+        // A chart fence is a chart block when the schema has the type and the fence holds a chart; otherwise it is code.
+        const chart = language === chartFenceLanguage && own(this.schema?.blocks, "chart")?.kind === "atom" ? readChartFence(node.value) : null;
+        if (chart) return [{ type: "chart", attrs: chart, ...(idPath ? { idPath } : {}) }];
         const draft: Draft = { type: "code_block", content: node.value ? [{ text: node.value }] : [] };
         if (language) draft.attrs = { language };
-        const idPath = idMatch ? readIdComment(idMatch[0]) : null;
         if (idPath) draft.idPath = idPath;
         return [draft];
       }

@@ -389,7 +389,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
     },
     {
       name: "replace_text",
-      description: "Replaces the range [from, to) of one text block (default: all of it) with text, or with content to give marks and atoms. Text takes the marks of the first replaced character.",
+      description: "Replaces the range [from, to) of one text block (default: all of it) with text, or with content to give marks and atoms. Text takes the marks of the first replaced character, except suggestion marks (insertion, deletion).",
       access: "edit",
       inputSchema: {
         type: "object",

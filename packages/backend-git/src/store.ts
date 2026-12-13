@@ -53,6 +53,12 @@ export interface GitDocumentStoreOptions {
    * so those marks are dropped (the text stays), and a document with pending suggestions loses them on its next save.
    */
   readonly keepReviewMarks?: boolean;
+  /**
+   * Called when a save's commit is made but the user's own index could not be updated to match (the file then shows as a
+   * staged change, and committing it by hand would put the old content back). The save still succeeds: the commit is on
+   * the branch and is not rolled back. Default: a warning on `console.warn`.
+   */
+  readonly onIndexNotUpdated?: (error: BackendError) => void;
 }
 
 /** One commit that touched a document. */
@@ -192,8 +198,16 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     return workspaceOpening;
   };
 
-  const git = (cwd: string, args: readonly string[], environment?: Record<string, string>, input?: Uint8Array): Promise<Buffer> =>
-    runGit(args, { cwd, gitPath, timeoutMs: limits.gitTimeoutMs, maxOutputBytes: maxGitOutputBytes, ...(environment ? { environment } : {}), ...(input ? { input } : {}) });
+  const git = (cwd: string, args: readonly string[], environment?: Record<string, string>, input?: Uint8Array, config?: readonly string[]): Promise<Buffer> =>
+    runGit(args, {
+      cwd,
+      gitPath,
+      timeoutMs: limits.gitTimeoutMs,
+      maxOutputBytes: maxGitOutputBytes,
+      ...(environment ? { environment } : {}),
+      ...(input ? { input } : {}),
+      ...(config ? { config } : {}),
+    });
 
   // `check-ignore` refuses --literal-pathspecs. A document path never starts with ":" (ids can't hold a colon), so it can't be read as pathspec magic.
   const checkIgnore = (cwd: string, path: string): Promise<Buffer> =>
@@ -384,17 +398,19 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     const entry = `100644,${blob},${opened.prefix}${location.relative}`;
     const temporaryIndex = join(gitDirectory, `molat-index-${randomBytes(6).toString("hex")}`);
     const indexEnvironment = { GIT_INDEX_FILE: temporaryIndex };
+    // A split index would leave a `sharedindex.*` file in the git directory that nothing cleans up.
+    const noSplitIndex = ["core.splitIndex=false"];
     try {
       let parent: string | undefined;
       try {
         parent = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).toString("utf8").trim();
-        await git(root, ["read-tree", parent], indexEnvironment);
+        await git(root, ["read-tree", parent], indexEnvironment, undefined, noSplitIndex);
       } catch (error) {
         // A repository with no commits yet has no HEAD to start from.
         if (!(error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1 && parent === undefined)) throw error;
       }
-      await git(root, ["update-index", "--add", "--cacheinfo", entry], indexEnvironment);
-      const tree = (await git(root, ["write-tree"], indexEnvironment)).toString("utf8").trim();
+      await git(root, ["update-index", "--add", "--cacheinfo", entry], indexEnvironment, undefined, noSplitIndex);
+      const tree = (await git(root, ["write-tree"], indexEnvironment, undefined, noSplitIndex)).toString("utf8").trim();
       if (parent !== undefined) {
         const parentTree = (await git(root, ["rev-parse", `${parent}^{tree}`])).toString("utf8").trim();
         if (tree === parentTree) {
@@ -413,14 +429,15 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
   }
 
   /**
-   * Environment settings (`GIT_CONFIG_*`) that turn every configured clean, smudge and process filter into nothing.
+   * Environment settings (`GIT_CONFIG_*`) that turn every configured clean, smudge and process filter into nothing,
+   * and every `required` flag off (a required filter that can't run makes git fail instead of skipping it).
    * Writing the user's index can re-read recently written files through those filters (Git's check for entries as
    * new as the index itself), and a save must never run one.
    */
   async function inertFilters(root: string): Promise<Record<string, string>> {
     let listing: string;
     try {
-      listing = (await git(root, ["config", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process)$"])).toString("utf8");
+      listing = (await git(root, ["config", "--name-only", "--get-regexp", "^filter\\..+\\.(clean|smudge|process|required)$"])).toString("utf8");
     } catch (error) {
       if (error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1) return {};
       throw error;
@@ -429,17 +446,26 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     const environment: Record<string, string> = { GIT_CONFIG_COUNT: String(keys.length) };
     keys.forEach((key, index) => {
       environment[`GIT_CONFIG_KEY_${index}`] = key;
-      environment[`GIT_CONFIG_VALUE_${index}`] = "";
+      environment[`GIT_CONFIG_VALUE_${index}`] = key.toLowerCase().endsWith(".required") ? "false" : "";
     });
     return environment;
   }
 
-  /** Puts the document's entry into the user's index, as `commit --only` did. Best effort: the commit is already made. */
+  /**
+   * Puts the document's entry into the user's index, as `commit --only` did. The commit is already on the branch and
+   * stays there, so a failure here doesn't fail the save: it goes to `onIndexNotUpdated` instead.
+   */
   async function updateUserIndex(root: string, entry: string): Promise<void> {
     try {
       await git(root, ["update-index", "--add", "--cacheinfo", entry], await inertFilters(root));
-    } catch {
-      // The file then shows as a staged change, which is not worth failing the save.
+    } catch (error) {
+      const reason = error instanceof GitFailure ? backendErrorForGit(error) : new BackendError("unavailable", "the user's index could not be updated");
+      const report = options.onIndexNotUpdated ?? ((failure: BackendError) => console.warn(`molat backend-git: ${failure.message}`));
+      try {
+        report(new BackendError(reason.kind, `the save is committed, but the index was not updated: ${reason.message}`, reason.retryAfterMs === undefined ? {} : { retryAfterMs: reason.retryAfterMs }));
+      } catch {
+        // A failing report must not fail a save that is already committed.
+      }
     }
   }
 

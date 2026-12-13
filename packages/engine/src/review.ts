@@ -57,6 +57,21 @@ export function isSuggestionMark(type: string): boolean {
   return type === INSERTION_MARK || type === DELETION_MARK;
 }
 
+/** Whether a mark type is a review mark: a comment anchor or a suggestion. */
+export function isReviewMark(type: string): boolean {
+  return type === COMMENT_MARK || isSuggestionMark(type);
+}
+
+/**
+ * The marks new text may take over from the text it is written into or replaces: all of them but
+ * `insertion` and `deletion`. A suggestion holds only what its author wrote or struck, so text from
+ * anyone else (typing, an agent's replace) never joins it; suggestion mode adds its own mark instead.
+ * Comment anchors and formatting carry over by their usual rules.
+ */
+export function withoutSuggestionMarks(marks: readonly Mark[]): readonly Mark[] {
+  return marks.some((mark) => isSuggestionMark(mark.type)) ? marks.filter((mark) => !isSuggestionMark(mark.type)) : marks;
+}
+
 /** Text [from, to) in one text block. */
 export interface TextRange {
   readonly blockId: BlockId;

@@ -15,6 +15,8 @@ Inside one process, saves to a workspace run one at a time. Between processes:
 
 - The commit is safe: if another process moved the branch, `update-ref` fails and the save is `unavailable` with a retry hint.
 - The file write is not covered by any lock. Git's index lock doesn't cover it, and a rename can't be made conditional. The store checks the version when the save starts, does the slow checks (limits, folders), and checks the file again right before the rename. An edit made by another process in the moments between that check and the rename is lost.
+- Folders have the same kind of gap. The store checks that no folder on the path is a symbolic link, but a folder swapped for a symbolic link after that check is still followed by the write, because Node has no `openat` to pin the folder. This takes someone with write access to the workspace acting at the same moment.
+- If the commit is made but the user's own index can't be updated to match (for example a repository file locks it), the save still succeeds and the commit stays; the failure goes to `onIndexNotUpdated` (default: `console.warn`). Until the index is fixed, the file shows as a staged change.
 
 ## Commit history and actors
 
