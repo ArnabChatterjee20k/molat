@@ -11,9 +11,10 @@ import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
-import { fail } from "./result.ts";
+import { fail, ok } from "./result.ts";
 import type { BlockSpec } from "./schema.ts";
-import { caret, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
+import type { RunOptions } from "./editor-state.ts";
+import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState } from "./state.ts";
 
@@ -1042,21 +1043,44 @@ export function discardHistoryStep(state: EditorState, actor: Actor, stack: "und
  * or an error: "command_not_applicable" when the command does not apply here, "invalid_arguments",
  * "unknown_command", or an operation or schema error.
  */
-export function runCommand<N extends CommandName>(state: EditorState, name: N, args: CommandArgs[N], actor: Actor, options?: ApplyOptions): Result<AppliedTransaction>;
-export function runCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, options?: ApplyOptions): Result<AppliedTransaction>;
-export function runCommand(state: EditorState, name: string, args: unknown, actor: Actor, options: ApplyOptions = {}): Result<AppliedTransaction> {
-  if (name === "undo") return undo(state, actor, options);
-  if (name === "redo") return redo(state, actor, options);
+export function runCommand<N extends CommandName>(state: EditorState, name: N, args: CommandArgs[N], actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
+export function runCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
+export function runCommand(state: EditorState, name: string, args: unknown, actor: Actor, options: ApplyOptions & RunOptions = {}): Result<AppliedTransaction> {
+  const { before, ...apply } = options;
+  if (before !== undefined && (name === "undo" || name === "redo")) return fail("invalid_arguments", `${name} can't apply ops before it.`, `Apply the ops with apply(), then run ${name}.`, { command: name });
+  if (name === "undo") return undo(state, actor, apply);
+  if (name === "redo") return redo(state, actor, apply);
   const body = Object.prototype.hasOwnProperty.call(bodies, name) ? bodies[name as keyof typeof bodies] : undefined;
   if (!body) return fail("unknown_command", `Unknown command "${name}".`, `Use one of: ${commandNames.join(", ")}.`, { command: name });
   const draft = startDraft(state, actor);
+  if (before !== undefined) {
+    const applied = applyBefore(draft, before);
+    if (!applied.ok) return applied;
+  }
   try {
     body(draft, (args ?? {}) as Record<string, unknown>);
   } catch (error) {
     if (error instanceof Abort) return { ok: false, error: error.error };
     throw error;
   }
-  return finishDraft(draft, options);
+  return finishDraft(draft, apply);
+}
+
+/** Applies `RunOptions.before` to a command's draft, so the command starts from the doc after it. */
+export function applyBefore(draft: Draft, before: RunOptions["before"]): Result {
+  if (typeof before !== "object" || before === null || !Array.isArray(before.ops)) {
+    return fail("invalid_arguments", "before is { ops, selectionAfter? }.", "Pass the ops to apply first as before.ops.");
+  }
+  for (let i = 0; i < before.ops.length; i++) {
+    const result = addOperation(draft, before.ops[i]!);
+    if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, beforeOpIndex: i } } };
+  }
+  if (before.selectionAfter !== undefined) {
+    const valid = checkSelectionIn(draft.run.view, before.selectionAfter);
+    if (!valid.ok) return valid;
+    draft.selection = before.selectionAfter;
+  }
+  return ok();
 }
 
 /** Whether a command would succeed now. Nothing is applied. */
