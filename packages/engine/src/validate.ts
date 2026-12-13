@@ -6,7 +6,7 @@ import type { DocView } from "./doc-index.ts";
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, JsonValue, Mark } from "./model.ts";
 import type { MolatError, Result } from "./operation.ts";
-import { findAttrsProblem, isPlainObject, isTooDeep, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, ownValue } from "./json.ts";
+import { findAttrsProblem, isPlainObject, MAX_ATTR_NESTING, nestingProblem, MAX_ATTR_VALUES, MAX_NESTING, ownValue } from "./json.ts";
 import type { AttrsProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
 import type { AttrSpec } from "./schema.ts";
@@ -248,7 +248,17 @@ function checkTree(schema: Schema, block: Block, seen: Set<BlockId> | null): Mol
 /** Checks a whole document against the schema: types, shapes, attrs, marks, atoms, nesting and unique ids. */
 export function validateDoc(doc: Doc, schema: Schema): Result {
   if (!doc || !Array.isArray(doc.blocks)) return fail("schema_violation", "A document is { blocks: Block[] }.", "Pass an object with a blocks array.");
-  if (isTooDeep(doc)) return fail("too_deep", `The document nests deeper than ${MAX_NESTING} levels.`, "Flatten the document: fewer nested lists or quotes, simpler attrs.");
+  const problem = nestingProblem(doc);
+  if (problem === "too_deep") return fail("too_deep", `The document nests deeper than ${MAX_NESTING} levels.`, "Flatten the document: fewer nested lists or quotes, simpler attrs.");
+  if (problem === "hole") return fail("schema_violation", "The document has a list with a hole (a missing item).", "Pass lists with every item set, as JSON has.");
+  return validateReadableDoc(doc, schema);
+}
+
+/**
+ * validateDoc without the nesting check, for a document already known to pass it: createState
+ * checks the document it was given once and validates the normalized copy, which nests no deeper.
+ */
+export function validateReadableDoc(doc: Doc, schema: Schema): Result {
   for (const block of doc.blocks) {
     if (block !== null && typeof block === "object" && treeHeight(block) > MAX_BLOCK_DEPTH) return fail("too_deep", `Blocks may nest at most ${MAX_BLOCK_DEPTH} levels deep.`, "Flatten the document: fewer nested lists or quotes.");
   }

@@ -79,7 +79,10 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 
 The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
 the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
-digit is left alone, so characters typed with it still type. Every toolbar and bubble-menu button names its
+digit is left alone, so characters typed with it still type. Letters follow the keycap: on Dvorak, Mod+B
+is the key labelled B. Accented Latin letters keep their label too, so on BÉPO, Neo2 or Turkish F, Ctrl+`à`
+or Ctrl+`ç` is not Mod+Z or Mod+B. When the layout puts a letter of another script on the key (Russian `и`
+where US has B, or Arabic `لا`), the letter at that position counts, so Mod+B, Mod+K and the rest work there too. Every toolbar and bubble-menu button names its
 shortcut in its tooltip and in `aria-keyshortcuts`.
 
 ### Tables

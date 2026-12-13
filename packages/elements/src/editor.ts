@@ -1,6 +1,7 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
+import { startShowing, stopShowing } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 import { trackInput } from "./input-modality.ts";
 import { listenForLinkShortcut } from "./link-shortcut.ts";
@@ -123,6 +124,8 @@ export class MolatEditor extends ElementBase {
   #sourceBeforeConnect: { readonly doc: Doc } | { readonly value: string } | null = null;
   #viewOptions: ViewOptions = {};
   #view: EditorView | null = null;
+  /** The schema the mounted view reads the document with; the notice uses the same one. */
+  #viewSchema: Schema | undefined;
   /** Says, as a polite live region, that the document holds content the schema doesn't know. */
   #notice: HTMLElement | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -434,7 +437,10 @@ export class MolatEditor extends ElementBase {
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
     const options = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
+    this.#viewSchema = schema;
     this.#view = mountView(surface, controller, options);
+    // Menus given this controller measure and focus through this view, whoever made the controller.
+    startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
     listenForLinkShortcut(this, surface, controller);
@@ -463,7 +469,7 @@ export class MolatEditor extends ElementBase {
   #showNotice(): void {
     const controller = this.#controller;
     if (!this.#notice || !controller) return;
-    const schema = this.#readingSchema(controller);
+    const schema = this.#viewSchema;
     const text = schema && findUnknownContent(controller.doc, schema).length > 0 ? UNKNOWN_CONTENT_NOTICE : "";
     // Written only when it changes, so it is announced once.
     if (this.#notice.textContent !== text) this.#notice.textContent = text;
@@ -474,6 +480,7 @@ export class MolatEditor extends ElementBase {
     if (!this.#view) return null;
     this.#unsubscribe?.();
     this.#unsubscribe = null;
+    if (this.#controller) stopShowing(this.#controller, this.#view);
     this.#announce = null;
     this.#announcements?.remove();
     this.#announcements = null;

@@ -167,6 +167,71 @@ describe("shared references and depth at load", () => {
   });
 });
 
+describe("one nesting check per load", () => {
+  /** A document with a counter on a value inside a block's extra: every walk over the document reads it once. */
+  const counted = () => {
+    const reads = { count: 0 };
+    const inner = {};
+    Object.defineProperty(inner, "n", { enumerable: true, get: () => ++reads.count && 1 });
+    const doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "a" }], extra: { inner } }] } as unknown as Doc;
+    return { doc, reads };
+  };
+
+  it("createState reads a document no more often than validateDoc does", () => {
+    const validated = counted();
+    expect(validateDoc(validated.doc, defaultSchema)).toEqual({ ok: true });
+    const loaded = counted();
+    createState({ doc: loaded.doc });
+    expect(loaded.reads.count).toBe(validated.reads.count);
+    const edited = counted();
+    createEditor({ doc: edited.doc });
+    expect(edited.reads.count).toBe(validated.reads.count);
+  });
+});
+
+describe("sparse lists", () => {
+  /** A list with `length` slots and only `first` (if given) present: what an in-process caller can pass, never JSON. */
+  const sparse = (length: number, first?: unknown): unknown[] => {
+    const list: unknown[] = first === undefined ? [] : [first];
+    list.length = length;
+    return list;
+  };
+  const longest = 2 ** 32 - 1;
+  const docs: [string, (length: number) => unknown][] = [
+    ["a content", (n) => ({ blocks: [{ id: "p", type: "paragraph", content: sparse(n, { text: "a" }) }] })],
+    ["a children", (n) => ({ blocks: [{ id: "q", type: "blockquote", children: sparse(n, { id: "p", type: "paragraph", content: [] }) }] })],
+    ["the top-level blocks", (n) => ({ blocks: sparse(n, { id: "p", type: "paragraph", content: [] }) })],
+    ["a marks", (n) => ({ blocks: [{ id: "p", type: "paragraph", content: [{ text: "a", marks: sparse(n, { type: "bold" }) }] }] })],
+    ["an attr value", (n) => ({ blocks: [{ id: "p", type: "callout_v9", attrs: { list: sparse(n, 1) }, content: [] }] })],
+    ["a block's extra", (n) => ({ blocks: [{ id: "p", type: "paragraph", content: [], extra: { list: sparse(n, 1) } }] })],
+  ];
+
+  it.each(docs)("refuses a document with %s list of length 2^32-1 holding one item, with schema_violation, within the time budget", (_name, make) => {
+    validateDoc(make(10) as Doc, defaultSchema); // warm-up
+    codeOf(() => createState({ doc: make(10) as Doc }));
+    const valid = timed(() => validateDoc(make(longest) as Doc, defaultSchema));
+    expect(!valid.value.ok && valid.value.error.code).toBe("schema_violation");
+    expect(valid.ms).toBeLessThan(timeBudgetMs());
+    const loaded = timed(() => codeOf(() => createState({ doc: make(longest) as Doc })));
+    expect(loaded.value).toBe("schema_violation");
+    expect(loaded.ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses an operation with a list of length 2^32-1 holding one item, with schema_violation, within the time budget", () => {
+    const doc = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } }).doc;
+    const ops = (n: number): Operation[] => [
+      { type: "insert_block", parentId: null, index: 0, block: { id: "n", type: "paragraph", content: sparse(n, { text: "a" }) } } as unknown as Operation,
+      { type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "a", marks: sparse(n, { type: "bold" }) }] } as unknown as Operation,
+    ];
+    for (const op of ops(10)) applyOperation(doc, op, defaultSchema); // warm-up
+    for (const op of ops(longest)) {
+      const { value, ms } = timed(() => applyOperation(doc, op, defaultSchema));
+      expect(!value.ok && value.error.code).toBe("schema_violation");
+      expect(ms).toBeLessThan(timeBudgetMs());
+    }
+  });
+});
+
 describe("malformed inline content", () => {
   const paragraph = (content: unknown) => ({ blocks: [{ id: "p", type: "paragraph", content }] }) as unknown as Doc;
   const unknownBlock = (content: unknown) => ({ blocks: [{ id: "u", type: "callout_v9", content }] }) as unknown as Doc;
