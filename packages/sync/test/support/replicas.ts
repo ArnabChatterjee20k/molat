@@ -92,3 +92,8 @@ export function storedDoc(replica: Replica): Doc {
 export function editorDoc(replica: Replica): Doc {
   return canonicalDoc(replica.doc);
 }
+
+/** Whether the replica holds a peer's updates that Yjs can't apply yet (they arrived before what they build on). */
+export function isHoldingPeerUpdates(replica: Replica): boolean {
+  return replica.ydoc.store.pendingStructs !== null || replica.ydoc.store.pendingDs !== null;
+}
