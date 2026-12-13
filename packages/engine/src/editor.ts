@@ -32,6 +32,12 @@ export interface Editor extends EditorController {
   readonly state: EditorState;
   readonly schema: Schema;
   readonly actor: Actor;
+  /**
+   * Applies a transaction from another replica, such as the sync binding's onRemoteTransaction,
+   * with origin "remote": it may change content the schema doesn't know. Listeners hear it like
+   * any other change.
+   */
+  applyRemote(transaction: Transaction): Result<Transaction>;
   /** Typed form of `run`. */
   command<N extends CommandName>(name: N, ...args: CommandArgs[N] extends undefined ? [] : [CommandArgs[N]]): Result;
 }
@@ -117,6 +123,14 @@ export function createEditor(options: EditorOptions = {}): Editor {
     return ok();
   }
 
+  function applyFrom(origin: "local" | "remote", transaction: Transaction): Result<Transaction> {
+    const previous = state;
+    const result = applyTransaction(previous, transaction, { time: now(), origin });
+    if (!result.ok) return result;
+    commit(previous, result.value);
+    return ok(result.value.transaction);
+  }
+
   const editor: Editor = {
     get state() {
       return state;
@@ -150,11 +164,10 @@ export function createEditor(options: EditorOptions = {}): Editor {
       return activeMarks(state);
     },
     apply(transaction: Transaction): Result<Transaction> {
-      const previous = state;
-      const result = applyTransaction(previous, transaction, { time: now() });
-      if (!result.ok) return result;
-      commit(previous, result.value);
-      return ok(result.value.transaction);
+      return applyFrom("local", transaction);
+    },
+    applyRemote(transaction: Transaction): Result<Transaction> {
+      return applyFrom("remote", transaction);
     },
     subscribe(listener) {
       listeners.add(listener);

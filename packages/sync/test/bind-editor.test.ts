@@ -51,6 +51,25 @@ describe("bindEditor", () => {
     peer.destroy();
   });
 
+  it("writes changes that listeners make in reply to a remote change", () => {
+    const { a, b } = connected();
+    const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
+    peer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "p", type: "paragraph", content: [{ text: "ab" }] } }]);
+    const editor = createEditor({ doc: readDoc(b) });
+    const binding = bindEditor(b, editor);
+    let replied = false;
+    editor.subscribe(() => {
+      if (replied) return;
+      replied = true;
+      expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: ">" }] }], actor: editor.actor }).ok).toBe(true);
+    });
+    peer.applyOperations([{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "c" }] }]);
+    expect(findBlock(editor.doc, "p")!.content).toEqual([{ text: ">abc" }]);
+    expect(readDoc(a)).toEqual(editor.doc);
+    binding.destroy();
+    peer.destroy();
+  });
+
   it("reports a remote transaction the editor refuses instead of dropping it", () => {
     const { a, b } = connected();
     const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
