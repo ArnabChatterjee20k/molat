@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import fc from "fast-check";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { applyOperation, applyTransaction, createState, defaultSchema, findUnknownContent, normalizeDoc, validateDoc } from "../src/index.ts";
 import type { Block, Doc, EditorState, Operation } from "../src/index.ts";
@@ -162,5 +164,97 @@ describe("shared references and depth at load", () => {
     const result = validateDoc({ blocks: [nestedQuotes(110)] }, defaultSchema);
     expect(!result.ok && result.error.code).toBe("too_deep");
     expect(validateDoc({ blocks: [nestedQuotes(90)] }, defaultSchema).ok).toBe(true);
+  });
+});
+
+describe("malformed inline content", () => {
+  const paragraph = (content: unknown) => ({ blocks: [{ id: "p", type: "paragraph", content }] }) as unknown as Doc;
+  const unknownBlock = (content: unknown) => ({ blocks: [{ id: "u", type: "callout_v9", content }] }) as unknown as Doc;
+
+  it.each<[string, unknown]>([
+    ["null", [null]],
+    ["a string", ["a"]],
+    ["an array", [[{ text: "a" }]]],
+    ["a run whose text is a number", [{ text: 5 }]],
+    ["an item with neither text nor type", [{ attrs: {} }]],
+    ["an atom whose type is a number", [{ type: 5 }]],
+    ["marks that are a string", [{ text: "a", marks: "b" }]],
+    ["marks that are an object", [{ text: "a", marks: { type: "bold" } }]],
+    ["a null mark", [{ text: "a", marks: [null] }]],
+    ["a mark that is a string", [{ text: "a", marks: ["bold"] }]],
+    ["a mark without a type", [{ text: "a", marks: [{}] }]],
+    ["a mark whose type is a number", [{ text: "a", marks: [{ type: 3 }] }]],
+  ])("refuses content with %s, with schema_violation", (_name, content) => {
+    expect(codeOf(() => createState({ doc: paragraph(content) }))).toBe("schema_violation");
+    expect(codeOf(() => createState({ doc: unknownBlock(content) }))).toBe("schema_violation");
+    const valid = validateDoc(paragraph(content), defaultSchema);
+    expect(!valid.ok && valid.error.code).toBe("schema_violation");
+  });
+});
+
+describe("random JSON-like documents", () => {
+  // Any JSON value, plus what an in-process caller can pass that JSON can't carry.
+  const anyValue = fc.oneof(
+    { weight: 4, arbitrary: fc.jsonValue({ maxDepth: 3 }) },
+    { weight: 1, arbitrary: fc.constantFrom(undefined, Number.NaN, Number.POSITIVE_INFINITY, -0, [], {}, [null], [undefined], "constructor", "__proto__") },
+  );
+  /** Usually well formed, now and then anything at all, so most documents get far enough to test the next part. */
+  const mostly = <T>(good: fc.Arbitrary<T>) => fc.oneof({ weight: 12, arbitrary: good }, { weight: 1, arbitrary: anyValue });
+  const optional = <T>(value: fc.Arbitrary<T>) => fc.option(value, { nil: undefined, freq: 3 });
+  const mark = mostly(
+    fc.oneof(
+      fc.record({ type: mostly(fc.constantFrom("bold", "italic", "code", "unknown_mark")), extra: optional(mostly(fc.constant({ note: "x" }))) }, { requiredKeys: ["type"] }),
+      fc.record({ type: mostly(fc.constant("link")), attrs: mostly(fc.record({ href: mostly(fc.constant("https://a.test")) })) }),
+    ),
+  );
+  const marks = optional(mostly(fc.array(mark, { maxLength: 3 })));
+  const inline = mostly(
+    fc.oneof(
+      fc.record({ text: mostly(fc.string({ minLength: 1, maxLength: 3 })), marks, extra: optional(mostly(fc.constant({ note: "x" }))) }, { requiredKeys: ["text"] }),
+      fc.record({ type: mostly(fc.constantFrom("hard_break", "unknown_atom")), attrs: optional(mostly(fc.constant({ note: "x" }))), marks }, { requiredKeys: ["type"] }),
+    ),
+  );
+  const content = mostly(fc.array(inline, { maxLength: 4 }));
+  const block = fc.letrec<{ block: unknown }>((tie) => ({
+    block: mostly(
+      fc.oneof(
+        { depthSize: "small", withCrossShrink: true },
+        fc.record({ id: mostly(fc.constant("new")), type: mostly(fc.constantFrom("paragraph", "callout_v9")), content, attrs: optional(mostly(fc.constant({ note: "x" }))) }, { requiredKeys: ["id", "type", "content"] }),
+        fc.record({ id: mostly(fc.constant("new")), type: mostly(fc.constant("blockquote")), children: mostly(fc.array(tie("block"), { minLength: 1, maxLength: 3 })) }),
+      ),
+    ),
+  })).block;
+  /** Gives every block whose id is "new" an id of its own, so ids don't collide by accident. */
+  const withIds = (value: unknown): unknown => {
+    let next = 0;
+    const stack = [value];
+    while (stack.length > 0) {
+      const item = stack.pop();
+      if (item === null || typeof item !== "object") continue;
+      const record = item as Record<string, unknown>;
+      if (record.id === "new") record.id = `b${next++}`;
+      for (const child of Object.values(record)) stack.push(child);
+    }
+    return value;
+  };
+  const doc = mostly(fc.record({ blocks: mostly(fc.array(block, { minLength: 1, maxLength: 4 })) })).map(withIds);
+
+  it("either load, as a valid document, or fail with the engine's own coded error", () => {
+    fc.assert(
+      fc.property(doc, (value) => {
+        let state: EditorState;
+        try {
+          state = createState({ doc: value as Doc });
+        } catch (error) {
+          expect(error).toBeInstanceOf(Error);
+          expect(error).not.toBeInstanceOf(TypeError);
+          expect(error).not.toBeInstanceOf(RangeError);
+          expect(typeof (error as { code?: unknown }).code).toBe("string");
+          return;
+        }
+        expect(validateDoc(state.doc, defaultSchema)).toEqual({ ok: true });
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });
