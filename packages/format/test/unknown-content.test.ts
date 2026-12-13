@@ -179,3 +179,39 @@ describe("another editor's data-type on table parts", () => {
     expect(d.blocks[0]!.children![0]!.children!.map((cell) => cell.type)).toEqual(["table_cell", "table_cell"]);
   });
 });
+
+describe("unknown blocks directly in a table, a row or a list", () => {
+  const para = (id: string, text: string) => ({ id, type: "paragraph", content: [{ text }] });
+  const cell = (id: string, text: string) => ({ id, type: "table_cell", children: [para(`${id}p`, text)] });
+  const docs: Record<string, Doc> = {
+    "a row in a table": { blocks: [{ id: "t", type: "table", children: [{ id: "r1", type: "table_row", children: [cell("c1", "a")] }, { id: "r2", type: "fancy_row", attrs: { tone: "x" }, children: [para("k", "kept?")] }] }] },
+    "a cell in a row": { blocks: [{ id: "t", type: "table", children: [{ id: "r1", type: "table_row", children: [cell("c1", "a"), { id: "c2", type: "fancy_cell", content: [{ text: "b" }] }] }] }] },
+    "a cell as the only one in its row": { blocks: [{ id: "t", type: "table", children: [{ id: "r1", type: "table_row", children: [{ id: "c2", type: "fancy_cell", children: [para("k", "b")] }] }] }] },
+    "an item in a list": { blocks: [{ id: "l", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [para("p1", "a")] }, { id: "i2", type: "fancy_item", content: [{ text: "b" }] }] }] },
+    "an item first in a task list": { blocks: [{ id: "l", type: "task_list", children: [{ id: "i0", type: "fancy_item" }, { id: "i1", type: "task_item", attrs: { checked: true }, children: [para("p1", "a")] }] }] },
+    "an empty container in a row": { blocks: [{ id: "t", type: "table", children: [{ id: "r1", type: "table_row", children: [{ id: "c2", type: "fancy_cell", children: [] }] }] }] },
+  };
+  for (const [name, d] of Object.entries(docs)) {
+    test(`${name} survives HTML and Markdown`, () => {
+      expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+      expect(unwrap(fromHTML(toHTML(d), schema))).toEqual(d);
+      expect(unwrap(fromMarkdown(toMarkdown(d, { ids: true }), schema))).toEqual(d);
+    });
+  }
+
+  test("is written as the element its parent expects, so an HTML parser keeps it in place", () => {
+    const html = toHTML(docs["a row in a table"]!) + toHTML(docs["a cell in a row"]!) + toHTML(docs["an item in a list"]!);
+    expect(html).toContain('<tr data-block-id="r2" data-type="fancy_row"');
+    expect(html).toContain('<td data-block-id="c2" data-type="fancy_cell" data-text>b</td>');
+    expect(html).toContain('<li data-block-id="i2" data-type="fancy_item" data-text>b</li>');
+  });
+});
+
+describe("empty type names", () => {
+  test("a block and a mark of type \"\" survive HTML and Markdown", () => {
+    const d: Doc = { blocks: [{ id: "e", type: "", content: [{ text: "x", marks: [{ type: "", extra: { k: 1 } }] }, { text: "y", extra: { r: 2 } }] }] };
+    expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+    expect(unwrap(fromHTML(toHTML(d), schema))).toEqual(d);
+    expect(unwrap(fromMarkdown(toMarkdown(d, { ids: true }), schema))).toEqual(d);
+  });
+});
