@@ -146,6 +146,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (text instanceof Y.Text) register(key, text, SegmentedText.from(text.toDelta() as DeltaOp[]));
   }
   const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id);
+  /** A placer over the stored state as it is now (make a new one after any change to it). */
+  const placerOfStored = (): Placer =>
+    createPlacer(positionOf, (parent) => storedChildren.get(parent) ?? []);
   // The tree as the editor's Doc has it: placement and sorted siblings of every shown block.
   const shownParent = new Map<BlockId, BlockId | null>();
   const shownSibling = new Map<BlockId, Sibling>();
@@ -385,7 +388,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Initial state ------------------------------------------------------------------------
 
   for (const id of entries.keys()) readStored(id);
-  const initialPlacer = createPlacer(positionOf);
+  const initialPlacer = placerOfStored();
   for (const id of positions.keys()) {
     const placement = initialPlacer.placementOf(id);
     if (!placement.isShown) continue;
@@ -574,7 +577,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // removed (see keptHidden); revealBelow shows them here if placement now does.
     const leftovers = [...(storedChildren.get(block.id) ?? [])].filter((stored) => !shownParent.has(stored) && !keptHidden.has(stored));
     if (leftovers.length === 0) return;
-    const placer = createPlacer(positionOf);
+    const placer = placerOfStored();
     for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) dropHidden(stored);
   };
 
@@ -817,7 +820,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    */
   const settleCycleAround = (id: BlockId): void => {
     if (hoisted.size === 0) return;
-    const cycle = createPlacer(positionOf).cycleOf(id);
+    const cycle = placerOfStored().cycleOf(id);
     if (cycle === undefined || !cycle.includes(id)) return;
     for (const top of cycle) {
       if (top === id || !hoisted.has(top)) continue;
@@ -863,7 +866,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ops: Operation[] = [];
     if (moved.length === 0) return;
     // Stored positions do not change here, so one placer serves the whole pass.
-    const placer = createPlacer(positionOf);
+    const placer = placerOfStored();
     for (const top of moved) {
       if (!shownParent.has(top)) continue;
       for (const id of shownSubtree(top)) {
@@ -879,9 +882,61 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
   };
 
+  /**
+   * After a local change, shown blocks that placement now hides because they were left with no
+   * shown child (their other stored children sit past MAX_BLOCK_DEPTH, or are hidden themselves)
+   * are removed from the editor, as a remote transaction: peers hide them, so this replica does too.
+   * Only the blocks the change touched and the blocks above them can be affected.
+   */
+  const hideEmptied = (touched: ReadonlySet<BlockId>, origin: unknown): void => {
+    const candidates = new Set<BlockId>();
+    for (const start of touched) {
+      let above: BlockId | null = start;
+      for (let steps = 0; above !== null && steps <= MAX_BLOCK_DEPTH && shownParent.has(above) && !candidates.has(above); steps++) {
+        candidates.add(above);
+        above = shownParent.get(above) ?? null;
+      }
+    }
+    if (candidates.size === 0) return;
+    const placer = placerOfStored();
+    const gone = new Set([...candidates].filter((id) => !placer.placementOf(id).isShown));
+    if (gone.size === 0) return;
+    const ops: Operation[] = [];
+    for (const id of gone) {
+      if (!shownParent.has(id)) continue;
+      // The topmost only: the rest of the subtree goes with it.
+      const parent = shownParent.get(id) ?? null;
+      if (parent !== null && gone.has(parent)) continue;
+      ops.push({ type: "remove_block", blockId: id });
+    }
+    for (const op of ops) {
+      if (op.type !== "remove_block") continue;
+      for (const hidden of shownSubtree(op.blockId).reverse()) {
+        unplace(hidden);
+        childrenOf.delete(hidden);
+      }
+    }
+    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
+  };
+
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
     if (ops.length === 0) return;
     placedLocally = [];
+    // Blocks whose children these operations change (before they are applied, while their old places are known).
+    const touched = new Set<BlockId>();
+    for (const op of ops) {
+      if (op.type === "insert_block") {
+        touched.add(op.block.id);
+        if (op.parentId !== null) touched.add(op.parentId);
+      } else if (op.type === "move_block") {
+        touched.add(op.blockId);
+        if (op.parentId !== null) touched.add(op.parentId);
+        if (op.from.parentId !== null) touched.add(op.from.parentId);
+      } else if (op.type === "remove_block") {
+        const parent = shownParent.get(op.blockId);
+        if (parent !== undefined && parent !== null) touched.add(parent);
+      }
+    }
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
@@ -891,6 +946,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const moved = placedLocally;
     placedLocally = [];
     revealBelow(moved, origin ?? null);
+    hideEmptied(touched, origin ?? null);
   };
 
   /**
@@ -1056,6 +1112,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousPlaces = new Map<BlockId, TextPlace | undefined>();
     for (const id of [...structural, ...retyped, ...touched]) previousPlaces.set(id, places.get(id));
+    // A block that leaves or joins a parent can leave it without shown children (see createPlacer).
+    const formerParents = new Set<BlockId>();
+    for (const id of previousPlaces.keys()) {
+      const parent = positions.get(id)?.parent;
+      if (parent !== undefined && parent !== null) formerParents.add(parent);
+    }
     for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
 
     // 3. A shown text block whose text is now somewhere else (its entry names another boundary,
@@ -1089,8 +1151,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // Stored positions and the shown tree do not change in this loop, so levels are worked out
     // once per block from its parent's (see createPlacer).
     const next = new Map<BlockId, Placement>();
-    const queue = [...structural, ...hoisted];
-    const placer = createPlacer(positionOf);
+    const queue = [...structural, ...hoisted, ...formerParents];
+    const placer = placerOfStored();
     // A cycle's members are queued once, not once for every block below the cycle.
     const queuedCycles = new Set<readonly BlockId[]>();
     const shownLevels = new Map<BlockId, number>();
@@ -1117,6 +1179,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (cycle !== undefined && !queuedCycles.has(cycle)) {
         queuedCycles.add(cycle);
         for (const member of cycle) if (!next.has(member)) queue.push(member);
+      }
+      // A block that appears, disappears or moves can leave its parents without shown children,
+      // or give them one (they are shown only while one of their children is).
+      if (shownParent.has(id) !== placement.isShown || (placement.isShown && shownParent.get(id) !== placement.parent)) {
+        for (const parent of [positions.get(id)?.parent, shownParent.get(id)]) if (parent !== undefined && parent !== null && !next.has(parent)) queue.push(parent);
       }
       // A block that appears, disappears or changes level moves its stored children's level too,
       // which can take them past MAX_BLOCK_DEPTH or back.

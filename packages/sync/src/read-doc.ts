@@ -31,7 +31,16 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   };
 
   const childrenOf = new Map<BlockId | null, { id: BlockId; order: string }[]>();
-  const placer = createPlacer((other) => positions.get(other));
+  const storedChildren = new Map<BlockId | null, BlockId[]>();
+  for (const [id, position] of positions) {
+    const siblings = storedChildren.get(position.parent);
+    if (siblings === undefined) storedChildren.set(position.parent, [id]);
+    else siblings.push(id);
+  }
+  const placer = createPlacer(
+    (other) => positions.get(other),
+    (parent) => storedChildren.get(parent) ?? [],
+  );
   for (const [id, position] of positions) {
     const placement = placer.placementOf(id);
     if (!placement.isShown) continue;
