@@ -15,6 +15,10 @@ const CEILING_MS = Number(process.env.MOLAT_BENCH_CEILING_MS ?? TARGET_MS * 3);
 const WORDS = 200_000;
 const WARM_UP = 5;
 const MOUNT_RUNS = 3;
+// First render of a document of one-word paragraphs (#181): the ceiling is on creating the editor plus mounting the view.
+const MANY_BLOCKS = 100_000;
+const FIRST_RENDER_CEILING_MS = Number(process.env.MOLAT_BENCH_FIRST_RENDER_CEILING_MS ?? 1500);
+const firstRenders: { inputMode: string; blocks: number; domElements: number; mounts: Mount[] }[] = [];
 
 interface Mount {
   readonly buildDoc: number;
@@ -121,9 +125,25 @@ for (const inputMode of ["editcontext", "contenteditable"] as const) {
   });
 }
 
+for (const inputMode of ["editcontext", "contenteditable"] as const) {
+  test(`first render of ${MANY_BLOCKS} blocks (${inputMode})`, async ({ page }) => {
+    const mounts: Mount[] = [];
+    for (let run = 0; run < MOUNT_RUNS; run++) {
+      await page.goto(`/bench.html?input=${inputMode}&blocks=${MANY_BLOCKS}`);
+      await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0, undefined, { timeout: 120_000 });
+      mounts.push(await page.evaluate(() => ({ ...window.bench.mount })));
+    }
+    const facts = await page.evaluate(() => ({ blocks: window.bench.blockCount, domElements: document.getElementById("editor")!.getElementsByTagName("*").length }));
+    expect(facts.blocks).toBe(MANY_BLOCKS);
+    firstRenders.push({ inputMode, blocks: facts.blocks, domElements: facts.domElements, mounts });
+    const worst = Math.max(...mounts.map((m) => m.createEditor + m.mountView));
+    expect(worst, `create editor + mount view ms for ${MANY_BLOCKS} blocks (${inputMode}), ceiling ${FIRST_RENDER_CEILING_MS}`).toBeLessThan(FIRST_RENDER_CEILING_MS);
+  });
+}
+
 test.afterAll(() => {
   mkdirSync("bench-results", { recursive: true });
-  writeFileSync("bench-results/keystroke.json", JSON.stringify({ targetMs: TARGET_MS, ceilingMs: CEILING_MS, results }, null, 2));
+  writeFileSync("bench-results/keystroke.json", JSON.stringify({ targetMs: TARGET_MS, ceilingMs: CEILING_MS, firstRenderCeilingMs: FIRST_RENDER_CEILING_MS, results, firstRenders }, null, 2));
   const median = (values: readonly number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
   const lines = [`## Keystroke benchmark (${WORDS.toLocaleString("en")} words, Chromium)`, "", `Target: p95 under ${TARGET_MS} ms per keystroke. CI fails above ${CEILING_MS} ms. Milliseconds of JavaScript from the input event to the end of the render.`, ""];
   for (const r of results) {
@@ -140,6 +160,14 @@ test.afterAll(() => {
       "",
     );
   }
+  const mid = (values: readonly number[]): number => round(median(values));
+  lines.push(`## First render of ${MANY_BLOCKS.toLocaleString("en")} one-word blocks (Chromium)`, "", `CI fails if create editor + mount view is at or above ${FIRST_RENDER_CEILING_MS} ms in any load.`, "");
+  for (const r of firstRenders) {
+    lines.push(
+      `- ${r.inputMode}: ${r.blocks.toLocaleString("en")} blocks, ${r.domElements.toLocaleString("en")} DOM elements; median of ${r.mounts.length} loads: create editor ${mid(r.mounts.map((m) => m.createEditor))} ms, mount view ${mid(r.mounts.map((m) => m.mountView))} ms, first paint ${mid(r.mounts.map((m) => m.paintedAt))} ms after navigation start.`,
+    );
+  }
+  lines.push("");
   const markdown = lines.join("\n");
   writeFileSync("bench-results/keystroke.md", markdown);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown + "\n");
