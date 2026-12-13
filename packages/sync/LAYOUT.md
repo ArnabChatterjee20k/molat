@@ -228,8 +228,9 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   away), nobody writes it, and the block stays without a type, which reads as `""`. This is one
   way the #249 symptom can still appear (re-inserting or pasting such a block is another, #378;
   this case is tracked as #386); the worst case is no longer a type the peers chose
-  but a block that needs a retype. While the replica stays open, the worst case is the schema's
-  default block type.
+  but a block that needs a retype. While the replica stays open, the worst case is the fallback:
+  the schema's default block type if the parent allows it, else the parent's first allowed text
+  type, else no type at all (the block is left as it is).
 - A merge across two shared texts (more than `textCapacity` blocks, or blocks moved next to each
   other from elsewhere in the document) copies the text, so text typed into the merged block at the same time is
   lost with it. Within one shared text nothing is copied.
