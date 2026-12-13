@@ -8,7 +8,7 @@ we check both. Tracking issue: #93.
 | Part | Role and name | States and relations | Set by |
 | --- | --- | --- | --- |
 | Editing surface (`@molat/view`) | `textbox`, `aria-multiline="true"`; name it with `aria-label` or `aria-labelledby` on the element you mount into | Focusable (`contenteditable`, or `tabindex="0"` with EditContext). The role is taken off again when the view is destroyed. There is no read-only mode yet, so no `aria-readonly` (#280). | `mountView` |
-| `<molat-editor>` text box | Named by `aria-label` or `aria-labelledby` set on `<molat-editor>`; `aria-describedby` is copied too. With no name from the page (an empty or blank `aria-label` counts as none) it is named "Editor". | Kept in step when the attributes change. | `<molat-editor>` |
+| `<molat-editor>` text box | Named by `aria-label` or `aria-labelledby` set on `<molat-editor>`; `aria-describedby` is copied too. With no name from the page (an empty or blank `aria-label` or `aria-labelledby` counts as none) it is named "Editor". | Kept in step when the attributes change. | `<molat-editor>` |
 | Unknown-content notice | `status` paragraph (`.molat-unknown-notice`) below the text box | Says once that the document holds content this editor can't display and keeps unchanged; written only when that changes. | `<molat-editor>` |
 | Formatting announcements | `status` region (`.molat-format-announcements`) after the text box (`aria-live="polite"`, `aria-atomic="true"`), visually hidden | See [Announcements](#announcements). | `<molat-editor>` |
 | `<molat-toolbar>` | `toolbar`, named "Formatting" (or the element's `aria-label`) | One tab stop with roving focus. Mark and list toggles report `aria-pressed`; unavailable buttons report `aria-disabled` and stay reachable. Icons are `aria-hidden`; every icon-only button has an `aria-label`. | ui-sdk `ui-toolbar`, `ui-toggle` |
@@ -23,10 +23,12 @@ we check both. Tracking issue: #93.
 
 ## Announcements
 
-`<molat-editor>` says when a formatting toggle changes the marks at the selection: "Bold on", "Italic off",
-or several at once ("Bold off, Italic off"). It speaks only while focus is in the text box, so:
+`<molat-editor>` says when a formatting toggle changes the marks or the list at the selection: "Bold on",
+"Italic off", "Bulleted list on", or several at once ("Bold off, Italic off", "Bulleted list off, Numbered
+list on"). It speaks only while focus is in the text box, so:
 
-- Mod+B (and the other mark shortcuts) in the text box is announced.
+- Mod+B, Mod+Shift+8 and the other mark and list shortcuts in the text box are announced, and so is a list
+  made by typing `- `.
 - A toolbar button pressed with the pointer is announced, since focus stays in the text.
 - A toolbar toggle pressed with Enter or Space keeps focus, and the screen reader reads its new pressed state
   itself, so the live region stays quiet rather than say it twice.
@@ -61,14 +63,20 @@ Mod is Cmd on macOS and Ctrl elsewhere.
 | Mod+E | Code |
 | Mod+Z | Undo |
 | Mod+Shift+Z, Mod+Y | Redo |
+| Mod+Shift+8 | Bulleted list (again: back to a paragraph) |
+| Mod+Shift+7 | Numbered list |
+| Mod+Shift+9 | To-do list |
+| Mod+K | Opens the link popover for the selection (when the page has one for this editor) |
 | Tab, Shift+Tab | Indent or outdent a list item; elsewhere Tab moves focus as usual |
 | `# ` to `###### ` at the start of a block | Heading 1 to 6 |
 | `- ` or `* `, `1. `, `[] ` | Bulleted, numbered or to-do list |
 | ```` ``` ```` | Code block |
 | `/` | Opens the slash menu |
 
-The toolbar's tooltips also list Mod+K (link) and Mod+Shift+7, 8 and 9 (lists). Those keys aren't bound yet
-(#276); until then they do nothing in the text.
+The digits are the number-row keys, by position: Mod+Shift+8 is the key labelled 8 whatever character
+the keyboard layout puts on it (`*` in US English, `(` in German, `8` in French). AltGr (Ctrl+Alt) with a
+digit is left alone, so characters typed with it still type. Every toolbar and bubble-menu button names its
+shortcut in its tooltip and in `aria-keyshortcuts`.
 
 ### Slash menu
 
@@ -137,7 +145,7 @@ with evidence (a test, a PR) or an issue.
 | A.1.2 | It works with platform accessibility services | 🟨 | Native roles through the DOM; see the manual matrix |
 | A.2.1 | Editing views make content perceivable (alternatives shown, e.g. image alt text) | ⬜ | |
 | A.2.2 | Text formatting is perceivable in the editing view, not only by colour or style | 🟨 | Formatting announcements; toggle pressed states |
-| A.3.1 | Everything works from the keyboard | 🟨 | Toolbar, slash menu, popovers; bubble menu pending (#41); advertised shortcuts pending (#276) |
+| A.3.1 | Everything works from the keyboard | 🟨 | Toolbar, slash menu, popovers; bubble menu pending (#41); toolbar shortcuts bound and named with `aria-keyshortcuts` (#276) |
 | A.3.2 | Enough time | ⬜ | No time limits known |
 | A.3.3 | No flashing | ✅ | Only `transform` and `opacity` transitions; none on keyboard-opened UI |
 | A.3.4 | Navigation by structure (headings, blocks) | ⬜ | |
