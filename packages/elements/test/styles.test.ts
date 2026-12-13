@@ -43,6 +43,9 @@ describe("styles.css", () => {
     const empty = notices.find(({ selector }) => selector === ".molat-unknown-notice:empty")!;
     expect(empty.body).toMatch(/padding:\s*0/);
     expect(empty.body).toMatch(/border:\s*0/);
+    // It sits below the text box: space above it would push the document down when it appears.
+    const filled = notices.find(({ selector }) => selector === ".molat-unknown-notice")!;
+    expect(filled.body).toMatch(/margin:\s*8px 0 0/);
   });
 
   test("the slash menu never animates", () => {

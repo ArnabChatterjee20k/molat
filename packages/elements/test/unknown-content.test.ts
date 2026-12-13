@@ -10,6 +10,8 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** How long after mount the notice is filled: long enough for screen readers to register the empty region. */
+const NOTICE_FILL_DELAY = 150;
 const NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
 
 const callout: Block = { id: "c", type: "callout_v9", attrs: { tone: "warn" }, children: [{ id: "cp", type: "paragraph", content: [{ text: "inside" }] }] };
@@ -53,13 +55,15 @@ describe("<molat-editor> with content its schema doesn't know", () => {
     expect(surface.querySelector('[data-mark="glow"]')!.tagName).toBe("SPAN");
     const region = notice(element)!;
     expect(region.getAttribute("role")).toBe("status");
-    // The live region is in the page empty first, then filled, so screen readers announce it.
+    // The live region is in the page empty first, and filled once screen readers have registered it.
     expect(region.textContent).toBe("");
-    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
+    expect(region.textContent).toBe("");
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
     expect(region.textContent).toBe(NOTICE);
-    // Outside the text box, and before it: it doesn't take focus or block editing.
+    // Outside the text box and after it: it doesn't take focus, and appearing or going moves no text.
     expect(surface.contains(region)).toBe(false);
-    expect(region.nextElementSibling).toBe(surface);
+    expect(surface.nextElementSibling).toBe(region);
   });
 
   it("shows no notice for a document the schema fully knows", () => {
@@ -93,7 +97,7 @@ describe("<molat-editor> with content its schema doesn't know", () => {
   it("drops the notice once the unknown content is gone, and shows it when a collaborator adds some", () => {
     vi.useFakeTimers();
     const element = editorWith({ blocks: [callout, { id: "p", type: "paragraph", content: [{ text: "x" }] }] });
-    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
     expect(notice(element)!.textContent).toBe(NOTICE);
     const controller = element.controller as ReturnType<typeof createEditor>;
     expect(controller.apply({ ops: [{ type: "remove_block", blockId: "c" }], actor: { kind: "user", id: "local" } }).ok).toBe(true);
@@ -112,14 +116,14 @@ describe("<molat-editor> with content its schema doesn't know", () => {
     withSchema.viewOptions = { schema: defaultSchemaSpec };
     withSchema.controller = createEditor({ doc: newerDoc() });
     document.body.append(withSchema);
-    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
     expect(notice(withSchema)!.textContent).toBe(NOTICE);
     expect(withSchema.view!.dom.querySelector('[data-block-id="c"]')!.hasAttribute("data-molat-unknown")).toBe(true);
 
     const without = document.createElement("molat-editor");
     without.controller = createEditor({ doc: newerDoc() });
     document.body.append(without);
-    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
     expect(notice(without)!.textContent).toBe("");
   });
 
@@ -129,7 +133,7 @@ describe("<molat-editor> with content its schema doesn't know", () => {
     element.schema = createSchema({ ...defaultSchemaSpec, blocks: { ...defaultSchemaSpec.blocks, sticky_note: { kind: "text" } }, topLevel: [...defaultSchemaSpec.topLevel, "sticky_note"] });
     document.body.append(element);
     element.doc = { blocks: [{ id: "n", type: "sticky_note", content: [{ text: "hi" }] }] };
-    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(NOTICE_FILL_DELAY);
     expect(notice(element)!.textContent).toBe("");
     expect(element.view!.dom.querySelector("[data-molat-unknown]")).toBeNull();
     expect(element.view!.dom.textContent).toBe("hi");

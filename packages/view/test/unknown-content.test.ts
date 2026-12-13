@@ -117,6 +117,51 @@ describe("content the schema doesn't know", () => {
     expect(el.querySelector('[data-block-id="c"]')).toBeNull();
   });
 
+  it("is copied, not deleted, by a cut that covers it, so it is never lost", () => {
+    const { el, editor } = mount();
+    const cut = () => {
+      const event = new ClipboardEvent("cut", { clipboardData: new DataTransfer(), bubbles: true, cancelable: true });
+      el.dispatchEvent(event);
+      return event;
+    };
+    const select = (selection: Selection) => editor.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: selection, addToHistory: false });
+    const before = editor.doc;
+
+    // The placeholder selected as a whole block.
+    el.querySelector<HTMLElement>('[data-block-id="c"] .molat-unknown-type')!.dispatchEvent(new MouseEvent("mousedown", { button: 0, bubbles: true, cancelable: true }));
+    const event = cut();
+    expect(event.defaultPrevented).toBe(true);
+    expect(event.clipboardData!.getData("text/plain")).toContain("Unsupported block: callout_v9");
+    expect(editor.doc).toBe(before);
+
+    // A text range from before it to after it.
+    select({ kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p2", offset: 1 } });
+    cut();
+    expect(editor.doc).toBe(before);
+
+    // A range over an unknown atom.
+    select({ kind: "text", anchor: { blockId: "p1", offset: 1 }, head: { blockId: "p1", offset: 4 } });
+    cut();
+    expect(editor.doc).toBe(before);
+
+    // The browser's own cut, when it wasn't cancelled.
+    select({ kind: "blocks", blockIds: ["c"] });
+    el.dispatchEvent(new InputEvent("beforeinput", { inputType: "deleteByCut", bubbles: true, cancelable: true }));
+    expect(editor.doc).toBe(before);
+
+    // Known text alone is still cut.
+    select({ kind: "text", anchor: { blockId: "p2", offset: 0 }, head: { blockId: "p2", offset: 2 } });
+    cut();
+    expect(editor.doc.blocks[3]!.content).toEqual([{ text: "d" }]);
+  });
+
+  it("styles placeholders with the muted text token, falling back to the page's text colour", () => {
+    mount();
+    const css = document.getElementById("molat-view-styles")!.textContent!;
+    expect(css).not.toMatch(/GrayText/);
+    expect(css).toMatch(/\[data-molat-unknown\] \{[^}]*color: var\(--molat-text-muted, inherit\)/);
+  });
+
   it("follows remote changes to an unknown block's text", () => {
     const { el, editor } = mount();
     const peer = { kind: "user", id: "peer" } as const;
