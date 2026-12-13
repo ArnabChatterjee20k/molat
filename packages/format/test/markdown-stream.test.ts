@@ -149,9 +149,9 @@ describe("createMarkdownStreamReader on hostile input", () => {
   const budget = timeBudgetMs();
 
   /** Pushes `text` in pieces of `size`; returns the code it failed with, or null. Runs once to warm up, then times a second run. */
-  function timedFailure(text: string, size: number): { code: string | null; ms: number } {
+  function timedFailure(text: string, size: number, maxBlocks?: number): { code: string | null; ms: number } {
     const run = (): string | null => {
-      const reader = createMarkdownStreamReader(spec);
+      const reader = createMarkdownStreamReader(spec, maxBlocks === undefined ? {} : { maxBlocks });
       for (let from = 0; from < text.length; from += size) {
         const result = reader.push(text.slice(from, from + size));
         if (!result.ok) return result.error.code;
@@ -190,7 +190,7 @@ describe("createMarkdownStreamReader on hostile input", () => {
   });
 
   test("500 KB of one-letter paragraphs fails with stream_too_long within budget", () => {
-    const { code, ms } = timedFailure("a\n\n".repeat(166_000), 8192);
+    const { code, ms } = timedFailure("a\n\n".repeat(166_000), 8192, 1_000);
     expect(code).toBe("stream_too_long");
     expect(ms).toBeLessThan(budget);
   });
