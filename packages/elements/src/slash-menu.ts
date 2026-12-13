@@ -14,6 +14,8 @@ import { markInstant } from "./input-modality.ts";
 import { isNetworkPath, normalizeHref, withHttps } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { focusText } from "./shown-views.ts";
+import type { MolatTablePicker } from "./table-picker.ts";
+import "./table-picker.ts";
 
 /** The typed "/query" a choice replaces: where it is, and its text, to check it's still there when the choice runs. */
 interface TypedQuery {
@@ -159,6 +161,7 @@ export class MolatSlashMenu extends EditorElement {
           </div>
         </ui-popover-content>
       </ui-popover>
+      <molat-table-picker popup-only></molat-table-picker>
     `);
     this.#prompt = {
       popover: this.querySelector("ui-popover")!,
@@ -210,12 +213,14 @@ export class MolatSlashMenu extends EditorElement {
       // The command removes the "/query" itself (in the same undo step), so the menu inserts nothing.
       detail.preventDefault();
       const query = typedQuery(controller, detail.match);
-      if (choice.input) this.#ask(choice, query);
+      if (choice.value === "table") this.#tablePicker().openAt(removing(query));
+      else if (choice.input) this.#ask(choice, query);
       else choose(controller, choice, removing(query));
     });
   }
 
   protected update(controller: EditorController): void {
+    this.#tablePicker().controller = controller;
     if (!this.#menu().editor) this.#connectEditor(controller);
     this.#updateItems(controller);
   }
@@ -486,6 +491,10 @@ export class MolatSlashMenu extends EditorElement {
       this.#pasteTarget = surface;
     }
     menu.editor = editorTextAdapter(controller, surface);
+  }
+
+  #tablePicker(): MolatTablePicker {
+    return this.querySelector("molat-table-picker") as MolatTablePicker;
   }
 
   #menu(): TriggerMenuElement {

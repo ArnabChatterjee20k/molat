@@ -1,5 +1,5 @@
 // Alt+F10 in the text box moves focus into the floating menu beside the text: the bubble menu's
-// toolbar, or the link preview. Escape there gives the text focus back.
+// toolbar, the link preview, or the menu of the table the caret is in. Escape there gives the text focus back.
 import type { EditorController } from "@molat/engine";
 
 type FloatingMenu = Element & { controller?: unknown; focusFloatingMenu?: () => boolean };
@@ -10,7 +10,7 @@ export function listenForMenuShortcut(host: Element, surface: HTMLElement, contr
     if (event.defaultPrevented || event.isComposing || event.key !== "F10") return;
     if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const root = host.getRootNode() as Document | ShadowRoot;
-    const menus = root.querySelectorAll?.<FloatingMenu>("molat-bubble-menu, molat-link-popover") ?? [];
+    const menus = root.querySelectorAll?.<FloatingMenu>("molat-bubble-menu, molat-link-popover, molat-table-menu") ?? [];
     for (const menu of menus) {
       if (menu.controller !== controller || !menu.focusFloatingMenu?.()) continue;
       event.preventDefault();
