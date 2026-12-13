@@ -6,7 +6,7 @@ import type { Block, Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
-import { testSchema } from "./support/schema.ts";
+import { schemaProblems, testSchema } from "./support/schema.ts";
 
 const p = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 const quote = (id: string, children: Block[] = []): Block => ({ id, type: "quote", children });
@@ -191,23 +191,55 @@ describe("where a new text block's text goes", () => {
   });
 });
 
-describe("a block whose type has not landed yet", () => {
-  it("is not shown until it does, so a local split cannot copy an empty type", () => {
+describe("a block entry without a type", () => {
+  /** `a` splits `x` into `n` and retypes `n`; `b` gets the split before the retype's new values. */
+  function typeNotLanded(): { net: Network; a: Replica; b: Replica } {
     const { net, a, b } = pair([p("x", "hello"), p("y", "other")]);
     a.edit([{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n", newBlockType: "paragraph", newBlockAttrs: {} }]);
     a.edit([{ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "!" }] }]);
     a.edit([{ type: "set_block", blockId: "n", blockType: "heading", attrs: { level: 1 } }]);
-    // The retype arrives first and waits for the update before it; then the split lands without its type.
+    // The retype arrives first and waits for the update before it; then the split lands, and
+    // the retype's deletion of the old type applies while its new type still waits.
     net.deliver(2);
     net.deliver(0);
     expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
-    expect(storedDoc(b).blocks.map((block) => block.id)).toEqual(["x", "y"]);
+    return { net, a, b };
+  }
+
+  it("shows the schema's default type while its type has not landed, so a local split copies a valid type", () => {
+    const { net, a, b } = typeNotLanded();
+    expect(storedDoc(b).blocks.map((block) => [block.id, block.type, text(block)])).toEqual([["x", "paragraph", "hel"], ["n", "paragraph", "lo"], ["y", "paragraph", "other"]]);
     expectInStep(b);
-    b.edit([{ type: "split_block", blockId: "x", offset: 1, newBlockId: "m" }]);
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
 
     net.settle();
     expectInStep(a, b);
     expect(storedDoc(b)).toEqual(storedDoc(a));
-    expect(storedDoc(a).blocks.map((block) => [block.id, block.type])).toEqual([["x", "paragraph"], ["m", "paragraph"], ["n", "heading"], ["y", "paragraph"]]);
+    expect(storedDoc(a).blocks.map((block) => [block.id, block.type, text(block)])).toEqual([["x", "paragraph", "hel"], ["n", "heading", "l"], ["m", "paragraph", "o"], ["y", "paragraph", "!other"]]);
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  });
+
+  it("a merge across it while its type has not landed keeps its text on every replica", () => {
+    const { net, a, b } = typeNotLanded();
+    b.edit([{ type: "merge_block", blockId: "y", intoBlockId: "x" }]);
+    expectInStep(b);
+
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    const n = storedDoc(a).blocks.find((block) => block.id === "n");
+    expect([n?.type, text(n)]).toEqual(["heading", "lo"]);
+    expect(storedDoc(a).blocks.map(text).join("|")).toBe("hel!other|lo");
+  });
+
+  it("a type deleted from a shown block: the editor, readDoc and a replica joining later agree", () => {
+    const { net, a, b } = pair([quote("q", [p("c", "kid")]), p("y", "other")]);
+    tamper(net, b, (ydoc) => blocksOf(ydoc).get("q")!.delete(field.type));
+    const late = net.add("late", 3);
+    expectInStep(a, b, late);
+    expect(storedDoc(a)).toEqual(storedDoc(late));
+    expect(editorDoc(late)).toEqual(editorDoc(a));
+    expect(storedDoc(a).blocks.map((block) => [block.id, block.type])).toEqual([["q", "quote"], ["y", "paragraph"]]);
+    expect(text(storedDoc(a).blocks[0]!.children?.[0])).toBe("kid");
   });
 });
