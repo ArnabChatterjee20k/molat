@@ -1,0 +1,113 @@
+import { describe, expect, it } from "vitest";
+import { createState, findBlock, runCommand, undo, validateDoc } from "../src/index.ts";
+import type { Actor, EditorState, Selection } from "../src/index.ts";
+import { anchoredTable, docWith, expectWellFormed, layout, mustGrid } from "./table-doc.ts";
+
+const user: Actor = { kind: "user", id: "u1" };
+
+function stateWith(rows: string[][], selection: Selection): EditorState {
+  return createState({ doc: docWith(anchoredTable(rows)), selection });
+}
+const caretIn = (label: string): Selection => ({ kind: "text", anchor: { blockId: `p${label}`, offset: 0 }, head: { blockId: `p${label}`, offset: 0 } });
+const cells = (...labels: string[]): Selection => ({ kind: "blocks", blockIds: labels });
+
+function run(state: EditorState, command: string, args?: Record<string, unknown>): EditorState {
+  const result = runCommand(state, command, args, user);
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  const valid = validateDoc(result.value.state.doc, result.value.state.schema);
+  if (!valid.ok) throw new Error(valid.error.message);
+  expectWellFormed(findBlock(result.value.state.doc, "t")!);
+  return result.value.state;
+}
+
+function refused(state: EditorState, command: string, args?: Record<string, unknown>): string | undefined {
+  const result = runCommand(state, command, args, user);
+  return result.ok ? undefined : result.error.code;
+}
+
+/** The labels of the paragraphs in a cell. */
+function texts(state: EditorState, cellId: string): string[] {
+  return findBlock(state.doc, cellId)!.children!.map((child) => child.content!.map((inline) => ("text" in inline ? inline.text : "")).join(""));
+}
+
+describe("mergeCells", () => {
+  it("merges selected cells into the first, moving their content in reading order", () => {
+    const state = run(stateWith([["a", "b", "c"], ["d", "e", "f"]], cells("e", "a")), "mergeCells");
+    expect(layout(state.doc)).toEqual(["a a c", "a a f"]);
+    expect(texts(state, "a")).toEqual(["a", "b", "d", "e"]);
+    expect(findBlock(state.doc, "a")!.attrs).toEqual({ column: "c0", colspan: 2, rowspan: 2 });
+  });
+
+  it("merges the cells at both ends of a text selection, and cells named by cellIds", () => {
+    const range: Selection = { kind: "text", anchor: { blockId: "pa", offset: 0 }, head: { blockId: "pb", offset: 1 } };
+    expect(layout(run(stateWith([["a", "b"], ["c", "d"]], range), "mergeCells").doc)).toEqual(["a a", "c d"]);
+    expect(layout(run(stateWith([["a", "b"], ["c", "d"]], caretIn("a")), "mergeCells", { cellIds: ["b", "d"] }).doc)).toEqual(["a b", "c b"]);
+  });
+
+  it("grows the area until no merged cell sticks out of it", () => {
+    const state = run(stateWith([["a", "b/r2", "c"], ["d", "e"]], cells("a", "b")), "mergeCells");
+    expect(layout(state.doc)).toEqual(["a a c", "a a e"]);
+  });
+
+  it("removes a row the merge leaves empty and shortens spans across it", () => {
+    const state = run(stateWith([["a", "b"], ["c", "d"]], cells("a", "d")), "mergeCells");
+    expect(layout(state.doc)).toEqual(["a a"]);
+    expect(findBlock(state.doc, "a")!.attrs).toEqual({ column: "c0", colspan: 2 });
+  });
+
+  it("refuses one cell, cells of two tables, and undoes exactly", () => {
+    expect(refused(stateWith([["a", "b"]], cells("a")), "mergeCells")).toBe("command_not_applicable");
+    expect(refused(stateWith([["a", "b"]], caretIn("a")), "mergeCells")).toBe("command_not_applicable");
+    const start = stateWith([["a", "b"], ["c", "d"]], cells("a", "d"));
+    const undone = undo(run(start, "mergeCells"), user);
+    expect(undone.ok && undone.value.state.doc).toEqual(start.doc);
+  });
+});
+
+describe("splitCell", () => {
+  it("splits a merged cell into empty cells, keeping its content in the first", () => {
+    const state = run(stateWith([["a/c2r2", "b"], ["c"], ["d", "e", "f"]], caretIn("a")), "splitCell");
+    expect(layout(state.doc)).toEqual(["a . b", ". . c", "d e f"]);
+    expect(findBlock(state.doc, "a")!.attrs).toEqual({ column: "c0" });
+  });
+
+  it("refuses a cell that isn't merged", () => {
+    expect(refused(stateWith([["a", "b"]], caretIn("a")), "splitCell")).toBe("command_not_applicable");
+  });
+
+  it("undoes a merge's effect: merge then split gives the same grid shape", () => {
+    const merged = run(stateWith([["a", "b"], ["c", "d"]], cells("a", "b")), "mergeCells");
+    expect(layout(run(merged, "splitCell", { cellId: "a" }).doc)).toEqual(["a .", "c d"]);
+  });
+});
+
+describe("headers, widths and caption", () => {
+  it("toggles the caret's row and column as headers", () => {
+    let state = run(stateWith([["a", "b"], ["c", "d"]], caretIn("d")), "toggleHeaderRow");
+    expect(mustGrid(findBlock(state.doc, "t")!).rows.map((row) => row.attrs?.header === true)).toEqual([false, true]);
+    state = run(state, "toggleHeaderRow");
+    expect(findBlock(state.doc, "tr1")!.attrs).toBeUndefined();
+    state = run(state, "toggleHeaderColumn");
+    expect(findBlock(state.doc, "c1")!.attrs).toEqual({ header: true });
+  });
+
+  it("sets and clears the width of the caret's column", () => {
+    let state = run(stateWith([["a/c2"], ["b", "c"]], caretIn("c")), "setColumnWidth", { width: 140 });
+    expect(findBlock(state.doc, "c1")!.attrs).toEqual({ width: 140 });
+    state = run(state, "setColumnWidth", { width: null });
+    expect(findBlock(state.doc, "c1")!.attrs).toBeUndefined();
+    // A merged cell sets its first column.
+    expect(findBlock(run(stateWith([["a/c2"], ["b", "c"]], caretIn("a")), "setColumnWidth", { width: 90 }).doc, "c0")!.attrs).toEqual({ width: 90 });
+    for (const width of [0, -5, 1e9, "wide", undefined]) expect(refused(stateWith([["a"]], caretIn("a")), "setColumnWidth", { width })).toBe("invalid_arguments");
+  });
+
+  it("adds a caption with the caret in it, and removes it", () => {
+    const added = run(stateWith([["a"]], caretIn("a")), "toggleCaption");
+    const caption = mustGrid(findBlock(added.doc, "t")!).caption!;
+    expect(caption.type).toBe("table_caption");
+    expect(added.selection).toEqual({ kind: "text", anchor: { blockId: caption.id, offset: 0 }, head: { blockId: caption.id, offset: 0 } });
+    const removed = run(added, "toggleCaption");
+    expect(mustGrid(findBlock(removed.doc, "t")!).caption).toBeNull();
+    expect(removed.selection).toEqual(caretIn("a"));
+  });
+});

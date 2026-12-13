@@ -33,6 +33,7 @@ const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined
   toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list"]) }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
+  setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
 };
 
 function randomSelection(doc: Doc, r: Random): Selection {
