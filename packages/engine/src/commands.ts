@@ -19,10 +19,11 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
+import { directCommands, skipDeletedText, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
-import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
-import type { AppliedTransaction, ApplyOptions, Draft, EditorState } from "./state.ts";
+import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
+import type { AppliedTransaction, ApplyOptions, Draft, EditorState, SuggestionMode } from "./state.ts";
 
 /** Arguments of every built-in command. */
 export interface CommandArgs {
@@ -47,6 +48,8 @@ export interface CommandArgs {
   /** Blocks to insert at the selection (a paste). Their ids are not kept. See insertContentAt. */
   insertContent: { readonly blocks: readonly Block[] };
   selectAll: undefined;
+  /** Turns suggestion mode on or off. Only an editor has the mode; see `createEditor`. */
+  setSuggesting: { readonly on: boolean };
   acceptSuggestion: { readonly suggestion: string };
   rejectSuggestion: { readonly suggestion: string };
   acceptSuggestions: { readonly suggestions: readonly string[] };
@@ -576,8 +579,13 @@ function removeInlineKeepingUnknownAtoms(d: Draft, blockId: BlockId, offset: num
     if (start >= end) break;
     if (isUnknownAtom(d, inline)) kept.push(inline);
   }
-  if (kept.length === length) return; // nothing but atoms to keep
+  if (kept.length === length) {
+    if (d.suggest) d.suggest.removedCount = 0;
+    return; // nothing but atoms to keep
+  }
   step(d, { type: "remove_inline", blockId, offset, length });
+  // Suggestion mode leaves those atoms alone as part of the one removal; putting them back would duplicate them.
+  if (d.suggest) return;
   if (kept.length > 0) step(d, { type: "insert_inline", blockId, offset, inlines: kept });
 }
 
@@ -596,9 +604,11 @@ function isExactlyUnknownAtom(d: Draft, from: Point, to: Point): boolean {
  */
 function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void {
   if (from.blockId === to.blockId) {
+    const hasRange = to.offset > from.offset;
     if (isExplicit && isExactlyUnknownAtom(d, from, to)) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: 1 });
-    else if (to.offset > from.offset) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, to.offset - from.offset);
-    setCaret(d, from);
+    else if (hasRange) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, to.offset - from.offset);
+    // A suggested deletion leaves the text in place: the caret goes after it, where a replacement is typed.
+    setCaret(d, d.suggest && hasRange ? { blockId: from.blockId, offset: to.offset - d.suggest.removedCount } : from);
     return;
   }
   if (to.offset > 0) removeInlineKeepingUnknownAtoms(d, to.blockId, 0, to.offset);
@@ -815,12 +825,19 @@ function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   setCaret(d, point);
 }
 
+function refuseWhileSuggesting(what: string): never {
+  throw new Abort(suggestionUnsupported(what).error);
+}
+
 function deleteBackwardCommand(d: Draft): void {
   if (d.selection && !caretOf(d)) return deleteSelectionCommand(d, "after");
   const point = requireCaret(d);
   if (point.offset === 0) return joinBackwardCommand(d);
   const text = textOf(d, point.blockId);
-  const end = snapOffset(text, point.offset);
+  let end = snapOffset(text, point.offset);
+  // Suggestion mode leaves struck text in place: Backspace goes on to the text before it.
+  if (d.suggest) end = skipDeletedText(block(d, point.blockId).content ?? [], end, -1);
+  if (d.suggest && end === 0) return refuseWhileSuggesting("joining blocks");
   const start = previousBoundary(text, end);
   step(d, { type: "remove_inline", blockId: point.blockId, offset: start, length: end - start });
   setCaret(d, { blockId: point.blockId, offset: start });
@@ -831,11 +848,13 @@ function deleteForwardCommand(d: Draft): void {
   const point = requireCaret(d);
   const text = textOf(d, point.blockId);
   if (point.offset >= text.length) return joinForwardCommand(d);
-  const start = snapOffset(text, point.offset);
-  if (start >= text.length) return joinForwardCommand(d);
+  let start = snapOffset(text, point.offset);
+  if (d.suggest) start = skipDeletedText(block(d, point.blockId).content ?? [], start, 1);
+  if (start >= text.length) return d.suggest ? refuseWhileSuggesting("joining blocks") : joinForwardCommand(d);
   const end = nextBoundary(text, start);
   step(d, { type: "remove_inline", blockId: point.blockId, offset: start, length: end - start });
-  setCaret(d, { blockId: point.blockId, offset: start });
+  // Struck text stays: the caret goes after it, so the next Delete takes the next character.
+  setCaret(d, { blockId: point.blockId, offset: d.suggest ? end - d.suggest.removedCount : start });
 }
 
 /**
@@ -1423,7 +1442,7 @@ const outsideHistory: ReadonlySet<string> = new Set<CommandName>(["addComment", 
 
 type CommandBody = (d: Draft, args: Record<string, unknown>) => void;
 
-const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
+const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, CommandBody> = {
   insertText: insertTextCommand,
   deleteBackward: deleteBackwardCommand,
   deleteForward: deleteForwardCommand,
@@ -1461,7 +1480,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
 };
 
 /** Names of every built-in command. */
-export const commandNames: readonly CommandName[] = [...(Object.keys(bodies) as CommandName[]), "undo", "redo"];
+export const commandNames: readonly CommandName[] = [...(Object.keys(bodies) as CommandName[]), "undo", "redo", "setSuggesting"];
 
 export function isCommandName(name: string): name is CommandName {
   return (commandNames as readonly string[]).includes(name);
@@ -1675,14 +1694,16 @@ export function discardHistoryStep(state: EditorState, actor: Actor, stack: "und
 export function runCommand<N extends CommandName>(state: EditorState, name: N, args: CommandArgs[N], actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
 export function runCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, options?: ApplyOptions & RunOptions): Result<AppliedTransaction>;
 export function runCommand(state: EditorState, name: string, args: unknown, actor: Actor, options: ApplyOptions & RunOptions = {}): Result<AppliedTransaction> {
-  const { before, ...apply } = options;
+  const { before, suggesting, ...apply } = options;
   // Commands outside undo can't carry ops that belong in it.
   if (before !== undefined && (name === "undo" || name === "redo" || outsideHistory.has(name))) return fail("invalid_arguments", `${name} can't apply ops before it.`, `Apply the ops with apply(), then run ${name}.`, { command: name });
+  if (name === "setSuggesting") return fail("command_not_applicable", "setSuggesting turns on suggestion mode of an editor; a bare state has no mode.", "Run it on an editor from createEditor().");
   if (name === "undo") return undo(state, actor, apply);
   if (name === "redo") return redo(state, actor, apply);
   const body = Object.prototype.hasOwnProperty.call(bodies, name) ? bodies[name as keyof typeof bodies] : undefined;
   if (!body) return fail("unknown_command", `Unknown command "${name}".`, `Use one of: ${commandNames.join(", ")}.`, { command: name });
   const draft = startDraft(state, actor);
+  if (suggesting && !directCommands.has(name)) draft.suggest = suggesting;
   if (before !== undefined) {
     const applied = applyBefore(draft, before);
     if (!applied.ok) return applied;
@@ -1702,7 +1723,7 @@ export function applyBefore(draft: Draft, before: RunOptions["before"]): Result 
     return fail("invalid_arguments", "before is { ops, selectionAfter? }.", "Pass the ops to apply first as before.ops.");
   }
   for (let i = 0; i < before.ops.length; i++) {
-    const result = addOperation(draft, before.ops[i]!);
+    const result = addEdit(draft, before.ops[i]!);
     if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, beforeOpIndex: i } } };
   }
   if (before.selectionAfter !== undefined) {
@@ -1714,12 +1735,12 @@ export function applyBefore(draft: Draft, before: RunOptions["before"]): Result 
 }
 
 /** Whether a command would succeed now. Nothing is applied. */
-export function canRunCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor): boolean {
+export function canRunCommand(state: EditorState, name: string, args: Readonly<Record<string, unknown>> | undefined, actor: Actor, suggesting?: SuggestionMode): boolean {
   if (name === "undo" || name === "redo") {
     const stacks = historyOf(state.history, actor);
     return (name === "undo" ? stacks.undo : stacks.redo).length > 0;
   }
-  return runCommand(state, name, args, actor, { dryRun: true }).ok;
+  return runCommand(state, name, args, actor, { dryRun: true, ...(suggesting ? { suggesting } : {}) }).ok;
 }
 
 // Queries for toolbars.
