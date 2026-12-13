@@ -1,21 +1,23 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
-import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
+import { createTokenAuthorizer, signToken, type Access, type Authorization, type Authorize } from "../src/auth.ts";
 import { closeCode } from "../src/room.ts";
-import { createCollabServer, onExpiry, type CollabServer } from "../src/server.ts";
+import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
+import { defaultUnfurlLimits } from "../src/unfurl.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
 
 const secret = "unit-test-secret-unit-test-secret";
 const servers: CollabServer[] = [];
 
-async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024) {
+async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024, extra: Partial<CollabServerOptions> = {}) {
   const server = createCollabServer({
     store,
     authorize: createTokenAuthorizer(secret),
     maxMessageBytes,
     flushIntervalMs: 5,
     compactAfterUpdates: 1000,
+    ...extra,
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");
@@ -26,9 +28,9 @@ function token(doc: string, access: Access = "edit", sub = "alice", ttlSeconds =
   return signToken(secret, { sub, doc, access, exp: Math.floor(Date.now() / 1000) + ttlSeconds });
 }
 
-function upgradeStatus(url: string, headers: Record<string, string> = {}): Promise<number> {
+function upgradeStatus(url: string, headers: Record<string, string> = {}, protocols?: string[]): Promise<number> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(url, { headers });
+    const ws = new WebSocket(url, protocols, { headers });
     ws.on("unexpected-response", (_request, response) => resolve(response.statusCode ?? 0));
     ws.on("open", () => {
       ws.close();
@@ -61,6 +63,350 @@ describe("createCollabServer", () => {
   it("accepts the token in an Authorization header", async () => {
     const { base } = await start();
     expect(await upgradeStatus(`ws://${base}/collab/doc-1`, { authorization: `Bearer ${token("doc-1")}` })).toBe(101);
+  });
+
+  it("takes the token from the WebSocket subprotocol list, and selects only the molat protocol", async () => {
+    const { base, server } = await start();
+    const client = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    await client.synced;
+    expect(client.ws.protocol).toBe("molat");
+    client.doc.getText("body").insert(0, "hi");
+    await waitFor(() => server.metrics.updatesReceived === 1);
+    expect(server.metrics.queryTokenConnections).toBe(0);
+    await client.close();
+    // The token protocol alone can't be selected (that would echo the token), so molat must be offered too.
+    expect(await upgradeStatus(`ws://${base}/collab/doc-1`, {}, [`molat.token.${token("doc-1")}`])).toBe(400);
+    expect(await upgradeStatus(`ws://${base}/collab/doc-1`, {}, ["molat", "molat.token.not-a-token"])).toBe(401);
+  });
+
+  it("counts connections that still send ?token=, and refuses them when query tokens are turned off", async () => {
+    const open = await start();
+    expect(await upgradeStatus(`ws://${open.base}/collab/doc-1?token=${token("doc-1")}`)).toBe(101);
+    await waitFor(() => open.server.metrics.queryTokenConnections === 1);
+    expect(await (await fetch(`http://${open.base}/metrics`)).text()).toContain("molat_query_token_connections_total 1");
+
+    const closed = await start(createMemoryStore(), 64 * 1024, { acceptQueryToken: false });
+    expect(await upgradeStatus(`ws://${closed.base}/collab/doc-1?token=${token("doc-1")}`)).toBe(401);
+    expect(await upgradeStatus(`ws://${closed.base}/collab/doc-1`, {}, ["molat", `molat.token.${token("doc-1")}`])).toBe(101);
+    expect(await upgradeStatus(`ws://${closed.base}/collab/doc-1`, { authorization: `Bearer ${token("doc-1")}` })).toBe(101);
+  });
+
+  it("closes a connection whose token is revoked within the re-authorization interval, with 4401", async () => {
+    const revoked = new Set<string>();
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => (revoked.has(given) ? null : verify(given, documentId));
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 200 });
+    const aliceToken = token("doc-1");
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${aliceToken}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    const revokedAt = Date.now();
+    revoked.add(aliceToken);
+    expect(await alice.closed).toEqual({ code: closeCode.authorizationExpired, reason: "authorization revoked" });
+    expect(Date.now() - revokedAt).toBeLessThan(1000);
+    expect(server.metrics.authorizationsRevoked).toBe(1);
+    expect(bob.ws.readyState).toBe(WebSocket.OPEN);
+    await bob.close();
+  });
+
+  it("applies a lowered role in place: the connection stays open and its next edit is refused with 4403", async () => {
+    const roles = new Map<string, Access>([["alice", "edit"]]);
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      const verified = await verify(given, documentId);
+      return verified && ({ ...verified, access: roles.get(verified.actor) ?? verified.access } satisfies Authorization);
+    };
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0 });
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    alice.doc.getText("body").insert(0, "one ");
+    await waitFor(() => bob.doc.getText("body").toString() === "one ");
+
+    roles.set("alice", "read");
+    expect(await server.reauthorize({ actor: "alice" })).toEqual({ checked: 1, revoked: 0 });
+    expect(alice.ws.readyState).toBe(WebSocket.OPEN);
+    alice.doc.getText("body").insert(0, "two ");
+    expect((await alice.closed).code).toBe(closeCode.readOnly);
+    expect(bob.doc.getText("body").toString()).toBe("one ");
+    await bob.close();
+  });
+
+  it("re-authorizes on demand through POST /admin/reauthorize, behind the admin token", async () => {
+    const revoked = new Set<string>();
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => (revoked.has(given) ? null : verify(given, documentId));
+    const adminToken = "admin-token-admin-token-admin-token";
+    const { base } = await start(createMemoryStore(), 64 * 1024, { authorize, adminToken, reauthorizeIntervalMs: 0 });
+    const aliceToken = token("*");
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${aliceToken}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-2`, ["molat", `molat.token.${token("*", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    revoked.add(aliceToken);
+
+    const post = (body: string, authorization = `Bearer ${adminToken}`) =>
+      fetch(`http://${base}/admin/reauthorize`, { method: "POST", headers: { authorization, "content-type": "application/json" }, body });
+    expect((await post("{}", "Bearer wrong")).status).toBe(401);
+    expect((await post("not json")).status).toBe(400);
+    expect((await post('{"actor": 7}')).status).toBe(400);
+    expect((await post('{"actor": "alice", "role": "x"}')).status).toBe(400);
+    expect((await post(JSON.stringify({ actor: "a".repeat(10_000) }))).status).toBe(413);
+    const answer = await post('{"actor": "alice"}');
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ checked: 1, revoked: 1 });
+    expect((await alice.closed).code).toBe(closeCode.authorizationExpired);
+    expect(bob.ws.readyState).toBe(WebSocket.OPEN);
+    await bob.close();
+  });
+
+  it("restores a document to a restore point over REST: every client converges on it, and the restore is audited", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const { base } = await start(store, 64 * 1024, { adminToken });
+    // A restore point holding "Hello", made before anyone edits further.
+    const earlier = new Y.Doc();
+    earlier.getText("body").insert(0, "Hello");
+    await store.appendUpdate("doc-1", Y.encodeStateAsUpdate(earlier));
+    await store.compact("doc-1", Y.encodeStateAsUpdate(earlier), null);
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    alice.doc.getText("body").delete(0, 2);
+    alice.doc.getText("body").insert(3, " and more");
+    await waitFor(() => bob.doc.getText("body").toString() === "llo and more");
+
+    const call = (path: string, method: string, body?: string, authorization = `Bearer ${adminToken}`) =>
+      fetch(`http://${base}/admin/documents/doc-1/${path}`, { method, headers: { authorization }, ...(body === undefined ? {} : { body }) });
+    expect((await call("restore-points", "GET", undefined, "Bearer wrong")).status).toBe(401);
+    expect((await call("restore-points", "POST", "{}")).status).toBe(405);
+    const listed = await call("restore-points", "GET");
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({ restorePoints: [{ version: 1, createdAt: expect.any(String) }] });
+    expect((await call("restore", "POST", "not json")).status).toBe(400);
+    expect((await call("restore", "POST", '{"version": 1, "extra": true}')).status).toBe(400);
+    expect((await call("restore", "POST", '{"version": 2}')).status).toBe(404);
+    expect((await call("restore", "POST", JSON.stringify({ version: 1, requestedBy: "x".repeat(10_000) }))).status).toBe(413);
+
+    const restored = await call("restore", "POST", '{"version": 1, "requestedBy": "ops"}');
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual({ version: 1 });
+    await waitFor(() => alice.doc.getText("body").toString() === "Hello" && bob.doc.getText("body").toString() === "Hello");
+    expect(store.audit).toEqual([{ documentId: "doc-1", version: 1, requestedBy: "ops" }]);
+    // Stored: a client that joins later loads the restored text.
+    await Promise.all([alice.close(), bob.close()]);
+    const carol = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "carol")}`]);
+    await carol.synced;
+    expect(carol.doc.getText("body").toString()).toBe("Hello");
+    await carol.close();
+  });
+
+  it("loads nothing when shutdown starts while a restore reads its restore point", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "v1");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), null);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let reading!: () => void;
+    const isReading = new Promise<void>((resolve) => (reading = resolve));
+    const loads: string[] = [];
+    const slow = {
+      ...store,
+      load: (documentId: string) => (loads.push(documentId), store.load(documentId)),
+      loadRestorePoint: async (documentId: string, version: number) => (reading(), await released, store.loadRestorePoint!(documentId, version)),
+    };
+    const { base, server } = await start(slow, 64 * 1024, { adminToken });
+    const answer = fetch(`http://${base}/admin/documents/doc-1/restore`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}` },
+      body: '{"version": 1}',
+    });
+    await isReading;
+    const closed = server.close();
+    release();
+    // Shutdown drops open HTTP connections, so the caller sees 503 or a reset; either way nothing is restored.
+    expect(await answer.then((response) => String(response.status), () => "reset")).toMatch(/^(503|reset)$/);
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(loads).toEqual([]);
+  });
+
+  it("restores a document no one has open", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const { base } = await start(store, 64 * 1024, { adminToken });
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "v1");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), null);
+    doc.getText("body").insert(2, " and v2");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), 1);
+    const restored = await fetch(`http://${base}/admin/documents/doc-1/restore`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}` },
+      body: '{"version": 1}',
+    });
+    expect(restored.status).toBe(200);
+    expect(store.audit).toEqual([{ documentId: "doc-1", version: 1, requestedBy: null }]);
+    const reader = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "carol")}`]);
+    await reader.synced;
+    expect(reader.doc.getText("body").toString()).toBe("v1");
+    await reader.close();
+  });
+
+  it("hides the admin endpoint when no admin token is set", async () => {
+    const { base } = await start();
+    expect((await fetch(`http://${base}/admin/reauthorize`, { method: "POST", body: "{}" })).status).toBe(404);
+    expect((await fetch(`http://${base}/admin/documents/doc-1/restore-points`)).status).toBe(404);
+    expect((await fetch(`http://${base}/admin/documents/doc-1/restore`, { method: "POST", body: '{"version": 1}' })).status).toBe(404);
+  });
+
+  it("keeps a connection open when re-authorization fails, and counts the failure", async () => {
+    let isBackendDown = false;
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      if (isBackendDown) throw new Error("auth backend down");
+      return verify(given, documentId);
+    };
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0 });
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    await alice.synced;
+    isBackendDown = true;
+    expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 0 });
+    expect(server.metrics.reauthorizeFailures).toBe(1);
+    expect(alice.ws.readyState).toBe(WebSocket.OPEN);
+    await alice.close();
+  });
+
+  it("drops everything a revoked client sends while it ignores the close frame, and terminates it after a grace period", async () => {
+    const revoked = new Set<string>();
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => (revoked.has(given) ? null : verify(given, documentId));
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0 });
+    const aliceToken = token("doc-1");
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${aliceToken}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    alice.setPresence({ name: "Alice" });
+    await waitFor(() => bob.awareness.getStates().has(alice.doc.clientID));
+    // A client that never answers the close frame: the socket stays open on its side.
+    alice.ws.close = () => {};
+    revoked.add(aliceToken);
+    const revokedAt = Date.now();
+    expect(await server.reauthorize({ actor: "alice" })).toEqual({ checked: 1, revoked: 1 });
+    alice.doc.getText("body").insert(0, "written after revocation ");
+    alice.setPresence({ name: "Mallory" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(bob.doc.getText("body").toString()).toBe("");
+    expect(bob.awareness.getStates().has(alice.doc.clientID)).toBe(false);
+    await alice.closed;
+    expect(Date.now() - revokedAt).toBeLessThan(5000);
+    await bob.close();
+  });
+
+  it("drops presence from a lowered client refused with 4403 while it ignores the close frame", async () => {
+    const roles = new Map<string, Access>([["alice", "edit"]]);
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      const verified = await verify(given, documentId);
+      return verified && ({ ...verified, access: roles.get(verified.actor) ?? verified.access } satisfies Authorization);
+    };
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0 });
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    alice.ws.close = () => {};
+    roles.set("alice", "read");
+    await server.reauthorize({ actor: "alice" });
+    alice.doc.getText("body").insert(0, "refused ");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    alice.setPresence({ name: "after refusal" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(bob.doc.getText("body").toString()).toBe("");
+    expect(bob.awareness.getStates().has(alice.doc.clientID)).toBe(false);
+    await alice.closed;
+    await bob.close();
+  });
+
+  it("counts a re-authorization that never settles as failed, so the admin call still answers", async () => {
+    let isHanging = false;
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = (given, documentId) => (isHanging ? new Promise(() => {}) : verify(given, documentId));
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0, reauthorizeTimeoutMs: 200 });
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    await alice.synced;
+    isHanging = true;
+    expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 0 });
+    expect(server.metrics.reauthorizeFailures).toBe(1);
+    isHanging = false;
+    expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 0 });
+    await alice.close();
+  });
+
+  it("starts a fresh check on demand instead of joining one that started before a revocation", async () => {
+    const revoked = new Set<string>();
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      const isRevoked = revoked.has(given); // read before the slow part, as a backend round-trip would
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return isRevoked ? null : verify(given, documentId);
+    };
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0 });
+    const aliceToken = token("doc-1");
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${aliceToken}`]);
+    await alice.synced;
+    const earlier = server.reauthorize();
+    revoked.add(aliceToken);
+    const later = server.reauthorize({ actor: "alice" });
+    expect(await earlier).toEqual({ checked: 1, revoked: 0 });
+    expect(await later).toEqual({ checked: 1, revoked: 1 });
+    expect((await alice.closed).code).toBe(closeCode.authorizationExpired);
+  });
+
+  it("closes a connection with 4401 once its authorization can't be confirmed for longer than the maximum", async () => {
+    let isBackendDown = false;
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      if (isBackendDown) throw new Error("auth backend down");
+      return verify(given, documentId);
+    };
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, reauthorizeIntervalMs: 0, reauthorizeMaxStaleMs: 400 });
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    await alice.synced;
+    isBackendDown = true;
+    expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 0 });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await server.reauthorize()).toEqual({ checked: 1, revoked: 1 });
+    expect(await alice.closed).toEqual({ code: closeCode.authorizationExpired, reason: "authorization unconfirmed" });
+  });
+
+  it("re-checks connections a few at a time, and refuses an empty admin filter unless it says all", async () => {
+    let running = 0;
+    let mostRunning = 0;
+    const verify = createTokenAuthorizer(secret);
+    const authorize: Authorize = async (given, documentId) => {
+      running += 1;
+      mostRunning = Math.max(mostRunning, running);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      running -= 1;
+      return verify(given, documentId);
+    };
+    const adminToken = "admin-token-admin-token-admin-token";
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { authorize, adminToken, reauthorizeIntervalMs: 0 });
+    const clients = Array.from({ length: 40 }, (_, i) => new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", `user-${i}`)}`]));
+    await Promise.all(clients.map((client) => client.synced));
+    mostRunning = 0;
+    expect(await server.reauthorize()).toEqual({ checked: 40, revoked: 0 });
+    expect(mostRunning).toBeLessThanOrEqual(32);
+
+    const post = (body: string) =>
+      fetch(`http://${base}/admin/reauthorize`, { method: "POST", headers: { authorization: `Bearer ${adminToken}` }, body });
+    expect((await post("{}")).status).toBe(400);
+    expect((await post('{"all": false}')).status).toBe(400);
+    const answer = await post('{"all": true}');
+    expect(answer.status).toBe(200);
+    expect(await answer.json()).toEqual({ checked: 40, revoked: 0 });
+    await Promise.all(clients.map((client) => client.close()));
   });
 
   it("refuses upgrades without a valid token for the document, or with a bad path", async () => {
@@ -183,5 +529,115 @@ describe("createCollabServer", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("GET /unfurl", () => {
+  const fetchEmbed = async (url: string) => ({ provider: "link", id: "", url, title: "A page" });
+  const limits = { ...defaultUnfurlLimits, actorRate: { perSecond: 1, burst: 1 }, addressRate: { perSecond: 1, burst: 100 }, maxConcurrent: 2, maxQueued: 2 };
+  const unfurlUrl = (base: string, page: string) => `http://${base}/unfurl?doc=doc-1&url=${encodeURIComponent(page)}`;
+
+  it("is not served unless configured", async () => {
+    const { base } = await start();
+    expect((await fetch(unfurlUrl(base, "https://example.com/"), { headers: { authorization: `Bearer ${token("doc-1")}` } })).status).toBe(404);
+  });
+
+  it("answers authorized callers, refuses others, limits with 429 and Retry-After, and counts it all in /metrics", async () => {
+    const { base } = await start(undefined, undefined, { unfurl: { limits, fetchEmbed } });
+    const headers = { authorization: `Bearer ${token("doc-1", "read")}` };
+    expect((await fetch(unfurlUrl(base, "https://example.com/"))).status).toBe(401);
+    const ok = await fetch(unfurlUrl(base, "https://example.com/"), { headers });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ provider: "link", id: "", url: "https://example.com/", title: "A page" });
+    const limited = await fetch(unfurlUrl(base, "https://example.com/2"), { headers });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBe("1");
+    expect(await limited.json()).toEqual({ error: "rate-limited", limit: "actor" });
+    expect((await fetch(unfurlUrl(base, "https://example.com/"), { method: "POST", headers })).status).toBe(405);
+    const metrics = await (await fetch(`http://${base}/metrics`)).text();
+    expect(metrics).toContain('molat_unfurl_requests_total{result="fetched"} 1');
+    expect(metrics).toContain('molat_unfurl_requests_total{result="rate-limited-actor"} 1');
+    expect(metrics).toContain('molat_unfurl_requests_total{result="unauthorized"} 1');
+  });
+
+  it("aborts the unfurl when the client disconnects before the answer", async () => {
+    let seen: AbortSignal | undefined;
+    const held = async (url: string, options: { signal?: AbortSignal }) => {
+      seen = options.signal;
+      await new Promise((resolve) => options.signal?.addEventListener("abort", resolve));
+      return { provider: "link", id: "", url };
+    };
+    const { base } = await start(undefined, undefined, { unfurl: { limits, fetchEmbed: held } });
+    const client = new AbortController();
+    const request = fetch(unfurlUrl(base, "https://example.com/slow"), { headers: { authorization: `Bearer ${token("doc-1")}` }, signal: client.signal }).catch(() => "aborted");
+    await waitFor(() => seen !== undefined);
+    client.abort();
+    expect(await request).toBe("aborted");
+    await waitFor(() => seen?.aborted === true);
+  });
+
+  it("budgets by the address trusted proxies report, and by the socket peer otherwise", async () => {
+    const tight = { ...limits, actorRate: { perSecond: 1, burst: 100 }, addressRate: { perSecond: 1, burst: 1 } };
+    const ask = (base: string, n: number, forwardedFor: string) =>
+      fetch(unfurlUrl(base, `https://example.com/${n}`), { headers: { authorization: `Bearer ${token("doc-1")}`, "x-forwarded-for": forwardedFor } }).then((response) => response.status);
+
+    const proxied = await start(undefined, undefined, { unfurl: { limits: tight, fetchEmbed }, trustedProxies: 1 });
+    expect(await ask(proxied.base, 1, "203.0.113.1")).toBe(200);
+    expect(await ask(proxied.base, 2, "203.0.113.2")).toBe(200);
+    expect(await ask(proxied.base, 3, "203.0.113.1")).toBe(429);
+
+    // Without trusted proxies, a client can't pick its own budget by writing the header.
+    const direct = await start(undefined, undefined, { unfurl: { limits: tight, fetchEmbed } });
+    expect(await ask(direct.base, 1, "203.0.113.1")).toBe(200);
+    expect(await ask(direct.base, 2, "203.0.113.2")).toBe(429);
+  });
+});
+
+describe("GET /image", () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const fetchImage = async () => ({ contentType: "image/png", width: 1, height: 1, bytes: png });
+  const imageUrl = (base: string, url: string) => `http://${base}/image?url=${encodeURIComponent(url)}`;
+
+  it("is not served unless configured", async () => {
+    const { base } = await start();
+    expect((await fetch(imageUrl(base, "https://i.ytimg.com/vi/a/hqdefault.jpg"))).status).toBe(404);
+  });
+
+  it("serves provider images and the images /unfurl answered with, as bytes with inert headers", async () => {
+    const fetchEmbed = async (url: string) => ({ provider: "link", id: "", url, title: "A page", image: "https://news.example/cover.png" });
+    const { base } = await start(undefined, undefined, { unfurl: { fetchEmbed }, images: { fetchImage } });
+    const provider = await fetch(imageUrl(base, "https://i.ytimg.com/vi/a/hqdefault.jpg"));
+    expect(provider.status).toBe(200);
+    expect(provider.headers.get("content-type")).toBe("image/png");
+    expect(provider.headers.get("content-security-policy")).toBe("default-src 'none'; sandbox");
+    expect(provider.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(new Uint8Array(await provider.arrayBuffer())).toEqual(png);
+
+    expect((await fetch(imageUrl(base, "https://news.example/cover.png"))).status).toBe(404);
+    const unfurled = await fetch(`http://${base}/unfurl?doc=doc-1&url=${encodeURIComponent("https://news.example/story")}`, {
+      headers: { authorization: `Bearer ${token("doc-1", "read")}` },
+    });
+    expect(unfurled.status).toBe(200);
+    expect((await fetch(imageUrl(base, "https://news.example/cover.png"))).status).toBe(200);
+
+    const metrics = await (await fetch(`http://${base}/metrics`)).text();
+    expect(metrics).toContain('molat_image_requests_total{result="fetched"} 2');
+    expect(metrics).toContain('molat_image_requests_total{result="unknown"} 1');
+  });
+
+  it("aborts the image fetch when the client disconnects before the answer", async () => {
+    let seen: AbortSignal | undefined;
+    const held = async (_url: URL, options: { signal?: AbortSignal }) => {
+      seen = options.signal;
+      await new Promise((resolve) => options.signal?.addEventListener("abort", resolve));
+      throw new Error("aborted");
+    };
+    const { base } = await start(undefined, undefined, { images: { fetchImage: held } });
+    const client = new AbortController();
+    const request = fetch(imageUrl(base, "https://i.ytimg.com/vi/slow/a.jpg"), { signal: client.signal }).catch(() => "aborted");
+    await waitFor(() => seen !== undefined);
+    client.abort();
+    expect(await request).toBe("aborted");
+    await waitFor(() => seen?.aborted === true);
   });
 });

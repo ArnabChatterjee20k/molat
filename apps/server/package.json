@@ -12,10 +12,12 @@
     "token": "node src/dev-token.ts"
   },
   "devDependencies": {
-    "@types/ws": "^8.18.2"
+    "@types/ws": "^8.18.2",
+    "fast-check": "^4.11.0"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
+    "@molat/embeds": "*",
     "@molat/sync": "*",
     "lib0": "^0.2.121",
     "postgres": "^4.3.0",

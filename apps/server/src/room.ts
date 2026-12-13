@@ -8,6 +8,7 @@ import { canEdit, type Authorization } from "./auth.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countRejection, type Metrics } from "./metrics.ts";
+import { restoreContent } from "./restore.ts";
 
 /** Message types on the wire: a varUint tag, then the y-protocols payload. */
 export const messageType = { sync: 0, awareness: 1, queryAwareness: 3 } as const;
@@ -21,6 +22,8 @@ export const closeCode = {
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
+/** Origin of the update a restore makes. */
+const restoreOrigin = Symbol("restore");
 /** Presence client ids one connection may hold. y-protocols uses one per Y.Doc, so a few is plenty. */
 const maxPresenceIdsPerConnection = 4;
 /** Presence client ids a room remembers per actor after their connections leave. */
@@ -44,6 +47,8 @@ export interface RoomOptions {
   flushIntervalMs: number;
   /** Write a snapshot once this many update rows have piled up since the last one. */
   compactAfterUpdates: number;
+  /** Also write one once the last is this old and updates have come since, so restore points keep up with edits. */
+  snapshotIntervalMs?: number;
 }
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
@@ -68,6 +73,8 @@ export class Room {
   private storeQueue: Promise<void> = Promise.resolve();
   private updatesSinceSnapshot: number;
   private snapshotVersion: number | null;
+  /** When the last snapshot was written, or the document loaded. */
+  private snapshotAt = Date.now();
   private isClosed = false;
   private closing: Promise<void> | undefined;
   private closeDeadline = Number.POSITIVE_INFINITY;
@@ -183,7 +190,26 @@ export class Room {
     }
     this.metrics.updatesPersisted += 1;
     this.updatesSinceSnapshot += 1;
-    if (this.updatesSinceSnapshot >= this.options.compactAfterUpdates && Date.now() >= this.compactRetryAt) await this.compact();
+    const isSnapshotDue =
+      this.updatesSinceSnapshot >= this.options.compactAfterUpdates ||
+      (this.options.snapshotIntervalMs !== undefined && Date.now() - this.snapshotAt >= this.options.snapshotIntervalMs);
+    if (isSnapshotDue && Date.now() >= this.compactRetryAt) await this.compact();
+  }
+
+  /**
+   * Brings the document back to `state`'s content (a restore point) in one ordinary update: peers receive it like
+   * any edit, and it is saved like one. Resolves once it is stored.
+   */
+  async restore(state: Uint8Array): Promise<void> {
+    if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
+    const target = new Y.Doc();
+    try {
+      Y.applyUpdate(target, state);
+      restoreContent(this.doc, target, restoreOrigin);
+    } finally {
+      target.destroy();
+    }
+    await this.flush();
   }
 
   /**
@@ -400,6 +426,7 @@ export class Room {
         const snapshot = await this.store.compact(this.documentId, Y.encodeStateAsUpdate(this.doc), this.snapshotVersion);
         this.snapshotVersion = snapshot.version;
         this.updatesSinceSnapshot = 0;
+        this.snapshotAt = Date.now();
         // The snapshot may hold edits another writer saved; take them in so the next snapshot keeps them too.
         if (isSafePeerUpdate(snapshot.state, { doc: this.doc, maxBytes: Number.POSITIVE_INFINITY })) Y.applyUpdate(this.doc, snapshot.state, fromStore);
         else this.skipStoredData(true, 0);

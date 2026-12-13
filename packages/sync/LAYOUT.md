@@ -148,7 +148,11 @@ gets `set_block` plus a full text replace for that block.
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
-  the last value it saw until the new one arrives.
+  the last value it saw until the new one arrives. A kept `type` stays only while it fits where the
+  block is shown (its parent allows it and it allows its children; types the schema doesn't know
+  fit anywhere). When it stops fitting, for example because the parent's new type landed first
+  (a `bullet_list` retyped to `task_list` while its item's new `task_item` type still waits), the
+  block shows as stored, with no type, as `readDoc` reads it, until its type arrives.
 
 ## Values from peers
 
@@ -181,11 +185,34 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   for:
   - an update over `maxBytes` (default `jsonLimits.maxUpdateBytes`, 512 KiB);
   - JSON past the attrs limits;
-  - a Y type that isn't directly under a root, or that it can't place (pass the document the update
-    will be applied to: Yjs leaves out the parent of an item that has a neighbour);
+  - a Y type that isn't directly under a root, or that it can't place. Yjs leaves out the parent of
+    an item that has a neighbour, so pass the document the update will be applied to: the check
+    resolves a neighbour from the document when it already has that clock (Yjs skips the update's
+    copy), and from the update otherwise. Without the document, a Y type must name a root as its
+    parent and no state check runs;
+  - with the document, an update that would leave pending structs: a client's block that starts
+    above the document's state for that client, or an origin, right origin or parent that is
+    neither in the document nor in an earlier-integrated struct of the same update (a circle of
+    waiting structs counts as missing). Yjs parks such structs and merges them with whatever later
+    fills the gap, so a struct that was checked is not necessarily the one that ends up in the
+    document. A gated room therefore never holds pending structs. Linear: each struct is visited
+    once;
+  - a delete range of length zero, with or without the document (Yjs throws while applying it,
+    after its listeners have run, and never writes one);
+  - with the document, a delete range that ends above the clocks the document and the update's own
+    block of that client hold (Yjs would park it as a pending delete set);
+  - a client listed twice in one update, or whose clocks don't run on (Yjs keeps only one block);
   - a subdocument.
 
   A server should call it before applying or forwarding each update.
+
+- **Refusal means resync.** An update refused for a gap or a missing origin is usually an honest
+  one that overtook an earlier update (a lost message, a reordered relay, a reconnect that raced
+  its catch-up). The relay closes the connection with a retry-later code (4500-4599; the offline
+  connection's `closeRuleOf` already reconnects with backoff on those). On reconnect the normal
+  handshake does the resync: the relay sends sync step 1 (its state vector), the client answers
+  with sync step 2 (everything the relay lacks, which fills the gap), and the relay applies it
+  because it is now complete. The client does not need to remember which update was refused.
 
 ## Known limits of this layout
 
