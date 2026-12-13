@@ -2,12 +2,14 @@
 // `applyOperation` (issue 2) and will be replaced by it once the engine runtime lands.
 import { MAX_BLOCK_DEPTH, type Attrs, type Block, type BlockId, type Doc, type Inline, type InlineAtom, type Mark, type Operation, type SchemaSpec } from "@molat/engine";
 
-type Unit = { readonly char: string; marks: Mark[] } | { readonly atom: Omit<InlineAtom, "marks">; marks: Mark[] };
+type Extra = NonNullable<Block["extra"]>;
+type Unit = { readonly char: string; marks: Mark[]; extra?: Extra } | { readonly atom: Omit<InlineAtom, "marks">; marks: Mark[]; extra?: Extra };
 
 interface MutableBlock {
   id: BlockId;
   type: string;
   attrs?: Attrs;
+  extra?: Extra;
   content?: Unit[];
   children?: MutableBlock[];
 }
@@ -102,7 +104,7 @@ function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void
       within(op, op.offset, textOf(block).length);
       const tail = block.content!.splice(op.offset);
       const attrs = op.newBlockAttrs !== undefined ? op.newBlockAttrs : block.attrs;
-      list.splice(index + 1, 0, { id: op.newBlockId, type: op.newBlockType ?? block.type, ...(attrs ? { attrs } : {}), content: tail });
+      list.splice(index + 1, 0, { id: op.newBlockId, type: op.newBlockType ?? block.type, ...(attrs ? { attrs } : {}), ...(hasKeys(op.newBlockExtra) ? { extra: op.newBlockExtra } : {}), content: tail });
       return;
     }
     case "merge_block": {
@@ -150,6 +152,7 @@ function toMutable(block: Block): MutableBlock {
     id: block.id,
     type: block.type,
     ...(block.attrs ? { attrs: block.attrs } : {}),
+    ...(block.extra ? { extra: block.extra } : {}),
     ...(block.content ? { content: toUnits(block.content) } : {}),
     ...(block.children ? { children: block.children.map(toMutable) } : {}),
   };
@@ -160,6 +163,7 @@ function toBlock(block: MutableBlock): Block {
     id: block.id,
     type: block.type,
     ...(block.attrs ? { attrs: block.attrs } : {}),
+    ...(block.extra ? { extra: block.extra } : {}),
     ...(block.content ? { content: fromUnits(block.content) } : {}),
     ...(block.children ? { children: block.children.map(toBlock) } : {}),
   };
@@ -169,21 +173,33 @@ function toUnits(inlines: readonly Inline[]): Unit[] {
   const units: Unit[] = [];
   for (const inline of inlines) {
     const marks = (inline.marks ?? []).map(cleanMark);
-    if ("text" in inline && typeof inline.text === "string") for (const char of inline.text.split("")) units.push({ char, marks: [...marks] });
+    const extra = inline.extra ? { extra: inline.extra } : {};
+    if ("text" in inline && typeof inline.text === "string") for (const char of inline.text.split("")) units.push({ char, marks: [...marks], ...extra });
     else {
       const atom = inline as InlineAtom;
-      units.push({ atom: { type: atom.type, ...(atom.attrs ? { attrs: atom.attrs } : {}) }, marks });
+      units.push({ atom: { type: atom.type, ...(atom.attrs ? { attrs: atom.attrs } : {}) }, marks, ...extra });
     }
   }
   return units;
 }
 
 function fromUnits(units: readonly Unit[]): Inline[] {
-  return units.map((unit) => ("char" in unit ? { text: unit.char, marks: unit.marks } : { ...unit.atom, marks: unit.marks }));
+  return units.map((unit) => {
+    const extra = unit.extra ? { extra: unit.extra } : {};
+    return "char" in unit ? { text: unit.char, marks: unit.marks, ...extra } : { ...unit.atom, marks: unit.marks, ...extra };
+  });
 }
 
 function cleanMark(mark: Mark): Mark {
-  return mark.attrs && Object.keys(mark.attrs).length > 0 ? { type: mark.type, attrs: mark.attrs } : { type: mark.type };
+  return {
+    type: mark.type,
+    ...(mark.attrs && Object.keys(mark.attrs).length > 0 ? { attrs: mark.attrs } : {}),
+    ...(hasKeys(mark.extra) ? { extra: mark.extra } : {}),
+  };
+}
+
+function hasKeys(value: object | undefined): value is Extra {
+  return value !== undefined && Object.keys(value).length > 0;
 }
 
 function sameAttrs(a: Attrs | undefined, b: Attrs | undefined): boolean {
@@ -202,6 +218,7 @@ function canonicalBlock(block: Block): Block {
     id: block.id,
     type: block.type,
     ...(attrs ? { attrs: JSON.parse(canonicalJson(attrs)) as Attrs } : {}),
+    ...(hasKeys(block.extra) ? { extra: JSON.parse(canonicalJson(block.extra)) as Extra } : {}),
     ...(block.content ? { content: canonicalInlines(block.content) } : {}),
     ...(block.children ? { children: block.children.map(canonicalBlock) } : {}),
   };
@@ -211,20 +228,22 @@ function canonicalInlines(inlines: readonly Inline[]): Inline[] {
   const result: Inline[] = [];
   for (const inline of inlines) {
     const marks = [...(inline.marks ?? [])].map(cleanMark).sort((a, b) => {
-      const left = a.type + "\u0000" + canonicalJson(a.attrs ?? {});
-      const right = b.type + "\u0000" + canonicalJson(b.attrs ?? {});
+      const left = a.type + "\u0000" + canonicalJson(a.attrs ?? {}) + "\u0000" + canonicalJson(a.extra ?? {});
+      const right = b.type + "\u0000" + canonicalJson(b.attrs ?? {}) + "\u0000" + canonicalJson(b.extra ?? {});
       return left < right ? -1 : left > right ? 1 : 0;
     });
     const withMarks = marks.length > 0 ? { marks } : {};
+    const extra = hasKeys(inline.extra) ? (JSON.parse(canonicalJson(inline.extra)) as Extra) : undefined;
+    const withExtra = extra ? { extra } : {};
     if ("text" in inline && typeof inline.text === "string") {
       if (inline.text.length === 0) continue;
       const last = result[result.length - 1];
-      if (last && "text" in last && canonicalJson(last.marks ?? []) === canonicalJson(marks)) {
-        result[result.length - 1] = { text: last.text + inline.text, ...withMarks };
-      } else result.push({ text: inline.text, ...withMarks });
+      if (last && "text" in last && canonicalJson(last.marks ?? []) === canonicalJson(marks) && canonicalJson(last.extra ?? {}) === canonicalJson(extra ?? {})) {
+        result[result.length - 1] = { text: last.text + inline.text, ...withMarks, ...withExtra };
+      } else result.push({ text: inline.text, ...withMarks, ...withExtra });
     } else {
       const atom = inline as InlineAtom;
-      result.push({ type: atom.type, ...(atom.attrs && Object.keys(atom.attrs).length > 0 ? { attrs: atom.attrs } : {}), ...withMarks });
+      result.push({ type: atom.type, ...(atom.attrs && Object.keys(atom.attrs).length > 0 ? { attrs: atom.attrs } : {}), ...withMarks, ...withExtra });
     }
   }
   return result;
