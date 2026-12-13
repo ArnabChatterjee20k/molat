@@ -31,6 +31,7 @@ export const reviewMarkRenderers: Readonly<Record<string, MarkRenderer>> = {
     const el = doc.createElement("span");
     const thread = mark.attrs?.thread;
     if (isReviewId(thread)) el.setAttribute("data-comment-thread", thread);
+    el.setAttribute("aria-description", "Commented text");
     return el;
   },
   [INSERTION_MARK]: suggestionRenderer("ins", "insertion"),
