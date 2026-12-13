@@ -109,7 +109,14 @@ function fitContent(d: Draft, content: readonly Inline[], spec: BlockSpec | unde
     const marks = kept.length > 0 ? { marks: kept } : {};
     const extra = inline.extra ? { extra: inline.extra } : {};
     if (isTextRun(inline)) {
-      if (inline.text.length > 0) out.push({ text: inline.text, ...marks, ...extra });
+      // Line breaks in pasted text (from code) become hard breaks where the block takes them, else spaces.
+      const lines = isPasted && !spec?.code ? inline.text.split(/\r\n|\r|\n/) : [inline.text];
+      const breaksAllowed = schema.atoms.has("hard_break") && (!allowedAtoms || allowedAtoms.has("hard_break"));
+      lines.forEach((line, i) => {
+        if (i > 0 && breaksAllowed) out.push({ type: "hard_break" });
+        if (i > 0 && !breaksAllowed) out.push({ text: " ", ...marks });
+        if (line.length > 0) out.push({ text: line, ...marks, ...extra });
+      });
     } else {
       out.push({ type: inline.type, ...(inline.attrs ? { attrs: inline.attrs } : {}), ...marks, ...extra });
     }

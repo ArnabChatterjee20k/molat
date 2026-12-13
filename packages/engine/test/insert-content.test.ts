@@ -46,6 +46,7 @@ describe("insertContent into a paragraph", () => {
     ["a block that is not text goes between the two halves", "<p>a|b</p>", "<hr/><p>x</p>", "<p>a</p><hr/><p>x|b</p>"],
     ["a pasted block that ends the slice and is not text leaves the rest after it", "<p>ab|</p>", "<hr/>", "<p>ab</p><hr/><p>|</p>"],
     ["a pasted rule replaces an empty block", "<p>|</p>", "<hr/>", "<hr/><p>|</p>"],
+    ["line breaks in pasted code become hard breaks", "<p>a|b</p>", "<pre>c\nd</pre>", "<p>ac<br/>d|b</p>"],
     ["a list pasted at the end of a paragraph ends the paste inside its last item", "<p>ab|</p>", "<ul><li><p>x</p></li><li><p>y</p></li></ul>", "<p>ab</p><ul><li><p>x</p></li><li><p>y|</p></li></ul>"],
     ["text after the caret follows a pasted list in its own block", "<p>a|b</p>", "<ul><li><p>x</p></li></ul>", "<p>a</p><ul><li><p>x</p></li></ul><p>|b</p>"],
     ["a single block that holds no text is placed after the caret's block", "<p>a|b</p>", "<bq><p>q</p></bq>", "<p>a</p><bq><p>q</p></bq><p>|b</p>"],
