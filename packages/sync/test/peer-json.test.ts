@@ -421,7 +421,9 @@ describe("nested Y types from a peer", () => {
     const { update, top } = chainUpdate(5_000);
     expect(isSafePeerUpdate(update, { maxBytes: Infinity })).toBe(false);
     const room = new Y.Doc();
-    expect(isSafePeerUpdate(deleteOnly(top), { doc: room })).toBe(true);
+    // A delete for clocks the room lacks is refused too (it would stay pending); applying it
+    // anyway, as an unchecked receiver does, still has nothing deep to delete.
+    expect(isSafePeerUpdate(deleteOnly(top), { doc: room })).toBe(false);
     expect(() => Y.applyUpdate(room, deleteOnly(top))).not.toThrow();
   });
 
@@ -686,19 +688,36 @@ describe("updates that would leave pending structs", () => {
   });
 
   it("checking a long dependency chain across many clients, listed against integration order, stays linear", () => {
-    // Each item comes from its own client and has the previous client's item as its right origin.
-    // (Inserting at the front keeps building the update fast.)
-    // Yjs writes higher client ids first, so the first struct visited depends on all the others
-    // and the explicit stack holds the whole chain.
-    const sender = new Y.Doc();
-    const list = sender.getArray<unknown>("a");
+    // Each item comes from its own client and has the previous client's item as its origin. The
+    // update is written by hand, higher client ids first as Yjs writes it, so the first struct
+    // visited depends on all the others and the explicit stack holds the whole chain. (Building it
+    // with one transaction per client would be quadratic in the number of clients.)
     const length = 40_000;
-    for (let i = 0; i < length; i++) {
-      sender.clientID = i + 1;
-      list.insert(0, [i]);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, length);
+    for (let client = length; client >= 1; client--) {
+      encoding.writeVarUint(encoder, 1); // structs of this client
+      encoding.writeVarUint(encoder, client);
+      encoding.writeVarUint(encoder, 0); // first clock
+      if (client > 1) {
+        encoding.writeUint8(encoder, 4 | 0x80); // string content, with an origin
+        encoding.writeVarUint(encoder, client - 1);
+        encoding.writeVarUint(encoder, 0);
+      } else {
+        encoding.writeUint8(encoder, 4); // string content, no origin: the parent follows
+        encoding.writeVarUint(encoder, 1); // parent is a root key
+        encoding.writeVarString(encoder, "a");
+      }
+      encoding.writeVarString(encoder, "x");
     }
-    const update = Y.encodeStateAsUpdate(sender);
-    expect(Y.decodeUpdate(update).structs[0]!.id.client).toBe(length);
+    encoding.writeVarUint(encoder, 0); // empty delete set
+    const update = encoding.toUint8Array(encoder);
+    const decoded = Y.decodeUpdate(update).structs;
+    expect(decoded).toHaveLength(length);
+    expect(decoded[0]!.id.client).toBe(length);
+    const applied = new Y.Doc();
+    Y.applyUpdate(applied, update);
+    expect(applied.store.pendingStructs).toBeNull();
     const check = () => isSafePeerUpdate(update, { doc: new Y.Doc(), maxBytes: Infinity });
     check();
     const start = performance.now();
