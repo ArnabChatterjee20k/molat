@@ -6,7 +6,7 @@ import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
-import { contentLength, contentText, inlineAt, markEqual, sliceContent } from "./inline.ts";
+import { contentLength, contentText, inlineAt, inlineLength, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
@@ -488,6 +488,17 @@ function unknownBlockIn(d: Draft, root: Block): Block | undefined {
   return undefined;
 }
 
+/** True when a text block somewhere inside `root` (not counting `root`'s own content) holds an inline atom the schema doesn't know. */
+function holdsUnknownAtom(d: Draft, root: Block): boolean {
+  const stack: Block[] = [...(root.children ?? [])];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (hasUnknownAtom(d, current)) return true;
+    for (const child of current.children ?? []) stack.push(child);
+  }
+  return false;
+}
+
 /**
  * Typing over selected blocks: replaces them with one empty default block, at the place of the
  * first of them in document order (in its parent; in a list, a new item holding it), and puts the
@@ -536,15 +547,60 @@ function replaceSelectedBlocksCommand(d: Draft): void {
   replaceSelectedBlocks(d, d.selection.blockIds);
 }
 
-function deleteRange(d: Draft, from: Point, to: Point): void {
+/** True for an inline atom of a type the schema doesn't know. */
+function isUnknownAtom(d: Draft, inline: Inline): boolean {
+  return !isTextRun(inline) && !d.state.schema.atoms.has(inline.type);
+}
+
+/** True when the block's own content holds an inline atom of a type the schema doesn't know. */
+function hasUnknownAtom(d: Draft, target: Block): boolean {
+  return (target.content ?? []).some((inline) => isUnknownAtom(d, inline));
+}
+
+/** Removes `length` of a block's content from `offset`, except inline atoms the schema doesn't know: they stay, in place. */
+function removeInlineKeepingUnknownAtoms(d: Draft, blockId: BlockId, offset: number, length: number): void {
+  const end = offset + length;
+  const pieces: [number, number][] = [];
+  let pieceStart = -1;
+  let position = 0;
+  for (const inline of block(d, blockId).content ?? []) {
+    const start = position;
+    position += inlineLength(inline);
+    if (position <= offset) continue;
+    if (start >= end) break;
+    if (isUnknownAtom(d, inline)) {
+      if (pieceStart >= 0) pieces.push([pieceStart, start]);
+      pieceStart = -1;
+    } else if (pieceStart < 0) pieceStart = Math.max(start, offset);
+  }
+  if (pieceStart >= 0) pieces.push([pieceStart, end]);
+  // Last piece first, so the offsets of the others stay valid.
+  for (let i = pieces.length - 1; i >= 0; i--) step(d, { type: "remove_inline", blockId, offset: pieces[i]![0], length: pieces[i]![1] - pieces[i]![0] });
+}
+
+/** True when the range is exactly one inline atom of a type the schema doesn't know. */
+function isExactlyUnknownAtom(d: Draft, from: Point, to: Point): boolean {
+  if (from.blockId !== to.blockId || to.offset !== from.offset + 1) return false;
+  const inline = inlineAt(block(d, from.blockId).content ?? [], from.offset);
+  return !!inline && isUnknownAtom(d, inline);
+}
+
+/**
+ * Deletes a text range. Content the schema doesn't know is never removed by it: unknown blocks and
+ * unknown inline atoms stay, and the text around them goes. The caret lands at the start of the
+ * range, before any atom kept there. `isExplicit` is Backspace, Delete or deleteSelection: a range
+ * that is exactly one unknown atom is removed then; typing, Enter and inserts leave it.
+ */
+function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void {
   if (from.blockId === to.blockId) {
-    if (to.offset > from.offset) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: to.offset - from.offset });
+    if (isExplicit && isExactlyUnknownAtom(d, from, to)) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: 1 });
+    else if (to.offset > from.offset) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, to.offset - from.offset);
     setCaret(d, from);
     return;
   }
-  if (to.offset > 0) step(d, { type: "remove_inline", blockId: to.blockId, offset: 0, length: to.offset });
+  if (to.offset > 0) removeInlineKeepingUnknownAtoms(d, to.blockId, 0, to.offset);
   const fromLength = lengthOf(d, from.blockId);
-  if (fromLength > from.offset) step(d, { type: "remove_inline", blockId: from.blockId, offset: from.offset, length: fromLength - from.offset });
+  if (fromLength > from.offset) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, fromLength - from.offset);
   // Tables holding either end keep their rows and cells: covered cells and captions are emptied.
   const partTables = new Set<BlockId>();
   for (const end of [from.blockId, to.blockId]) {
@@ -563,9 +619,11 @@ function deleteRange(d: Draft, from: Point, to: Point): void {
     else if (!specOf(d, current.type)) {
       keepsUnknown = true;
       current = nextBlock(view(d), current.id, true);
-    } else if (unknownBlockIn(d, current)) {
+    } else if (unknownBlockIn(d, current) || hasUnknownAtom(d, current) || holdsUnknownAtom(d, current)) {
       // A table kept for what it holds is a table the range only partly covers: its columns, rows and cells stay, and cells are emptied.
       if (current.type === "table") partTables.add(current.id);
+      // A text block kept for an unknown atom keeps only the atoms.
+      if (hasUnknownAtom(d, current)) removeInlineKeepingUnknownAtoms(d, current.id, 0, lengthOf(d, current.id));
       keepsUnknown = true;
       current = nextBlock(view(d), current.id);
     } else if (current.type === "table_row" && isInPartTable(current.id)) current = nextBlock(view(d), current.id);
@@ -637,13 +695,13 @@ function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" |
   if (point) setCaret(d, point);
 }
 
-function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): void {
+function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", isExplicit = true): void {
   const selection = d.selection;
   if (!selection) return notApplicable("Nothing is selected.");
   if (selection.kind === "blocks") return removeSelectedBlocks(d, selection.blockIds, side);
   if (pointsEqual(selection.anchor, selection.head)) return notApplicable("The selection is empty.");
   const { from, to } = selectedRange(d, selection.anchor, selection.head);
-  deleteRange(d, from, to);
+  deleteRange(d, from, to, isExplicit);
 }
 
 /**
@@ -653,7 +711,7 @@ function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before"): 
  */
 function deleteSelectionIfAny(d: Draft): void {
   if (d.selection?.kind === "blocks") refuseUnknownSelected(d, d.selection.blockIds);
-  if (d.selection && !caretOf(d)) deleteSelectionCommand(d);
+  if (d.selection && !caretOf(d)) deleteSelectionCommand(d, "before", false);
 }
 
 function refuseUnknownSelected(d: Draft, ids: readonly BlockId[]): void {
