@@ -258,7 +258,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
 /** The text blocks the check looks at: those the selection covers, else every text block. */
 function blocksToCheck(): { readonly blocks: readonly Block[]; readonly scope: "selection" | "document" } {
   const selection = editor.selection;
-  const all = textBlocks(editor.doc);
+  const all = [...textBlocks(editor.doc)];
   if (selection.kind === "text" && selection.anchor.blockId !== selection.head.blockId) {
     const first = all.findIndex((block) => block.id === selection.anchor.blockId);
     const last = all.findIndex((block) => block.id === selection.head.blockId);

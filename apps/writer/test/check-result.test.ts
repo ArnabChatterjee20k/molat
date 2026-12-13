@@ -14,7 +14,7 @@ function setup(blocks: Block[]): Editor {
   return createEditor({ doc: { blocks }, actor: you });
 }
 
-const shownOf = (doc: Doc): Map<BlockId, string> => new Map(textBlocks(doc).map((block) => [block.id, blockHash(block)]));
+const shownOf = (doc: Doc): Map<BlockId, string> => new Map([...textBlocks(doc)].map((block) => [block.id, blockHash(block)]));
 const edit = (blockId: string, find: string, replace: string, extra: Partial<CheckEdit> = {}): CheckEdit => ({ blockId, find, replace, reason: "because", kind: "clearer", alternatives: ["other"], ...extra });
 const answer = (...edits: unknown[]) => JSON.stringify({ edits });
 const good = { blockId: "p1", find: "a", replace: "b", reason: "r", kind: "grammar", alternatives: ["c"] };

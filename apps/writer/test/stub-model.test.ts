@@ -32,7 +32,7 @@ describe("the demo model", () => {
     if (!parsed.ok) throw new Error(parsed.error.message);
     expect(parsed.value.dropped).toBe(0);
     expect(parsed.value.edits).toHaveLength(stubFixes.length);
-    const shown = new Map<BlockId, string>(textBlocks(editor.doc).map((block) => [block.id, blockHash(block)]));
+    const shown = new Map<BlockId, string>([...textBlocks(editor.doc)].map((block) => [block.id, blockHash(block)]));
     const outcome = await applyCheckEdits(editor, parsed.value.edits, { actor: agent, shown, saveDetails: async () => {} });
     expect(outcome.skipped).toEqual([]);
     expect(findSuggestions(editor.doc)).toHaveLength(stubFixes.length);
