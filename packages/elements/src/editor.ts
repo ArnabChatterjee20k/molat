@@ -437,7 +437,7 @@ export class MolatEditor extends ElementBase {
     this.#viewSchema = schema;
     this.#view = mountView(surface, controller, options);
     // Menus given this controller measure and focus through this view, whoever made the controller.
-    startShowing(controller, this.#view);
+    startShowing(controller, this.#view, this.#ownControllers.has(controller));
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));

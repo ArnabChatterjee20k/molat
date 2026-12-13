@@ -2,7 +2,7 @@
 // A controller the host made itself (createEditor, e.g. to bind Yjs), set on <molat-editor> and on
 // the menus: they measure and focus through the element's view, with no forwarding by the host.
 import { createEditor, type Editor } from "@molat/engine";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import type { MolatEditor } from "../src/index.ts";
 import { button, cleanup, settle } from "./dom.ts";
@@ -94,5 +94,62 @@ describe("a host's own controller on <molat-editor> and the menus", () => {
     button(root, "Bold").click();
     await settle();
     expect(document.activeElement).toBe(element.view!.dom);
+  });
+
+  test("with two elements showing it, the one the user is typing in keeps focus and places the menus", async () => {
+    const { editor, element, root } = await page();
+    const second = document.createElement("molat-editor");
+    second.controller = editor;
+    root.append(second);
+    await settle();
+    // The user types in the first (older) element, then presses Bold with the pointer.
+    element.view!.focus();
+    editor.run("insertText", { text: "Oh " });
+    await settle();
+    button(root, "Bold").click();
+    await settle();
+    expect(document.activeElement).toBe(element.view!.dom);
+
+    // The bubble menu measures the selection in the element being edited, not in the newer one.
+    const first = vi.spyOn(element.view!, "rectOf");
+    const newer = vi.spyOn(second.view!, "rectOf");
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: point("p1", 0), head: point("p1", 5) }, addToHistory: false });
+    await settle();
+    expect(first).toHaveBeenCalled();
+    expect(newer).not.toHaveBeenCalled();
+
+    // Once the user moves to the other element, that one answers.
+    second.view!.focus();
+    button(root, "Italic").click();
+    await settle();
+    expect(document.activeElement).toBe(second.view!.dom);
+  });
+});
+
+describe("an element's own editor set on a second element", () => {
+  test("still measures and focuses through the element that made it, as before", async () => {
+    const root = document.createElement("div");
+    root.innerHTML = `<molat-toolbar></molat-toolbar><molat-editor id="a"></molat-editor><molat-editor id="b"></molat-editor><molat-bubble-menu></molat-bubble-menu>`;
+    document.body.append(root);
+    const [a, b] = [...root.querySelectorAll<MolatEditor>("molat-editor")] as [MolatEditor, MolatEditor];
+    a.doc = { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "Hello world" }] }] };
+    await settle();
+    const shared = a.controller!;
+    b.controller = shared;
+    root.querySelector<HTMLElement & { controller: unknown }>("molat-toolbar")!.controller = shared;
+    root.querySelector<HTMLElement & { controller: unknown }>("molat-bubble-menu")!.controller = shared;
+    await settle();
+
+    // Nobody has focused either text box: the element that made the editor answers, not the newer one.
+    (document.activeElement as HTMLElement | null)?.blur();
+    button(root, "Bold").click();
+    await settle();
+    expect(document.activeElement).toBe(a.view!.dom);
+
+    // The user types in A and presses Bold: focus stays in A.
+    a.view!.focus();
+    button(root, "Italic").click();
+    await settle();
+    expect(document.activeElement).toBe(a.view!.dom);
   });
 });
