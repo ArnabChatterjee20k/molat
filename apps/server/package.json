@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
+    "@molat/charts": "*",
     "@molat/embeds": "*",
     "@molat/engine": "*",
     "@molat/present": "*",

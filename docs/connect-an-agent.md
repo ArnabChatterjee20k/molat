@@ -24,7 +24,7 @@ The token goes to the server's `Authorize` hook with the document id, like a Web
 | Tool | Needs access |
 |---|---|
 | `read_document`, `search_document`, `slides_outline`, `slides_read` | `read` (or any higher level) |
-| `insert_blocks`, `replace_text`, `slides_update`, `patch_document`, and each block command | `edit` |
+| `insert_blocks`, `replace_text`, `slides_update`, `patch_document`, `create_chart`, `update_chart`, and each block command | `edit` |
 
 `tools/list` shows only the tools the token may call. Comment and suggestion tools are not part of this endpoint yet.
 
@@ -39,7 +39,11 @@ Inputs are JSON Schemas in `tools/list`; the rules are those of the engine's age
 - `slides_outline`, `slides_read`: the document as a deck (a heading at `headingLevel`, default 1, or a horizontal rule starts a slide): each slide's index, title, block ids and whether it has speaker notes, and one slide's blocks with the `expectedBlocks` an update needs.
 - `slides_update`: replaces one slide's `title` text, its `body` blocks, or both, in one undoable step. Notes and rules stay; a body block that would start a new slide is refused.
 - `patch_document`: applies a list of engine operations in one step.
+- `create_chart`: inserts a chart block, placed like `insert_blocks` (`at`). Give the data as `csv` (a header row, then one line per row; at most 262,144 characters) or as `tableId`, the id of a table block whose first row names the columns (pass the table's hash in `expectedBlocks` too). `spec` is a chart spec (`{ "version": 1, "type": "column", "x": "Month", "y": ["Revenue"] }`); leave it out to get the best chart for the data.
+- `update_chart`: changes the chart `blockId`'s data (`csv` or `tableId`), its `spec`, or both, in one undoable step. What you leave out stays, and the spec must still fit the data.
 - One `block_<command>` tool for each command of each custom block the server was given (`mcp.blocks`). Its `args` go to the command; the edit it returns is applied like a patch.
+
+The chart tools read the CSV, check the spec and draw the chart once before they edit. A chart that does not draw fails with the chart error's own `code` and `message`: `input_too_large`, `too_many_rows`, `too_many_columns`, `too_many_cells`, `cell_too_large`, `unclosed_quote`, `empty_table`, `invalid_spec`, `unsupported_version`, `unknown_column`, `wrong_column_type` or `value_out_of_range`. The CSV is stored in a normal form (comma-separated, CRLF line ends, quoted where needed), not as sent. A chart holds a copy of its data: it does not follow the table or a URL afterwards.
 
 Every edit tool takes `expectedBlocks`, the hashes from `read_document` or `search_document` of each block the edit addresses (and `$root`'s `rootHash` when it gives a top-level index), and an optional `dryRun`. A dry run checks the edit and returns the operations it would make, and changes nothing.
 
