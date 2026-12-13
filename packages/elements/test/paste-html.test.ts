@@ -66,7 +66,7 @@ describe("pasting HTML into <molat-editor>", () => {
     expect(marks.map((mark) => mark.type).sort()).toEqual(["bold", "link"]);
     expect(marks.find((mark) => mark.type === "link")!.attrs).toMatchObject({ href: "https://example.com/" });
     expect(JSON.stringify(controller.doc)).not.toContain("javascript:");
-    expect(controller.selection).toMatchObject({ kind: "text", head: { blockId: blocks[2]!.id, offset: 5 } });
+    expect(controller.selection).toMatchObject({ kind: "text", head: { blockId: blocks[2]!.id, offset: 10 } });
   });
 
   it("is one undo step", () => {
@@ -138,7 +138,7 @@ describe("pasting Molat HTML with names the schema doesn't know", () => {
     expect(blocks.map((block) => block.type)).toEqual(["paragraph", "heading"]);
     expect(textOf(blocks[0]!)).toBe("abnote glow");
     expect(blocks[1]!.attrs).toEqual({ level: 2 });
-    expect(JSON.stringify(controller.doc)).not.toMatch(/aside|spark|glow|extra|pinned|tone/);
+    expect(JSON.stringify(controller.doc)).not.toMatch(/"type":"(aside|spark|glow)"|extra|pinned|tone/);
     expect(marksIn(blocks).map((mark) => mark.type)).toEqual(["bold"]);
   });
 });

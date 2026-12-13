@@ -71,6 +71,11 @@ describe("insertContent (property)", () => {
         }
         const valid = validateDoc(result.value.state.doc, result.value.state.schema);
         expect(valid.ok, valid.ok ? "" : valid.error.message).toBe(true);
+        // A slice with nothing to put in (an empty block) changes nothing, so there is no step to undo.
+        if (result.value.transaction.ops.length === 0) {
+          expect(result.value.state.doc).toEqual(state.doc);
+          return;
+        }
         const undone = undo(result.value.state, user, { time: 2000 });
         expect(undone.ok, undone.ok ? "" : undone.error.message).toBe(true);
         if (!undone.ok) return;
