@@ -85,7 +85,7 @@ describe("a text range over an unknown atom in one block", () => {
 
   it("keeps every unknown atom when several are in the range, and removes known atoms", () => {
     const content: Inline[] = [{ text: "a" }, poll(1), { type: "mention", attrs: { id: "u" } }, { text: "b" }, poll(2), { text: "c" }];
-    const editor = createEditor({ doc: { blocks: [block("p1", content)] }, selection: range(point("p1", 0), point("p1", 7)) });
+    const editor = createEditor({ doc: { blocks: [block("p1", content)] }, selection: range(point("p1", 0), point("p1", 5)) });
     expect(outcome(editor.run("deleteSelection"))).toBe("ok");
     expect(editor.doc.blocks).toEqual([block("p1", [poll(1), poll(2), { text: "c" }])]);
     expect(editor.selection).toEqual(caret("p1", 0));
