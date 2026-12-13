@@ -1,4 +1,4 @@
-import { isSafeImageUrl } from "@molat/engine";
+import { isSafeSrc } from "@molat/engine";
 import type { Attrs, BlockDefinition, BlockMenuInput, EditorController } from "@molat/engine";
 
 /** A kind of block someone can turn the current block into, or insert, with the command that does it. */
@@ -94,9 +94,12 @@ export const slashChoices: readonly BlockChoice[] = [
   },
 ];
 
-/** A source that can be shown as it is: no spaces or control characters (a browser drops them, so a scheme could hide behind them), and safe to load. */
+/**
+ * A source that can be shown as it is: no spaces or control characters (a browser drops them, so a
+ * scheme could hide behind them), and safe to load as written and with character references decoded.
+ */
 function isImageLink(value: string): boolean {
-  return !/[\s\u0000-\u001f\u007f]/.test(value) && isSafeImageUrl(value);
+  return !/[\s\u0000-\u001f\u007f]/.test(value) && isSafeSrc(value);
 }
 
 /** Slash menu choices for custom blocks that declare a menu entry, in the order given. */

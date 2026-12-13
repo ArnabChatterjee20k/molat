@@ -603,7 +603,7 @@ describe("<molat-slash-menu> Divider and Image, with the engine", () => {
     expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src });
   });
 
-  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com", "example.com/my cat.png", "javascript&#58;x y", "cat\u0007.png"])("Image refuses the source %j: the field stays open with a message and nothing is inserted", async (src) => {
+  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com", "example.com/my cat.png", "javascript&#58;x y", "cat\u0007.png", "javascript&#58;alert(1)", "data&#58;image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "&#106;avascript:alert(1)"])("Image refuses the source %j: the field stays open with a message and nothing is inserted", async (src) => {
     const { editor, element, menu, error, type, submit } = await mountWithEngine("");
     await type("/img");
     expect(menu.api.choose("image")).toBe(true);
