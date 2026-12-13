@@ -1,5 +1,8 @@
 import { isTextRun } from "@molat/engine";
-import type { Attrs, Inline, Mark } from "@molat/engine";
+import type { Attrs, Inline, JsonValue, Mark } from "@molat/engine";
+
+/** The `extra` fields of a block, inline or mark: kept and passed on unchanged, never interpreted. */
+export type Extra = { readonly [key: string]: JsonValue };
 
 /** A stable string for a JSON value, with object keys sorted, so equal values give equal keys. */
 export function stableJson(value: unknown): string {
@@ -17,11 +20,12 @@ export function stableJson(value: unknown): string {
 /** Each mark's key, computed once per mark object (marks are never changed after they're made). */
 const markKeys = new WeakMap<Mark, string>();
 
-/** Identifies a mark by type and attrs. */
+/** Identifies a mark by type, attrs and extra. */
 export function markKey(mark: Mark): string {
   let key = markKeys.get(mark);
   if (key === undefined) {
     key = mark.attrs && Object.keys(mark.attrs).length ? `${mark.type} ${stableJson(mark.attrs)}` : mark.type;
+    if (hasAttrs(mark.extra)) key += `\u0000${stableJson(mark.extra)}`;
     markKeys.set(mark, key);
   }
   return key;
@@ -35,6 +39,16 @@ export function sameMarkSet(a: readonly Mark[] | undefined, b: readonly Mark[] |
 
 export function hasAttrs(attrs: Attrs | undefined): attrs is Attrs {
   return !!attrs && Object.keys(attrs).length > 0;
+}
+
+/** Whether two `extra` values are equal (missing and `{}` are). */
+export function sameExtra(a: Extra | undefined, b: Extra | undefined): boolean {
+  return a === b || stableJson(hasAttrs(a) ? a : {}) === stableJson(hasAttrs(b) ? b : {});
+}
+
+/** The inline with `extra` set, or without it when `extra` is empty. */
+export function withExtra<T extends Inline | Mark>(item: T, extra: Extra | undefined): T {
+  return hasAttrs(extra) ? { ...item, extra } : item;
 }
 
 /** A run's marks without duplicates, and their keys sorted, for comparing mark sets. */
@@ -70,13 +84,13 @@ export function normalizeInlines(inlines: readonly Inline[]): Inline[] {
     if (isTextRun(inline)) {
       if (inline.text === "") continue;
       const last = result[result.length - 1];
-      if (last && isTextRun(last) && sameKeys(lastSet.keys, set.keys)) {
-        result[result.length - 1] = withMarks({ text: last.text + inline.text }, last.marks);
+      if (last && isTextRun(last) && sameKeys(lastSet.keys, set.keys) && sameExtra(last.extra, inline.extra)) {
+        result[result.length - 1] = withExtra(withMarks({ text: last.text + inline.text }, last.marks), last.extra);
         continue;
       }
-      result.push(withMarks({ text: inline.text }, set.marks));
+      result.push(withExtra(withMarks({ text: inline.text }, set.marks), inline.extra));
     } else {
-      result.push(withMarks({ type: inline.type, ...(hasAttrs(inline.attrs) ? { attrs: inline.attrs } : {}) }, set.marks));
+      result.push(withExtra(withMarks({ type: inline.type, ...(hasAttrs(inline.attrs) ? { attrs: inline.attrs } : {}) }, set.marks), inline.extra));
     }
     lastSet = set;
   }
@@ -101,7 +115,31 @@ export function withMarks<T extends Inline>(inline: T, marks: readonly Mark[] | 
   return marks && marks.length ? { ...inline, marks } : inline;
 }
 
-/** Plain Mark object without empty attrs. */
-export function mark(type: string, attrs?: Attrs): Mark {
-  return hasAttrs(attrs) ? { type, attrs } : { type };
+/** Plain Mark object without empty attrs or extra. */
+export function mark(type: string, attrs?: Attrs, extra?: Extra): Mark {
+  return withExtra(hasAttrs(attrs) ? { type, attrs } : { type }, extra);
+}
+
+/**
+ * While reading, the `extra` of a text run travels as a mark of this type (no input can name a mark
+ * ""), so it follows the same open tags as marks do; withRunExtras turns it back into `extra`.
+ */
+const runExtraType = "";
+
+/** The stand-in mark for a text run's `extra`, read from `<span data-extra>`. */
+export function runExtraMark(extra: Extra): Mark {
+  return { type: runExtraType, extra };
+}
+
+/** The inlines with each run-extra stand-in mark turned into the run's `extra` (atoms drop it). */
+export function withRunExtras(inlines: readonly Inline[]): Inline[] {
+  return inlines.map((inline) => {
+    if (!inline.marks?.some((m) => m.type === runExtraType)) return inline;
+    const marks = inline.marks.filter((m) => m.type !== runExtraType);
+    const { marks: _all, ...rest } = inline;
+    const kept = withMarks(rest as Inline, marks);
+    if (!isTextRun(inline)) return kept;
+    const extra = inline.marks.findLast((m) => m.type === runExtraType)!.extra;
+    return withExtra(kept, extra);
+  });
 }

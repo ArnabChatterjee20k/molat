@@ -2,7 +2,7 @@ import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, Doc, Inline } from "@molat/engine";
 import { hasAttrs, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
-import { atomHtml, dataAttrs, escapeHtmlAttr, escapeHtmlText, markHtml } from "../tags.ts";
+import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, runExtraHtml } from "../tags.ts";
 
 /** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. */
 export function toHTML(doc: Doc): string {
@@ -73,8 +73,10 @@ function elementOf(block: Block): { tag: string; attributes: string; rest: Attrs
     case "table_cell":
       return { tag: "td", attributes: "", rest: attrs as Attrs };
   }
-  // A type HTML has no element for.
-  return { tag: block.content ? "p" : "div", attributes: ` data-type="${escapeHtmlAttr(type)}"`, rest: (block.attrs ?? {}) as Attrs };
+  // A type HTML has no element for: `<p>` for a text block, `<div>` otherwise, and `data-container`
+  // on an empty container so it doesn't read as an atom block.
+  const isEmptyContainer = !block.content && block.children?.length === 0;
+  return { tag: block.content ? "p" : "div", attributes: ` data-type="${escapeHtmlAttr(type)}"${isEmptyContainer ? " data-container" : ""}`, rest: (block.attrs ?? {}) as Attrs };
 }
 
 function writeBlock(block: Block): string {
@@ -84,13 +86,13 @@ function writeBlock(block: Block): string {
     const codeClass = typeof language === "string" ? ` class="language-${escapeHtmlAttr(language)}"` : "";
     // A newline right after <pre> is dropped by HTML parsers, so a leading newline is written twice.
     const body = escapeHtmlText(code.startsWith("\n") ? `\n${code}` : code);
-    const marks = block.content.some((run) => run.marks?.length);
-    if (!marks && !/\s/.test(typeof language === "string" ? language : "")) {
-      return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}><code${codeClass}>${body}</code></pre>`;
+    const isPlain = block.content.every((run) => !run.marks?.length && !hasAttrs(run.extra));
+    if (isPlain && !/\s/.test(typeof language === "string" ? language : "")) {
+      return `<pre data-block-id="${escapeHtmlAttr(block.id)}"${dataAttrs(rest as Attrs)}${dataExtra(block.extra)}><code${codeClass}>${body}</code></pre>`;
     }
   }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block);
-  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${dataAttrs(hasAttrs(rest) ? rest : undefined)}>`;
+  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}>`;
   if (tag === "img" || tag === "hr") return open;
   let inner = "";
   if (block.content) inner = writeInlineHtml(block.content);
@@ -125,9 +127,11 @@ export function writeInlineHtml(inlines: readonly Inline[]): string {
       out += html.open;
       stack.push({ key: markKey(m), close: html.close });
     }
-    if (isTextRun(inline)) out += escapeHtmlText(inline.text);
-    else if (inline.type === "hard_break" && !hasAttrs(inline.attrs)) out += "<br>";
-    else out += atomHtml(inline.type, inline.attrs);
+    if (isTextRun(inline)) {
+      const text = escapeHtmlText(inline.text);
+      out += hasAttrs(inline.extra) ? `${runExtraHtml(inline.extra).open}${text}${runExtraHtml(inline.extra).close}` : text;
+    } else if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) out += "<br>";
+    else out += atomHtml(inline.type, inline.attrs, inline.extra);
   });
   while (stack.length) out += stack.pop()!.close;
   return out;

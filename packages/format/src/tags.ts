@@ -2,8 +2,9 @@
 // reading a single tag.
 import { parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
+import { findAttrsProblem } from "@molat/engine";
 import type { Attrs, JsonValue, Mark } from "@molat/engine";
-import { hasAttrs, mark } from "./inline.ts";
+import { hasAttrs, mark, runExtraMark, type Extra } from "./inline.ts";
 import { own } from "./own.ts";
 import { isSafeHref } from "./url.ts";
 
@@ -18,17 +19,31 @@ export function escapeHtmlAttr(value: string): string {
 
 /** ` data-attrs='{"k":"v"}'`, or "" for no attrs. */
 export function dataAttrs(attrs: Attrs | undefined): string {
-  if (!hasAttrs(attrs)) return "";
-  const json = JSON.stringify(attrs).replace(/&/g, "&amp;").replace(/'/g, "&#39;");
-  return ` data-attrs='${json}'`;
+  return jsonAttribute("data-attrs", attrs);
 }
 
-/** The attrs in a `data-attrs` value, or undefined when it is missing or not a JSON object. */
-export function readDataAttrs(value: string | undefined): Record<string, JsonValue> | undefined {
+/** ` data-extra='{"k":"v"}'`, or "" for no extra. */
+export function dataExtra(extra: Extra | undefined): string {
+  return jsonAttribute("data-extra", extra);
+}
+
+function jsonAttribute(name: string, value: Attrs | undefined): string {
+  if (!hasAttrs(value)) return "";
+  const json = JSON.stringify(value).replace(/&/g, "&amp;").replace(/'/g, "&#39;");
+  return ` ${name}='${json}'`;
+}
+
+/**
+ * The object in a JSON text from the input (`data-attrs`, `data-extra`, a fallback block comment),
+ * or undefined when it is missing, not a JSON object, or past the engine's attr limits (nesting
+ * and value count, so a document holding it always loads). Never throws.
+ */
+export function readJsonObject(value: string | undefined): Record<string, JsonValue> | undefined {
   if (value === undefined) return undefined;
   try {
     const parsed: unknown = JSON.parse(value);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, JsonValue>) : undefined;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    return findAttrsProblem(parsed as Record<string, unknown>) ? undefined : (parsed as Record<string, JsonValue>);
   } catch {
     return undefined;
   }
@@ -65,35 +80,46 @@ const tagMarks: Readonly<Record<string, string>> = {
 /** Opening and closing tags for a mark in HTML (and in Markdown's HTML fallback). */
 export function markHtml(m: Mark): { open: string; close: string } {
   const tag = own(markTags, m.type);
+  const extra = dataExtra(m.extra);
   if (m.type === "link" && typeof m.attrs?.href === "string") {
     const { href, title, ...rest } = m.attrs;
     const titleAttr = typeof title === "string" ? ` title="${escapeHtmlAttr(title)}"` : "";
-    const extra = title !== undefined && typeof title !== "string" ? { ...rest, title } : rest;
-    return { open: `<a href="${escapeHtmlAttr(href)}"${titleAttr}${dataAttrs(extra)}>`, close: "</a>" };
+    const otherAttrs = title !== undefined && typeof title !== "string" ? { ...rest, title } : rest;
+    return { open: `<a href="${escapeHtmlAttr(href)}"${titleAttr}${dataAttrs(otherAttrs)}${extra}>`, close: "</a>" };
   }
-  if (tag) return { open: `<${tag}${dataAttrs(m.attrs)}>`, close: `</${tag}>` };
-  return { open: `<span data-mark="${escapeHtmlAttr(m.type)}"${dataAttrs(m.attrs)}>`, close: "</span>" };
+  if (tag) return { open: `<${tag}${dataAttrs(m.attrs)}${extra}>`, close: `</${tag}>` };
+  return { open: `<span data-mark="${escapeHtmlAttr(m.type)}"${dataAttrs(m.attrs)}${extra}>`, close: "</span>" };
 }
 
-/** The mark an element stands for (by tag or `data-mark`), or null. */
+/** Tags around a text run that carries `extra`: `<span data-extra>`. */
+export function runExtraHtml(extra: Extra): { open: string; close: string } {
+  return { open: `<span${dataExtra(extra)}>`, close: "</span>" };
+}
+
+/**
+ * The mark an element stands for (by tag or `data-mark`), or null. A `<span data-extra>` with no
+ * mark stands for the `extra` of the text inside it (see runExtraMark).
+ */
 export function markOfElement(name: string, attribs: Readonly<Record<string, string>>): Mark | null {
-  const extra = readDataAttrs(attribs["data-attrs"]);
-  if (attribs["data-mark"]) return mark(attribs["data-mark"], extra);
+  const attrs = readJsonObject(attribs["data-attrs"]);
+  const extra = readJsonObject(attribs["data-extra"]);
+  if (attribs["data-mark"]) return mark(attribs["data-mark"], attrs, extra);
   if (name === "a") {
     const href = attribs.href;
     if (href === undefined || !isSafeHref(href)) return null;
-    const attrs: Record<string, JsonValue> = { ...extra, href };
-    if (attribs.title !== undefined) attrs.title = attribs.title;
-    return mark("link", attrs);
+    const linkAttrs: Record<string, JsonValue> = { ...attrs, href };
+    if (attribs.title !== undefined) linkAttrs.title = attribs.title;
+    return mark("link", linkAttrs, extra);
   }
   const type = own(tagMarks, name);
-  return type ? mark(type, extra) : null;
+  if (type) return mark(type, attrs, extra);
+  return name === "span" && hasAttrs(extra) && attribs["data-atom"] === undefined ? runExtraMark(extra) : null;
 }
 
 /** Atom written as `<span data-atom>`: the text inside is its label, for readers only. */
-export function atomHtml(type: string, attrs: Attrs | undefined): string {
+export function atomHtml(type: string, attrs: Attrs | undefined, extra: Extra | undefined): string {
   const label = typeof attrs?.label === "string" ? escapeHtmlText(attrs.label) : "";
-  return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}>${label}</span>`;
+  return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}${dataExtra(extra)}>${label}</span>`;
 }
 
 /** Reads one opening tag such as `<span data-mark="x">`; null for closing tags, comments and text. */

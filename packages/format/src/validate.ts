@@ -13,9 +13,11 @@ export interface SchemaProblem {
 }
 
 /**
- * Checks that `doc` is a well-formed document for `schema`: block, mark and atom types exist and are
- * allowed where they are, block kinds match, attrs are declared, valid and present when required,
- * ids are unique. On failure the error lists every problem in `details.problems`.
+ * Checks that `doc` is a well-formed document for `schema`: known block, mark and atom types are
+ * allowed where they are, block kinds match, known attrs are valid and present when required, every
+ * attr and `extra` is JSON, ids are unique. Names the schema doesn't know (block, mark and atom types,
+ * attrs) are not problems: such content is kept as it is, as the engine keeps it, and a block of
+ * unknown type only needs a well-formed shape. On failure the error lists every problem in `details.problems`.
  */
 export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
   const problems: SchemaProblem[] = [];
@@ -40,16 +42,20 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
         report(`${path}.${key}`, "unsafe_url", `${what} has a URL whose scheme is not allowed (links: http, https, mailto, tel or relative; images also blob: and base64 raster data:).`, blockId);
       }
       const spec = own(specs, key);
-      if (!spec) report(`${path}.${key}`, "unknown_attr", `${what} has no attr "${key}".`, blockId);
-      else if (!isJson(attr)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value, or nests more than ${maxDepth} levels.`, blockId);
-      else if (spec.validate && !spec.validate(attr as never)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${JSON.stringify(attr)}.`, blockId);
+      if (!isJson(attr)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" is not a JSON value, or nests more than ${maxDepth} levels.`, blockId);
+      else if (spec?.validate && !spec.validate(attr as never)) report(`${path}.${key}`, "invalid_attr", `Attr "${key}" of ${what} rejects ${JSON.stringify(attr)}.`, blockId);
     }
     for (const [key, spec] of Object.entries(specs ?? {})) {
       if (!("default" in spec) && attrs[key] === undefined) report(`${path}.${key}`, "missing_attr", `${what} needs attr "${key}".`, blockId);
     }
   };
 
-  const checkBlock = (block: unknown, path: string, allowed: readonly string[], parent: string, depth = 1): void => {
+  const checkExtra = (value: unknown, path: string, what: string, blockId?: string): void => {
+    if (value !== undefined && (!isObject(value) || !isJson(value))) report(path, "invalid_extra", `${what} extra must be an object of JSON values nested at most ${maxDepth} levels.`, blockId);
+  };
+
+  /** `allowed` is null inside a block of unknown type, which holds whatever it holds. */
+  const checkBlock = (block: unknown, path: string, allowed: readonly string[] | null, parent: string, depth = 1): void => {
     if (depth > maxDepth) {
       report(path, "too_deep", `Blocks nest more than ${maxDepth} levels deep here; nothing below is checked.`);
       return;
@@ -64,12 +70,23 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     else if (seenIds.has(id)) report(`${path}.id`, "duplicate_id", `Id "${id}" is used by another block.`, id);
     else seenIds.add(id);
     const type = block.type;
-    const spec = typeof type === "string" ? own(schema.blocks, type) : undefined;
-    if (typeof type !== "string" || !spec) {
-      report(`${path}.type`, "unknown_block", `Block type ${JSON.stringify(type)} is not in the schema.`, id);
+    if (typeof type !== "string") {
+      report(`${path}.type`, "missing_type", "Every block needs a string type.", id);
       return;
     }
-    if (!allowed.includes(type)) report(`${path}.type`, "block_not_allowed", `${parent} cannot hold a "${type}" block; allowed: ${allowed.join(", ") || "none"}.`, id);
+    checkExtra(block.extra, `${path}.extra`, `Block "${type}"`, id);
+    const spec = own(schema.blocks, type);
+    if (!spec) {
+      // A type the schema doesn't know: only its shape is checked.
+      checkAttrs(block.attrs, undefined, `${path}.attrs`, `Block "${type}"`, id);
+      if (block.content !== undefined && block.children !== undefined) report(path, "unexpected_children", `"${type}" has both content and children.`, id);
+      if (block.content !== undefined && !Array.isArray(block.content)) report(`${path}.content`, "missing_content", `The content of "${type}" must be an array.`, id);
+      if (block.children !== undefined && !Array.isArray(block.children)) report(`${path}.children`, "missing_children", `The children of "${type}" must be an array.`, id);
+      if (Array.isArray(block.content)) block.content.forEach((inline, i) => checkInline(inline, `${path}.content[${i}]`, type, id));
+      if (Array.isArray(block.children)) block.children.forEach((child, i) => checkBlock(child, `${path}.children[${i}]`, null, `"${type}"`, depth + 1));
+      return;
+    }
+    if (allowed !== null && !allowed.includes(type)) report(`${path}.type`, "block_not_allowed", `${parent} cannot hold a "${type}" block; allowed: ${allowed.join(", ") || "none"}.`, id);
     checkAttrs(block.attrs, spec.attrs, `${path}.attrs`, `Block "${type}"`, id);
     const hasContent = block.content !== undefined;
     const hasChildren = block.children !== undefined;
@@ -86,21 +103,20 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
     }
   };
 
+  /** Checks one inline of a block of type `blockType` (known or not). */
   const checkInline = (inline: unknown, path: string, blockType: string, blockId: string | undefined): void => {
-    const spec = own(schema.blocks, blockType)!;
+    const spec = own(schema.blocks, blockType);
     if (!isObject(inline)) {
       report(path, "not_an_inline", "An inline is a text run `{ text }` or an atom `{ type }`.", blockId);
       return;
     }
+    checkExtra(inline.extra, `${path}.extra`, "An inline", blockId);
     if (typeof inline.text === "string") {
       if (inline.text === "") report(`${path}.text`, "empty_text", "Text runs are never empty; drop the run.", blockId);
     } else if (typeof inline.type === "string") {
       const atom = own(schema.atoms, inline.type);
-      if (!atom) report(`${path}.type`, "unknown_atom", `Atom type "${inline.type}" is not in the schema.`, blockId);
-      else {
-        if (spec.atoms && !spec.atoms.includes(inline.type)) report(`${path}.type`, "atom_not_allowed", `"${blockType}" does not allow "${inline.type}" atoms.`, blockId);
-        checkAttrs(inline.attrs, atom.attrs, `${path}.attrs`, `Atom "${inline.type}"`, blockId);
-      }
+      if (atom && spec?.atoms && !spec.atoms.includes(inline.type)) report(`${path}.type`, "atom_not_allowed", `"${blockType}" does not allow "${inline.type}" atoms.`, blockId);
+      checkAttrs(inline.attrs, atom?.attrs, `${path}.attrs`, `Atom "${inline.type}"`, blockId);
     } else {
       report(path, "not_an_inline", "An inline is a text run `{ text }` or an atom `{ type }`.", blockId);
     }
@@ -117,17 +133,14 @@ export function validateDoc(doc: unknown, schema: SchemaSpec): Result<Doc> {
         return;
       }
       const markSpec = own(schema.marks, m.type);
-      if (!markSpec) {
-        report(`${markPath}.type`, "unknown_mark", `Mark type "${m.type}" is not in the schema.`, blockId);
-        return;
-      }
-      if (spec.marks && !spec.marks.includes(m.type)) report(`${markPath}.type`, "mark_not_allowed", `"${blockType}" does not allow "${m.type}" marks.`, blockId);
-      checkAttrs(m.attrs, markSpec.attrs, `${markPath}.attrs`, `Mark "${m.type}"`, blockId);
-      const key = `${m.type as string} ${isJson(m.attrs ?? {}) ? stableJson(m.attrs ?? {}) : "?"}`;
+      checkExtra(m.extra, `${markPath}.extra`, `Mark "${m.type}"`, blockId);
+      if (markSpec && spec?.marks && !spec.marks.includes(m.type)) report(`${markPath}.type`, "mark_not_allowed", `"${blockType}" does not allow "${m.type}" marks.`, blockId);
+      checkAttrs(m.attrs, markSpec?.attrs, `${markPath}.attrs`, `Mark "${m.type}"`, blockId);
+      const key = `${m.type as string} ${isJson(m.attrs ?? {}) && isJson(m.extra ?? {}) ? `${stableJson(m.attrs ?? {})} ${stableJson(m.extra ?? {})}` : "?"}`;
       if (kept.some((k) => k.key === key)) report(markPath, "duplicate_mark", `The same "${m.type}" mark is on this run twice.`, blockId);
-      else if (!markSpec.allowsOverlap && kept.some((k) => k.type === m.type)) report(markPath, "overlapping_mark", `Only one "${m.type}" mark can be on a run.`, blockId);
+      else if (markSpec && !markSpec.allowsOverlap && kept.some((k) => k.type === m.type)) report(markPath, "overlapping_mark", `Only one "${m.type}" mark can be on a run.`, blockId);
       const markType = m.type;
-      const clash = kept.find((k) => markSpec.excludes?.includes(k.type) || own(schema.marks, k.type)?.excludes?.includes(markType));
+      const clash = kept.find((k) => markSpec?.excludes?.includes(k.type) || own(schema.marks, k.type)?.excludes?.includes(markType));
       if (clash && clash.type !== m.type) report(markPath, "excluded_mark", `"${m.type}" and "${clash.type}" cannot be on the same text.`, blockId);
       kept.push({ type: m.type, key });
     });

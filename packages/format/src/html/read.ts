@@ -2,8 +2,8 @@ import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
 import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
-import { mark, normalizeInlines, withMarks } from "../inline.ts";
-import { markOfElement, readDataAttrs } from "../tags.ts";
+import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
+import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
@@ -144,6 +144,9 @@ class HtmlReader {
     const name = element.name;
     const type = element.attribs["data-type"];
     let drafts: Draft[];
+    // A type the schema doesn't know is kept only from HTML that toHTML wrote (it has an id): other
+    // editors use data-type for their own names, so elsewhere the element just holds its contents.
+    if (type && name !== "ul" && name !== "ol" && !own(this.schema?.blocks, type) && element.attribs["data-block-id"] === undefined) return this.blocks(element.children, marks);
     if (type && name !== "ul" && name !== "ol") drafts = [this.typedBlock(type, element, marks)];
     else if (textBlocks.has(name)) drafts = this.textElement(element, marks);
     else if (transparentBlocks.has(name)) drafts = this.blocks(element.children, marks);
@@ -160,8 +163,13 @@ class HtmlReader {
     return drafts;
   }
 
+  /**
+   * A block named by `data-type`. Its kind comes from the schema; for a type the schema doesn't know,
+   * from the element as toHTML writes it: a text element holds text, an empty element without
+   * `data-container` is an atom block, anything else a container.
+   */
   private typedBlock(type: string, element: Element, marks: readonly Mark[]): Draft {
-    const kind = own(this.schema?.blocks, type)?.kind;
+    const kind = own(this.schema?.blocks, type)?.kind ?? (textBlocks.has(element.name) ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
     if (kind === "text") return { type, content: this.content(element.children, marks).inlines };
     if (kind === "atom") return { type };
     return { type, children: this.blocks(element.children, marks) };
@@ -236,8 +244,9 @@ class HtmlReader {
       const image = imageDraft(node);
       if (image) pieces.push({ image });
     } else if (attribs["data-atom"]) {
-      const attrs = readDataAttrs(attribs["data-attrs"]);
-      pieces.push(withMarks(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, marks));
+      const attrs = readJsonObject(attribs["data-attrs"]);
+      const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
+      pieces.push(withMarks(atom, marks));
     } else {
       const inner = this.marksOf(node, marks);
       node.children.forEach((child) => this.inline(child, inner, pieces));
@@ -377,12 +386,14 @@ class HtmlReader {
   }
 }
 
-/** The draft with the id and data-attrs its element carries (HTML written by toHTML). */
+/** The draft with the id, data-attrs and data-extra its element carries (HTML written by toHTML). */
 function withIdentity(draft: Draft, element: Element): Draft {
   const id = element.attribs["data-block-id"];
-  const attrs = readDataAttrs(element.attribs["data-attrs"]);
+  const attrs = readJsonObject(element.attribs["data-attrs"]);
+  const extra = readJsonObject(element.attribs["data-extra"]);
   if (id) draft.idPath = [id];
   if (attrs) draft.attrs = { ...draft.attrs, ...attrs };
+  if (extra) draft.extra = extra;
   return draft;
 }
 
