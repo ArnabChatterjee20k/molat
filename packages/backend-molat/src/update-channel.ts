@@ -14,11 +14,12 @@ export class MolatUpdateChannel implements UpdateChannel {
   private readonly closing: Promise<never>;
   private rejectClosing!: (error: BackendError) => void;
 
-  constructor(
-    private readonly connection: Connection,
-    private readonly documentId: string,
-    maxUpdateBytes: number,
-  ) {
+  private readonly connection: Connection;
+  private readonly documentId: string;
+
+  constructor(connection: Connection, documentId: string, maxUpdateBytes: number) {
+    this.connection = connection;
+    this.documentId = documentId;
     this.limits = { maxUpdateBytes };
     connection.holders += 1;
     this.closing = new Promise<never>((_, reject) => (this.rejectClosing = reject));

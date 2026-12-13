@@ -91,7 +91,10 @@ export class Connection {
   private readonly awarenessListeners = new Set<(entries: readonly AwarenessEntry[]) => void>();
   private readonly openListeners = new Set<() => void>();
 
-  constructor(private readonly options: ConnectionOptions) {
+  private readonly options: ConnectionOptions;
+
+  constructor(options: ConnectionOptions) {
+    this.options = options;
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(options.documentId)) {
       this.isClosed = true;
       this.status = { state: "offline", error: new BackendError("invalid", "molat-server document ids are 1 to 128 of A-Z, a-z, 0-9, _ and -") };

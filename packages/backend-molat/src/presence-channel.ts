@@ -40,10 +40,12 @@ export class MolatPresenceChannel implements PresenceChannel {
   private readonly stops: (() => void)[] = [];
   private isClosed = false;
 
-  constructor(
-    private readonly connection: Connection,
-    private readonly time: Clock,
-  ) {
+  private readonly connection: Connection;
+  private readonly time: Clock;
+
+  constructor(connection: Connection, time: Clock) {
+    this.connection = connection;
+    this.time = time;
     connection.holders += 1;
     this.stops.push(
       connection.onAwareness((entries) => this.receive(entries)),
