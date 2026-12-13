@@ -1,6 +1,4 @@
-import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, siblingsOf } from "./doc-index.ts";
-import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
@@ -10,10 +8,12 @@ import { contentLength, contentText, inlineAt, markEqual, sliceContent } from ".
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
-import type { MolatError, Operation, Result } from "./operation.ts";
+import type { MolatError, Result } from "./operation.ts";
 import { fail } from "./result.ts";
 import type { BlockSpec } from "./schema.ts";
 import { caret, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
+import { Abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
 import type { AppliedTransaction, ApplyOptions, Draft, EditorState } from "./state.ts";
 
@@ -36,46 +36,22 @@ export interface CommandArgs {
   insertHardBreak: undefined;
   insertAtom: { readonly type: string; readonly attrs?: Attrs };
   selectAll: undefined;
+  insertTable: { readonly rows?: number; readonly columns?: number; readonly headerRow?: boolean } | undefined;
+  insertRowBefore: TableCommandArgs;
+  insertRowAfter: TableCommandArgs;
+  insertColumnBefore: TableCommandArgs;
+  insertColumnAfter: TableCommandArgs;
+  deleteRow: TableCommandArgs;
+  deleteColumn: TableCommandArgs;
+  deleteTable: TableCommandArgs;
   undo: undefined;
   redo: undefined;
 }
 
+/** Table commands act on the cell holding the selection's head, or on `cellId`. */
+export type TableCommandArgs = { readonly cellId?: BlockId } | undefined;
+
 export type CommandName = keyof CommandArgs;
-
-// A command builds a draft. A step that fails aborts the whole command; the state stays as it was.
-class Abort {
-  readonly error: MolatError;
-
-  constructor(error: MolatError) {
-    this.error = error;
-  }
-}
-
-function abort(code: string, message: string, fix?: string, details?: Record<string, unknown>): never {
-  throw new Abort(fail(code, message, fix, details).error);
-}
-
-function notApplicable(message: string, fix?: string): never {
-  return abort("command_not_applicable", message, fix);
-}
-
-function badArgs(command: string, message: string, fix: string): never {
-  return abort("invalid_arguments", `${command}: ${message}`, fix);
-}
-
-function step(d: Draft, op: Operation): AppliedOperation {
-  const result = addOperation(d, op);
-  if (!result.ok) throw new Abort(result.error);
-  return result.value;
-}
-
-const view = (d: Draft): DocView => d.run.view;
-
-function block(d: Draft, id: BlockId): Block {
-  const found = blockOf(view(d), id);
-  if (!found) return abort("block_not_found", `No block with id "${id}".`);
-  return found;
-}
 
 function specOf(d: Draft, type: string): BlockSpec | undefined {
   return d.state.schema.blocks.get(type);
@@ -828,6 +804,11 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo">, CommandBody> = {
   selectAll: (d) => {
     d.selection = wholeDocSelection(view(d).doc);
   },
+  insertTable: (d, args) => {
+    deleteSelectionIfAny(d);
+    insertTableCommand(d, args, requireCaret(d));
+  },
+  ...tableCommands,
 };
 
 /** Names of every built-in command. */

@@ -11,7 +11,15 @@ const optionalString: AttrSpec = { default: null, validate: isStringOrNull };
 // content over one URL; readers, writers and renderers check them with isSafeLinkUrl and
 // isSafeImageUrl before they follow or show one.
 
-const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image"];
+const flowBlocks = ["paragraph", "heading", "blockquote", "bullet_list", "ordered_list", "task_list", "code_block", "horizontal_rule", "image", "table"];
+const isPositiveInteger = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 1;
+const flag: AttrSpec = { default: false, validate: (value) => typeof value === "boolean" };
+// A cell names the table_column it starts in; its place in the row follows that column (see tableGrid).
+const cellAttrs: Record<string, AttrSpec> = {
+  column: optionalString,
+  colspan: { default: 1, validate: isPositiveInteger },
+  rowspan: { default: 1, validate: isPositiveInteger },
+};
 const markTypes = ["bold", "italic", "underline", "strike", "code", "link", "highlight", "subscript", "superscript"];
 
 /** The block, mark and atom types every Molat package agrees on. Other packages rely on these names. */
@@ -40,6 +48,20 @@ export const defaultSchemaSpec: SchemaSpec = {
       kind: "atom",
       attrs: { src: requiredString, alt: optionalString, width: { default: null, validate: isSizeOrNull }, height: { default: null, validate: isSizeOrNull } },
     },
+    table: { kind: "container", children: ["table_caption", "table_column", "table_row"] },
+    table_caption: { kind: "text" },
+    table_column: {
+      kind: "atom",
+      attrs: {
+        width: { default: null, validate: isSizeOrNull },
+        header: flag,
+        align: { default: null, validate: (value) => value === null || value === "left" || value === "center" || value === "right" },
+      },
+    },
+    table_row: { kind: "container", children: ["table_cell", "table_header"], attrs: { header: flag } },
+    table_cell: { kind: "container", children: flowBlocks, attrs: cellAttrs },
+    // A header cell outside a header row or column, as HTML's <th> allows.
+    table_header: { kind: "container", children: flowBlocks, attrs: cellAttrs },
   },
   marks: {
     bold: {},
