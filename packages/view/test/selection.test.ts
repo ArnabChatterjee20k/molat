@@ -122,7 +122,15 @@ describe("selection mapping", () => {
       { kind: "text", anchor: { blockId: "qp", offset: 2 }, head: { blockId: "p", offset: 1 } },
       { kind: "text", anchor: { blockId: "empty", offset: 0 }, head: { blockId: "empty", offset: 0 } },
     ] satisfies Selection[]) {
-      controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: selection });
+      // happy-dom fires selectionchange from inside setBaseAndExtent, before it records the range's
+      // direction, so the view would read a backward selection back as a forward one. Browsers fire it later.
+      const dispatch = document.dispatchEvent.bind(document);
+      document.dispatchEvent = (event) => event.type === "selectionchange" || dispatch(event);
+      try {
+        controller.apply({ ops: [], actor: { kind: "user", id: "t" }, selectionAfter: selection });
+      } finally {
+        document.dispatchEvent = dispatch;
+      }
       expect(view.selectionFromDOM()).toEqual(selection);
     }
   });

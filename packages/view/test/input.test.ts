@@ -271,7 +271,9 @@ describe("composition (contenteditable)", () => {
         { type: "remove_block", blockId: "p1" },
         { type: "insert_inline", blockId: "p2", offset: 0, inlines: [{ text: "Q" }] },
       ],
-      "XQzz",
+      // The caret kept where the block was sits at the start of the next block; the engine moves a
+      // caret forward past text inserted at it, so the composed text lands after Q.
+      "QXzz",
     ],
   ];
 

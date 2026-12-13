@@ -56,6 +56,8 @@ describe("<molat-toolbar>", () => {
   test("a refused toggleMark leaves the toggle as the editor reports it", async () => {
     const { controller } = setup();
     controller.refused.add("toggleMark");
+    // The button stays enabled, as it would if the command only failed when it ran.
+    vi.spyOn(controller, "can").mockReturnValue(true);
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
     button(root, "Bold").click();
     await settle();
