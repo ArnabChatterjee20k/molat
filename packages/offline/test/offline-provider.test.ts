@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { createServer } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
 import { clearLocalCopy, OfflineProvider, type OfflineProviderOptions } from "../src/index.ts";
 import { startTestServer, type TestServer } from "./collab-test-server.ts";
@@ -1517,3 +1518,109 @@ async function countRecords(databaseName: string): Promise<number> {
   db.close();
   return count;
 }
+
+describe("saved counts", () => {
+  function countMessage(...bytes: number[]): Uint8Array {
+    return new Uint8Array([100, ...bytes]);
+  }
+
+  function varUint(value: number): number[] {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, value);
+    return [...encoding.toUint8Array(encoder)];
+  }
+
+  it("offers molat.saved next to molat", async () => {
+    const setup = newSetup();
+    const server = await serve({ savedCounts: true });
+    const provider = open({ ...setup, url: server.url, token: "t" });
+    await waitFor(() => provider.status === "synced", "synced");
+    expect(server.offeredProtocols[0]).toEqual(expect.arrayContaining(["molat", "molat.saved"]));
+  });
+
+  it("confirms edits from the server's counts without asking with a step 1", async () => {
+    const setup = newSetup();
+    const server = await serve({ savedCounts: true });
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    const stepOnes = server.stepOnesReceived;
+    for (let i = 0; i < 3; i++) {
+      type(provider, `edit ${i} `);
+      await waitFor(() => provider.status === "synced" && provider.pendingChanges === 0, `edit ${i} confirmed`);
+    }
+    expect(serverText(server, setup.documentId)).toBe("edit 0 edit 1 edit 2 ");
+    expect(server.stepOnesReceived).toBe(stepOnes);
+  });
+
+  it("still confirms with step 2 replies when the server sends no counts", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    const stepOnes = server.stepOnesReceived;
+    type(provider, "plain");
+    await waitFor(() => provider.status === "synced" && provider.pendingChanges === 0, "edit confirmed");
+    expect(server.stepOnesReceived).toBeGreaterThan(stepOnes);
+  });
+
+  it("doesn't confirm an edit before its count, and confirms it on the next connection after a reconnect", async () => {
+    const setup = newSetup();
+    const server = await serve({ savedCounts: true });
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "one ");
+    await waitFor(() => provider.pendingChanges === 0, "first edit confirmed");
+    server.holdSavedCounts = true;
+    type(provider, "two");
+    await waitFor(() => serverText(server, setup.documentId) === "one two", "the server applied the edit");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(provider.pendingChanges).toBe(1);
+    // The new connection counts from zero: the old connection's count can't confirm anything on it.
+    server.holdSavedCounts = false;
+    server.closeConnections(1012, "restart");
+    await waitFor(() => server.acceptedConnections >= 2 && provider.status === "synced" && provider.pendingChanges === 0, "confirmed on the new connection");
+    expect(serverText(server, setup.documentId)).toBe("one two");
+  });
+
+  it("ignores counts that are malformed, huge, backwards or past what was sent, and keeps the connection", async () => {
+    const setup = newSetup();
+    const server = await serve({ savedCounts: true });
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "one ");
+    await waitFor(() => provider.pendingChanges === 0, "first edit confirmed");
+    // Two update messages sent so far on this connection (the handshake's step 2 and the edit), both counted.
+    server.holdSavedCounts = true;
+    type(provider, "two");
+    await waitFor(() => serverText(server, setup.documentId) === "one two", "the server applied the edit");
+    const hostile = [
+      countMessage(...varUint(1)), // backwards
+      countMessage(...varUint(2)), // not growing
+      countMessage(...varUint(4)), // past the three sent
+      countMessage(...varUint(2 ** 50)), // huge
+      countMessage(...new Array(200).fill(0xff), 0x01), // a run of continuation bytes
+      countMessage(0x80), // cut off
+      countMessage(), // empty
+      countMessage(...varUint(3), 0x00), // trailing bytes
+    ];
+    for (const message of hostile) server.sendToClients(message);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(provider.pendingChanges).toBe(1);
+    expect(server.acceptedConnections).toBe(1);
+    server.sendToClients(countMessage(...varUint(3)));
+    await waitFor(() => provider.pendingChanges === 0, "the real count confirms it");
+    expect(server.acceptedConnections).toBe(1);
+  });
+
+  it("doesn't let a count the client never earned start counting mode", async () => {
+    const setup = newSetup();
+    const server = await serve();
+    const provider = open({ ...setup, url: server.url });
+    await waitFor(() => provider.status === "synced", "synced");
+    server.sendToClients(countMessage(...varUint(99)));
+    const stepOnes = server.stepOnesReceived;
+    type(provider, "still step 2");
+    await waitFor(() => provider.status === "synced" && provider.pendingChanges === 0, "edit confirmed");
+    expect(server.stepOnesReceived).toBeGreaterThan(stepOnes);
+  });
+});
