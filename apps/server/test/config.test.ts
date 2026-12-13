@@ -18,6 +18,15 @@ describe("readConfig", () => {
       maxMessageBytes: 1024 * 1024,
       flushIntervalMs: 200,
       compactAfterUpdates: 500,
+      maxDocumentBytes: 8 * 1024 * 1024,
+      messageRate: { perSecond: 200, burst: 2000 },
+      byteRate: { perSecond: 2 * 1024 * 1024, burst: 32 * 1024 * 1024 },
+      maxConnectionsPerActor: 500,
+      syncRequestRate: { perSecond: 0.1, burst: 4 },
+      encodeIntervalMs: 250,
+      roomIdleMs: 5000,
+      maxIdleRooms: 1000,
+      metricsToken: undefined,
       unfurl: {
         isEnabled: true,
         limits: {
@@ -57,6 +66,41 @@ describe("readConfig", () => {
       restorePointKeepMs: 30 * 86_400_000,
       adminToken: undefined,
     });
+  });
+
+  it("reads the limits and the metrics token", () => {
+    const config = readConfig({
+      ...minimal,
+      MOLAT_MAX_DOCUMENT_BYTES: "1048576",
+      MOLAT_MESSAGES_PER_SECOND: "50",
+      MOLAT_MESSAGE_BURST: "100",
+      MOLAT_BYTES_PER_SECOND: "1048576",
+      MOLAT_BYTE_BURST: "2097152",
+      MOLAT_MAX_CONNECTIONS_PER_ACTOR: "10",
+      MOLAT_SYNC_REQUESTS_PER_MINUTE: "30",
+      MOLAT_SYNC_REQUEST_BURST: "8",
+      MOLAT_ENCODE_INTERVAL_MS: "100",
+      MOLAT_ROOM_IDLE_MS: "0",
+      MOLAT_MAX_IDLE_ROOMS: "10",
+      MOLAT_METRICS_TOKEN: "m".repeat(16),
+    });
+    expect(config).toMatchObject({
+      maxDocumentBytes: 1048576,
+      messageRate: { perSecond: 50, burst: 100 },
+      byteRate: { perSecond: 1048576, burst: 2097152 },
+      maxConnectionsPerActor: 10,
+      syncRequestRate: { perSecond: 0.5, burst: 8 },
+      encodeIntervalMs: 100,
+      roomIdleMs: 0,
+      maxIdleRooms: 10,
+      metricsToken: "m".repeat(16),
+    });
+  });
+
+  it("refuses a byte burst smaller than the largest message, and a short metrics token", () => {
+    expect(() => readConfig({ ...minimal, MOLAT_BYTE_BURST: "1024" })).toThrowError(/MOLAT_BYTE_BURST must be at least MOLAT_MAX_MESSAGE_BYTES/);
+    expect(() => readConfig({ ...minimal, MOLAT_METRICS_TOKEN: "short" })).toThrowError(/MOLAT_METRICS_TOKEN must be at least 16/);
+    expect(() => readConfig({ ...minimal, MOLAT_MESSAGES_PER_SECOND: "0" })).toThrowError(/MOLAT_MESSAGES_PER_SECOND/);
   });
 
   it("reads the image proxy settings, and refuses values that make no sense", () => {

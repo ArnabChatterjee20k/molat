@@ -1,3 +1,4 @@
+import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
@@ -9,7 +10,19 @@ import { closeCode, messageType, Room, type Peer } from "../src/room.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createMemoryStore } from "./collab-client.ts";
 
-const options = { flushIntervalMs: 0, compactAfterUpdates: 1000 };
+const options = { flushIntervalMs: 0, compactAfterUpdates: 1000, encodeIntervalMs: 0 };
+
+/** Lets sync requests waiting for the room's next encode be answered. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+/** Applies every sync message a peer received from index `from` on: a step 2 and the updates sent after it. */
+function applyReplies(peer: { sent: Uint8Array[] }, from: number, doc: Y.Doc): void {
+  for (const message of peer.sent.slice(from)) {
+    const decoder = decoding.createDecoder(message);
+    if (decoding.readVarUint(decoder) !== messageType.sync) continue;
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), doc, null);
+  }
+}
 
 function fakePeer(access: Access, actor = "alice") {
   const peer = {
@@ -82,6 +95,516 @@ describe("Room", () => {
     expect(editor.sent.length).toBe(sentBefore);
     await room.flush();
     expect(store.documents.get("doc")?.updates).toHaveLength(1);
+  });
+
+  it("refuses an edit that would grow the document past its size limit, but still takes deletions", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), { ...options, maxDocumentBytes: 2048 }, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    const sendLocal = (change: () => void, peer = editor) => {
+      const before = Y.encodeStateVector(local);
+      change();
+      room.receive(peer, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    };
+    sendLocal(() => local.getText("body").insert(0, "x".repeat(1500)));
+    expect(editor.closedWith).toBeNull();
+
+    sendLocal(() => local.getText("body").insert(0, "y".repeat(1000)));
+    expect(editor.closedWith?.code).toBe(closeCode.documentTooLarge);
+    expect(room.doc.getText("body").length).toBe(1500);
+    expect(metrics.limitsHit.get("document-size")).toBe(1);
+
+    // Deletions add no content, so they're taken even at the limit; an in-sync step 2 is taken too.
+    const other = fakePeer("edit", "bob");
+    room.join(other);
+    const trimmed = new Y.Doc();
+    Y.applyUpdate(trimmed, Y.encodeStateAsUpdate(room.doc));
+    const before = Y.encodeStateVector(trimmed);
+    trimmed.getText("body").delete(0, 1000);
+    room.receive(other, updateMessage(Y.encodeStateAsUpdate(trimmed, before)));
+    room.receive(other, updateMessage(Y.encodeStateAsUpdate(trimmed, Y.encodeStateVector(room.doc))));
+    expect(other.closedWith).toBeNull();
+    expect(room.doc.getText("body").length).toBe(500);
+  });
+
+  it("near the size limit, counts only an edit's new content, not the delete set its step 2 repeats", async () => {
+    // Every other character deleted: the delete set alone is tens of KB.
+    const source = new Y.Doc();
+    const body = source.getText("body");
+    body.insert(0, "ab".repeat(20_000));
+    source.transact(() => {
+      for (let index = 20_000 - 1; index >= 0; index--) body.delete(index * 2 + 1, 1);
+    });
+    const state = Y.encodeStateAsUpdate(source);
+    const store = { ...createMemoryStore(), load: async () => ({ snapshot: state, snapshotVersion: 1, updates: [] }) };
+    const room = await Room.load("doc", store, { ...options, maxDocumentBytes: state.byteLength + 500 }, createMetrics());
+
+    // A reconnecting editor with one small offline edit: its step 2 is that edit plus the whole delete set.
+    const local = new Y.Doc();
+    Y.applyUpdate(local, state);
+    local.getText("body").insert(0, "hello");
+    const stepTwo = Y.encodeStateAsUpdate(local, Y.encodeStateVector(room.doc));
+    expect(stepTwo.byteLength).toBeGreaterThan(10_000);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(stepTwo));
+    expect(editor.closedWith).toBeNull();
+    expect(room.doc.getText("body").toString().startsWith("hello")).toBe(true);
+
+    // New content that really is too big is still refused.
+    const big = new Y.Doc();
+    big.getText("t").insert(0, "x".repeat(1000));
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(big)));
+    expect(editor.closedWith?.code).toBe(closeCode.documentTooLarge);
+  });
+
+  it("refuses a delete-only update that would split items past the size limit, and takes whole-item deletions", async () => {
+    // One 20,000-character run is a single struct; deleting every other character would split it 20,000 times.
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "x".repeat(20_000));
+    const state = Y.encodeStateAsUpdate(source);
+    const store = { ...createMemoryStore(), load: async () => ({ snapshot: state, snapshotVersion: 1, updates: [] }) };
+    const room = await Room.load("doc", store, { ...options, maxDocumentBytes: 40_000 }, createMetrics());
+
+    const local = new Y.Doc();
+    Y.applyUpdate(local, state);
+    let before = Y.encodeStateVector(local);
+    local.transact(() => {
+      for (let index = 10_000 - 1; index >= 0; index--) local.getText("body").delete(index * 2, 1);
+    });
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    expect(editor.closedWith?.code).toBe(closeCode.documentTooLarge);
+    expect(room.doc.getText("body").length).toBe(20_000);
+    expect(Y.encodeStateAsUpdate(room.doc).byteLength).toBeLessThanOrEqual(40_000);
+
+    // Deleting the whole run splits nothing, so it's taken even at the limit.
+    const trimmed = new Y.Doc();
+    Y.applyUpdate(trimmed, state);
+    before = Y.encodeStateVector(trimmed);
+    trimmed.getText("body").delete(0, 20_000);
+    const other = fakePeer("edit", "bob");
+    room.join(other);
+    room.receive(other, updateMessage(Y.encodeStateAsUpdate(trimmed, before)));
+    expect(other.closedWith).toBeNull();
+    expect(room.doc.getText("body").length).toBe(0);
+  });
+
+  it("keeps its tracked document size an upper bound of the real size through inserts and splitting deletions", async () => {
+    const room = await Room.load("doc", createMemoryStore(), { ...options, maxDocumentBytes: 64 * 1024 * 1024 }, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    let seed = 7;
+    const random = (below: number) => {
+      seed = (seed * 1103515245 + 12345) % 2 ** 31;
+      return seed % below;
+    };
+    for (let step = 0; step < 300; step++) {
+      const before = Y.encodeStateVector(local);
+      const text = local.getText("body");
+      local.transact(() => {
+        if (text.length < 50 || random(3) > 0) text.insert(random(text.length + 1), "abcdefghij".slice(0, 1 + random(10)));
+        else for (let i = 0; i < 5 && text.length > 2; i++) text.delete(random(text.length - 1), 1);
+      });
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+      expect(room.documentSizeBound).toBeGreaterThanOrEqual(Y.encodeStateAsUpdate(room.doc).byteLength);
+    }
+    expect(editor.closedWith).toBeNull();
+  });
+
+  it("measures again before refusing, so deletions just made don't cause a false 4413", async () => {
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "a".repeat(1000));
+    const state = Y.encodeStateAsUpdate(source);
+    const store = { ...createMemoryStore(), load: async () => ({ snapshot: state, snapshotVersion: 1, updates: [] }) };
+    const room = await Room.load("doc", store, { ...options, maxDocumentBytes: state.byteLength + 300 }, createMetrics());
+    const send = (actor: string, change: (doc: Y.Doc) => void) => {
+      const local = new Y.Doc();
+      Y.applyUpdate(local, Y.encodeStateAsUpdate(room.doc));
+      const before = Y.encodeStateVector(local);
+      change(local);
+      const peer = fakePeer("edit", actor);
+      room.join(peer);
+      room.receive(peer, updateMessage(Y.encodeStateAsUpdate(local, before)));
+      return peer;
+    };
+    expect(send("ann", (doc) => doc.getText("body").insert(1000, "b")).closedWith).toBeNull();
+    // Too big: refused after a measure, which starts the once-a-second throttle.
+    expect(send("ben", (doc) => doc.getText("body").insert(0, "c".repeat(600))).closedWith?.code).toBe(closeCode.documentTooLarge);
+    // Deleting the 1,000-character run frees room; the same 600 characters now fit.
+    expect(send("cat", (doc) => doc.getText("body").delete(0, 1000)).closedWith).toBeNull();
+    expect(send("dan", (doc) => doc.getText("body").insert(0, "c".repeat(600))).closedWith).toBeNull();
+    expect(room.doc.getText("body").toString()).toBe("c".repeat(600) + "b");
+  });
+
+  it("doesn't let one connection force a full measure per message by inserting and deleting near the limit", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), { ...options, maxDocumentBytes: 4000 }, metrics);
+    const editor = fakePeer("edit", "mallory");
+    room.join(editor);
+    const local = new Y.Doc();
+    for (let cycle = 0; cycle < 50 && editor.closedWith === null; cycle++) {
+      let before = Y.encodeStateVector(local);
+      local.getText("body").insert(0, "x".repeat(1500));
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+      before = Y.encodeStateVector(local);
+      local.getText("body").delete(0, 1500);
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    }
+    expect(metrics.documentMeasures).toBeLessThanOrEqual(3);
+  });
+
+  it("answers sync step 1 from a cache until the document changes, and charges computed replies to the peer", async () => {
+    const metrics = createMetrics();
+    const source = new Y.Doc();
+    source.getText("body").insert(0, "hello world");
+    const state = Y.encodeStateAsUpdate(source);
+    const store = { ...createMemoryStore(), load: async () => ({ snapshot: state, snapshotVersion: 1, updates: [] }) };
+    const room = await Room.load("doc", store, options, metrics);
+    let computations = 0;
+    const charged: number[] = [];
+    const viewer = Object.assign(fakePeer("read", "bob"), {
+      takeSyncComputation: () => ++computations <= 1,
+      takeReplyBytes: (bytes: number) => (charged.push(bytes), true),
+    });
+    room.join(viewer);
+    const stepOne = (stateVector: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, stateVector);
+      return encoding.toUint8Array(encoder);
+    };
+    const encodesBefore = metrics.syncReplyEncodes;
+    // A new client (empty state vector), many times: one encode, every reply charged by its bytes.
+    for (let i = 0; i < 5; i++) room.receive(viewer, stepOne(Y.encodeStateVector(new Y.Doc())));
+    await settle();
+    expect(metrics.syncReplyEncodes - encodesBefore).toBe(1);
+    expect(charged).toHaveLength(5);
+    expect(computations).toBe(0);
+
+    // A client in sync, or behind only by recent edits, is answered from the cache plus the recent edits.
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    Y.applyUpdate(local, state);
+    const inSync = Y.encodeStateVector(local);
+    const before = Y.encodeStateVector(local);
+    local.getText("body").insert(0, "1 ");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    viewer.sent.length = 0;
+    room.receive(viewer, stepOne(inSync));
+    room.receive(viewer, stepOne(inSync));
+    await settle();
+    expect(computations).toBe(0);
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, state);
+    applyReplies(viewer, 0, replica);
+    expect(replica.getText("body").toString()).toBe("1 hello world");
+
+    // A client older than the recent edits needs a computed reply: the first is computed, the second (past the
+    // peer's budget) gets the cached full state, which it can apply as well.
+    room.receive(viewer, stepOne(Y.encodeStateVector(new Y.Doc())));
+    const stale = new Map([[source.clientID, 3]]);
+    const staleVector = encoding.createEncoder();
+    encoding.writeVarUint(staleVector, stale.size);
+    for (const [client, clock] of stale) {
+      encoding.writeVarUint(staleVector, client);
+      encoding.writeVarUint(staleVector, clock);
+    }
+    room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
+    await settle();
+    expect(viewer.closedWith).toBeNull();
+    const encodes = metrics.syncReplyEncodes;
+    const mark = viewer.sent.length;
+    room.receive(viewer, stepOne(encoding.toUint8Array(staleVector)));
+    await settle();
+    expect(viewer.closedWith).toBeNull();
+    expect(metrics.limitsHit.get("sync-requests")).toBe(1);
+    // Past the budget: the full state, kept from the new client's request above, plus the update since it.
+    expect(metrics.syncReplyEncodes).toBe(encodes);
+    const fallback = new Y.Doc();
+    applyReplies(viewer, mark, fallback);
+    expect(fallback.getText("body").toString()).toBe("1 hello world");
+  });
+
+  it("still answers a client behind by more than one log of recent updates without computing a reply", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "x");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    // The client holds the first edit only: a non-empty state vector, 300 updates behind.
+    const behind = Y.encodeStateVector(local);
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, Y.encodeStateAsUpdate(local));
+    for (let i = 0; i < 300; i++) {
+      const before = Y.encodeStateVector(local);
+      local.getText("body").insert(0, "x");
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    }
+    let computations = 0;
+    const viewer = Object.assign(fakePeer("read", "bob"), { takeSyncComputation: () => (computations += 1) > 0 });
+    room.join(viewer);
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+    encoding.writeVarUint8Array(encoder, behind);
+    const mark = viewer.sent.length;
+    room.receive(viewer, encoding.toUint8Array(encoder));
+    await settle();
+    expect(computations).toBe(0);
+    applyReplies(viewer, mark, replica);
+    expect(replica.getText("body").length).toBe(301);
+  });
+
+  it("answers up-to-date clients and clients just behind without reprocessing every recent update", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "start");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    // Recent updates made of many small structs (scattered one-character inserts), the costliest to diff.
+    let seed = 7;
+    const random = (below: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % below;
+    for (let i = 0; i < 4; i++) {
+      const before = Y.encodeStateVector(local);
+      local.transact(() => {
+        for (let j = 0; j < 8000; j++) local.getText("body").insert(random(local.getText("body").length + 1), "y");
+      });
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    }
+    // A client missing only the last, one-character update.
+    const behind = Y.encodeStateVector(local);
+    const behindState = Y.encodeStateAsUpdate(local);
+    const lastBefore = Y.encodeStateVector(local);
+    local.getText("body").insert(0, "z");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, lastBefore)));
+    const charged: number[] = [];
+    const viewer = Object.assign(fakePeer("read", "bob"), { takeReplyBytes: (bytes: number) => (charged.push(bytes), true) });
+    room.join(viewer);
+    const stepOne = (stateVector: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, stateVector);
+      return encoding.toUint8Array(encoder);
+    };
+    const inSync = stepOne(Y.encodeStateVector(local));
+    room.receive(viewer, inSync);
+    await settle();
+    const started = performance.now();
+    for (let i = 0; i < 500; i++) room.receive(viewer, inSync);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    expect(Math.max(...charged)).toBeLessThan(1000);
+
+    // A client missing only the last small update (an honest one confirming while someone else types) is charged
+    // for that update, not for every recent one, and gets it.
+    charged.length = 0;
+    const timer = performance.now();
+    for (let i = 0; i < 200; i++) room.receive(viewer, stepOne(behind));
+    expect(performance.now() - timer).toBeLessThan(timeBudgetMs());
+    expect(Math.max(...charged)).toBeLessThan(5000);
+    expect(viewer.closedWith).toBeNull();
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, behindState);
+    const mark = viewer.sent.length;
+    room.receive(viewer, stepOne(behind));
+    applyReplies(viewer, mark, replica);
+    expect(replica.getText("body").toString()).toBe(local.getText("body").toString());
+  });
+
+  /** A sync step 1 carrying `stateVector`. */
+  function stepOneWith(stateVector: Uint8Array): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageType.sync);
+    encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+    encoding.writeVarUint8Array(encoder, stateVector);
+    return encoding.toUint8Array(encoder);
+  }
+
+  it("reads at most the document's clients plus a few of a state vector naming far more, without closing (reviewer's probe)", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(textEdit("hello")));
+    const viewer = fakePeer("read", "mallory");
+    room.join(viewer);
+    // A stale vector (one unknown client) queues for a computed reply.
+    room.receive(viewer, stepOneWith(new Uint8Array([1, 57, 1])));
+    // Then 31 vectors of 200,000 made-up clients each, about 843 KB, as the server's inbound burst allows.
+    const huge = encoding.createEncoder();
+    encoding.writeVarUint(huge, 200_000);
+    for (let client = 1; client <= 200_000; client++) {
+      encoding.writeVarUint(huge, 1_000_000 + client);
+      encoding.writeVarUint(huge, 1);
+    }
+    const message = stepOneWith(encoding.toUint8Array(huge));
+    room.receive(viewer, message); // warm-up
+    const fresh = fakePeer("read", "mallory");
+    room.join(fresh);
+    room.receive(fresh, stepOneWith(new Uint8Array([1, 57, 1])));
+    const heapBefore = process.memoryUsage().heapUsed;
+    const started = performance.now();
+    for (let sent = 0; sent < 31; sent++) room.receive(fresh, message);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    expect(fresh.closedWith).toBeNull();
+    expect(room.waitingRequests).toBeLessThanOrEqual(2);
+    expect(process.memoryUsage().heapUsed - heapBefore).toBeLessThan(16 * 1024 * 1024);
+    await settle();
+    expect(fresh.sent.some((sentMessage) => sentMessage[0] === messageType.sync && sentMessage[1] === syncProtocol.messageYjsSyncStep2)).toBe(true);
+    // A vector within the document's clients plus the slack is still answered.
+    const honest = fakePeer("read", "bob");
+    room.join(honest);
+    const vector = encoding.createEncoder();
+    encoding.writeVarUint(vector, 60);
+    for (let client = 1; client <= 60; client++) {
+      encoding.writeVarUint(vector, 5_000_000 + client);
+      encoding.writeVarUint(vector, 1);
+    }
+    room.receive(honest, stepOneWith(encoding.toUint8Array(vector)));
+    await settle();
+    expect(honest.closedWith).toBeNull();
+    expect(honest.sent.some((sentMessage) => sentMessage[0] === messageType.sync && sentMessage[1] === syncProtocol.messageYjsSyncStep2)).toBe(true);
+  });
+
+  it("syncs a client that has made many offline sessions, and takes its edits", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const first = fakePeer("edit", "bob");
+    room.join(first);
+    room.receive(first, updateMessage(textEdit("server text")));
+    // A document built over 70 sessions, each a new Y.Doc (a new client id) that inserted one character.
+    let local = new Y.Doc();
+    for (let session = 0; session < 70; session++) {
+      const next = new Y.Doc();
+      Y.applyUpdate(next, Y.encodeStateAsUpdate(local));
+      next.getText("offline").insert(0, "x");
+      local = next;
+    }
+    const client = fakePeer("edit", "carol");
+    room.join(client);
+    // As @molat/offline and y-websocket do: step 1 as the socket opens, step 2 only after the server's step 1.
+    const stepOne = encoding.createEncoder();
+    encoding.writeVarUint(stepOne, messageType.sync);
+    syncProtocol.writeSyncStep1(stepOne, local);
+    const mark = client.sent.length;
+    room.receive(client, encoding.toUint8Array(stepOne));
+    await settle();
+    expect(client.closedWith).toBeNull();
+    applyReplies(client, mark, local);
+    expect(local.getText("body").toString()).toBe("server text");
+    const upload = encoding.createEncoder();
+    encoding.writeVarUint(upload, messageType.sync);
+    syncProtocol.writeSyncStep2(upload, local);
+    room.receive(client, encoding.toUint8Array(upload));
+    await settle();
+    expect(client.closedWith).toBeNull();
+    const replica = new Y.Doc();
+    const watcher = fakePeer("read", "dave");
+    room.join(watcher);
+    room.receive(watcher, stepOneWith(Y.encodeStateVector(replica)));
+    await settle();
+    applyReplies(watcher, 0, replica);
+    expect(replica.getText("offline").toString()).toBe("x".repeat(70));
+  });
+
+  it("keeps one waiting request per peer, its latest, and still answers every request in order", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "hello");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    const viewer = fakePeer("read", "bob");
+    room.join(viewer);
+    const stale = stepOneWith(new Uint8Array([1, 57, 1]));
+    for (let i = 0; i < 1000; i++) room.receive(viewer, stale);
+    expect(room.waitingRequests).toBe(1);
+    // A request that the kept state could answer at once still waits behind the earlier one, keeping replies in order.
+    room.receive(viewer, stepOneWith(Y.encodeStateVector(new Y.Doc())));
+    expect(room.waitingRequests).toBe(1);
+    await settle();
+    const stepTwos = viewer.sent.filter((sentMessage) => sentMessage[0] === messageType.sync && sentMessage[1] === syncProtocol.messageYjsSyncStep2);
+    expect(stepTwos).toHaveLength(1001);
+    // The last reply answers the latest request (an empty vector): the whole document.
+    const replica = new Y.Doc();
+    applyReplies(viewer, 0, replica);
+    expect(replica.getText("body").toString()).toBe("hello");
+    expect(viewer.closedWith).toBeNull();
+  });
+
+  it("refuses a malformed state vector that replaces a waiting request, and still answers other peers", async () => {
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "hello");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    const viewer = fakePeer("read", "bob");
+    const other = fakePeer("read", "carol");
+    room.join(viewer);
+    room.join(other);
+    room.receive(viewer, stepOneWith(new Uint8Array([1, 57, 1])));
+    room.receive(other, stepOneWith(new Uint8Array([1, 58, 1])));
+    expect(room.waitingRequests).toBe(2);
+    // Names one client, then ends before its clock.
+    room.receive(viewer, stepOneWith(new Uint8Array([1, 57])));
+    expect(viewer.closedWith).toEqual({ code: closeCode.malformedMessage, reason: "malformed-message" });
+    await settle();
+    const replica = new Y.Doc();
+    applyReplies(other, 0, replica);
+    expect(replica.getText("body").toString()).toBe("hello");
+    expect(other.closedWith).toBeNull();
+  });
+
+  it("keeps the up-to-date reply across typing, so an editor alternating edits and step 1 doesn't force an encode each time", async () => {
+    const metrics = createMetrics();
+    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const local = new Y.Doc();
+    local.getText("body").insert(0, "hello world");
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local)));
+    local.getText("body").delete(0, 6);
+    let before = Y.encodeStateVector(local);
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    const stepOne = () => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, Y.encodeStateVector(local));
+      return encoding.toUint8Array(encoder);
+    };
+    const encodes = metrics.syncReplyEncodes;
+    for (let i = 0; i < 100; i++) {
+      before = Y.encodeStateVector(local);
+      local.getText("body").insert(local.getText("body").length, "x");
+      room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+      room.receive(editor, stepOne());
+    }
+    await settle();
+    expect(metrics.syncReplyEncodes - encodes).toBe(1);
+    // A deletion changes the delete set, so the next reply is encoded again, and still carries it.
+    before = Y.encodeStateVector(local);
+    const beforeDeletion = Y.encodeStateAsUpdate(local);
+    local.getText("body").delete(0, 1);
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(local, before)));
+    const mark = editor.sent.length;
+    room.receive(editor, stepOne());
+    await settle();
+    expect(metrics.syncReplyEncodes - encodes).toBe(2);
+    const replica = new Y.Doc();
+    Y.applyUpdate(replica, beforeDeletion);
+    applyReplies(editor, mark, replica);
+    expect(replica.getText("body").toString()).toBe(local.getText("body").toString());
   });
 
   it("writes a snapshot once the last is snapshotIntervalMs old, so restore points keep up with light editing", async () => {

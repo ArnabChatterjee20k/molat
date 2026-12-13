@@ -24,14 +24,23 @@ export class TokenBucket {
 
   /** Takes `cost` tokens if the bucket has them. Returns false, taking nothing, when it doesn't. */
   take(cost: number): boolean {
-    const now = this.now();
-    if (now > this.refilledAt) {
-      this.tokens = Math.min(this.rate.burst, this.tokens + ((now - this.refilledAt) / 1000) * this.rate.perSecond);
-      this.refilledAt = now;
-    }
+    this.refill();
     if (cost > this.tokens) return false;
     this.tokens -= cost;
     return true;
+  }
+
+  /** True when the bucket is back to its full burst, so forgetting it gives nobody extra tokens. */
+  isFull(): boolean {
+    this.refill();
+    return this.tokens >= this.rate.burst;
+  }
+
+  private refill(): void {
+    const now = this.now();
+    if (now <= this.refilledAt) return;
+    this.tokens = Math.min(this.rate.burst, this.tokens + ((now - this.refilledAt) / 1000) * this.rate.perSecond);
+    this.refilledAt = now;
   }
 }
 
@@ -49,8 +58,11 @@ export const defaultLimits = {
   /** Tabs, devices and agent runs of one actor, across all documents. */
   maxConnectionsPerActor: 500,
   /**
-   * Sync step 1 requests that need a reply computed from the document (O(document) work): 4 at once, then one every
-   * 10 s. A client asks for one when it connects; replies to new or up-to-date clients come from a cache and don't count.
+   * Sync replies computed from the document (O(document) work) per actor, across its connections: 4 at once, then one
+   * every 10 s. Only a client older than a room's recent updates needs one; past the budget it gets the room's cached
+   * full state instead, which is correct, only larger.
    */
   syncRequestRate: { perSecond: 0.1, burst: 4 },
+  /** The same per room, across actors: 8 at once, then one every 5 s. */
+  roomSyncRequestRate: { perSecond: 0.2, burst: 8 },
 } as const;

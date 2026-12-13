@@ -1,3 +1,4 @@
+import { defaultLimits, type Rate } from "./limits.ts";
 import { defaultImageLimits, type ImageLimits } from "./image.ts";
 import { defaultUnfurlLimits, type UnfurlLimits } from "./unfurl.ts";
 
@@ -18,6 +19,16 @@ export interface Config {
   maxMessageBytes: number;
   flushIntervalMs: number;
   compactAfterUpdates: number;
+  maxDocumentBytes: number;
+  messageRate: Rate;
+  byteRate: Rate;
+  maxConnectionsPerActor: number;
+  syncRequestRate: Rate;
+  encodeIntervalMs: number;
+  roomIdleMs: number;
+  maxIdleRooms: number;
+  /** When set, /metrics asks for it as a bearer token. */
+  metricsToken: string | undefined;
   /** GET /unfurl. Off removes the route, so the server makes no requests for clients. */
   unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
   /** GET /image. Off removes the route, so card and thumbnail images load from their own hosts. */
@@ -39,6 +50,7 @@ export interface Config {
 }
 
 const minimumSecretLength = 32;
+const minimumMetricsTokenLength = 16;
 
 /** Reads the config, or throws one error naming every missing or invalid variable. */
 export function readConfig(env: Record<string, string | undefined>): Config {
@@ -99,6 +111,16 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     problems.push(`MOLAT_AUTH_SECRET must be at least ${minimumSecretLength} characters`);
   }
 
+  const maxMessageBytes = integer("MOLAT_MAX_MESSAGE_BYTES", 1024 * 1024, 1024, 64 * 1024 * 1024);
+  const byteBurst = integer("MOLAT_BYTE_BURST", defaultLimits.byteRate.burst, 1024);
+  if (byteBurst < maxMessageBytes) {
+    problems.push(`MOLAT_BYTE_BURST must be at least MOLAT_MAX_MESSAGE_BYTES (${maxMessageBytes}), or the largest messages are always refused`);
+  }
+  const metricsToken = optional("MOLAT_METRICS_TOKEN");
+  if (metricsToken !== undefined && metricsToken.length < minimumMetricsTokenLength) {
+    problems.push(`MOLAT_METRICS_TOKEN must be at least ${minimumMetricsTokenLength} characters`);
+  }
+
   const config: Config = {
     host: env.MOLAT_HOST || "0.0.0.0",
     port: integer("MOLAT_PORT", 8080, 0, 65535),
@@ -112,9 +134,24 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       forcePathStyle: pathStyle === undefined ? endpoint !== undefined : pathStyle === "true",
     },
     authSecret,
-    maxMessageBytes: integer("MOLAT_MAX_MESSAGE_BYTES", 1024 * 1024, 1024, 64 * 1024 * 1024),
+    maxMessageBytes,
     flushIntervalMs: integer("MOLAT_FLUSH_INTERVAL_MS", 200, 0, 60_000),
     compactAfterUpdates: integer("MOLAT_COMPACT_AFTER_UPDATES", 500, 1),
+    maxDocumentBytes: integer("MOLAT_MAX_DOCUMENT_BYTES", defaultLimits.maxDocumentBytes, 1024, 1024 * 1024 * 1024),
+    messageRate: {
+      perSecond: integer("MOLAT_MESSAGES_PER_SECOND", defaultLimits.messageRate.perSecond, 1),
+      burst: integer("MOLAT_MESSAGE_BURST", defaultLimits.messageRate.burst, 1),
+    },
+    byteRate: { perSecond: integer("MOLAT_BYTES_PER_SECOND", defaultLimits.byteRate.perSecond, 1024), burst: byteBurst },
+    maxConnectionsPerActor: integer("MOLAT_MAX_CONNECTIONS_PER_ACTOR", defaultLimits.maxConnectionsPerActor, 1),
+    syncRequestRate: {
+      perSecond: integer("MOLAT_SYNC_REQUESTS_PER_MINUTE", defaultLimits.syncRequestRate.perSecond * 60, 1) / 60,
+      burst: integer("MOLAT_SYNC_REQUEST_BURST", defaultLimits.syncRequestRate.burst, 1),
+    },
+    encodeIntervalMs: integer("MOLAT_ENCODE_INTERVAL_MS", 250, 0, 60_000),
+    roomIdleMs: integer("MOLAT_ROOM_IDLE_MS", 5000, 0, 60 * 60 * 1000),
+    maxIdleRooms: integer("MOLAT_MAX_IDLE_ROOMS", 1000, 0, 1_000_000),
+    metricsToken,
     unfurl: {
       isEnabled: unfurlSwitch !== "off",
       limits: {
