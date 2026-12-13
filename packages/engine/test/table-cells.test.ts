@@ -64,12 +64,12 @@ describe("mergeCells on many cells", () => {
     const large = tableOf(128);
     const smallIds = allCells(16);
     const largeIds = allCells(128);
-    let smallMs = Infinity;
-    let largeMs = Infinity;
-    for (let round = 0; round < 2; round++) {
-      smallMs = Math.min(smallMs, cpuMs(() => merge(small, smallIds)));
-      largeMs = Math.min(largeMs, cpuMs(() => merge(large, largeIds)));
+    // Both sizes are refused for their size, so a change that stops early can't pass by timing two early exits.
+    for (const [state, cellIds] of [[small, smallIds], [large, largeIds]] as const) {
+      expect(merge(state, cellIds)).toMatchObject({ ok: false, error: { code: "command_not_applicable" } });
     }
+    const smallMs = cpuMs(() => merge(small, smallIds));
+    const largeMs = cpuMs(() => merge(large, largeIds));
     console.log(`mergeCells, 16,000 vs 128,000 cells: ${smallMs.toFixed(0)} ms vs ${largeMs.toFixed(0)} ms of CPU time`);
     // 32, not 24: a clean run read 17 (the per-cell cost rises a little between 16,000 and 128,000 cells), and the injected quadratic read 47.9.
     expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(32);
