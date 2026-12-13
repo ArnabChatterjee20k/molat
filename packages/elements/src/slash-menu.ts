@@ -8,6 +8,7 @@ import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { normalizeHref } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
+import { focusText } from "./shown-views.ts";
 
 type TriggerMenuElement = HTMLElement & {
   triggers: unknown;
@@ -132,7 +133,7 @@ export class MolatSlashMenu extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       if (value) return;
       this.#asking = null;
-      if (reason === "escape-key") this.controller?.focus();
+      if (reason === "escape-key" && this.controller) focusText(this.controller);
     });
     this.#list = this.querySelector("ui-trigger-menu-list");
     const list = this.#list!;
@@ -225,7 +226,7 @@ export class MolatSlashMenu extends EditorElement {
     }
     this.#asking = null;
     this.#prompt.popover.api.close();
-    controller.focus();
+    focusText(controller);
   }
 
   #showError(message: string | null): void {

@@ -3,6 +3,7 @@
 import type { Actor, EditorController, Operation, Selection } from "@molat/engine";
 import type { EditorChange as TextChange, TextEditorAdapter } from "@ui-sdk/web/trigger-menu";
 import { blockText, findBlock } from "./doc-reading.ts";
+import { screenRectOf } from "./shown-views.ts";
 
 /** Who edits when the adapter changes text itself. The contract has no local actor yet (#40). */
 export const localUser: Actor = { kind: "user", id: "local" };
@@ -43,7 +44,7 @@ export function editorTextAdapter(controller: EditorController, surface: HTMLEle
       const blockId = caretBlockId(controller.selection);
       if (!blockId) return null;
       const point = { blockId, offset };
-      return controller.rectOf({ kind: "text", anchor: point, head: point });
+      return screenRectOf(controller, { kind: "text", anchor: point, head: point });
     },
     replace(range, content) {
       const blockId = caretBlockId(controller.selection);

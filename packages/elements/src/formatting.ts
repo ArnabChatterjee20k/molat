@@ -5,6 +5,7 @@ import { formatShortcut } from "@ui-sdk/web";
 import { findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
+import { focusText } from "./shown-views.ts";
 
 export interface Hint {
   readonly label: string;
@@ -116,7 +117,7 @@ export function connectControls(
       queueMicrotask(() => {
         if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
         else editor.run("toggleList", { type: toggle.dataset.list });
-        if (source !== "keyboard") editor.focus();
+        if (source !== "keyboard") focusText(editor);
       });
     },
     { capture: true, signal },
@@ -135,7 +136,7 @@ export function connectControls(
       }
       if (action) editor.run(action);
       // A click with detail 0 came from Enter or Space: keep focus in the toolbar.
-      if ((event as MouseEvent).detail !== 0) editor.focus();
+      if ((event as MouseEvent).detail !== 0) focusText(editor);
     },
     { signal },
   );

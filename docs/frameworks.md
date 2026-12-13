@@ -212,4 +212,4 @@ This example isn't tested in this repo: Angular isn't one of its dependencies.
 </script>
 ```
 
-A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. To share one editor that never changes, make it yourself and set it as every element's `controller`.
+A bad `value` in the HTML fires `molat-error` while the element upgrades, before a page script can listen; check `editor.controller` (null when nothing loaded). The element's own controller is made from its document, so a new `doc`, `value` or `schema` replaces `editor.controller`: set the toolbar's and menus' `controller` again after loading one. To share one editor that never changes, make it yourself and set it as every element's `controller`. An editor from `createEditor` can't measure the screen or take focus itself; the menus do both through the `<molat-editor>` that shows it, so there is nothing to forward.

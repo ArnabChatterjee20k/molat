@@ -6,6 +6,7 @@ import { localUser } from "./editor-text-adapter.ts";
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
+import { focusText } from "./shown-views.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -124,7 +125,7 @@ export class MolatLinkPopover extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       if (value || reason === "imperative") return;
       markInstant(this.#parts.content);
-      if (reason === "escape-key") this.controller?.focus();
+      if (reason === "escape-key" && this.controller) focusText(this.controller);
     });
   }
 
@@ -189,7 +190,7 @@ export class MolatLinkPopover extends EditorElement {
   #finish(controller: EditorController): void {
     markInstant(this.#parts.content);
     this.#parts.popover.api.close();
-    controller.focus();
+    focusText(controller);
   }
 
   #showError(message: string | null): void {
