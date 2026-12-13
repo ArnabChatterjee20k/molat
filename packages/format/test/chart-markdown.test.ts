@@ -109,6 +109,28 @@ describe("a chart block in Markdown", () => {
     expect(read(markdown)).toEqual(d);
   });
 
+  test("a chart whose CSV grows past the reader's cap when written is kept in the fallback syntax", () => {
+    // Each "=1" cell gets an apostrophe when written: 3 characters a row stored, 4 written.
+    const rowCount = Math.floor((MAX_INLINE_CSV_LENGTH - 2) / 3);
+    const csv = `a\n${"=1\n".repeat(rowCount)}`;
+    expect(csv.length).toBeLessThanOrEqual(MAX_INLINE_CSV_LENGTH);
+    const d = doc(chart("c", { type: "column", x: "a", y: ["a"] }, csv));
+    const markdown = toMarkdown(d, { ids: true });
+    expect(markdown).toContain("<!-- block:chart");
+    expect(markdown).not.toContain("```chart");
+    expect(read(markdown, { maxLength: 2_000_000 })).toEqual(d);
+  });
+
+  test("a chart with CSV just under the cap is written as a fence and read back", () => {
+    const row = "a-long-category-name,1\n";
+    const csv = `Name,Value\n${row.repeat(Math.floor((MAX_INLINE_CSV_LENGTH - 11) / row.length))}`;
+    expect(csv.length).toBeGreaterThan(MAX_INLINE_CSV_LENGTH - row.length - 11);
+    const d = doc(chart("c", { type: "column", x: "Name", y: ["Value"] }, csv));
+    const markdown = toMarkdown(d, { ids: true });
+    expect(markdown).toContain("```chart");
+    expect(read(markdown, { maxLength: 2_000_000 })).toEqual(d);
+  });
+
   test("a code block whose language is chart stays a code block", () => {
     const text = `${JSON.stringify({ version: 1, type: "column", x: "Region", y: ["Sales"] })}\nRegion,Sales\nNorth,10\n`;
     const d = doc(code(text, "chart"));

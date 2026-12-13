@@ -1,10 +1,10 @@
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { renderChart, readCsv } from "@molat/charts";
 import type { Block, Doc, JsonValue } from "@molat/engine";
 import { exportDocx, importDocx, maxCharts } from "../src/index.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { doc, p, text, unzipText } from "./kit.ts";
+import { doc, image, p, pngDataUrl, text, unzipText } from "./kit.ts";
 
 const rows = Array.from({ length: 12 }, (_, i) => [`2024-${String(i + 1).padStart(2, "0")}`, ["North", "South", "East"][i % 3]!, ["Laptops", "Phones"][i % 2]!, String(1000 + i * 137), String(20 + ((i * 7) % 13)), String(300 + i * 41)]);
 const salesCsv = ["Month,Region,Product,Sales,Units,Cost", ...rows.map((row) => row.join(","))].join("\n");
@@ -140,5 +140,13 @@ describe("DOCX import of an exported chart", () => {
     for (const cell of ["Month", "Region", "Product", "Sales", "Units", "Cost", "2024-01", "North", "Laptops", "1000", "2024-12", "East", "1000"]) expect(lines).toContain(cell);
     const table = back.blocks.find((block) => block.type === "table")!;
     expect(table.children!.filter((child) => child.type === "table_row")).toHaveLength(13);
+  });
+
+  it("keeps an unrelated picture whose name only starts like a chart's", async () => {
+    const files = unzipSync(await exportDocx(doc(image(pngDataUrl, "A logo", 10, 10))));
+    const renamed = strFromU8(files["word/document.xml"]!).replaceAll('name="Picture 1"', 'name="Molat chart logo"');
+    expect(renamed).toContain('name="Molat chart logo"');
+    const back = await importDocx(zipSync({ ...files, "word/document.xml": strToU8(renamed) }));
+    expect(typesIn(back.blocks)).toContain("image");
   });
 });

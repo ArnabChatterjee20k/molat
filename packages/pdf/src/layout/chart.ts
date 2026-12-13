@@ -53,7 +53,7 @@ export function chartPaints(picture: ChartPicture, scale: number, x: number, fon
   let textAttrs: Map<string, string> | null = null;
   let textContent = "";
   let hiddenDepth = 0;
-  const tokens = /<(\/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z:-]+="[^"]*")*)\s*(\/?)>|([^<]+)/g;
+  const tokens = /<(\/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z][A-Za-z0-9:-]*="[^"]*")*)\s*(\/?)>|([^<]+)/g;
   for (let token = tokens.exec(picture.svg); token !== null; token = tokens.exec(picture.svg)) {
     const [, closing, name, rawAttrs, selfClosing, content] = token;
     if (content !== undefined) {
@@ -114,7 +114,7 @@ export function chartPaints(picture: ChartPicture, scale: number, x: number, fon
 /** The attributes of one tag, by name. */
 function attributesOf(raw: string): Map<string, string> {
   const attrs = new Map<string, string>();
-  for (const match of raw.matchAll(/([A-Za-z:-]+)="([^"]*)"/g)) attrs.set(match[1]!, unescapeText(match[2]!));
+  for (const match of raw.matchAll(/([A-Za-z][A-Za-z0-9:-]*)="([^"]*)"/g)) attrs.set(match[1]!, unescapeText(match[2]!));
   return attrs;
 }
 

@@ -66,6 +66,18 @@ describe("PDF export of a chart block", () => {
     expect(pageContents(bytes)[0]).toContain(firstSeriesFill);
   });
 
+  it("strokes a column chart's axis and gridlines", async () => {
+    const bytes = await exportPdf(doc(chart({ type: "column", title: "Lines", x: "Region", y: ["Sales"] })));
+    const content = pageContents(bytes)[0]!;
+    // Horizontal lines (the same y at both ends) in the theme's grid grey (#e7e7e7) and axis grey (#c2c2c2).
+    const horizontal = (grey: string) => [...content.matchAll(new RegExp(`${grey} ${grey} ${grey} RG [\\d.]+ w ([-\\d.]+) ([-\\d.]+) m ([-\\d.]+) \\2 l S Q`, "g"))];
+    const grid = horizontal("0.906");
+    const axis = horizontal("0.761");
+    expect(grid.length).toBeGreaterThanOrEqual(3);
+    expect(axis.length).toBeGreaterThanOrEqual(1);
+    for (const line of [...grid, ...axis]) expect(Number(line[3])).toBeGreaterThan(Number(line[1]));
+  });
+
   it("draws the arcs of a pie as curves", async () => {
     const bytes = await exportPdf(doc(chart({ type: "pie", title: "Share", x: "Region", y: ["Sales"] })));
     expect(pageContents(bytes)[0]).toMatch(/ c /);

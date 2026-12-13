@@ -24,7 +24,8 @@ export function chartFenceBody(block: Block): string[] | null {
     const spec = JSON.stringify(attrs.spec);
     const csv = writeCsv(readCsv(attrs.csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), { newline: "\n" });
     // A carriage return inside a cell would read back as a line feed, and a NUL as U+FFFD: the exact attrs go in the fallback syntax.
-    if (csv.includes("\r") || csv.includes("\u0000") || spec.length > maxSpecLength) return null;
+    // The reader takes at most MAX_INLINE_CSV_LENGTH characters of CSV, and writing can add quotes and escapes.
+    if (csv.includes("\r") || csv.includes("\u0000") || spec.length > maxSpecLength || csv.length > MAX_INLINE_CSV_LENGTH) return null;
     return [spec, ...csv.slice(0, -1).split("\n")];
   } catch (error) {
     if (error instanceof ChartError) return null;
