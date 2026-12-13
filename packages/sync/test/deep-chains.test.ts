@@ -122,7 +122,7 @@ describe("deep parent chains from a peer", () => {
     expect(a.binding.isShown("q59")).toBe(true);
   });
 
-  it("a cycle longer than the limit is not shown, and readers stay in step", () => {
+  it("a cycle longer than the limit shows its first MAX_BLOCK_DEPTH levels, and readers stay in step", () => {
     const net = new Network();
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
     b.ydoc.transact(() => {
@@ -131,7 +131,9 @@ describe("deep parent chains from a peer", () => {
     });
     net.settle();
     expectInStep(a, b);
-    expect(a.doc.blocks).toEqual([]);
+    // q0 (the smallest id) at the top, q1 inside it, and so on.
+    expect(levels(a.doc)).toBe(MAX_BLOCK_DEPTH);
+    expect([a.binding.isShown(`q${MAX_BLOCK_DEPTH - 1}`), a.binding.isShown(`q${MAX_BLOCK_DEPTH}`)]).toEqual([true, false]);
   });
 });
 
@@ -163,17 +165,17 @@ describe("local writes around blocks hidden past the limit", () => {
     expectInStep(a, b);
   });
 
-  it("removing a cycle member and undoing that keeps a block hidden by the cycle's span", () => {
+  it("removing a cycle member and undoing that keeps a hidden block below the cycle", () => {
     const net = new Network();
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
-    // A cycle of MAX_BLOCK_DEPTH quotes (q0's parent is the last), and t under the one before the
-    // last: t's walk passes the whole cycle and then itself, so it is hidden.
+    // A cycle of MAX_BLOCK_DEPTH quotes (q0's parent is the last; q0 shows at the top, the last at
+    // level MAX_BLOCK_DEPTH), and t under the last, so t is hidden. Removing a member settles the cycle.
     const last = MAX_BLOCK_DEPTH - 1;
     b.ydoc.transact(() => {
       const blocks = blocksOf(b.ydoc);
       const key = keyBetween(null, null);
       for (let i = 0; i <= last; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === 0 ? `q${last}` : `q${i - 1}`, key, undefined));
-      blocks.set("t", createEntry(quote("t"), `q${last - 1}`, keyBetween(key, null), undefined));
+      blocks.set("t", createEntry(quote("t"), `q${last}`, keyBetween(key, null), undefined));
     });
     net.settle();
     expect(a.binding.isShown("t")).toBe(false);
@@ -183,6 +185,19 @@ describe("local writes around blocks hidden past the limit", () => {
     net.settle();
     for (const replica of [a, b]) expect(blocksOf(replica.ydoc).has("t")).toBe(true);
     expectInStep(a, b);
+  });
+
+  it("undoing a removal after a peer moved the place shallower shows the blocks that were hidden below it", () => {
+    const [a, b, net] = sharedChain();
+    const id = `q${MAX_BLOCK_DEPTH - 1}`;
+    a.edit([{ type: "remove_block", blockId: id }]);
+    b.edit([{ type: "move_block", blockId: "q50", parentId: null, index: 1, from: { parentId: "q49", index: 0 } }]);
+    net.settle();
+    a.edit([{ type: "insert_block", parentId: `q${MAX_BLOCK_DEPTH - 2}`, index: 0, block: quote(id) }]);
+    net.settle();
+    expect([a.binding.isShown(`q${MAX_BLOCK_DEPTH + 1}`), b.binding.isShown(`q${MAX_BLOCK_DEPTH + 1}`)]).toEqual([true, true]);
+    expectInStep(a, b);
+    expect(editorDoc(a)).toEqual(editorDoc(b));
   });
 
   it("moving a block shallower shows its hidden children on the moving replica too", () => {
@@ -342,21 +357,21 @@ describe("live replicas and a fresh load agree, around cycles and the limit", ()
               else writePosition(blocks.get(stored[s.block % stored.length]!)!, parent, key);
             });
           } else if (shown.length > 0) {
-            const target = s.kind === "remove" ? undefined : s.kind === "insert" || s.parent !== -1 ? shown[s.parent % shown.length]! : null;
             if (s.kind === "insert") {
+              const target = shown[s.parent % shown.length]!;
               // The engine refuses blocks past MAX_BLOCK_DEPTH; so does this test.
-              if (target!.level >= MAX_BLOCK_DEPTH) continue;
-              a.edit([{ type: "insert_block", parentId: target!.id, index: 0, block: quote(`l${added++}`) }]);
+              if (target.level >= MAX_BLOCK_DEPTH) continue;
+              a.edit([{ type: "insert_block", parentId: target.id, index: 0, block: quote(`l${added++}`) }]);
+            } else if (s.kind === "remove") {
+              a.edit([{ type: "remove_block", blockId: shown[s.block % shown.length]!.id }]);
             } else {
               const block = shown[s.block % shown.length]!;
-              if (s.kind === "remove") a.edit([{ type: "remove_block", blockId: block.id }]);
-              else {
-                const inside = target !== null && shownBlocks({ blocks: [findBlock(a.doc.blocks, block.id)!] }).some((other) => other.id === target!.id);
-                if (inside || (target?.level ?? 0) + block.height > MAX_BLOCK_DEPTH) continue;
-                const siblings = target === null ? a.doc.blocks : findBlock(a.doc.blocks, target.id)!.children!;
-                const index = siblings.filter((other) => other.id !== block.id).length;
-                a.edit([{ type: "move_block", blockId: block.id, parentId: target?.id ?? null, index, from: { parentId: block.parentId, index: block.index } }]);
-              }
+              const target = s.parent === -1 ? null : shown[s.parent % shown.length]!;
+              const isInside = target !== null && shownBlocks({ blocks: [findBlock(a.doc.blocks, block.id)!] }).some((other) => other.id === target.id);
+              if (isInside || (target?.level ?? 0) + block.height > MAX_BLOCK_DEPTH) continue;
+              const siblings = target === null ? a.doc.blocks : findBlock(a.doc.blocks, target.id)!.children!;
+              const index = siblings.filter((other) => other.id !== block.id).length;
+              a.edit([{ type: "move_block", blockId: block.id, parentId: target?.id ?? null, index, from: { parentId: block.parentId, index: block.index } }]);
             }
           }
           net.settle();

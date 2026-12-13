@@ -30,7 +30,7 @@ import {
   type TextPlace,
 } from "./layout.ts";
 import { keyBetween, keysBetween } from "./order-key.ts";
-import { comesBefore, createPlacer, cycleAbove, placementOf, type Placement, type Placer, type StoredPosition } from "./placement.ts";
+import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 
 export interface BindingOptions {
@@ -442,13 +442,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     children.forEach((child, i) => writeBlock(child, block.id, i, keys[i]!));
     // Blocks a peer put under this id while it was removed would now show on other replicas
     // only; the inserted block replaces them, so delete them. Stored children that placement
-    // hides (past MAX_BLOCK_DEPTH, or a cycle's span) stay, and so do those that were hidden
+    // hides (past MAX_BLOCK_DEPTH) stay, and so do those that were hidden
     // when the block was removed (see keptHidden): they are kept, and revealBelow shows them
     // here if placement now does.
-    const inserted = new Set(children.map((child) => child.id));
-    for (const stored of [...(storedChildren.get(block.id) ?? [])]) {
-      if (!inserted.has(stored) && !shownParent.has(stored) && !keptHidden.has(stored) && placementOf(stored, positionOf).isShown) dropHidden(stored);
-    }
+    const leftovers = [...(storedChildren.get(block.id) ?? [])].filter((stored) => !shownParent.has(stored) && !keptHidden.has(stored));
+    if (leftovers.length === 0) return;
+    const placer = createPlacer(positionOf);
+    for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) dropHidden(stored);
   };
 
   /** Writes a new block at `index` among `parent`'s children, with its content and children. */
@@ -682,8 +682,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * and that block would fall back under its stored parent, which the editor does not expect.
    */
   const settleCycleAround = (id: BlockId): void => {
-    for (const top of [...hoisted]) {
-      if (top === id || !cycleAbove(top, positionOf).includes(id)) continue;
+    if (hoisted.size === 0) return;
+    const cycle = createPlacer(positionOf).cycleOf(id);
+    if (cycle === undefined || !cycle.includes(id)) return;
+    for (const top of cycle) {
+      if (top === id || !hoisted.has(top)) continue;
       const entry = entries.get(top);
       const order = positions.get(top)?.order;
       if (entry === undefined || order === undefined) continue;
@@ -865,6 +868,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const next = new Map<BlockId, Placement>();
     const queue = [...structural, ...hoisted];
     const placer = createPlacer(positionOf);
+    // A cycle's members are queued once, not once for every block below the cycle.
+    const queuedCycles = new Set<readonly BlockId[]>();
     const shownLevels = new Map<BlockId, number>();
     const shownLevelBefore = (id: BlockId): number => {
       const chain: BlockId[] = [];
@@ -885,7 +890,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (next.has(id)) continue;
       const placement = placer.placementOf(id);
       next.set(id, placement);
-      if (placer.reachesCycle(id)) for (const member of cycleAbove(id, positionOf)) if (!next.has(member)) queue.push(member);
+      const cycle = placer.cycleOf(id);
+      if (cycle !== undefined && !queuedCycles.has(cycle)) {
+        queuedCycles.add(cycle);
+        for (const member of cycle) if (!next.has(member)) queue.push(member);
+      }
       // A block that appears, disappears or changes level moves its stored children's level too,
       // which can take them past MAX_BLOCK_DEPTH or back.
       if (shownParent.has(id) !== placement.isShown || (placement.isShown && placement.level !== shownLevelBefore(id))) {

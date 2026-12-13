@@ -19,65 +19,49 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  * - A block whose parent chain reaches a missing block is not shown: a concurrent delete of an
  *   ancestor wins over an insert or move into that subtree.
  * - Parent pointers that form a cycle (two concurrent moves, each into the other) are broken at
- *   the cycle's smallest block id, which is shown at the top level. A cycle longer than
- *   MAX_BLOCK_DEPTH is hidden whole, every member included (see the next rule).
- * - A block whose chain passes more than MAX_BLOCK_DEPTH blocks before it reaches the top level
- *   or a cycle is not shown: the engine allows no deeper nesting, and a peer can store chains of
- *   any length. Its shown blocks then sit at most MAX_BLOCK_DEPTH levels deep, and the walk is
- *   bounded, so placing every block stays linear in the number of blocks.
+ *   the cycle's smallest block id, which is shown at the top level; the other members follow it,
+ *   each one level below its stored parent.
+ * - A block's level is 1 at the top and one more than its parent's below it. A block deeper than
+ *   MAX_BLOCK_DEPTH is not shown: that is the engine's own limit, checked by the same level, so a
+ *   block the local editor accepts shows on every replica, and a peer can store chains of any
+ *   length without making the shown tree deeper. A block below a cycle member is one level
+ *   below that member, however long the cycle is.
  * - Otherwise a block is shown under its stored parent.
  */
-export function placementOf(id: BlockId, positionOf: PositionLookup): Placement {
-  const position = positionOf(id);
-  if (position === undefined) return { isShown: false };
-  const chain: BlockId[] = [];
-  const seenAt = new Map<BlockId, number>();
-  let current: BlockId = id;
-  for (;;) {
-    if (chain.length >= MAX_BLOCK_DEPTH) return { isShown: false };
-    const stored = positionOf(current);
-    if (stored === undefined) return { isShown: false };
-    seenAt.set(current, chain.length);
-    chain.push(current);
-    if (stored.parent === null) return { isShown: true, parent: position.parent, level: chain.length };
-    const loopStart = seenAt.get(stored.parent);
-    if (loopStart !== undefined) {
-      // The cycle's smallest block is at the top; `id` sits as many levels below it as the chain
-      // takes to reach it.
-      const root = smallestAt(chain, loopStart);
-      return { isShown: true, parent: root === 0 ? null : position.parent, level: root + 1 };
-    }
-    current = stored.parent;
-  }
-}
 
-/** Places many blocks against one unchanging stored state: placementOf for each, and whether its chain runs into a cycle. */
+/** Places many blocks against one unchanging stored state (see the rules above). */
 export interface Placer {
   placementOf(id: BlockId): Placement;
-  /** Whether `id`'s chain runs into a parent cycle (see cycleAbove); false when it reaches the top or a missing block first. */
-  reachesCycle(id: BlockId): boolean;
+  /**
+   * The members of the parent cycle that `id`'s chain runs into (`id` among them when it is a
+   * member), or undefined when the chain reaches the top or a missing block first. Every block
+   * that reaches one cycle gets the same array.
+   */
+  cycleOf(id: BlockId): readonly BlockId[] | undefined;
 }
 
 /**
- * The same rules as placementOf, worked out once per block from its parent's result, so placing
- * n blocks takes O(n) steps rather than O(n · MAX_BLOCK_DEPTH). The stored positions must not
- * change while the placer is in use; make a new one for each batch.
- *
- * Per block it keeps `level` (as in Placement) and `span`: how many blocks placementOf's walk
- * passes before it reaches the top level or closes a cycle. A block is shown when its span is at
- * most MAX_BLOCK_DEPTH; a child's level and span are its parent's plus one.
+ * Works each block out once, from its parent's result, so placing n blocks takes O(n) steps
+ * however long the chains and cycles are. The stored positions must not change while the placer
+ * is in use; make a new one for each batch.
  */
 export function createPlacer(positionOf: PositionLookup): Placer {
-  const known = new Map<BlockId, { level: number; span: number; isInCycle: boolean; reachesCycle: boolean }>();
-  const missing = { level: Infinity, span: Infinity, isInCycle: false, reachesCycle: false };
-  const resolve = (id: BlockId) => {
+  interface Resolved {
+    readonly level: number;
+    readonly isInCycle: boolean;
+    readonly cycle: readonly BlockId[] | undefined;
+  }
+  const known = new Map<BlockId, Resolved>();
+  const missing: Resolved = { level: Infinity, isInCycle: false, cycle: undefined };
+  const top: Resolved = { level: 0, isInCycle: false, cycle: undefined };
+  const resolve = (id: BlockId): Resolved => {
     const found = known.get(id);
     if (found !== undefined) return found;
     // Walk up until a block already worked out, the top level, a missing block or a cycle.
     const chain: BlockId[] = [];
     const seenAt = new Map<BlockId, number>();
     let current: BlockId = id;
-    let above: { level: number; span: number; reachesCycle: boolean } | undefined;
+    let above: Resolved | undefined;
     for (;;) {
       const done = known.get(current);
       if (done !== undefined) {
@@ -92,28 +76,25 @@ export function createPlacer(positionOf: PositionLookup): Placer {
       seenAt.set(current, chain.length);
       chain.push(current);
       if (stored.parent === null) {
-        above = { level: 0, span: 0, reachesCycle: false };
+        above = top;
         break;
       }
       const loopStart = seenAt.get(stored.parent);
       if (loopStart !== undefined) {
         // chain[loopStart…] is a cycle, each block's parent the next. Its smallest block is at the
-        // top; every member's walk passes the whole cycle.
-        const length = chain.length - loopStart;
-        const root = smallestAt(chain, loopStart) - loopStart;
-        for (let j = 0; j < length; j++) {
-          known.set(chain[loopStart + j]!, { level: ((root - j + length) % length) + 1, span: length, isInCycle: true, reachesCycle: true });
-        }
+        // top, and each member sits one level below its stored parent.
+        const cycle = chain.slice(loopStart);
+        const root = indexOfSmallest(cycle);
+        cycle.forEach((member, j) => known.set(member, { level: ((root - j + cycle.length) % cycle.length) + 1, isInCycle: true, cycle }));
         chain.length = loopStart;
-        above = undefined;
         break;
       }
       current = stored.parent;
     }
-    // Below the block reached: each block's level and span are its parent's plus one.
+    // Below the block reached: each block one level below its parent.
     for (let i = chain.length - 1; i >= 0; i--) {
       const parent = known.get(positionOf(chain[i]!)!.parent!) ?? above!;
-      known.set(chain[i]!, { level: parent.level + 1, span: parent.span + 1, isInCycle: false, reachesCycle: parent.reachesCycle });
+      known.set(chain[i]!, { level: parent.level + 1, isInCycle: false, cycle: parent.cycle });
     }
     return known.get(id) ?? missing;
   };
@@ -121,33 +102,12 @@ export function createPlacer(positionOf: PositionLookup): Placer {
     placementOf(id) {
       const position = positionOf(id);
       if (position === undefined) return { isShown: false };
-      const { level, span, isInCycle } = resolve(id);
-      if (span > MAX_BLOCK_DEPTH) return { isShown: false };
+      const { level, isInCycle } = resolve(id);
+      if (level > MAX_BLOCK_DEPTH) return { isShown: false };
       return { isShown: true, parent: isInCycle && level === 1 ? null : position.parent, level };
     },
-    reachesCycle: (id) => resolve(id).reachesCycle,
+    cycleOf: (id) => resolve(id).cycle,
   };
-}
-
-/**
- * Blocks in a parent cycle that `id`'s chain runs into, or an empty list when there is none, or
- * when the chain passes more than MAX_BLOCK_DEPTH blocks first (then nothing it reaches is shown
- * through `id`, see placementOf).
- */
-export function cycleAbove(id: BlockId, positionOf: PositionLookup): BlockId[] {
-  const chain: BlockId[] = [];
-  const seenAt = new Map<BlockId, number>();
-  let current: BlockId | null = id;
-  while (current !== null && chain.length <= MAX_BLOCK_DEPTH) {
-    const stored = positionOf(current);
-    if (stored === undefined) return [];
-    const loopStart = seenAt.get(current);
-    if (loopStart !== undefined) return chain.slice(loopStart);
-    seenAt.set(current, chain.length);
-    chain.push(current);
-    current = stored.parent;
-  }
-  return [];
 }
 
 /**
@@ -172,9 +132,9 @@ export function comesBefore(a: { order: string; id: BlockId }, b: { order: strin
   return a.id < b.id;
 }
 
-/** Index of the smallest id in `chain` from `start` on. */
-function smallestAt(chain: readonly BlockId[], start: number): number {
-  let min = start;
-  for (let i = start + 1; i < chain.length; i++) if (chain[i]! < chain[min]!) min = i;
+/** Index of the smallest id in `ids`. */
+function indexOfSmallest(ids: readonly BlockId[]): number {
+  let min = 0;
+  for (let i = 1; i < ids.length; i++) if (ids[i]! < ids[min]!) min = i;
   return min;
 }
