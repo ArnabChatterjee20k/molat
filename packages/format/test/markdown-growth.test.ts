@@ -29,6 +29,10 @@ const growth = (small: string, large: string): number => {
   return readMs(large, large.length) / Math.max(smallMs, 1);
 };
 
+/** `count` open inline tags, each with its own mark (comments with distinct ids). */
+const distinctOpens = (count: number): string =>
+  Array.from({ length: count }, (_, i) => `<span data-mark="comment" data-attrs='{"id":"c${i}"}'>`).join("");
+
 afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 describe("the Markdown reader grows linearly", () => {
@@ -70,10 +74,27 @@ describe("the Markdown reader grows linearly", () => {
     ["unclosed inline tags", (size: number) => sized("<b>a", size), "ok"],
     ["unclosed then unmatched closing inline tags", (size: number) => sized("<b>", size / 2) + sized("</i>", size / 2), "ok"],
     ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size - 597), "ok"],
+    ["199 distinct open inline tags, then text between unmatched closing tags", (size: number) => distinctOpens(199) + sized("a</i>", size - distinctOpens(199).length), "ok"],
   ])("%s grow linearly from 32 KB to 256 KB", (_, shape, outcome) => {
     expect(growth(shape(32 * 1024), shape(256 * 1024))).toBeLessThan(16);
     const result = fromMarkdown(shape(256 * 1024), schema);
     expect(result.ok ? "ok" : result.error.code).toBe(outcome);
+  });
+
+  // The growth row above can't see per-run work that is constant but large (keying and sorting all
+  // 199 marks for every run is 8x the time for 8x the input), so this compares the same 256 KB read
+  // against one where the 199 tags all carry one mark. Each run sharing one marks array keeps the
+  // two about equal; giving each run its own array of 199 marks makes the distinct read ~4x slower.
+  test("256 KB of short runs under 199 distinct open inline tags reads about as fast as under 199 copies of one", () => {
+    const size = 256 * 1024;
+    const under = (opens: string) => opens + sized("a</i>", size - opens.length);
+    const sameOpens = Array.from({ length: 199 }, () => `<span data-mark="comment" data-attrs='{"id":"c0"}'>`).join("");
+    const distinct = under(distinctOpens(199));
+    const same = under(sameOpens.padEnd(distinctOpens(199).length, " "));
+    readMs(distinct, size);
+    readMs(same, size);
+    const ratio = Math.min(readMs(distinct, size), readMs(distinct, size)) / Math.max(Math.min(readMs(same, size), readMs(same, size)), 1);
+    expect(ratio).toBeLessThan(2);
   });
 
   test("a flat dense paragraph of 256 KB reads (it is not too_deep)", () => {
