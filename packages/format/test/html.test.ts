@@ -77,7 +77,7 @@ describe("fromHTML cleans up pasted HTML", () => {
 
   test("background on a block (cell shading) is not a highlight; on inline text it is", () => {
     const d = readHTML(`<table><tr><td style="background:#D9D9D9"><p class=MsoNormal>shaded <span style="background:yellow">marked</span></p></td></tr></table>`, schema, { createId: countingIds() });
-    const content = d.blocks[0]!.children![0]!.children![0]!.children![0]!.content;
+    const content = d.blocks[0]!.children![1]!.children![0]!.children![0]!.content;
     expect(content).toEqual([t("shaded "), t("marked", { type: "highlight", attrs: { color: "#ffff00" } })]);
   });
 

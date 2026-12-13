@@ -1,4 +1,4 @@
-import { ChartError, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type ThemeName } from "@molat/charts";
+import { type ChartHover, ChartError, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type ThemeName } from "@molat/charts";
 import type { Attrs } from "@molat/engine";
 import { define, setMarkup } from "./editor-element.ts";
 
@@ -8,7 +8,28 @@ const STYLE = `
 /* In the editor: a gutter around the chart that isn't a control, so a click there selects the block. Layout doesn't move. */
 :host([data-block-id]) { padding: 6px; margin: -6px; border-radius: 10px; cursor: default; }
 :host(.molat-selected) { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: -2px; }
+.stage { position: relative; }
+.stage[tabindex]:focus { outline: none; }
+.stage[tabindex]:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 2px; border-radius: 4px; }
 .chart svg { display: block; width: 100%; height: auto; }
+/* The tooltip layer answers pointers by position, so the marks' own <title> tooltips stay quiet (they remain for assistive tools). */
+.chart svg * { pointer-events: none; }
+.overlay { position: absolute; inset: 0; pointer-events: none; }
+.overlay > [hidden] { display: none; }
+.crosshair { position: absolute; width: 0; border-left: 1px dashed var(--molat-chart-crosshair, GrayText); }
+.dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; border: 2px solid Canvas; box-sizing: content-box; background: GrayText; }
+.ring { position: absolute; box-sizing: border-box; min-width: 10px; min-height: 10px; border: 2px solid var(--molat-chart-focus, Highlight); border-radius: 3px; transform: translate(-1px, -1px); }
+.tooltip { position: absolute; z-index: 1; max-width: min(320px, 80%); padding: 6px 8px; border-radius: 6px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); background: Canvas; color: CanvasText; box-shadow: 0 2px 8px rgb(0 0 0 / 0.18); font: 12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tip-heading { font-weight: 600; margin-bottom: 2px; }
+.tip-line { display: flex; gap: 6px; align-items: baseline; }
+.swatch { flex: none; width: 8px; height: 8px; border-radius: 2px; background: GrayText; }
+.edit { position: absolute; top: 6px; right: 6px; z-index: 2; display: none; padding: 3px 8px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 6px; background: Canvas; color: CanvasText; font: 12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; cursor: pointer; }
+:host([data-editable]) .edit { display: block; opacity: 0; }
+:host([data-editable].molat-selected) .edit, :host([data-editable]:focus-within) .edit, .edit:focus-visible { opacity: 1; }
+@media (hover: hover) and (pointer: fine) { :host([data-editable]:hover) .edit { opacity: 1; } }
+.edit:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 1px; }
+:host([theme="dark"]) { color-scheme: dark; }
+:host([theme="light"]) { color-scheme: light; }
 .message { margin: 0; padding: 12px 14px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 8px; font-size: 14px; }
 details { margin-top: 8px; font-size: 14px; }
 summary { cursor: pointer; width: fit-content; padding: 4px 0; }
@@ -25,36 +46,102 @@ const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
 
 let chartCount = 0;
 
+/** Sent (bubbling, composed) when the person asks to edit the chart: the Edit chart button, or Enter on the focused chart. */
+export const CHART_EDIT_EVENT = "molat-chart-edit";
+
+/** A colour from the chart's own palette or spec (always #rrggbb); anything else is not used for styling. */
+const isHexColor = (value: string | undefined): value is string => value !== undefined && /^#[0-9a-f]{3,8}$/i.test(value);
+
+/** Whether a point (in the chart's own units) is over a mark: inside its sector, or inside its box with a little room. */
+function isOverMark(mark: HoverMark, x: number, y: number): boolean {
+  const { sector } = mark;
+  if (sector) {
+    const dx = x - sector.cx;
+    const dy = y - sector.cy;
+    const distance = Math.hypot(dx, dy);
+    if (distance > sector.outer || distance < sector.inner) return false;
+    const angle = (Math.atan2(dx, -dy) + Math.PI * 2) % (Math.PI * 2);
+    return sector.to - sector.from >= Math.PI * 2 - 1e-6 || (angle >= sector.from && angle <= sector.to);
+  }
+  const room = 3;
+  return x >= mark.x - room && x <= mark.x + mark.width + room && y >= mark.y - room && y <= mark.y + mark.height + room;
+}
+
 /**
  * Draws a chart block: `attrs` is `{ spec, csv }` (see `chartBlock` in @molat/charts). The SVG
  * comes from renderChart, which escapes every name and cell; the chart's values are also in a
  * "Show data" table. Data or a spec that can't be drawn shows a plain message instead. Set the
  * `theme` attribute to "light" or "dark" to override the page's colour scheme.
+ *
+ * Over the chart, a tooltip layer answers the pointer: a crosshair and the values at that x on line
+ * and area charts, the mark under the pointer on the rest. The chart is one tab stop: arrow keys move
+ * between the marks (or the x positions), Home and End jump, Escape hides the tooltip. The tooltip's
+ * text comes from the prepared table when the chart is drawn and is set as text; moving never draws again.
+ * In an editor the block has an "Edit chart" button, and Enter on the focused chart does the same:
+ * both send `molat-chart-edit` for the editor's chart panel.
  */
 export class MolatChart extends ElementBase {
-  static observedAttributes = ["theme"];
+  static observedAttributes = ["theme", "data-block-id"];
+  readonly #stage: HTMLElement;
   readonly #chart: HTMLElement;
+  readonly #crosshair: HTMLElement;
+  readonly #dots: HTMLElement;
+  readonly #ring: HTMLElement;
+  readonly #tooltip: HTMLElement;
   readonly #data: HTMLElement;
   readonly #id = `molat-chart-${chartCount++}`;
   #attrs: Attrs = {};
   #drawn = "";
   #scheme: MediaQueryList | null = null;
   readonly #schemeChanged = () => this.#draw();
+  #hover: ChartHover | null = null;
+  #size = { width: 1, height: 1 };
+  /** The column or mark the keyboard is on, or -1. */
+  #active = -1;
 
   constructor() {
     super();
     const root = this.attachShadow({ mode: "open" });
     const style = document.createElement("style");
     style.textContent = STYLE;
+    this.#stage = document.createElement("div");
+    this.#stage.className = "stage";
     this.#chart = document.createElement("div");
     this.#chart.className = "chart";
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    this.#crosshair = document.createElement("div");
+    this.#crosshair.className = "crosshair";
+    this.#dots = document.createElement("div");
+    this.#ring = document.createElement("div");
+    this.#ring.className = "ring";
+    this.#tooltip = document.createElement("div");
+    this.#tooltip.className = "tooltip";
+    this.#tooltip.hidden = true;
+    this.#crosshair.hidden = true;
+    this.#ring.hidden = true;
+    overlay.append(this.#crosshair, this.#dots, this.#ring, this.#tooltip);
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "edit";
+    edit.textContent = "Edit chart";
+    edit.addEventListener("click", () => this.#askToEdit());
+    this.#stage.append(this.#chart, overlay, edit);
     const details = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "Show data";
     this.#data = document.createElement("div");
     this.#data.className = "data";
+    // A press in the table is the person selecting its text, not a press on the block.
+    this.#data.setAttribute("data-molat-own-press", "");
     details.append(summary, this.#data);
-    root.append(style, this.#chart, details);
+    root.append(style, this.#stage, details);
+    this.#stage.addEventListener("pointermove", (event) => this.#onPointer(event));
+    this.#stage.addEventListener("pointerdown", (event) => this.#onPointer(event));
+    this.#stage.addEventListener("pointerleave", () => this.#onPointerLeave());
+    this.#stage.addEventListener("keydown", (event) => this.#onKey(event));
+    this.#stage.addEventListener("focus", () => this.#onFocus());
+    this.#stage.addEventListener("blur", () => this.#hideTooltip());
   }
 
   /** The block's attrs, `{ spec, csv }`. The view sets them; a page can too. */
@@ -68,6 +155,7 @@ export class MolatChart extends ElementBase {
   }
 
   connectedCallback(): void {
+    this.#markEditable();
     this.#scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
     this.#scheme?.addEventListener?.("change", this.#schemeChanged);
     this.#draw();
@@ -79,13 +167,25 @@ export class MolatChart extends ElementBase {
   }
 
   attributeChangedCallback(): void {
+    this.#markEditable();
     this.#draw();
+  }
+
+  /** Whether the block is in an editor's text box (not a slide or a preview): only then it offers Edit chart. */
+  #markEditable(): void {
+    this.toggleAttribute("data-editable", this.hasAttribute("data-block-id") && this.closest(".molat-editor-surface, [contenteditable]") !== null);
   }
 
   #theme(): ThemeName {
     const asked = this.getAttribute("theme");
     if (asked === "light" || asked === "dark") return asked;
     return this.#scheme?.matches ? "dark" : "light";
+  }
+
+  #askToEdit(): void {
+    const blockId = this.getAttribute("data-block-id");
+    if (blockId === null) return;
+    this.dispatchEvent(new CustomEvent(CHART_EDIT_EVENT, { bubbles: true, composed: true, detail: { blockId } }));
   }
 
   #draw(): void {
@@ -95,6 +195,8 @@ export class MolatChart extends ElementBase {
     const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}`;
     if (key === this.#drawn) return;
     this.#drawn = key;
+    this.#hideTooltip();
+    this.#active = -1;
     try {
       if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
       if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
@@ -103,6 +205,8 @@ export class MolatChart extends ElementBase {
       setMarkup(this.#chart, rendered.svg);
       setMarkup(this.#data, rendered.table);
       this.#data.parentElement!.hidden = false;
+      this.#hover = rendered.hover.columns.length > 0 || rendered.hover.marks.length > 0 ? rendered.hover : null;
+      this.#size = { width: rendered.width, height: rendered.height };
     } catch (error) {
       if (!(error instanceof ChartError)) throw error;
       const message = document.createElement("p");
@@ -112,8 +216,206 @@ export class MolatChart extends ElementBase {
       this.#chart.replaceChildren(message);
       this.#data.replaceChildren();
       this.#data.parentElement!.hidden = true;
+      this.#hover = null;
+    }
+    // One tab stop for the marks; a press on it still selects the block.
+    if (this.#hover) {
+      this.#stage.tabIndex = 0;
+      this.#stage.setAttribute("data-molat-selects-block", "");
+    } else {
+      this.#stage.removeAttribute("tabindex");
+      this.#stage.removeAttribute("data-molat-selects-block");
     }
   }
+
+  /** How many columns (line and area charts) or marks the keyboard can move between. */
+  #itemCount(): number {
+    const hover = this.#hover;
+    return hover ? (hover.columns.length > 0 ? hover.columns.length : hover.marks.length) : 0;
+  }
+
+  /** The chart's units for a pointer position, or null while the chart has no size on screen. */
+  #pointFromEvent(event: PointerEvent): { x: number; y: number } | null {
+    const svg = this.#chart.querySelector("svg");
+    const rect = svg?.getBoundingClientRect();
+    if (!rect || rect.width === 0 || rect.height === 0) return null;
+    return { x: ((event.clientX - rect.left) * this.#size.width) / rect.width, y: ((event.clientY - rect.top) * this.#size.height) / rect.height };
+  }
+
+  #onPointer(event: PointerEvent): void {
+    const hover = this.#hover;
+    if (!hover || event.pointerType === "touch") return;
+    const point = this.#pointFromEvent(event);
+    if (!point) return;
+    if (hover.columns.length > 0) {
+      const plot = hover.plot;
+      const isInside = plot !== null && point.x >= plot.x - 8 && point.x <= plot.x + plot.width + 8 && point.y >= plot.y - 8 && point.y <= plot.y + plot.height + 8;
+      if (isInside) this.#showColumn(nearestColumn(hover.columns, point.x), point);
+      else this.#hideTooltip();
+      return;
+    }
+    let found = -1;
+    let smallest = Infinity;
+    hover.marks.forEach((mark, index) => {
+      if (!isOverMark(mark, point.x, point.y)) return;
+      const area = mark.sector ? 0 : mark.width * mark.height;
+      if (area < smallest) {
+        smallest = area;
+        found = index;
+      }
+    });
+    if (found < 0) this.#hideTooltip();
+    else this.#showMark(found, point);
+  }
+
+  #onPointerLeave(): void {
+    // With keyboard focus on the chart, the tooltip goes back to the mark the keys are on.
+    if (this.shadowRoot!.activeElement === this.#stage && this.#active >= 0) this.#showActive();
+    else this.#hideTooltip();
+  }
+
+  #onFocus(): void {
+    if (this.#itemCount() === 0) return;
+    if (this.#active < 0) this.#active = 0;
+    this.#showActive();
+  }
+
+  #onKey(event: KeyboardEvent): void {
+    // Keys on the Edit chart button are the button's.
+    if (event.target !== this.#stage) return;
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === "Escape") {
+      this.#hideTooltip();
+      return;
+    }
+    if (event.key === "Enter" && this.hasAttribute("data-block-id")) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#askToEdit();
+      return;
+    }
+    const count = this.#itemCount();
+    if (count === 0) return;
+    let next: number;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") next = Math.min(count - 1, this.#active + 1);
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") next = Math.max(0, this.#active - 1);
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = count - 1;
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.#active = next;
+    this.#showActive();
+  }
+
+  #showActive(): void {
+    const hover = this.#hover;
+    if (!hover || this.#active < 0) return;
+    if (hover.columns.length > 0) this.#showColumn(this.#active, null);
+    else this.#showMark(this.#active, null);
+  }
+
+  #hideTooltip(): void {
+    this.#tooltip.hidden = true;
+    this.#crosshair.hidden = true;
+    this.#ring.hidden = true;
+    this.#dots.replaceChildren();
+  }
+
+  /** A position as percentages of the chart, so the overlay follows the chart as it scales. */
+  #at(x: number, y: number): { left: string; top: string } {
+    return { left: `${(x / this.#size.width) * 100}%`, top: `${(y / this.#size.height) * 100}%` };
+  }
+
+  #showColumn(index: number, point: { x: number; y: number } | null): void {
+    const hover = this.#hover!;
+    const column: HoverColumn | undefined = hover.columns[index];
+    const plot = hover.plot;
+    if (!column || !plot) return;
+    this.#active = index;
+    this.#ring.hidden = true;
+    const top = this.#at(column.x, plot.y);
+    this.#crosshair.style.left = top.left;
+    this.#crosshair.style.top = top.top;
+    this.#crosshair.style.height = `${(plot.height / this.#size.height) * 100}%`;
+    this.#crosshair.hidden = false;
+    this.#dots.replaceChildren(
+      ...column.lines.map((line) => {
+        const dot = document.createElement("div");
+        dot.className = "dot";
+        if (isHexColor(line.color)) dot.style.background = line.color;
+        const at = this.#at(column.x, line.y);
+        dot.style.left = at.left;
+        dot.style.top = at.top;
+        return dot;
+      }),
+    );
+    this.#fillTooltip(column.heading, column.lines);
+    this.#placeTooltip(column.x, point ? point.y : Math.min(...column.lines.map((line) => line.y)));
+  }
+
+  #showMark(index: number, point: { x: number; y: number } | null): void {
+    const mark: HoverMark | undefined = this.#hover!.marks[index];
+    if (!mark) return;
+    this.#active = index;
+    this.#crosshair.hidden = true;
+    this.#dots.replaceChildren();
+    const at = this.#at(mark.x, mark.y);
+    this.#ring.style.left = at.left;
+    this.#ring.style.top = at.top;
+    this.#ring.style.width = `${(mark.width / this.#size.width) * 100}%`;
+    this.#ring.style.height = `${(mark.height / this.#size.height) * 100}%`;
+    this.#ring.hidden = false;
+    this.#fillTooltip(mark.heading, mark.lines);
+    this.#placeTooltip(point ? point.x : mark.x + mark.width / 2, point ? point.y : mark.y);
+  }
+
+  /** The tooltip's text. Everything from the data goes in as text, never as markup. */
+  #fillTooltip(heading: string | undefined, lines: readonly { text: string; color?: string }[]): void {
+    const rows: HTMLElement[] = [];
+    if (heading) {
+      const row = document.createElement("div");
+      row.className = "tip-heading";
+      row.textContent = heading;
+      rows.push(row);
+    }
+    for (const line of lines) {
+      const row = document.createElement("div");
+      row.className = "tip-line";
+      const swatch = document.createElement("span");
+      swatch.className = "swatch";
+      if (isHexColor(line.color)) swatch.style.background = line.color;
+      const text = document.createElement("span");
+      text.textContent = line.text;
+      row.append(swatch, text);
+      rows.push(row);
+    }
+    this.#tooltip.replaceChildren(...rows);
+    this.#tooltip.hidden = false;
+  }
+
+  /** Puts the tooltip beside a point, on the side with more room. */
+  #placeTooltip(x: number, y: number): void {
+    const { left, top } = this.#at(x, y);
+    const toLeft = x / this.#size.width > 0.55;
+    const above = y / this.#size.height > 0.7;
+    this.#tooltip.style.left = left;
+    this.#tooltip.style.top = top;
+    this.#tooltip.style.transform = `translate(${toLeft ? "calc(-100% - 12px)" : "12px"}, ${above ? "calc(-100% - 12px)" : "12px"})`;
+  }
+}
+
+/** The index of the column whose x is nearest `x`; the columns run left to right. */
+function nearestColumn(columns: readonly HoverColumn[], x: number): number {
+  let low = 0;
+  let high = columns.length - 1;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (columns[middle]!.x < x) low = middle + 1;
+    else high = middle;
+  }
+  if (low > 0 && Math.abs(columns[low - 1]!.x - x) <= Math.abs(columns[low]!.x - x)) return low - 1;
+  return low;
 }
 
 define("molat-chart", MolatChart);
