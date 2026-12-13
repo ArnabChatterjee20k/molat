@@ -117,8 +117,8 @@ stored as one JSON object under a fixed key, so their field names (`type`, `pare
 in the entry's `attrs` and `extra` objects (top-level keys only) a key named `constructor`, or one that
 starts with `U+001E`, is stored with one more `U+001E` in front; readers take it off. A `__proto__` key is dropped everywhere (Yjs decodes it as
 a prototype). Formatting keys that start with a single `U+001E` belong to the binding (`"\u001eextra"`
-today) and are never read as marks. A mark type that starts with, or contains, `U+001D`..`U+001F`, or is
-`__proto__`, is stored as `"\u001e\u001e"` + the type with each of those characters written as
+today) and are never read as marks. A mark type that starts with, or contains, `U+001D`..`U+001F`, or is a name
+every object inherits (`__proto__`, `constructor`, `toString`, ...: Yjs would see it as already set), is stored as `"\u001e\u001e"` + the type with each of those characters written as
 `U+001D` and a digit; `markTypeOfKey` reverses it.
 
 **Peers are untrusted.** Extra is read with the attrs reader (`readPeerAttrs`, `peer-json.ts`): depth at

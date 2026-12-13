@@ -169,8 +169,10 @@ const overlapSeparator = "\u001f";
 /**
  * Formatting keys the binding owns start with one "\u001e". `extraKey` is the key of a text run's
  * `extra` in its formatting attributes, and, inside a mark's value, of the mark's `extra`. A mark
- * type that could be mistaken for one of these, for the overlap separator or for `__proto__` (which
- * Yjs would read as the prototype of the attributes) is stored escaped: see `typeToKey`.
+ * type that could be mistaken for one of these, for the overlap separator or for a name every object
+ * inherits (`__proto__`, `constructor`, `toString`, ...) is stored escaped: see `typeToKey`. Yjs looks
+ * formatting keys up on a plain object, so an inherited name would read as already set and a mark
+ * of that type would spread to the text typed after it.
  */
 export const extraKey = "\u001eextra";
 
@@ -179,7 +181,7 @@ const needsEscaping = /[\u001d-\u001f]/;
 
 /** The formatting key part for a mark type: the type itself, or an escaped form when it needs one. */
 function typeToKey(type: string): string {
-  if (type !== "__proto__" && !needsEscaping.test(type)) return type;
+  if (!(type in Object.prototype) && !needsEscaping.test(type)) return type;
   return escapedTypePrefix + type.replace(/[\u001d-\u001f]/g, (char) => "\u001d" + String(char.charCodeAt(0) - 0x1c));
 }
 
