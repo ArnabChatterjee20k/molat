@@ -2,7 +2,7 @@
 // reading a single tag.
 import { parseDocument } from "htmlparser2";
 import type { Element } from "domhandler";
-import { findAttrsProblem } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, findAttrsProblem, isAuthor, isReviewId } from "@molat/engine";
 import type { Attrs, JsonValue, Mark } from "@molat/engine";
 import { hasAttrs, mark, runExtraMark, type Extra } from "./inline.ts";
 import { own } from "./own.ts";
@@ -27,7 +27,7 @@ export function dataExtra(extra: Extra | undefined): string {
   return jsonAttribute("data-extra", extra);
 }
 
-function jsonAttribute(name: string, value: Attrs | undefined): string {
+export function jsonAttribute(name: string, value: Attrs | undefined): string {
   if (!hasAttrs(value)) return "";
   const json = JSON.stringify(value).replace(/&/g, "&amp;").replace(/'/g, "&#39;");
   return ` ${name}='${json}'`;
@@ -104,6 +104,8 @@ export function markOfElement(name: string, attribs: Readonly<Record<string, str
   const attrs = readJsonObject(attribs["data-attrs"]);
   const extra = readJsonObject(attribs["data-extra"]);
   if (attribs["data-mark"] !== undefined) return mark(attribs["data-mark"], attrs, extra);
+  const review = reviewMarkOfElement(name, attribs, extra);
+  if (review) return review;
   if (name === "a") {
     const href = attribs.href;
     if (href === undefined || !isSafeHref(href)) return null;
@@ -114,6 +116,35 @@ export function markOfElement(name: string, attribs: Readonly<Record<string, str
   const type = own(tagMarks, name);
   if (type) return mark(type, attrs, extra);
   return name === "span" && hasAttrs(extra) && attribs["data-atom"] === undefined ? runExtraMark(extra) : null;
+}
+
+/**
+ * The review mark an element written by toHTML stands for: `<ins data-suggestion data-author>`,
+ * `<del data-suggestion data-author>` and `<span data-comment>`, or null. Readers drop these marks
+ * unless asked to keep them (see ReadOptions.keepReviewMarks); a plain `<ins>` or `<del>` is not one.
+ */
+function reviewMarkOfElement(name: string, attribs: Readonly<Record<string, string>>, extra: Extra | undefined): Mark | null {
+  if (name === "span" && attribs["data-comment"] !== undefined) return mark(COMMENT_MARK, { thread: attribs["data-comment"] }, extra);
+  if ((name === "ins" || name === "del") && attribs["data-suggestion"] !== undefined) {
+    const author = readJsonObject(attribs["data-author"]);
+    return mark(name === "ins" ? INSERTION_MARK : DELETION_MARK, author ? { suggestion: attribs["data-suggestion"], author } : { suggestion: attribs["data-suggestion"] }, extra);
+  }
+  return null;
+}
+
+/** The compact HTML a review mark is written as, or null when it has other attrs or `extra` (it then uses `<span data-mark>`). */
+export function reviewMarkHtml(m: Mark): { open: string; close: string } | null {
+  if (hasAttrs(m.extra) || !m.attrs) return null;
+  const keys = Object.keys(m.attrs);
+  const { thread, suggestion, author } = m.attrs;
+  if (m.type === COMMENT_MARK && keys.length === 1 && isReviewId(thread)) {
+    return { open: `<span data-comment="${escapeHtmlAttr(thread)}">`, close: "</span>" };
+  }
+  if ((m.type === INSERTION_MARK || m.type === DELETION_MARK) && keys.length === 2 && isReviewId(suggestion) && isAuthor(author)) {
+    const tag = m.type === INSERTION_MARK ? "ins" : "del";
+    return { open: `<${tag} data-suggestion="${escapeHtmlAttr(suggestion)}"${jsonAttribute("data-author", author as unknown as Attrs)}>`, close: `</${tag}>` };
+  }
+  return null;
 }
 
 /** Atom written as `<span data-atom>`: the text inside is its label, for readers only. */

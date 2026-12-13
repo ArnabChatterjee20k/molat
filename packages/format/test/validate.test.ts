@@ -64,7 +64,7 @@ describe("validateDoc", () => {
   });
 
   test("allows overlapping marks of a type whose spec allows it", () => {
-    const run = { text: "x", marks: [{ type: "comment", attrs: { id: "1" } }, { type: "comment", attrs: { id: "2" } }] };
+    const run = { text: "x", marks: [{ type: "note", attrs: { id: "1" } }, { type: "note", attrs: { id: "2" } }] };
     expect(problems({ blocks: [{ id: "a", type: "paragraph", content: [run] }] })).toEqual([]);
   });
 

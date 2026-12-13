@@ -2,7 +2,7 @@ import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, Doc, Inline } from "@molat/engine";
 import { hasAttrs, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
-import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, runExtraHtml } from "../tags.ts";
+import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
 /** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. */
 export function toHTML(doc: Doc): string {
@@ -145,7 +145,7 @@ export function writeInlineHtml(inlines: readonly Inline[]): string {
       .filter((m) => !open.has(markKey(m)))
       .sort((a, b) => runLength(markKey(b), i) - runLength(markKey(a), i) || (a.type === "code" ? 1 : 0) - (b.type === "code" ? 1 : 0) || markKey(a).localeCompare(markKey(b)));
     for (const m of toOpen) {
-      const html = markHtml(m);
+      const html = reviewMarkHtml(m) ?? markHtml(m);
       out += html.open;
       stack.push({ key: markKey(m), close: html.close });
     }

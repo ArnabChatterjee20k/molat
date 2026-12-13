@@ -11,6 +11,7 @@ Y.Doc
 │   └── <block id>: Y.Map
 │       ├── type:     string                    block type, e.g. "paragraph"
 │       ├── attrs:    JSON object               all attrs ({} when none)
+│       ├── extra:    JSON object               `Block.extra`, only when the block has any (see "Extra fields")
 │       ├── kind:     "text" | "container" | "atom"   written once, never changes
 │       ├── parent:   BlockId | null            null = top level
 │       ├── order:    string                    fractional order key among siblings
@@ -79,11 +80,12 @@ block goes into its neighbour's shared text while that has fewer than `textCapac
 block always stays in its text. Moving a block never touches its text.
 
 - **Marks are formatting attributes.** Key = mark type, value = the mark's attrs, or `true` when it
-  has none. So a second mark of the same type replaces the first (links, bold).
+  has none. So a second mark of the same type replaces the first (links, bold). A mark with `extra`
+  stores `{ ...attrs, "\u001eextra": extra }` as its value (see "Extra fields").
 - **Marks whose spec has `allowsOverlap`** (e.g. comments) use one key per attrs value:
   `type + "\u001f" + canonical JSON of attrs`. Two comments on the same text are two keys, so both
   survive concurrent adds, and `remove_mark` with `attrs` clears only the matching key.
-- **Inline atoms are embeds**: `{ type, attrs? }`, with their marks as formatting attributes.
+- **Inline atoms are embeds**: `{ type, attrs?, extra? }`, with their marks as formatting attributes.
 - Inserted text always carries an explicit attribute set, so it never picks up marks from its
   neighbours; marks are exactly what the operation said.
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
@@ -94,6 +96,40 @@ block always stays in its text. Moving a block never touches its text.
   and a local `remove_mark`, or an `add_mark` that clears a conflicting mark, also clears hidden
   marks on its range so they never reappear.
   Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
+
+## Extra fields and content the schema does not know
+
+The binding never looks at what a name means, so a block type, mark type, atom type or attr name the
+local schema lacks is stored like any other, and `extra` (fields from a newer client or a plugin; see
+`Block.extra`) is stored as it came:
+
+| What | Where it is stored |
+|---|---|
+| `Block.extra` | the block entry's `extra` key, one JSON object, written together with the entry (`insert_block`, and `split_block` with `newBlockExtra`). `set_block` changes type and attrs only, so extra never changes after that; a peer rewriting the key of an existing entry changes nothing the editor shows |
+| `TextRun.extra` | a formatting attribute named `"\u001eextra"` on that run's text (value: the JSON object). Runs with different extra are different runs; text inserted without extra carries no such attribute, so it never picks it up from a neighbour |
+| `InlineAtom.extra` | the embed's `extra` key |
+| `Mark.extra` | inside the mark's value, under the key `"\u001eextra"`. A mark's own attrs never use that key (it is left out of them) |
+
+**Names that come from input cannot collide with the binding's own.** Extra and attrs are always
+stored as one JSON object under a fixed key, so their field names (`type`, `parent`, `constructor`,
+...) are never entry keys; readers copy them into objects with own properties, so `constructor`,
+`toString` and the like stay plain data. Yjs reads `value.constructor` of an object it stores in a Y.Map, so
+in the entry's `attrs` and `extra` objects (top-level keys only) a key named `constructor`, or one that
+starts with `U+001E`, is stored with one more `U+001E` in front; readers take it off. A `__proto__` key is dropped everywhere (Yjs decodes it as
+a prototype). Formatting keys that start with a single `U+001E` belong to the binding (`"\u001eextra"`
+today) and are never read as marks. A mark type that starts with, or contains, `U+001D`..`U+001F`, or is a name
+every object inherits (`__proto__`, `constructor`, `toString`, ...: Yjs would see it as already set), is stored as `"\u001e\u001e"` + the type with each of those characters written as
+`U+001D` and a digit; `markTypeOfKey` reverses it.
+
+**Peers are untrusted.** Extra is read with the attrs reader (`readPeerAttrs`, `peer-json.ts`): depth at
+most 64, 10 000 values, plain JSON only. Attrs and extra each have their own budget, as in the engine
+(`attrLimits`, `validate.ts`), so a mark or atom with both at the engine's cap is stored in full. A
+field that breaks a limit is dropped and the block, run, atom or mark stays. `isSafePeerUpdate` checks
+extra with the same caps: a mark's value and an atom's embed may hold two budgets of values (plus their
+own wrapper values), block attrs and extra one each. The update size cap applies as before. Remote
+changes carrying extra
+come out as ordinary operations (`insert_block`, `insert_inline`, `add_mark`) with
+`addToHistory: false`.
 
 ## Order keys
 

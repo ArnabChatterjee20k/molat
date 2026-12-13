@@ -64,7 +64,7 @@ describe("readers stay linear and never throw on hostile input", () => {
     for (let i = 0; i < 20_000; i++) deep = [deep];
     const cyclic: Record<string, unknown> = {};
     cyclic.self = cyclic;
-    const result = validateDoc({ blocks: [{ id: "a", type: "embed", attrs: { url: "https://x", deep } }, { id: "b", type: "paragraph", content: [{ text: "x", marks: [{ type: "comment", attrs: { id: cyclic } }] }] }] }, schema);
+    const result = validateDoc({ blocks: [{ id: "a", type: "embed", attrs: { url: "https://x", deep } }, { id: "b", type: "paragraph", content: [{ text: "x", marks: [{ type: "note", attrs: { id: cyclic } }] }] }] }, schema);
     const codes = result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
     // Both nest past the engine's limit on the whole document, which is checked first.
     expect(codes).toEqual([" too_deep"]);
@@ -72,7 +72,7 @@ describe("readers stay linear and never throw on hostile input", () => {
 
   test("validateDoc is linear in the marks on one run, known and unknown", () => {
     const unknown = Array.from({ length: 20_000 }, (_, i) => ({ type: `m${i}` }));
-    const links = Array.from({ length: 6_000 }, (_, i) => ({ type: "comment", attrs: { id: `c${i}` } }));
+    const links = Array.from({ length: 6_000 }, (_, i) => ({ type: "note", attrs: { id: `c${i}` } }));
     const withRepeats = Array.from({ length: 20_000 }, (_, i) => ({ type: i % 2 ? "bold" : `m${i % 50}` }));
     for (const marks of [unknown, links, withRepeats]) {
       const d = { blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks }] }] };
@@ -163,7 +163,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   });
 
   test("past 1000 delimiters, a paragraph's * _ ~ read as text; code, URLs and HTML in it are kept", () => {
-    const markdown = `${"*a* ".repeat(600)}\`*_~\` [l](http://x/a_b) <span data-mark="comment">c_d</span> snake_case\n\n*kept*\n`;
+    const markdown = `${"*a* ".repeat(600)}\`*_~\` [l](http://x/a_b) <span data-mark="note">c_d</span> snake_case\n\n*kept*\n`;
     const blocks = unwrap(fromMarkdown(markdown, schema, { createId: countingIds() })).blocks;
     expect(blocks[0]!.content).toEqual([
       t(`${"*a* ".repeat(600)}`),
@@ -171,7 +171,7 @@ describe("Markdown the parser is slow on reads in linear time", () => {
       t(" "),
       t("l", { type: "link", attrs: { href: "http://x/a_b" } }),
       t(" "),
-      t("c_d", "comment"),
+      t("c_d", "note"),
       t(" snake_case"),
     ]);
     expect(blocks[1]!.content).toEqual([t("kept", "italic")]);
@@ -191,14 +191,14 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   test("openers that can't close or form a link read as text; closed HTML, links, references, code and tasks are kept", () => {
     const loose = "a <!-- b <? c <!D e <![CDATA[ f <g h [i] [j][k] l] [m ";
     const brackets = "[i] [j][k] l] [m ".repeat(8);
-    const kept = '<!-- c --> <span data-mark="comment">x_y</span> [l](http://a_b) [r] `[code] <!--` <http://x>';
+    const kept = '<!-- c --> <span data-mark="note">x_y</span> [l](http://a_b) [r] `[code] <!--` <http://x>';
     const markdown = `- [ ] task\n\n${loose.repeat(8)}\n\n${brackets}${kept}\n\n[r]: /u\n`;
     const blocks = unwrap(fromMarkdown(markdown, schema, { createId: countingIds() })).blocks;
     expect(blocks[0]).toMatchObject({ type: "task_list" });
     expect(blocks[1]!.content).toEqual([t(loose.repeat(8).trimEnd())]);
     expect(blocks[2]!.content).toEqual([
       t(`${brackets} `),
-      t("x_y", "comment"),
+      t("x_y", "note"),
       t(" "),
       t("l", { type: "link", attrs: { href: "http://a_b" } }),
       t(" "),
@@ -247,7 +247,7 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
   });
 
   test("past 200 open inline tags, further opens are ignored instead of failing the read", () => {
-    const opens = Array.from({ length: 201 }, (_, i) => `<span data-mark="comment" data-attrs='{"id":"c${i}"}'>`).join("");
+    const opens = Array.from({ length: 201 }, (_, i) => `<span data-mark="note" data-attrs='{"id":"c${i}"}'>`).join("");
     const result = unwrap(fromMarkdown(`${opens}a`, schema));
     const marks = result.blocks[0]!.content![0]!.marks ?? [];
     expect(marks).toHaveLength(200);
@@ -269,7 +269,7 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
 
   // 199 distinct marks reach every short text run; each run must not re-key and sort all of them.
   const distinctOpens = (count: number): string =>
-    Array.from({ length: count }, (_, i) => `<span data-mark="comment" data-attrs='{"id":"c${i}"}'>`).join("");
+    Array.from({ length: count }, (_, i) => `<span data-mark="note" data-attrs='{"id":"c${i}"}'>`).join("");
 
   // Timed at 128 KB: at 256 KB micromark's development build (what Vitest loads) takes most of the
   // CI budget on its own. Locally at 128 KB this reads in ~150 ms; giving each run its own array of

@@ -1,5 +1,5 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
-import { isTextRun } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
 import type { AttrSpec, Block, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
@@ -22,6 +22,14 @@ export interface ReadOptions {
   readonly createId?: () => BlockId;
   /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 256 KiB: larger documents should be read in parts, or off the main thread with a larger limit. */
   readonly maxLength?: number;
+  /**
+   * Keep `comment`, `insertion` and `deletion` marks. Default false: readers drop them and keep the
+   * text, so input from anyone (paste, upload, REST, agents) never brings anchors or forged authors.
+   * A deletion's text stays as plain text, so nothing is lost. Pass true only for input that came
+   * from our own writer (a round trip); even then, a mark whose thread id, suggestion id or author
+   * doesn't pass the engine's checks is dropped.
+   */
+  readonly keepReviewMarks?: boolean;
 }
 
 const defaultMaxLength = 256 * 1024;
@@ -121,6 +129,7 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
   const used = new Set<string>();
   // Readers check the input's nesting; these check what they built from it.
   checkDraftDepth(drafts);
+  withReviewMarksChecked(drafts, options.keepReviewMarks === true);
   assignReadIds(drafts, used);
   const fitted = fitBlocks(drafts, schema.topLevel, schema);
   checkDraftDepth(fitted);
@@ -151,6 +160,47 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
     return block;
   };
   return fitted.map(build);
+}
+
+/** Whether a review mark has the attrs the engine requires of it: valid thread, or valid suggestion id and author. */
+function isValidReviewMark(m: Mark): boolean {
+  const attrs = m.attrs;
+  if (!attrs) return false;
+  if (m.type === COMMENT_MARK) return isReviewId(attrs.thread);
+  return isReviewId(attrs.suggestion) && isAuthor(attrs.author);
+}
+
+const reviewMarkTypes: ReadonlySet<string> = new Set([COMMENT_MARK, INSERTION_MARK, DELETION_MARK]);
+
+/**
+ * Drops every `comment`, `insertion` and `deletion` mark from the drafts' text, keeping the text; with
+ * `keep`, drops only those whose attrs are not valid. Runs under one marks array are filtered once.
+ */
+function withReviewMarksChecked(drafts: readonly Draft[], keep: boolean): void {
+  const filtered = new Map<readonly Mark[], Mark[]>();
+  const marksWithoutReview = (marks: readonly Mark[]): readonly Mark[] => {
+    if (!marks.some((m) => reviewMarkTypes.has(m.type))) return marks;
+    let result = filtered.get(marks);
+    if (!result) {
+      result = marks.filter((m) => !reviewMarkTypes.has(m.type) || (keep && isValidReviewMark(m)));
+      filtered.set(marks, result);
+    }
+    return result;
+  };
+  const stack = [...drafts];
+  while (stack.length) {
+    const draft = stack.pop()!;
+    if (draft.content) {
+      draft.content = draft.content.map((inline) => {
+        if (!inline.marks?.length) return inline;
+        const marks = marksWithoutReview(inline.marks);
+        if (marks === inline.marks) return inline;
+        const { marks: _dropped, ...rest } = inline;
+        return marks.length ? ({ ...rest, marks } as Inline) : (rest as Inline);
+      });
+    }
+    if (draft.children) stack.push(...draft.children);
+  }
 }
 
 /**
