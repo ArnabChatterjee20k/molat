@@ -11,7 +11,8 @@ import { createMolatBackend, type WebSocketConstructor, type WebSocketLike } fro
 import { MolatPresenceChannel, systemClock } from "../src/presence-channel.ts";
 import { MolatUpdateChannel } from "../src/update-channel.ts";
 import { messageType, readMessage, syncMessage, syncStep } from "../src/wire.ts";
-import { startServer, type TestServer } from "./molat-server.ts";
+import { createMemoryStore, startServer, type TestServer } from "./molat-server.ts";
+import type { DocumentStore } from "@molat/server";
 
 const servers: TestServer[] = [];
 const channels: (UpdateChannel | PresenceChannel)[] = [];
@@ -165,15 +166,30 @@ describe("sending", () => {
   });
 });
 
+/** A store that can lose everything written so far, as a restore from an older backup would. */
+function lossyStore(): { store: DocumentStore; lose(): void } {
+  let current = createMemoryStore();
+  const store: DocumentStore = {
+    load: (documentId) => current.load(documentId),
+    appendUpdate: (documentId, update) => current.appendUpdate(documentId, update),
+    compact: (documentId, state, basedOnVersion) => current.compact(documentId, state, basedOnVersion),
+    isReady: () => current.isReady(),
+  };
+  return { store, lose: () => (current = createMemoryStore()) };
+}
+
 describe("lost updates", () => {
   it("refuses a cursor that covers updates the server lost, and restore recovery brings them back", async () => {
-    const target = await server({ flushIntervalMs: 60_000 });
+    // The server confirms an update only once it is stored, so the loss comes from storage: a database restored from an older backup.
+    const lossy = lossyStore();
+    const target = await server({ store: lossy.store });
     const id = documentId();
     const { channel } = open(target, id);
     const doc = new Y.Doc();
     const kept = await channel.loadSince(null);
     await channel.send(edit(doc, "lost "));
     const { cursor } = await channel.loadSince(kept.cursor);
+    lossy.lose();
     await target.crash();
     await waitFor(() => channel.status.state === "online");
     const error = await rejection(channel.loadSince(cursor));

@@ -10,11 +10,6 @@ const refusedUpgrade =
 
 /** Rules molat-server can't pass yet, why, and how each one fails today. */
 export const molatKnownGaps: Readonly<Record<string, KnownGap>> = {
-  "survives-restart": {
-    reason:
-      "#106: molat-server acknowledges an update once it is in memory and writes it to Postgres up to MOLAT_FLUSH_INTERVAL_MS later, so a crash in between loses it",
-    failsWith: "after a crash and restart, acknowledged updates are missing",
-  },
   "no-access": { reason: refusedUpgrade, failsWith: 'but rejected with "offline"' },
   "signed-out": { reason: refusedUpgrade, failsWith: 'but rejected with "offline"' },
 };

@@ -8,7 +8,7 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
-import { closeCode, Room, type Peer, type RoomOptions } from "./room.ts";
+import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
 import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
@@ -306,7 +306,8 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     if (isShuttingDown) return refuseUpgrade(socket, 503);
     if (socket.destroyed) return;
     if (isQueryToken) metrics.queryTokenConnections += 1;
-    wss.handleUpgrade(request, socket, head, (ws) => void serveConnection(ws, documentId, token, authorization));
+    const wantsSavedCount = offered.includes(savedSubprotocol);
+    wss.handleUpgrade(request, socket, head, (ws) => void serveConnection(ws, documentId, token, authorization, wantsSavedCount));
   }
 
   function refuseUpgrade(socket: Duplex, status: number): void {
@@ -315,7 +316,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     socket.end(`HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   }
 
-  async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization): Promise<void> {
+  async function serveConnection(ws: WebSocket, documentId: string, token: string, authorization: Authorization, wantsSavedCount: boolean): Promise<void> {
     // Counted here, in the same tick the socket opens, so two upgrades can't both slip under the cap.
     const { actor } = authorization;
     let actorState = actors.get(actor);
@@ -365,6 +366,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         ws.send(message);
       },
       close: closeConnection,
+      wantsSavedCount,
       takeSyncComputation: () => syncRequests.take(1),
       // Capped at the burst, so a full bucket always lets one reply through, however large the document.
       takeReplyBytes: (size) => replyBytes.take(Math.min(size, byteRate.burst)),
