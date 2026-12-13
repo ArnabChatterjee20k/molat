@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import { applyOperation, attrLimits, createSchema, invertOperations, type Block, type Doc, type Inline, type JsonValue, type Mark, type Operation } from "@molat/engine";
+import { applyOperation, attrLimits, createSchema, invertOperations, validateDoc, type Block, type Doc, type Inline, type JsonValue, type Mark, type Operation } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { isSafePeerUpdate, readDoc } from "../src/index.ts";
@@ -379,8 +379,7 @@ describe("attrs and extra each have the engine's value cap", () => {
   it("a mark and an atom with attrs and extra each at the engine's cap are accepted by the engine and survive every copy", () => {
     // `id` and `href` are one value each, so attrs hold exactly `cap` values.
     const block = withBoth(cap, cap);
-    const built = applyOperation({ blocks: [] }, insertAll([block])[0]!, schema);
-    expect(built.ok).toBe(true);
+    expect(validateDoc({ blocks: [block] }, schema).ok).toBe(true);
     const { net, a, b } = pair();
     const before = Y.encodeStateVector(a.ydoc);
     a.edit(insertAll([block]));
@@ -399,8 +398,7 @@ describe("attrs and extra each have the engine's value cap", () => {
 
   it("one value over either cap is refused by the engine, so sync never sees it", () => {
     for (const [attrsCount, extraCount] of [[cap + 1, cap], [cap, cap + 1]] as const) {
-      const result = applyOperation({ blocks: [] }, insertAll([withBoth(attrsCount, extraCount)])[0]!, schema);
-      expect(result.ok).toBe(false);
+      expect(validateDoc({ blocks: [withBoth(attrsCount, extraCount)] }, schema).ok).toBe(false);
     }
   });
 
