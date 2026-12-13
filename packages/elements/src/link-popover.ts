@@ -54,7 +54,8 @@ function isNetworkPath(href: string): boolean {
  * "//&#47;x.com" (no host, then a port or a path) is refused.
  */
 function withHttps(hostAndPath: string): string | null {
-  if (hostAndPath === "" || /^[\\/]/.test(hostAndPath)) return null;
+  const shown = decodeCharacterReferences(hostAndPath).replace(/[\u0000- \u007f]/g, "");
+  if (!/^[^\\/:?#@]/.test(shown)) return null;
   const candidate = `https://${hostAndPath}`;
   return isSafeHref(candidate) ? candidate : null;
 }
