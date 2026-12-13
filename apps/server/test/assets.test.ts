@@ -40,7 +40,7 @@ function token(doc: string, access: Access = "edit", sub = "alice"): string {
   return signToken(secret, { sub, doc, access, exp: Math.floor(Date.now() / 1000) + 60 });
 }
 
-const upload = (base: string, doc: string, body: Uint8Array | string, bearer: string | null = token(doc)) =>
+const upload = (base: string, doc: string, body: Uint8Array<ArrayBuffer> | string, bearer: string | null = token(doc)) =>
   fetch(`${base}/assets/${doc}?name=cat.png`, { method: "POST", headers: bearer === null ? {} : { authorization: `Bearer ${bearer}` }, body });
 
 describe("POST /assets/<documentId>", () => {
@@ -151,6 +151,9 @@ describe("POST /assets/<documentId>", () => {
       store: createMemoryStore(),
       authorize: createTokenAuthorizer(secret),
       maxMessageBytes: 64 * 1024,
+      flushIntervalMs: 5,
+      compactAfterUpdates: 1000,
+      roomIdleMs: 0,
       assets: { storage, rate: { perSecond: 0.01, burst: 2 } },
     });
     servers.push(server);
@@ -160,7 +163,7 @@ describe("POST /assets/<documentId>", () => {
   });
 
   it("is off unless the server is given `assets`", async () => {
-    const server = createCollabServer({ store: createMemoryStore(), authorize: createTokenAuthorizer(secret), maxMessageBytes: 64 * 1024 });
+    const server = createCollabServer({ store: createMemoryStore(), authorize: createTokenAuthorizer(secret), maxMessageBytes: 64 * 1024, flushIntervalMs: 5, compactAfterUpdates: 1000, roomIdleMs: 0 });
     servers.push(server);
     const { port } = await server.listen(0, "127.0.0.1");
     expect((await upload(`http://127.0.0.1:${port}`, "d1", png)).status).toBe(405);
