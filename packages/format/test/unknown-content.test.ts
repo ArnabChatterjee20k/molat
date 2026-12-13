@@ -160,3 +160,14 @@ describe("validateDoc checks extra", () => {
     expect(codes).toEqual(["blocks[0].extra invalid_extra", "blocks[0].content[0].extra invalid_extra", "blocks[0].content[0].marks[0].extra invalid_extra"]);
   });
 });
+
+describe("text blocks holding only a hard break", () => {
+  test.each([
+    ["written with the fallback", { id: "p1", type: "paragraph", extra: { rev: 2 }, content: [{ type: "hard_break" }] }],
+    ["of an unknown type", { id: "a1", type: "aside", content: [{ type: "hard_break" }] }],
+    ["whose id Markdown can't write", { id: "p 1", type: "paragraph", content: [{ type: "hard_break" }] }],
+  ])("%s keep it through Markdown", (_name, block) => {
+    const back = unwrap(fromMarkdown(toMarkdown({ blocks: [block] }, { ids: true }), schema, { createId: countingIds() }));
+    expect(back.blocks[0]!.content).toEqual([{ type: "hard_break" }]);
+  });
+});
