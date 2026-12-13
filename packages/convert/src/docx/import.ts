@@ -1,6 +1,7 @@
 // .docx (WordprocessingML) → Molat Doc.
 import type { BlockId, Doc, Inline, JsonValue, Mark, TextRun } from "@molat/engine";
-import { isSafeLinkUrl, isTextRun } from "@molat/engine";
+import { isTextRun } from "@molat/engine";
+import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import { childElements, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { mimeOfExtension, toDataUrl } from "../image.ts";
 import { readZip, ZipError } from "../zip.ts";
@@ -668,9 +669,9 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
   }
 }
 
-/** The link target if documents may link to it (the engine's rule); otherwise the text stays, without a link. */
+/** The link target if documents may link to it (see `isExportableHref`); otherwise the text stays, without a link. */
 function safeHref(href: string | undefined): string | undefined {
-  return href !== undefined && isSafeLinkUrl(href) ? href : undefined;
+  return href !== undefined && isExportableHref(href) ? href : undefined;
 }
 
 /** The target of a `HYPERLINK "url" \l "anchor"` field instruction. */
@@ -805,6 +806,8 @@ function imageFromRelationship(ctx: ReadContext, relId: string | undefined, isLi
     if (!bytes) return undefined;
     attrs.src = "";
     ctx.pendingImages.push({ attrs, path: rel.target, bytes });
+  } else if (!isExportableImageSrc(rel.target)) {
+    return undefined;
   }
   return { id: ctx.createId(), type: "image", attrs };
 }
