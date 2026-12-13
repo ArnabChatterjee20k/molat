@@ -42,6 +42,10 @@ export type { BlockCommand, BlockCommandContext, BlockMenuEntry, BlockMenuInput,
 export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NESTING, nestingProblem } from "./json.ts";
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
+// Agent operations.
+export { agentLimits, planAgentEdit, readDoc, runAgentEdit, searchDoc } from "./agent.ts";
+export type { AgentBlock, AgentEdit, AgentEditResult, AgentRead, AgentReadResult, AgentSearch, AgentSearchResult, BlockInput, InsertPlace, SearchHit } from "./agent.ts";
+
 // Tables.
 export { isTableCellType, isTableStructureType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
 export type { GridCell, TableGrid, TableProblem } from "./table.ts";
