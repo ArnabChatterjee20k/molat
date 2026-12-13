@@ -118,7 +118,7 @@ describe("a chart block in Markdown", () => {
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).toContain("<!-- block:chart");
     expect(markdown).not.toContain("```chart");
-    expect(read(markdown, { maxLength: 2_000_000 })).toEqual(d);
+    expect(read(markdown, { maxLength: 2_000_000, maxWork: Number.POSITIVE_INFINITY })).toEqual(d);
   });
 
   test("a chart with CSV just under the cap is written as a fence and read back", () => {

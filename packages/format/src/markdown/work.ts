@@ -29,45 +29,76 @@ const isDelimiter = (code: number): boolean =>
 const isLinePrefix = (code: number): boolean =>
   code === 32 || code === 9 || code === 62 || code === 45 || code === 43 || code === 42 || code === 46 || code === 41 || code === 35 || code === 61 || (code >= 48 && code <= 57);
 
+/** What a line inside a top-level fenced code block costs: micromark reads its text raw. */
+const fencedLineCost = 6;
+
+/** The fence a line opens or closes: its character and length, when it starts with at least three of them after at most three spaces. */
+function fenceOf(text: string, from: number, to: number): { char: number; length: number; isBare: boolean } | undefined {
+  let at = from;
+  while (at < to && at - from < 4 && text.charCodeAt(at) === 32) at++;
+  if (at - from > 3) return undefined;
+  const char = text.charCodeAt(at);
+  if (char !== 96 && char !== 126) return undefined;
+  let end = at;
+  while (end < to && text.charCodeAt(end) === char) end++;
+  if (end - at < 3) return undefined;
+  let rest = end;
+  while (rest < to && (text.charCodeAt(rest) === 32 || text.charCodeAt(rest) === 9)) rest++;
+  return { char, length: end - at, isBare: rest === to };
+}
+
 /**
  * A cost estimate for parsing `text` with micromark, from one pass over it: every line (ended by
  * `\n`, `\r` or `\r\n`, as micromark ends them), every line that starts with something other than
  * a letter (a list marker, heading, quote, table row, fence, indentation, reference), every
  * character of the prefix of such a line (indentation and container markers), and every inline
- * delimiter. Each costs micromark a roughly fixed time, whatever the text around it, so the
- * estimate is linear in the text.
+ * delimiter. Lines inside a fenced code block that starts at the left margin cost less, as
+ * micromark reads their text raw. Each costs micromark a roughly fixed time, whatever the text
+ * around it, so the estimate is linear in the text.
  */
 export function markdownWork(text: string): number {
-  let lines = 1;
+  let lines = 0;
+  let fencedLines = 0;
   let blockStarts = 0;
   let prefixes = 0;
   let delimiters = 0;
-  let isLineStart = true;
-  let isPrefix = true;
-  for (let i = 0; i < text.length; i++) {
-    const code = text.charCodeAt(i);
-    if (code === 10 || code === 13) {
-      if (code === 13 && text.charCodeAt(i + 1) === 10) i++;
-      lines++;
-      isLineStart = true;
-      isPrefix = true;
-      continue;
-    }
-    if (isLineStart && code !== 32 && code !== 9) {
-      isLineStart = false;
-      const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code > 127;
-      if (!isLetter) blockStarts++;
-    }
-    if (isPrefix) {
-      if (isLinePrefix(code)) {
-        prefixes += code === 9 ? 4 : 1;
+  let fence: { char: number; length: number } | undefined;
+  let from = 0;
+  while (from <= text.length) {
+    let to = from;
+    while (to < text.length && text.charCodeAt(to) !== 10 && text.charCodeAt(to) !== 13) to++;
+    const next = text.charCodeAt(to) === 13 && text.charCodeAt(to + 1) === 10 ? to + 2 : to + 1;
+    const edge = fenceOf(text, from, to);
+    if (fence) {
+      if (edge && edge.char === fence.char && edge.length >= fence.length && edge.isBare) fence = undefined;
+      else {
+        fencedLines++;
+        from = next;
         continue;
       }
-      isPrefix = false;
+    } else if (edge) fence = edge;
+    lines++;
+    let isLineStart = true;
+    let isPrefix = true;
+    for (let i = from; i < to; i++) {
+      const code = text.charCodeAt(i);
+      if (isLineStart && code !== 32 && code !== 9) {
+        isLineStart = false;
+        const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code > 127;
+        if (!isLetter) blockStarts++;
+      }
+      if (isPrefix) {
+        if (isLinePrefix(code)) {
+          prefixes += code === 9 ? 4 : 1;
+          continue;
+        }
+        isPrefix = false;
+      }
+      if (isDelimiter(code)) delimiters++;
     }
-    if (isDelimiter(code)) delimiters++;
+    from = next;
   }
-  return lines * lineCost + blockStarts * blockStartCost + prefixes * prefixCost + delimiters * delimiterCost + text.length * characterCost;
+  return lines * lineCost + fencedLines * fencedLineCost + blockStarts * blockStartCost + prefixes * prefixCost + delimiters * delimiterCost + text.length * characterCost;
 }
 
 /**

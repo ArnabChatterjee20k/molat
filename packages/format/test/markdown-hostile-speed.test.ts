@@ -67,15 +67,15 @@ const shapes: [name: string, unit: string][] = [
 ];
 
 /** The longest repetition of `unit` (at most 250 KB) whose estimated work is within the default limit. */
-const largestAccepted = (unit: string): string => {
+const largestAccepted = (unit: string, head = ""): string => {
   let low = 0;
   let high = Math.ceil(250_000 / unit.length);
   while (low < high) {
     const middle = Math.ceil((low + high) / 2);
-    if (markdownWorkOf(unit.repeat(middle)) <= defaultMarkdownMaxWork) low = middle;
+    if (markdownWorkOf(head + unit.repeat(middle)) <= defaultMarkdownMaxWork) low = middle;
     else high = middle - 1;
   }
-  return unit.repeat(low);
+  return head + unit.repeat(low);
 };
 
 describe("fromMarkdown on 250 KB of hostile shapes", () => {
@@ -93,6 +93,20 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
     const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
     expect(ms).toBeLessThan(budget);
     expect(result.ok).toBe(true);
+  });
+
+  test.each([
+    ["short lines in a fence", "a\n"],
+    ["blank lines in a fence", "\n"],
+    ["CR lines in a fence", "a\r"],
+    ["delimiters in a fence", "*a [b](c) <d> \\\n"],
+  ])("%s: the most the reader accepts reads within budget", (_, unit) => {
+    const markdown = largestAccepted(unit, "```\n");
+    fromMarkdown(markdown, schema);
+    const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok).toBe(true);
+    expect(fromMarkdown("```\n" + sized(unit, 250_000), schema)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
   test("a 60-deep list followed by lines indented 118 spaces: the most the reader accepts reads within budget", () => {
