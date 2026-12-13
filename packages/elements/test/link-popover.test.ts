@@ -4,7 +4,7 @@ import "../src/index.ts";
 import { normalizeHref, type MolatLinkPopover } from "../src/index.ts";
 import { button, cleanup, mount, settle } from "./dom.ts";
 import { markAt } from "../src/doc-reading.ts";
-import { caret, createFakeController, paragraph, range } from "./fake-controller.ts";
+import { caret, createTestEditor, paragraph, range } from "./editor.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 afterEach(cleanup);
@@ -104,7 +104,7 @@ describe("normalizeHref on hostile input", () => {
 });
 
 function setup(marks?: Parameters<typeof paragraph>[1]) {
-  const controller = createFakeController({
+  const controller = createTestEditor({
     doc: { blocks: [paragraph("Molat", marks, "p1"), paragraph(" docs", undefined, "p2")] },
     selection: range("p1", 0, 5),
   });
@@ -193,7 +193,7 @@ describe("<molat-link-popover>", () => {
   });
 
   test("opens empty for words after a link in the same paragraph", async () => {
-    const controller = createFakeController({
+    const controller = createTestEditor({
       doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "docs", marks: [{ type: "link", attrs: { href: "https://molat.dev" } }] }, { text: " and more" }] }] },
       selection: range("p1", 5, 8),
     });
@@ -207,7 +207,7 @@ describe("<molat-link-popover>", () => {
   describe("with the caret inside a link", () => {
     function caretInLink() {
       const link = { type: "link", attrs: { href: "https://molat.dev" } };
-      const controller = createFakeController({
+      const controller = createTestEditor({
         doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "Read " }, { text: "the docs", marks: [link] }, { text: " today" }] }] },
         selection: caret("p1", 7),
       });
@@ -384,7 +384,7 @@ describe("<molat-link-popover>", () => {
 
   test("from a caret inside a titled link, Apply keeps the title", async () => {
     const link = { type: "link", attrs: { href: "https://molat.dev", title: "Docs home" } };
-    const controller = createFakeController({
+    const controller = createTestEditor({
       doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "Read " }, { text: "the docs", marks: [link] }] }] },
       selection: caret("p1", 7),
     });
