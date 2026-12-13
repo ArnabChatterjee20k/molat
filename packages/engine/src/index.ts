@@ -33,6 +33,9 @@ export type { History, HistoryStep } from "./history.ts";
 // Commands and the headless editor.
 export { activeMarks, canRunCommand, commandNames, discardHistoryStep, isActive, redo, runCommand, undo } from "./commands.ts";
 export type { CommandArgs, CommandName, TableCommandArgs } from "./commands.ts";
+// Comments and suggestions.
+export { COMMENT_MARK, DELETION_MARK, findCommentThreads, findSuggestions, INSERTION_MARK, isAuthor, isReviewId, MAX_AUTHOR_FIELD_LENGTH, MAX_REVIEW_ID_LENGTH } from "./review.ts";
+export type { AnchoredThread, Suggestion, TextRange } from "./review.ts";
 export { createEditor } from "./editor.ts";
 export type { Editor, EditorOptions } from "./editor.ts";
 // Custom blocks.

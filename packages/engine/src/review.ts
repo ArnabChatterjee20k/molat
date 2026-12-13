@@ -1,0 +1,158 @@
+// Comments and suggestions in the document: the marks that anchor comment threads and carry
+// suggested insertions and deletions, and how to find them. Threads themselves live beside the doc.
+import { textBlocks } from "./doc-index.ts";
+import { contentLength, markSpans } from "./inline.ts";
+import { isPlainObject } from "./json.ts";
+import type { Actor, BlockId, Doc, JsonValue, Mark } from "./model.ts";
+import type { MarkSpec } from "./schema.ts";
+
+/** Mark on commented text: `{ thread }`. */
+export const COMMENT_MARK = "comment";
+/** Mark on suggested new text: `{ suggestion, author }`. Rejecting removes the text. */
+export const INSERTION_MARK = "insertion";
+/** Mark on text suggested for removal: `{ suggestion, author }`. Accepting removes the text. */
+export const DELETION_MARK = "deletion";
+
+/** Longest thread or suggestion id. */
+export const MAX_REVIEW_ID_LENGTH = 64;
+/** Longest author id, model or run id. */
+export const MAX_AUTHOR_FIELD_LENGTH = 256;
+
+const reviewIdPattern = /^[A-Za-z0-9_-]+$/;
+const actorKinds = new Set(["user", "agent", "system"]);
+const authorFields = new Set(["kind", "id", "model", "runId"]);
+
+/** Whether a value can be a thread or suggestion id: 1 to 64 of A–Z, a–z, 0–9, "_" and "-". */
+export function isReviewId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_REVIEW_ID_LENGTH && reviewIdPattern.test(value);
+}
+
+function isAuthorField(value: unknown): boolean {
+  return typeof value === "string" && value.length > 0 && value.length <= MAX_AUTHOR_FIELD_LENGTH;
+}
+
+/** Whether a value is an `Actor` that can be a suggestion's author: known kind, short strings, no other fields. */
+export function isAuthor(value: unknown): value is Actor {
+  if (!isPlainObject(value)) return false;
+  for (const key of Object.keys(value)) if (!authorFields.has(key)) return false;
+  if (typeof value.kind !== "string" || !actorKinds.has(value.kind) || !isAuthorField(value.id)) return false;
+  return (value.model === undefined || isAuthorField(value.model)) && (value.runId === undefined || isAuthorField(value.runId));
+}
+
+const suggestionMarkSpec: MarkSpec = {
+  attrs: { suggestion: { validate: isReviewId }, author: { validate: (value: JsonValue) => isAuthor(value) } },
+  inclusive: false,
+  allowsOverlap: true,
+};
+
+/** The three review marks, for a schema. Several threads or suggestions can cover the same text. */
+export const reviewMarkSpecs: Readonly<Record<string, MarkSpec>> = {
+  [COMMENT_MARK]: { attrs: { thread: { validate: isReviewId } }, inclusive: false, allowsOverlap: true },
+  [INSERTION_MARK]: suggestionMarkSpec,
+  [DELETION_MARK]: suggestionMarkSpec,
+};
+
+/** Whether a mark type is a suggestion. Typed text never takes these marks from its neighbours. */
+export function isSuggestionMark(type: string): boolean {
+  return type === INSERTION_MARK || type === DELETION_MARK;
+}
+
+/** Text [from, to) in one text block. */
+export interface TextRange {
+  readonly blockId: BlockId;
+  readonly from: number;
+  readonly to: number;
+}
+
+/** A suggestion found in a document: what it would add and remove, and who suggested it. */
+export interface Suggestion {
+  readonly id: string;
+  /** The author on its first mark in document order; null when that mark has none a schema checked (a schema without the review marks). */
+  readonly author: Actor | null;
+  /** Suggested new text, in document order. */
+  readonly insertions: readonly TextRange[];
+  /** Text suggested for removal, in document order. */
+  readonly deletions: readonly TextRange[];
+}
+
+/** A comment thread's place in a document. */
+export interface AnchoredThread {
+  readonly thread: string;
+  /** Commented text, in document order. More than one when the text spans blocks or was split by an edit. */
+  readonly ranges: readonly TextRange[];
+}
+
+/** One run of one exact review mark in a text block. */
+export interface ReviewSpan extends TextRange {
+  readonly mark: Mark;
+}
+
+/**
+ * Every run of marks of `type` in the doc, grouped by the id in attr `idAttr`, in document order
+ * of each id's first run. Marks without a valid id are skipped.
+ */
+export function reviewSpans(doc: Doc, type: string, idAttr: string): Map<string, ReviewSpan[]> {
+  const found = new Map<string, ReviewSpan[]>();
+  for (const block of textBlocks(doc)) {
+    const content = block.content!;
+    for (const span of markSpans(content, 0, contentLength(content), (mark) => mark.type === type)) {
+      const id = span.mark.attrs?.[idAttr];
+      if (!isReviewId(id)) continue;
+      let spans = found.get(id);
+      if (!spans) found.set(id, (spans = []));
+      spans.push({ blockId: block.id, from: span.from, to: span.to, mark: span.mark });
+    }
+  }
+  return found;
+}
+
+/** Ranges of the spans, with touching or overlapping ranges in one block joined. Spans are in document order. */
+function joinedRanges(spans: readonly ReviewSpan[]): TextRange[] {
+  const ranges: TextRange[] = [];
+  let open: { blockId: BlockId; from: number; to: number } | null = null;
+  // Spans of one block are sorted by `from`; blocks come in document order.
+  for (const span of spans) {
+    if (open && open.blockId === span.blockId && span.from <= open.to) open.to = Math.max(open.to, span.to);
+    else {
+      if (open) ranges.push(open);
+      open = { blockId: span.blockId, from: span.from, to: span.to };
+    }
+  }
+  if (open) ranges.push(open);
+  return ranges;
+}
+
+function bySpanOrder(order: ReadonlyMap<BlockId, number>): (a: ReviewSpan, b: ReviewSpan) => number {
+  return (a, b) => order.get(a.blockId)! - order.get(b.blockId)! || a.from - b.from;
+}
+
+/** Every suggestion in the doc, in document order of its first mark. */
+export function findSuggestions(doc: Doc): Suggestion[] {
+  const order = new Map<BlockId, number>();
+  for (const block of textBlocks(doc)) order.set(block.id, order.size);
+  const insertions = reviewSpans(doc, INSERTION_MARK, "suggestion");
+  const deletions = reviewSpans(doc, DELETION_MARK, "suggestion");
+  const ids = [...new Set([...insertions.keys(), ...deletions.keys()])];
+  const sort = bySpanOrder(order);
+  const first = (id: string): ReviewSpan => [...(insertions.get(id) ?? []), ...(deletions.get(id) ?? [])].sort(sort)[0]!;
+  const suggestions: { suggestion: Suggestion; first: ReviewSpan }[] = [];
+  for (const id of ids) {
+    const start = first(id);
+    const author = start.mark.attrs?.author;
+    suggestions.push({
+      first: start,
+      suggestion: {
+        id,
+        author: isAuthor(author) ? author : null,
+        insertions: joinedRanges(insertions.get(id) ?? []),
+        deletions: joinedRanges(deletions.get(id) ?? []),
+      },
+    });
+  }
+  return suggestions.sort((a, b) => sort(a.first, b.first)).map((entry) => entry.suggestion);
+}
+
+/** Every comment thread anchored in the doc, in document order of its first range. */
+export function findCommentThreads(doc: Doc): AnchoredThread[] {
+  return [...reviewSpans(doc, COMMENT_MARK, "thread")].map(([thread, spans]) => ({ thread, ranges: joinedRanges(spans) }));
+}

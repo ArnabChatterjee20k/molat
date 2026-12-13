@@ -1,4 +1,5 @@
 import { createSchema } from "./create-schema.ts";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, reviewMarkSpecs } from "./review.ts";
 import type { AttrSpec, SchemaSpec } from "./schema.ts";
 
 const isString = (value: unknown): boolean => typeof value === "string";
@@ -42,7 +43,8 @@ export const defaultSchemaSpec: SchemaSpec = {
     list_item: { kind: "container", children: flowBlocks },
     task_list: { kind: "container", children: ["task_item"], list: true },
     task_item: { kind: "container", children: flowBlocks, attrs: { checked: { default: false, validate: (value) => typeof value === "boolean" } } },
-    code_block: { kind: "text", code: true, marks: [], atoms: [], attrs: { language: optionalString }, next: "paragraph" },
+    // Code takes no formatting, but can be commented on and suggested.
+    code_block: { kind: "text", code: true, marks: [COMMENT_MARK, INSERTION_MARK, DELETION_MARK], atoms: [], attrs: { language: optionalString }, next: "paragraph" },
     horizontal_rule: { kind: "atom" },
     image: {
       kind: "atom",
@@ -74,6 +76,8 @@ export const defaultSchemaSpec: SchemaSpec = {
     highlight: { attrs: { color: optionalString } },
     subscript: { excludes: ["superscript"] },
     superscript: { excludes: ["subscript"] },
+    // Comment anchors and suggestions (see review.ts).
+    ...reviewMarkSpecs,
   },
   atoms: {
     hard_break: {},

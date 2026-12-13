@@ -2,19 +2,19 @@
 // concurrent edits that used to leave a block without its end marker.
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import type { Block, Operation } from "@molat/engine";
+import type { Block, Operation, SchemaSpec } from "@molat/engine";
 import { bindYDoc, readDoc } from "../src/index.ts";
 import { blocksOf, field, textsOf } from "../src/layout.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
-import { testSchema } from "./support/schema.ts";
+import { schemaProblems, testSchema } from "./support/schema.ts";
 
 const p = (id: string, text = ""): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [] });
 const quote = (id: string, children: Block[] = []): Block => ({ id, type: "quote", children });
 const text = (block: Block | undefined): string => (block?.content ?? []).map((inline) => ("text" in inline ? inline.text : "@")).join("");
 
 /** Two replicas, the first seeded with `blocks`. */
-function pair(blocks: Block[]): { net: Network; a: Replica; b: Replica } {
-  const net = new Network();
+function pair(blocks: Block[], schema?: SchemaSpec): { net: Network; a: Replica; b: Replica } {
+  const net = new Network(undefined, false, schema);
   const [a, b] = [net.add("a", 1), net.add("b", 2)];
   a.edit(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
   net.settle();
@@ -188,5 +188,177 @@ describe("where a new text block's text goes", () => {
     net.settle();
     expect(text(storedDoc(a).blocks[0]!.children![0])).toBe("onetwo!");
     expectInStep(a, b);
+  });
+});
+
+describe("a block entry whose type has not landed", () => {
+  /** `a` splits `x` into `n` and retypes `n`; `b` gets the split before the retype's new values. */
+  function typeNotLanded(): { net: Network; a: Replica; b: Replica } {
+    const { net, a, b } = pair([p("x", "hello"), p("y", "other")]);
+    a.edit([{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n", newBlockType: "paragraph", newBlockAttrs: {} }]);
+    a.edit([{ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "!" }] }]);
+    a.edit([{ type: "set_block", blockId: "n", blockType: "heading", attrs: { level: 1 } }]);
+    // The retype arrives first and waits for the update before it; then the split lands, and
+    // the retype's deletion of the old type applies while its new type still waits.
+    net.deliver(2);
+    net.deliver(0);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    return { net, a, b };
+  }
+
+  it("a local split of it writes no type, so the type that lands gives the split-off block a valid one", () => {
+    const { net, a, b } = typeNotLanded();
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
+    // The editor shows the copy of what it shows for `n`; nothing is stored that nobody chose.
+    expect(blocksOf(b.ydoc).get("m")?.has(field.type)).toBe(false);
+    expectInStep(b);
+
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.map((block) => [block.id, block.type, text(block)])).toEqual([["x", "paragraph", "hel"], ["n", "heading", "l"], ["m", "heading", "o"], ["y", "paragraph", "!other"]]);
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  });
+
+  it("a local attrs-only change to it stores no type, so the waiting type wins", () => {
+    // `b` is the higher client id, so a type it wrote would win over the waiting retype.
+    const { net, a, b } = typeNotLanded();
+    b.edit([{ type: "set_block", blockId: "n", attrs: {} }]);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.find((block) => block.id === "n")?.type).toBe("heading");
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  });
+
+  it("a split of a block whose stored type is empty copies the empty type, as the editor shows it", () => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    tamper(net, b, (ydoc) => blocksOf(ydoc).get("x")!.set(field.type, ""));
+    a.edit([{ type: "split_block", blockId: "x", offset: 2, newBlockId: "y" }]);
+    expectInStep(a);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(a).blocks.map((block) => block.type)).toEqual(["", ""]);
+  });
+
+  it("an undone and redone split of it still stores no type", () => {
+    const { net, a, b } = typeNotLanded();
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
+    b.edit([{ type: "merge_block", blockId: "m", intoBlockId: "n" }]);
+    // The inverse of the merge names the type the editor showed, which was never stored.
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m", newBlockType: "", newBlockAttrs: {} }]);
+    expect(blocksOf(b.ydoc).get("m")?.has(field.type)).toBe(false);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.find((block) => block.id === "m")?.type).toBe("heading");
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  });
+
+  it("an undone attrs-only change to it stores no type, so the waiting type wins", () => {
+    const { net, a, b } = typeNotLanded();
+    b.edit([{ type: "set_block", blockId: "n", attrs: {} }]);
+    // The inverse names the type the editor showed, which was never stored.
+    b.edit([{ type: "set_block", blockId: "n", blockType: "", attrs: {} }]);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.find((block) => block.id === "n")?.type).toBe("heading");
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  });
+
+  it("a block split twice before the type lands gets the type, both times", () => {
+    const { net, a, b } = typeNotLanded();
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
+    b.edit([{ type: "split_block", blockId: "m", offset: 1, newBlockId: "k" }]);
+    expect(blocksOf(b.ydoc).get("k")?.has(field.type)).toBe(false);
+    expectInStep(b);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.map((block) => [block.id, block.type])).toEqual([["x", "paragraph"], ["n", "heading"], ["m", "heading"], ["k", "heading"], ["y", "paragraph"]]);
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  });
+});
+
+describe("a split-off block whose original cannot give it a type", () => {
+  /**
+   * `a` splits `x` into `n`, edits `y`, retypes `n` and then does `gone`. `b` gets the retype
+   * (which waits for the edit of `y`), then the split, splits `n` into `m`, and only then gets `gone`.
+   */
+  function originalGoneBeforeType(gone: Operation[]): { net: Network; a: Replica; b: Replica } {
+    const { net, a, b } = pair([p("x", "hello"), p("y", "other")]);
+    a.edit([{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n", newBlockType: "paragraph", newBlockAttrs: {} }]);
+    a.edit([{ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "!" }] }]);
+    a.edit([{ type: "set_block", blockId: "n", blockType: "heading", attrs: { level: 1 } }]);
+    a.edit(gone);
+    net.deliver(2);
+    net.deliver(0);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
+    net.deliver(1);
+    expect(blocksOf(b.ydoc).has("n")).toBe(false);
+    net.settle();
+    return { net, a, b };
+  }
+
+  function expectDefaultType({ a, b }: { a: Replica; b: Replica }): void {
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.find((block) => block.id === "m")?.type).toBe("paragraph");
+    expect(schemaProblems(storedDoc(a))).toEqual([]);
+  }
+
+  it("the original is removed: the split-off block gets the default block type", () => {
+    expectDefaultType(originalGoneBeforeType([{ type: "remove_block", blockId: "n" }]));
+  });
+
+  it("the original is merged away: the split-off block gets the default block type", () => {
+    expectDefaultType(originalGoneBeforeType([{ type: "merge_block", blockId: "n", intoBlockId: "x" }]));
+  });
+
+  it("the original's type is not allowed where the split-off block is shown: it gets the default block type", () => {
+    const schema: SchemaSpec = { ...testSchema, blocks: { ...testSchema.blocks, caption: { kind: "text" } } };
+    const { net, a, b } = pair([p("x", "hello"), p("y", "other")], schema);
+    a.edit([{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n", newBlockType: "paragraph", newBlockAttrs: {} }]);
+    a.edit([{ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "!" }] }]);
+    // A peer writes a type the schema does not allow at the top level (not through an editor).
+    a.ydoc.transact(() => blocksOf(a.ydoc).get("n")!.set(field.type, "caption"));
+    net.deliver(2);
+    net.deliver(0);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    expect(storedDoc(a).blocks.find((block) => block.id === "m")?.type).toBe("paragraph");
+  });
+
+  it("the default block type is not allowed where the split-off block is shown: it gets the first text type the parent allows", () => {
+    const schema: SchemaSpec = {
+      ...testSchema,
+      blocks: { ...testSchema.blocks, box: { kind: "container", children: ["line", "line2"] }, line: { kind: "text" }, line2: { kind: "text" } },
+      topLevel: [...testSchema.topLevel, "box"],
+    };
+    const line = (id: string, content = "hello"): Block => ({ id, type: "line", content: [{ text: content }] });
+    const { net, a, b } = pair([{ id: "bx", type: "box", children: [line("x")] }, p("y", "other")], schema);
+    a.edit([{ type: "split_block", blockId: "x", offset: 3, newBlockId: "n", newBlockType: "line", newBlockAttrs: {} }]);
+    a.edit([{ type: "insert_inline", blockId: "y", offset: 0, inlines: [{ text: "!" }] }]);
+    a.edit([{ type: "set_block", blockId: "n", blockType: "line2", attrs: {} }]);
+    a.edit([{ type: "remove_block", blockId: "n" }]);
+    net.deliver(2);
+    net.deliver(0);
+    expect(blocksOf(b.ydoc).get("n")?.has(field.type)).toBe(false);
+    b.edit([{ type: "split_block", blockId: "n", offset: 1, newBlockId: "m" }]);
+    net.deliver(1);
+    expect(blocksOf(b.ydoc).has("n")).toBe(false);
+    net.settle();
+    expectInStep(a, b);
+    expect(storedDoc(b)).toEqual(storedDoc(a));
+    const stored = storedDoc(a);
+    expect(stored.blocks[0]?.children?.find((block) => block.id === "m")?.type).toBe("line");
+    expect(schemaProblems(stored, schema)).toEqual([]);
   });
 });
