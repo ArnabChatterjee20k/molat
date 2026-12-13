@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MolatEditor, MolatSlashMenu } from "../src/index.ts";
 import { EditorElement } from "../src/editor-element.ts";
 import { countedController } from "../../../test-support/typing.ts";
-import { defineBlock, type Actor } from "@molat/engine";
+import { defineBlock } from "@molat/engine";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -45,12 +45,10 @@ describe("properties set before the element is defined", () => {
     expect(activeSubscriptions()).toBe(1);
   });
 
-  it("reach the slash menu's surface and actor", () => {
-    const actor: Actor = { kind: "agent", id: "early" };
-    const menu = defineAfterProps<MolatSlashMenu>(MolatSlashMenu, { surface: "notes", actor });
+  it("reach the slash menu's surface", () => {
+    const menu = defineAfterProps<MolatSlashMenu>(MolatSlashMenu, { surface: "notes" });
     expect(menu.getAttribute("surface")).toBe("notes");
-    expect(menu.actor).toBe(actor);
-    expect(Object.hasOwn(menu, "surface") || Object.hasOwn(menu, "actor")).toBe(false);
+    expect(Object.hasOwn(menu, "surface")).toBe(false);
   });
 
   it("reach the slash menu's blocks: each entry is listed once, after the built-ins", () => {

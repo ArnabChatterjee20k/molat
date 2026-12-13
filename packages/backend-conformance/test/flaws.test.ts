@@ -19,6 +19,8 @@ const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
   ["cursor-skips", "updates", "cursor-never-skips", "following cursors from loadSince lost updates"],
   ["cursor-in-subscribe", "updates", "no-live-cursor", "subscribe passed a cursor with live updates"],
   ["cursor-without-incarnation", "updates", "cursors-checked", "loadSince with a cursor from another document"],
+  ["incarnation-ignored", "updates", "cursors-checked", "loadSince with a cursor from another document, whose position this document has reached"],
+  ["restored-cursor-accepted", "updates", "cursors-checked", "loadSince with a cursor from before a restore, once the restored document has reached its position again"],
   ["beyond-accepted", "updates", "cursors-checked", "loadSince with a cursor beyond the backend's current position"],
   ["cursor-backwards", "updates", "cursor-forward", "its cursor moved backwards"],
   ["cursor-skips-rarely", "updates", "cursor-never-skips", "following cursors from loadSince lost updates"],

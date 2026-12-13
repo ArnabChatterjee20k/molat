@@ -1,4 +1,4 @@
-import type { Attrs, BlockDefinition, BlockMenuInput, EditorController } from "@molat/engine";
+import type { Attrs, BlockDefinition, BlockMenuInput, EditorController, RunOptions } from "@molat/engine";
 
 /** A kind of block someone can turn the current block into, or insert, with the command that does it. */
 export interface BlockChoice {
@@ -118,8 +118,8 @@ export function isCurrent(controller: EditorController, choice: BlockChoice): bo
   return choice.current ? controller.isActive(choice.current.name, choice.current.attrs) : false;
 }
 
-export function choose(controller: EditorController, choice: BlockChoice): void {
-  controller.run(choice.command, choice.args);
+export function choose(controller: EditorController, choice: BlockChoice, options?: RunOptions): void {
+  controller.run(choice.command, choice.args, options);
 }
 
 export function canChoose(controller: EditorController, choice: BlockChoice): boolean {
