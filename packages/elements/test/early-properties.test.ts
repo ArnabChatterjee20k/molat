@@ -2,6 +2,7 @@
 // Frameworks can set properties on a Molat tag before the element is defined (Svelte 5, Vue `.prop`,
 // any app rendering before defineElements() resolves). Those values must still reach the setters.
 import { afterEach, describe, expect, it } from "vitest";
+import "./dom.ts";
 import { MolatEditor, MolatSlashMenu } from "../src/index.ts";
 import { EditorElement } from "../src/editor-element.ts";
 import { countedController } from "../../../test-support/typing.ts";

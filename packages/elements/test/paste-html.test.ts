@@ -1,0 +1,217 @@
+// @vitest-environment happy-dom
+import { createEditor, isTextRun } from "@molat/engine";
+import type { Block, Doc, Editor, Mark } from "@molat/engine";
+import { afterEach, describe, expect, it } from "vitest";
+import { anchoredTable } from "../../engine/test/table-doc.ts";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { toHTML } from "@molat/format";
+import { defaultSchemaSpec, tableGrid } from "@molat/engine";
+import { MolatEditor } from "../src/editor.ts";
+import { readPastedHtml, withoutUnknownNames } from "../src/paste-html.ts";
+
+afterEach(() => {
+  document.body.replaceChildren();
+});
+
+const caretAt = (blockId: string, offset: number) => ({ kind: "text" as const, anchor: { blockId, offset }, head: { blockId, offset } });
+
+/** An editor element over a paragraph "ab" with the caret at its end (or `doc`, caret at `selection`), and the controller it shows. */
+function mount(options: { doc?: Doc; selection?: ReturnType<typeof caretAt>; viewOptions?: MolatEditor["viewOptions"] } = {}): { element: MolatEditor; controller: Editor } {
+  const doc: Doc = options.doc ?? { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "ab" }] }] };
+  const controller = createEditor({ doc, selection: options.selection ?? caretAt("p1", 2) });
+  const element = document.createElement("molat-editor") as MolatEditor;
+  if (options.viewOptions) element.viewOptions = options.viewOptions;
+  element.controller = controller;
+  document.body.append(element);
+  return { element, controller };
+}
+
+function paste(element: Element, data: Record<string, string>): Event {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { getData: (type: string) => data[type] ?? "" } });
+  element.querySelector(".molat-editor-surface")!.dispatchEvent(event);
+  return event;
+}
+
+function textOf(block: Block): string {
+  return (block.content ?? []).map((inline) => (isTextRun(inline) ? inline.text : "￼")).join("");
+}
+
+function marksIn(blocks: readonly Block[]): Mark[] {
+  const out: Mark[] = [];
+  const stack = [...blocks];
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    for (const inline of block.content ?? []) out.push(...(inline.marks ?? []));
+    stack.push(...(block.children ?? []));
+  }
+  return out;
+}
+
+const author = `{"kind":"user","id":"someone"}`;
+const html =
+  `<p>x <strong>bold</strong> <a href="https://example.com/">ok</a> <a href="javascript:alert(1)">bad</a></p>` +
+  `<ul><li>one</li><li>two</li></ul>` +
+  `<p>a <ins data-suggestion="s1" data-author='${author}'>new</ins><del data-suggestion="s1" data-author='${author}'>old</del> c</p>`;
+
+describe("pasting HTML into <molat-editor>", () => {
+  it("inserts the blocks it reads: marks and lists kept, unsafe links and review marks dropped", () => {
+    const { element, controller } = mount();
+    const event = paste(element, { "text/html": html, "text/plain": "plain" });
+    expect(event.defaultPrevented).toBe(true);
+    const blocks = controller.doc.blocks;
+    expect(blocks.map((block) => block.type)).toEqual(["paragraph", "bullet_list", "paragraph"]);
+    expect(textOf(blocks[0]!)).toBe("abx bold ok bad");
+    expect(blocks[1]!.children!.map((item) => textOf(item.children![0]!))).toEqual(["one", "two"]);
+    expect(textOf(blocks[2]!)).toBe("a newold c");
+    const marks = marksIn(blocks);
+    expect(marks.map((mark) => mark.type).sort()).toEqual(["bold", "link"]);
+    expect(marks.find((mark) => mark.type === "link")!.attrs).toMatchObject({ href: "https://example.com/" });
+    expect(JSON.stringify(controller.doc)).not.toContain("javascript:");
+    expect(controller.selection).toMatchObject({ kind: "text", head: { blockId: blocks[2]!.id, offset: 10 } });
+  });
+
+  it("is one undo step", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/html": html, "text/plain": "plain" });
+    expect(controller.run("undo").ok).toBe(true);
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ab"]);
+  });
+
+  it("pastes the plain text when there is no HTML", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/plain": "x\ny" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abx", "y"]);
+  });
+
+  it("pastes the plain text when the HTML reads to nothing", () => {
+    const { element, controller } = mount();
+    paste(element, { "text/html": "<meta charset=utf-8><style>p{}</style>", "text/plain": "x" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abx"]);
+  });
+
+  it("pastes the plain text when the blocks don't fit where the caret is", () => {
+    // The reader hands over a block the schema doesn't have: nothing goes in as blocks, so the text does.
+    const { element, controller } = mount({
+      viewOptions: { readPastedHtml: () => [{ id: "x", type: "no_such_block", content: [] }, { id: "y", type: "paragraph", content: [] }] },
+    });
+    paste(element, { "text/html": "<p>x</p>", "text/plain": "t" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abt"]);
+  });
+
+  it("pastes into a code block as plain text, ignoring the HTML", () => {
+    const doc: Doc = { blocks: [{ id: "c1", type: "code_block", content: [{ text: "ab" }] }] };
+    const { element, controller } = mount({ doc, selection: caretAt("c1", 1) });
+    paste(element, { "text/html": "<p>x <b>y</b></p>", "text/plain": "x  y" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["ax  yb"]);
+    expect(marksIn(controller.doc.blocks)).toEqual([]);
+  });
+
+  it("uses a reader the host sets instead", () => {
+    const { element, controller } = mount({ viewOptions: { readPastedHtml: (source) => [{ id: "z", type: "paragraph", content: [{ text: `read:${source}` }] }] } });
+    paste(element, { "text/html": "<p>x</p>", "text/plain": "t" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abread:<p>x</p>"]);
+  });
+
+  it("falls back to the plain text when the reader throws", () => {
+    const { element, controller } = mount({
+      viewOptions: {
+        readPastedHtml: () => {
+          throw new Error("unreadable");
+        },
+      },
+    });
+    paste(element, { "text/html": "<p>x</p>", "text/plain": "t" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abt"]);
+  });
+});
+
+describe("pasting Molat HTML with names the schema doesn't know", () => {
+  it("pastes the known content: unknown blocks as text, unknown marks, atoms, attrs and extra removed", () => {
+    const written: Doc = {
+      blocks: [
+        { id: "a1", type: "aside", attrs: { tone: "info" }, extra: { rev: 2 }, content: [{ text: "note " }, { type: "spark", attrs: { label: "S" } }, { text: "glow", marks: [{ type: "glow", extra: { k: "v" } }, { type: "bold", extra: { since: 3 } }] }] },
+        { id: "h1", type: "heading", attrs: { level: 2, tone: "loud" }, extra: { pinned: true }, content: [{ text: "T" }] },
+      ],
+    };
+    const { element, controller } = mount();
+    paste(element, { "text/html": toHTML(written), "text/plain": "plain" });
+    const blocks = controller.doc.blocks;
+    expect(blocks.map((block) => block.type)).toEqual(["paragraph", "heading"]);
+    expect(textOf(blocks[0]!)).toBe("abnote glow");
+    expect(blocks[1]!.attrs).toEqual({ level: 2 });
+    expect(JSON.stringify(controller.doc)).not.toMatch(/"type":"(aside|spark|glow)"|extra|pinned|tone/);
+    expect(marksIn(blocks).map((mark) => mark.type)).toEqual(["bold"]);
+  });
+});
+
+describe("pasting an unknown container and a table", () => {
+  const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
+  const callout = (id: string, ...children: Block[]): Block => ({ id, type: "callout", children });
+  const texts = (blocks: readonly Block[]) => blocks.map(textOf);
+
+  it("keeps document order when an unknown container is flattened", () => {
+    const a = paragraph("a", "A");
+    expect(texts(withoutUnknownNames([a, callout("u", paragraph("b", "B")), paragraph("c", "C")], defaultSchemaSpec))).toEqual(["A", "B", "C"]);
+    expect(texts(withoutUnknownNames([callout("u1", paragraph("x", "X")), callout("u2", paragraph("y", "Y"))], defaultSchemaSpec))).toEqual(["X", "Y"]);
+    const nested = callout("u1", callout("u2", paragraph("b", "B")), paragraph("c", "C"), callout("u3", paragraph("d", "D")));
+    expect(texts(withoutUnknownNames([a, nested, paragraph("e", "E")], defaultSchemaSpec))).toEqual(["A", "B", "C", "D", "E"]);
+  });
+
+  it("keeps order inside known containers too", () => {
+    const list: Block = { id: "l", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [callout("u", paragraph("b", "B")), paragraph("c", "C")] }, { id: "i2", type: "list_item", children: [paragraph("d", "D")] }] };
+    const [read] = withoutUnknownNames([list], defaultSchemaSpec);
+    expect(read!.children!.map((item) => texts(item.children!))).toEqual([["B", "C"], ["D"]]);
+  });
+
+  it("pastes Molat HTML with an unknown container between known blocks in order", () => {
+    const written: Doc = { blocks: [paragraph("a", "A"), callout("u", paragraph("b", "B")), paragraph("c", "C")] };
+    const { element, controller } = mount();
+    paste(element, { "text/html": toHTML(written), "text/plain": "plain" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abA", "B", "C"]);
+  });
+
+  it("pastes a table written by toHTML with its cells in their columns", () => {
+    const source = anchoredTable([["a/c2"], ["b", "c"]]);
+    const { element, controller } = mount();
+    paste(element, { "text/html": toHTML({ blocks: [source] }), "text/plain": "plain" });
+    const table = controller.doc.blocks.find((block) => block.type === "table")!;
+    const grid = tableGrid(table);
+    expect(grid.ok && grid.value.problems).toEqual([]);
+    expect(grid.ok && grid.value.isAnchored).toBe(true);
+  });
+});
+
+describe("pasting hostile HTML", () => {
+  /** Runs `work` once to warm up, then times a second run. */
+  function timed<T>(work: () => T): { ms: number; value: T } {
+    work();
+    const start = performance.now();
+    const value = work();
+    return { ms: performance.now() - start, value };
+  }
+
+  const cases: [name: string, html: string][] = [
+    ["nested lists", "<ul><li>".repeat(120) + "x" + "</li></ul>".repeat(120)],
+    ["repeated open tags", "<b>".repeat(80_000) + "x"],
+    ["unclosed comments", "<!--".repeat(60_000)],
+    ["unmatched markup", "<a href=".repeat(20_000) + "<p>".repeat(20_000)],
+    ["very many blocks", "<p>a</p>".repeat(30_000)],
+    ["many items in one list", "<ul>" + "<li>a</li>".repeat(20_000) + "</ul>"],
+  ];
+
+  for (const [name, source] of cases) {
+    it(`reads ${name} (${Math.round(source.length / 1000)} KB) within the time budget, or pastes the plain text`, () => {
+      const { ms, value } = timed(() => readPastedHtml(source));
+      expect(ms).toBeLessThan(timeBudgetMs());
+      expect(value === null || Array.isArray(value)).toBe(true);
+      const warmUp = mount();
+      paste(warmUp.element, { "text/html": source, "text/plain": "t" });
+      const { element, controller } = mount();
+      const start = performance.now();
+      paste(element, { "text/html": source, "text/plain": "t" });
+      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+      expect(controller.doc.blocks.map(textOf)[0]!.startsWith("ab")).toBe(true);
+    });
+  }
+});
