@@ -57,6 +57,8 @@ const commands: [string, Record<string, unknown> | undefined][] = [
   ["deleteBackward", undefined],
   ["deleteForward", undefined],
   ["deleteSelection", undefined],
+  ["insertContent", { blocks: [{ id: "pasted", type: "paragraph", content: [{ text: "x" }] }] }],
+  ["insertTable", undefined],
 ];
 
 describe("a text range across a block of unknown type", () => {
@@ -214,6 +216,10 @@ describe("no command over a text range removes or changes an unknown block or un
         return { id: `a${n}`, type: "paragraph", content: [{ text: "ab" }, { type: "poll_v9", attrs: { n } }, { text: "cd" }, { type: "poll_v9", attrs: { n: n + 100 } }] };
       case 9:
         return { id: `qq${n}`, type: "blockquote", children: [p(`qx${n}`, "alpha"), { id: `ay${n}`, type: "paragraph", content: [{ type: "poll_v9", attrs: { n } }, { text: "beta" }] }, p(`qz${n}`, "gamma")] };
+      case 10:
+        return table(`t${n}`, [{ id: `ta${n}`, type: "paragraph", content: [{ text: "cell" }, { type: "poll_v9", attrs: { n } }, { text: "text" }] }]);
+      case 11:
+        return { id: `l${n}`, type: "bullet_list", children: [{ id: `i${n}`, type: "list_item", children: [{ id: `la${n}`, type: "paragraph", content: [{ type: "poll_v9", attrs: { n } }, { text: "item" }] }] }, { id: `j${n}`, type: "list_item", children: [p(`lb${n}`, "next")] }] };
       default:
         return { id: `o${n}`, type: "panel_v9", children: [{ id: `i${n}`, type: "blockquote", children: [p(`ip${n}`, "deep")] }] };
     }
@@ -253,7 +259,7 @@ describe("no command over a text range removes or changes an unknown block or un
 
   it("keeps every unknown block exactly, whatever the range and command", () => {
     fc.assert(
-      fc.property(fc.array(fc.integer({ min: 0, max: 9 }), { minLength: 1, maxLength: 6 }), fc.nat(), fc.nat(), fc.nat(), fc.nat(), fc.nat(), (kinds, a, b, x, y, c) => {
+      fc.property(fc.array(fc.integer({ min: 0, max: 11 }), { minLength: 1, maxLength: 6 }), fc.nat(), fc.nat(), fc.nat(), fc.nat(), fc.nat(), (kinds, a, b, x, y, c) => {
         const doc = { blocks: kinds.map((kind, n) => shape(kind, n)) };
         const texts = editableTexts(doc.blocks);
         if (texts.length === 0) return;
@@ -276,7 +282,18 @@ describe("no command over a text range removes or changes an unknown block or un
           });
         const result = editor.run(name, args);
         expect(outermostUnknown(editor.doc.blocks)).toEqual(before);
-        if (!isExactAtom) expect(unknownAtoms(editor.doc.blocks)).toEqual(atomsBefore);
+        const atomsAfter = unknownAtoms(editor.doc.blocks);
+        if (!isExactAtom) expect(atomsAfter).toEqual(atomsBefore);
+        else if (result.ok) {
+          // Exactly one atom went, and the others stayed in order.
+          expect(atomsAfter.length).toBe(atomsBefore.length - 1);
+          let next = 0;
+          for (const atom of atomsAfter) {
+            while (next < atomsBefore.length && JSON.stringify(atomsBefore[next]) !== JSON.stringify(atom)) next++;
+            expect(next).toBeLessThan(atomsBefore.length);
+            next++;
+          }
+        }
         expect(tableProblems(editor.doc.blocks)).toEqual([]);
         if (result.ok && JSON.stringify(editor.doc) !== JSON.stringify(doc)) {
           expect(editor.run("undo").ok).toBe(true);

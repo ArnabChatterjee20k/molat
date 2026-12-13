@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createEditor } from "../src/index.ts";
 import type { Block, Inline, Result, Selection } from "../src/index.ts";
 
@@ -25,6 +26,8 @@ const commands: [string, Record<string, unknown> | undefined][] = [
   ["deleteBackward", undefined],
   ["deleteForward", undefined],
   ["deleteSelection", undefined],
+  ["insertContent", { blocks: [{ id: "pasted", type: "paragraph", content: [{ text: "x" }] }] }],
+  ["insertTable", undefined],
 ];
 
 const atomsOf = (blocks: readonly Block[]): Inline[] => blocks.flatMap((b) => [...(b.content ?? []).filter((i) => !("text" in i) && i.type === "poll_v9"), ...atomsOf(b.children ?? [])]);
@@ -176,5 +179,47 @@ describe("a text range over unknown atoms across blocks", () => {
     const editor = createEditor({ doc: { blocks: [block("p1", [{ text: "one" }]), block("m", [{ text: "mid" }]), block("p2", [{ text: "two" }])] }, selection: range(point("p1", 1), point("p2", 1)) });
     expect(outcome(editor.run("deleteSelection"))).toBe("ok");
     expect(editor.doc.blocks).toEqual([block("p1", [{ text: "owo" }])]);
+  });
+});
+
+describe("a text range over many unknown atoms", () => {
+  const COUNT = 20_000;
+  const heavy = (): Block => {
+    const content: Inline[] = [];
+    for (let i = 0; i < COUNT; i++) content.push({ text: "ab", marks: [{ type: "bold" }] }, poll(i));
+    content.push({ text: "end" });
+    return block("p1", content);
+  };
+  const run = () => {
+    const editor = createEditor({ doc: { blocks: [heavy()] }, selection: range(point("p1", 0), point("p1", COUNT * 3 + 3)) });
+    const started = performance.now();
+    const result = editor.run("insertText", { text: "x" });
+    return { editor, result, elapsed: performance.now() - started };
+  };
+
+  it("typing over all of them stays within the time budget, keeps every atom, and one undo restores", () => {
+    run(); // warm-up
+    const { editor, result, elapsed } = run();
+    expect(outcome(result)).toBe("ok");
+    expect(elapsed).toBeLessThan(timeBudgetMs());
+    const content = editor.doc.blocks[0]!.content!;
+    expect(content[0]).toEqual({ text: "x" });
+    expect(content.slice(1)).toEqual(Array.from({ length: COUNT }, (_, i) => poll(i)));
+    expect(outcome(editor.run("undo"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks: [heavy()] });
+    expect(outcome(editor.run("redo"))).toBe("ok");
+    expect(editor.doc.blocks[0]!.content!.length).toBe(COUNT + 1);
+  });
+
+  it("undo and redo restore marks on the remaining text and the attrs of the atoms", () => {
+    const original = block("p1", [{ text: "ab", marks: [{ type: "bold" }] }, { type: "poll_v9", attrs: { q: 1 }, marks: [{ type: "italic" }], extra: { v: 2 } }, { text: "cd", marks: [{ type: "italic" }] }, { text: "ef" }]);
+    const editor = createEditor({ doc: { blocks: [original] }, selection: range(point("p1", 1), point("p1", 5)) });
+    expect(outcome(editor.run("deleteSelection"))).toBe("ok");
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "a", marks: [{ type: "bold" }] }, { type: "poll_v9", attrs: { q: 1 }, marks: [{ type: "italic" }], extra: { v: 2 } }, { text: "f" }]);
+    const after = structuredClone(editor.doc);
+    expect(outcome(editor.run("undo"))).toBe("ok");
+    expect(editor.doc).toEqual({ blocks: [original] });
+    expect(outcome(editor.run("redo"))).toBe("ok");
+    expect(editor.doc).toEqual(after);
   });
 });
