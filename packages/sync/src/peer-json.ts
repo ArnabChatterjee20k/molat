@@ -151,6 +151,7 @@ export interface PeerUpdateCheck {
  *   Yjs would park such structs and later merge them with whatever fills the gap, so what was
  *   checked here is not what ends up in the document. A refused sender resyncs (sync step 1 and 2)
  *   and sends again;
+ * - a delete range of length zero (Yjs throws while applying it, and never writes one);
  * - with `doc`, a delete range that ends above both the document's state for that client and the
  *   end of that client's block in the update: Yjs would keep it as a pending delete set that never
  *   clears, is re-read on every later update, is copied into every state encoding, and deletes
@@ -171,6 +172,7 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   }
   const byClient = structsByClient(structs);
   if (byClient === undefined) return false;
+  if (hasEmptyDeleteRange(deletes)) return false;
   if (check.doc !== undefined && !(isFullyIntegrable(structs, byClient, check.doc) && deletesKnownClocks(deletes, byClient, check.doc))) return false;
   const isUnderRoot = rootPlacement(byClient, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
@@ -231,10 +233,19 @@ function dependenciesOf(struct: Struct): Y.ID[] {
 }
 
 /**
+ * Whether the update has a delete range of length zero. Yjs throws while applying one (after its
+ * listeners have run) and never writes one, so it needs no document to refuse. Linear in the
+ * number of ranges.
+ */
+function hasEmptyDeleteRange(deletes: ReturnType<typeof Y.decodeUpdate>["ds"]): boolean {
+  for (const ranges of deletes.clients.values()) for (const range of ranges) if (range.len === 0) return true;
+  return false;
+}
+
+/**
  * Whether every delete range of the update is for clocks that exist once the update is applied:
  * at or below the larger of the document's state for that client and the end of that client's
- * block in the update. A range of length zero is refused too: Yjs throws while applying it, and
- * never writes one. Linear in the number of ranges.
+ * block in the update. Linear in the number of ranges.
  */
 function deletesKnownClocks(
   deletes: ReturnType<typeof Y.decodeUpdate>["ds"],
@@ -245,7 +256,7 @@ function deletesKnownClocks(
     const list = byClient.get(client);
     const last = list?.[list.length - 1];
     const known = Math.max(Y.getState(doc.store, client), last === undefined ? 0 : last.id.clock + last.length);
-    for (const range of ranges) if (range.len === 0 || range.clock + range.len > known) return false;
+    for (const range of ranges) if (range.clock + range.len > known) return false;
   }
   return true;
 }
