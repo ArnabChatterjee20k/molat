@@ -237,6 +237,16 @@ describe("accepting and rejecting block suggestions", () => {
     expect(editor.doc).toEqual(suggested);
   });
 
+  it("splitting a block again, before an earlier split of it, still rejects back to the original order", () => {
+    const editor = editorOn("<p>abcd</p>");
+    const original = editor.doc;
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: "b1", offset: 3, newBlockId: "n1" }], actor: user }));
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: "b1", offset: 1, newBlockId: "n2" }], actor: user }));
+    expect(outline(editor.doc)).toEqual(["a", "bc", "d"]);
+    expect(findBlockSuggestions(editor.doc).map(({ blockId, from }) => ({ blockId, from }))).toEqual([{ blockId: "n2", from: "b1" }, { blockId: "n1", from: "n2" }]);
+    expect(resolveAll(editor.doc, false)).toEqual(original);
+  });
+
   it("a split whose origin is gone only loses its marker on reject", () => {
     const editor = editorOn("<p>ab|cd</p><p>ef</p>");
     expectOk(editor.run("splitBlock"));

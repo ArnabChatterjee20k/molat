@@ -179,23 +179,30 @@ function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { t
   }
   const result = plain(d, split);
   if (!result.ok) return result;
+  // Splits made off this block before now follow its tail, which the new block holds.
+  const repointed = repointSplits(d, target.id, op.newBlockId);
+  if (!repointed.ok) return repointed;
   // Inside an own new container the new block is new already; next to an own new block it is part of it.
   if (inserted && inserted.id !== target.id) return ok();
   const suggestion = inserted ? inserted.suggestion! : blockSuggestionOf(mode, "split", { from: target.id });
   return plain(d, { type: "set_block", blockId: op.newBlockId, suggestion });
 }
 
-/** A join made for real: split suggestions that point at the joined block now point at the block it joined. */
-function joinForReal(d: Draft, op: Extract<Operation, { type: "merge_block" }>): Result {
-  const result = plain(d, op);
-  if (!result.ok) return result;
+/** Points every split suggestion made off `from` at `to` instead. */
+function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
   for (const found of findBlockSuggestions(d.run.view.doc)) {
-    if (found.kind !== "split" || found.from !== op.blockId) continue;
+    if (found.kind !== "split" || found.from !== from || found.blockId === to) continue;
     const { blockId, ...suggestion } = found;
-    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...suggestion, from: op.intoBlockId } });
+    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...suggestion, from: to } });
     if (!moved.ok) return moved;
   }
   return ok();
+}
+
+/** A join made for real: split suggestions that point at the joined block now point at the block it joined. */
+function joinForReal(d: Draft, op: Extract<Operation, { type: "merge_block" }>): Result {
+  const result = plain(d, op);
+  return result.ok ? repointSplits(d, op.blockId, op.intoBlockId) : result;
 }
 
 function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "merge_block" }>): Result {
