@@ -22,6 +22,7 @@ import {
 } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
+import { focusText } from "./shown-views.ts";
 
 const containerIcons: Record<string, string> = {
   bullet_list: icons.bulletList,
@@ -119,7 +120,7 @@ export class MolatToolbar extends EditorElement {
       // As with toggles, the select ignores a value written while its event dispatches.
       queueMicrotask(() => {
         choose(controller, choice);
-        if (source !== "keyboard") controller.focus();
+        if (source !== "keyboard") focusText(controller);
       });
     });
   }

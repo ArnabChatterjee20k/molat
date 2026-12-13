@@ -4,3 +4,4 @@ export type { DocumentStore, StoredDocument } from "./document-store.ts";
 export { createPersistentStore, migrate, snapshotKey } from "./persistent-store.ts";
 export { closeCode, messageType, Room, type Peer, type RoomOptions } from "./room.ts";
 export { createCollabServer, documentIdPattern, subprotocol, type CollabServer, type CollabServerOptions, type ConnectionFilter } from "./server.ts";
+export { defaultLimits, TokenBucket, type Rate } from "./limits.ts";

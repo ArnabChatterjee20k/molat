@@ -115,8 +115,13 @@ export function findAttrsProblem(attrs: Readonly<Record<string, unknown>>): Attr
  */
 export const MAX_NESTING = 1 + 2 * MAX_BLOCK_DEPTH + 5 + MAX_ATTR_NESTING;
 
-/** Whether a value nests objects and arrays deeper than `limit` (default MAX_NESTING). Iterative, linear in the value's size. */
-export function isTooDeep(value: unknown, limit: number = MAX_NESTING): boolean {
+/**
+ * What makes a value unfit to read: objects and arrays nested deeper than `limit` (default
+ * MAX_NESTING), or a list with a hole, which neither JSON nor any valid document or operation has.
+ * Iterative, and linear in what is present: a list is read only up to its first hole, so a list
+ * with a huge length and few items costs no more than its items.
+ */
+export function nestingProblem(value: unknown, limit: number = MAX_NESTING): "too_deep" | "hole" | null {
   const stack: [unknown, number][] = [[value, 1]];
   // An object reached again (only possible for in-process callers: JSON has no shared
   // references) is walked again only when reached deeper, so each is walked at most
@@ -125,13 +130,21 @@ export function isTooDeep(value: unknown, limit: number = MAX_NESTING): boolean 
   while (stack.length > 0) {
     const [item, depth] = stack.pop()!;
     if (item === null || typeof item !== "object" || (deepest.get(item) ?? 0) >= depth) continue;
-    if (depth > limit) return true;
+    if (depth > limit) return "too_deep";
     deepest.set(item, depth);
-    for (const child of Array.isArray(item) ? item : Object.values(item)) {
+    if (Array.isArray(item)) {
+      for (let i = 0; i < item.length; i++) {
+        if (!(i in item)) return "hole";
+        const child: unknown = item[i];
+        if (child !== null && typeof child === "object") stack.push([child, depth + 1]);
+      }
+      continue;
+    }
+    for (const child of Object.values(item)) {
       if (child !== null && typeof child === "object") stack.push([child, depth + 1]);
     }
   }
-  return false;
+  return null;
 }
 
 /** The value of a record's own property: names that come from input never resolve to built-ins such as "constructor". */

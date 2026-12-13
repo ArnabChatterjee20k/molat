@@ -21,7 +21,8 @@ function pane(page: Page, id: PaneId) {
             return undefined;
           };
           const end = (find(editor.doc.blocks)?.content ?? []).reduce((length, inline) => length + ("text" in inline ? inline.text.length : 1), 0);
-          editor.focus();
+          // The pane's own editor is headless: its <molat-editor> focuses the text box.
+          (document.getElementById(`pane-${id}`) as HTMLElement & { view: { focus(): void } }).view.focus();
           editor.apply({
             ops: [],
             actor: editor.actor,

@@ -6,6 +6,7 @@ import { choose, containerChoices } from "./block-choices.ts";
 import { findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
+import { focusText } from "./shown-views.ts";
 
 export interface Hint {
   readonly label: string;
@@ -121,10 +122,9 @@ export function connectControls(
       // ui-sdk drops writes to `pressed` made while its change event is dispatching,
       // so the command (and the editor's update of the toggle) runs once it's done.
       queueMicrotask(() => {
-        // A pointer press gives the text focus back first, so the change is announced from there.
-        if (source !== "keyboard") editor.focus();
         if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
         else choose(editor, container!);
+        if (source !== "keyboard") focusText(editor);
       });
     },
     { capture: true, signal },
@@ -141,10 +141,9 @@ export function connectControls(
         findLinkPopover(host)?.edit();
         return;
       }
-      // A click with detail 0 came from Enter or Space: keep focus in the toolbar. A pointer click gives
-      // the text focus back first, so an undo or redo is announced from there.
-      if ((event as MouseEvent).detail !== 0) editor.focus();
       if (action) editor.run(action);
+      // A click with detail 0 came from Enter or Space: keep focus in the toolbar.
+      if ((event as MouseEvent).detail !== 0) focusText(editor);
     },
     { signal },
   );

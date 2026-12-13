@@ -1,8 +1,9 @@
 import { isTextRun } from "@molat/engine";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark } from "@molat/engine";
 import { writeIdComment } from "../ids.ts";
-import { hasAttrs, markKey, normalizeInlines, sameMarkSet, stableJson } from "../inline.ts";
-import { dataAttrs, escapeHtmlAttr, markHtml } from "../tags.ts";
+import { hasAttrs, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
+import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
+import { blockTypeToken } from "./block-comment.ts";
 import { readInlineMarkdown } from "./read.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withSafeUrls } from "../url.ts";
@@ -85,7 +86,8 @@ class MarkdownWriter {
     switch (block.type) {
       case "paragraph": {
         if (!block.content!.length) return [joinSpace("<p></p>", id)];
-        return appendToLast(writeInline(block.content!, "block").split("\n"), id);
+        const lines = writeInline(block.content!, "block").split("\n");
+        return id ? appendToLast(lines, id) : asParagraph(lines);
       }
       case "heading": {
         const text = writeInline(block.content!, "heading").replace(/#$/, "\\#");
@@ -155,26 +157,31 @@ class MarkdownWriter {
     return [line(rows[0]!), line(rows[0]!.map(() => "---")), ...rows.slice(1).map(line)];
   }
 
-  /** The comment-delimited syntax for blocks Markdown cannot express. */
+  /**
+   * The comment-delimited syntax for blocks Markdown cannot express: `text` marks a text block (so a
+   * reader without the type knows its shape), then the id path, the attrs and `extra:` as JSON.
+   */
   private fallback(block: Block, path: readonly BlockId[]): string[] {
     const ids = this.idComment(path).replace(/^<!-- (b:\S+) -->$/, " $1");
-    const json = hasAttrs(block.attrs) ? ` ${JSON.stringify(block.attrs).replace(/>/g, "\\u003e")}` : "";
-    const head = `<!-- block:${block.type}${ids}${json}`;
+    const json = (value: Attrs): string => JSON.stringify(value).replace(/>/g, "\\u003e");
+    const type = blockTypeToken(block.type);
+    const head = `<!-- block:${type}${block.content ? " text" : ""}${ids}${hasAttrs(block.attrs) ? ` ${json(block.attrs)}` : ""}${hasAttrs(block.extra) ? ` extra:${json(block.extra)}` : ""}`;
+    const close = `<!-- /block:${type} -->`;
     if (block.children) {
       const body = this.blocks(block.children, null, []);
-      return [`${head} -->`, ...body, ...(body.length ? [""] : []), `<!-- /block:${block.type} -->`];
+      return [`${head} -->`, ...body, ...(body.length ? [""] : []), close];
     }
     if (block.content) {
       // Plain multi-line text (code, math) goes in a fence, which keeps its newlines exactly.
-      const isPlainText = block.content.every((inline) => isTextRun(inline) && !inline.marks?.length);
+      const isPlainText = block.content.every((inline) => isTextRun(inline) && !inline.marks?.length && !hasAttrs(inline.extra));
       const text = isPlainText ? block.content.map((inline) => (inline as { text: string }).text).join("") : "";
       if (text.includes("\n")) {
         const longestRun = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
         const fence = "`".repeat(Math.max(3, longestRun + 1));
-        return [`${head} -->`, fence, ...text.split("\n"), fence, `<!-- /block:${block.type} -->`];
+        return [`${head} -->`, fence, ...text.split("\n"), fence, close];
       }
-      const body = block.content.length ? writeInline(block.content, "block").split("\n") : [];
-      return [`${head} -->`, ...body, `<!-- /block:${block.type} -->`];
+      const body = block.content.length ? asParagraph(writeInline(block.content, "block").split("\n")) : [];
+      return [`${head} -->`, ...body, close];
     }
     return [`${head} /-->`];
   }
@@ -189,7 +196,7 @@ function listKind(block: Block): ListKind | undefined {
 /** Whether Markdown can express this block exactly, in this parent. */
 function isNative(block: Block, parentType: string | null): boolean {
   const allowed = own(nativeAttrs, block.type);
-  if (!allowed || Object.keys(block.attrs ?? {}).some((key) => !allowed.includes(key))) return false;
+  if (!allowed || hasAttrs(block.extra) || Object.keys(block.attrs ?? {}).some((key) => !allowed.includes(key))) return false;
   const itemOf = Object.entries(listItemType).filter(([, item]) => item === block.type).map(([list]) => list);
   if (itemOf.length && !itemOf.includes(parentType ?? "")) return false;
   if ((block.type === "table_row" || block.type === "table_header" || block.type === "table_cell") && parentType !== "table") return false;
@@ -202,7 +209,7 @@ function isNative(block: Block, parentType: string | null): boolean {
     case "code_block":
       return (
         Array.isArray(block.content) &&
-        block.content.every((inline) => isTextRun(inline) && !inline.marks?.length) &&
+        block.content.every((inline) => isTextRun(inline) && !inline.marks?.length && !hasAttrs(inline.extra)) &&
         (attrs.language === undefined || attrs.language === null || (typeof attrs.language === "string" && /^[^\s`]+$/.test(attrs.language)))
       );
     case "horizontal_rule":
@@ -216,7 +223,7 @@ function isNative(block: Block, parentType: string | null): boolean {
     case "task_list":
       return (
         hasChildren(block) &&
-        block.children!.every((item) => item.type === own(listItemType, block.type)) &&
+        block.children!.every((item) => item.type === own(listItemType, block.type) && isNative(item, block.type)) &&
         (block.type !== "ordered_list" || attrs.start === undefined || (Number.isInteger(attrs.start) && (attrs.start as number) >= 0 && (attrs.start as number) < 1e9)) &&
         (block.type !== "task_list" || block.children!.every((item) => item.children?.[0]?.type === "paragraph" && isNative(item.children[0], item.type)))
       );
@@ -242,14 +249,22 @@ function isGfmTable(table: Block): boolean {
   const width = rows[0]!.children?.length ?? 0;
   if (width === 0) return false;
   return rows.every((row, r) => {
-    if (row.type !== "table_row" || hasAttrs(row.attrs) || row.content || row.children?.length !== width) return false;
+    if (row.type !== "table_row" || hasAttrs(row.attrs) || hasAttrs(row.extra) || row.content || row.children?.length !== width) return false;
     return row.children.every((cell) => {
-      if (cell.type !== (r === 0 ? "table_header" : "table_cell") || hasAttrs(cell.attrs)) return false;
+      if (cell.type !== (r === 0 ? "table_header" : "table_cell") || hasAttrs(cell.attrs) || hasAttrs(cell.extra)) return false;
       if (cell.content) return !cell.children;
       const paragraph = cell.children?.[0];
-      return cell.children?.length === 1 && paragraph!.type === "paragraph" && !hasAttrs(paragraph!.attrs) && Array.isArray(paragraph!.content) && !paragraph!.children;
+      return cell.children?.length === 1 && paragraph!.type === "paragraph" && !hasAttrs(paragraph!.attrs) && !hasAttrs(paragraph!.extra) && Array.isArray(paragraph!.content) && !paragraph!.children;
     });
   });
+}
+
+/**
+ * A paragraph's lines, made sure to read as one: a line holding only a tag (a lone `<br>`) would
+ * start an HTML block instead, so an empty comment goes after it.
+ */
+function asParagraph(lines: string[]): string[] {
+  return /^<[^<>]*>$/.test(lines[0]!) ? [`${lines[0]}<!-- -->`, ...lines.slice(1)] : lines;
 }
 
 function joinSpace(text: string, id: string): string {
@@ -297,13 +312,13 @@ function escapeReferences(text: string): string {
 
 /** How a mark is written: Markdown delimiters, or an HTML tag. Code is handled separately. */
 function markSyntax(m: Mark, emphasisAsHtml: boolean, linkOpen: boolean): { open: string; close: string; isDelimiter: boolean } {
-  const plain = !hasAttrs(m.attrs);
+  const plain = !hasAttrs(m.attrs) && !hasAttrs(m.extra);
   if (!emphasisAsHtml && plain) {
     if (m.type === "bold") return { open: "**", close: "**", isDelimiter: true };
     if (m.type === "italic") return { open: "*", close: "*", isDelimiter: true };
     if (m.type === "strike") return { open: "~~", close: "~~", isDelimiter: true };
   }
-  if (m.type === "link" && !linkOpen && m.attrs) {
+  if (m.type === "link" && !linkOpen && m.attrs && !hasAttrs(m.extra)) {
     const { href, title, ...rest } = m.attrs;
     const isOneLine = (value: unknown): boolean => typeof value === "string" && !/[\n\r]/.test(value);
     if (isOneLine(href) && !hasAttrs(rest) && (title === undefined || (isOneLine(title) && title !== ""))) {
@@ -353,7 +368,7 @@ function sameInlines(a: readonly Inline[], b: readonly Inline[]): boolean {
     left.length === right.length &&
     left.every((inline, i) => {
       const other = right[i]!;
-      if (!sameMarkSet(inline.marks, other.marks)) return false;
+      if (!sameMarkSet(inline.marks, other.marks) || !sameExtra(inline.extra, other.extra)) return false;
       if (isTextRun(inline) || isTextRun(other)) return isTextRun(inline) && isTextRun(other) && inline.text === other.text;
       return inline.type === other.type && stableJson(inline.attrs ?? {}) === stableJson(other.attrs ?? {});
     })
@@ -391,22 +406,24 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
       out += syntax.open;
       stack.push({ key: markKey(m), isLink: syntax.open === "[", close: syntax.close });
     }
-    const isCode = inline.marks?.some((m) => m.type === "code" && !hasAttrs(m.attrs)) ?? false;
-    const codeWithAttrs = inline.marks?.find((m) => m.type === "code" && hasAttrs(m.attrs));
+    const isCode = inline.marks?.some((m) => m.type === "code" && !hasAttrs(m.attrs) && !hasAttrs(m.extra)) ?? false;
+    const codeWithAttrs = inline.marks?.find((m) => m.type === "code" && (hasAttrs(m.attrs) || hasAttrs(m.extra)));
     let piece: string;
     if (isTextRun(inline)) {
       const atLineStart = out === "" || out.endsWith("\n");
-      piece = isCode ? writeCodeSpan(inline.text, isCell) : escapeText(inline.text, atLineStart, isCell, escapesEveryUnderscore);
+      piece = isCode ? writeCodeSpan(inline.text, isCell) : escapeText(inline.text, atLineStart && !hasAttrs(inline.extra), isCell, escapesEveryUnderscore);
     } else {
       const isLast = i === inlines.length - 1;
-      if (inline.type === "hard_break" && !hasAttrs(inline.attrs)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
-      else piece = writeAtom(inline.type, inline.attrs, escapesEveryUnderscore);
+      if (inline.type === "hard_break" && !hasAttrs(inline.attrs) && !hasAttrs(inline.extra)) piece = context !== "block" || isLast || isCode ? "<br>" : "\\\n";
+      else piece = writeAtom(inline.type, inline.attrs, inline.extra, escapesEveryUnderscore);
       if (isCode) piece = `<code>${piece}</code>`;
     }
     if (codeWithAttrs) {
       const html = markHtml(codeWithAttrs);
       piece = `${html.open}${isTextRun(inline) ? escapeText(inline.text, false, isCell, escapesEveryUnderscore) : piece}${html.close}`;
     }
+    // A run's extra goes on a span inside its marks.
+    if (isTextRun(inline) && hasAttrs(inline.extra)) piece = `${runExtraHtml(inline.extra).open}${piece}${runExtraHtml(inline.extra).close}`;
     out += piece;
   });
   while (stack.length) out += stack.pop()!.close;
@@ -417,9 +434,9 @@ function writeInlineWith(inlines: readonly Inline[], context: InlineContext, emp
  * An atom as `<span data-atom>`. The label inside is parsed as Markdown, so it is escaped as
  * Markdown text: a backtick in it must not open a code span across `</span>`.
  */
-function writeAtom(type: string, attrs: Attrs | undefined, escapesEveryUnderscore: boolean): string {
+function writeAtom(type: string, attrs: Attrs | undefined, extra: Attrs | undefined, escapesEveryUnderscore: boolean): string {
   const label = typeof attrs?.label === "string" ? escapeText(attrs.label.replace(/\n/g, " "), false, true, escapesEveryUnderscore) : "";
-  return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}>${label}</span>`;
+  return `<span data-atom="${escapeHtmlAttr(type)}"${dataAttrs(attrs)}${dataExtra(extra)}>${label}</span>`;
 }
 
 /** Markdown drops spaces at the start and end of a line; writes those as `&#32;`/`&#9;`. */

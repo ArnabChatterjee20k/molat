@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
 import { createTokenAuthorizer, signToken, type Access, type Authorization, type Authorize } from "../src/auth.ts";
-import { closeCode } from "../src/room.ts";
+import { closeCode, messageType } from "../src/room.ts";
+import { defaultLimits } from "../src/limits.ts";
 import { createCollabServer, onExpiry, type CollabServer, type CollabServerOptions } from "../src/server.ts";
 import { defaultUnfurlLimits } from "../src/unfurl.ts";
 import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
@@ -17,6 +21,8 @@ async function start(store = createMemoryStore(), maxMessageBytes = 64 * 1024, e
     maxMessageBytes,
     flushIntervalMs: 5,
     compactAfterUpdates: 1000,
+    // Close documents as soon as their last client leaves, so tests can check what was saved.
+    roomIdleMs: 0,
     ...extra,
   });
   servers.push(server);
@@ -159,9 +165,106 @@ describe("createCollabServer", () => {
     await bob.close();
   });
 
+  it("restores a document to a restore point over REST: every client converges on it, and the restore is audited", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const { base } = await start(store, 64 * 1024, { adminToken });
+    // A restore point holding "Hello", made before anyone edits further.
+    const earlier = new Y.Doc();
+    earlier.getText("body").insert(0, "Hello");
+    await store.appendUpdate("doc-1", Y.encodeStateAsUpdate(earlier));
+    await store.compact("doc-1", Y.encodeStateAsUpdate(earlier), null);
+    const alice = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1")}`]);
+    const bob = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "bob")}`]);
+    await Promise.all([alice.synced, bob.synced]);
+    alice.doc.getText("body").delete(0, 2);
+    alice.doc.getText("body").insert(3, " and more");
+    await waitFor(() => bob.doc.getText("body").toString() === "llo and more");
+
+    const call = (path: string, method: string, body?: string, authorization = `Bearer ${adminToken}`) =>
+      fetch(`http://${base}/admin/documents/doc-1/${path}`, { method, headers: { authorization }, ...(body === undefined ? {} : { body }) });
+    expect((await call("restore-points", "GET", undefined, "Bearer wrong")).status).toBe(401);
+    expect((await call("restore-points", "POST", "{}")).status).toBe(405);
+    const listed = await call("restore-points", "GET");
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toEqual({ restorePoints: [{ version: 1, createdAt: expect.any(String) }] });
+    expect((await call("restore", "POST", "not json")).status).toBe(400);
+    expect((await call("restore", "POST", '{"version": 1, "extra": true}')).status).toBe(400);
+    expect((await call("restore", "POST", '{"version": 2}')).status).toBe(404);
+    expect((await call("restore", "POST", JSON.stringify({ version: 1, requestedBy: "x".repeat(10_000) }))).status).toBe(413);
+
+    const restored = await call("restore", "POST", '{"version": 1, "requestedBy": "ops"}');
+    expect(restored.status).toBe(200);
+    expect(await restored.json()).toEqual({ version: 1 });
+    await waitFor(() => alice.doc.getText("body").toString() === "Hello" && bob.doc.getText("body").toString() === "Hello");
+    expect(store.audit).toEqual([{ documentId: "doc-1", version: 1, requestedBy: "ops" }]);
+    // Stored: a client that joins later loads the restored text.
+    await Promise.all([alice.close(), bob.close()]);
+    const carol = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "carol")}`]);
+    await carol.synced;
+    expect(carol.doc.getText("body").toString()).toBe("Hello");
+    await carol.close();
+  });
+
+  it("loads nothing when shutdown starts while a restore reads its restore point", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "v1");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), null);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let reading!: () => void;
+    const isReading = new Promise<void>((resolve) => (reading = resolve));
+    const loads: string[] = [];
+    const slow = {
+      ...store,
+      load: (documentId: string) => (loads.push(documentId), store.load(documentId)),
+      loadRestorePoint: async (documentId: string, version: number) => (reading(), await released, store.loadRestorePoint!(documentId, version)),
+    };
+    const { base, server } = await start(slow, 64 * 1024, { adminToken });
+    const answer = fetch(`http://${base}/admin/documents/doc-1/restore`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}` },
+      body: '{"version": 1}',
+    });
+    await isReading;
+    const closed = server.close();
+    release();
+    // Shutdown drops open HTTP connections, so the caller sees 503 or a reset; either way nothing is restored.
+    expect(await answer.then((response) => String(response.status), () => "reset")).toMatch(/^(503|reset)$/);
+    await closed;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(loads).toEqual([]);
+  });
+
+  it("restores a document no one has open", async () => {
+    const adminToken = "admin-token-admin-token-admin-token";
+    const store = createMemoryStore();
+    const { base } = await start(store, 64 * 1024, { adminToken });
+    const doc = new Y.Doc();
+    doc.getText("body").insert(0, "v1");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), null);
+    doc.getText("body").insert(2, " and v2");
+    await store.compact("doc-1", Y.encodeStateAsUpdate(doc), 1);
+    const restored = await fetch(`http://${base}/admin/documents/doc-1/restore`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${adminToken}` },
+      body: '{"version": 1}',
+    });
+    expect(restored.status).toBe(200);
+    expect(store.audit).toEqual([{ documentId: "doc-1", version: 1, requestedBy: null }]);
+    const reader = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "carol")}`]);
+    await reader.synced;
+    expect(reader.doc.getText("body").toString()).toBe("v1");
+    await reader.close();
+  });
+
   it("hides the admin endpoint when no admin token is set", async () => {
     const { base } = await start();
     expect((await fetch(`http://${base}/admin/reauthorize`, { method: "POST", body: "{}" })).status).toBe(404);
+    expect((await fetch(`http://${base}/admin/documents/doc-1/restore-points`)).status).toBe(404);
+    expect((await fetch(`http://${base}/admin/documents/doc-1/restore`, { method: "POST", body: '{"version": 1}' })).status).toBe(404);
   });
 
   it("keeps a connection open when re-authorization fails, and counts the failure", async () => {
@@ -363,6 +466,310 @@ describe("createCollabServer", () => {
     await client.synced;
     client.doc.getText("body").insert(0, "x".repeat(10_000));
     expect((await client.closed).code).toBe(1009);
+  });
+
+  it("closes a connection that sends messages faster than its rate limit with 4429, and counts it", async () => {
+    const { base } = await start(createMemoryStore(), 64 * 1024, { messageRate: { perSecond: 1, burst: 10 } });
+    const client = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    await client.synced;
+    for (let i = 0; i < 30; i++) client.doc.getText("body").insert(0, "x");
+    expect(await client.closed).toEqual({ code: closeCode.rateLimited, reason: "too many messages" });
+    expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="messages"} 1');
+  });
+
+  it("closes a connection that sends more bytes than its rate limit with 4429", async () => {
+    const { base } = await start(createMemoryStore(), 8 * 1024, { byteRate: { perSecond: 1024, burst: 8 * 1024 } });
+    const client = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    await client.synced;
+    for (let i = 0; i < 4; i++) client.doc.getText("body").insert(0, "x".repeat(3000));
+    expect(await client.closed).toEqual({ code: closeCode.rateLimited, reason: "too many bytes" });
+    expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="bytes"} 1');
+  });
+
+  it("closes an actor's connections past the per-actor cap with 4429, and lets others connect", async () => {
+    const { base } = await start(createMemoryStore(), 64 * 1024, { maxConnectionsPerActor: 2 });
+    const first = new TestClient(`ws://${base}/collab/doc-1?token=${token("*")}`);
+    const second = new TestClient(`ws://${base}/collab/doc-2?token=${token("*")}`);
+    await Promise.all([first.synced, second.synced]);
+    const third = new TestClient(`ws://${base}/collab/doc-3?token=${token("*")}`);
+    expect(await third.closed).toEqual({ code: closeCode.rateLimited, reason: "too many connections" });
+    const bob = new TestClient(`ws://${base}/collab/doc-1?token=${token("*", "edit", "bob")}`);
+    await bob.synced;
+    await first.close();
+    const again = new TestClient(`ws://${base}/collab/doc-3?token=${token("*")}`);
+    await again.synced;
+    expect(await (await fetch(`http://${base}/metrics`)).text()).toContain('molat_limits_hit_total{limit="connections-per-actor"} 1');
+    await Promise.all([second.close(), bob.close(), again.close()]);
+  });
+
+  it("closes an editor whose change would grow the document past its size limit with 4413", async () => {
+    const { base, server } = await start(createMemoryStore(), 64 * 1024, { maxDocumentBytes: 4096 });
+    const editor = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1")}`);
+    const watcher = new TestClient(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "bob")}`);
+    await Promise.all([editor.synced, watcher.synced]);
+    editor.doc.getText("body").insert(0, "small");
+    await waitFor(() => watcher.doc.getText("body").toString() === "small");
+    editor.doc.getText("body").insert(0, "x".repeat(10_000));
+    expect(await editor.closed).toEqual({ code: closeCode.documentTooLarge, reason: "document too large" });
+    expect(watcher.doc.getText("body").toString()).toBe("small");
+    expect(server.metrics.limitsHit.get("document-size")).toBe(1);
+    await watcher.close();
+  });
+
+  it("asks for the metrics token on /metrics when one is set, and leaves health checks open", async () => {
+    const metricsToken = "metrics-token-metrics-token";
+    const { base } = await start(createMemoryStore(), 64 * 1024, { metricsToken });
+    expect((await fetch(`http://${base}/metrics`)).status).toBe(401);
+    expect((await fetch(`http://${base}/metrics`, { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
+    const allowed = await fetch(`http://${base}/metrics`, { headers: { authorization: `Bearer ${metricsToken}` } });
+    expect(allowed.status).toBe(200);
+    expect(await allowed.text()).toContain("molat_rooms 0");
+    expect((await fetch(`http://${base}/healthz`)).status).toBe(200);
+    expect((await fetch(`http://${base}/readyz`)).status).toBe(200);
+  });
+
+  it("refuses a byte burst smaller than the largest message, as the env path does", () => {
+    expect(() =>
+      createCollabServer({
+        store: createMemoryStore(),
+        authorize: createTokenAuthorizer(secret),
+        maxMessageBytes: 64 * 1024 * 1024,
+        flushIntervalMs: 5,
+        compactAfterUpdates: 1000,
+      }),
+    ).toThrowError(/byteRate.burst .* must be at least maxMessageBytes/);
+  });
+
+  it("doesn't let a viewer's 4-byte sync requests make the server encode the document over and over", async () => {
+    // A document whose full encode takes real work: 30,000 scattered inserts.
+    const source = new Y.Doc();
+    const body = source.getText("body");
+    let seed = 1;
+    const random = (below: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % below;
+    source.transact(() => {
+      for (let i = 0; i < 30_000; i++) body.insert(random(body.length + 1), "abcd".slice(0, 1 + random(4)));
+    });
+    const store = createMemoryStore();
+    store.documents.set("doc-1", { snapshot: Y.encodeStateAsUpdate(source), snapshotVersion: 1, updates: [] });
+    const { base, server } = await start(store, 64 * 1024, { byteRate: { perSecond: 64 * 1024, burst: 4 * 1024 * 1024 } });
+    const stepOne = (stateVector: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, stateVector);
+      return encoding.toUint8Array(encoder);
+    };
+    /** Sends 100 copies of a step 1 on one connection; resolves at 100 step 2s or at the close, whichever comes first. */
+    const flood = async (stateVector: Uint8Array) => {
+      const ws = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "mallory")}`);
+      let stepTwos = 0;
+      let closed: { code: number; reason: string } | undefined;
+      ws.on("message", (data: Buffer) => {
+        if (data[0] === messageType.sync && data[1] === syncProtocol.messageYjsSyncStep2) stepTwos += 1;
+      });
+      ws.on("close", (code, reason) => (closed = { code, reason: reason.toString() }));
+      await new Promise((resolve) => ws.on("open", resolve));
+      const started = performance.now();
+      for (let i = 0; i < 100; i++) ws.send(stepOne(stateVector));
+      await waitFor(() => stepTwos === 100 || closed !== undefined);
+      const elapsed = performance.now() - started;
+      ws.close();
+      return { stepTwos, closed, elapsed };
+    };
+    // An honest joiner's request makes the room encode its full state once, and keeps it. The joiner stays, so the
+    // room stays loaded.
+    const emptyVector = Y.encodeStateVector(new Y.Doc());
+    const joiner = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "bob")}`]);
+    await joiner.synced;
+    expect(server.metrics.syncReplyEncodes).toBe(1);
+    // Empty state vectors are answered from that kept encode, until the actor's reply bytes run out.
+    const empty = await flood(emptyVector);
+    expect(empty.closed).toEqual({ code: closeCode.rateLimited, reason: "too many bytes" });
+    expect(empty.elapsed).toBeLessThan(timeBudgetMs());
+    expect(server.metrics.syncReplyEncodes).toBe(1);
+    // Stale state vectors can't be answered from what is kept. The first waits for the room's next encode and each
+    // later one replaces the one waiting: a computed reply for the last, and an empty step 2 for each replaced
+    // request, so all 100 are answered. Requests that arrive after an encode wait for the next, one interval later,
+    // so the flood costs an encode or two. A fresh actor, since mallory's reply bytes are spent.
+    const staleVector = encoding.createEncoder();
+    encoding.writeVarUint(staleVector, 1);
+    encoding.writeVarUint(staleVector, source.clientID);
+    encoding.writeVarUint(staleVector, 5);
+    const ws = new WebSocket(`ws://${base}/collab/doc-1?token=${token("doc-1", "read", "trudy")}`);
+    await new Promise((resolve) => ws.on("open", resolve));
+    let stepTwos = 0;
+    ws.on("message", (data: Buffer) => {
+      if (data[0] === messageType.sync && data[1] === syncProtocol.messageYjsSyncStep2) stepTwos += 1;
+    });
+    const started = performance.now();
+    for (let i = 0; i < 100; i++) ws.send(stepOne(encoding.toUint8Array(staleVector)));
+    await waitFor(() => stepTwos === 100);
+    expect(performance.now() - started).toBeLessThan(timeBudgetMs() + 250);
+    expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(3);
+    ws.close();
+    await joiner.close();
+  });
+
+  it("keeps documents loaded a while after their last client leaves, at most maxIdleRooms of them, closing the longest idle first", async () => {
+    const store = createMemoryStore();
+    const loads: string[] = [];
+    const counting = { ...store, load: (documentId: string) => (loads.push(documentId), store.load(documentId)) };
+    const { base } = await start(counting, 64 * 1024, { roomIdleMs: 60_000, maxIdleRooms: 2 });
+    const visit = async (documentId: string) => {
+      const client = new TestClient(`ws://${base}/collab/${documentId}`, ["molat", `molat.token.${token(documentId, "read", "bob")}`]);
+      await client.synced;
+      await client.close();
+    };
+    for (const documentId of ["doc-a", "doc-b"]) await visit(documentId);
+    // Both idle rooms stay loaded: coming back doesn't load them again.
+    await visit("doc-a");
+    await visit("doc-b");
+    expect(loads).toEqual(["doc-a", "doc-b"]);
+    // A third idle room passes the cap: doc-a, idle longest, closes, and loads again when visited.
+    await visit("doc-c");
+    await visit("doc-b");
+    await visit("doc-a");
+    expect(loads).toEqual(["doc-a", "doc-b", "doc-c", "doc-a"]);
+  });
+
+  describe("encodes of a whole document", () => {
+    /** A document whose full encode takes real work: 30,000 scattered inserts, about 500 KB. */
+    function bigDocument() {
+      const source = new Y.Doc();
+      const body = source.getText("body");
+      let seed = 3;
+      const random = (below: number) => (seed = (seed * 1103515245 + 12345) % 2 ** 31) % below;
+      source.transact(() => {
+        for (let i = 0; i < 30_000; i++) body.insert(random(body.length + 1), "abcd".slice(0, 1 + random(4)));
+      });
+      const store = createMemoryStore();
+      store.documents.set("doc-1", { snapshot: Y.encodeStateAsUpdate(source), snapshotVersion: 1, updates: [] });
+      return { source, store };
+    }
+
+    const stepOne = (stateVector: Uint8Array) => {
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageType.sync);
+      encoding.writeVarUint(encoder, syncProtocol.messageYjsSyncStep1);
+      encoding.writeVarUint8Array(encoder, stateVector);
+      return encoding.toUint8Array(encoder);
+    };
+    const emptyStepOne = stepOne(new Uint8Array([0]));
+    // A 5-byte state vector naming one client the document doesn't know: no kept reply covers it.
+    const staleStepOne = stepOne(new Uint8Array([1, 57, 1]));
+
+    /** Opens a raw connection, sends `requests` one after another, and waits for each step 2 (or the close). */
+    async function requestLoop(base: string, actor: string, access: Access, requests: () => Uint8Array[]) {
+      const ws = new WebSocket(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", access, actor)}`]);
+      await new Promise((resolve) => ws.on("open", resolve));
+      let replies = 0;
+      let isClosed = false;
+      ws.on("message", (data: Buffer) => {
+        if (data[0] === messageType.sync && data[1] === syncProtocol.messageYjsSyncStep2) replies += 1;
+      });
+      ws.on("close", () => (isClosed = true));
+      for (const message of requests()) {
+        const expected = replies + (message[1] === syncProtocol.messageYjsSyncStep1 ? 1 : 0);
+        ws.send(message);
+        await waitFor(() => replies >= expected || isClosed);
+        if (isClosed) break;
+      }
+      ws.close();
+      return { replies, isClosed };
+    }
+
+    /** One editor's next one-character insert, as an update message. */
+    function typist(source: Y.Doc) {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, Y.encodeStateAsUpdate(source));
+      return () => {
+        const before = Y.encodeStateVector(doc);
+        doc.getText("body").insert(0, "k");
+        const encoder = encoding.createEncoder();
+        encoding.writeVarUint(encoder, messageType.sync);
+        syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc, before));
+        return encoding.toUint8Array(encoder);
+      };
+    }
+
+    const intervalMs = 250;
+    /** The encodes a room may do in `elapsedMs`: one per interval, plus the first. */
+    const allowedEncodes = (elapsedMs: number) => Math.ceil(elapsedMs / intervalMs) + 1;
+
+    it("probe A: an editor alternating an insert with an empty state vector, over 20 reconnects", async () => {
+      const { source, store } = bigDocument();
+      const { base, server } = await start(store, 64 * 1024, { encodeIntervalMs: intervalMs, roomIdleMs: 5000 });
+      const nextInsert = typist(source);
+      const started = performance.now();
+      for (let i = 0; i < 20; i++) {
+        await requestLoop(base, "mallory", "edit", () => Array.from({ length: 10 }, (_, j) => (j % 2 === 0 ? nextInsert() : emptyStepOne)));
+      }
+      const elapsed = performance.now() - started;
+      expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(allowedEncodes(elapsed));
+      // The full state is kept across updates: 100 inserts don't roll the log past it.
+      expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(2);
+    });
+
+    it("probe B: a viewer reconnecting with empty state vectors while an honest editor types", async () => {
+      const { source, store } = bigDocument();
+      const { base, server } = await start(store, 64 * 1024, { encodeIntervalMs: intervalMs, roomIdleMs: 5000 });
+      const editor = new WebSocket(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "alice")}`]);
+      await new Promise((resolve) => editor.on("open", resolve));
+      const nextInsert = typist(source);
+      const typing = setInterval(() => editor.send(nextInsert()), 5);
+      const started = performance.now();
+      try {
+        for (let i = 0; i < 20; i++) await requestLoop(base, "mallory", "read", () => Array.from({ length: 5 }, () => emptyStepOne));
+      } finally {
+        clearInterval(typing);
+        editor.close();
+      }
+      const elapsed = performance.now() - started;
+      expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(allowedEncodes(elapsed));
+    });
+
+    it("probe C: stale state vectors over 20 reconnects, then from 10 more actors", async () => {
+      const { store } = bigDocument();
+      const { base, server } = await start(store, 64 * 1024, { encodeIntervalMs: intervalMs, roomIdleMs: 5000 });
+      const started = performance.now();
+      for (let i = 0; i < 20; i++) {
+        const { replies, isClosed } = await requestLoop(base, "mallory", "read", () => Array.from({ length: 5 }, () => staleStepOne));
+        // Every request is answered, until the actor's reply bytes (shared across its connections) run out.
+        expect(replies === 5 || isClosed).toBe(true);
+      }
+      for (let i = 0; i < 10; i++) await requestLoop(base, `sybil-${i}`, "read", () => Array.from({ length: 5 }, () => staleStepOne));
+      const elapsed = performance.now() - started;
+      expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(allowedEncodes(elapsed));
+      // Computed replies stay within the actor's and the room's budgets, as refilled over the run.
+      const refilled = (rate: { perSecond: number; burst: number }) => rate.burst + Math.ceil((elapsed / 1000) * rate.perSecond);
+      expect(server.metrics.syncReplyEncodes).toBeLessThanOrEqual(refilled(defaultLimits.syncRequestRate) + refilled(defaultLimits.roomSyncRequestRate) + 2);
+    });
+
+    it("answers an honest joiner within about one interval while others flood the room", async () => {
+      const { source, store } = bigDocument();
+      const { base } = await start(store, 64 * 1024, { encodeIntervalMs: intervalMs, roomIdleMs: 5000 });
+      const editor = new WebSocket(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "edit", "alice")}`]);
+      await new Promise((resolve) => editor.on("open", resolve));
+      const nextInsert = typist(source);
+      // Each insert followed by a stale request: every round needs a new encode, so the room is always busy.
+      const flood = setInterval(() => {
+        editor.send(nextInsert());
+        editor.send(staleStepOne);
+      }, 20);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        const joinedAt = performance.now();
+        const joiner = new TestClient(`ws://${base}/collab/doc-1`, ["molat", `molat.token.${token("doc-1", "read", "bob")}`]);
+        await joiner.synced;
+        const waited = performance.now() - joinedAt;
+        expect(waited).toBeLessThan(intervalMs + timeBudgetMs());
+        expect(joiner.doc.getText("body").length).toBeGreaterThanOrEqual(source.getText("body").length);
+        await joiner.close();
+      } finally {
+        clearInterval(flood);
+        editor.close();
+      }
+    });
   });
 
   it("closes a connection when its authorization expires", async () => {

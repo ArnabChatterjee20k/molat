@@ -5,7 +5,7 @@ import { contentLength, insertContent, mapMarks, markSpans, normalizeContent, re
 import { isTextRun } from "./model.ts";
 import type { Attrs, Block, BlockId, Doc, Inline, Mark, Point } from "./model.ts";
 import type { BlockPlace, MarkSpan, Operation, Result } from "./operation.ts";
-import { attrsEqual, isTooDeep, MAX_NESTING } from "./json.ts";
+import { attrsEqual, MAX_NESTING, nestingProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
 
 /** An operation as applied: filled in, plus what selection mapping and history rebasing need. */
@@ -143,7 +143,10 @@ function tooDeep(): Result<never> {
 
 export function runOperation(run: OperationRun, op: Operation): Result<AppliedOperation> {
   if (!isObject(op)) return invalidOp("An operation must be an object.", "See the Operation type.");
-  if (isTooDeep(op)) return fail("too_deep", `The operation nests deeper than ${MAX_NESTING} levels.`, "Send flatter blocks and attrs.");
+  const problem = nestingProblem(op);
+  if (problem === "too_deep") return fail("too_deep", `The operation nests deeper than ${MAX_NESTING} levels.`, "Send flatter blocks and attrs.");
+  // A hole is a value JSON can't carry, refused like any other non-JSON attr value.
+  if (problem === "hole") return fail("schema_violation", "The operation has a list with a hole (a missing item).", "Send lists with every item set, as JSON has.");
   const { view, touched, schema } = run;
   let applied: AppliedOperation;
   switch (op.type) {

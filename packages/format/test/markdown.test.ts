@@ -151,9 +151,9 @@ describe("fromMarkdown reads what agents write", () => {
     expect(withoutIds(d)).toEqual(withoutIds(doc(p(t("x  z")))));
   });
 
-  test("fits the schema: unknown marks dropped, code blocks plain, unknown text blocks become paragraphs", () => {
-    const d = read("<span data-mark=\"glow\">a</span>\n\n<!-- block:aside -->\nb\n<!-- /block:aside -->\n");
-    expect(withoutIds(d)).toEqual(withoutIds(doc(p(t("a")), p(t("b")))));
+  test("fits known content to the schema: code blocks plain, a block where its parent can't hold it unwrapped", () => {
+    const d = read("<!-- block:code_block text -->\n**b**\n<!-- /block:code_block -->\n\n<!-- block:table_cell -->\nc\n<!-- /block:table_cell -->\n");
+    expect(withoutIds(d)).toEqual(withoutIds(doc(code("b"), p(t("c")))));
     expect(validateDoc(d, schema).ok).toBe(true);
   });
 

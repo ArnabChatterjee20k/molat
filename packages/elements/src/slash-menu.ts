@@ -9,6 +9,7 @@ import { escapeHtml } from "./formatting.ts";
 import { icons } from "./icons.ts";
 import { normalizeHref } from "./link-popover.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
+import { focusText } from "./shown-views.ts";
 
 /** The typed "/query" a choice replaces: where it is, and its text, to check it's still there when the choice runs. */
 interface TypedQuery {
@@ -135,7 +136,7 @@ export class MolatSlashMenu extends EditorElement {
       if (value) return;
       this.#asking = null;
       this.#askedQuery = null;
-      if (reason === "escape-key") this.controller?.focus();
+      if (reason === "escape-key" && this.controller) focusText(this.controller);
     });
     this.#list = this.querySelector("ui-trigger-menu-list");
     const list = this.#list!;
@@ -220,7 +221,12 @@ export class MolatSlashMenu extends EditorElement {
     if (!controller || !choice?.input) return;
     const typed = this.#prompt.input.value.trim();
     // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? (normalizeHref(typed) ?? typed) : typed;
+    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? normalizeHref(typed) : typed;
+    // An address the link rules refuse never reaches the command, which may not check it again.
+    if (value === null) {
+      this.#showError(messages.invalid);
+      return;
+    }
     if (value !== "") {
       const args = argsWith(choice, value);
       if (!args) {
@@ -239,7 +245,7 @@ export class MolatSlashMenu extends EditorElement {
     this.#asking = null;
     this.#askedQuery = null;
     this.#prompt.popover.api.close();
-    controller.focus();
+    focusText(controller);
   }
 
   #showError(message: string | null): void {
