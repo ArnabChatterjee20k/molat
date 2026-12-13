@@ -190,7 +190,7 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   if (hasEmptyDeleteRange(deletes)) return false;
   let isWaiting = false;
   if (check.doc !== undefined) {
-    if (!deletesKnownClocks(deletes, byClient, check.doc, check.maxPendingBytes !== undefined)) return false;
+    if (!deletesKnownClocks(deletes, byClient, check.doc)) return false;
     if (!isFullyIntegrable(structs, byClient, check.doc)) {
       if (pendingBytesOf(check.doc) + update.byteLength > (check.maxPendingBytes ?? 0)) return false;
       isWaiting = true;
@@ -268,49 +268,21 @@ function hasEmptyDeleteRange(deletes: ReturnType<typeof Y.decodeUpdate>["ds"]): 
 
 /**
  * Whether every delete range of the update is for clocks that exist once the update is applied:
- * at or below the largest of the document's state for that client, the end of that client's
- * block in the update, and (when the document may hold waiting structs, `countsPending`) the end of
- * that client's structs waiting in the document: those clocks exist, only an earlier part of them
- * hasn't arrived. Linear in the number of ranges.
+ * at or below the larger of the document's state for that client and the end of that client's
+ * block in the update. Linear in the number of ranges.
  */
 function deletesKnownClocks(
   deletes: ReturnType<typeof Y.decodeUpdate>["ds"],
   byClient: ReadonlyMap<number, readonly Struct[]>,
   doc: Y.Doc,
-  countsPending: boolean,
 ): boolean {
-  const waiting = countsPending && deletes.clients.size > 0 ? waitingEnds(doc) : undefined;
   for (const [client, ranges] of deletes.clients) {
     const list = byClient.get(client);
     const last = list?.[list.length - 1];
-    const known = Math.max(Y.getState(doc.store, client), last === undefined ? 0 : last.id.clock + last.length, waiting?.get(client) ?? 0);
+    const known = Math.max(Y.getState(doc.store, client), last === undefined ? 0 : last.id.clock + last.length);
     for (const range of ranges) if (range.clock + range.len > known) return false;
   }
   return true;
-}
-
-/** Per client, the end of its structs waiting in a document, by the pending update they sit in. */
-const waitingEndsCache = new WeakMap<object, ReadonlyMap<number, number>>();
-
-/**
- * Per client, one past the last clock of its structs that wait in `doc`. Read from the waiting update once
- * for as long as it stays the same one, so the cost is that of Yjs merging it, which every update does.
- */
-function waitingEnds(doc: Y.Doc): ReadonlyMap<number, number> | undefined {
-  const pending = doc.store.pendingStructs;
-  if (pending === null) return undefined;
-  const cached = waitingEndsCache.get(pending);
-  if (cached !== undefined) return cached;
-  const ends = new Map<number, number>();
-  try {
-    for (const struct of Y.decodeUpdate(pending.update).structs) {
-      ends.set(struct.id.client, Math.max(ends.get(struct.id.client) ?? 0, struct.id.clock + struct.length));
-    }
-  } catch {
-    // Yjs wrote this itself; if it can't be read, nothing waiting counts.
-  }
-  waitingEndsCache.set(pending, ends);
-  return ends;
 }
 
 /**
