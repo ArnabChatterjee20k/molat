@@ -247,18 +247,24 @@ export class Room {
       Y.applyUpdate(doc, stored.snapshot);
     }
     const refusedRows: { id: string; reason: string }[] = [];
+    const appliedWithError: (string | undefined)[] = [];
     const dropRow = (rowId: string | undefined, reason: string): void => {
       if (rowId === undefined) return;
       unsettled.dropped.push(rowId);
       refusedRows.push({ id: rowId, reason });
     };
     // A waiting row is applied under the same two limits as a live update: the document's size limit, and Yjs throwing.
-    const applyWaiting = (update: Uint8Array): "applied" | "too-large" | "failed" => {
+    const applyWaiting = (update: Uint8Array): "applied" | "applied-with-error" | "too-large" | "failed" => {
       const max = options.maxDocumentBytes;
       if (max !== undefined && Y.encodeStateAsUpdate(doc).byteLength + update.byteLength > max) return "too-large";
-      // TEMPORARY, for the red run: no try/catch.
-      Y.applyUpdate(doc, update);
-      return "applied";
+      const before = Y.encodeStateVector(doc);
+      try {
+        Y.applyUpdate(doc, update);
+        return "applied";
+      } catch {
+        // Yjs integrates before it throws (a listener, the delete set): content that is in the document is applied.
+        return sameBytes(before, Y.encodeStateVector(doc)) ? "failed" : "applied-with-error";
+      }
     };
     const drain = (advanced: Iterable<number>): void =>
       waiting.drain(
@@ -266,10 +272,11 @@ export class Room {
         advanced,
         (entry) => {
           const outcome = applyWaiting(entry.update);
-          if (outcome !== "applied") {
+          if (outcome === "too-large" || outcome === "failed") {
             dropRow(entry.rowId, outcome);
             return false;
           }
+          if (outcome === "applied-with-error") appliedWithError.push(entry.rowId);
           if (entry.rowId !== undefined) unsettled.applied.push(entry.rowId);
           return true;
         },
@@ -289,8 +296,9 @@ export class Room {
         const assessment = assessPeerUpdate(row.update, check);
         if (assessment.verdict === "apply") {
           const outcome = applyWaiting(row.update);
-          if (outcome !== "applied") dropRow(row.id, outcome);
+          if (outcome === "too-large" || outcome === "failed") dropRow(row.id, outcome);
           else {
+            if (outcome === "applied-with-error") appliedWithError.push(row.id);
             unsettled.applied.push(row.id);
             drain(assessment.clients);
           }
@@ -313,6 +321,9 @@ export class Room {
     if (refusedRows.length > 0) {
       for (let i = 0; i < refusedRows.length; i++) countRejection(metrics, "refused-waiting-row");
       logEvent("warn", "stored-data.refused-waiting-row", { documentId, rows: refusedRows.slice(0, 20), rowCount: refusedRows.length });
+    }
+    if (appliedWithError.length > 0) {
+      logEvent("warn", "stored-data.waiting-row-applied-with-error", { documentId, rowIds: appliedWithError.slice(0, 20), rowCount: appliedWithError.length });
     }
     if (isOverBound) {
       // Rows this server stored are kept, not dropped, even past the bounds a live connection is held to.
@@ -602,6 +613,9 @@ export class Room {
       if (connected) this.refuse(connected, "document-too-large", closeCode.documentTooLarge, "document too large");
       return false;
     }
+    // An update from the queue was stored as a waiting row and writes nothing more, so if Yjs integrated it before it threw,
+    // it counts as applied: dropping it would delete the only stored copy of content the document holds.
+    const before = origin === fromWaitQueue ? Y.encodeStateVector(this.doc) : undefined;
     try {
       Y.applyUpdate(this.doc, update, origin);
       return true;
@@ -609,7 +623,7 @@ export class Room {
       // Yjs can throw after its listeners ran. Only this connection is closed; the room goes on.
       logEvent("warn", "update.apply_failed", { documentId: this.documentId, error });
       if (connected) this.refuse(connected, "update-apply-failed", closeCode.outOfSync, "update failed");
-      return false;
+      return before !== undefined && !sameBytes(before, Y.encodeStateVector(this.doc));
     }
   }
 

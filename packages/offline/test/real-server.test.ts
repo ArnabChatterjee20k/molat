@@ -60,8 +60,14 @@ function memoryStore(): DocumentStore & { text(documentId: string): string } {
     async settleWaitingUpdates(documentId, { applied, dropped }) {
       const stored = documents.get(documentId);
       if (!stored?.waitingUpdates) return;
-      for (const row of stored.waitingUpdates) if (applied.includes(row.id)) stored.updates.push(row.update);
-      stored.waitingUpdates = stored.waitingUpdates.filter((row) => !applied.includes(row.id) && !dropped.includes(row.id));
+      // An applied row becomes an ordinary row at the position it was written, as in Postgres; the rows written after it count it.
+      const rows = stored.waitingUpdates;
+      for (const [index, row] of rows.entries()) {
+        if (!applied.includes(row.id)) continue;
+        stored.updates.splice(row.after, 0, row.update);
+        for (const later of rows.slice(index + 1)) later.after += 1;
+      }
+      stored.waitingUpdates = rows.filter((row) => !applied.includes(row.id) && !dropped.includes(row.id));
     },
     async compact(documentId, state) {
       const stored = documents.get(documentId);
