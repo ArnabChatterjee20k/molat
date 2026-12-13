@@ -112,6 +112,40 @@ describe("createEditor", () => {
     expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "c" }] }], actor: editor.actor }).ok).toBe(true);
     expect(heard).toEqual([["c", "!"], ["c", "!"]]);
   });
+
+  it("a listener throwing on a queued change does not stop delivery; the nested apply succeeds, the error reaches the outermost caller and the next apply delivers normally", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } });
+    const insertedText = (change: EditorChange) => change.transaction.ops.map((op) => (op.type === "insert_inline" ? op.inlines.map((inline) => ("text" in inline ? inline.text : "")).join("") : op.type)).join();
+    const insert = (offset: number, text: string) => editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset, inlines: [{ text }] }], actor: editor.actor });
+    const heard: string[] = [];
+    let nested: ReturnType<typeof insert> | undefined;
+    let threwInsideReply = false;
+    editor.subscribe(() => {
+      if (nested) return;
+      try {
+        nested = insert(3, "!");
+      } catch {
+        threwInsideReply = true;
+      }
+    });
+    editor.subscribe((change) => {
+      if (insertedText(change) === "!") throw new Error("on reply");
+    });
+    editor.subscribe((change) => {
+      heard.push(insertedText(change));
+    });
+
+    expect(() => insert(2, "c")).toThrow("on reply");
+    expect(nested?.ok).toBe(true);
+    expect(threwInsideReply).toBe(false);
+    // Delivery went on past the throwing listener, to the reply and to the listener after it.
+    expect(heard).toEqual(["c", "!"]);
+    expect(render(editor.doc)).toBe("<p>abc!</p>");
+
+    // The queue was cleared: the next apply is heard once, with nothing left over.
+    expect(insert(4, "z").ok).toBe(true);
+    expect(heard).toEqual(["c", "!", "z"]);
+  });
 });
 
 describe("schema and state errors", () => {
