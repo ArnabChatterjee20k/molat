@@ -436,14 +436,11 @@ export class Room {
    * `encodeIntervalMs`, and every waiting request is answered from it. A peer's replies keep their order.
    */
   private receiveStepOne(peer: Peer, stateVector: Uint8Array): void {
-    // A client knows at most the document's clients and a few of its own, so a longer vector is refused before it is
-    // decoded: decoding and keeping it is the only cost a request has that its size doesn't already pay for.
-    if (decoding.readVarUint(decoding.createDecoder(stateVector)) > this.doc.store.clients.size + stateVectorSlack) {
-      this.refuse(peer, "state-vector-too-long", closeCode.malformedMessage, "state vector too long");
-      return;
-    }
-    // Decoded on arrival, so a malformed vector is refused here and never reaches the encode timer; the length check
-    // above bounds the cost.
+    // A client knows at most the document's clients plus a few of its own, so only that many entries are read; the
+    // rest are treated as unknown and the reply is a little larger, never wrong. A client with many past sessions
+    // sends such a vector on connect, before it has uploaded anything, so it is never closed for it.
+    // A malformed vector throws here, before it reaches the encode timer, and the connection is refused as malformed.
+    stateVector = limitStateVector(stateVector, this.doc.store.clients.size + stateVectorSlack);
     const target = Y.decodeStateVector(stateVector);
     const waiting = this.waiters.get(peer);
     if (waiting) {
@@ -698,7 +695,7 @@ interface SyncWaiter {
 /** A sync step 2 carrying an empty update: the answer to a request a newer one replaced. */
 const emptyStepTwo = syncMessage(syncProtocol.messageYjsSyncStep2, new Uint8Array([0, 0]));
 
-/** How many clients a state vector may name beyond the document's own: the client itself, and a few it hasn't sent yet. */
+/** How many clients beyond the document's own a state vector is read for: the client itself, and a few it hasn't sent yet. */
 const stateVectorSlack = 64;
 
 /** A sync message of `syncType` (step 2 or update) carrying `update`, framed once. */
@@ -859,4 +856,21 @@ function isNestingWithin(text: string, max: number): boolean {
     }
   }
   return true;
+}
+
+/**
+ * The first `limit` entries of an encoded state vector, re-encoded; the work is bounded by `limit`, not by the
+ * vector's length. Throws on a malformed vector. A vector within the limit is returned as it is.
+ */
+function limitStateVector(stateVector: Uint8Array, limit: number): Uint8Array {
+  const decoder = decoding.createDecoder(stateVector);
+  const count = decoding.readVarUint(decoder);
+  if (count <= limit) return stateVector;
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, limit);
+  for (let entry = 0; entry < limit; entry++) {
+    encoding.writeVarUint(encoder, decoding.readVarUint(decoder));
+    encoding.writeVarUint(encoder, decoding.readVarUint(decoder));
+  }
+  return encoding.toUint8Array(encoder);
 }
