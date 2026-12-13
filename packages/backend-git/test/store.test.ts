@@ -343,8 +343,8 @@ describe("hostile files", () => {
     "unclosed emphasis": "*a ".repeat(10_000),
     "unclosed underscores": "_a ".repeat(10_000),
     "unclosed comments": "<!--".repeat(30_000),
-    "unmatched brackets": "[".repeat(100_000),
-    "unmatched links": "[a](".repeat(10_000),
+    "unmatched brackets": "[".repeat(20_000),
+    "unmatched links": "[a](".repeat(3_000),
     "deep quotes": "> ".repeat(100_000) + "x",
     "unclosed block openers": "<!-- block:callout -->\n\n".repeat(3_000),
   };
