@@ -205,16 +205,16 @@ describe("pasting hostile HTML", () => {
       expect(value === null || Array.isArray(value)).toBe(true);
       const warmUp = mount();
       paste(warmUp.element, { "text/html": source, "text/plain": "t" });
-      let ms = Infinity;
+      let pasteMs = Infinity;
       let mounted = mount();
       for (let run = 0; run < 3; run++) {
         mounted = mount();
         const start = performance.now();
         paste(mounted.element, { "text/html": source, "text/plain": "t" });
-        ms = Math.min(ms, performance.now() - start);
+        pasteMs = Math.min(pasteMs, performance.now() - start);
       }
       const { controller } = mounted;
-      expect(ms).toBeLessThan(timeBudgetMs());
+      expect(pasteMs).toBeLessThan(timeBudgetMs());
       expect(controller.doc.blocks.map(textOf)[0]!.startsWith("ab")).toBe(true);
     });
   }

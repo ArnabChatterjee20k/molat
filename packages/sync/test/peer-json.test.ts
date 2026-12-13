@@ -727,12 +727,12 @@ describe("updates that would leave pending structs", () => {
     expect(applied.store.pendingStructs).toBeNull();
     const check = () => isSafePeerUpdate(update, { doc: new Y.Doc(), maxBytes: Infinity });
     check();
-    let timed: { ms: number; value: boolean } | undefined;
+    let timed!: { ms: number; value: boolean };
     expect(() => {
       timed = timeFastest(check);
     }).not.toThrow();
-    expect(timed?.ms).toBeLessThan(timeBudgetMs());
-    expect(timed?.value).toBe(true);
+    expect(timed.ms).toBeLessThan(timeBudgetMs());
+    expect(timed.value).toBe(true);
   });
 });
 
