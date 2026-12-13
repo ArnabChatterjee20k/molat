@@ -258,7 +258,7 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   if (check.doc !== undefined && !(isFullyIntegrable(structs, byClient, check.doc) && deletesKnownClocks(deletes, byClient, check.doc))) return false;
   const isUnderRoot = rootPlacement(byClient, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
-  // an atom embed `{ type, attrs }` adds two levels and three values.
+  // an atom embed `{ type, attrs, extra }` adds two levels and four values.
   const maxDepth = jsonLimits.depth + 2;
   for (const struct of structs) {
     if (!(struct instanceof Y.Item)) continue;
@@ -277,7 +277,10 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
     // Block attrs live in a Y.Map, whose values keep undefined; readers leave those keys out.
     // Other Y.Map fields (type, order, ...) are read only as strings, so the same rule is harmless there.
     const isAttrs = content instanceof Y.ContentAny;
-    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + 3 }, maxDepth, isAttrs)) return false;
+    // Slack for what wraps the values a reader counts: an atom embed `{ type, attrs, extra }` has
+    // four values of its own (itself, type, attrs, extra); a mark's value with extra has two.
+    const wrapping = content instanceof Y.ContentEmbed ? 4 : 3;
+    for (const value of values) if (!isAcceptable(value, { nodes: jsonLimits.nodes + wrapping }, maxDepth, isAttrs)) return false;
   }
   return true;
 }

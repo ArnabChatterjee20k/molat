@@ -807,8 +807,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           clearMarks(op.blockId, op.from, op.to, (key, _value, shown) => !shown.has(key) || conflicting.has(markTypeOfKey(key)));
         }
         const attributes = marksToAttributes([op.mark], encoding);
+        const key = markKey(op.mark, encoding);
+        const wanted = canonicalJson(readMarkAttrs(op.mark.attrs) ?? {});
         const found = textSegment(op.blockId);
-        formatRanges(found.shared, contentRanges(found, op.from, op.to).map((range) => ({ ...range, attributes })));
+        // Like the engine: text that already has this mark with equal attrs keeps what is stored,
+        // its extra included. Only text without it, or with other attrs, gets the new value.
+        const lacking = contentRanges(found, op.from, op.to).filter((range) => {
+          const stored = range.attributes[key];
+          return stored === undefined || stored === null || canonicalJson(markFromAttribute(key, stored).attrs ?? {}) !== wanted;
+        });
+        formatRanges(found.shared, lacking.map((range) => ({ ...range, attributes })));
         return;
       }
       case "remove_mark": {
