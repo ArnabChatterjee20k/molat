@@ -636,10 +636,11 @@ class View implements EditorView, InputHost {
     this.readDOMSelection();
     const sel = this.controller.selection;
     const isCaret = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
-    // Like typing a key: a text range or selected blocks (an image, a rule) are replaced by what's
-    // composed. Changing the DOM here makes Chromium restart the composition; #onCompositionStart
-    // handles that restart.
-    if (!isCaret) this.run("deleteSelection");
+    // Like typing a key: a text range is deleted, and selected blocks (an image, a rule) are
+    // replaced by an empty paragraph in their place, which the composition fills. Changing the DOM
+    // here makes Chromium restart the composition; #onCompositionStart handles that restart.
+    if (sel.kind === "blocks") this.run("replaceSelectedBlocks");
+    else if (!isCaret) this.run("deleteSelection");
     const after = this.controller.selection;
     if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
     return after.head.blockId;

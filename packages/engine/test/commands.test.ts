@@ -302,14 +302,25 @@ describe("typing over selected blocks", () => {
     expect(list.children![1]!.children!.map((child) => child.content)).toEqual([[{ text: "x" }]]);
   });
 
+  it("replaceSelectedBlocks (what a composition starts with) leaves the empty paragraph and the caret in it", () => {
+    const editor = editorOf([p("p1", "one"), rule(), p("p2", "two")], blocksSelected("rule"));
+    must(editor.run("replaceSelectedBlocks"));
+    expect(withNewId(editor)).toEqual([p("p1", "one"), p("new", ""), p("p2", "two")]);
+    expect(selectionWithNewId(editor)).toEqual(atNew(0));
+    const typed = editor.run("replaceSelectedBlocks");
+    expect(typed.ok ? "ok" : typed.error.code).toBe("command_not_applicable");
+  });
+
   it("never removes content the schema doesn't know: typing over it is refused", () => {
     const unknown: Block = { id: "c", type: "callout_v9", children: [p("cp", "inside")] };
     const quote: Block = { id: "q", type: "blockquote", children: [p("qp", "a"), structuredClone(unknown)] };
     for (const [blocks, selected] of [[[unknown, p("p2", "two")], "c"], [[quote, p("p2", "two")], "q"]] as const) {
       const editor = editorOf([...blocks], blocksSelected(selected));
-      const result = editor.run("insertText", { text: "x" });
-      expect(result.ok ? "ok" : result.error.code).toBe("read_only_content");
-      expect(editor.doc.blocks).toEqual(blocks);
+      for (const [command, args] of [["insertText", { text: "x" }], ["replaceSelectedBlocks", undefined]] as const) {
+        const result = editor.run(command, args);
+        expect(result.ok ? "ok" : result.error.code).toBe("read_only_content");
+        expect(editor.doc.blocks).toEqual(blocks);
+      }
     }
   });
 });

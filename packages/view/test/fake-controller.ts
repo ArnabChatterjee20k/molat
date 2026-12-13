@@ -217,8 +217,20 @@ export class FakeController implements EditorController {
     return this.#deleteRange(state.doc, sel.anchor, sel.head);
   }
 
+  /** Like the engine: selected blocks give way to one empty paragraph where the first of them was. */
+  #replaceBlocks(state: State): State {
+    const sel = state.selection;
+    if (sel.kind !== "blocks" || sel.blockIds.length === 0) return state;
+    const order = blockIdsInOrder(state.doc.blocks);
+    const first = [...sel.blockIds].sort((a, b) => order.indexOf(a) - order.indexOf(b))[0]!;
+    const id = newId();
+    let doc: Doc = { blocks: mapBlock(state.doc.blocks, first, (b) => [{ id, type: "paragraph", content: [] }, b]) };
+    for (const removed of sel.blockIds) doc = { blocks: mapBlock(doc.blocks, removed, () => []) };
+    return { doc, selection: caret({ blockId: id, offset: 0 }) };
+  }
+
   #insertUnits(state: State, make: (marks: readonly Mark[]) => Unit[]): Outcome {
-    const collapsed = this.#collapse(state);
+    const collapsed = this.#collapse(this.#replaceBlocks(state));
     if (collapsed.selection.kind !== "text") return "no_text_selection";
     const at = collapsed.selection.head;
     const marks = this.#storedMarks ?? this.#marksAt(collapsed.doc, at);
@@ -238,6 +250,7 @@ export class FakeController implements EditorController {
     },
     insertHardBreak: (s) => this.#insertUnits(s, () => [{ atom: { type: "hard_break" } }]),
     insertAtom: (s, { type, attrs }) => this.#insertUnits(s, () => [{ atom: { type: String(type), ...(attrs ? { attrs: attrs as Attrs } : {}) } }]),
+    replaceSelectedBlocks: (s) => (s.selection.kind === "blocks" ? this.#replaceBlocks(s) : "not_applicable"),
     deleteSelection: (s) => {
       const out = this.#collapse(s);
       return out === s ? "empty_selection" : out;
