@@ -65,4 +65,6 @@ export const defaultLimits = {
   syncRequestRate: { perSecond: 0.1, burst: 4 },
   /** The same per room, across actors: 8 at once, then one every 5 s. */
   roomSyncRequestRate: { perSecond: 0.2, burst: 8 },
+  /** MCP calls per actor, across documents: an agent reads and edits in short bursts. */
+  mcpRate: { perSecond: 20, burst: 100 },
 } as const;

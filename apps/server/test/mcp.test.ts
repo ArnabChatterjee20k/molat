@@ -1,0 +1,443 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { defineBlock, fail, MAX_NESTING, ok, type Operation } from "@molat/engine";
+import { bindYDoc, readDoc } from "@molat/sync";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
+import { createCollabServer, type CollabServer, type CollabServerOptions } from "../src/server.ts";
+import type { McpEdit } from "../src/mcp.ts";
+import { createMemoryStore, TestClient, waitFor } from "./collab-client.ts";
+
+const secret = "unit-test-secret-unit-test-secret";
+const servers: CollabServer[] = [];
+const clients: TestClient[] = [];
+
+const counter = defineBlock({
+  type: "counter",
+  spec: { kind: "atom", attrs: { count: { default: 0, validate: (value) => Number.isInteger(value) && (value as number) >= 0 } } },
+  commands: {
+    insertCounter: (context, args) => {
+      if (!Number.isInteger(args.count ?? 0)) return fail("invalid_arguments", "count must be an integer.", "Pass { count: 3 }.");
+      const id = context.createBlockId();
+      return ok({ ops: [{ type: "insert_block", parentId: null, index: context.doc.blocks.length, block: { id, type: "counter", attrs: { count: (args.count as number) ?? 0 } } }] });
+    },
+  },
+});
+
+async function start(mcp: NonNullable<CollabServerOptions["mcp"]> = {}, extra: Partial<CollabServerOptions> = {}) {
+  const server = createCollabServer({
+    store: createMemoryStore(),
+    authorize: createTokenAuthorizer(secret),
+    maxMessageBytes: 1024 * 1024,
+    flushIntervalMs: 5,
+    compactAfterUpdates: 1000,
+    roomIdleMs: 0,
+    ...extra,
+    // Tests poll and call in quick succession; the rate limit has its own test.
+    mcp: { rate: { perSecond: 1000, burst: 1000 }, ...mcp },
+  });
+  servers.push(server);
+  const { port } = await server.listen(0, "127.0.0.1");
+  return { base: `127.0.0.1:${port}` };
+}
+
+function token(doc: string, access: Access = "edit", sub = "writer-bot", kind: "user" | "agent" | "system" = "agent"): string {
+  return signToken(secret, { sub, doc, access, exp: Math.floor(Date.now() / 1000) + 60, kind });
+}
+
+interface Reply {
+  status: number;
+  headers: Headers;
+  json: any;
+}
+
+async function post(base: string, doc: string, body: string, bearer: string | null = token(doc), headers: Record<string, string> = {}): Promise<Reply> {
+  const response = await fetch(`http://${base}/mcp/${doc}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }), ...headers },
+    body,
+  });
+  const text = await response.text();
+  return { status: response.status, headers: response.headers, json: text === "" ? null : JSON.parse(text) };
+}
+
+function rpc(base: string, doc: string, method: string, params?: unknown, bearer: string | null = token(doc), headers: Record<string, string> = {}): Promise<Reply> {
+  return post(base, doc, JSON.stringify({ jsonrpc: "2.0", id: 1, method, ...(params === undefined ? {} : { params }) }), bearer, headers);
+}
+
+/** Calls a tool and returns its structured result, with `isError` kept on the side. */
+async function tool(base: string, doc: string, name: string, args: unknown, bearer: string | null = token(doc), headers: Record<string, string> = {}) {
+  const reply = await rpc(base, doc, "tools/call", { name, arguments: args }, bearer, headers);
+  expect(reply.status).toBe(200);
+  expect(reply.json.error).toBeUndefined();
+  const result = reply.json.result;
+  return { isError: result.isError === true, value: result.structuredContent as any, text: result.content[0].text as string };
+}
+
+/** An editor connected to the document, with its blocks inserted. It sees whatever the agent changes. */
+async function editorWith(base: string, doc: string, blocks: object[]): Promise<TestClient> {
+  const client = new TestClient(`ws://${base}/collab/${doc}?token=${token(doc, "edit", "alice", "user")}`);
+  clients.push(client);
+  await client.synced;
+  const binding = bindYDoc(client.doc, { onRemoteTransaction: () => {} });
+  binding.applyOperations(blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block: block as never })));
+  // The server has the blocks once an agent can read them.
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const read = await tool(base, doc, "read_document", {});
+    if (read.value.blocks.length >= blocks.length) break;
+    if (Date.now() > deadline) throw new Error("the server never got the seed blocks");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return client;
+}
+
+const textOf = (client: TestClient): string[] =>
+  readDoc(client.doc).blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "￼")).join(""));
+
+const paragraph = (id: string, text: string) => ({ id, type: "paragraph", content: [{ text }] });
+
+afterEach(async () => {
+  await Promise.all(clients.splice(0).map((client) => client.close()));
+  await Promise.all(servers.splice(0).map((server) => server.close()));
+});
+
+describe("MCP protocol", () => {
+  it("answers initialize, ping and tools/list, and accepts notifications", async () => {
+    const { base } = await start();
+    const init = await rpc(base, "d1", "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    expect(init.status).toBe(200);
+    expect(init.json.id).toBe(1);
+    expect(init.json.result.protocolVersion).toBe("2025-06-18");
+    expect(init.json.result.capabilities.tools).toBeDefined();
+    expect(init.json.result.serverInfo.name).toBe("molat-server");
+    // An unknown version is answered with one the server speaks.
+    const other = await rpc(base, "d1", "initialize", { protocolVersion: "1999-01-01", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+    expect(other.json.result.protocolVersion).toBe("2025-06-18");
+
+    expect((await rpc(base, "d1", "ping")).json.result).toEqual({});
+
+    const list = await rpc(base, "d1", "tools/list");
+    const names = list.json.result.tools.map((entry: { name: string }) => entry.name);
+    expect(names).toEqual(["read_document", "search_document", "insert_blocks", "replace_text", "patch_document"]);
+    for (const entry of list.json.result.tools) {
+      expect(entry.inputSchema.type).toBe("object");
+      expect(typeof entry.description).toBe("string");
+    }
+
+    const notified = await post(base, "d1", JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
+    expect(notified.status).toBe(202);
+  });
+
+  it("honours the MCP-Protocol-Version header: supported versions and none are served, others get 400", async () => {
+    const { base } = await start();
+    for (const version of ["2025-06-18", "2025-03-26", "2024-11-05"]) {
+      expect((await rpc(base, "d1", "ping", undefined, token("d1"), { "mcp-protocol-version": version })).status, version).toBe(200);
+    }
+    expect((await rpc(base, "d1", "ping")).status).toBe(200);
+    for (const version of ["2099-01-01", "latest", ""]) {
+      const refused = await rpc(base, "d1", "ping", undefined, token("d1"), { "mcp-protocol-version": version });
+      expect(refused.status, version).toBe(400);
+      expect(refused.json.error.code, version).toBe(-32600);
+      expect(refused.json.error.message).toMatch(/MCP-Protocol-Version/);
+    }
+  });
+
+  it("lists the commands of registered custom blocks beside the built-in tools", async () => {
+    const { base } = await start({ blocks: [counter] });
+    const names = (await rpc(base, "d1", "tools/list")).json.result.tools.map((entry: { name: string }) => entry.name);
+    expect(names).toContain("block_insertCounter");
+    expect(names).toContain("read_document");
+    const readOnly = (await rpc(base, "d1", "tools/list", undefined, token("d1", "read"))).json.result.tools.map((entry: { name: string }) => entry.name);
+    expect(readOnly).toEqual(["read_document", "search_document"]);
+  });
+
+  it("refuses what it can't serve with JSON-RPC errors", async () => {
+    const { base } = await start();
+    const unknown = await rpc(base, "d1", "resources/list");
+    expect(unknown.status).toBe(200);
+    expect(unknown.json.error.code).toBe(-32601);
+    expect(unknown.json.id).toBe(1);
+
+    const notJson = await post(base, "d1", "{not json");
+    expect(notJson.status).toBe(400);
+    expect(notJson.json.error.code).toBe(-32700);
+    expect(notJson.json.id).toBeNull();
+
+    const batch = await post(base, "d1", JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }]));
+    expect(batch.json.error.code).toBe(-32600);
+
+    const noMethod = await post(base, "d1", JSON.stringify({ jsonrpc: "2.0", id: 7 }));
+    expect(noMethod.json.error.code).toBe(-32600);
+
+    const noTool = await rpc(base, "d1", "tools/call", { name: "no_such_tool", arguments: {} });
+    expect(noTool.json.error.code).toBe(-32602);
+
+    const badArguments = await rpc(base, "d1", "tools/call", { name: "read_document", arguments: [1] });
+    expect(badArguments.json.error.code).toBe(-32602);
+
+    for (const method of ["GET", "DELETE"]) {
+      const response = await fetch(`http://${base}/mcp/d1`, { method, headers: { authorization: `Bearer ${token("d1")}` } });
+      expect(response.status, method).toBe(405);
+      expect(response.headers.get("allow")).toBe("POST");
+    }
+    expect((await fetch(`http://${base}/mcp/bad%20id`, { method: "POST" })).status).toBe(404);
+  });
+
+  it("is off unless the server is given `mcp`", async () => {
+    const server = createCollabServer({ store: createMemoryStore(), authorize: createTokenAuthorizer(secret), maxMessageBytes: 64 * 1024, flushIntervalMs: 5, compactAfterUpdates: 1000 });
+    servers.push(server);
+    const { port } = await server.listen(0, "127.0.0.1");
+    expect((await fetch(`http://127.0.0.1:${port}/mcp/d1`, { method: "POST", body: "{}" })).status).toBe(405);
+  });
+});
+
+describe("MCP auth", () => {
+  it("refuses calls without a valid token for the document", async () => {
+    const { base } = await start();
+    expect((await rpc(base, "d1", "ping", undefined, null)).status).toBe(401);
+    expect((await rpc(base, "d1", "ping", undefined, "not-a-token")).status).toBe(401);
+    const forOtherDocument = await rpc(base, "d1", "ping", undefined, token("d2"));
+    expect(forOtherDocument.status).toBe(401);
+    expect(forOtherDocument.headers.get("www-authenticate")).toBe("Bearer");
+    const expired = signToken(secret, { sub: "bot", doc: "d1", access: "edit", exp: Math.floor(Date.now() / 1000) - 5, kind: "agent" });
+    expect((await rpc(base, "d1", "ping", undefined, expired)).status).toBe(401);
+  });
+
+  it("lets a read-only principal read and search but not edit", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [paragraph("p1", "hello world")]);
+    const reader = token("d1", "read", "reader-bot");
+    const read = await tool(base, "d1", "read_document", {}, reader);
+    expect(read.isError).toBe(false);
+    expect(read.value.blocks[0].id).toBe("p1");
+    expect((await tool(base, "d1", "search_document", { query: "world" }, reader)).value.hits).toHaveLength(1);
+
+    const hash = read.value.blocks[0].hash;
+    for (const [name, args] of [
+      ["replace_text", { blockId: "p1", text: "x", expectedBlocks: { p1: hash } }],
+      ["insert_blocks", { at: { after: "p1" }, blocks: [paragraph("n", "x")], expectedBlocks: { p1: hash } }],
+      ["patch_document", { ops: [], expectedBlocks: {} }],
+    ] as const) {
+      const refused = await tool(base, "d1", name, args, reader);
+      expect(refused.isError, name).toBe(true);
+      expect(refused.value.error.code, name).toBe("forbidden");
+    }
+    expect(textOf(editor)).toEqual(["hello world"]);
+  });
+});
+
+describe("MCP tools", () => {
+  it("reads, searches, replaces, inserts and patches, and a connected editor sees each edit", async () => {
+    const edits: McpEdit[] = [];
+    const { base } = await start({ onEdit: (edit) => edits.push(edit) });
+    const editor = await editorWith(base, "d1", [paragraph("p1", "hello world"), paragraph("p2", "second")]);
+    const agentHeaders = { "molat-agent-model": "test-model", "molat-run-id": "run-7" };
+
+    const read = await tool(base, "d1", "read_document", { blockIds: ["p1", "nope"] });
+    expect(read.value.blocks.map((block: { id: string }) => block.id)).toEqual(["p1"]);
+    expect(read.value.missing).toEqual(["nope"]);
+    expect(read.text).toContain('"p1"');
+
+    const found = await tool(base, "d1", "search_document", { query: "WORLD" });
+    expect(found.value.hits).toEqual([expect.objectContaining({ blockId: "p1", from: 6, to: 11 })]);
+
+    const replaced = await tool(base, "d1", "replace_text", { blockId: "p1", from: 6, to: 11, text: "there", expectedBlocks: { p1: found.value.hits[0].hash } }, token("d1"), agentHeaders);
+    expect(replaced.isError).toBe(false);
+    expect(replaced.value.dryRun).toBe(false);
+    expect(replaced.value.actor).toEqual({ kind: "agent", id: "writer-bot", model: "test-model", runId: "run-7" });
+    await waitFor(() => textOf(editor)[0] === "hello there");
+
+    const afterReplace = await tool(base, "d1", "read_document", { blockIds: ["p1"] });
+    const inserted = await tool(base, "d1", "insert_blocks", { at: { after: "p1" }, blocks: [paragraph("n1", "inserted")], expectedBlocks: { p1: afterReplace.value.blocks[0].hash } }, token("d1"), agentHeaders);
+    expect(inserted.isError).toBe(false);
+    await waitFor(() => textOf(editor).join("|") === "hello there|inserted|second");
+
+    const second = await tool(base, "d1", "read_document", { blockIds: ["p2"] });
+    const patched = await tool(
+      base,
+      "d1",
+      "patch_document",
+      { ops: [{ type: "insert_inline", blockId: "p2", offset: 6, inlines: [{ text: "!" }] }], expectedBlocks: { p2: second.value.blocks[0].hash } },
+      token("d1"),
+      agentHeaders,
+    );
+    expect(patched.isError).toBe(false);
+    await waitFor(() => textOf(editor)[2] === "second!");
+
+    // Each edit is reported to the deployer's hook, attributed to the agent.
+    expect(edits.map((edit) => edit.tool)).toEqual(["replace_text", "insert_blocks", "patch_document"]);
+    for (const edit of edits) {
+      expect(edit.documentId).toBe("d1");
+      expect(edit.actor).toEqual({ kind: "agent", id: "writer-bot", model: "test-model", runId: "run-7" });
+    }
+  });
+
+  it("reports the principal's own kind, so a token cannot make a client an agent, and takes no model or run it was not given", async () => {
+    const edits: McpEdit[] = [];
+    const { base } = await start({ onEdit: (edit) => edits.push(edit) });
+    await editorWith(base, "d1", [paragraph("p1", "abc")]);
+    for (const kind of ["user", "system", "agent"] as const) {
+      const read = await tool(base, "d1", "read_document", {});
+      const bearer = token("d1", "edit", `who-${kind}`, kind);
+      const done = await tool(base, "d1", "replace_text", { blockId: "p1", text: kind, expectedBlocks: { p1: read.value.blocks[0].hash } }, bearer, { "molat-run-id": "r1" });
+      expect(done.value.actor, kind).toEqual({ kind, id: `who-${kind}`, runId: "r1" });
+      expect(edits.at(-1)!.actor, kind).toEqual({ kind, id: `who-${kind}`, runId: "r1" });
+    }
+    // A token with no kind is a user.
+    const noKind = signToken(secret, { sub: "plain", doc: "d1", access: "edit", exp: Math.floor(Date.now() / 1000) + 60 });
+    const read = await tool(base, "d1", "read_document", {});
+    const plain = await tool(base, "d1", "replace_text", { blockId: "p1", text: "z", expectedBlocks: { p1: read.value.blocks[0].hash } }, noKind);
+    expect(plain.value.actor).toEqual({ kind: "user", id: "plain" });
+    const bad = await rpc(base, "d1", "ping", undefined, token("d1"), { "molat-agent-model": "x".repeat(300) });
+    expect(bad.status).toBe(400);
+    expect(bad.json.error.code).toBe(-32600);
+  });
+
+  it("changes nothing on a dry run, and returns the operations it would make", async () => {
+    const edits: McpEdit[] = [];
+    const { base } = await start({ onEdit: (edit) => edits.push(edit) });
+    const editor = await editorWith(base, "d1", [paragraph("p1", "hello")]);
+    const hash = (await tool(base, "d1", "read_document", {})).value.blocks[0].hash;
+    const preview = await tool(base, "d1", "replace_text", { blockId: "p1", text: "changed", dryRun: true, expectedBlocks: { p1: hash } });
+    expect(preview.isError).toBe(false);
+    expect(preview.value.dryRun).toBe(true);
+    expect(preview.value.ops.length).toBeGreaterThan(0);
+    expect(preview.value.blocks[0].text).toBe("changed");
+    // Still the same document, for the server and for the editor, and the same hash.
+    const after = await tool(base, "d1", "read_document", {});
+    expect(after.value.blocks[0].text).toBe("hello");
+    expect(after.value.blocks[0].hash).toBe(hash);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(textOf(editor)).toEqual(["hello"]);
+    expect(edits).toEqual([]);
+  });
+
+  it("fails an edit made on a stale hash with version_conflict", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [paragraph("p1", "hello")]);
+    const hash = (await tool(base, "d1", "read_document", {})).value.blocks[0].hash;
+    expect((await tool(base, "d1", "replace_text", { blockId: "p1", text: "first", expectedBlocks: { p1: hash } })).isError).toBe(false);
+    const stale = await tool(base, "d1", "replace_text", { blockId: "p1", text: "second", expectedBlocks: { p1: hash } });
+    expect(stale.isError).toBe(true);
+    expect(stale.value.error.code).toBe("version_conflict");
+    expect(typeof stale.value.error.fix).toBe("string");
+    await waitFor(() => textOf(editor)[0] === "first");
+    const missing = await tool(base, "d1", "replace_text", { blockId: "p1", text: "second", expectedBlocks: {} });
+    expect(missing.value.error.code).toBe("expected_blocks_missing");
+  });
+
+  it("returns the engine's errors by code, and maps the removed-blocks limit to the ops field", async () => {
+    const { base } = await start();
+    const items = Array.from({ length: 1200 }, (_, index) => paragraph(`b${index}`, "x"));
+    await editorWith(base, "d1", [{ id: "box", type: "blockquote", children: items }]);
+    const invalid = await tool(base, "d1", "replace_text", { blockId: 5, expectedBlocks: {} });
+    expect(invalid.value.error.code).toBe("invalid_request");
+    const read = await tool(base, "d1", "read_document", { blockIds: ["box"] });
+    const tooMany = await tool(base, "d1", "patch_document", { ops: [{ type: "remove_block", blockId: "box" }], expectedBlocks: { box: read.value.blocks[0].hash } });
+    expect(tooMany.isError).toBe(true);
+    expect(tooMany.value.error.code).toBe("too_large");
+    expect(tooMany.value.error.details.field).toBe("ops");
+    expect(tooMany.value.error.details.limit).toBe("removed blocks");
+  });
+
+  it("runs a custom block's command as a tool", async () => {
+    const { base } = await start({ blocks: [counter] });
+    const editor = await editorWith(base, "d1", [paragraph("p1", "hello")]);
+    const rootHash = (await tool(base, "d1", "read_document", {})).value.rootHash;
+    const preview = await tool(base, "d1", "block_insertCounter", { args: { count: 3 }, dryRun: true, expectedBlocks: { $root: rootHash } });
+    expect(preview.isError).toBe(false);
+    expect(readDoc(editor.doc).blocks).toHaveLength(1);
+    const done = await tool(base, "d1", "block_insertCounter", { args: { count: 3 }, expectedBlocks: { $root: rootHash } });
+    expect(done.isError).toBe(false);
+    await waitFor(() => readDoc(editor.doc).blocks.length === 2);
+    expect(readDoc(editor.doc).blocks[1]).toMatchObject({ type: "counter", attrs: { count: 3 } });
+    const refused = await tool(base, "d1", "block_insertCounter", { args: { count: "many" }, expectedBlocks: { $root: rootHash } });
+    expect(refused.value.error.code).toBe("invalid_arguments");
+  });
+
+  it("edits a document nobody has opened yet, which has no blocks", async () => {
+    const { base } = await start();
+    const empty = await tool(base, "d5", "read_document", {});
+    expect(empty.value.blocks).toEqual([]);
+    const done = await tool(base, "d5", "insert_blocks", { at: { parentId: null, index: 0 }, blocks: [paragraph("n1", "first")], expectedBlocks: { $root: empty.value.rootHash } });
+    expect(done.isError).toBe(false);
+    const after = await tool(base, "d5", "read_document", {});
+    expect(after.value.blocks.map((block: { id: string }) => block.id)[0]).toBe("n1");
+  });
+
+  it("refuses an edit the document has no room for", async () => {
+    const { base: small } = await start({}, { maxDocumentBytes: 2048 });
+    const hash = (await tool(small, "d9", "read_document", {})).value.rootHash;
+    const big = await tool(small, "d9", "insert_blocks", { at: { parentId: null, index: 0 }, blocks: [paragraph("big", "y".repeat(5000))], expectedBlocks: { $root: hash } });
+    expect(big.isError).toBe(true);
+    expect(big.value.error.code).toBe("document_too_large");
+  });
+});
+
+describe("MCP limits", () => {
+  it("refuses a body over the cap, and one nested too deep, without parsing them, within the time budget", async () => {
+    const { base } = await start({ maxBodyBytes: 256 * 1024 });
+    const head = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_document","arguments":';
+    const bodies = {
+      "too large": head + JSON.stringify({ blockIds: ["a".repeat(400 * 1024)] }) + "}}",
+      "deeply nested arrays": head + "[".repeat(200_000),
+      "deeply nested objects": head + '{"a":'.repeat(50_000),
+      "many unmatched openers": "[".repeat(250_000),
+    };
+    for (const [name, body] of Object.entries(bodies)) {
+      await post(base, "d1", body); // warm-up
+      const start = performance.now();
+      const reply = await post(base, "d1", body);
+      const ms = performance.now() - start;
+      expect(ms, name).toBeLessThan(timeBudgetMs());
+      if (name === "too large") {
+        expect(reply.status).toBe(413);
+        expect(reply.json.error.code).toBe(-32600);
+      } else {
+        expect(reply.json.error.code, name).toBe(-32600);
+        expect(reply.json.error.message, name).toMatch(/deep|nest/i);
+      }
+    }
+    // A request that nests as deep as a document may is still served.
+    const served = await tool(base, "d1", "read_document", {});
+    expect(served.isError).toBe(false);
+  });
+
+  it("serves requests whose strings hold brackets and escaped quotes, and counts only real nesting", async () => {
+    const { base } = await start();
+    // Brackets and quotes inside strings are text, not nesting.
+    for (const query of ["[".repeat(500), '\\"' + "{".repeat(400), '"'.repeat(300) + "]]]]", "\\".repeat(200) + "["]) {
+      const found = await tool(base, "d1", "search_document", { query });
+      expect(found.isError, query.slice(0, 8)).toBe(false);
+    }
+    // Deep, but within what a document may hold: it reaches the engine and passes.
+    let block: object = paragraph("leaf", "x");
+    for (let i = 0; i < 90; i++) block = { type: "blockquote", children: [block] };
+    const empty = await tool(base, "d1", "read_document", {});
+    const deep = await tool(base, "d1", "insert_blocks", { at: { parentId: null, index: 0 }, blocks: [block], dryRun: true, expectedBlocks: { $root: empty.value.rootHash } });
+    expect(deep.isError).toBe(false);
+    expect(deep.value.dryRun).toBe(true);
+
+    // Nested at exactly the pre-scan's cap (the request's own three levels, then lists): the engine refuses it, by its own code.
+    const nested = (levels: number) =>
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_document","arguments":{"x":' + "[".repeat(levels) + "]".repeat(levels) + "}}}";
+    const atCap = await post(base, "d1", nested(MAX_NESTING + 5));
+    expect(atCap.status).toBe(200);
+    expect(atCap.json.result.structuredContent.error.code).toBe("too_deep");
+    // One level more is refused before parsing.
+    const overCap = await post(base, "d1", nested(MAX_NESTING + 6));
+    expect(overCap.status).toBe(400);
+    expect(overCap.json.error.code).toBe(-32600);
+  });
+
+  it("rate limits calls per actor, and not other actors", async () => {
+    const { base } = await start({ rate: { perSecond: 0.001, burst: 3 } });
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) statuses.push((await rpc(base, "d1", "ping")).status);
+    expect(statuses).toEqual([200, 200, 200, 429, 429]);
+    const limited = await rpc(base, "d1", "ping");
+    expect(limited.headers.get("retry-after")).not.toBeNull();
+    expect(limited.json.error.code).toBe(-32000);
+    expect((await rpc(base, "d1", "ping", undefined, token("d1", "edit", "another-bot"))).status).toBe(200);
+  });
+});
