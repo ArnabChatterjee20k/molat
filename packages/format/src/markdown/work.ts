@@ -30,7 +30,7 @@ const isDelimiter = (code: number): boolean =>
 const isLinePrefix = (code: number): boolean =>
   code === 32 || code === 9 || code === 62 || code === 45 || code === 43 || code === 42 || code === 46 || code === 41 || code === 35 || code === 61 || (code >= 48 && code <= 57);
 
-/** What a line inside a top-level fenced code block costs: micromark reads its text raw. */
+/** What the line itself costs inside what looks like a fenced code block: micromark has no containers to try on its text. Prefixes and delimiters are still charged. */
 const fencedLineCost = 6;
 
 /** The fence a line opens or closes: its character and length, when it starts with at least three of them after at most three spaces. */
@@ -53,8 +53,7 @@ function fenceOf(text: string, from: number, to: number): { char: number; length
  * `\n`, `\r` or `\r\n`, as micromark ends them), every line that starts with something other than
  * a letter (a list marker, heading, quote, table row, fence, indentation, reference), every
  * character of the prefix of such a line (indentation and container markers), and every inline
- * delimiter. Lines inside a fenced code block that starts at the left margin cost less, as
- * micromark reads their text raw. Each costs micromark a roughly fixed time, whatever the text
+ * delimiter. Lines after what looks like a fence opener pay a smaller line cost. Each costs micromark a roughly fixed time, whatever the text
  * around it, so the estimate is linear in the text.
  */
 export function markdownWork(text: string): number {
@@ -70,15 +69,16 @@ export function markdownWork(text: string): number {
     while (to < text.length && text.charCodeAt(to) !== 10 && text.charCodeAt(to) !== 13) to++;
     const next = text.charCodeAt(to) === 13 && text.charCodeAt(to + 1) === 10 ? to + 2 : to + 1;
     const edge = fenceOf(text, from, to);
+    // Only the per-line base cost is discounted. The line may not really be inside a fence (an info
+    // string with a backtick, an HTML block, a list item that ends), so its prefix and delimiters are
+    // charged in full either way and the guess cannot hide expensive lines.
     if (fence) {
+      fencedLines++;
       if (edge && edge.char === fence.char && edge.length >= fence.length && edge.isBare) fence = undefined;
-      else {
-        fencedLines++;
-        from = next;
-        continue;
-      }
-    } else if (edge) fence = edge;
-    lines++;
+    } else {
+      lines++;
+      if (edge) fence = edge;
+    }
     let isLineStart = true;
     let isPrefix = true;
     for (let i = from; i < to; i++) {

@@ -131,6 +131,16 @@ describe("a chart block in Markdown", () => {
     expect(read(markdown, { maxLength: 2_000_000 })).toEqual(d);
   });
 
+  test("a chart with a CSV of many short numeric rows near the cap is refused under the default work limit, and reads when it is lifted", () => {
+    const csv = `a,b\n${"1,2\n".repeat(Math.floor((MAX_INLINE_CSV_LENGTH - 4) / 4))}`;
+    expect(csv.length).toBeLessThanOrEqual(MAX_INLINE_CSV_LENGTH);
+    const d = doc(chart("c", { type: "column", x: "a", y: ["b"] }, csv));
+    const markdown = toMarkdown(d, { ids: true });
+    expect(markdown).toContain("```chart");
+    expect(fromMarkdown(markdown, schema, { maxLength: 2_000_000 })).toMatchObject({ ok: false, error: { code: "too_large" } });
+    expect(read(markdown, { maxLength: 2_000_000, maxWork: Number.POSITIVE_INFINITY })).toEqual(d);
+  });
+
   test("a code block whose language is chart stays a code block", () => {
     const text = `${JSON.stringify({ version: 1, type: "column", x: "Region", y: ["Sales"] })}\nRegion,Sales\nNorth,10\n`;
     const d = doc(code(text, "chart"));

@@ -109,6 +109,28 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
     expect(fromMarkdown("```\n" + sized(unit, 250_000), schema)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
+  // Lines that look like a fence to a simple scan but are not one to micromark, followed by the
+  // nested-ordered-markers unit, which is expensive on every line.
+  test.each([
+    ["a backtick fence whose info string has a backtick", "```a`\n"],
+    ["a fence indented in a list item that ends at the margin", "- a\n  ```\n"],
+    ["a fence line inside an HTML block", "<div>\n```\n\n"],
+    ["a fence line inside <pre>", "<pre>\n```\n</pre>\n"],
+    ["a fence line inside a comment", "<!--\n```\n-->\n"],
+  ])("%s, then nested ordered markers: reads within budget or is too_large", (_, head) => {
+    const unit = "1. ".repeat(40) + "a\n";
+    const markdown = head + sized(unit, 250_000);
+    const { value: result, ms } = timeFastest(() => fromMarkdown(markdown, schema));
+    expect(ms).toBeLessThan(budget);
+    expect(result.ok || result.error.code).toSatisfy((outcome: unknown) => outcome === true || outcome === "too_large");
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+    const accepted = largestAccepted(unit, head);
+    fromMarkdown(accepted, schema);
+    const fastest = timeFastest(() => fromMarkdown(accepted, schema));
+    expect(fastest.ms).toBeLessThan(budget);
+    expect(fastest.value.ok).toBe(true);
+  });
+
   test("a 60-deep list followed by lines indented 118 spaces: the most the reader accepts reads within budget", () => {
     const list = "- ".repeat(60) + "a\n";
     const lines = (count: number): string => list + (" ".repeat(118) + "b\n").repeat(count);
