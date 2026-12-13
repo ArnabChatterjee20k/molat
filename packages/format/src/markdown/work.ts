@@ -14,7 +14,8 @@ const blockStartCost = 30;
 const prefixCost = 5;
 const delimiterCost = 8;
 const characterCost = 0.1;
-const tagCost = 8;
+const openingTagCost = 8;
+const closingTagCost = 3;
 
 /** Characters that start or end inline constructs (emphasis, links, images, code, tags, tables, escapes). */
 const isDelimiter = (code: number): boolean =>
@@ -103,12 +104,12 @@ export function markdownWork(text: string): number {
 
 /**
  * The work of the inline tags `escapeDenseMarkdown` sets aside before micromark runs (`<b>`, `</b>`,
- * `<span ...>`): the reader still tracks each one, so each `<` of the original text costs a little.
+ * `<span ...>`): the reader still tracks each one, so each `<` of the original text costs a little (a closing tag, which carries no mark to open, costs less).
  */
 export function tagWork(original: string): number {
-  let count = 0;
-  for (let at = original.indexOf("<"); at !== -1; at = original.indexOf("<", at + 1)) count++;
-  return count * tagCost;
+  let work = 0;
+  for (let at = original.indexOf("<"); at !== -1; at = original.indexOf("<", at + 1)) work += original.charCodeAt(at + 1) === 47 ? closingTagCost : openingTagCost;
+  return work;
 }
 
 /** Stops the read with `too_large` when `text` is more parsing work than `maxWork` allows. */
