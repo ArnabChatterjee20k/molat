@@ -16,11 +16,19 @@ import { testSchema } from "./support/schema.ts";
 
 const quote = (id: string): Block => ({ id, type: "quote", children: [] });
 
-/** Stores `count` quotes, each the parent of the next: q0 at the top, q1 inside it, and so on. */
+/**
+ * Stores `count` quotes, each the parent of the next: q0 at the top, q1 inside it, and so on.
+ * The first MAX_BLOCK_DEPTH of them also hold a leaf quote `l<i>` beside the next one. A quote whose
+ * children all sit past the limit is not shown (nor are the quotes above it that have no other
+ * child), so the leaves are what keep the chain's levels shown.
+ */
 function storeChain(ydoc: Y.Doc, count: number, first = 0, parentOfFirst: string | null = null): void {
   ydoc.transact(() => {
     const blocks = blocksOf(ydoc);
-    for (let i = first; i < first + count; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === first ? parentOfFirst : `q${i - 1}`, "a", undefined));
+    for (let i = first; i < first + count; i++) {
+      blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === first ? parentOfFirst : `q${i - 1}`, "a", undefined));
+      if (i < first + MAX_BLOCK_DEPTH) blocks.set(`l${i}`, createEntry(quote(`l${i}`), `q${i}`, "b", undefined));
+    }
   });
 }
 
@@ -107,7 +115,7 @@ describe("deep parent chains from a peer", () => {
     storeChain(ydoc, depth);
     const { result, ms } = timed(() => {
       const binding = bindYDoc(ydoc, { schema: testSchema, onRemoteTransaction: () => {} });
-      const shown = [`q${MAX_BLOCK_DEPTH - 1}`, `q${MAX_BLOCK_DEPTH}`].map((id) => binding.isShown(id));
+      const shown = [`q${MAX_BLOCK_DEPTH - 2}`, `q${MAX_BLOCK_DEPTH - 1}`].map((id) => binding.isShown(id));
       binding.destroy();
       return shown;
     });
@@ -170,20 +178,22 @@ describe("deep parent chains from a peer", () => {
     });
     net.settle();
     expectInStep(a, b);
-    expect(levels(a.doc)).toBe(60);
+    // The deepest level is a leaf: l59 inside q59.
+    expect(levels(a.doc)).toBe(61);
 
-    // q0 under x59: q-chain levels 61…120, so q40 and below pass the limit.
+    // q0 under x59: q-chain levels 61…120 (a leaf l<i> one level below q<i>), so q39 (level 100,
+    // its children past the limit) goes, and the quotes above it that have no leaf shown.
     b.ydoc.transact(() => writePosition(blocksOf(b.ydoc).get("q0")!, "x59", "a"));
     net.settle();
     expectInStep(a, b);
     expect(levels(a.doc)).toBe(MAX_BLOCK_DEPTH);
-    expect([a.binding.isShown("q39"), a.binding.isShown("q40")]).toEqual([true, false]);
+    expect([a.binding.isShown("l38"), a.binding.isShown("q38"), a.binding.isShown("q39"), a.binding.isShown("l39")]).toEqual([true, true, false, false]);
 
     b.ydoc.transact(() => writePosition(blocksOf(b.ydoc).get("q0")!, null, "a"));
     net.settle();
     expectInStep(a, b);
-    expect(levels(a.doc)).toBe(60);
-    expect(a.binding.isShown("q59")).toBe(true);
+    expect(levels(a.doc)).toBe(61);
+    expect([a.binding.isShown("q59"), a.binding.isShown("q39"), a.binding.isShown("l39")]).toEqual([true, true, true]);
   });
 
   it("a cycle longer than the limit shows its first MAX_BLOCK_DEPTH levels, and readers stay in step", () => {
@@ -197,7 +207,7 @@ describe("deep parent chains from a peer", () => {
     expectInStep(a, b);
     // q0 (the smallest id) at the top, q1 inside it, and so on.
     expect(levels(a.doc)).toBe(MAX_BLOCK_DEPTH);
-    expect([a.binding.isShown(`q${MAX_BLOCK_DEPTH - 1}`), a.binding.isShown(`q${MAX_BLOCK_DEPTH}`)]).toEqual([true, false]);
+    expect([a.binding.isShown(`q${MAX_BLOCK_DEPTH - 2}`), a.binding.isShown(`q${MAX_BLOCK_DEPTH - 1}`)]).toEqual([true, false]);
   });
 });
 
@@ -274,7 +284,13 @@ describe("ops the binding sends stay within the limit one at a time", () => {
 });
 
 describe("local writes around blocks hidden past the limit", () => {
-  /** Two replicas sharing a chain of 102 quotes, q0…q101: q100 and q101 are hidden. */
+  /** A quote holding a leaf quote, as it sits in the chain (the leaf is `l` plus the quote's number unless named). */
+  const withLeaf = (id: string, leaf = `l${id.slice(1)}`): Block => ({ ...quote(id), children: [quote(leaf)] });
+
+  /**
+   * Two replicas sharing a chain of 102 quotes, q0…q101, each of the first 100 with a leaf l<i>:
+   * q99 (level 100) has only children past the limit, so q99, q100 and q101 are hidden; q98 and l98 are the deepest shown.
+   */
   function sharedChain(): [Replica, Replica, Network] {
     const net = new Network();
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
@@ -289,10 +305,10 @@ describe("local writes around blocks hidden past the limit", () => {
 
   it("removing a block and undoing that keeps the hidden blocks below it", () => {
     const [a, b, net] = sharedChain();
-    const id = `q${MAX_BLOCK_DEPTH - 1}`;
+    const id = `q${MAX_BLOCK_DEPTH - 2}`;
     a.edit([{ type: "remove_block", blockId: id }]);
     net.settle();
-    a.edit([{ type: "insert_block", parentId: `q${MAX_BLOCK_DEPTH - 2}`, index: 0, block: quote(id) }]);
+    a.edit([{ type: "insert_block", parentId: `q${MAX_BLOCK_DEPTH - 3}`, index: 0, block: withLeaf(id) }]);
     net.settle();
     for (const replica of [a, b]) {
       expect(blocksOf(replica.ydoc).has(`q${MAX_BLOCK_DEPTH}`)).toBe(true);
@@ -311,13 +327,15 @@ describe("local writes around blocks hidden past the limit", () => {
       const blocks = blocksOf(b.ydoc);
       const key = keyBetween(null, null);
       for (let i = 0; i <= last; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === 0 ? `q${last}` : `q${i - 1}`, key, undefined));
+      // A leaf at level MAX_BLOCK_DEPTH keeps the cycle shown: the last member's only child is t, past the limit.
+      blocks.set("leaf", createEntry(quote("leaf"), `q${last - 1}`, keyBetween(key, null), undefined));
       blocks.set("t", createEntry(quote("t"), `q${last}`, keyBetween(key, null), undefined));
     });
     net.settle();
     expect(a.binding.isShown("t")).toBe(false);
     a.edit([{ type: "remove_block", blockId: `q${last - 1}` }]);
     net.settle();
-    a.edit([{ type: "insert_block", parentId: `q${last - 2}`, index: 0, block: { ...quote(`q${last - 1}`), children: [quote(`q${last}`)] } }]);
+    a.edit([{ type: "insert_block", parentId: `q${last - 2}`, index: 0, block: withLeaf(`q${last - 1}`, "leaf") }]);
     net.settle();
     for (const replica of [a, b]) expect(blocksOf(replica.ydoc).has("t")).toBe(true);
     expectInStep(a, b);
@@ -325,11 +343,11 @@ describe("local writes around blocks hidden past the limit", () => {
 
   it("undoing a removal after a peer moved the place shallower shows the blocks that were hidden below it", () => {
     const [a, b, net] = sharedChain();
-    const id = `q${MAX_BLOCK_DEPTH - 1}`;
+    const id = `q${MAX_BLOCK_DEPTH - 2}`;
     a.edit([{ type: "remove_block", blockId: id }]);
     b.edit([{ type: "move_block", blockId: "q50", parentId: null, index: 1, from: { parentId: "q49", index: 0 } }]);
     net.settle();
-    a.edit([{ type: "insert_block", parentId: `q${MAX_BLOCK_DEPTH - 2}`, index: 0, block: quote(id) }]);
+    a.edit([{ type: "insert_block", parentId: `q${MAX_BLOCK_DEPTH - 3}`, index: 0, block: withLeaf(id) }]);
     net.settle();
     expect([a.binding.isShown(`q${MAX_BLOCK_DEPTH + 1}`), b.binding.isShown(`q${MAX_BLOCK_DEPTH + 1}`)]).toEqual([true, true]);
     expectInStep(a, b);
@@ -338,7 +356,7 @@ describe("local writes around blocks hidden past the limit", () => {
 
   it("moving a block shallower shows its hidden children on the moving replica too", () => {
     const [a, b, net] = sharedChain();
-    a.edit([{ type: "move_block", blockId: `q${MAX_BLOCK_DEPTH - 1}`, parentId: null, index: 1, from: { parentId: `q${MAX_BLOCK_DEPTH - 2}`, index: 0 } }]);
+    a.edit([{ type: "move_block", blockId: `q${MAX_BLOCK_DEPTH - 2}`, parentId: null, index: 1, from: { parentId: `q${MAX_BLOCK_DEPTH - 3}`, index: 0 } }]);
     net.settle();
     expectInStep(a, b);
     expect(a.doc).toEqual(b.doc);
