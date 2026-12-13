@@ -25,8 +25,10 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
+import { ChartError, chartBlock } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
+import { chartAttrs, chartAttrsFromTable, type ChartAttrs } from "./mcp-charts.ts";
 import { canEdit, type Authorization, type Authorize } from "./auth.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
@@ -116,7 +118,10 @@ interface Tool {
 export function createMcpRoute(options: McpRouteOptions): McpRoute {
   const maxBodyBytes = options.maxBodyBytes ?? defaultMaxBodyBytes;
   const rate = options.rate ?? defaultLimits.mcpRate;
-  const schema = createSchema(schemaWithBlocks(defaultSchemaSpec, options.blocks ?? []));
+  // The chart block is always in the schema, for the chart tools; a deployer's own "chart" block replaces it.
+  const customBlocks = options.blocks ?? [];
+  const schemaBlocks = customBlocks.some((block) => block.type === chartBlock.type) ? customBlocks : [chartBlock, ...customBlocks];
+  const schema = createSchema(schemaWithBlocks(defaultSchemaSpec, schemaBlocks));
   const tools = makeTools(schema, options);
   const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
   /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
@@ -261,6 +266,17 @@ const blockInputSchema = {
     extra: { type: "object" },
   },
   required: ["type"],
+} as const;
+
+const insertPlaceSchema = {
+  type: "object",
+  description: "Exactly one of { after: blockId }, { before: blockId } or { parentId: blockId | null, index: integer }.",
+  properties: { after: { type: "string" }, before: { type: "string" }, parentId: { type: ["string", "null"] }, index: { type: "integer" } },
+} as const;
+const csvSchema = { type: "string", description: "CSV text with a header row. At most 262144 characters. Give this or tableId." } as const;
+const chartSpecSchema = {
+  type: "object",
+  description: 'A chart spec: { version: 1, type: "bar" | "line" | ..., x, y, ... } naming columns of the data. Leave out to get the best chart for the data.',
 } as const;
 
 const slideOptionsSchema = {
@@ -478,6 +494,63 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
       },
       call: (context, args) => edit(context, "patch_document", planOf("patch", args)),
     },
+    {
+      name: "create_chart",
+      description:
+        "Inserts a chart block next to a block (at.after or at.before) or at an index of a parent. Give the data as csv (a header row, then one line per row) or as tableId, the id of a table block whose first row names the columns. Leave out spec to get the best chart for the data. A csv, a table or a spec that does not draw fails with the chart error's code (for example unknown_column) and message.",
+      access: "edit",
+      inputSchema: {
+        type: "object",
+        properties: {
+          at: insertPlaceSchema,
+          csv: csvSchema,
+          tableId: { type: "string", description: "The id of a table block to draw from. Pass its hash in expectedBlocks. Give this or csv." },
+          spec: chartSpecSchema,
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["at", "expectedBlocks"],
+      },
+      call: (context, args) =>
+        edit(context, "create_chart", (doc) => {
+          const { at, csv, tableId, spec, ...rest } = args;
+          const made = chartFrom(doc, csv, tableId, spec, rest.expectedBlocks);
+          if (!made.ok) return made;
+          return { ok: true, value: { state: createState({ schema, doc }), request: { ...rest, kind: "insert", at, blocks: [{ type: "chart", attrs: made.value }] } } };
+        }),
+    },
+    {
+      name: "update_chart",
+      description:
+        "Changes a chart block's data (csv or tableId), its spec, or both, in one undoable step. What you leave out stays as it is, and the spec must still fit the data. Pass the chart's hash in expectedBlocks. Fails with the chart error's code and message when the chart does not draw.",
+      access: "edit",
+      inputSchema: {
+        type: "object",
+        properties: {
+          blockId: { type: "string", description: "The chart block." },
+          csv: csvSchema,
+          tableId: { type: "string", description: "The id of a table block to draw from. Pass its hash in expectedBlocks too. Give this or csv." },
+          spec: chartSpecSchema,
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["blockId", "expectedBlocks"],
+      },
+      call: (context, args) =>
+        edit(context, "update_chart", (doc) => {
+          const { blockId, csv, tableId, spec, ...rest } = args;
+          const chart = typeof blockId === "string" ? findBlock(doc, blockId) : undefined;
+          if (!chart || chart.type !== "chart") return { ok: false, error: { code: "block_not_found", message: "No chart block with that id.", fix: "Read the document again to get current block ids.", details: { blockId: typeof blockId === "string" ? blockId.slice(0, 100) : null } } };
+          if (csv === undefined && tableId === undefined && spec === undefined) return { ok: false, error: { code: "invalid_request", message: "Nothing to change.", fix: "Pass csv, tableId, spec, or a mix." } };
+          const current = chart.attrs as { csv?: unknown; spec?: unknown } | undefined;
+          // What is left out stays: the stored CSV and spec are checked against whatever changed.
+          const data = csv === undefined && tableId === undefined ? current?.csv : csv;
+          const made = chartFrom(doc, data, tableId, spec === undefined ? current?.spec : spec, rest.expectedBlocks);
+          if (!made.ok) return made;
+          const op = { type: "set_block", blockId: chart.id, attrs: { ...chart.attrs, ...made.value } };
+          return { ok: true, value: { state: createState({ schema, doc }), request: { ...rest, kind: "patch", ops: [op] } } };
+        }),
+    },
   ];
 
   // Each command of each custom block: its edit is applied like a patch, with the caller's hashes.
@@ -534,6 +607,28 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
     }
   }
   return tools;
+}
+
+/** The attrs of a chart from a tool's `csv` or `tableId` and `spec`, or the chart error that stops it: its code and message as the charts package gives them. */
+function chartFrom(doc: Doc, csv: unknown, tableId: unknown, spec: unknown, expectedBlocks: unknown): Result<ChartAttrs> {
+  const invalid = (message: string, fix: string): Result<ChartAttrs> => ({ ok: false, error: { code: "invalid_request", message, fix } });
+  if ((csv === undefined) === (tableId === undefined)) return invalid("Give the data as csv or as tableId, not both and not neither.", "Pass csv, or the id of a table block as tableId.");
+  if (spec !== undefined && !isRecord(spec)) return invalid("spec must be an object.", "Pass a chart spec object, or leave it out.");
+  try {
+    if (tableId === undefined) {
+      if (typeof csv !== "string") return invalid("csv must be text.", 'Pass { csv: "a,b\\n1,2" }.');
+      return { ok: true, value: chartAttrs(csv, spec) };
+    }
+    if (typeof tableId !== "string") return invalid("tableId must be a block id.", "Pass the id of a table block.");
+    // The table is read in this same step as the edit; its hash makes the edit fail if the table changed since the agent read it.
+    if (!isRecord(expectedBlocks) || !Object.hasOwn(expectedBlocks, tableId)) {
+      return { ok: false, error: { code: "expected_blocks_missing", message: `The edit gives no hash for the table "${tableId.slice(0, 100)}".`, fix: "Read the table and pass its hash in expectedBlocks.", details: { blockIds: [tableId.slice(0, 100)] } } };
+    }
+    return chartAttrsFromTable(doc, tableId, spec);
+  } catch (error) {
+    if (error instanceof ChartError) return { ok: false, error: { code: error.code, message: error.message, fix: "Pass a CSV with a header row and a spec that follows the chart spec and names columns of the CSV." } };
+    throw error;
+  }
 }
 
 // Replies
