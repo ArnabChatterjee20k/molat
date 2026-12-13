@@ -1,7 +1,7 @@
 import type { Actor, BlockDefinition, EditorController } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import "@ui-sdk/web/trigger-menu";
-import { canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
+import { argsWith, canChoose, choose, customBlockChoices, slashChoices, type BlockChoice } from "./block-choices.ts";
 import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
 import { editorTextAdapter, localUser } from "./editor-text-adapter.ts";
 import { escapeHtml } from "./formatting.ts";
@@ -202,7 +202,7 @@ export class MolatSlashMenu extends EditorElement {
     content.setAttribute("aria-label", choice.label);
     input.setAttribute("aria-label", label);
     input.placeholder = label;
-    input.inputMode = choice.input!.name === "url" ? "url" : "text";
+    input.inputMode = isAddress(choice) ? "url" : "text";
     input.value = "";
     this.#showError(null);
     void popover.api.open({ anchor: this.#anchor });
@@ -215,9 +215,14 @@ export class MolatSlashMenu extends EditorElement {
     if (!controller || !choice?.input) return;
     const typed = this.#prompt.input.value.trim();
     // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = choice.input.name === "url" ? (normalizeHref(typed) ?? typed) : typed;
+    const value = isAddress(choice) ? (normalizeHref(typed) ?? typed) : typed;
     if (value !== "") {
-      const result = controller.run(choice.command, { ...choice.args, [choice.input.name]: value });
+      const args = argsWith(choice, value);
+      if (!args) {
+        this.#showError(messages.invalid);
+        return;
+      }
+      const result = controller.run(choice.command, args);
       if (!result.ok) {
         this.#showError(result.error.code === "invalid_arguments" ? messages.invalid : messages.refused);
         return;
@@ -256,6 +261,11 @@ export class MolatSlashMenu extends EditorElement {
   #menu(): TriggerMenuElement {
     return this.querySelector("ui-trigger-menu") as TriggerMenuElement;
   }
+}
+
+/** Whether the value a choice asks for is an address: a link ("url") or an image source ("src"). */
+function isAddress(choice: BlockChoice): boolean {
+  return choice.input?.name === "url" || choice.input?.name === "src";
 }
 
 /** One item's markup. Labels, keywords and icons come from app code, so all of it is escaped. */

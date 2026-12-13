@@ -95,7 +95,7 @@ describe("<molat-slash-menu>", () => {
 
   test("choices the editor can't run are disabled", async () => {
     const { controller } = setup();
-    controller.refused.add("insertBlock");
+    controller.refused.add("insertAtom");
     const { menu, type } = await mountMenu(controller);
     await type("/");
     const divider = document.querySelector<HTMLElement>('.molat-slash-menu-content ui-trigger-menu-item[value="horizontal_rule"]')!;
@@ -525,5 +525,79 @@ describe("<molat-slash-menu> asking for a URL", () => {
     content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(editor.doc.blocks[1]!.attrs).toEqual({ url: "https://youtu.be/abc" });
+  });
+});
+
+describe("<molat-slash-menu> Divider and Image, with the engine", () => {
+  async function mountWithEngine(text: string) {
+    const editor = createEditor({ doc: { blocks: [{ id: "p1", type: "paragraph", content: text ? [{ text }] : [] }] }, selection: caret("p1", text.length) });
+    const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+    const content = document.querySelector(".molat-slash-prompt-content") as HTMLElement;
+    const input = content.querySelector("input")!;
+    const error = content.querySelector(".molat-prompt-error") as HTMLElement;
+    const element = root.querySelector("molat-slash-menu")!;
+    const type = async (typed: string) => {
+      for (const char of typed) {
+        editor.run("insertText", { text: char });
+        await settle();
+      }
+    };
+    const submit = async (value: string) => {
+      input.value = value;
+      content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+    };
+    const item = (value: string) => document.querySelector<HTMLElement>(`.molat-slash-menu-content ui-trigger-menu-item[value="${value}"]`)!;
+    return { editor, element, menu, input, error, type, submit, item };
+  }
+
+  test("Divider is enabled and goes in after the block, with the caret in a new paragraph after it", async () => {
+    const { editor, menu, type, item } = await mountWithEngine("Plan");
+    await type(" /div");
+    expect(item("horizontal_rule").hasAttribute("disabled")).toBe(false);
+    expect(menu.api.choose("horizontal_rule")).toBe(true);
+    await settle();
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "horizontal_rule", "paragraph"]);
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan ");
+    expect(editor.selection).toEqual(caret(editor.doc.blocks[2]!.id, 0));
+  });
+
+  test("Divider chosen in an empty paragraph takes its place", async () => {
+    const { editor, menu, type } = await mountWithEngine("");
+    await type("/");
+    expect(menu.api.choose("horizontal_rule")).toBe(true);
+    await settle();
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["horizontal_rule", "paragraph"]);
+  });
+
+  test("Image is enabled, asks for its link, and inserts an image with it", async () => {
+    const { editor, element, menu, input, type, submit, item } = await mountWithEngine("");
+    await type("/img");
+    expect(item("image").hasAttribute("disabled")).toBe(false);
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    expect(element.isAsking).toBe(true);
+    expect(input.getAttribute("aria-label")).toBe("Paste an image link");
+    expect(input.inputMode).toBe("url");
+    await submit("example.com/cat.png");
+    expect(element.isAsking).toBe(false);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["image", "paragraph"]);
+    expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src: "https://example.com/cat.png" });
+  });
+
+  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com"])("Image refuses the source %s: the field stays open with a message and nothing is inserted", async (src) => {
+    const { editor, element, menu, error, type, submit } = await mountWithEngine("");
+    await type("/img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    const before = editor.doc;
+    await submit(src);
+    expect(editor.doc).toBe(before);
+    expect(element.isAsking).toBe(true);
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe("That doesn't work here. Check what you entered and try again.");
   });
 });
