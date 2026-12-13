@@ -33,7 +33,7 @@ Run it with `npx vitest run my-backend.conformance.test.ts`. The kit needs Vites
 |---|---|---|
 | `editor` | signed in, may read and write | everything works |
 | `reader` | signed in, may only read | `isReadOnly`; writes rejected with `forbidden` and not stored |
-| `outsider` | signed in with valid credentials, but no access to this document | `forbidden`, or `not-found` if your backend hides whether a document exists |
+| `outsider` | signed in with valid credentials, but no access to this document | `forbidden`, or `not-found` if your backend hides whether a document exists; `DocumentStore.load` may return `null` instead, as it does for a 404 |
 | `signed-out` | no credentials, or invalid or expired ones | `unauthorized` |
 
 List in `roles` the ones you can make, besides `editor`. A rule about a role you don't list is skipped.

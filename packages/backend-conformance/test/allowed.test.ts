@@ -1,5 +1,5 @@
 // The rules pass backends that keep the contract in ways the reference backend doesn't.
-import type { DocumentStore, UpdateChannel } from "@molat/backend";
+import { isBackendError, type DocumentStore, type UpdateChannel } from "@molat/backend";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { ruleContext } from "../src/describe.ts";
@@ -57,6 +57,28 @@ describe("rules allow what the contract allows", () => {
         // Hides whether a document exists: a missing id loads as null for everyone.
         const editor = await reference.open("editor");
         return { ...store, load: async (documentId) => ((await editor.load(documentId)) === null ? null : store.load(documentId)) };
+      },
+    };
+    const noAccess = documentStoreRules.find((rule) => rule.id === "no-access")!;
+    expect(await outcomeOf(noAccess.check(subject, ruleContext(noAccess.id, { timeoutMs: 500 })))).toBe("passed");
+  });
+
+  it("no-access passes a store that loads an existing document as null for a client without access (a 404 that hides it)", async () => {
+    const reference = memorySubjects().documents;
+    const subject: DocumentStoreSubject = {
+      ...reference,
+      async open(role) {
+        const store: DocumentStore = await reference.open(role);
+        if (role !== "outsider") return store;
+        // Like an HTTP adapter whose backend answers 404 to a client without access, which `load` turns into null.
+        return {
+          ...store,
+          load: (documentId) =>
+            store.load(documentId).catch((error: unknown) => {
+              if (isBackendError(error) && (error.kind === "forbidden" || error.kind === "not-found")) return null;
+              throw error;
+            }),
+        };
       },
     };
     const noAccess = documentStoreRules.find((rule) => rule.id === "no-access")!;
