@@ -25,7 +25,8 @@ function linkPopoverFor(host: Element, controller: EditorController): LinkPopove
  */
 export function listenForLinkShortcut(host: Element, surface: HTMLElement, controller: EditorController): void {
   surface.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.isComposing || !matchesShortcut(event, linkHint.shortcut!)) return;
+    // Only from the text itself: a field inside a custom block keeps its own keys.
+    if (event.target !== surface || event.defaultPrevented || event.isComposing || !matchesShortcut(event, linkHint.shortcut!)) return;
     const popover = linkPopoverFor(host, controller);
     if (!popover) return;
     event.preventDefault();
