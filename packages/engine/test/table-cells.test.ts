@@ -152,6 +152,10 @@ describe("headers, widths and caption", () => {
     const undone = undo(state, user);
     if (!undone.ok) throw new Error(undone.error.message);
     expect(types(undone.value.state)).toEqual(["th th", "th td"]);
+    // In a one-row header table, a column's only cell is also in the header row: turning the column off still turns it off.
+    const oneRow = createState({ doc: docWith(asHeaders(anchoredTable([["a", "b"]]), () => true)), selection: caretIn("a") });
+    state = run(oneRow, "toggleHeaderColumn");
+    expect(types(state)).toEqual(["td th"]);
   });
 
   it("sets and clears the width of the caret's column", () => {

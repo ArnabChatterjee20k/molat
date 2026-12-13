@@ -502,12 +502,15 @@ function toggleHeader(d: Draft, args: Record<string, unknown>, of: "row" | "colu
     return;
   }
   patchAttrs(d, owner.id, { header: false }, { header: false });
-  // Header cells that make the line a header become plain cells, unless the other line they start in is a header.
-  const otherHeaders = headerLines(grid, of === "row" ? "column" : "row");
-  for (const cell of grid.cells) {
-    if (cell[of] !== index || cell.block.type !== "table_header" || otherHeaders[cell[of === "row" ? "column" : "row"]]) continue;
-    step(d, { type: "set_block", blockId: cell.block.id, blockType: "table_cell" });
-  }
+  // Header cells that make the line a header become plain cells, unless the other line they start
+  // in is a header. If keeping those would leave the line all header cells, they go too.
+  const other = of === "row" ? "column" : "row";
+  const otherHeaders = headerLines(grid, other);
+  const line = grid.cells.filter((cell) => cell[of] === index);
+  const headerCells = line.filter((cell) => cell.block.type === "table_header");
+  let plain = headerCells.filter((cell) => !otherHeaders[cell[other]]);
+  if (plain.length === 0 && headerCells.length === line.length) plain = headerCells;
+  for (const cell of plain) step(d, { type: "set_block", blockId: cell.block.id, blockType: "table_cell" });
 }
 
 /** Most pixels `setColumnWidth` accepts. */
