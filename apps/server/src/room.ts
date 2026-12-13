@@ -59,12 +59,6 @@ const maxRecentClients = 1024;
 const minMeasureIntervalMs = 1000;
 /** Longest wait between retries of a closing room's flush. */
 const maxCloseRetryDelayMs = 5_000;
-/** Most sync requests one connection may have held while its edits are stored, replaced ones included. */
-const maxHeldRepliesPerPeer = 64;
-/** Default for `RoomOptions.maxHeldReplies`. */
-const defaultMaxHeldReplies = 4096;
-/** Longest list of saved counts a peer may wait on; past it the newest count absorbs the last entry. */
-const maxPendingCounts = 256;
 
 /** One connected client, as a room sees it. The server adapts a WebSocket to this. */
 export interface Peer {
@@ -87,12 +81,8 @@ interface PeerProgress {
   received: number;
   /** The last count sent in a `saved` message. */
   savedCount: number;
-  /**
-   * The peer's latest sync step 1, held until every update the peer sent before it (up to `seq`) is stored; at most
-   * one per peer. `replaced` earlier requests it replaced each get an empty step 2, sent only when it is answered,
-   * so no step 2 reaches the peer before what it confirms is stored.
-   */
-  held?: { stateVector: Uint8Array; seq: number; replaced: number };
+  /** Sync step 2 replies to send, in order, once the room's saved sequence reaches each `seq`. */
+  held: { seq: number; answer: () => void }[];
   /** Counts to report, each once the saved sequence reaches its `seq`. Only for peers that want them. */
   counts: { seq: number; count: number }[];
 }
@@ -139,8 +129,6 @@ export class Room {
   /** The lowest sequence number in each batch being written. */
   private readonly writing = new Set<number>();
   private readonly progress = new Map<Peer, PeerProgress>();
-  /** Sync requests held across peers while their edits are stored, replaced ones included. */
-  private heldReplies = 0;
   private isFlushRequested = false;
   private flushTimer: NodeJS.Timeout | undefined;
   /** Store writes for this document, run one at a time. */
@@ -240,7 +228,7 @@ export class Room {
   join(peer: Peer): void {
     if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
     this.peers.set(peer, new Set());
-    this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, counts: [] });
+    this.progress.set(peer, { lastSeq: 0, received: 0, savedCount: 0, held: [], counts: [] });
     const sync = encoding.createEncoder();
     encoding.writeVarUint(sync, messageType.sync);
     syncProtocol.writeSyncStep1(sync, this.doc);
@@ -254,8 +242,6 @@ export class Room {
     const clientIds = this.peers.get(peer);
     if (!clientIds) return;
     this.peers.delete(peer);
-    const held = this.progress.get(peer)?.held;
-    if (held) this.heldReplies -= 1 + held.replaced;
     this.progress.delete(peer);
     for (const id of clientIds) if (this.presencePeers.get(id) === peer) this.presencePeers.delete(id);
     if (clientIds.size > 0) awarenessProtocol.removeAwarenessStates(this.awareness, [...clientIds], null);
@@ -386,7 +372,7 @@ export class Room {
       if (peer.wantsSavedCount) {
         const last = progress.counts.at(-1);
         // Messages that changed nothing new share an entry, which keeps the list as short as the unsaved updates.
-        if (last && (last.seq === progress.lastSeq || progress.counts.length >= maxPendingCounts)) {
+        if (last && (last.seq === progress.lastSeq)) {
           last.seq = progress.lastSeq;
           last.count = progress.received;
         } else progress.counts.push({ seq: progress.lastSeq, count: progress.received });
@@ -543,12 +529,13 @@ export class Room {
     // sends such a vector on connect, before it has uploaded anything, so it is never closed for it.
     // A malformed vector throws here, before it reaches the encode timer, and the connection is refused as malformed.
     stateVector = limitStateVector(stateVector, this.doc.store.clients.size + stateVectorSlack);
-    const progress = this.progress.get(peer);
-    // A step 2 tells the client its edits are saved, so a request from a peer with updates still unsaved (or one
-    // already held, which this one replaces) waits for the store, with everything it replaced; the whole reply is
-    // sent then, logged updates first and the step 2 last. A peer with nothing unsaved (a new or read-only client) is answered at once.
-    if (progress && (progress.held || progress.lastSeq > this.savedSeq)) return this.hold(peer, progress, stateVector);
-    this.answerStepOne(peer, stateVector, this.waiters.get(peer));
+    const progress = this.progress.get(peer)!;
+    const answer = () => this.answerStepOne(peer, stateVector, this.waiters.get(peer));
+    // The step 2 reply is how clients learn their edits are saved, so it waits until the updates this peer sent
+    // are stored. Replies stay in order; a client that sent nothing (a new one) is answered at once.
+    if (progress.held.length === 0 && progress.lastSeq <= this.savedSeq) return answer();
+    progress.held.push({ seq: progress.lastSeq, answer });
+    this.requestFlush();
   }
 
   /** Answers a request, or queues it for the next encode. `waiting` is the peer's queued earlier request, which this one replaces. */
@@ -564,24 +551,6 @@ export class Room {
     if (this.isKept(want)) return void this.answer(peer, want, target);
     this.waiters.set(peer, { peer, stateVector: stateVector.slice(), replaced: 0 });
     this.scheduleEncode();
-  }
-
-  /** Holds the peer's latest request until its updates so far are stored; refuses a peer or room over its limit. */
-  private hold(peer: Peer, progress: PeerProgress, stateVector: Uint8Array): void {
-    // An earlier request still waiting for the encode is replaced like a held one: its empty reply must wait too.
-    const waiting = this.waiters.get(peer);
-    if (waiting) this.waiters.delete(peer);
-    const replaced = (progress.held ? 1 + progress.held.replaced : 0) + (waiting ? 1 + waiting.replaced : 0);
-    const added = 1 + replaced - (progress.held ? 1 + progress.held.replaced : 0);
-    const maxHeld = this.options.maxHeldReplies ?? defaultMaxHeldReplies;
-    if (1 + replaced > maxHeldRepliesPerPeer || this.heldReplies + added > maxHeld) {
-      countLimitHit(this.metrics, "held-replies");
-      this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many requests waiting for storage");
-      return;
-    }
-    this.heldReplies += added;
-    progress.held = { stateVector: stateVector.slice(), seq: progress.lastSeq, replaced };
-    this.requestFlush();
   }
 
   /** What a reply to `target` needs, before budgets. */
@@ -743,16 +712,7 @@ export class Room {
   }
 
   private release(peer: Peer, progress: PeerProgress): void {
-    const held = progress.held;
-    if (held && held.seq <= this.savedSeq) {
-      progress.held = undefined;
-      this.heldReplies -= 1 + held.replaced;
-      // Replies to the replaced requests come first, as they do for requests that never waited, then the latest one's.
-      let isOpen = true;
-      for (let i = 0; i < held.replaced && isOpen; i++) isOpen = this.reply(peer, emptyStepTwo);
-      if (!isOpen) return;
-      this.answerStepOne(peer, held.stateVector, undefined);
-    }
+    while (progress.held.length > 0 && progress.held[0]!.seq <= this.savedSeq) progress.held.shift()!.answer();
     let count = progress.savedCount;
     while (progress.counts.length > 0 && progress.counts[0]!.seq <= this.savedSeq) count = progress.counts.shift()!.count;
     if (count === progress.savedCount) return;
