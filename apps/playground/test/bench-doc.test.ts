@@ -35,7 +35,18 @@ describe("the benchmark document", () => {
     expect(ids.size).toBe(built.blockCount);
     for (const type of ["paragraph", "heading", "bullet_list", "ordered_list", "table"]) expect(types.has(type), type).toBe(true);
     expect([...marks].sort()).toEqual(["bold", "italic", "link"]);
-    expect(createEditor({ doc: built.doc }).doc.blocks.length).toBe(built.doc.blocks.length);
+    // Nested lists and table cells must survive the editor, not just the top-level count.
+    const loaded = createEditor({ doc: built.doc }).doc;
+    expect(loaded.blocks.length).toBe(built.doc.blocks.length);
+    const countOf = (blocks: readonly Block[]) => {
+      const counts = new Map<string, number>();
+      visit(blocks, (block) => counts.set(block.type, (counts.get(block.type) ?? 0) + 1));
+      return counts;
+    };
+    const loadedCounts = countOf(loaded.blocks);
+    const builtCounts = countOf(built.doc.blocks);
+    for (const type of ["list_item", "table_row", "table_cell", "table_header"]) expect(builtCounts.get(type) ?? 0, type).toBeGreaterThan(0);
+    expect(Object.fromEntries(loadedCounts)).toEqual(Object.fromEntries(builtCounts));
   });
 
   it("names plain paragraphs to type in, one in the middle and one near the end", () => {
