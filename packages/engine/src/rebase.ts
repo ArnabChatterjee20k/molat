@@ -62,6 +62,9 @@ function canKeep(link: ChainLink): boolean {
 // edits touch can cost far more than its length.
 let workLeft = Infinity;
 
+// TEMPORARY (#512 diagnosis, removed before review): switches for the fixes under test.
+export const rebaseExperiment = { emptyJoin: true, mirrorWaitingSplit: true, mirrorSplitMoves: true };
+
 /** Thrown, and caught by `withReplayLimits`, when a replay runs out of work. */
 class WorkExhausted extends Error {}
 
@@ -162,7 +165,7 @@ function mapText(pos: TextPos, link: ChainLink): void {
         // It came from the merged block: it goes back there, even from right at the seam.
         pos.blockId = recovery.blockId;
         pos.offset -= op.offset;
-      } else if (pos.offset > op.offset || (pos.offset === op.offset && pos.bias > 0 && link.mirror === undefined && !isPinned(pos, op.blockId, op.offset))) {
+      } else if (pos.offset > op.offset || (pos.offset === op.offset && pos.bias > 0 && (link.mirror === undefined || rebaseExperiment.mirrorSplitMoves) && !isPinned(pos, op.blockId, op.offset))) {
         // An undone merge puts back only the positions that came from the merged block.
         pos.blockId = op.newBlockId;
         pos.offset -= op.offset;
@@ -282,12 +285,17 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   // A plain insert brings new text. A redo whose undo joined pieces of this range brings back text
   // that sat between them: it is new to the range too (#255).
   const isNewToRange = link.mirror === undefined || joiners.has(link.mirror);
+  // A redo of text the start was already past: text that other removals put back at that point
+  // goes before it, and the start with it, so the redone text is new to the range as well.
+  const isPastRedone = !isNewToRange && rebaseExperiment.mirrorWaitingSplit && link.mirror !== undefined && op.type === "insert_inline" && isPast(start, link.mirror);
   // Text inserted (or a block split) where the range's start waits for removed text to come back
   // lands after that text once it does, so inside the range: split the range around it.
-  const waiting = isNewToRange && (op.type === "insert_inline" || op.type === "split_block") && !start.gone && !end.gone && start.blockId === op.blockId && start.offset === op.offset && (end.blockId !== start.blockId || end.offset > start.offset)
-    ? start.recoveries.find((r) => r.kind === "inline" && r.at !== null && r.at.blockId === op.blockId && r.at.offset === op.offset)
+  const waiting = (isNewToRange || isPastRedone) && (op.type === "insert_inline" || op.type === "split_block") && !start.gone && !end.gone && start.blockId === op.blockId && start.offset === op.offset && (end.blockId !== start.blockId || end.offset > start.offset)
+    ? start.recoveries.find((r) => r.kind === "inline" && r.at !== null && r.at.blockId === op.blockId && r.at.offset === op.offset && (isNewToRange || r.link !== link.mirror))
     : undefined;
   if (waiting?.kind === "inline" && waiting.at && (op.type === "insert_inline" || op.type === "split_block")) {
+    // The start stays with the other removed text, not past the redone text.
+    if (isPastRedone && link.mirror !== undefined) forget(start, link.mirror);
     // The new piece ends where the start's removed text ends once it is back.
     const restoredEnd = copyPos(start, op.blockId, op.offset, -1);
     // Text removed by a link that joined pieces of this range sat between them, never inside the
@@ -324,6 +332,17 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   return [range];
 }
 
+/** Whether a position was past the text a link removed: that text sat before it. */
+function isPast(pos: TextPos, removal: number): boolean {
+  return pos.removedBefore?.has(removal) === true || pos.recoveries.some((r) => r.kind === "inline" && r.link === removal && r.delta >= r.length);
+}
+
+/** Drops what a position remembers of a removal. */
+function forget(pos: TextPos, removal: number): void {
+  pos.removedBefore?.delete(removal);
+  pos.recoveries = pos.recoveries.filter((r) => !(r.kind === "inline" && r.link === removal));
+}
+
 /** Joins pieces of a range split by the link `undone`, once `joiner`, its undo, has brought their ends back together. */
 function joinRanges(ranges: Range[], undone: number, joiner: number): Range[] {
   if (!ranges.some((range) => range.splitBy === undone)) return ranges;
@@ -334,6 +353,11 @@ function joinRanges(ranges: Range[], undone: number, joiner: number): Range[] {
       // An empty second piece ends where the first does: keep the first's end, which still waits
       // for its removed text to come back before it, and add what the second's end waits for.
       const isEmpty = !range.end.gone && range.end.blockId === last.end.blockId && range.end.offset === last.end.offset;
+      if (isEmpty && rebaseExperiment.emptyJoin) {
+        // An empty second piece stays a piece of its own: its edges wait for their own removed text.
+        joined.push(range);
+        continue;
+      }
       if (isEmpty) {
         for (const r of range.end.recoveries) if (!last.end.recoveries.some((q) => q.link === r.link && q.kind === r.kind)) last.end.recoveries.push(r);
       } else {
