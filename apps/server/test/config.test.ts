@@ -27,6 +27,7 @@ describe("readConfig", () => {
       roomIdleMs: 5000,
       maxIdleRooms: 1000,
       metricsToken: undefined,
+      mcp: { isEnabled: true },
       unfurl: {
         isEnabled: true,
         limits: {
@@ -138,6 +139,12 @@ describe("readConfig", () => {
     expect(() => readConfig({ ...minimal, MOLAT_IMAGE_MAX_BYTES: "100" })).toThrowError(/MOLAT_IMAGE_MAX_BYTES/);
     expect(() => readConfig({ ...minimal, MOLAT_IMAGE_MAX_PIXELS: "0" })).toThrowError(/MOLAT_IMAGE_MAX_PIXELS/);
     expect(() => readConfig({ ...minimal, MOLAT_IMAGE_CACHE_SECONDS: "1" })).toThrowError(/MOLAT_IMAGE_CACHE_SECONDS/);
+  });
+
+  it("turns the MCP endpoint off with MOLAT_MCP=off, and refuses other values", () => {
+    expect(readConfig({ ...minimal, MOLAT_MCP: "off" }).mcp).toEqual({ isEnabled: false });
+    expect(readConfig({ ...minimal, MOLAT_MCP: "on" }).mcp).toEqual({ isEnabled: true });
+    expect(() => readConfig({ ...minimal, MOLAT_MCP: "maybe" })).toThrowError(/MOLAT_MCP must be "on" or "off"/);
   });
 
   it("reads the unfurl limits and trusted proxies, and refuses values that make no sense", () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { defineBlock, fail, ok, type Operation } from "@molat/engine";
+import { defineBlock, fail, MAX_NESTING, ok, type Operation } from "@molat/engine";
 import { bindYDoc, readDoc } from "@molat/sync";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { createTokenAuthorizer, signToken, type Access } from "../src/auth.ts";
@@ -40,7 +40,7 @@ async function start(mcp: NonNullable<CollabServerOptions["mcp"]> = {}, extra: P
   return { base: `127.0.0.1:${port}` };
 }
 
-function token(doc: string, access: Access = "edit", sub = "writer-bot", kind: "user" | "agent" = "agent"): string {
+function token(doc: string, access: Access = "edit", sub = "writer-bot", kind: "user" | "agent" | "system" = "agent"): string {
   return signToken(secret, { sub, doc, access, exp: Math.floor(Date.now() / 1000) + 60, kind });
 }
 
@@ -126,6 +126,20 @@ describe("MCP protocol", () => {
 
     const notified = await post(base, "d1", JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }));
     expect(notified.status).toBe(202);
+  });
+
+  it("honours the MCP-Protocol-Version header: supported versions and none are served, others get 400", async () => {
+    const { base } = await start();
+    for (const version of ["2025-06-18", "2025-03-26", "2024-11-05"]) {
+      expect((await rpc(base, "d1", "ping", undefined, token("d1"), { "mcp-protocol-version": version })).status, version).toBe(200);
+    }
+    expect((await rpc(base, "d1", "ping")).status).toBe(200);
+    for (const version of ["2099-01-01", "latest", ""]) {
+      const refused = await rpc(base, "d1", "ping", undefined, token("d1"), { "mcp-protocol-version": version });
+      expect(refused.status, version).toBe(400);
+      expect(refused.json.error.code, version).toBe(-32600);
+      expect(refused.json.error.message).toMatch(/MCP-Protocol-Version/);
+    }
   });
 
   it("lists the commands of registered custom blocks beside the built-in tools", async () => {
@@ -258,14 +272,22 @@ describe("MCP tools", () => {
     }
   });
 
-  it("makes the agent an agent whatever kind the token says, and takes no model or run it was not given", async () => {
+  it("reports the principal's own kind, so a token cannot make a client an agent, and takes no model or run it was not given", async () => {
     const edits: McpEdit[] = [];
     const { base } = await start({ onEdit: (edit) => edits.push(edit) });
     await editorWith(base, "d1", [paragraph("p1", "abc")]);
+    for (const kind of ["user", "system", "agent"] as const) {
+      const read = await tool(base, "d1", "read_document", {});
+      const bearer = token("d1", "edit", `who-${kind}`, kind);
+      const done = await tool(base, "d1", "replace_text", { blockId: "p1", text: kind, expectedBlocks: { p1: read.value.blocks[0].hash } }, bearer, { "molat-run-id": "r1" });
+      expect(done.value.actor, kind).toEqual({ kind, id: `who-${kind}`, runId: "r1" });
+      expect(edits.at(-1)!.actor, kind).toEqual({ kind, id: `who-${kind}`, runId: "r1" });
+    }
+    // A token with no kind is a user.
+    const noKind = signToken(secret, { sub: "plain", doc: "d1", access: "edit", exp: Math.floor(Date.now() / 1000) + 60 });
     const read = await tool(base, "d1", "read_document", {});
-    const done = await tool(base, "d1", "replace_text", { blockId: "p1", text: "x", expectedBlocks: { p1: read.value.blocks[0].hash } }, token("d1", "edit", "person", "user"));
-    expect(done.value.actor).toEqual({ kind: "agent", id: "person" });
-    expect(edits[0]!.actor).toEqual({ kind: "agent", id: "person" });
+    const plain = await tool(base, "d1", "replace_text", { blockId: "p1", text: "z", expectedBlocks: { p1: read.value.blocks[0].hash } }, noKind);
+    expect(plain.value.actor).toEqual({ kind: "user", id: "plain" });
     const bad = await rpc(base, "d1", "ping", undefined, token("d1"), { "molat-agent-model": "x".repeat(300) });
     expect(bad.status).toBe(400);
     expect(bad.json.error.code).toBe(-32600);
@@ -379,6 +401,33 @@ describe("MCP limits", () => {
     // A request that nests as deep as a document may is still served.
     const served = await tool(base, "d1", "read_document", {});
     expect(served.isError).toBe(false);
+  });
+
+  it("serves requests whose strings hold brackets and escaped quotes, and counts only real nesting", async () => {
+    const { base } = await start();
+    // Brackets and quotes inside strings are text, not nesting.
+    for (const query of ["[".repeat(500), '\\"' + "{".repeat(400), '"'.repeat(300) + "]]]]", "\\".repeat(200) + "["]) {
+      const found = await tool(base, "d1", "search_document", { query });
+      expect(found.isError, query.slice(0, 8)).toBe(false);
+    }
+    // Deep, but within what a document may hold: it reaches the engine and passes.
+    let block: object = paragraph("leaf", "x");
+    for (let i = 0; i < 90; i++) block = { type: "blockquote", children: [block] };
+    const empty = await tool(base, "d1", "read_document", {});
+    const deep = await tool(base, "d1", "insert_blocks", { at: { parentId: null, index: 0 }, blocks: [block], dryRun: true, expectedBlocks: { $root: empty.value.rootHash } });
+    expect(deep.isError).toBe(false);
+    expect(deep.value.dryRun).toBe(true);
+
+    // Nested at exactly the pre-scan's cap (the request's own three levels, then lists): the engine refuses it, by its own code.
+    const nested = (levels: number) =>
+      '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_document","arguments":{"x":' + "[".repeat(levels) + "]".repeat(levels) + "}}}";
+    const atCap = await post(base, "d1", nested(MAX_NESTING + 5));
+    expect(atCap.status).toBe(200);
+    expect(atCap.json.result.structuredContent.error.code).toBe("too_deep");
+    // One level more is refused before parsing.
+    const overCap = await post(base, "d1", nested(MAX_NESTING + 6));
+    expect(overCap.status).toBe(400);
+    expect(overCap.json.error.code).toBe(-32600);
   });
 
   it("rate limits calls per actor, and not other actors", async () => {
