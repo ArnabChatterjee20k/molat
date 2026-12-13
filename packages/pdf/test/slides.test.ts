@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import type { Block, Doc } from "@molat/engine";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { exportSlidesPdf, slidePageSize, type SkippedImage } from "../src/index.ts";
+import { doc, h, hr, image, p, pngDataUrl, text, ul, li } from "./kit.ts";
+import { imageObjects, pageContents, readPdf } from "./read-pdf.ts";
+
+const notes = (...children: Block[]): Block => ({ id: `notes-${children.length}-${Math.random()}`, type: "notes", children });
+
+const deck = (): Doc =>
+  doc(
+    h(1, text("Welcome")),
+    p(text("Opening line")),
+    notes(p(text("Secret speaker words"))),
+    h(1, text("Plan")),
+    ul(li(p(text("First item"))), li(p(text("Second item")))),
+    hr(),
+    p(text("A slide without a title")),
+  );
+
+describe("exportSlidesPdf", () => {
+  it("writes one 16:9 page for each slide", async () => {
+    const read = await readPdf(await exportSlidesPdf(deck()));
+    expect(read.pageCount).toBe(3);
+    expect(read.pageSize).toEqual(slidePageSize);
+    expect(slidePageSize.width / slidePageSize.height).toBeCloseTo(16 / 9, 5);
+  });
+
+  it("puts each slide's title and body on its page, and leaves speaker notes out", async () => {
+    const read = await readPdf(await exportSlidesPdf(deck()));
+    expect(read.pageTexts[0]).toContain("Welcome");
+    expect(read.pageTexts[0]).toContain("Opening line");
+    expect(read.pageTexts[1]).toContain("Plan");
+    expect(read.pageTexts[1]).toContain("First item");
+    expect(read.pageTexts[2]).toContain("A slide without a title");
+    expect(read.text).not.toContain("Secret speaker words");
+  });
+
+  it("lists the slide titles in the outline and names the file after the first title", async () => {
+    const read = await readPdf(await exportSlidesPdf(deck()));
+    expect(read.outline.map((item) => [item.title, item.page])).toEqual([
+      ["Welcome", 1],
+      ["Plan", 2],
+    ]);
+    expect(read.info.Title).toBe("Welcome");
+  });
+
+  it("follows the heading level, and a document with no headings is one page", async () => {
+    const levels = doc(h(1, text("One")), h(2, text("Two")), p(text("x")));
+    expect((await readPdf(await exportSlidesPdf(levels))).pageCount).toBe(1);
+    expect((await readPdf(await exportSlidesPdf(levels, { headingLevel: 2 }))).pageCount).toBe(2);
+    expect((await readPdf(await exportSlidesPdf(doc(p(text("a")), p(text("b")))))).pageCount).toBe(1);
+  });
+
+  it("writes one empty page for an empty document, and honours header and footer", async () => {
+    const read = await readPdf(await exportSlidesPdf(doc(), { footer: "Slide {page} of {pages}" }));
+    expect(read.pageCount).toBe(1);
+    expect(read.pageTexts[0]).toContain("Slide 1 of 1");
+  });
+
+  it("draws an image scaled into the slide", async () => {
+    const skipped: SkippedImage[] = [];
+    const big = doc(h(1, text("Picture")), image(pngDataUrl, "A pixel", 4000, 3000));
+    const bytes = await exportSlidesPdf(big, { onImageSkipped: (entry) => skipped.push(entry) });
+    expect(skipped).toEqual([]);
+    expect(imageObjects(bytes)).toHaveLength(1);
+    const size = /q ([\d.]+) 0 0 ([\d.]+) [\d.]+ [\d.]+ cm \/Im1 Do Q/.exec(pageContents(bytes)[0]!)!;
+    expect(Number(size[1])).toBeLessThanOrEqual(slidePageSize.width - 96 + 0.01);
+    expect(Number(size[2])).toBeLessThanOrEqual(slidePageSize.height - 96 + 0.01);
+    expect(Number(size[1]) / Number(size[2])).toBeCloseTo(4 / 3, 2);
+  });
+
+  it("reports an image it cannot draw, and keeps the page", async () => {
+    const skipped: SkippedImage[] = [];
+    const read = await readPdf(await exportSlidesPdf(doc(h(1, text("T")), image("https://img.example/a.png", "Remote")), { onImageSkipped: (entry) => skipped.push(entry) }));
+    expect(read.pageCount).toBe(1);
+    expect(skipped).toEqual([{ src: "https://img.example/a.png", alt: "Remote", reason: "not_loaded" }]);
+  });
+
+  it("sets a slide with a little too much text smaller so it fits, and cuts off what still does not: always one page", async () => {
+    const rows = (count: number) => Array.from({ length: count }, (_, i) => p(text(`Line number ${i} of a crowded slide`)));
+    const snug = await readPdf(await exportSlidesPdf(doc(h(1, text("Crowded")), ...rows(14))));
+    expect(snug.pageCount).toBe(1);
+    expect(snug.pageTexts[0]).toContain("Line number 13 ");
+    const cut = await readPdf(await exportSlidesPdf(doc(h(1, text("Endless")), ...rows(200))));
+    expect(cut.pageCount).toBe(1);
+    expect(cut.pageTexts[0]).toContain("Line number 0 ");
+    expect(cut.pageTexts[0]).not.toContain("Line number 199 ");
+  });
+
+  it("refuses bad sizes and options with RangeError", async () => {
+    await expect(exportSlidesPdf(deck(), { fontSize: 2 })).rejects.toBeInstanceOf(RangeError);
+    await expect(exportSlidesPdf(deck(), { margins: 400 })).rejects.toBeInstanceOf(RangeError);
+  });
+});
+
+describe("exportSlidesPdf on worst-case input", () => {
+  async function timed<T>(run: () => Promise<T>): Promise<{ ms: number; result: T | unknown }> {
+    const attempt = async () => {
+      try {
+        return await run();
+      } catch (error) {
+        return error;
+      }
+    };
+    await attempt();
+    const start = performance.now();
+    const result = await attempt();
+    return { ms: performance.now() - start, result };
+  }
+
+  it("exports 1,000 one-line slides within the time budget", async () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 1000; i++) blocks.push(h(1, text(`Slide ${i}`)), p(text("body")));
+    const { ms, result } = await timed(() => exportSlidesPdf(doc(...blocks)));
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("exports one slide with 300 KB of text, with no break opportunity, within the time budget", async () => {
+    const { ms, result } = await timed(() => exportSlidesPdf(doc(h(1, text("Big")), p(text("x".repeat(300_000))))));
+    expect(result).toBeInstanceOf(Uint8Array);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("refuses nesting 20,000 deep, and too much text, with the export's own error", async () => {
+    let deep: Block = p(text("deep"));
+    for (let i = 0; i < 20_000; i++) deep = { id: `q${i}`, type: "blockquote", children: [deep] };
+    const nested = await timed(() => exportSlidesPdf(doc(h(1, text("T")), deep)));
+    expect(nested.result).toMatchObject({ name: "PdfExportError", code: "too_deep" });
+    expect(nested.ms).toBeLessThan(timeBudgetMs());
+    const big = Array.from({ length: 21 }, () => p(text("y".repeat(100_000))));
+    const large = await timed(() => exportSlidesPdf(doc(h(1, text("T")), ...big)));
+    expect(large.result).toMatchObject({ name: "PdfExportError", code: "too_large" });
+    expect(large.ms).toBeLessThan(timeBudgetMs());
+  });
+});

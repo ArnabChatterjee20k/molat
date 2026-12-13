@@ -1,0 +1,103 @@
+// Molat Doc → PDF with one 16:9 page per slide. Slides come from toSlides, the same split as the
+// presentation element and the PPTX export. Speaker notes are not drawn.
+import type { Block, Doc } from "@molat/engine";
+import { slideTitleText, toSlides, type Slide } from "@molat/present";
+import { createFontSet } from "./fonts/faces.ts";
+import { checkSize, imageAlts, loadImages, marginsOf, pageText, type PdfExportOptions } from "./export.ts";
+import { fromDataUrl } from "./image.ts";
+import { layoutBlocks, type ImageSkipReason, type StructNode } from "./layout/blocks.ts";
+import { paginate } from "./layout/pages.ts";
+import { writeDocument, type PageItem } from "./pdf/document.ts";
+
+export interface SlidesPdfOptions extends Omit<PdfExportOptions, "pageSize"> {
+  /** Headings at this level (1 to 6, default 1) start slides, as in the presentation element. */
+  readonly headingLevel?: number;
+  /** Top-level blocks of this type are speaker notes, and are left out. Default "notes". */
+  readonly notesType?: string;
+}
+
+/** A slide page is 16:9, 13.33 by 7.5 inches. */
+export const slidePageSize = { width: 960, height: 540 } as const;
+/** Body text size in points, unless the slide holds more than fits. */
+const slideFontSize = 20;
+/** A slide with more than fits is set smaller, down to this size; what still does not fit is cut off. */
+const smallestSlideFontSize = 8;
+const slideMargin = 48;
+/** A slide taller than this many pages is cut off at the base size without trying smaller type. */
+const maxOverflow = 6;
+
+/**
+ * Writes a Molat document as a PDF with one 16:9 page per slide: the title, then the body blocks. A slide
+ * with more than fits is set in smaller type, and cut off at the page's end if it is still too long.
+ * Images are scaled into the page. Bounded like `exportPdf`: it refuses a document nested too deep
+ * (`too_deep`) or holding too much text (`too_large`).
+ */
+export async function exportSlidesPdf(doc: Doc, options: SlidesPdfOptions = {}): Promise<Uint8Array> {
+  checkSize(doc);
+  const level = options.headingLevel;
+  const slides = toSlides(doc, {
+    headingLevel: typeof level === "number" && Number.isInteger(level) && level >= 1 && level <= 6 ? level : 1,
+    ...(options.notesType ? { notesType: options.notesType } : {}),
+  });
+  const page = slidePageSize;
+  const margins = marginsOf(options.margins ?? slideMargin, page);
+  const baseSize = options.fontSize ?? slideFontSize;
+  if (!(baseSize >= 4 && baseSize <= 72)) throw new RangeError(`fontSize must be between 4 and 72 points, got ${options.fontSize}`);
+  const fonts = createFontSet(options.fonts);
+  const alts = imageAlts(doc.blocks);
+  const reportSkipped = (src: string, reason: ImageSkipReason) => options.onImageSkipped?.({ src, alt: alts.get(src), reason });
+  // A document with no blocks has no slides; it still gets one empty page.
+  const slideBlocks: Block[][] = slides.length > 0 ? slides.map(blocksOnScreen) : [[]];
+  const { sources, decoders, embedded } = await loadImages(slideBlocks.flat(), options.loadImage ?? fromDataUrl, reportSkipped);
+
+  const column = { x: margins.left, width: page.width - margins.left - margins.right, height: page.height - margins.top - margins.bottom };
+  const root: StructNode = { role: "Document", children: [] };
+  const pageItems: PageItem[][] = [];
+  for (const blocks of slideBlocks) {
+    const layOut = (fontSize: number) => layoutBlocks(blocks, { fonts, images: sources, ...column, fontSize });
+    let laid = layOut(baseSize);
+    let pages = paginate(laid.fragments, column.height);
+    if (pages.length > 1) {
+      // Set the text smaller in one step: height grows at least in step with the size, so this ratio fits.
+      const height = laid.fragments.reduce((sum, fragment) => sum + fragment.spaceBefore + fragment.height, 0);
+      const fitted = Math.max(Math.min(smallestSlideFontSize, baseSize), baseSize * (column.height / height) * 0.97);
+      // Text more than six times too tall would not fit even at the smallest size, so it is only cut off.
+      if (fitted < baseSize && height <= maxOverflow * column.height) {
+        laid = layOut(fitted);
+        pages = paginate(laid.fragments, column.height);
+      }
+    }
+    for (const node of laid.root.children) root.children.push(node);
+    pageItems.push(pages[0]!.map((item) => ({ ...item, top: margins.top + item.top })));
+  }
+
+  const count = pageItems.length;
+  pageItems.forEach((items, index) => {
+    const fill = (template: string) => template.replace(/\{page\}/g, String(index + 1)).replace(/\{pages\}/g, String(count));
+    if (options.header) items.push(pageText(fill(options.header), margins.top / 2, column, baseSize, fonts));
+    if (options.footer) items.push(pageText(fill(options.footer), page.height - margins.bottom / 2, column, baseSize, fonts));
+  });
+
+  return writeDocument({
+    ...page,
+    pages: pageItems,
+    root,
+    faces: fonts.faces,
+    images: decoders,
+    onImageUnreadable: (index) => reportSkipped(embedded[index]!, "unreadable"),
+    metadata: {
+      title: options.title ?? slides.map(slideTitleText).find((title) => title !== ""),
+      author: options.author,
+      subject: options.subject,
+      keywords: options.keywords,
+      lang: options.lang ?? "en",
+      creationDate: options.creationDate,
+    },
+  });
+}
+
+/** The title as a level 1 heading, so every deck's titles look alike, then the body. Notes are left out. */
+function blocksOnScreen(slide: Slide): Block[] {
+  if (!slide.title) return [...slide.body];
+  return [{ ...slide.title, attrs: { ...slide.title.attrs, level: 1 } }, ...slide.body];
+}
