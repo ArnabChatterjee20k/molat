@@ -21,20 +21,42 @@ function schemeOf(url: string): string | undefined {
   return /^([a-z][a-z0-9+.-]*):/i.exec(url)?.[1]?.toLowerCase();
 }
 
-/** Whether a link target may be rendered as a live link: http, https, mailto, tel, or relative. */
-export function isSafeLinkUrl(url: string): boolean {
-  const scheme = schemeOf(compact(url));
-  return scheme === undefined || LINK_SCHEMES.has(scheme);
+/**
+ * Whether a scheme-less URL is a network path: it starts with two slashes or backslashes, in any mix,
+ * so a browser reads it as another host (`//host`, `\\host`, `/\host`). Read as the URL parser reads
+ * it: leading and trailing C0 controls and spaces are trimmed, and tabs and newlines are dropped
+ * anywhere. Percent-encoded separators ("%5C%5Chost") are not decoded by the parser at this point, so
+ * they stay a relative path. One pass over the leading part only.
+ */
+function isNetworkPath(url: string): boolean {
+  let separators = 0;
+  for (let index = 0; index < url.length; index++) {
+    const code = url.charCodeAt(index);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (separators === 0 && code <= 0x20) continue;
+    if (code !== 0x2f && code !== 0x5c) return false;
+    if (++separators === 2) return true;
+  }
+  return false;
 }
 
 /**
- * Whether an image source may be loaded: http, https, blob, relative, or a base64 data URL of a
+ * Whether a link target may be rendered as a live link: http, https, mailto, tel, or relative. A
+ * relative target is a path, query or fragment on this page's host; `//host` and `\\host` are not.
+ */
+export function isSafeLinkUrl(url: string): boolean {
+  const scheme = schemeOf(compact(url));
+  return scheme === undefined ? !isNetworkPath(url) : LINK_SCHEMES.has(scheme);
+}
+
+/**
+ * Whether an image source may be loaded: http, https, blob, relative (not a network path), or a base64 data URL of a
  * raster image type. SVG data URLs are refused because they can carry script.
  */
 export function isSafeImageUrl(url: string): boolean {
   const compacted = compact(url);
   const scheme = schemeOf(compacted);
-  if (scheme === undefined) return true;
+  if (scheme === undefined) return !isNetworkPath(url);
   if (scheme === "data") return IMAGE_DATA_URL.test(compacted);
   return IMAGE_SCHEMES.has(scheme);
 }
