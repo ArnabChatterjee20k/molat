@@ -11,9 +11,9 @@ export const test = base.extend<InputModeOption>({
 });
 export { expect };
 
-/** Opens the playground on two paragraphs, "one" (p1) and "two" (p2). */
+/** Opens the editing page on two paragraphs, "one" (p1) and "two" (p2). */
 export async function openPlain(page: Page, inputMode: InputModeOption["inputMode"]): Promise<void> {
-  await page.goto(`/?input=${inputMode}&doc=plain`);
+  await page.goto(`/editing.html?input=${inputMode}&doc=plain`);
   await page.waitForFunction(() => !!window.molat);
 }
 

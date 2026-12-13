@@ -480,7 +480,7 @@ function markerPaints(listType: string, item: Block, number: number, place: Plac
     const x = right - box;
     const y = baseline - box * 0.92;
     const paints: Paint[] = [{ kind: "box", x, y, width: box, height: box, lineWidth: 0.8, color: colors.checkbox, isArtifact: false }];
-    if (item.attrs?.checked === true) {
+    if (item.type === "task_item" && item.attrs?.checked === true) {
       paints.push({
         kind: "path",
         points: [

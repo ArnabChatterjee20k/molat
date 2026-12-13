@@ -37,6 +37,24 @@ function texts(state: EditorState): string[] {
   return state.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
 }
 
+/** A paragraph of "ab" n times, a step that removed every "a" with the caret at the end, then an agent's split after the first "b". */
+function removalsBeforeCaret(n: number): EditorState {
+  const text = "ab".repeat(n);
+  const end = { blockId: "p", offset: text.length };
+  let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text }] }] }, selection: { kind: "text", anchor: end, head: end } });
+  const removals: Operation[] = [];
+  for (let i = n - 1; i >= 0; i--) removals.push({ type: "remove_inline", blockId: "p", offset: 2 * i, length: 1 });
+  state = must(applyTransaction(state, { ops: removals, actor: ann }, { time: 0 })).state;
+  return must(applyTransaction(state, { ops: [{ type: "split_block", blockId: "p", offset: 1, newBlockId: "q" }], actor: agent }, { time: 100 })).state;
+}
+
+/** The text of removalsBeforeCaret(n) is back, with the caret at its end, now in the block split off. */
+function expectRestoredWithCaretAtEnd(undone: EditorState, n: number): void {
+  expect(texts(undone).join("")).toBe("ab".repeat(n));
+  const caret = { blockId: "q", offset: texts(undone)[1]!.length };
+  expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
+}
+
 /** Runs `run` once to warm up, then returns its result and how long a second run took. */
 function timed<T>(run: () => T): { value: T; ms: number } {
   run();
@@ -113,23 +131,39 @@ describe("undo and redo of large steps", () => {
     expect(ms).toBeLessThan(timeBudgetMs());
     expect(texts(before)).toEqual(["st", "art", "far"]);
   });
-  it("undoes a step of 1,000 removals before the caret after a split in their block", () => {
+  it("undoes a step of 500 removals before the caret in time after a split in their block", () => {
     // The caret is past every removal: it must remember them without making the step too complex.
-    const text = "ab".repeat(1000);
-    const end = { blockId: "p", offset: text.length };
-    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text }] }] }, selection: { kind: "text", anchor: end, head: end } });
-    const removals: Operation[] = [];
-    for (let i = 999; i >= 0; i--) removals.push({ type: "remove_inline", blockId: "p", offset: 2 * i, length: 1 });
-    state = must(applyTransaction(state, { ops: removals, actor: ann }, { time: 0 })).state;
-    state = must(applyTransaction(state, { ops: [{ type: "split_block", blockId: "p", offset: 1, newBlockId: "q" }], actor: agent }, { time: 100 })).state;
-    const before = state;
+    const before = removalsBeforeCaret(500);
     const { value, ms } = timed(() => undo(before, ann, { time: 1000 }));
-    const undone = must(value).state;
     expect(ms).toBeLessThan(timeBudgetMs());
-    expect(texts(undone).join("")).toBe(text);
-    // The caret is back at the end of the text, now in the block split off.
-    const caret = { blockId: "q", offset: texts(undone)[1]!.length };
-    expect(undone.selection).toEqual({ kind: "text", anchor: caret, head: caret });
+    expectRestoredWithCaretAtEnd(must(value).state, 500);
+  });
+  it("undoes a step of 1,000 removals before the caret after a split in their block, in under 32 times the CPU time of 250", () => {
+    // A split in the step's block sends undo to mapping, where each inverse is mapped through the
+    // step's later ops and their inverses: about n squared position updates, so 4 times the step
+    // takes about 16 times as long (32 leaves room for noise). Work per update that grows with the
+    // step (copying the removals a position is past on every update, say) takes 40 times or more;
+    // keeping a recovery for each of them runs out of work (too_complex).
+    const small = removalsBeforeCaret(250);
+    const large = removalsBeforeCaret(1000);
+    expectRestoredWithCaretAtEnd(must(undo(small, ann, { time: 1000 })).state, 250);
+    expectRestoredWithCaretAtEnd(must(undo(large, ann, { time: 1000 })).state, 1000);
+    // The undos above warmed both up. This process's CPU time, not wall-clock time: on a busy
+    // machine a short run often finishes before it is preempted and a long one rarely does, which
+    // pushed the wall-clock ratio past 32. The sizes take turns and the fastest of three is compared.
+    const ms = (state: EditorState) => {
+      const start = process.cpuUsage();
+      undo(state, ann, { time: 1000 });
+      const spent = process.cpuUsage(start);
+      return (spent.user + spent.system) / 1000;
+    };
+    let smallMs = Infinity;
+    let largeMs = Infinity;
+    for (let run = 0; run < 3; run++) {
+      smallMs = Math.min(smallMs, ms(small));
+      largeMs = Math.min(largeMs, ms(large));
+    }
+    expect(largeMs / Math.max(smallMs, 1)).toBeLessThan(32);
   });
   it.each([200, 1000])("undo of %i removals at the caret, after a later insertion in their block, puts the caret back after the removed text", (k) => {
     // Each removal collapses the caret, so mapping it through the step costs about k squared: the

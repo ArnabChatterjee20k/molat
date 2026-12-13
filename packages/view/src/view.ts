@@ -23,6 +23,7 @@ import {
   type BlockRenderer,
   type CompositionPreview,
   type MarkRenderer,
+  UNKNOWN_BLOCK_ATTR,
 } from "./render.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -43,7 +44,11 @@ export interface ViewOptions {
   readonly blocks?: Readonly<Record<string, BlockRenderer>>;
   readonly marks?: Readonly<Record<string, MarkRenderer>>;
   readonly atoms?: Readonly<Record<string, AtomRenderer>>;
-  /** Who local edits are attributed to. Default: `{ kind: "user", id: "local" }`. */
+  /**
+   * Who local edits are attributed to. Default: the controller's actor. Leave it unset, or pass the
+   * same actor: undo and the menus in @molat/elements act as `controller.actor`, so typing done as
+   * anyone else isn't treated as this person's.
+   */
   readonly actor?: Actor;
   /** "auto" (default) uses EditContext where the browser has it, else contenteditable + beforeinput. */
   readonly input?: "auto" | InputMode;
@@ -73,8 +78,6 @@ export interface EditorView {
 export function mountView(element: HTMLElement, controller: EditorController, options: ViewOptions = {}): EditorView {
   return new View(element, controller, options);
 }
-
-const DEFAULT_ACTOR: Actor = { kind: "user", id: "local" };
 
 /** Input types whose effect we can't express as one command: delete the browser's target range instead. */
 const RANGE_DELETES = new Set([
@@ -179,7 +182,7 @@ class View implements EditorView, InputHost {
   constructor(element: HTMLElement, controller: EditorController, options: ViewOptions) {
     this.dom = this.root = element;
     this.controller = controller;
-    this.#actor = options.actor ?? DEFAULT_ACTOR;
+    this.#actor = options.actor ?? controller.actor;
     const win = element.ownerDocument.defaultView;
     this.#isApple = isApplePlatform(win?.navigator);
     this.#keymap = compileKeymap({ ...defaultKeymap, ...options.keymap }, this.#isApple);
@@ -254,6 +257,8 @@ class View implements EditorView, InputHost {
     clearTimeout(this.#commitTimer);
     for (const fn of this.#cleanup.splice(0)) fn();
     this.root.removeAttribute("contenteditable");
+    this.root.removeAttribute("role");
+    this.root.removeAttribute("aria-multiline");
     this.root.classList.remove("molat-view");
   }
 
@@ -464,11 +469,13 @@ class View implements EditorView, InputHost {
       this.run("paste", args);
       return;
     }
+    // Stops at the first refused command: what follows would land somewhere unintended (or, over a
+    // selection the editor won't replace, take its place another way).
     const lines = text.replace(/\r\n?/g, "\n").split("\n");
-    lines.forEach((line, i) => {
-      if (i > 0) this.run("splitBlock");
-      if (line) this.run("insertText", { text: line });
-    });
+    for (const [i, line] of lines.entries()) {
+      if (i > 0 && !this.run("splitBlock")) return;
+      if (line && !this.run("insertText", { text: line })) return;
+    }
   }
 
   handleShortcut(event: KeyboardEvent): boolean {
@@ -511,7 +518,22 @@ class View implements EditorView, InputHost {
     holder.append(sel.getRangeAt(0).cloneContents());
     event.clipboardData.setData("text/plain", sel.toString());
     event.clipboardData.setData("text/html", holder.innerHTML);
-    this.run("deleteSelection");
+    // The clipboard holds only what's shown, so a cut over unknown content copies and keeps it.
+    if (!this.#coversUnknownContent()) this.run("deleteSelection");
+  }
+
+  /**
+   * Whether the selection covers content the schema doesn't know (a placeholder block or an atom
+   * chip). Its type, attrs and children aren't on the clipboard, so a cut must leave it in place.
+   */
+  #coversUnknownContent(): boolean {
+    const model = this.controller.selection;
+    if (model.kind === "blocks" && model.blockIds.some((id) => this.tree.get(id)?.dom.hasAttribute(UNKNOWN_BLOCK_ATTR))) return true;
+    const sel = this.root.ownerDocument.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
+    const range = sel.getRangeAt(0);
+    for (const el of this.root.querySelectorAll(`[${UNKNOWN_BLOCK_ATTR}]`)) if (range.intersectsNode(el)) return true;
+    return false;
   }
 
   /** The DOM selection, set to the browser's target range for this input if it gave one. */
@@ -565,6 +587,8 @@ class View implements EditorView, InputHost {
       this.run("deleteBackward");
     } else if (type === "deleteContentForward") {
       this.run("deleteForward");
+    } else if (type === "deleteByCut" && this.#coversUnknownContent()) {
+      // Like a cut event: content the clipboard can't hold is kept.
     } else if (RANGE_DELETES.has(type)) {
       const before = this.controller.selection;
       this.#selectTargetRange(event);
@@ -618,10 +642,11 @@ class View implements EditorView, InputHost {
     this.readDOMSelection();
     const sel = this.controller.selection;
     const isCaret = sel.kind === "text" && sel.anchor.blockId === sel.head.blockId && sel.anchor.offset === sel.head.offset;
-    // Like typing a key: a text range or selected blocks (an image, a rule) are replaced by what's
-    // composed. Changing the DOM here makes Chromium restart the composition; #onCompositionStart
-    // handles that restart.
-    if (!isCaret) this.run("deleteSelection");
+    // Like typing a key: a text range is deleted, and selected blocks (an image, a rule) are
+    // replaced by an empty paragraph in their place, which the composition fills. Changing the DOM
+    // here makes Chromium restart the composition; #onCompositionStart handles that restart.
+    if (sel.kind === "blocks") this.run("replaceSelectedBlocks");
+    else if (!isCaret) this.run("deleteSelection");
     const after = this.controller.selection;
     if (after.kind !== "text" || this.tree.get(after.head.blockId)?.kind !== "text") return null;
     return after.head.blockId;
