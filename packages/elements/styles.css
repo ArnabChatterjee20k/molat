@@ -48,8 +48,14 @@ molat-toolbar,
 molat-bubble-menu,
 molat-link-popover,
 molat-chart-panel,
-molat-slash-menu {
+molat-slash-menu,
+molat-table-menu,
+molat-table-picker {
   display: contents;
+}
+
+molat-stream-status {
+  display: block;
 }
 
 .molat-visually-hidden {
@@ -132,6 +138,9 @@ molat-toolbar .molat-bar {
   }
   .molat-button[data-pressed]:hover {
     background: var(--molat-pressed);
+  }
+  .molat-column-handle:hover::after {
+    opacity: 1;
   }
 }
 
@@ -231,6 +240,21 @@ molat-toolbar .molat-bar {
 
 .molat-link-popover-content:not([data-has-link]) [data-action="remove"] {
   display: none;
+}
+
+/* The preview shows the address as text with Open, Edit and Remove; editing shows the field. */
+.molat-link-popover-content[data-mode="preview"] :is(.molat-link-input, button[type="submit"]),
+.molat-link-popover-content:not([data-mode="preview"]) :is(.molat-link-url, [data-action="edit"]) {
+  display: none;
+}
+
+.molat-link-url {
+  max-width: 240px;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
 }
 
 .molat-link-error,
@@ -492,6 +516,37 @@ molat-toolbar .molat-bar {
   opacity: 0.6;
 }
 
+/* Sync status badge. It never animates itself; its tooltip follows the tooltip rules above. */
+
+molat-sync-status {
+  display: inline-flex;
+}
+
+.molat-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--molat-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--molat-text-muted);
+  font: 500 12px/1.2 var(--molat-font);
+  cursor: default;
+}
+
+.molat-sync-badge[data-status="synced"] {
+  color: var(--molat-text);
+}
+
+.molat-sync-badge[data-status="error"] {
+  color: var(--molat-danger);
+}
+
+.molat-sync-icon {
+  display: inline-flex;
+}
+
 /* Block type select */
 
 .molat-menu {
@@ -518,6 +573,7 @@ molat-toolbar .molat-bar {
 }
 
 .molat-menu [data-slot="select-item"],
+.molat-menu [data-slot="menu-item"],
 .molat-slash-menu-content [data-slot="trigger-menu-item"] {
   display: flex;
   align-items: center;
@@ -529,11 +585,13 @@ molat-toolbar .molat-bar {
 }
 
 .molat-menu [data-slot="select-item"][data-highlighted],
+.molat-menu [data-slot="menu-item"][data-highlighted],
 .molat-slash-menu-content [data-slot="trigger-menu-item"][data-highlighted] {
   background: var(--molat-hover);
 }
 
 .molat-menu [data-slot="select-item"][data-disabled],
+.molat-menu [data-slot="menu-item"][data-disabled],
 .molat-slash-menu-content [data-slot="trigger-menu-item"][data-disabled] {
   opacity: 0.4;
 }
@@ -958,6 +1016,104 @@ molat-editor figure img {
   }
 }
 
+/* Tables: the insert picker, the table menu and the column handles. */
+
+/* The picker grows from its button (or from the caret, for the slash menu), and stays still when the keyboard opened it. */
+.molat-table-picker-content {
+  padding: 8px;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms var(--molat-ease-out),
+    transform 150ms var(--molat-ease-out);
+}
+
+.molat-table-picker-content:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.molat-table-picker-content[data-ending-style] {
+  transition-duration: 100ms;
+}
+
+.molat-table-picker-content[data-molat-instant] {
+  transition: none;
+}
+
+.molat-table-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--molat-table-columns), 18px);
+  gap: 3px;
+  outline: none;
+}
+
+.molat-table-grid-cell {
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--molat-border);
+  border-radius: 3px;
+  background: var(--molat-surface);
+}
+
+.molat-table-grid-cell[data-active] {
+  border-color: var(--molat-accent);
+  background: var(--molat-pressed);
+}
+
+.molat-table-grid:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: 2px;
+}
+
+.molat-table-size {
+  margin: 8px 0 0;
+  color: var(--molat-text-muted);
+  font: 500 12px/1 var(--molat-font);
+  text-align: center;
+}
+
+/* The table menu's button sits above the table, on top of the page's scrolling. */
+.molat-table-menu-anchor {
+  position: fixed;
+  z-index: 10;
+}
+
+.molat-table-menu-button {
+  border: 1px solid var(--molat-border);
+  background: var(--molat-surface);
+  color: var(--molat-text-muted);
+  box-shadow: var(--molat-shadow);
+}
+
+.molat-menu [data-slot="menu-item"].molat-danger {
+  color: var(--molat-danger);
+}
+
+/* A column's handle: a wide hit area with a thin line that shows on hover and while dragging. Only transform and opacity change. */
+.molat-column-handle {
+  position: fixed;
+  z-index: 10;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.molat-column-handle::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 3.5px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--molat-accent);
+  opacity: 0;
+  transition: opacity 120ms var(--molat-ease-out);
+}
+
+.molat-column-handle[data-dragging]::after {
+  opacity: 1;
+}
+
 /* Reduced motion: keep the fades, drop the movement. */
 @media (prefers-reduced-motion: reduce) {
   .molat-button:active:not([aria-disabled="true"], :disabled) {
@@ -967,6 +1123,7 @@ molat-editor figure img {
   .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
   .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
   .molat-chart-panel-content:is([data-starting-style], [data-ending-style]),
+  .molat-table-picker-content:is([data-starting-style], [data-ending-style]),
   .molat-menu:is([data-starting-style], [data-ending-style]),
   [data-slot="tooltip-content"][data-tooltip-for]:is([data-starting-style], [data-ending-style]) {
     transform: none;
@@ -997,4 +1154,45 @@ molat-editor {
   margin: 0;
   padding: 0;
   border: 0;
+}
+
+/* The answer still arriving: the unfinished text and a Cancel button, under the editor. No motion. */
+.molat-stream-status-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: var(--molat-surface);
+  color: var(--molat-text);
+  font: 13px/1.4 var(--molat-font);
+}
+
+.molat-stream-status-body[hidden],
+.molat-stream-status-pending[hidden] {
+  display: none;
+}
+
+.molat-stream-status-label {
+  color: var(--molat-text-muted);
+}
+
+.molat-stream-status-pending {
+  flex: 1 1 100%;
+  order: 3;
+  max-height: 7.5em;
+  margin: 0;
+  overflow: auto;
+  color: var(--molat-text-muted);
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.molat-stream-status-cancel {
+  margin-inline-start: auto;
+  border: 1px solid var(--molat-border);
 }

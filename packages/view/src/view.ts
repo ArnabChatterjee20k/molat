@@ -339,6 +339,10 @@ class View implements EditorView, InputHost {
     if (this.isComposing || this.#compositionBlock) return;
     const sel = this.root.ownerDocument.getSelection();
     if (!sel?.anchorNode || !this.root.contains(sel.anchorNode)) return;
+    // Focus is on a control elsewhere (a menu's button): the text isn't being edited, and a browser
+    // moving its hidden selection while the text re-renders is not the person selecting.
+    const active = this.root.ownerDocument.activeElement;
+    if (active && active !== this.root.ownerDocument.body && !this.hasFocus()) return;
     this.readDOMSelection();
   }
 

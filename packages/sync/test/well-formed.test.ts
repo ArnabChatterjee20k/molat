@@ -162,7 +162,10 @@ describe("many lone halves in one batch", () => {
 
   it("are all replaced within the time budget", () => {
     timed(100);
-    const { net, a, b, elapsed } = timed(3000);
+    // Take the fastest of three runs: a loaded CI runner adds noise to one run (#450), while a
+    // quadratic replacement would be slow on every run.
+    const runs = [timed(3000), timed(3000), timed(3000)];
+    const { net, a, b, elapsed } = runs.reduce((fastest, run) => (run.elapsed < fastest.elapsed ? run : fastest));
     expect(elapsed).toBeLessThan(timeBudgetMs());
     net.settle();
     const written = readDoc(a.ydoc, testSchema);

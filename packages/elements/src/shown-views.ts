@@ -71,3 +71,28 @@ export function focusText(controller: EditorController): void {
   if (view) view.focus();
   else controller.focus();
 }
+
+/** Whether the text box answering for the controller has focus. True when nothing can tell (no view). */
+export function textHasFocus(controller: EditorController): boolean {
+  const view = viewOf(controller);
+  if (!view) return true;
+  const active = view.dom.ownerDocument.activeElement;
+  return active !== null && view.dom.contains(active);
+}
+
+/** Whether `node` is inside the text box answering for the controller. */
+export function isInText(controller: EditorController, node: Node | null): boolean {
+  const view = viewOf(controller);
+  return !!view && !!node && view.dom.contains(node);
+}
+
+/** The element a block is drawn as in the text box answering for the controller, or null when none is shown. */
+export function blockElement(controller: EditorController, id: BlockId): HTMLElement | null {
+  const view = viewOf(controller);
+  if (!view) return null;
+  // Compared by attribute rather than selected, so an id never needs escaping.
+  for (const element of view.dom.querySelectorAll<HTMLElement>("[data-block-id]")) {
+    if (element.getAttribute("data-block-id") === id) return element;
+  }
+  return null;
+}

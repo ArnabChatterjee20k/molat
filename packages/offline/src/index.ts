@@ -6,3 +6,5 @@ export { clearLocalCopy, databaseVersion, defaultDatabaseName, LocalStoreError }
 export type { ClearLocalCopyOptions, LocalStoreErrorCode } from "./local-store.ts";
 export { requestPersistentStorage } from "./platform.ts";
 export type { Platform, WebSocketConstructor } from "./platform.ts";
+export { withLocalCopy } from "./local-copy.ts";
+export type { LocalCopyChannel, LocalCopyExport, LocalCopyOptions, LocalCopyStatus, RestoreRecovery } from "./local-copy.ts";

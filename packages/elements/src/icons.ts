@@ -15,8 +15,13 @@ export const icons = {
   taskList: icon('<rect x="2" y="2.75" width="3.25" height="3.25" rx=".75"/><path d="m2.5 11.6.8.8 1.6-1.9M7.25 4.4h6M7.25 11.6h6"/>'),
   undo: icon('<path d="M5.25 3.75 2.5 6.5l2.75 2.75M2.5 6.5h6.75a3.75 3.75 0 0 1 0 7.5H7.5"/>'),
   redo: icon('<path d="M10.75 3.75 13.5 6.5l-2.75 2.75M13.5 6.5H6.75a3.75 3.75 0 0 0 0 7.5H8.5"/>'),
+  table: icon('<rect x="2.25" y="3" width="11.5" height="10" rx="1.5"/><path d="M2.25 6.5h11.5M2.25 9.75h11.5M6.25 3v10M9.75 3v10"/>'),
   chevronDown: icon('<path d="m4.5 6.25 3.5 3.5 3.5-3.5"/>'),
   check: icon('<path d="m3.25 8.5 3 3 6.5-7"/>'),
   openLink: icon('<path d="M9.25 2.75h4v4M13.25 2.75 7.5 8.5M11.25 9.75v3.5h-8.5v-8.5h3.5"/>'),
+  edit: icon('<path d="M9.75 3.75l2.5 2.5M2.75 13.25l.6-2.9 7.4-7.4a1.4 1.4 0 0 1 2 0l.3.3a1.4 1.4 0 0 1 0 2l-7.4 7.4z"/>'),
   removeLink: icon('<path d="M2.75 4.5h10.5M6.5 4.5V2.75h3V4.5M4.25 4.5l.6 8.75h6.3l.6-8.75"/>'),
+  offline: icon('<path d="M2.5 8a5.5 5.5 0 0 1 11 0M5 10.25a3 3 0 0 1 6 0M8 13h.01M2.5 2.5l11 11"/>'),
+  syncing: icon('<path d="M13 7a5 5 0 0 0-9-2.25L3 6M3 2.75V6h3.25M3 9a5 5 0 0 0 9 2.25L13 10M13 13.25V10h-3.25"/>'),
+  error: icon('<circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.5M8 11h.01"/>'),
 } as const;

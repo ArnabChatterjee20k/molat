@@ -3,7 +3,7 @@
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
-import type { MolatEditor, MolatSlashMenu } from "@molat/elements";
+import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource, type SyncStatusValue } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
 import type { InputMode } from "@molat/view";
@@ -74,7 +74,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-chart-panel")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;
   }
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).
@@ -92,3 +92,85 @@ window.molatDemo = {
   b: mountPane("pane-b", ydocB, { kind: "user", id: "ben" }),
 };
 document.getElementById("mode")!.textContent = document.querySelector<MolatEditor>("#pane-a")!.view?.inputMode ?? "";
+
+/** Stands in for an OfflineProvider on Ana's copy: while "offline", her edits are only counted. */
+class DemoSyncSource implements SyncStatusSource {
+  status: SyncStatusValue = "synced";
+  pendingChanges = 0;
+  lastSyncedAt: number | null = Date.now();
+  error = null;
+  #listeners = new Set<() => void>();
+
+  onChange(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  update(patch: Partial<Pick<DemoSyncSource, "status" | "pendingChanges" | "lastSyncedAt">>): void {
+    Object.assign(this, patch);
+    for (const listener of [...this.#listeners]) listener();
+  }
+}
+
+const syncSource = new DemoSyncSource();
+const syncToggle = document.getElementById("sync-toggle") as HTMLButtonElement;
+(document.getElementById("sync-status") as MolatSyncStatus).provider = syncSource;
+ydocA.on("update", (_update: Uint8Array, origin: unknown) => {
+  if (origin === fromPeer) return;
+  if (syncSource.status === "offline") syncSource.update({ pendingChanges: syncSource.pendingChanges + 1 });
+});
+syncToggle.addEventListener("click", () => {
+  if (syncSource.status === "offline") {
+    syncToggle.textContent = "Go offline";
+    syncSource.update({ status: "syncing" });
+    setTimeout(() => syncSource.update({ status: "synced", pendingChanges: 0, lastSyncedAt: Date.now() }), 800);
+  } else {
+    syncToggle.textContent = "Go online";
+    syncSource.update({ status: "offline" });
+  }
+});
+
+// "Stream sample answer": a made-up model answer arrives in small pieces and joins the document block
+// by block, after the caret's block. No network. Cancel (or Escape) removes it; one undo removes it too.
+const sampleAnswer = [
+  "## Sample answer",
+  "",
+  "Here is a short plan with **bold** words:",
+  "",
+  "- Gather notes",
+  "  - From the team",
+  "  - From last week",
+  "- Write the draft",
+  "",
+  "1. Review",
+  "2. Publish",
+  "",
+  "| Task | Owner |",
+  "| --- | --- |",
+  "| Draft | Ana |",
+  "| Review | Ben |",
+  "",
+  "```ts",
+  "const done = true;",
+  "```",
+  "",
+  "That is all.",
+  "",
+].join("\n");
+
+async function* fakeModelStream(text: string): AsyncGenerator<string> {
+  for (let from = 0; from < text.length; from += 6) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    yield text.slice(from, from + 6);
+  }
+}
+
+const status = document.getElementById("stream-status-a") as MolatStreamStatus;
+status.controller = window.molatDemo.a;
+document.getElementById("stream-sample")!.addEventListener("click", () => {
+  const editor = window.molatDemo.a;
+  const started = startStreamSession({ controller: editor, schema: editor.schema.spec });
+  if (!started.ok) return;
+  status.session = started.value;
+  void started.value.consume(fakeModelStream(sampleAnswer));
+});
