@@ -143,3 +143,17 @@ describe("the Link button and Mod+K agree", () => {
     expect(link.hasAttribute("disabled")).toBe(false);
   });
 });
+
+describe("the Link button and Mod+K pick the same popover", () => {
+  test("with no ids, each pane's Link button opens the popover that edits its document, as Mod+K does", async () => {
+    const { b, linksA, linksB } = await twoPanes();
+    const toolbar = document.createElement("molat-toolbar");
+    b.after(toolbar);
+    toolbar.controller = b.controller;
+    await settle();
+    button(toolbar, "Link").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await settle();
+    expect(linksB.isEditing).toBe(true);
+    expect(linksA.isEditing).toBe(false);
+  });
+});
