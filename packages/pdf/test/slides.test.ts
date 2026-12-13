@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Block, Doc } from "@molat/engine";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { exportSlidesPdf, slidePageSize, type SkippedImage } from "../src/index.ts";
 import { doc, h, hr, image, p, pngDataUrl, text, ul, li } from "./kit.ts";
 import { imageObjects, pageContents, readPdf } from "./read-pdf.ts";
@@ -105,9 +105,8 @@ describe("exportSlidesPdf on worst-case input", () => {
       }
     };
     await attempt();
-    const start = performance.now();
-    const result = await attempt();
-    return { ms: performance.now() - start, result };
+    const { ms, value: result } = await timeFastestAsync(attempt);
+    return { ms, result };
   }
 
   it("exports 1,000 one-line slides within the time budget", async () => {

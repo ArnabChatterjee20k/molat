@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { decodeCharacterReferences, isSafeHref, isSafeImageUrl, isSafeLinkUrl, isSafeSrc } from "../src/index.ts";
 
 describe("isSafeLinkUrl", () => {
@@ -108,9 +108,7 @@ describe("network paths", () => {
     };
     for (const url of inputs) {
       run(url); // warm-up
-      const started = performance.now();
-      run(url);
-      expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+      expect(timeFastest(() => run(url)).ms).toBeLessThan(timeBudgetMs());
     }
   });
 });

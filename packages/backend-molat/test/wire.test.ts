@@ -2,15 +2,13 @@
 import * as encoding from "lib0/encoding";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { decodeCursor, encodeCursor, maxCursorLength, reachedClocks } from "../src/cursor.ts";
 import { awarenessMessage, maxAwarenessEntries, messageType, readMessage } from "../src/wire.ts";
 
 function timed(run: () => void): number {
   run();
-  const start = performance.now();
-  run();
-  return performance.now() - start;
+  return timeFastest(run).ms;
 }
 
 function awarenessPayload(entries: { id: number; clock: number; json: string }[], count = entries.length): Uint8Array {

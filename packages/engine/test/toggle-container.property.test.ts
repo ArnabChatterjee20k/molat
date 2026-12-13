@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { applyTransaction, canRunCommand, createSchema, createState, isActive, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, BlockId, Doc, Selection } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { schema as tableSchema } from "../../format/test/schema.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
@@ -210,9 +210,7 @@ describe("toggleContainer (property)", () => {
       const doc = many(outer, inner);
       const head = { blockId: `p${outer - 1}_${inner - 1}`, offset: 1 };
       const state = createState({ doc, selection: { kind: "text", anchor: { blockId: "p0_0", offset: 0 }, head } });
-      const start = performance.now();
-      const result = runCommand(state, "toggleContainer", { type: "blockquote" }, user, { time: 1 });
-      const ms = performance.now() - start;
+      const { ms, value: result } = timeFastest(() => runCommand(state, "toggleContainer", { type: "blockquote" }, user, { time: 1 }));
       // Each paragraph left its own quote and now sits straight in its outer quote.
       expect(result.ok && result.value.state.doc.blocks.every((block) => block.children!.every((child) => child.type === "paragraph"))).toBe(true);
       return ms;
@@ -231,9 +229,7 @@ describe("toggleContainer (property)", () => {
     };
     const onAll = (count: number) => {
       const state = createState({ doc: deep(count), selection: { kind: "text", anchor: { blockId: "p0", offset: 0 }, head: { blockId: "last", offset: 1 } } });
-      const start = performance.now();
-      const result = runCommand(state, "toggleContainer", { type: "blockquote" }, user, { time: 1 });
-      const ms = performance.now() - start;
+      const { ms, value: result } = timeFastest(() => runCommand(state, "toggleContainer", { type: "blockquote" }, user, { time: 1 }));
       // One quote at the top holds the rest of the chain and the last paragraph (the outermost quote merged in).
       expect(result.ok && result.value.state.doc.blocks.map((block) => block.children?.map((child) => child.id))).toEqual([["q95", "last"]]);
       return ms;

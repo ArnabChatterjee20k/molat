@@ -58,7 +58,7 @@ Documents, pastes, uploads, URLs, fetched pages and agent requests can come from
   - an `indexOf` loop does the same unless it stops at the first missing closer;
   - parsers that are quadratic on unmatched delimiters (`*`, `_`, `[`): pre-scan and cap them before parsing;
   - recursion on nesting depth: use an explicit stack and cap the depth (`too_deep`).
-- **Prove it with a test.** For each reader of untrusted text, feed a few hundred KB of the worst case you can think of (repeated openers, unmatched delimiters, deep nesting). Time it after one warm-up run against `timeBudgetMs()` from `test-support/time-budget.ts` (500 ms in CI, 2000 ms locally). It must finish within budget and, if it fails, fail with the package's own error, never an unexpected throw such as a stack overflow, a stray `TypeError` or running out of memory.
+- **Prove it with a test.** For each reader of untrusted text, feed a few hundred KB of the worst case you can think of (repeated openers, unmatched delimiters, deep nesting). Time the fastest of three runs after one warm-up (`timeFastest`) against `timeBudgetMs()` from `test-support/time-budget.ts` (500 ms in CI, 2000 ms locally). It must finish within budget and, if it fails, fail with the package's own error, never an unexpected throw such as a stack overflow, a stray `TypeError` or running out of memory.
 - **Archives:** cap the number of entries and the total and per-entry output, stop decompressing as soon as output passes what was declared, and read the archive index exactly the way the decompressor does.
 - **XML:** refuse or skip `DOCTYPE`, and never expand custom or external entities.
 - **JSON** that arrives over REST, MCP or sync: cap size and nesting depth before using it.

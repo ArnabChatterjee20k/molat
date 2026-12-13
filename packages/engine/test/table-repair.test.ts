@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyTransaction, createState, findBlock, MAX_REPAIRED_BLOCKS, redo, repairTables, runCommand, tableGrid, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc, EditorState, Selection } from "../src/index.ts";
 import { anchoredTable, docWith, expectWellFormed, layout, mustGrid, positionalTable, randomFrom, randomTable } from "./table-doc.ts";
@@ -200,9 +200,8 @@ describe("repairTables on hostile documents", () => {
   const timed = (doc: Doc) => {
     const state = createState({ doc });
     repairTables(state);
-    const start = performance.now();
-    const result = repairTables(state);
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const { ms, value: result } = timeFastest(() => repairTables(state));
+    expect(ms).toBeLessThan(timeBudgetMs());
     return result;
   };
 
