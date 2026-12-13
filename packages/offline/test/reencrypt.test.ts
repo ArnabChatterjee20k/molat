@@ -1,7 +1,8 @@
 import "fake-indexeddb/auto";
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { LocalStore, LocalStoreError, OfflineProvider, reencryptLocalData } from "../src/index.ts";
+import { OfflineProvider, reencryptLocalData } from "../src/index.ts";
+import { LocalStore, LocalStoreError } from "../src/local-store.ts";
 
 let databaseCount = 0;
 const providers: OfflineProvider[] = [];
