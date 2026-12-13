@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { applyOperation, applyTransaction, createState, defaultSchema, findUnknownContent, normalizeDoc, validateDoc } from "../src/index.ts";
+import { applyOperation, applyTransaction, createEditor, createState, defaultSchema, findUnknownContent, normalizeDoc, validateDoc } from "../src/index.ts";
 import type { Block, Doc, EditorState, Operation } from "../src/index.ts";
 
 // Docs and ops can come from agents, storage or JSON over the wire. Hostile shapes must fail with
@@ -184,6 +184,8 @@ describe("malformed inline content", () => {
     ["a mark that is a string", [{ text: "a", marks: ["bold"] }]],
     ["a mark without a type", [{ text: "a", marks: [{}] }]],
     ["a mark whose type is a number", [{ text: "a", marks: [{ type: 3 }] }]],
+    ["a hole", new Array(1)],
+    ["a hole among the marks", [{ text: "a", marks: new Array(1) }]],
   ])("refuses content with %s, with schema_violation", (_name, content) => {
     expect(codeOf(() => createState({ doc: paragraph(content) }))).toBe("schema_violation");
     expect(codeOf(() => createState({ doc: unknownBlock(content) }))).toBe("schema_violation");
@@ -196,7 +198,7 @@ describe("random JSON-like documents", () => {
   // Any JSON value, plus what an in-process caller can pass that JSON can't carry.
   const anyValue = fc.oneof(
     { weight: 4, arbitrary: fc.jsonValue({ maxDepth: 3 }) },
-    { weight: 1, arbitrary: fc.constantFrom(undefined, Number.NaN, Number.POSITIVE_INFINITY, -0, [], {}, [null], [undefined], "constructor", "__proto__") },
+    { weight: 1, arbitrary: fc.constantFrom(undefined, Number.NaN, Number.POSITIVE_INFINITY, -0, [], {}, [null], [undefined], new Array(2), "constructor", "__proto__") },
   );
   /** Usually well formed, now and then anything at all, so most documents get far enough to test the next part. */
   const mostly = <T>(good: fc.Arbitrary<T>) => fc.oneof({ weight: 12, arbitrary: good }, { weight: 1, arbitrary: anyValue });
@@ -242,9 +244,9 @@ describe("random JSON-like documents", () => {
   it("either load, as a valid document, or fail with the engine's own coded error", () => {
     fc.assert(
       fc.property(doc, (value) => {
-        let state: EditorState;
+        let loaded: Doc;
         try {
-          state = createState({ doc: value as Doc });
+          loaded = createEditor({ doc: value as Doc }).doc;
         } catch (error) {
           expect(error).toBeInstanceOf(Error);
           expect(error).not.toBeInstanceOf(TypeError);
@@ -252,7 +254,7 @@ describe("random JSON-like documents", () => {
           expect(typeof (error as { code?: unknown }).code).toBe("string");
           return;
         }
-        expect(validateDoc(state.doc, defaultSchema)).toEqual({ ok: true });
+        expect(validateDoc(loaded, defaultSchema)).toEqual({ ok: true });
       }),
       { numRuns: propertyRuns() },
     );
