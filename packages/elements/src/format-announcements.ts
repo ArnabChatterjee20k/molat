@@ -1,13 +1,13 @@
 // Tells screen reader users when a formatting toggle changes the marks at the selection,
 // such as "Bold on" after Mod+B, through a polite live region beside the text box.
 import type { EditorChange, EditorController } from "@molat/engine";
-import { isCurrent, listChoices } from "./block-choices.ts";
+import { containerChoices, isCurrent } from "./block-choices.ts";
 import { markControls } from "./formatting.ts";
 
-/** What is announced when it turns on or off: the toolbar's marks, then its lists. */
+/** What is announced when it turns on or off: the toolbar's marks, then its container toggles (lists and Quote). */
 const announcedFormatting: readonly { readonly label: string; isOn(controller: EditorController): boolean }[] = [
   ...markControls.map((mark) => ({ label: mark.label, isOn: (controller: EditorController) => controller.isActive(mark.type) })),
-  ...listChoices.map((choice) => ({ label: choice.label, isOn: (controller: EditorController) => isCurrent(controller, choice) })),
+  ...containerChoices.map((choice) => ({ label: choice.label, isOn: (controller: EditorController) => isCurrent(controller, choice) })),
 ];
 
 /** The polite, visually hidden region the editor's announcements are read from. */
@@ -39,7 +39,7 @@ function formatAnnouncement(change: EditorChange, onBefore: ReadonlySet<string>,
   return said.length > 0 ? said.join(", ") : null;
 }
 
-/** The labels of the announced marks and lists that are on at the selection now. */
+/** The labels of the announced marks and containers that are on at the selection now. */
 function formattingOn(controller: EditorController): Set<string> {
   return new Set(announcedFormatting.filter((item) => item.isOn(controller)).map((item) => item.label));
 }

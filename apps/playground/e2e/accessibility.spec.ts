@@ -30,3 +30,21 @@ test("the demo's editors are named text boxes, and Mod+B in one is announced", a
   // The other pane's region stays quiet: its editor doesn't have focus.
   await expect(page.locator("#pane-b .molat-format-announcements")).toHaveText("");
 });
+
+test("Quote and Bulleted list pressed with the pointer in Ana's toolbar are announced from her text", async ({ page }) => {
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const first = editor.doc.blocks.find((block) => block.type === "paragraph" && (block.content ?? []).length > 0)!;
+    // Through the pane's view: a headless createEditor editor can't take focus itself (#285).
+    (document.getElementById("pane-a") as HTMLElement & { view: { focus(): void } }).view.focus();
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: { blockId: first.id, offset: 0 }, head: { blockId: first.id, offset: 0 } } });
+  });
+  const toolbar = page.getByRole("toolbar", { name: "Ana's formatting" });
+  const announcements = page.locator("#pane-a .molat-format-announcements");
+  await toolbar.getByRole("button", { name: "Quote", exact: true }).click();
+  await expect(announcements).toHaveText("Quote on");
+  await toolbar.getByRole("button", { name: "Quote", exact: true }).click();
+  await expect(announcements).toHaveText("Quote off");
+  await toolbar.getByRole("button", { name: "Bulleted list", exact: true }).click();
+  await expect(announcements).toHaveText("Bulleted list on");
+});

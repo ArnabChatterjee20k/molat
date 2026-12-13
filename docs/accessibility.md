@@ -23,13 +23,14 @@ we check both. Tracking issue: #93.
 
 ## Announcements
 
-`<molat-editor>` says when a formatting toggle changes the marks or the list at the selection: "Bold on",
-"Italic off", "Bulleted list on", or several at once ("Bold off, Italic off", "Bulleted list off, Numbered
+`<molat-editor>` says when a formatting toggle changes the marks, the list or the quote at the selection:
+"Bold on", "Italic off", "Bulleted list on", "Quote on", or several at once ("Bold off, Italic off", "Bulleted list off, Numbered
 list on"). It speaks only while focus is in the text box, so:
 
 - Mod+B, Mod+Shift+8 and the other mark and list shortcuts in the text box are announced, and so is a list
   made by typing `- `.
-- A toolbar button pressed with the pointer is announced, since focus stays in the text.
+- A toolbar button pressed with the pointer (a mark, a list, Quote, Undo or Redo) is announced: the toolbar
+  gives the text focus back before it runs the command.
 - A toolbar toggle pressed with Enter or Space keeps focus, and the screen reader reads its new pressed state
   itself, so the live region stays quiet rather than say it twice.
 
@@ -44,7 +45,8 @@ Each says the marks as they now are. The unknown-content notice is a separate st
 document starts or stops holding unknown content, so a toggle is said once, by this region.
 
 Nothing is announced when the selection moves (the marks there were not toggled), or for changes from
-collaborators or agents. Collaboration announcements (someone joined, someone is editing here) are #278.
+collaborators or agents. A list or Quote chosen from the slash menu is not announced yet, because removing the
+typed `/query` moves the caret in the same change (#339). Collaboration announcements (someone joined, someone is editing here) are #278.
 Pages that mount the view with `mountView` alone don't get these announcements; the playground's demo page uses
 `<molat-editor>`, so its editors are named and announce (`apps/playground/e2e/accessibility.spec.ts`).
 

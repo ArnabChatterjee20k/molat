@@ -3,6 +3,7 @@
 import { createEditor, type Block, type Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import "../src/index.ts";
+import type { MolatEditor } from "../src/index.ts";
 import { button, cleanup, isPressed, mount, settle } from "./dom.ts";
 
 afterEach(cleanup);
@@ -86,3 +87,91 @@ describe("Quote in <molat-slash-menu>", () => {
     expect(editor.doc.blocks).toEqual([{ id: editor.doc.blocks[0]!.id, type: "blockquote", children: [{ id: "p1", type: "paragraph", content: [] }] }]);
   });
 });
+
+describe("Quote on a real <molat-editor> is announced, like the list toggles beside it", () => {
+  /** A pointer press as a browser delivers it: the toolbar cancels mousedown, so focus stays in the text. */
+  function pointerPress(target: HTMLElement): void {
+    const mousedown = new MouseEvent("mousedown", { bubbles: true, cancelable: true, detail: 1 });
+    target.dispatchEvent(mousedown);
+    expect(mousedown.defaultPrevented).toBe(true);
+    target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+  }
+
+  // The element's own editor, shared with the toolbar and the slash menu, as docs/frameworks.md shows.
+  async function page(doc: Doc) {
+    const root = document.createElement("div");
+    root.innerHTML = `<molat-toolbar></molat-toolbar><molat-editor id="text"></molat-editor><molat-slash-menu surface="text"></molat-slash-menu>`;
+    document.body.append(root);
+    const element = root.querySelector<MolatEditor>("molat-editor")!;
+    element.doc = doc;
+    await settle();
+    const editor = element.controller!;
+    for (const menu of root.querySelectorAll<HTMLElement & { controller: unknown }>("molat-toolbar, molat-slash-menu")) menu.controller = editor;
+    await settle();
+    const caret = { blockId: "p1", offset: 0 };
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: caret, head: caret }, addToHistory: false });
+    element.view!.focus();
+    await settle();
+    const region = element.querySelector<HTMLElement>(".molat-format-announcements")!;
+    return { editor, root, element, region };
+  }
+
+  test("a pointer press on the toolbar's Quote says Quote on, then Quote off", async () => {
+    const { editor, root, element, region } = await page(twoParagraphs);
+    pointerPress(button(root, "Quote"));
+    await settle();
+    expect(editor.isActive("blockquote")).toBe(true);
+    // Focus stayed in the text, so the live region speaks.
+    expect(document.activeElement).toBe(element.view!.dom);
+    expect(region.textContent).toBe("Quote on");
+    pointerPress(button(root, "Quote"));
+    await settle();
+    expect(region.textContent).toBe("Quote off");
+  });
+
+  test("choosing Quote from the slash menu is treated as choosing a list there", async () => {
+    // Removing the typed "/query" moves the caret in the same change, and #281's rule says nothing when
+    // the selection moved, so a list from the slash menu isn't announced either (#339). Quote matches it.
+    const said: Record<string, string> = {};
+    for (const [query, value] of [["/bul", "bullet_list"], ["/quo", "blockquote"]] as const) {
+      const { editor, root, region } = await page({ blocks: [{ id: "p1", type: "paragraph", content: [] }] });
+      for (const char of query) {
+        editor.run("insertText", { text: char });
+        await settle();
+      }
+      const menu = root.querySelector("ui-trigger-menu") as HTMLElement & { api: { choose(value: string): boolean } };
+      expect(menu.api.choose(value)).toBe(true);
+      await settle();
+      expect(editor.isActive(value)).toBe(true);
+      said[value] = region.textContent!;
+      await cleanup();
+    }
+    expect(said.blockquote).toBe(said.bullet_list);
+  });
+
+  test("undoing it says Quote off, and Bulleted list beside it is still announced", async () => {
+    const { editor, root, region } = await page(twoParagraphs);
+    pointerPress(button(root, "Quote"));
+    await settle();
+    editor.run("undo");
+    await settle();
+    expect(region.textContent).toBe("Quote off");
+    pointerPress(button(root, "Bulleted list"));
+    await settle();
+    expect(region.textContent).toBe("Bulleted list on");
+  });
+
+  test("Bold and Undo pressed with the pointer are announced too, as docs/accessibility.md says", async () => {
+    const { editor, root, region } = await page(twoParagraphs);
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "p1", offset: 0 }, head: { blockId: "p1", offset: 5 } }, addToHistory: false });
+    await settle();
+    pointerPress(button(root, "Bold"));
+    await settle();
+    expect(region.textContent).toBe("Bold on");
+    pointerPress(button(root, "Undo"));
+    await settle();
+    expect(editor.isActive("bold")).toBe(false);
+    expect(region.textContent).toBe("Bold off");
+  });
+});
+

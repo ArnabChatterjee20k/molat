@@ -121,9 +121,10 @@ export function connectControls(
       // ui-sdk drops writes to `pressed` made while its change event is dispatching,
       // so the command (and the editor's update of the toggle) runs once it's done.
       queueMicrotask(() => {
+        // A pointer press gives the text focus back first, so the change is announced from there.
+        if (source !== "keyboard") editor.focus();
         if (toggle.dataset.mark) editor.run("toggleMark", { type: toggle.dataset.mark });
         else choose(editor, container!);
-        if (source !== "keyboard") editor.focus();
       });
     },
     { capture: true, signal },
@@ -140,9 +141,10 @@ export function connectControls(
         findLinkPopover(host)?.edit();
         return;
       }
-      if (action) editor.run(action);
-      // A click with detail 0 came from Enter or Space: keep focus in the toolbar.
+      // A click with detail 0 came from Enter or Space: keep focus in the toolbar. A pointer click gives
+      // the text focus back first, so an undo or redo is announced from there.
       if ((event as MouseEvent).detail !== 0) editor.focus();
+      if (action) editor.run(action);
     },
     { signal },
   );
