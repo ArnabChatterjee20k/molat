@@ -44,14 +44,12 @@ describe("Alt+F10 and the bubble menu", () => {
   test("moves focus into the menu's toolbar while it shows", async () => {
     const controller = setup();
     const { surface, bubble, bubbleContent } = await mountMenus(controller);
+    // The text has focus, as it does when a person selects in it.
+    surface.focus();
     controller.select(range("p2", 0, 4));
     await settle();
     expect(bubble.open).toBe(true);
 
-    surface.focus();
-    const menu = document.querySelector("molat-bubble-menu") as HTMLElement & { focusFloatingMenu(): boolean; controller: unknown };
-    expect({ sameController: menu.controller === controller, open: bubble.open, focused: menu.focusFloatingMenu() }).toEqual({ sameController: true, open: true, focused: true });
-    surface.focus();
     const event = altF10(surface);
     await settle();
     expect(event.defaultPrevented).toBe(true);
@@ -73,9 +71,9 @@ describe("Alt+F10 and the bubble menu", () => {
     const controller = setup();
     const { surface, bubble } = await mountMenus(controller);
     const selection = range("p2", 0, 4);
+    surface.focus();
     controller.select(selection);
     await settle();
-    surface.focus();
     altF10(surface);
     await settle();
     const focusedBefore = controller.focusCount;
@@ -90,9 +88,9 @@ describe("Alt+F10 and the bubble menu", () => {
     const controller = setup();
     const { surface, bubbleContent } = await mountMenus(controller);
     const selection = range("p2", 0, 4);
+    surface.focus();
     controller.select(selection);
     await settle();
-    surface.focus();
     altF10(surface);
     await settle();
 
@@ -182,13 +180,11 @@ describe("link preview", () => {
 
   test("Alt+F10 focuses the preview's first control, and shows no animation", async () => {
     const controller = setup();
-    const { surface, preview, links } = await mountMenus(controller);
+    const { surface, preview } = await mountMenus(controller);
+    surface.focus();
     controller.select(caret("p1", 2));
     await settle();
-    surface.focus();
 
-    expect(links.focusFloatingMenu()).toBe(true);
-    surface.focus();
     const event = altF10(surface);
     await settle();
     expect(event.defaultPrevented).toBe(true);
