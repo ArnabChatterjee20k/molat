@@ -13,6 +13,7 @@ import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge,
 import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
 import type { ReviewToken } from "./review-markup.ts";
 import { withLinearEdits } from "./linear-edits.ts";
+import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { mergeData } from "./merge-data.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
@@ -24,11 +25,11 @@ import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
- * in its length. Never throws. Fails with `too_large` past `options.maxLength` and `too_deep` when
+ * in its length. Never throws. Fails with `too_large` past `options.maxLength` or `options.maxWork` and `too_deep` when
  * the input nests more than `maxDepth` levels. See SPEC.md §8 for the limits.
  */
 export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema), schema, options));
+  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, true, options.maxWork), schema, options));
 }
 
 function parse(text: string) {
@@ -39,9 +40,10 @@ function parse(text: string) {
 }
 
 /** `setAsideTags: false` reads every inline tag through micromark (for tests). */
-export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideTags = true): Draft[] {
+export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideTags = true, maxWork = defaultMaxWork): Draft[] {
   checkLineNesting(input);
   const { text, tags } = escapeDenseMarkdown(input, false, setAsideTags);
+  checkMarkdownWork(text, maxWork, input);
   const root = parse(text);
   if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
   const definitions = new Map<string, Definition>();
@@ -51,6 +53,16 @@ export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideT
   };
   root.children.forEach(collect);
   return new MarkdownReader(text, definitions, schema, tags).flow(root.children);
+}
+
+/**
+ * The parsing work `fromMarkdown` counts against `maxWork` for `markdown`: the estimate over the
+ * text micromark reads, after inline tags are set aside. Callers that write Markdown they will read
+ * back use it to refuse what could not be read.
+ */
+export function markdownWorkOf(markdown: string): number {
+  checkLineNesting(markdown);
+  return markdownWork(escapeDenseMarkdown(markdown, false, true).text) + tagWork(markdown);
 }
 
 /** The inline content of one line of Markdown, without schema checks. Used to check the writer. */

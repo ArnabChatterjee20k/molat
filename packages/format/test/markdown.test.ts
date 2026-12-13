@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
+import { defaultSchemaSpec } from "@molat/engine";
+import { fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, br, code, doc, everything, h, hr, image, li, link, mention, ol, p, t, table, task, ul, withoutIds , unwrap } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
 import { countingIds, schema } from "./schema.ts";
@@ -160,5 +161,27 @@ describe("fromMarkdown reads what agents write", () => {
   test("a list mixing tasks and plain items reads as a task list", () => {
     const d = read("- [x] done\n- plain\n");
     expect(withoutIds(d)).toEqual(withoutIds(doc(block("task_list", [task(true, p(t("done"))), task(false, p(t("plain")))]))));
+  });
+});
+
+describe("headings with the default schema", () => {
+  const titles = [1, 2, 3, 4, 5, 6].map((level) => `${"#".repeat(level)} Title ${level}`);
+
+  test("each level reads and writes back as the same Markdown, with and without ids", () => {
+    const source = `${titles.join("\n\n")}\n`;
+    const plain = unwrap(fromMarkdown(source, defaultSchemaSpec));
+    expect(toMarkdown(plain)).toBe(source);
+
+    const withIds = toMarkdown(plain, { ids: true });
+    expect(withIds).not.toContain("<!-- block:");
+    for (const title of titles) expect(withIds).toMatch(new RegExp(`^${title} <!-- b:[^ ]+ -->$`, "m"));
+    const again = unwrap(fromMarkdown(withIds, defaultSchemaSpec));
+    expect(toMarkdown(again, { ids: true })).toBe(withIds);
+  });
+
+  test("a heading without level is written as level 1", () => {
+    const d = { blocks: [{ id: "h1", type: "heading", content: [{ text: "Title" }] }] };
+    expect(toMarkdown(d as never, { ids: true })).toBe("# Title <!-- b:h1 -->\n");
+    expect(toHTML(d as never)).toContain("<h1");
   });
 });

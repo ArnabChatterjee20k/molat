@@ -29,8 +29,16 @@ export interface TestServer {
   readonly receivedUpdates: Uint8Array[];
   /** Connections closed because they sent too many messages before the server joined them (1008). */
   readonly tooManyMessagesCloses: number;
+  /** Sync step 1 messages clients sent, handshake included. */
+  readonly stepOnesReceived: number;
+  /** The subprotocols each accepted connection offered, in order. */
+  readonly offeredProtocols: string[][];
   /** When true, the server reads messages but never answers (a stalled connection). */
   isUnresponsive: boolean;
+  /** When true, a server that sends saved counts (`savedCounts`) holds them back, e.g. to test an edit not yet stored. */
+  holdSavedCounts: boolean;
+  /** Sends a raw message to every open connection (e.g. a saved count, well-formed or not). */
+  sendToClients(message: Uint8Array): void;
   /** Closes every open connection with `code` and `reason`, and keeps listening (e.g. 4401 "authorization revoked"). */
   closeConnections(code: number, reason: string): void;
   /** Closes every client with `code` (1012 = restarting) and stops listening. */
@@ -59,6 +67,11 @@ export interface TestServerOptions {
   afterSync?: (close: (code: number, reason: string) => void) => void;
   /** Called for each update a client sends; returning a close closes it unapplied (e.g. 4413). */
   onWrite?: (update: Uint8Array) => { code: number; reason: string } | null;
+  /**
+   * Like molat-server for a client that offers `molat.saved`: after each sync step 2 or update it applied, sends a
+   * message of type 100 with the number of those it received on the connection. It never selects `molat.saved`.
+   */
+  savedCounts?: boolean;
   /** Picks the subprotocol from those offered, in place of `molat` (e.g. a server that echoes the token). */
   selectProtocol?: (offered: Set<string>) => string | false;
 }
@@ -75,6 +88,8 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
   const tokens: string[] = [];
   const requestUrls: string[] = [];
   const receivedUpdates: Uint8Array[] = [];
+  const offeredProtocols: string[][] = [];
+  let stepOnesReceived = 0;
   let acceptedConnections = 0;
   let tooManyMessagesCloses = 0;
   const sockets = new Set<WebSocket>();
@@ -99,6 +114,14 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
     },
     get tooManyMessagesCloses() {
       return tooManyMessagesCloses;
+    },
+    get stepOnesReceived() {
+      return stepOnesReceived;
+    },
+    offeredProtocols,
+    holdSavedCounts: false,
+    sendToClients(message: Uint8Array) {
+      for (const socket of sockets) socket.send(message);
     },
     tokens,
     requestUrls,
@@ -179,6 +202,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
     }
     wss.handleUpgrade(request, socket, head, (ws) => {
       acceptedConnections += 1;
+      offeredProtocols.push(offered);
       sockets.add(ws);
       const { doc, awareness, room } = docFor(documentId);
       room.add(ws);
@@ -190,6 +214,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
       });
       let hasJoined = false;
       let repliesAfterJoin = 0;
+      let updatesReceived = 0;
       const waiting: Buffer[] = [];
       ws.on("message", (data: Buffer) => {
         if (hasJoined) return receive(data);
@@ -207,6 +232,7 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
         if (type === 0) {
           const syncType = decoding.readVarUint(decoder);
           if (syncType === syncProtocol.messageYjsSyncStep1) {
+            stepOnesReceived += 1;
             const reply = encoding.createEncoder();
             encoding.writeVarUint(reply, 0);
             syncProtocol.writeSyncStep2(reply, doc, decoding.readVarUint8Array(decoder));
@@ -229,6 +255,13 @@ export async function startTestServer(options: TestServerOptions = {}): Promise<
             return;
           }
           Y.applyUpdate(doc, update, ws);
+          updatesReceived += 1;
+          if (options.savedCounts && offered.includes("molat.saved") && !server.holdSavedCounts) {
+            const saved = encoding.createEncoder();
+            encoding.writeVarUint(saved, 100);
+            encoding.writeVarUint(saved, updatesReceived);
+            ws.send(encoding.toUint8Array(saved));
+          }
         } else if (type === 1) {
           const update = decoding.readVarUint8Array(decoder);
           const before = new Set(awareness.getStates().keys());

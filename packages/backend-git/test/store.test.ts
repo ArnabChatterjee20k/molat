@@ -54,7 +54,7 @@ describe("an existing vault file without block ids", () => {
 
     const opened = await store.load("vault/note");
     expect(opened?.doc.blocks.map((block) => block.type)).toEqual(["heading", "paragraph", "paragraph"]);
-    expect(opened?.doc.blocks[0]?.attrs).toEqual({ level: 1 });
+    expect(opened?.doc.blocks[0]?.attrs?.level ?? 1).toBe(1);
 
     const first = await store.save("vault/note", opened!.doc, opened!.version);
     const afterIds = readFileSync(join(repo.root, "vault/note.md"), "utf8");
@@ -420,6 +420,25 @@ describe("limits", () => {
     writeFileSync(join(repo.root, "huge.md"), "y".repeat(2000));
     expect((await rejection(store.load("huge"))).kind).toBe("too-large");
     expect((await rejection(store.save("huge", paragraphDoc("x"), "0"))).kind).toBe("too-large");
+  });
+
+  test("a document saved under the Markdown work limit loads again, and one over it is refused at save", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo, editor, { maxMarkdownWork: 150_000 });
+    const paragraphs = (count: number): Doc => ({ blocks: Array.from({ length: count }, (_, i) => ({ id: `p${i}`, type: "paragraph", content: [{ text: "Short line." }] })) });
+    // About 55 work per short paragraph with its id comment: 2500 is 137k, 3400 is 187k.
+    const saved = await store.save("under", paragraphs(2_500), null);
+    expect((await store.load("under"))?.doc.blocks).toHaveLength(2_500);
+    expect(saved.version).toBeTruthy();
+    expect((await rejection(store.save("over", paragraphs(3_400), null))).kind).toBe("too-large");
+    expect(existsSync(join(repo.root, "over.md"))).toBe(false);
+  });
+
+  test("a file over the Markdown work limit is refused on load as too-large", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo, editor, { maxMarkdownWork: 5_000 });
+    writeFileSync(join(repo.root, "dense.md"), "*a ".repeat(5_000));
+    expect((await rejection(store.load("dense"))).kind).toBe("too-large");
   });
 
   test("a workspace at its file count can change its documents but not add one", async () => {

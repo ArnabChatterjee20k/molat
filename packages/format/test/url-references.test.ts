@@ -70,7 +70,7 @@ function expectOnlySafeUrls(doc: Doc): void {
 }
 
 const readMarkdown = (text: string): Doc => {
-  const result = fromMarkdown(text, schema, { createId: countingIds() });
+  const result = fromMarkdown(text, schema, { createId: countingIds(), maxWork: Number.POSITIVE_INFINITY });
   if (!result.ok) throw new Error(result.error.message);
   return result.value;
 };
