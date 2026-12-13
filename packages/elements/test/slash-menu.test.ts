@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createEditor, defineBlock, fail, findPlace, ok } from "@molat/engine";
+import { createEditor, defineBlock, fail, findPlace, ok, undo, type EditorChange } from "@molat/engine";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import { editorTextAdapter, MolatSlashMenu } from "../src/index.ts";
@@ -79,7 +79,7 @@ describe("<molat-slash-menu>", () => {
 
     expect(menu.open).toBe(false);
     expect(blockText(controller.doc.blocks[0])).toBe("Plan ");
-    expect(controller.runs.at(-1)).toEqual({ command: "setBlockType", args: { type: "heading", attrs: { level: 2 } } });
+    expect(controller.runs.at(-1)).toEqual({ command: "setBlockType", args: { type: "heading", attrs: { level: 2 } }, before: { ops: [{ type: "remove_inline", blockId: "p1", offset: 5, length: 5 }], selectionAfter: caret("p1", 5) } });
     expect(controller.doc.blocks[0]).toMatchObject({ type: "heading", attrs: { level: 2 } });
   });
 
@@ -89,13 +89,13 @@ describe("<molat-slash-menu>", () => {
     await type("/");
     expect(menu.api.choose("bullet_list")).toBe(true);
     await settle();
-    expect(controller.runs.at(-1)).toEqual({ command: "toggleList", args: { type: "bullet_list" } });
+    expect(controller.runs.at(-1)).toMatchObject({ command: "toggleList", args: { type: "bullet_list" }, before: { ops: [{ type: "remove_inline", blockId: "p1", offset: 0, length: 1 }] } });
     expect(blockText(controller.doc.blocks[0])).toBe("");
   });
 
   test("choices the editor can't run are disabled", async () => {
     const { controller } = setup();
-    controller.refused.add("insertBlock");
+    controller.refused.add("insertAtom");
     const { menu, type } = await mountMenu(controller);
     await type("/");
     const divider = document.querySelector<HTMLElement>('.molat-slash-menu-content ui-trigger-menu-item[value="horizontal_rule"]')!;
@@ -126,18 +126,51 @@ describe("<molat-slash-menu>", () => {
   });
 });
 
-describe("<molat-slash-menu> actor", () => {
-  test("removes /query as the actor set after the controller", async () => {
-    const { controller } = setup();
-    const { root, menu, type } = await mountMenu(controller);
-    const helper = { kind: "agent", id: "helper" } as const;
-    root.querySelector("molat-slash-menu")!.actor = helper;
-    const actors: unknown[] = [];
-    controller.subscribe((change) => actors.push(change.actor));
-    await type("/quo");
-    menu.api.choose("blockquote");
+describe("<molat-slash-menu> and the controller's actor", () => {
+  async function mountOnEngine(actor: { kind: "user"; id: string }, text = "Plan") {
+    let clock = 0;
+    const editor = createEditor({ doc: { blocks: [{ id: "p1", type: "paragraph", content: text ? [{ text }] : [] }] }, selection: caret("p1", text.length), actor, now: () => (clock += 1000) });
+    const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+    const type = async (text: string) => {
+      for (const char of text) {
+        editor.run("insertText", { text: char });
+        await settle();
+      }
+    };
+    return { editor, menu, type };
+  }
+
+  test("removes /query and changes the block as the controller's actor, in one change that one undo takes back", async () => {
+    const ana = { kind: "user", id: "ana" } as const;
+    const { editor, menu, type } = await mountOnEngine(ana);
+    await type(" /h2");
+    const changes: EditorChange[] = [];
+    editor.subscribe((change) => changes.push(change));
+    expect(menu.api.choose("heading-2")).toBe(true);
     await settle();
-    expect(actors.at(-2)).toEqual(helper);
+    expect(changes.map((change) => [change.actor, change.transaction.ops.map((op) => op.type)])).toEqual([[ana, ["remove_inline", "set_block"]]]);
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "heading", attrs: { level: 2 }, content: [{ text: "Plan " }] });
+    expect(undo(editor.state, { kind: "user", id: "ben" }).ok).toBe(false);
+    editor.run("undo");
+    expect(editor.doc.blocks[0]).toMatchObject({ type: "paragraph", content: [{ text: "Plan /h2" }] });
+    expect(editor.selection).toEqual(caret("p1", 8));
+  });
+
+  test("the controller's actor typing / opens it", async () => {
+    const { editor, menu } = await mountOnEngine({ kind: "user", id: "ana" }, "");
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "/" }] }], actor: { kind: "user", id: "ana" }, selectionAfter: caret("p1", 1) });
+    await settle();
+    expect(menu.open).toBe(true);
+  });
+
+  test("another actor typing / doesn't open it, even another person", async () => {
+    const { editor, menu } = await mountOnEngine({ kind: "user", id: "ana" }, "");
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "/" }] }], actor: { kind: "user", id: "ben" }, selectionAfter: caret("p1", 1) });
+    await settle();
+    expect(menu.open).toBe(false);
   });
 });
 
@@ -334,7 +367,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
     expect(menu.open).toBe(true);
   });
 
-  test("choosing it removes /query and runs its command; one undo removes the block", async () => {
+  test("choosing it removes /query and runs its command; one undo removes the block and brings /query back", async () => {
     const { editor, menu, type } = await mountWithBlocks();
     await type("/surv");
     expect(menu.api.choose("block:poll")).toBe(true);
@@ -344,6 +377,7 @@ describe("<molat-slash-menu> with custom blocks", () => {
     expect(editor.doc.blocks[0]!.content).toEqual([]);
     editor.run("undo");
     expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "/surv" }]);
   });
 });
 
@@ -390,28 +424,47 @@ describe("<molat-slash-menu> with an entry that asks for a value", () => {
     return { editor, element, content, input, error, submit, choose, focusCount: () => focusCount };
   }
 
-  test("choosing it removes /query and asks for the value in a labelled field, before inserting anything", async () => {
+  test("choosing it asks for the value in a labelled field, before changing anything: /query goes with the value", async () => {
     const { editor, element, content, input, choose } = await mountAsking();
     await choose();
     expect(element.isAsking).toBe(true);
     expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
-    expect(editor.doc.blocks[0]!.content).toEqual([]);
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "/memo" }]);
     expect(input.placeholder).toBe("Write a note");
     expect(input.getAttribute("aria-label")).toBe("Write a note");
     expect(content.getAttribute("aria-label")).toBe("Note");
     expect(input.value).toBe("");
   });
 
-  test("Enter runs the command with the value as one undo step, then closes and returns to the editor", async () => {
+  test("Enter removes /query and runs the command with the value as one undo step, then closes and returns to the editor", async () => {
     const { editor, element, submit, choose, focusCount } = await mountAsking();
     await choose();
     await submit("  Buy milk ");
     expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "note"]);
+    expect(editor.doc.blocks[0]!.content).toEqual([]);
     expect(editor.doc.blocks[1]!.attrs).toEqual({ text: "Buy milk" });
     expect(element.isAsking).toBe(false);
     expect(focusCount()).toBe(1);
     editor.run("undo");
-    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+    expect(editor.doc.blocks).toEqual([{ id: "p1", type: "paragraph", content: [{ text: "/memo" }] }]);
+  });
+
+  test("Escape closes the field and leaves /query as typed", async () => {
+    const { editor, element, content, choose } = await mountAsking();
+    await choose();
+    content.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await settle();
+    expect(element.isAsking).toBe(false);
+    expect(editor.doc.blocks).toEqual([{ id: "p1", type: "paragraph", content: [{ text: "/memo" }] }]);
+  });
+
+  test("/query changed while the field was open is left alone: only the command runs", async () => {
+    const { editor, submit, choose } = await mountAsking();
+    await choose();
+    editor.apply({ ops: [{ type: "remove_inline", blockId: "p1", offset: 1, length: 2 }], actor: { kind: "user", id: "ben" }, addToHistory: false });
+    await submit("Buy milk");
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "note"]);
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "/mo" }]);
   });
 
   test("a refused value stays in the field with a message, and changes nothing", async () => {
@@ -451,7 +504,8 @@ describe("<molat-slash-menu> with an entry that asks for a value", () => {
     await choose();
     await submit("nope");
     expect(error.textContent).toBe("That doesn't work here. Check what you entered and try again.");
-    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "blocks", blockIds: ["p1"] }, addToHistory: false });
+    // Someone edits the "/query" and the selection moves off text: the command runs on its own, and can't insert.
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 1, inlines: [{ text: "x" }] }], actor: editor.actor, selectionAfter: { kind: "blocks", blockIds: ["p1"] }, addToHistory: false });
     await submit("fine");
     expect(error.textContent).toBe("Couldn't insert that here.");
   });
@@ -525,5 +579,145 @@ describe("<molat-slash-menu> asking for a URL", () => {
     content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await settle();
     expect(editor.doc.blocks[1]!.attrs).toEqual({ url: "https://youtu.be/abc" });
+  });
+});
+
+describe("<molat-slash-menu> Divider and Image, with the engine", () => {
+  async function mountWithEngine(text: string) {
+    const editor = createEditor({ doc: { blocks: [{ id: "p1", type: "paragraph", content: text ? [{ text }] : [] }] }, selection: caret("p1", text.length) });
+    const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    const menu = root.querySelector("ui-trigger-menu") as TriggerMenu;
+    const content = document.querySelector(".molat-slash-prompt-content") as HTMLElement;
+    const input = content.querySelector("input")!;
+    const error = content.querySelector(".molat-prompt-error") as HTMLElement;
+    const element = root.querySelector("molat-slash-menu")!;
+    const type = async (typed: string) => {
+      for (const char of typed) {
+        editor.run("insertText", { text: char });
+        await settle();
+      }
+    };
+    const submit = async (value: string) => {
+      input.value = value;
+      content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      await settle();
+    };
+    const item = (value: string) => document.querySelector<HTMLElement>(`.molat-slash-menu-content ui-trigger-menu-item[value="${value}"]`)!;
+    return { editor, element, menu, input, error, type, submit, item };
+  }
+
+  test("Divider is enabled and goes in after the block, with the caret in a new paragraph after it", async () => {
+    const { editor, menu, type, item } = await mountWithEngine("Plan");
+    await type(" /div");
+    expect(item("horizontal_rule").hasAttribute("disabled")).toBe(false);
+    expect(menu.api.choose("horizontal_rule")).toBe(true);
+    await settle();
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "horizontal_rule", "paragraph"]);
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan ");
+    expect(editor.selection).toEqual(caret(editor.doc.blocks[2]!.id, 0));
+  });
+
+  test("Divider chosen in an empty paragraph takes its place", async () => {
+    const { editor, menu, type } = await mountWithEngine("");
+    await type("/");
+    expect(menu.api.choose("horizontal_rule")).toBe(true);
+    await settle();
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["horizontal_rule", "paragraph"]);
+  });
+
+  test("Image is enabled, asks for its link, and inserts an image with it", async () => {
+    const { editor, element, menu, input, type, submit, item } = await mountWithEngine("");
+    await type("/img");
+    expect(item("image").hasAttribute("disabled")).toBe(false);
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    expect(element.isAsking).toBe(true);
+    expect(input.getAttribute("aria-label")).toBe("Paste an image link");
+    expect(input.inputMode).toBe("url");
+    await submit("example.com/cat.png");
+    expect(element.isAsking).toBe(false);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["image", "paragraph"]);
+    expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src: "https://example.com/cat.png" });
+  });
+
+  test("Image removes the typed \"/img\" with the insert, so one undo brings both back; a refused link leaves it", async () => {
+    const { editor, menu, type, submit } = await mountWithEngine("Plan");
+    await type(" /img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan /img");
+    await submit("javascript&#58;alert(1)");
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan /img");
+    await submit("example.com/cat.png");
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "image", "paragraph"]);
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan ");
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["paragraph"]);
+    expect(blockText(editor.doc.blocks[0])).toBe("Plan /img");
+  });
+
+  test.each([
+    ["images/cat.png", "images/cat.png"],
+    ["cat.png", "cat.png"],
+    ["/media/cat.png", "/media/cat.png"],
+    ["localhost:3000/cat.png", "https://localhost:3000/cat.png"],
+    ["data:image/png;base64,AAAA", "data:image/png;base64,AAAA"],
+  ])("Image keeps a path relative and adds https:// only before a host: %s", async (typed, src) => {
+    const { editor, menu, type, submit } = await mountWithEngine("");
+    await type("/img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    await submit(typed);
+    expect(editor.doc.blocks[0]!.attrs).toMatchObject({ src });
+  });
+
+  test.each(["javascript:alert(1)", "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "mailto:ann@example.com", "example.com/my cat.png", "javascript&#58;x y", "cat\u0007.png", "javascript&#58;alert(1)", "data&#58;image/svg+xml;base64,PHN2Zz48L3N2Zz4=", "&#106;avascript:alert(1)"])("Image refuses the source %j: the field stays open with a message and nothing is inserted", async (src) => {
+    const { editor, element, menu, error, type, submit } = await mountWithEngine("");
+    await type("/img");
+    expect(menu.api.choose("image")).toBe(true);
+    await settle();
+    const before = editor.doc;
+    await submit(src);
+    expect(editor.doc).toBe(before);
+    expect(element.isAsking).toBe(true);
+    expect(error.hidden).toBe(false);
+    expect(error.textContent).toBe("Enter an image link, like example.com/cat.png.");
+  });
+
+  test("a custom block's input named src gets no https://: only the built-in Image's source is an address", async () => {
+    const received: unknown[] = [];
+    const figure = defineBlock({
+      type: "figure",
+      spec: { kind: "atom", attrs: { src: { default: "", validate: (value) => typeof value === "string" } } },
+      menu: { label: "Figure", keywords: ["figure"], command: "insertFigure", input: { name: "src", label: "Figure file" } },
+      commands: {
+        insertFigure: (context, args) => {
+          received.push(args);
+          if (context.selection.kind !== "text") return fail("command_not_applicable", "insertFigure needs a caret.");
+          const place = findPlace(context.doc, context.selection.head.blockId)!;
+          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "figure", attrs: { src: String(args.src) } } }] });
+        },
+      },
+    });
+    const editor = createEditor({ blocks: [figure], doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] } });
+    const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
+    const root = await mount(`<div id="surface" tabindex="0"></div><molat-slash-menu surface="surface"></molat-slash-menu>`, controller);
+    root.querySelector("molat-slash-menu")!.blocks = [figure];
+    root.querySelector<HTMLElement>("#surface")!.focus();
+    for (const char of "/figure") {
+      editor.run("insertText", { text: char });
+      await settle();
+    }
+    expect((root.querySelector("ui-trigger-menu") as TriggerMenu).api.choose("block:figure")).toBe(true);
+    await settle();
+    const content = document.querySelector(".molat-slash-prompt-content") as HTMLElement;
+    const input = content.querySelector("input")!;
+    expect(input.inputMode).toBe("text");
+    input.value = "example.com/cat.png";
+    content.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(received).toEqual([{ src: "example.com/cat.png" }]);
   });
 });

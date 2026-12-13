@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { isSafeImageUrl, isSafeLinkUrl } from "../src/index.ts";
+import { decodeCharacterReferences, isSafeHref, isSafeImageUrl, isSafeLinkUrl, isSafeSrc } from "../src/index.ts";
 
 describe("isSafeLinkUrl", () => {
   it.each([
@@ -117,4 +117,37 @@ describe("agreement with the WHATWG URL parser", () => {
       expect(isSafeLinkUrl(url)).toBe(true);
     },
   );
+});
+
+describe("isSafeHref and isSafeSrc: a URL that may still hold character references", () => {
+  const hiddenSchemes = ["javascript&#58;alert(1)", "&#106;avascript:alert(1)", "&#x6A;avascript:alert(1)", "javascript&colon;alert(1)", "java&Tab;script:alert(1)", "&#0000106avascript:alert(1)"];
+
+  it.each(hiddenSchemes)("refuses %j as a link and as an image", (url) => {
+    expect(isSafeLinkUrl(url)).toBe(true); // as written it reads as a relative URL
+    expect(isSafeHref(url)).toBe(false);
+    expect(isSafeSrc(url)).toBe(false);
+  });
+
+  it("refuses an SVG data URL whose colon is a reference", () => {
+    expect(isSafeSrc("data&#58;image/svg+xml;base64,PHN2Zz48L3N2Zz4=")).toBe(false);
+  });
+
+  it.each(["https://molat.dev/a?b=1&amp;c=2", "cat.png", "foo&colon=bar", "https://example.com/&#169;.png"])("keeps %j", (url) => {
+    expect(isSafeHref(url)).toBe(true);
+    expect(isSafeSrc(url)).toBe(true);
+  });
+});
+
+describe("decodeCharacterReferences", () => {
+  it.each([
+    ["javascript&#58;x", "javascript:x"],
+    ["&#x6A;s", "js"],
+    ["&#0000106;", "j"],
+    ["a&colon;b", "a:b"],
+    ["foo&colon=bar", "foo&colon=bar"],
+    ["a&amp;b&ampc", "a&b&c"],
+    ["&#0;&#xD800;&#99999999;", "���"],
+  ])("%j decodes to %j", (text, decoded) => {
+    expect(decodeCharacterReferences(text)).toBe(decoded);
+  });
 });
