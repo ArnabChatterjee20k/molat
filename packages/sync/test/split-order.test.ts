@@ -1,6 +1,9 @@
 // Blocks split off another sort by their text (see LAYOUT.md). These cases check that the binding's
 // editor Doc keeps matching what its own Y.Doc reads as, after local edits and after delivery.
 import { describe, expect, it } from "vitest";
+import { MAX_BLOCK_DEPTH, type Block } from "@molat/engine";
+import { blocksOf, writePosition } from "../src/layout.ts";
+import { keyBetween } from "../src/order-key.ts";
 import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.ts";
 import { IdSource, editRandomly } from "./support/random-edits.ts";
 
@@ -52,5 +55,47 @@ describe("blocks split off another", () => {
     editRandomly(r0!, 644870139, ids);
     net.settle();
     expectAllMatch(replicas);
+  });
+
+  it("a block hidden past the depth limit sorts by its text when a local move shows it again", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    // A chain c0 > c1 > … holding MAX_BLOCK_DEPTH - 1 levels, and a quote Q at the top level with A and Z in it.
+    let chain: Block = { id: `c${MAX_BLOCK_DEPTH - 2}`, type: "quote", children: [] };
+    for (let i = MAX_BLOCK_DEPTH - 3; i >= 0; i--) chain = { id: `c${i}`, type: "quote", children: [chain] };
+    a.edit([
+      { type: "insert_block", parentId: null, index: 0, block: chain },
+      {
+        type: "insert_block",
+        parentId: null,
+        index: 1,
+        block: {
+          id: "Q",
+          type: "quote",
+          children: [
+            { id: "A", type: "paragraph", content: [{ text: "abc" }] },
+            { id: "Z", type: "paragraph", content: [{ text: "z" }] },
+          ],
+        },
+      },
+    ]);
+    net.settle();
+    // One replica splits A while the other moves A after Z: the split-off S sorts after A, wherever A went.
+    a.edit([{ type: "split_block", blockId: "A", offset: 1, newBlockId: "S" }]);
+    b.edit([{ type: "move_block", blockId: "A", parentId: "Q", index: 1 }]);
+    net.settle();
+    expectAllMatch([a, b]);
+    // A peer moves Q into the last level of the chain: Q shows, its children pass the limit and are hidden.
+    b.ydoc.transact(() => writePosition(blocksOf(b.ydoc).get("Q")!, `c${MAX_BLOCK_DEPTH - 2}`, keyBetween(null, null)));
+    net.settle();
+    expect(a.binding.isShown("Q")).toBe(true);
+    expect(a.binding.isShown("S")).toBe(false);
+    expectAllMatch([a, b]);
+    // The replica that split moves Q back to the top level, which shows the children again.
+    a.edit([{ type: "move_block", blockId: "Q", parentId: null, index: 1 }]);
+    expect(a.binding.isShown("S")).toBe(true);
+    expect(editorDoc(a), "a: editor Doc vs Y.Doc right after the move").toEqual(storedDoc(a));
+    net.settle();
+    expectAllMatch([a, b]);
   });
 });
