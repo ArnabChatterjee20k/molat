@@ -1,0 +1,132 @@
+// @vitest-environment happy-dom
+// <molat-editor> showing a document with content its schema doesn't know (from a newer client).
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createEditor, defaultSchemaSpec, type Block, type Doc } from "@molat/engine";
+import "../src/editor.ts";
+import type { MolatEditor } from "../src/editor.ts";
+
+afterEach(() => {
+  document.body.replaceChildren();
+  vi.useRealTimers();
+});
+
+const NOTICE = "This document contains content this editor can't display; it is kept unchanged.";
+
+const callout: Block = { id: "c", type: "callout_v9", attrs: { tone: "warn" }, children: [{ id: "cp", type: "paragraph", content: [{ text: "inside" }] }] };
+
+/** An unknown block, an unknown atom and an unknown mark, with known text around them. */
+function newerDoc(): Doc {
+  return {
+    blocks: [
+      { id: "p1", type: "paragraph", content: [{ text: "ab", marks: [{ type: "glow" }] }, { type: "poll", attrs: { q: "?" } }, { text: "cd" }] },
+      callout,
+      { id: "p2", type: "paragraph", content: [{ text: "end" }] },
+    ],
+  };
+}
+
+function editorWith(doc: Doc): MolatEditor {
+  const element = document.createElement("molat-editor");
+  document.body.append(element);
+  element.doc = doc;
+  return element;
+}
+
+const notice = (element: MolatEditor) => element.querySelector<HTMLElement>(".molat-unknown-notice");
+
+function type(element: MolatEditor, data: string): void {
+  element.view!.dom.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data, bubbles: true, cancelable: true }));
+}
+
+function caret(element: MolatEditor, blockId: string, offset: number): void {
+  const point = { blockId, offset };
+  element.controller!.apply({ ops: [], actor: { kind: "user", id: "local" }, selectionAfter: { kind: "text", anchor: point, head: point }, addToHistory: false });
+}
+
+describe("<molat-editor> with content its schema doesn't know", () => {
+  it("shows it read-only, with a notice that the content is kept, announced politely", () => {
+    vi.useFakeTimers();
+    const element = editorWith(newerDoc());
+    const surface = element.view!.dom;
+    expect(surface.querySelector('[data-block-id="c"]')!.hasAttribute("data-molat-unknown")).toBe(true);
+    expect(surface.querySelector('[data-atom="poll"]')!.hasAttribute("data-molat-unknown")).toBe(true);
+    expect(surface.querySelector('[data-mark="glow"]')!.tagName).toBe("SPAN");
+    const region = notice(element)!;
+    expect(region.getAttribute("role")).toBe("status");
+    // The live region is in the page empty first, then filled, so screen readers announce it.
+    expect(region.textContent).toBe("");
+    vi.advanceTimersByTime(0);
+    expect(region.textContent).toBe(NOTICE);
+    // Outside the text box, and before it: it doesn't take focus or block editing.
+    expect(surface.contains(region)).toBe(false);
+    expect(region.nextElementSibling).toBe(surface);
+  });
+
+  it("shows no notice for a document the schema fully knows", () => {
+    vi.useFakeTimers();
+    const element = editorWith({ blocks: [{ id: "p", type: "paragraph", content: [{ text: "hi" }] }] });
+    vi.advanceTimersByTime(1000);
+    expect(notice(element)!.textContent).toBe("");
+  });
+
+  it("keeps the text around it editable, ignores typing inside the unknown block, and saves it unchanged", () => {
+    vi.useFakeTimers();
+    const original = newerDoc();
+    const element = editorWith(newerDoc());
+    const saved: Doc[] = [];
+    element.addEventListener("molat-doc-change", (event) => saved.push(event.detail.doc));
+    expect(JSON.parse(element.value)).toEqual(original);
+
+    caret(element, "cp", 3);
+    const before = element.doc;
+    type(element, "x");
+    expect(element.doc).toBe(before);
+
+    caret(element, "p2", 3);
+    type(element, "!");
+    vi.advanceTimersByTime(1000);
+    const doc = JSON.parse(JSON.stringify(saved.at(-1))) as Doc;
+    expect(doc).toEqual({ blocks: [original.blocks[0], original.blocks[1], { id: "p2", type: "paragraph", content: [{ text: "end!" }] }] });
+    expect(notice(element)!.textContent).toBe(NOTICE);
+  });
+
+  it("drops the notice once the unknown content is gone, and shows it when a collaborator adds some", () => {
+    vi.useFakeTimers();
+    const element = editorWith({ blocks: [callout, { id: "p", type: "paragraph", content: [{ text: "x" }] }] });
+    vi.advanceTimersByTime(0);
+    expect(notice(element)!.textContent).toBe(NOTICE);
+    const controller = element.controller as ReturnType<typeof createEditor>;
+    expect(controller.apply({ ops: [{ type: "remove_block", blockId: "c" }], actor: { kind: "user", id: "local" } }).ok).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(notice(element)!.textContent).toBe("");
+    const added = controller.applyRemote({ ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "n", type: "sticky_note", content: [{ text: "hi" }] } }], actor: { kind: "user", id: "peer" }, addToHistory: false });
+    expect(added.ok).toBe(true);
+    expect(element.view!.dom.querySelector('[data-block-id="n"]')!.hasAttribute("data-molat-unknown")).toBe(true);
+    vi.advanceTimersByTime(1000);
+    expect(notice(element)!.textContent).toBe(NOTICE);
+  });
+
+  it("reads a controller it was given with the view's schema, and without one shows no notice", () => {
+    vi.useFakeTimers();
+    const withSchema = document.createElement("molat-editor");
+    withSchema.viewOptions = { schema: defaultSchemaSpec };
+    withSchema.controller = createEditor({ doc: newerDoc() });
+    document.body.append(withSchema);
+    vi.advanceTimersByTime(0);
+    expect(notice(withSchema)!.textContent).toBe(NOTICE);
+    expect(withSchema.view!.dom.querySelector('[data-block-id="c"]')!.hasAttribute("data-molat-unknown")).toBe(true);
+
+    const without = document.createElement("molat-editor");
+    without.controller = createEditor({ doc: newerDoc() });
+    document.body.append(without);
+    vi.advanceTimersByTime(0);
+    expect(notice(without)!.textContent).toBe("");
+  });
+
+  it("takes the notice down with the view", async () => {
+    const element = editorWith(newerDoc());
+    element.remove();
+    await Promise.resolve();
+    expect(element.childElementCount).toBe(0);
+  });
+});
