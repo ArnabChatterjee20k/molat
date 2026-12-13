@@ -285,7 +285,7 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   // Text inserted (or a block split) where the range's start waits for removed text to come back
   // lands after that text once it does, so inside the range: split the range around it.
   const waiting = isNewToRange && (op.type === "insert_inline" || op.type === "split_block") && !start.gone && !end.gone && start.blockId === op.blockId && start.offset === op.offset && (end.blockId !== start.blockId || end.offset > start.offset)
-    ? start.recoveries.find((r) => r.kind === "inline" && r.link !== link.mirror && r.at !== null && r.at.blockId === op.blockId && r.at.offset === op.offset)
+    ? start.recoveries.find((r) => r.kind === "inline" && r.at !== null && r.at.blockId === op.blockId && r.at.offset === op.offset)
     : undefined;
   if (waiting?.kind === "inline" && waiting.at && (op.type === "insert_inline" || op.type === "split_block")) {
     // The new piece ends where the start's removed text ends once it is back.
