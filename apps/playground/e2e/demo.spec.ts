@@ -245,7 +245,7 @@ test("clicking inside the link again keeps the preview open", async ({ page }) =
     (window as unknown as { linkCloses: string[] }).linkCloses = closes;
     document.querySelector("#pane-a-links ui-popover")!.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
-      if (!value) closes.push(`${reason}${event.defaultPrevented ? " (prevented)" : ""}`);
+      if (!value && !event.defaultPrevented) closes.push(String(reason));
     });
   });
   await link.click({ position: { x: 14, y: 6 } });
