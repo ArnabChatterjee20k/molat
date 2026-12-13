@@ -12,9 +12,10 @@ import { readIdComment } from "../ids.ts";
 import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark } from "./dense.ts";
 import { withLinearEdits } from "./linear-edits.ts";
 import { mergeData } from "./merge-data.ts";
-import { mark, markKey, normalizeInlines, uniqueMarks, withMarks } from "../inline.ts";
+import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
-import { markOfElement, readDataAttrs, readTag } from "../tags.ts";
+import { markOfElement, readJsonObject, readTag } from "../tags.ts";
+import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 
@@ -53,11 +54,9 @@ export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideT
 export function readInlineMarkdown(text: string): Inline[] {
   const first = parse(text).children[0];
   if (!first || first.type !== "paragraph") return [];
-  return new MarkdownReader(text, new Map()).inline(first.children).content;
+  return withRunExtras(new MarkdownReader(text, new Map()).inline(first.children).content);
 }
 
-const blockOpen = /^<!--\s*block:([A-Za-z0-9_.:-]+)((?:\s+b:[A-Za-z0-9_/-]+)?)\s*(\{[\s\S]*?\})?\s*(\/)?-->$/;
-const blockClose = /^<!--\s*\/block:([A-Za-z0-9_.:-]+)\s*-->$/;
 const emptyParagraph = /^<p>\s*<\/p>\s*(<!--[\s\S]*-->)?$/i;
 
 class MarkdownReader {
@@ -130,25 +129,26 @@ class MarkdownReader {
         pendingPath = path;
         continue;
       }
-      const open = blockOpen.exec(html);
+      const open = readBlockOpener(html);
       if (open) {
-        const [, type, idPart, json, selfClosing] = open;
-        const draft: Draft = { type: type! };
-        const attrs = readDataAttrs(json);
-        if (attrs) draft.attrs = attrs;
-        if (idPart?.trim()) draft.idPath = idPart.trim().slice(2).split("/").filter(Boolean);
+        const draft: Draft = { type: open.type };
+        if (open.attrs) draft.attrs = open.attrs;
+        if (open.extra) draft.extra = open.extra;
+        if (open.idPath?.length) draft.idPath = open.idPath;
         // An opener without a matching close reads as self-closing, so it never swallows what follows.
-        const close = selfClosing ? undefined : closes.get(i);
+        const close = open.isSelfClosing ? undefined : closes.get(i);
         if (close !== undefined && close < end) {
           const children = this.siblings(nodes, i + 1, close, closes);
           i = close;
-          if (own(this.schema?.blocks, type!)?.kind === "text") draft.content = joinContent(children);
+          // The schema says what a known type holds; for an unknown one, `text` in the opener does.
+          const kind = own(this.schema?.blocks, open.type)?.kind;
+          if (kind === "text" || (kind === undefined && open.isText)) draft.content = joinContent(children);
           else draft.children = children;
         }
         push(draft);
         continue;
       }
-      if (blockClose.test(html)) continue;
+      if (readBlockCloser(html) !== null) continue;
       const empty = emptyParagraph.exec(html);
       if (empty) {
         const draft: Draft = { type: "paragraph", content: [] };
@@ -298,8 +298,7 @@ class MarkdownReader {
       const attrs: Record<string, JsonValue> = { src };
       if (alt) attrs.alt = alt;
       if (title) attrs.title = title;
-      Object.assign(attrs, extra);
-      images.push({ at: content.length, draft: { type: "image", attrs } });
+      images.push({ at: content.length, draft: { type: "image", attrs: { ...attrs, ...extra } } });
     };
 
     const html = (value: string, marks: readonly Mark[]): void => {
@@ -334,15 +333,16 @@ class MarkdownReader {
       if (name === "br") {
         content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
       } else if (name === "img") {
-        const extra = readDataAttrs(attribs["data-attrs"]) ?? {};
+        const extra = readJsonObject(attribs["data-attrs"]) ?? {};
         for (const key of ["width", "height"] as const) {
           const size = attribs[key];
           if (size !== undefined) extra[key] = /^\d+$/.test(size) ? Number(size) : size;
         }
         if (attribs.src !== undefined) pushImage(attribs.src, attribs.alt, attribs.title, extra);
       } else if (name === "span" && attribs["data-atom"]) {
-        const attrs = readDataAttrs(attribs["data-attrs"]);
-        content.push(withMarks(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, [...marks, ...tagMarks()]));
+        const attrs = readJsonObject(attribs["data-attrs"]);
+        const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
+        content.push(withMarks(atom, [...marks, ...tagMarks()]));
         if (!/\/>$/.test(value.trim())) atomDepth = 1;
       } else if (!voidElements.has(name) && !/\/>$/.test(value.trim()) && tagStack.length < maxDepth) {
         // Void and self-closed tags never hold text, so they don't open. Past maxDepth open tags,
@@ -432,15 +432,15 @@ function matchFallbackCloses(nodes: readonly RootContent[]): Map<number, number>
   nodes.forEach((node, i) => {
     if (node.type !== "html") return;
     const html = node.value.trim();
-    const opener = blockOpen.exec(html);
-    if (opener && !opener[4]) {
-      const stack = open.get(opener[1]!) ?? [];
+    const opener = readBlockOpener(html);
+    if (opener && !opener.isSelfClosing) {
+      const stack = open.get(opener.type) ?? [];
       stack.push(i);
-      open.set(opener[1]!, stack);
+      open.set(opener.type, stack);
       return;
     }
-    const close = blockClose.exec(html);
-    const start = close ? open.get(close[1]!)?.pop() : undefined;
+    const closeType = opener ? null : readBlockCloser(html);
+    const start = closeType !== null ? open.get(closeType)?.pop() : undefined;
     if (start !== undefined) closes.set(start, i);
   });
   return closes;

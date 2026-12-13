@@ -68,6 +68,10 @@ jobs:
         run: npx vitest run apps/server/test/integration
         env:
           MOLAT_TEST_DATABASE_URL: postgres://molat:molat@127.0.0.1:5432/molat
+      - name: "@molat/backend-molat and the conformance kit against molat-server on Postgres and MinIO"
+        run: npx vitest run packages/backend-molat/test/integration
+        env:
+          MOLAT_TEST_DATABASE_URL: postgres://molat:molat@127.0.0.1:5432/molat
       - name: Compose server is ready and refuses unauthenticated connections, unfurls and unknown images
         run: |
           curl -fsS http://127.0.0.1:8080/readyz
