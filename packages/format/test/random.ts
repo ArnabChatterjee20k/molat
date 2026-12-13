@@ -27,8 +27,8 @@ const markChoices: Mark[] = [
   { type: "link", attrs: { href: "rel path", title: 'T "q"' } },
   { type: "highlight", attrs: { color: "#ff0" } },
   { type: "highlight" },
-  { type: "comment", attrs: { id: "c1" } },
-  { type: "comment", attrs: { id: "c2" } },
+  { type: "note", attrs: { id: "c1" } },
+  { type: "note", attrs: { id: "c2" } },
 ];
 
 export function randomDoc(random: () => number): Doc {
@@ -45,7 +45,7 @@ export function randomDoc(random: () => number): Doc {
       const marks: Mark[] = [];
       for (const m of markChoices) if (random() < 0.15) marks.push(m);
       // One link and one highlight at most, as the schema allows.
-      const fitted = marks.filter((m, j) => m.type === "comment" || marks.findIndex((other) => other.type === m.type) === j);
+      const fitted = marks.filter((m, j) => m.type === "note" || marks.findIndex((other) => other.type === m.type) === j);
       fitted.sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type) || JSON.stringify(a.attrs ?? {}).localeCompare(JSON.stringify(b.attrs ?? {})));
       const roll = random();
       const base: Inline = roll < 0.08 ? { type: "hard_break" } : roll < 0.14 ? { type: "mention", attrs: { id: "u1", label: "Ann <&>" } } : { text: text() };
@@ -95,7 +95,7 @@ const unknownMarks: Mark[] = [
   { type: "glow", attrs: { level: 2 } },
   { type: "__proto__" },
   { type: "bold", extra: { rev: 1 } },
-  { type: "comment", attrs: { id: "c3" }, extra: { resolved: false } },
+  { type: "note", attrs: { id: "c3" }, extra: { resolved: false } },
   { type: "link", attrs: { href: "https://a.b", rel: "noopener" } },
   { type: "superscript", extra: { "-->": "<x>" } },
   { type: "" },

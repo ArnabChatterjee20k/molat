@@ -8,6 +8,7 @@ import {
   embedToAtom,
   field,
   inlinesToDelta,
+  isMarkKey,
   markEncodingFor,
   markFromAttribute,
   markKey,
@@ -15,15 +16,20 @@ import {
   markTypeOfKey,
   readAttrs,
   readKind,
+  readMarkAttrs,
   readOrder,
   readParent,
   readShallowBlock,
   readSortsByText,
   readTextPlace,
   readType,
+  runExtra,
+  sameExtra,
   sameMarks,
   segmentInlines,
+  textRun,
   textsOf,
+  toStoredFields,
   writePosition,
   writeTextPlace,
   writeTypeAndAttrs,
@@ -762,7 +768,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ranges = contentRanges(found, from, to).map((range) => {
       const shown = new Set(attributesToMarks(range.attributes, encoding).map((mark) => markKey(mark, encoding)));
       const cleared: Record<string, null> = {};
-      for (const [key, value] of Object.entries(range.attributes)) if (value !== null && matches(key, value, shown)) cleared[key] = null;
+      for (const [key, value] of Object.entries(range.attributes)) if (value !== null && isMarkKey(key) && matches(key, value, shown)) cleared[key] = null;
       return { ...range, attributes: cleared };
     });
     formatRanges(found.shared, ranges);
@@ -801,12 +807,20 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           clearMarks(op.blockId, op.from, op.to, (key, _value, shown) => !shown.has(key) || conflicting.has(markTypeOfKey(key)));
         }
         const attributes = marksToAttributes([op.mark], encoding);
+        const key = markKey(op.mark, encoding);
+        const wanted = canonicalJson(readMarkAttrs(op.mark.attrs) ?? {});
         const found = textSegment(op.blockId);
-        formatRanges(found.shared, contentRanges(found, op.from, op.to).map((range) => ({ ...range, attributes })));
+        // Like the engine: text that already has this mark with equal attrs keeps what is stored,
+        // its extra included. Only text without it, or with other attrs, gets the new value.
+        const lacking = contentRanges(found, op.from, op.to).filter((range) => {
+          const stored = range.attributes[key];
+          return stored === undefined || stored === null || canonicalJson(markFromAttribute(key, stored).attrs ?? {}) !== wanted;
+        });
+        formatRanges(found.shared, lacking.map((range) => ({ ...range, attributes })));
         return;
       }
       case "remove_mark": {
-        const wanted = op.attrs === undefined ? undefined : canonicalJson(readPeerAttrs(op.attrs) ?? {});
+        const wanted = op.attrs === undefined ? undefined : canonicalJson(readMarkAttrs(op.attrs) ?? {});
         // Also drop marks hidden by a conflicting mark, so removing that mark cannot reveal them.
         return clearMarks(op.blockId, op.from, op.to, (key, value, shown) => {
           if (!shown.has(key)) return true;
@@ -846,7 +860,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
         // The type shown for it was never stored (see isTypeUnseen): writing it would
         // outrank the peer's type that is still on its way.
-        if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, { ...(attrs ?? {}) });
+        if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
         else writeTypeAndAttrs(entry, type, attrs);
         typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
         return;
@@ -886,6 +900,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           id: op.newBlockId,
           type: op.newBlockType ?? current.type,
           ...attrsField(op.newBlockAttrs !== undefined ? op.newBlockAttrs : current.attrs),
+          ...(op.newBlockExtra === undefined ? {} : { extra: op.newBlockExtra }),
           content: [],
         };
         // If the original's type was never stored, the copy would store the empty type for good.
@@ -1580,12 +1595,12 @@ function textOperations(blockId: BlockId, before: Segment, pieces: readonly Piec
 function pieceInline(piece: Piece, encoding: MarkEncoding): Inline {
   const marks = attributesToMarks(piece.attributes, encoding);
   if (piece.kind === "atom") return embedToAtom(piece.embed, marks);
-  return marks.length > 0 ? { text: piece.text, marks } : { text: piece.text };
+  return textRun(piece.text, marks, runExtra(piece.attributes));
 }
 
 function appendInline(inlines: Inline[], inline: Inline): void {
   const last = inlines[inlines.length - 1];
-  if (last !== undefined && "text" in last && "text" in inline && typeof last.text === "string" && typeof inline.text === "string" && sameMarks(last.marks ?? [], inline.marks ?? [])) {
+  if (last !== undefined && "text" in last && "text" in inline && typeof last.text === "string" && typeof inline.text === "string" && sameMarks(last.marks ?? [], inline.marks ?? []) && sameExtra(last.extra, inline.extra)) {
     inlines[inlines.length - 1] = { ...last, text: last.text + inline.text };
   } else {
     inlines.push(inline);
@@ -1594,7 +1609,7 @@ function appendInline(inlines: Inline[], inline: Inline): void {
 
 /** Mark ops that turn the marks shown for `before` into those shown for `after` on [from, to). */
 function markChanges(blockId: BlockId, from: number, to: number, before: Attributes, after: Attributes, encoding: MarkEncoding): MarkOperation[] {
-  const identity = (mark: Mark): string => `${markKey(mark, encoding)}\u0000${canonicalJson(mark.attrs ?? {})}`;
+  const identity = (mark: Mark): string => `${markKey(mark, encoding)}\u0000${canonicalJson(mark.attrs ?? {})}\u0000${canonicalJson(mark.extra ?? {})}`;
   const old = attributesToMarks(before as Record<string, unknown>, encoding);
   const now = attributesToMarks(after as Record<string, unknown>, encoding);
   const oldIds = new Set(old.map(identity));
@@ -1616,7 +1631,7 @@ function markChanges(blockId: BlockId, from: number, to: number, before: Attribu
  */
 function coalesceMarkOps(ops: readonly MarkOperation[]): MarkOperation[] {
   const keyOf = (op: MarkOperation): string =>
-    op.type === "add_mark" ? `${op.mark.type}\u0000${canonicalJson(op.mark.attrs ?? {})}` : `${op.markType}\u0000${op.attrs === undefined ? "-" : canonicalJson(op.attrs)}`;
+    op.type === "add_mark" ? `${op.mark.type}\u0000${canonicalJson(op.mark.attrs ?? {})}\u0000${canonicalJson(op.mark.extra ?? {})}` : `${op.markType}\u0000${op.attrs === undefined ? "-" : canonicalJson(op.attrs)}`;
   const joined = (kind: MarkOperation["type"]): MarkOperation[] => {
     const out: MarkOperation[] = [];
     for (const op of ops) {

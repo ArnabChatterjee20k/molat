@@ -31,7 +31,7 @@ const growth = (small: string, large: string): number => {
 
 /** `count` open inline tags, each with its own mark (comments with distinct ids). */
 const distinctOpens = (count: number): string =>
-  Array.from({ length: count }, (_, i) => `<span data-mark="comment" data-attrs='{"id":"c${i}"}'>`).join("");
+  Array.from({ length: count }, (_, i) => `<span data-mark="note" data-attrs='{"id":"c${i}"}'>`).join("");
 
 afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
@@ -88,7 +88,7 @@ describe("the Markdown reader grows linearly", () => {
   test("256 KB of short runs under 199 distinct open inline tags reads about as fast as under 199 copies of one", () => {
     const size = 256 * 1024;
     const under = (opens: string) => opens + sized("a</i>", size - opens.length);
-    const sameOpens = Array.from({ length: 199 }, () => `<span data-mark="comment" data-attrs='{"id":"c0"}'>`).join("");
+    const sameOpens = Array.from({ length: 199 }, () => `<span data-mark="note" data-attrs='{"id":"c0"}'>`).join("");
     const distinct = under(distinctOpens(199));
     const same = under(sameOpens.padEnd(distinctOpens(199).length, " "));
     readMs(distinct, size);
