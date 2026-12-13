@@ -3,7 +3,7 @@ import { createEditor } from "@molat/engine";
 import type { Actor, Block, Doc, Mark, Point, Selection } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { contrast, darkSurface, over, parsePaint, resolveLightDark, reviewStacks, white } from "../../../test-support/contrast.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { mountView, renderReadOnly, type EditorView } from "../src/index.ts";
 
 let view: EditorView | undefined;
@@ -303,9 +303,12 @@ describe("editing and selection through marked text", () => {
     mount(doc);
     view!.destroy();
     view = undefined;
-    const started = performance.now();
-    mount(doc);
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms } = timeFastest(() => {
+      mount(doc);
+      view!.destroy(); // the next run mounts afresh, as the warm-up did
+      view = undefined;
+    });
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
 

@@ -354,7 +354,9 @@ class View implements EditorView, InputHost {
 
   #onMouseDown(event: MouseEvent): void {
     if (event.button !== 0 || !(event.target instanceof Node)) return;
-    const block = this.mapping.blockAt(event.target);
+    // The path covers a press inside an element's shadow tree, where the target may not be retargeted.
+    let block = this.mapping.blockAt(event.target);
+    if (!block) for (const step of event.composedPath()) if (step instanceof Node && (block = this.mapping.blockAt(step))) break;
     if (block?.kind !== "atom") return;
     // A custom block's own controls (buttons, links, inputs) handle their clicks; elsewhere on it, a click selects the block.
     if (this.#customTypes.has(block.block.type) && hasControlBefore(event.composedPath(), block.dom)) return;
@@ -1065,11 +1067,21 @@ function union(rects: DOMRect[]): Rect {
 /** Elements that act on a click themselves. */
 const CONTROLS = "a[href], button, input, select, textarea, iframe, summary, [contenteditable=''], [contenteditable='true'], [tabindex]";
 
+/**
+ * Attributes a custom block's element can put on its own parts. `data-molat-own-press`: a press here
+ * belongs to the element (text to select, a drag). `data-molat-selects-block`: the part takes focus
+ * (it has a tabindex) but a press on it still selects the block, like a press on the block's gutter.
+ */
+const OWN_PRESS = "data-molat-own-press";
+const SELECTS_BLOCK = "data-molat-selects-block";
+
 /** Whether the event path reaches a control before it reaches `host` (the custom block's element). */
 function hasControlBefore(path: readonly EventTarget[], host: Element): boolean {
   for (const target of path) {
     if (target === host) return false;
-    if (target instanceof Element && target.matches(CONTROLS)) return true;
+    if (!(target instanceof Element)) continue;
+    if (target.hasAttribute(OWN_PRESS)) return true;
+    if (target.matches(CONTROLS) && !target.hasAttribute(SELECTS_BLOCK)) return true;
   }
   return false;
 }

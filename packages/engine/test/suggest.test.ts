@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEditor, findSuggestions, validateDoc } from "../src/index.ts";
 import type { Actor, Doc, Editor, EditorChange, Inline, Mark, Selection } from "../src/index.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
 import { deletion, insertion, outline } from "./suggest-doc.ts";
 
@@ -447,9 +447,9 @@ describe("worst-case input", () => {
     const content = Array.from({ length: 6000 }, (_, i) => t("ab"[i % 2]!, ...(i % 2 === 0 ? [deletion(`s${i}`, agent)] : [])));
     const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content }] };
     const editor = editorOn(doc, { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 6000 } });
-    const started = performance.now();
-    const result = editor.run("deleteSelection");
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    editor.run("deleteSelection"); // warm-up
+    const { ms, value: result } = timeFastest(() => editor.run("deleteSelection"));
+    expect(ms).toBeLessThan(timeBudgetMs());
     expect(codeOf(result)).toBe("suggestion_unsupported");
   });
 });

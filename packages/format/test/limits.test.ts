@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import type { Block } from "@molat/engine";
 import { fromHTML, fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, doc, p, t, unwrap } from "./docs.ts";
 import { countingIds, schema } from "./schema.ts";
@@ -12,18 +13,12 @@ afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 /**
  * Times a read after one warm-up run of the same read, so JIT compilation isn't counted. The
- * faster of two timed runs is kept, so a garbage collection or a busy CI runner in one doesn't fail it.
+ * fastest of three timed runs is kept, so a garbage collection or a busy CI runner in one doesn't fail it.
  */
 const timed = <T>(read: () => T): { result: T; ms: number } => {
   read();
-  let ms = Number.POSITIVE_INFINITY;
-  let result!: T;
-  for (let run = 0; run < 2; run++) {
-    const start = performance.now();
-    result = read();
-    ms = Math.min(ms, performance.now() - start);
-  }
-  return { result, ms };
+  const { ms, value } = timeFastest(read);
+  return { result: value, ms };
 };
 
 describe("readers stay linear and never throw on hostile input", () => {
@@ -180,9 +175,11 @@ describe("Markdown the parser is slow on reads in linear time", () => {
   test("the writer keeps a paragraph or table row it writes under the delimiter cap, so it reads back exactly", () => {
     const runs = Array.from({ length: 600 }, (_, i) => [t(`b${i}`, "bold"), t(" snake_case ")]).flat();
     // 300 cells of 4 delimiters each: no cell is over the cap, but the row is.
-    const cell = (i: number) => block("table_cell", [p(t(`x${i}`, "italic"), t(" a_b"), t("s", "strike"))]);
-    const header = block("table_row", [0, 1].map(() => block("table_header", [p(t("h"))])).concat(Array.from({ length: 298 }, () => block("table_header", [p()]))));
-    const d = doc(p(...runs), block("table", [header, block("table_row", Array.from({ length: 300 }, (_, i) => cell(i)))]));
+    const columnIds = Array.from({ length: 300 }, (_, i) => `col${i}`);
+    const cell = (i: number, content: Block) => block("table_cell", [content], { column: columnIds[i]! });
+    const header = block("table_row", columnIds.map((_, i) => cell(i, i < 2 ? p(t("h")) : p())), { header: true });
+    const body = block("table_row", columnIds.map((_, i) => cell(i, p(t(`x${i}`, "italic"), t(" a_b"), t("s", "strike")))));
+    const d = doc(p(...runs), block("table", [...columnIds.map((id): Block => ({ id, type: "table_column" })), header, body]));
     const markdown = toMarkdown(d, { ids: true });
     expect(markdown).toContain("<strong>b0</strong>");
     expect(fromMarkdown(markdown, schema)).toEqual({ ok: true, value: d });

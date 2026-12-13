@@ -8,7 +8,7 @@ import { el, isolate, num, textEl, textWidth, tooltip } from "../svg.ts";
 import type { Table } from "../table.ts";
 import { inkOn } from "../theme.ts";
 import { tooLargeNote } from "./bars.ts";
-import { type ChartContext, type ChartPlan, emptyPlot, type LegendItem } from "./frame.ts";
+import { addHoverMark, type ChartContext, type ChartPlan, emptyPlot, type LegendItem } from "./frame.ts";
 
 const MAX_SLICES = 6;
 const LABEL_SIZE = 11;
@@ -77,6 +77,17 @@ export function slicePlan(table: Table, spec: ChartSpec, context: ChartContext, 
         const sweep = slice.share * Math.PI * 2;
         const d = arcPath(cx, cy, r, inner, angle, angle + sweep);
         parts.push(el("path", { d, fill: slice.color, "fill-rule": "evenodd", stroke: theme.surface, "stroke-width": 2, "stroke-linejoin": "round" }, tooltip(`${slice.label}: ${context.formatValue(slice.value, data.valueKind)} (${percent(slice.share)})`)));
+        const anchorAngle = angle + sweep / 2;
+        const anchorRadius = isDonut ? (r + inner) / 2 : r * 0.65;
+        addHoverMark(context, {
+          x: cx + Math.sin(anchorAngle) * anchorRadius - 2,
+          y: cy - Math.cos(anchorAngle) * anchorRadius - 2,
+          width: 4,
+          height: 4,
+          heading: slice.label,
+          lines: [{ text: `${context.formatValue(slice.value, data.valueKind)} (${percent(slice.share)})`, color: slice.color }],
+          sector: { cx, cy, inner, outer: r, from: angle, to: angle + sweep },
+        });
         if (spec.labels !== false) {
           const text = percent(slice.share);
           const mid = angle + sweep / 2;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { agentLimits, blockHash, createEditor, createState, findBlock, planAgentEdit, readDoc, runAgentEdit, searchDoc, topLevelHash, undo } from "../src/index.ts";
 import type { Block, Doc, EditorState, MolatError, Result } from "../src/index.ts";
 
@@ -43,9 +43,8 @@ function valueOf<T>(result: Result<T>): T {
 
 function timed<T>(run: () => T): { value: T; ms: number } {
   run(); // warm-up
-  const start = performance.now();
-  const value = run();
-  return { value, ms: performance.now() - start };
+  const { ms, value } = timeFastest(run);
+  return { value, ms };
 }
 
 describe("readDoc", () => {

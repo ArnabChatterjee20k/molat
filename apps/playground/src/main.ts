@@ -3,6 +3,8 @@
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
+import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
+import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource, type SyncStatusValue } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
@@ -64,6 +66,10 @@ function seed(ydoc: Y.Doc, doc: Doc): void {
   writer.destroy();
 }
 
+/** The comment threads of the demo document. Both panes read and write the same threads, each as its own person. */
+const memoryBackend = createMemoryBackend();
+const documentId = "playground-welcome";
+
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
@@ -74,11 +80,17 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;
   }
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).
   pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
+  const comments = memoryBackend.backend({ actor }).comments!;
+  for (const control of pane.querySelectorAll<MolatCommentPopover | MolatCommentPanel>("molat-comment-popover, molat-comment-panel")) {
+    control.controller = editor;
+    control.store = comments;
+    control.documentId = documentId;
+  }
   return editor;
 }
 

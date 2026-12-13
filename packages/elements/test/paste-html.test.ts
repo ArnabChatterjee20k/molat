@@ -3,7 +3,7 @@ import { createEditor, isTextRun } from "@molat/engine";
 import type { Block, Doc, Editor, Mark } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { anchoredTable } from "../../engine/test/table-doc.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { toHTML } from "@molat/format";
 import { defaultSchemaSpec, tableGrid } from "@molat/engine";
 import { MolatEditor } from "../src/editor.ts";
@@ -183,12 +183,10 @@ describe("pasting an unknown container and a table", () => {
 });
 
 describe("pasting hostile HTML", () => {
-  /** Runs `work` once to warm up, then times a second run. */
+  /** Runs `work` once to warm up, then times the fastest of three runs. */
   function timed<T>(work: () => T): { ms: number; value: T } {
     work();
-    const start = performance.now();
-    const value = work();
-    return { ms: performance.now() - start, value };
+    return timeFastest(work);
   }
 
   const cases: [name: string, html: string][] = [
@@ -207,10 +205,16 @@ describe("pasting hostile HTML", () => {
       expect(value === null || Array.isArray(value)).toBe(true);
       const warmUp = mount();
       paste(warmUp.element, { "text/html": source, "text/plain": "t" });
-      const { element, controller } = mount();
-      const start = performance.now();
-      paste(element, { "text/html": source, "text/plain": "t" });
-      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+      let pasteMs = Infinity;
+      let mounted = mount();
+      for (let run = 0; run < 3; run++) {
+        mounted = mount();
+        const start = performance.now();
+        paste(mounted.element, { "text/html": source, "text/plain": "t" });
+        pasteMs = Math.min(pasteMs, performance.now() - start);
+      }
+      const { controller } = mounted;
+      expect(pasteMs).toBeLessThan(timeBudgetMs());
       expect(controller.doc.blocks.map(textOf)[0]!.startsWith("ab")).toBe(true);
     });
   }

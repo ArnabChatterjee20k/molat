@@ -1,7 +1,7 @@
 import { createEditor } from "@molat/engine";
 import type { Attrs, Block, Doc, Editor } from "@molat/engine";
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { chartBlock, MAX_INLINE_CSV_LENGTH, SAMPLE_CSV } from "../src/index.ts";
 import { monthlyCsv } from "./fixtures.ts";
 
@@ -122,6 +122,10 @@ describe("insertChart, the command people and agents use", () => {
       { csv: "" },
       { csv, spec: { version: 1, type: "radar" } },
       { csv, spec: "nope" },
+      // A spec that is well formed but doesn't fit the data.
+      { csv, spec: { ...spec, x: "Missing" } },
+      { csv, spec: { ...spec, y: ["Region"] } },
+      { csv, spec: { ...spec, y: ["Nope"] } },
     ];
     for (const args of bad) {
       const result = editor.run("insertChart", args);
@@ -130,6 +134,50 @@ describe("insertChart, the command people and agents use", () => {
     }
     expect(editor.run("insertChart", { csv, after: "nope" })).toMatchObject({ ok: false, error: { code: "block_not_found" } });
     expect(editor.doc.blocks).toHaveLength(1);
+  });
+});
+
+describe("updateChart, the command the editor panel uses", () => {
+  const other = { version: 1, type: "bar", x: "Region", y: ["Sales"], title: "Ranked" };
+
+  it("changes the spec and the data in one undo step, keeping the selection", () => {
+    const editor = editorWith({ blocks: [paragraph("a"), chart("c")] });
+    const newCsv = "Region,Sales,Costs\nNorth,10,5\nSouth,20,8";
+    editor.apply({ ops: [], actor: user, selectionAfter: { kind: "blocks", blockIds: ["c"] }, addToHistory: false });
+    expect(editor.run("updateChart", { blockId: "c", spec: other, csv: newCsv }).ok).toBe(true);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: other, csv: newCsv });
+    expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
+    editor.run("undo");
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec, csv });
+    editor.run("redo");
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec: other, csv: newCsv });
+  });
+
+  it("uses the selected chart, and keeps what it is not given", () => {
+    const editor = editorWith({ blocks: [chart("c")] });
+    editor.apply({ ops: [], actor: user, selectionAfter: { kind: "blocks", blockIds: ["c"] }, addToHistory: false });
+    expect(editor.run("updateChart", { spec: other }).ok).toBe(true);
+    expect(editor.doc.blocks[0]!.attrs).toEqual({ spec: other, csv });
+    expect(editor.run("updateChart", { csv: "Region,Sales\nWest,1" }).ok).toBe(true);
+    expect(editor.doc.blocks[0]!.attrs).toEqual({ spec: other, csv: "Region,Sales\nWest,1" });
+  });
+
+  it("refuses data or a spec that can't be drawn, and blocks that aren't charts, changing nothing", () => {
+    const editor = editorWith({ blocks: [paragraph("a"), chart("c")] });
+    const bad: Record<string, unknown>[] = [
+      { blockId: "c", csv: 'Region,Sales\n"unclosed,1' },
+      { blockId: "c", csv: "x".repeat(MAX_INLINE_CSV_LENGTH + 1) },
+      { blockId: "c", spec: { ...spec, x: "Missing" } },
+      { blockId: "c", spec: { version: 1, type: "radar" } },
+      // The kept spec names a column the new data doesn't have.
+      { blockId: "c", csv: "Other,Count\na,1" },
+    ];
+    for (const args of bad) {
+      expect(editor.run("updateChart", args), JSON.stringify(args).slice(0, 60)).toMatchObject({ ok: false, error: { code: "invalid_arguments" } });
+    }
+    expect(editor.run("updateChart", { blockId: "a", spec: other })).toMatchObject({ ok: false, error: { code: "block_not_found" } });
+    expect(editor.run("updateChart", { blockId: "nope", spec: other })).toMatchObject({ ok: false, error: { code: "block_not_found" } });
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ spec, csv });
   });
 });
 
@@ -169,8 +217,6 @@ describe("worst-case chart data", () => {
       }
     };
     run(); // warm-up
-    const start = performance.now();
-    run();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });
 });

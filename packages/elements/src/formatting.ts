@@ -3,7 +3,7 @@
 import type { EditorController } from "@molat/engine";
 import { ariaKeyshortcuts, formatShortcut } from "@ui-sdk/web";
 import { choose, containerChoices } from "./block-choices.ts";
-import { findLinkPopover } from "./editor-element.ts";
+import { COMMENTS_CHANGE_EVENT, findCommentPopover, findLinkPopover } from "./editor-element.ts";
 import { icons } from "./icons.ts";
 import { lastInputWasKeyboard, markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
@@ -23,6 +23,9 @@ export const markControls = [
 ] as const;
 
 export const linkHint: Hint = { label: "Link", shortcut: "mod+k" };
+
+/** Bound by `<molat-editor>` (comment-shortcut.ts), like Mod+K. */
+export const commentHint: Hint = { label: "Comment", shortcut: "mod+alt+m" };
 
 /** The `aria-keyshortcuts` attribute for a hint's shortcut ("Control+B"), or nothing without one. */
 export function keyshortcutsAttribute(hint: Hint): string {
@@ -60,6 +63,18 @@ export function linkButtonHtml(tooltipId: string): string {
     "link",
     `<ui-toolbar-button data-action="link"><button type="button" class="molat-button" aria-label="${linkHint.label}"${keyshortcutsAttribute(linkHint)}>${icons.link}</button></ui-toolbar-button>`,
   );
+}
+
+/**
+ * The Comment button, with a separator before it. Both stay hidden until a `<molat-comment-popover>` with a store
+ * is on the page (`syncCommentControl`): without comments set up there is nothing for the button to do.
+ */
+export function commentButtonHtml(tooltipId: string): string {
+  return `<ui-toolbar-separator data-comment-control hidden></ui-toolbar-separator>${withTooltip(
+    tooltipId,
+    "comment",
+    `<ui-toolbar-button data-action="comment"><button type="button" class="molat-button" aria-label="${commentHint.label}"${keyshortcutsAttribute(commentHint)}>${icons.comment}</button></ui-toolbar-button>`,
+  ).replace("<ui-tooltip-trigger", "<ui-tooltip-trigger data-comment-control hidden")}`;
 }
 
 /** Shows the hovered control's name and shortcut in the bar's tooltip. */
@@ -142,6 +157,10 @@ export function connectControls(
         findLinkPopover(host)?.edit();
         return;
       }
+      if (action === "comment") {
+        findCommentPopover(host)?.start();
+        return;
+      }
       // A click with detail 0 came from Enter or Space: keep focus in the toolbar. A pointer click gives
       // the text focus back first, so an undo or redo is announced from there.
       if ((event as MouseEvent).detail !== 0) focusText(editor);
@@ -150,10 +169,17 @@ export function connectControls(
     { signal },
   );
 
+  // The Comment button appears when a comment popover gets a store, and goes when it loses it.
+  const page = host.getRootNode();
+  page.addEventListener(COMMENTS_CHANGE_EVENT, () => {
+    const editor = controller();
+    if (editor) syncCommentControl(root, editor, host);
+  }, { signal });
+
   return () => events.abort();
 }
 
-export function syncMarkToggles(root: Element, controller: EditorController): void {
+export function syncMarkToggles(root: Element, controller: EditorController, host: Element = root): void {
   for (const toggle of root.querySelectorAll<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-mark]")) {
     const type = toggle.dataset.mark!;
     setIfChanged(toggle, "pressed", controller.isActive(type));
@@ -164,6 +190,17 @@ export function syncMarkToggles(root: Element, controller: EditorController): vo
     link.toggleAttribute("data-active", controller.isActive("link"));
     link.toggleAttribute("disabled", !canEditLink(controller));
   }
+  syncCommentControl(root, controller, host);
+}
+
+/** Shows the Comment button while the page has a comment popover with a store, and enables it over text that can be commented on. */
+export function syncCommentControl(root: Element, controller: EditorController, host: Element = root): void {
+  const controls = root.querySelectorAll<HTMLElement>("[data-comment-control]");
+  if (controls.length === 0) return;
+  const isAvailable = findCommentPopover(host, controller, false)?.isAvailable === true;
+  for (const control of controls) setIfChanged(control, "hidden", !isAvailable);
+  const button = root.querySelector<HTMLElement>('ui-toolbar-button[data-action="comment"]');
+  button?.toggleAttribute("disabled", !controller.can("addComment", { thread: "new-thread" }));
 }
 
 /**

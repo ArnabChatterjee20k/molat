@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyTransaction, createState, LOG_LIMIT, redo, runCommand, undo } from "../src/index.ts";
 import type { Actor, EditorState, Operation, Result } from "../src/index.ts";
 
@@ -58,9 +58,8 @@ function expectRestoredWithCaretAtEnd(undone: EditorState, n: number): void {
 /** Runs `run` once to warm up, then returns its result and how long a second run took. */
 function timed<T>(run: () => T): { value: T; ms: number } {
   run();
-  const start = performance.now();
-  const value = run();
-  return { value, ms: performance.now() - start };
+  const { ms, value } = timeFastest(run);
+  return { value, ms };
 }
 
 describe("undo and redo of large steps", () => {

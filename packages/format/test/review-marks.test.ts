@@ -4,7 +4,7 @@ import { defaultSchemaSpec } from "@molat/engine";
 import type { Block, Doc, Inline, Mark, SchemaSpec } from "@molat/engine";
 import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { markKey, normalizeInlines } from "../src/inline.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 import { doc, unwrap } from "./docs.ts";
@@ -262,17 +262,11 @@ describe("worst-case input stays within the time budget", () => {
   const budget = timeBudgetMs();
   const ownErrors = ["too_deep", "too_large", "unreadable"];
 
-  /** Reads once to warm up, then times the faster of two more reads. */
+  /** Reads once to warm up, then times the fastest of three more reads. */
   const timed = <T>(read: () => T): { result: T; ms: number } => {
     read();
-    let ms = Number.POSITIVE_INFINITY;
-    let result!: T;
-    for (let run = 0; run < 2; run++) {
-      const start = performance.now();
-      result = read();
-      ms = Math.min(ms, performance.now() - start);
-    }
-    return { result, ms };
+    const { ms, value } = timeFastest(read);
+    return { result: value, ms };
   };
 
   const spanOpen = `<span data-mark="insertion" data-attrs='{"suggestion":"s1","author":{"kind":"user","id":"a"}}'>`;

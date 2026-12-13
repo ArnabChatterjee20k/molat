@@ -1,7 +1,10 @@
 // Importing this module registers every element.
-export { MolatChart } from "./chart.ts";
+export { CHART_EDIT_EVENT, MolatChart } from "./chart.ts";
+export { MolatChartPanel, specForType } from "./chart-panel.ts";
 export { MolatBubbleMenu } from "./bubble-menu.ts";
 export { DEFAULT_DOC_CHANGE_DELAY, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
+export { MolatCommentPanel, MAX_LISTED_THREADS } from "./comment-panel.ts";
+export { MolatCommentPopover } from "./comment-popover.ts";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
@@ -9,6 +12,9 @@ export { MolatPresentation, type SlideChangeDetail, type SlideNavigation } from 
 export { MolatPresenter, formatElapsed, type AudienceState } from "./presenter.ts";
 export { MolatSyncStatus, type SyncStatusSource, type SyncStatusValue, type SyncStatusErrorCode } from "./sync-status.ts";
 export { MolatSlashMenu } from "./slash-menu.ts";
+export { MolatSuggestionCard } from "./suggestion-card.ts";
+export { MolatSuggestionsPanel } from "./suggestions-panel.ts";
+export type { SuggestionDetailsLookup, SuggestionDetailsView } from "./suggestion-reading.ts";
 export { MolatStreamStatus } from "./stream-status.ts";
 export { startStreamSession, type StreamSession } from "@molat/format";
 export { MolatToolbar } from "./toolbar.ts";

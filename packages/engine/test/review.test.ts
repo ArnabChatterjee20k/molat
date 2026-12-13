@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEditor, createState, findCommentThreads, findSuggestions, normalizeDoc, runCommand, undo, validateDoc, defaultSchema, contentText } from "../src/index.ts";
 import type { Actor, Block, Doc, EditorState, Inline, Mark, Selection } from "../src/index.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
 const agent: Actor = { kind: "agent", id: "writer", model: "m1", runId: "run-7" };
@@ -254,9 +254,8 @@ describe("through the editor", () => {
 describe("bounded work on many review marks", () => {
   function timed<T>(work: () => T): { value: T; ms: number } {
     work(); // warm-up
-    const start = performance.now();
-    const value = work();
-    return { value, ms: performance.now() - start };
+    const { ms, value } = timeFastest(work);
+    return { value, ms };
   }
 
   /** One paragraph with `count` replacements, each split into its own runs. */

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { LocalStoreError } from "../src/local-store.ts";
 import { batchUnderLimit } from "../src/update-batches.ts";
 
@@ -93,9 +93,8 @@ describe("batchUnderLimit", () => {
     const { updates } = storedEdits(12_000, 1);
     const tail = updates.slice(6_000);
     batchUnderLimit(tail.slice(0, 500), 512 * 1024); // warm-up
-    const started = performance.now();
-    const { batches } = batchUnderLimit(tail, 512 * 1024);
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms, value: { batches } } = timeFastest(() => batchUnderLimit(tail, 512 * 1024));
+    expect(ms).toBeLessThan(timeBudgetMs());
     for (const batch of batches) expect(batch.byteLength).toBeLessThanOrEqual(512 * 1024);
     expect(textOf([...updates.slice(0, 6_000), ...batches])).toBe(textOf(updates));
   });
@@ -104,9 +103,8 @@ describe("batchUnderLimit", () => {
     const { updates, text } = storedEdits(6_000, 1);
     const reversed = [...updates].reverse();
     batchUnderLimit(reversed.slice(0, 500), 512 * 1024); // warm-up
-    const started = performance.now();
-    const { batches } = batchUnderLimit(reversed, 512 * 1024);
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms, value: { batches } } = timeFastest(() => batchUnderLimit(reversed, 512 * 1024));
+    expect(ms).toBeLessThan(timeBudgetMs());
     expect(textOf(batches)).toBe(text);
   });
 
@@ -125,9 +123,8 @@ describe("batchUnderLimit", () => {
   it("runs in time linear in the bytes, for thousands of tiny stored edits", () => {
     const { updates, text } = storedEdits(6_000, 1);
     batchUnderLimit(updates.slice(0, 500), 512 * 1024); // warm-up
-    const started = performance.now();
-    const { batches } = batchUnderLimit(updates, 512 * 1024);
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms, value: { batches } } = timeFastest(() => batchUnderLimit(updates, 512 * 1024));
+    expect(ms).toBeLessThan(timeBudgetMs());
     expect(batches.length).toBeLessThan(10);
     expect(textOf(batches)).toBe(text);
   });

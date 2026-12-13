@@ -81,7 +81,7 @@ Names are the engine's default schema (issue 2) plus GFM tables.
 | horizontal_rule | `---` |
 | chart (spec, csv) | fenced with backticks, info string `chart`; see below |
 | image (src, alt, title, width, height) | `![alt](src "title")`; `<img …>` when it has width/height |
-| table / table_row / table_header, table_cell | GFM table; first row is the header row |
+| table (table_column, table_row, table_cell) | GFM table when it fits (see "Tables" below); otherwise the fallback syntax |
 
 **Chart.** A chart block (`@molat/charts`, attrs `spec` and `csv`) is a fence whose first line is
 `JSON.stringify(spec)` and whose remaining lines are the data as CSV (`writeCsv`, line feeds):
@@ -109,6 +109,27 @@ package refuses) is written in the fallback syntax instead, and a code block who
 
 Lists are written tight. Two sibling lists of the same kind alternate markers (`-`/`*`, `1.`/`1)`)
 so they don't merge into one. Soft line breaks read as a space.
+
+### Tables
+
+A table is anchored: `table_column` blocks (width, `header`, `align`), then rows, and each cell names
+its column in `attrs.column`, with `colspan` and `rowspan` for merged cells, a header row as
+`table_row` with `header`, and an optional `table_caption` first.
+
+**Writing.** A table is written as a GFM pipe table exactly when GFM can hold all of it: a header
+row first (`header` on the first row only), then body rows of `table_cell`s, every cell in its own
+column and holding one paragraph, columns with at most an `align` (written `:---`, `:---:`, `---:`),
+and no spans, widths, header columns, caption or `extra`. Every other table is written whole in the
+fallback syntax (§4): `table_caption`, `table_column`, `table_row` and cell blocks with their attrs as
+JSON. With ids, a pipe table is preceded by its own id comment and one `<!-- cols:c1 c2 -->` line
+with its columns' ids (`~` for an id Markdown can't write); each row's id and each cell's ids go in
+the cell text as before (`<!-- b:row/cell/paragraph -->`). In the fallback syntax a cell's `column`
+is the id of its column, or `#N` (N-th column, from 0) when ids are not written or the id isn't
+portable.
+
+**Reading.** A pipe table reads into an anchored table: the first row is the header row, a longer row
+loses the cells past the header's width, a shorter one is padded with empty cells, and the alignment
+row sets the columns' `align`. A table in the fallback syntax is read as written.
 
 ## 3. Inline
 
@@ -235,6 +256,26 @@ A highlight color must be a real CSS color (`#hex`, `rgb[a]()`, `hsl[a]()` or a 
 from `background-color`, the color in the `background` shorthand, or `mso-highlight`). It is stored
 as lower-case `#rrggbb` (or `#rrggbbaa`). White and fully transparent backgrounds are no highlight.
 
+**Tables.** `toHTML` writes an anchored table as `<table>` with `<caption>`, a `<colgroup>` of
+`<col width align>` (one per column, with the column's id; `header` and any other attr in
+`data-attrs`), a `<thead>` around the leading header rows (which also carry `header` in
+`data-attrs`), `colspan` and `rowspan` on cells, `<th scope="col">` for cells of a header row and
+`<th scope="row">` for cells of a header column (`data-type="table_cell"` says it is not a
+`table_header`), and each cell's `column` in `data-attrs`. A table with an id (written by `toHTML`)
+is read as written, nothing added; a table of older documents, without columns, reads as it was.
+
+Any other `<table>` is read as a browser lays it out, into a rectangular anchored table: a cell takes
+the next free slot after the spans from above; a span is clipped to the table and to the next cell;
+a short row is padded with empty cells; `<thead>` rows, or a first row of only `<th>`, are header
+rows; a column whose body cells are all `<th>` is a header column; `<col>` widths in pixels (the
+`width` attribute or style), `<col>` or cell `align` and `text-align`, and the first `<caption>` are
+kept; other table markup is ignored. A table with no cells is dropped.
+
+Reading limits (`too_large`): at most 1000 columns and 20,000 cells per table, counting the cells that
+pad a ragged table and the slots spans cover, so a `rowspan` of a billion costs what the table has
+(it is clipped to the table's rows). One read has at most 50,000 such cells in all its tables
+together (`too_large`), so many small padded tables cannot add up to more. Tables nested in cells at most 16 deep (`too_deep`).
+
 Whitespace collapses as in a browser unless the HTML came from `toHTML` (it has `data-block-id`), in
 which case it is kept exactly.
 
@@ -263,8 +304,8 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 
 | code | when |
 |---|---|
-| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread) |
-| `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included) |
+| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or a table has more than 1000 columns or 20,000 cells, or one read's tables have more than 50,000 cells together (padding and spans counted; §6 Tables) |
+| `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included), or tables nest more than 16 deep in each other's cells |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |
 

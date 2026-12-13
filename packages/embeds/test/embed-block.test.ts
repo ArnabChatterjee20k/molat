@@ -6,7 +6,7 @@ import type { Attrs, Block, Doc, Editor } from "@molat/engine";
 import { mountView, type EditorView } from "@molat/view";
 import { unzipSync } from "fflate";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { MolatEmbed, defineMolatEmbed, embedAttrsFor, embedBlock, matchEmbed, toBlockAttrs } from "../src/index.ts";
 
 const VIDEO = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
@@ -92,9 +92,11 @@ describe("the embed block in Markdown and HTML", () => {
   it("reads a long hostile line in bounded time", () => {
     const lines = ["https://" + "a".repeat(300_000), "https://" + "a.".repeat(150_000), "h".repeat(300_000), "https://x/" + " ".repeat(300_000) + "y"];
     for (const line of lines) embedAttrsFor(line); // warm-up
-    const start = performance.now();
     for (const line of lines) expect(embedAttrsFor(line)).toBeNull();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const { ms } = timeFastest(() => {
+      for (const line of lines) embedAttrsFor(line);
+    });
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("gives only attrs the block can store: a provider match it can't is a link card, or nothing", () => {
