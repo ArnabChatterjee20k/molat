@@ -263,9 +263,9 @@ export class MolatSlashMenu extends EditorElement {
   }
 }
 
-/** Whether the value a choice asks for is an address: a link ("url") or an image source ("src"). */
+/** Whether the value a choice asks for is an address: a link ("url"), or the built-in Image's source. */
 function isAddress(choice: BlockChoice): boolean {
-  return choice.input?.name === "url" || choice.input?.name === "src";
+  return choice.input?.name === "url" || choice.value === "image";
 }
 
 /** One item's markup. Labels, keywords and icons come from app code, so all of it is escaped. */
