@@ -123,8 +123,10 @@ export function readPeerAttrs(value: unknown): Attrs | undefined {
 /** Options for `isSafePeerUpdate`. */
 export interface PeerUpdateCheck {
   /**
-   * The document the update will be applied to; needed to place items whose parent Yjs leaves
-   * out. Without it, a Y type is accepted only when it names a root as its parent.
+   * The document the update will be applied to. With it, the update is also refused when it would
+   * leave structs pending (a gap, or an origin or parent that does not resolve), and items whose
+   * parent Yjs leaves out can be placed. Without it, only the checks that need no state run, and a
+   * Y type is accepted only when it names a root as its parent.
    */
   readonly doc?: Y.Doc;
   /** Largest update accepted, in bytes. Defaults to `jsonLimits.maxUpdateBytes`. */
@@ -143,6 +145,12 @@ export interface PeerUpdateCheck {
  *   and the binding only ever puts types directly under a root (`blocks`, `texts`);
  * - a client listed twice, or with clocks that don't run on: Yjs keeps only one of the blocks,
  *   so the structs checked here might not be the ones it integrates;
+ * - with `doc`, an update that would leave pending structs: a client's block that starts above
+ *   the document's state for that client, or an origin, right origin or parent that resolves
+ *   neither in the document nor to a struct of the same update that is integrated before it.
+ *   Yjs would park such structs and later merge them with whatever fills the gap, so what was
+ *   checked here is not what ends up in the document. A refused sender resyncs (sync step 1 and 2)
+ *   and sends again;
  * - subdocuments, which the binding never writes.
  */
 export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}): boolean {
@@ -155,6 +163,7 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   }
   const byClient = structsByClient(structs);
   if (byClient === undefined) return false;
+  if (check.doc !== undefined && !isFullyIntegrable(structs, byClient, check.doc)) return false;
   const isUnderRoot = rootPlacement(byClient, check.doc);
   // Attrs objects (block attrs, mark values) add one level and one value to what their attrs hold;
   // an atom embed `{ type, attrs }` adds two levels and three values.
@@ -203,6 +212,72 @@ function structsByClient(structs: readonly Struct[]): Map<number, Struct[]> | un
   return byClient;
 }
 
+/** The ids a struct needs placed before Yjs can integrate it: its origin, right origin and parent. */
+function dependenciesOf(struct: Struct): Y.ID[] {
+  if (!(struct instanceof Y.Item)) return [];
+  const ids: Y.ID[] = [];
+  if (struct.origin !== null) ids.push(struct.origin);
+  if (struct.rightOrigin !== null) ids.push(struct.rightOrigin);
+  if (struct.parent instanceof Y.ID) ids.push(struct.parent);
+  return ids;
+}
+
+/**
+ * Whether Yjs would integrate every struct of the update when applying it to `doc`, leaving none
+ * pending: each client's block starts at or below the document's state for that client, each
+ * struct's dependencies are in the document or in the update, and none of them wait on each other
+ * in a circle. Skip structs (a gap Yjs was told about) are refused. Each struct and dependency is
+ * visited once, so the work is linear in the update.
+ */
+function isFullyIntegrable(structs: readonly Struct[], byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.Doc): boolean {
+  const previous = new Map<Struct, Struct>();
+  for (const [client, list] of byClient) {
+    if (list[0]!.id.clock > Y.getState(doc.store, client)) return false;
+    for (let i = 1; i < list.length; i++) previous.set(list[i]!, list[i - 1]!);
+  }
+  // 1: being visited, 2: done. A struct met again while visiting is part of a circle.
+  const progress = new Map<Struct, 1 | 2>();
+  const waitsFor = (struct: Struct): Struct[] | undefined => {
+    if (!(struct instanceof Y.Item) && !(struct instanceof Y.GC)) return undefined;
+    const needs: Struct[] = [];
+    // Yjs integrates a client's structs in clock order.
+    const before = previous.get(struct);
+    if (before !== undefined) needs.push(before);
+    for (const id of dependenciesOf(struct)) {
+      if (Y.getState(doc.store, id.client) > id.clock) continue;
+      const found = structAt(byClient.get(id.client) ?? [], id.clock);
+      if (found === undefined) return undefined;
+      needs.push(found);
+    }
+    return needs;
+  };
+  const stack: Array<{ struct: Struct; needs: Struct[]; next: number }> = [];
+  const enter = (struct: Struct): boolean => {
+    const needs = waitsFor(struct);
+    if (needs === undefined) return false;
+    progress.set(struct, 1);
+    stack.push({ struct, needs, next: 0 });
+    return true;
+  };
+  for (const root of structs) {
+    if (progress.has(root)) continue;
+    if (!enter(root)) return false;
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      if (frame.next === frame.needs.length) {
+        progress.set(frame.struct, 2);
+        stack.pop();
+        continue;
+      }
+      const needed = frame.needs[frame.next++]!;
+      const state = progress.get(needed);
+      if (state === 1) return false;
+      if (state === undefined && !enter(needed)) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Tells whether a decoded item's parent is a root type. Yjs writes the parent only for an item
  * with no neighbour; otherwise the item shares its neighbour's parent, so this follows neighbours
@@ -219,8 +294,9 @@ function rootPlacement(byClient: ReadonlyMap<number, readonly Struct[]>, doc: Y.
     if (Y.getState(doc.store, id.client) > id.clock) {
       return structAt(doc.store.clients.get(id.client) as Struct[], id.clock);
     }
-    // Structs the document holds back until a gap fills are merged with the update's own ones
-    // for the same clocks, and which copy Yjs keeps is not ours to predict: place nothing then.
+    // Only for a room that already holds pending structs (the check keeps new ones out): they
+    // merge with the update's own ones for the same clocks, and which copy Yjs keeps is not ours
+    // to predict, so place nothing then.
     if (doc.store.pendingStructs !== null) return undefined;
     const inUpdate = byClient.get(id.client);
     return inUpdate === undefined ? undefined : structAt(inUpdate, id.clock);
