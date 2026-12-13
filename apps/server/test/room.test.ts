@@ -750,6 +750,58 @@ describe("Room", () => {
     expect(replica.getText("body").toString()).toBe("first");
   });
 
+  it("closes a connection that has more sync requests waiting for the store than the per-connection limit", async () => {
+    const { store, writes } = gatedStore();
+    const metrics = createMetrics();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000 }, metrics);
+    const editor = fakePeer("edit");
+    room.join(editor);
+    room.receive(editor, updateMessage(textEdit("a")));
+    for (let request = 0; request < 64; request++) room.receive(editor, stepOneMessage());
+    expect(editor.closedWith).toBeNull();
+    room.receive(editor, stepOneMessage());
+    expect(editor.closedWith?.code).toBe(closeCode.rateLimited);
+    expect(metrics.limitsHit.get("held-replies")).toBe(1);
+    await tick();
+    writes[0]?.settle(true);
+  });
+
+  it("closes the connection that would take the room past its limit of held sync requests, and answers the others once stored", async () => {
+    const { store, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000, maxHeldReplies: 3 }, createMetrics());
+    const editors = ["alice", "bob", "carol", "dave"].map((actor) => fakePeer("edit", actor));
+    for (const editor of editors) room.join(editor);
+    const joined = editors.map((editor) => editor.sent.length);
+    for (const editor of editors) {
+      room.receive(editor, updateMessage(textEdit(editor.authorization.actor)));
+      room.receive(editor, stepOneMessage());
+    }
+    expect(editors.map((editor) => editor.closedWith?.code ?? null)).toEqual([null, null, null, closeCode.rateLimited]);
+    await tick();
+    expect(writes).toHaveLength(1);
+    writes[0]!.settle(true);
+    await waitFor(() => editors.slice(0, 3).every((editor, i) => received(editor, joined[i]).includes("sync 1")));
+  });
+
+  it("does not send an empty step 2 for a replaced request before the edits sent after the first request are stored", async () => {
+    const { store, writes } = gatedStore();
+    const room = await Room.load("doc", store, { flushIntervalMs: 60_000, compactAfterUpdates: 1000, encodeIntervalMs: 0 }, createMetrics());
+    const editor = fakePeer("edit");
+    room.join(editor);
+    const joined = editor.sent.length;
+    // The first request waits for the room's next encode, the edit follows it, and the second request replaces the first.
+    room.receive(editor, stepOneMessage());
+    room.receive(editor, updateMessage(textEdit("a")));
+    room.receive(editor, stepOneMessage());
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(writes).toHaveLength(1);
+    expect(received(editor, joined)).toEqual([]);
+    writes[0]!.settle(true);
+    await waitFor(() => received(editor, joined).filter((type) => type === "sync 1").length === 2);
+    // The empty step 2 for the replaced request comes first, and the last message of the reply is its step 2.
+    expect(received(editor, joined).at(-1)).toBe("sync 1");
+  });
+
   it("closes a read-only peer that sends a change and leaves the document untouched", async () => {
     const metrics = createMetrics();
     const room = await Room.load("doc", createMemoryStore(), options, metrics);

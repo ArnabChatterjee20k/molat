@@ -100,6 +100,8 @@ export interface RoomOptions {
   encodeIntervalMs?: number;
   /** Also write one once the last is this old and updates have come since, so restore points keep up with edits. */
   snapshotIntervalMs?: number;
+  /** Most sync requests the room holds across peers while their edits are stored, replaced ones included. Default 4096. */
+  maxHeldReplies?: number;
 }
 
 /** The live, in-memory copy of one document, shared by every client connected to it. */
