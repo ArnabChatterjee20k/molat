@@ -1,3 +1,4 @@
+import { isSafeSrc } from "@molat/engine";
 import type { Attrs, BlockDefinition, BlockMenuInput, EditorController, RunOptions } from "@molat/engine";
 
 /** A kind of block someone can turn the current block into, or insert, with the command that does it. */
@@ -13,6 +14,12 @@ export interface BlockChoice {
   readonly current?: { readonly name: string; readonly attrs?: Attrs };
   /** A value to ask for before running the command, passed as `args[input.name]`. */
   readonly input?: BlockMenuInput;
+  /** Set when the value asked for is one of the block's attrs: it is passed as `args.attrs[input.name]`. */
+  readonly inputIsAttr?: true;
+  /** Whether a value typed for `input` can be used. Without it, any value goes to the command. */
+  readonly accepts?: (value: string) => boolean;
+  /** Shown when `accepts` refuses a value: what would work instead. */
+  readonly refusedValueMessage?: string;
 }
 
 const heading = (level: 1 | 2 | 3): BlockChoice => ({
@@ -45,14 +52,13 @@ const list = (value: string, label: string, glyph: string, keywords: string[]): 
   current: { name: value },
 });
 
-// Engine gap: horizontal rules and images are inserted with "insertBlock", which the
-// agreed command list doesn't name yet (#40). `can` disables them until then.
+// Block atoms go in after the current block, replacing it when it is empty.
 const inserted = (value: string, label: string, glyph: string, keywords: string[]): BlockChoice => ({
   value,
   label,
   keywords,
   glyph,
-  command: "insertBlock",
+  command: "insertAtom",
   args: { type: value },
 });
 
@@ -79,8 +85,22 @@ export const slashChoices: readonly BlockChoice[] = [
   ...textBlockChoices,
   ...listChoices,
   inserted("horizontal_rule", "Divider", "—", ["horizontal rule", "hr", "separator", "line"]),
-  inserted("image", "Image", "▣", ["picture", "photo", "img"]),
+  {
+    ...inserted("image", "Image", "▣", ["picture", "photo", "img"]),
+    input: { name: "src", label: "Paste an image link" },
+    inputIsAttr: true,
+    accepts: isImageLink,
+    refusedValueMessage: "Enter an image link, like example.com/cat.png.",
+  },
 ];
+
+/**
+ * A source that can be shown as it is: no spaces or control characters (a browser drops them, so a
+ * scheme could hide behind them), and safe to load as written and with character references decoded.
+ */
+function isImageLink(value: string): boolean {
+  return !/[\s\u0000-\u001f\u007f]/.test(value) && isSafeSrc(value);
+}
 
 /** Slash menu choices for custom blocks that declare a menu entry, in the order given. */
 export function customBlockChoices(blocks: readonly BlockDefinition[]): BlockChoice[] {
@@ -107,6 +127,15 @@ export function isCurrent(controller: EditorController, choice: BlockChoice): bo
 
 export function choose(controller: EditorController, choice: BlockChoice, options?: RunOptions): void {
   controller.run(choice.command, choice.args, options);
+}
+
+/** The choice's command args with a value typed for its input; null when the choice doesn't accept it. */
+export function argsWith(choice: BlockChoice, value: string): Readonly<Record<string, unknown>> | null {
+  const input = choice.input;
+  if (!input || (choice.accepts && !choice.accepts(value))) return null;
+  if (!choice.inputIsAttr) return { ...choice.args, [input.name]: value };
+  const attrs = typeof choice.args.attrs === "object" && choice.args.attrs !== null ? choice.args.attrs : {};
+  return { ...choice.args, attrs: { ...attrs, [input.name]: value } };
 }
 
 export function canChoose(controller: EditorController, choice: BlockChoice): boolean {

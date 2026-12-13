@@ -44,7 +44,11 @@ export interface ViewOptions {
   readonly blocks?: Readonly<Record<string, BlockRenderer>>;
   readonly marks?: Readonly<Record<string, MarkRenderer>>;
   readonly atoms?: Readonly<Record<string, AtomRenderer>>;
-  /** Who local edits are attributed to. Default: the controller's actor. */
+  /**
+   * Who local edits are attributed to. Default: the controller's actor. Leave it unset, or pass the
+   * same actor: undo and the menus in @molat/elements act as `controller.actor`, so typing done as
+   * anyone else isn't treated as this person's.
+   */
   readonly actor?: Actor;
   /** "auto" (default) uses EditContext where the browser has it, else contenteditable + beforeinput. */
   readonly input?: "auto" | InputMode;
