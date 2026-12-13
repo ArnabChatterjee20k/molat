@@ -116,6 +116,10 @@ describe("letter shortcuts across layouts", () => {
     expect(keyNameOf(new KeyboardEvent("keydown", { key: "и", code: "KeyB", metaKey: true }), true)).toBe("Mod-b");
   });
 
+  it("Hindi (InScript): a key that gives a vowel sign counts too, so Ctrl and the key at E (ा) is code", () => {
+    expect(keyNameOf(new KeyboardEvent("keydown", { key: "\u093e", code: "KeyE", ctrlKey: true }), false)).toBe("Mod-e");
+  });
+
   it("falls back to position only for letters of another script, with Ctrl or Cmd", () => {
     // French AZERTY: the key at QWERTY's M gives a comma, so Ctrl+, stays Ctrl+, not Mod+M.
     expect(keyNameOf(new KeyboardEvent("keydown", { key: ",", code: "KeyM", ctrlKey: true }), false)).toBe("Mod-,");
