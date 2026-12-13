@@ -1,8 +1,12 @@
 // The demo: two <molat-editor> panes on the real engine, each with its own Y.Doc, kept in step
 // by passing every Yjs update straight to the other copy (what a server would relay).
+import "./register-service-worker.ts";
 import "@molat/elements";
 import "@molat/elements/styles.css";
 import { chartBlock } from "@molat/charts";
+import type { MolatCommentPanel, MolatCommentPopover } from "@molat/elements";
+import { createMolatAssetStore } from "@molat/backend-molat";
+import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { startStreamSession, type MolatEditor, type MolatSlashMenu, type MolatStreamStatus, type MolatSyncStatus, type SyncStatusSource, type SyncStatusValue } from "@molat/elements";
 import { createEditor, type Actor, type Doc, type Editor } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "@molat/sync";
@@ -14,6 +18,12 @@ declare global {
     /** Each pane's editor, for e2e tests and poking in the console. */
     molatDemo: { a: Editor; b: Editor };
   }
+}
+
+// The link to Molat Writer. A static build serves the writer next to the playground (../writer/); `npm run dev` serves it on its own port.
+if ((import.meta as { env?: { DEV?: boolean } }).env?.DEV) {
+  const liveDemo = document.getElementById("live-demo") as HTMLAnchorElement | null;
+  if (liveDemo) liveDemo.href = `${location.protocol}//${location.hostname}:5198/`;
 }
 
 const welcome: Doc = {
@@ -64,6 +74,15 @@ function seed(ydoc: Y.Doc, doc: Doc): void {
   writer.destroy();
 }
 
+/** The comment threads of the demo document. Both panes read and write the same threads, each as its own person. */
+const memoryBackend = createMemoryBackend();
+const documentId = "playground-welcome";
+
+// With `#token=<token for playground-welcome>` in the address, images chosen or pasted are uploaded to molat-server
+// (proxied at /assets by the dev and preview servers) and inserted. Without it the Image popover takes a link only.
+const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
+const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
+
 const input = (new URLSearchParams(location.search).get("input") as InputMode | null) ?? "auto";
 
 /** Shows `ydoc` in the `<molat-editor>` with this id, edited as `actor`, and keeps the two in step. */
@@ -73,12 +92,20 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   bindEditor(ydoc, editor);
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
+  element.assets = assets;
+  element.documentId = documentId;
   const pane = element.closest(".pane")!;
   for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;
   }
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).
   pane.querySelector<MolatSlashMenu>("molat-slash-menu")!.blocks = [chartBlock];
+  const comments = memoryBackend.backend({ actor }).comments!;
+  for (const control of pane.querySelectorAll<MolatCommentPopover | MolatCommentPanel>("molat-comment-popover, molat-comment-panel")) {
+    control.controller = editor;
+    control.store = comments;
+    control.documentId = documentId;
+  }
   return editor;
 }
 

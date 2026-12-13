@@ -10,6 +10,13 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
   readonly controller: EditorController;
   /** The schema the editor uses (`editor.schema.spec`). */
   readonly schema: SchemaSpec;
+  /**
+   * Who writes the answer, when it is not the editor's own actor: an agent writing directly into the
+   * document while the person keeps typing. Inserts and cancel are made as this actor, so the person's
+   * undo does not cover them, and the editor's suggestion mode (which only rewrites its own actor's edits)
+   * does not turn them into suggestions. Use `asSuggestion` to make the answer a suggestion instead.
+   */
+  readonly actor?: Actor;
   /** Defaults to the caret. */
   readonly at?: StreamPlace;
   /**
@@ -19,7 +26,7 @@ export interface StreamSessionOptions extends Pick<MarkdownStreamOptions, "maxPe
    *
    * Whole new blocks can't be suggested yet (engine #352), so the blocks are inserted directly and
    * their text carries one insertion suggestion for the whole answer: accepting it keeps the answer,
-   * rejecting it removes the text and leaves the empty blocks. `cancel()` removes the blocks themselves.
+   * rejecting it removes the text and leaves the empty blocks. `cancel()` removes the blocks themselves, and that removal is not an undo step, so undo cannot bring a cancelled suggestion back.
    */
   readonly asSuggestion?: { readonly author: Actor };
 }
@@ -70,7 +77,7 @@ export function startStreamSession(options: StreamSessionOptions): Result<Stream
     ...(options.maxPendingLength !== undefined ? { maxPendingLength: options.maxPendingLength } : {}),
     ...(options.maxBlocks !== undefined ? { maxBlocks: options.maxBlocks } : {}),
   });
-  return ok(new Session(controller, reader, options.schema, anchor.value, options.asSuggestion?.author));
+  return ok(new Session(controller, reader, options.schema, anchor.value, options.asSuggestion?.author, options.actor));
 }
 
 class Session implements StreamSession {
@@ -89,6 +96,8 @@ class Session implements StreamSession {
   #isOneStep = true;
   /** The author when the answer is always a suggestion. */
   readonly #author: Actor | undefined;
+  /** Who writes the answer directly, when not the editor's own actor. */
+  readonly #writer: Actor | undefined;
   /** The one suggestion id of every insertion this session made. */
   readonly #suggestion = "s" + createBlockId();
   /** Whether some insert was a suggestion, so the user's undo does not hold the whole answer. */
@@ -96,18 +105,19 @@ class Session implements StreamSession {
   /** The actor of inserts and removals made while suggesting: not the editor's own actor, whose edits suggestion mode would rewrite. */
   readonly #streamActor: Actor;
 
-  constructor(controller: EditorController, reader: MarkdownStreamReader, schema: SchemaSpec, after: BlockId | null, author: Actor | undefined) {
+  constructor(controller: EditorController, reader: MarkdownStreamReader, schema: SchemaSpec, after: BlockId | null, author: Actor | undefined, writer: Actor | undefined) {
     this.#controller = controller;
     this.#schema = schema;
     this.#reader = reader;
     this.#after = after;
     this.#author = author;
+    this.#writer = writer;
     this.#streamActor = { kind: "system", id: `stream-${this.#suggestion}` };
   }
 
   /** Whether the next edit is a suggestion. */
   #isSuggesting(): boolean {
-    return this.#author !== undefined || this.#controller.isActive("suggesting");
+    return this.#author !== undefined || (this.#writer === undefined && this.#controller.isActive("suggesting"));
   }
 
   /** Who the suggestion is by. */
@@ -117,7 +127,7 @@ class Session implements StreamSession {
 
   /** The actor to apply an edit as: the editor's own, unless suggesting, when an edit by it would be rewritten. */
   #actorFor(isSuggesting: boolean): Actor {
-    if (!isSuggesting) return this.#controller.actor;
+    if (!isSuggesting) return this.#writer ?? this.#controller.actor;
     const author = this.#suggestionAuthor();
     return author.kind === this.#controller.actor.kind && author.id === this.#controller.actor.id ? this.#streamActor : author;
   }
@@ -232,13 +242,14 @@ class Session implements StreamSession {
   #removeInserted(): Result {
     if (this.blockIds.length === 0) return ok();
     const controller = this.#controller;
-    if (this.#isOneStep && !this.#hasSuggested && controller.doc === this.#docAfterInsert) {
+    if (this.#writer === undefined && this.#isOneStep && !this.#hasSuggested && controller.doc === this.#docAfterInsert) {
       const undone = controller.run("undo");
       if (undone.ok) return undone;
     }
     const ops: Operation[] = this.blockIds.filter((id) => findBlock(controller.doc, id) !== undefined).map((blockId) => ({ type: "remove_block", blockId }));
     if (ops.length === 0) return ok();
-    const removed = controller.apply({ ops, actor: this.#actorFor(controller.isActive("suggesting")) });
+    // What was suggested must not come back through the person's undo, so the removal is not a history step.
+    const removed = controller.apply({ ops, actor: this.#actorFor(this.#writer === undefined && controller.isActive("suggesting")), ...(this.#hasSuggested ? { addToHistory: false } : {}) });
     return removed.ok ? ok() : removed;
   }
 }

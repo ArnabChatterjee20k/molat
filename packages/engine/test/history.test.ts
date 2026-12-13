@@ -321,6 +321,136 @@ describe("undo per actor", () => {
     }
   });
 
+  it("undoes typing whose letter the user deleted, undid and redid, after the agent wrote where the rest was deleted (#375)", () => {
+    // The user types "efg" into "xy", deletes "f", undoes and redoes that, deletes "e", and the
+    // agent writes "E" where "e" was. Undoing everything brings "e" and "f" back, then takes all
+    // of "efg" out again and leaves the agent's "E".
+    let state = stateOf("<p>xy</p>");
+    const edit = (actor: Actor, op: Operation, time: number) => must(applyTransaction(state, { ops: [op], actor }, { time })).state;
+    state = edit(ann, { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "efg" }] }, 0);
+    state = edit(ann, { type: "remove_inline", blockId: "b1", offset: 2, length: 1 }, 1000);
+    state = must(undo(state, ann, { time: 2000 })).state;
+    state = must(redo(state, ann, { time: 3000 })).state;
+    state = edit(ann, { type: "remove_inline", blockId: "b1", offset: 1, length: 1 }, 4000);
+    state = edit(agent, { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "E" }] }, 5000);
+    expect(render(state.doc)).toBe("<p>xEgy</p>");
+    for (const path of ["auto", "mapped"] as const) {
+      let undone = state;
+      const steps: string[] = [];
+      for (let time = 6000; ; time += 1000) {
+        const result = replay(undone, ann, "undo", { time }, path);
+        if (!result.ok) {
+          expect(result.error.code).toBe("nothing_to_undo");
+          break;
+        }
+        undone = result.value.state;
+        steps.push(render(undone.doc));
+      }
+      expect(steps).toEqual(["<p>xeEgy</p>", "<p>xefEgy</p>", "<p>xEy</p>"]);
+    }
+  });
+
+  describe("text the agent undoes and redoes inside the user's typing (#255)", () => {
+    // The user types "abc" into "xy", and the agent writes "Z" inside it.
+    const typedWithAgentZ = () => {
+      let state = stateOf("<p>xy</p>");
+      state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "abc" }] }], actor: ann }, { time: 0 })).state;
+      return must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Z" }] }], actor: agent }, { time: 1000 })).state;
+    };
+    const undoAll = (state: EditorState, actor: Actor, path: "auto" | "mapped", from: number) => {
+      const steps: string[] = [];
+      for (let time = from; ; time += 1000) {
+        const result = replay(state, actor, "undo", { time }, path);
+        if (!result.ok) {
+          expect(result.error.code).toBe("nothing_to_undo");
+          return steps;
+        }
+        state = result.value.state;
+        steps.push(render(state.doc));
+      }
+    };
+
+    for (const rounds of [1, 2, 3]) {
+      it(`keeps the agent's text after the agent undid and redid it ${rounds} time(s)`, () => {
+        let state = typedWithAgentZ();
+        let time = 2000;
+        for (let i = 0; i < rounds; i++) {
+          state = must(undo(state, agent, { time: (time += 1000) })).state;
+          state = must(redo(state, agent, { time: (time += 1000) })).state;
+        }
+        expect(render(state.doc)).toBe("<p>xaZbcy</p>");
+        for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, time + 1000)).toEqual(["<p>xZy</p>"]);
+      });
+    }
+
+    it("keeps the agent's redone text and what another writer put where it had been", () => {
+      const bob: Actor = { kind: "user", id: "bob" };
+      let state = typedWithAgentZ();
+      state = must(undo(state, agent, { time: 2000 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "W" }] }], actor: bob }, { time: 2500 })).state;
+      state = must(redo(state, agent, { time: 3000 })).state;
+      expect(render(state.doc)).toBe("<p>xaZWbcy</p>");
+      for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, 4000)).toEqual(["<p>xZWy</p>"]);
+    });
+
+    it("removes the user's own text they undid and redid inside their typing, then their typing", () => {
+      // The user types "abc", then "Q" inside it as a step of its own, and undoes and redoes "Q".
+      let state = stateOf("<p>xy</p>");
+      state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "abc" }] }], actor: ann }, { time: 0 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Q" }] }], actor: ann }, { time: 5000 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 4, inlines: [{ text: "Z" }] }], actor: agent }, { time: 6000 })).state;
+      state = must(undo(state, ann, { time: 7000 })).state;
+      state = must(redo(state, ann, { time: 8000 })).state;
+      expect(render(state.doc)).toBe("<p>xaQbZcy</p>");
+      for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, 9000)).toEqual(["<p>xabZcy</p>", "<p>xZy</p>"]);
+    });
+
+    it("removes the user's text when the agent's insert inside it was redone, then undone for good", () => {
+      let state = typedWithAgentZ();
+      state = must(undo(state, agent, { time: 2000 })).state;
+      state = must(redo(state, agent, { time: 3000 })).state;
+      state = must(undo(state, agent, { time: 4000 })).state;
+      expect(render(state.doc)).toBe("<p>xabcy</p>");
+      for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, 5000)).toEqual(["<p>xy</p>"]);
+    });
+
+    it("removes the user's text that the agent deleted and put back by undo, redo and undo again", () => {
+      // The undo puts back text that was inside the user's typing, so it never splits it.
+      let state = must(applyTransaction(stateOf("<p>xy</p>"), { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "abc" }] }], actor: ann }, { time: 0 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "b1", offset: 2, length: 1 }], actor: agent }, { time: 1000 })).state;
+      state = must(undo(state, agent, { time: 2000 })).state;
+      state = must(redo(state, agent, { time: 3000 })).state;
+      state = must(undo(state, agent, { time: 4000 })).state;
+      expect(render(state.doc)).toBe("<p>xabcy</p>");
+      for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, 5000)).toEqual(["<p>xy</p>"]);
+    });
+
+    it("keeps the agent's text and block split it undid and redid inside the user's typing", () => {
+      // The agent writes "Z" and splits the paragraph before it, undoes and redoes that twice.
+      let state = stateOf("<p>xy</p>");
+      state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "abc" }] }], actor: ann }, { time: 0 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Z" }] }, { type: "split_block", blockId: "b1", offset: 2, newBlockId: "s" }], actor: agent }, { time: 1000 })).state;
+      let time = 1000;
+      for (let i = 0; i < 2; i++) {
+        state = must(undo(state, agent, { time: (time += 1000) })).state;
+        state = must(redo(state, agent, { time: (time += 1000) })).state;
+      }
+      expect(render(state.doc)).toBe("<p>xa</p><p>Zbcy</p>");
+      for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, time + 1000)).toEqual(["<p>x</p><p>Zy</p>"]);
+    });
+
+    it("keeps the agent's redone text after another writer removed the start of the user's typing (#519)", () => {
+      // Bob removes "a" for good, so the piece before "Z" is empty when the agent undoes and redoes "Z".
+      const bob: Actor = { kind: "user", id: "bob" };
+      let state = typedWithAgentZ();
+      state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "b1", offset: 1, length: 1 }], actor: bob }, { time: 1500 })).state;
+      state = must(undo(state, agent, { time: 2000 })).state;
+      state = must(redo(state, agent, { time: 3000 })).state;
+      expect(render(state.doc)).toBe("<p>xZbcy</p>");
+      for (const path of ["auto", "mapped"] as const) expect(undoAll(state, ann, path, 4000)).toEqual(["<p>xZy</p>"]);
+    });
+  });
+
   it("drops the user's step when the agent removed its block", () => {
     let state = stateOf("<p>ab|</p><p>cd</p>");
     state = type(state, "Z", 0);

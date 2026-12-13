@@ -1,5 +1,6 @@
 // createMolatBackend: the editor's Backend for a molat-server.
 import { defaultTimeoutMs, type Backend, type Identity } from "@molat/backend";
+import { createMolatAssetStore } from "./asset-store.ts";
 import { Connection, type WebSocketConstructor } from "./connection.ts";
 import { MolatPresenceChannel, systemClock, type Clock } from "./presence-channel.ts";
 import { MolatUpdateChannel } from "./update-channel.ts";
@@ -23,6 +24,10 @@ export interface MolatBackendOptions {
   readonly WebSocket?: WebSocketConstructor;
   /** Default the system clock. Tests pass a manual one. */
   readonly clock?: Clock;
+  /** Used by `assets` (image uploads) to reach the server over HTTP. Default the global `fetch`. */
+  readonly fetch?: typeof globalThis.fetch;
+  /** How long one image upload may take. Default 60 s. */
+  readonly assetTimeoutMs?: number;
 }
 
 /**
@@ -61,6 +66,7 @@ export function createMolatBackend(options: MolatBackendOptions): Backend {
     identity,
     updates: (documentId) => new MolatUpdateChannel(connections.connectionFor(documentId), documentId, maxUpdateBytes),
     presence: (documentId) => new MolatPresenceChannel(connections.connectionFor(documentId), clock),
+    assets: createMolatAssetStore({ url: options.url, identity, ...(options.assetTimeoutMs === undefined ? {} : { timeoutMs: options.assetTimeoutMs }), ...(options.fetch ? { fetch: options.fetch } : {}) }),
   };
 }
 

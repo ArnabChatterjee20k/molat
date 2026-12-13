@@ -183,7 +183,8 @@ function paintOps(paint: Paint, top: number, pageHeight: number): string {
   switch (paint.kind) {
     case "text": {
       const { face, fakeBold, fakeItalic } = paint.choice;
-      const matrix = `1 0 ${fakeItalic ? "0.2" : "0"} 1 ${num(paint.x)} ${y(paint.baseline)} Tm`;
+      // A rotated run reads bottom to top: `x` is where its baseline stands and `baseline` is where it starts.
+      const matrix = paint.isRotated ? `0 1 -1 0 ${num(paint.x)} ${y(paint.baseline)} Tm` : `1 0 ${fakeItalic ? "0.2" : "0"} 1 ${num(paint.x)} ${y(paint.baseline)} Tm`;
       const show = `BT ${name(face.resourceName)} ${num(paint.size)} Tf ${rgb(paint.color)} rg ${matrix} <${encodeText(face, paint.text)}> Tj ET`;
       // A missing bold face is drawn by also stroking the outlines.
       return fakeBold ? `q ${rgb(paint.color)} RG ${num(paint.size * 0.035)} w 2 Tr ${show} Q` : show;
@@ -215,6 +216,19 @@ function paintOps(paint: Paint, top: number, pageHeight: number): string {
         `${p(cx - rx, cy - ky)} ${p(cx - kx, cy - ry)} ${p(cx, cy - ry)} c ` +
         `${p(cx + kx, cy - ry)} ${p(cx + rx, cy - ky)} ${p(cx + rx, cy)} c`;
       return paint.isFilled ? `${rgb(paint.color)} rg ${path} f` : `q ${rgb(paint.color)} RG 0.7 w ${path} S Q`;
+    }
+    case "shape": {
+      const path = paint.steps
+        .map((step) => {
+          if (step[0] === "h") return "h";
+          if (step[0] === "c") return `${num(step[1])} ${y(step[2])} ${num(step[3])} ${y(step[4])} ${num(step[5])} ${y(step[6])} c`;
+          return `${num(step[1])} ${y(step[2])} ${step[0]}`;
+        })
+        .join(" ");
+      if (!paint.fill && !paint.stroke) return "";
+      const colors = `${paint.fill ? `${rgb(paint.fill)} rg ` : ""}${paint.stroke ? `${rgb(paint.stroke)} RG ${num(paint.lineWidth)} w ${paint.isRound ? "1 J 1 j " : ""}` : ""}`;
+      const operator = paint.fill && paint.stroke ? (paint.isEvenOdd ? "B*" : "B") : paint.fill ? (paint.isEvenOdd ? "f*" : "f") : "S";
+      return `q ${colors}${path} ${operator} Q`;
     }
     case "image":
       return `q ${num(paint.width)} 0 0 ${num(paint.height)} ${num(paint.x)} ${y(paint.y + paint.height)} cm /Im${paint.image + 1} Do Q`;

@@ -15,6 +15,9 @@
       header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; font-size: 13px; color: var(--page-muted); }
       header strong { color: var(--page-text); font-size: 15px; }
       header a { color: inherit; }
+      /* Inline in the header and no taller than it: the pages below it keep their place. */
+      header a.live-demo { margin-inline-start: auto; font-weight: 600; font-size: 14px; color: var(--page-text); padding: 0 10px; border-radius: 999px; box-shadow: inset 0 0 0 1px var(--page-muted); text-decoration: none; }
+      header a.live-demo:hover { text-decoration: underline; }
       .intro { font-size: 14px; color: var(--page-muted); margin-block: 8px 20px; }
       .panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 20px; }
       .pane { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -33,10 +36,12 @@
       <span>input: <span id="mode"></span></span>
       <a href="./editing.html">editing</a>
       <a href="./embeds.html">embeds</a>
+      <a id="live-demo" class="live-demo" href="../writer/" title="An AI agent co-writes with you; every edit is attributed; you accept or reject its suggestions. No key needed.">Live demo: Molat Writer</a>
     </header>
     <p class="intro">
       Two editors on one document. Each keeps its own Yjs copy, and the copies send each other every change, as two people would through a server.
-      Select text for the bubble menu, type <kbd>/</kbd> for blocks, and undo with <kbd>Ctrl/⌘ Z</kbd>: each pane undoes only its own edits.
+      Select text for the bubble menu, press <kbd>Ctrl/⌘ Alt M</kbd> on it to comment, type <kbd>/</kbd> for blocks, and undo with <kbd>Ctrl/⌘ Z</kbd>: each pane undoes only its own edits.
+      With molat-server running and <code>#token=&lt;token for playground-welcome&gt;</code> in the address, an image chosen from the Image popover or pasted is uploaded to the server and inserted.
     </p>
     <main class="panes">
       <section class="pane" aria-labelledby="pane-a-title">
@@ -46,23 +51,27 @@
           <button type="button" id="sync-toggle">Go offline</button>
         </div>
         <button type="button" id="stream-sample" class="molat-button" style="align-self: flex-start; border: 1px solid var(--pane-border); padding-inline: 10px;">Stream sample answer</button>
-        <molat-toolbar link-popover="pane-a-links" aria-label="Ana's formatting"></molat-toolbar>
+        <molat-toolbar link-popover="pane-a-links" comment-popover="pane-a-comments" aria-label="Ana's formatting"></molat-toolbar>
         <molat-editor id="pane-a" aria-labelledby="pane-a-title"></molat-editor>
         <molat-stream-status id="stream-status-a"></molat-stream-status>
-        <molat-bubble-menu link-popover="pane-a-links"></molat-bubble-menu>
+        <molat-bubble-menu link-popover="pane-a-links" comment-popover="pane-a-comments"></molat-bubble-menu>
         <molat-slash-menu surface="pane-a"></molat-slash-menu>
         <molat-table-menu></molat-table-menu>
         <molat-link-popover id="pane-a-links"></molat-link-popover>
+        <molat-comment-popover id="pane-a-comments"></molat-comment-popover>
+        <molat-comment-panel id="pane-a-panel"></molat-comment-panel>
         <molat-chart-panel surface="pane-a"></molat-chart-panel>
       </section>
       <section class="pane" aria-labelledby="pane-b-title">
         <h2 id="pane-b-title">Ben</h2>
-        <molat-toolbar link-popover="pane-b-links" aria-label="Ben's formatting"></molat-toolbar>
+        <molat-toolbar link-popover="pane-b-links" comment-popover="pane-b-comments" aria-label="Ben's formatting"></molat-toolbar>
         <molat-editor id="pane-b" aria-labelledby="pane-b-title"></molat-editor>
-        <molat-bubble-menu link-popover="pane-b-links"></molat-bubble-menu>
+        <molat-bubble-menu link-popover="pane-b-links" comment-popover="pane-b-comments"></molat-bubble-menu>
         <molat-slash-menu surface="pane-b"></molat-slash-menu>
         <molat-table-menu></molat-table-menu>
         <molat-link-popover id="pane-b-links"></molat-link-popover>
+        <molat-comment-popover id="pane-b-comments"></molat-comment-popover>
+        <molat-comment-panel id="pane-b-panel"></molat-comment-panel>
         <molat-chart-panel surface="pane-b"></molat-chart-panel>
       </section>
     </main>

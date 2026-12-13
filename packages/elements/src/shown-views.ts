@@ -72,6 +72,11 @@ export function focusText(controller: EditorController): void {
   else controller.focus();
 }
 
+/** The text box of the view answering for a controller, or null when none shows it. */
+export function textBoxOf(controller: EditorController): HTMLElement | null {
+  return viewOf(controller)?.dom ?? null;
+}
+
 /** Whether the text box answering for the controller has focus. True when nothing can tell (no view). */
 export function textHasFocus(controller: EditorController): boolean {
   const view = viewOf(controller);

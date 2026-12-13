@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import type { RateLimit } from "./connection.ts";
-import { batchUnderLimit } from "./update-batches.ts";
+import { batchUnderLimit, splitUnderLimit } from "./update-batches.ts";
 import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
 
 /** Bump when the stores change, and add the step to `upgrade`. */
@@ -61,7 +61,8 @@ export interface CopyState {
 
 /** `cleared`: the local copy was deleted (sign-out) while this store had it open; nothing more is written. */
 /** `pending-changes`: `clearLocalCopy` refused because edits are not confirmed by the server yet (pass `force`). */
-export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable" | "cleared" | "pending-changes";
+/** `in-use`: `reencryptLocalData` refused because a provider has the document open (or Web Locks are missing). */
+export type LocalStoreErrorCode = "unreadable" | "storage-full" | "unavailable" | "cleared" | "pending-changes" | "in-use";
 
 export class LocalStoreError extends Error {
   readonly code: LocalStoreErrorCode;
@@ -158,6 +159,73 @@ export class LocalStore {
       db.close();
       throw asStoreError(error);
     }
+  }
+
+  /**
+   * Re-seals one document's local copy from `from` to `to`; see `reencryptLocalData`. Reads and decrypts first
+   * (WebCrypto can't run inside a transaction), then swaps the records and the key check in one transaction that
+   * aborts if the copy changed meanwhile.
+   */
+  static async reencrypt(documentId: string, db: IDBDatabase, from: CryptoKey | null, to: CryptoKey, maxRecordBytes: number): Promise<void> {
+    const reader = new LocalStore(documentId, db, from, "", maxRecordBytes);
+    const { keys, records, record } = await reader.readAll();
+    const hasRecord = record !== undefined;
+    if (record?.keyCheck) {
+      if (!isStoredBytes(record.keyCheck) || !from || !(await isKeyCheckValid(record.keyCheck, from, documentId))) {
+        throw new LocalStoreError("unreadable", "the local copy was encrypted with a different key");
+      }
+    } else if (from && records.length > 0) {
+      throw new LocalStoreError("unreadable", "the local copy is not encrypted");
+    }
+    const updates = await reader.openAll(records);
+    // Saved updates merge into records under the limit; unsaved ones stay one record each, so none is lost or marked saved.
+    const savedUpdates: Uint8Array[] = [];
+    const unsavedUpdates: Uint8Array[] = [];
+    updates.forEach((update, index) => (records[index]!.isSaved === true ? savedUpdates : unsavedUpdates).push(update));
+    const savedChunks = savedUpdates.length > 0 ? splitUnderLimit(Y.mergeUpdates(savedUpdates), maxRecordBytes) : [];
+    const newRecords: UpdateRecord[] = [];
+    for (const update of unsavedUpdates) newRecords.push({ documentId, ...(await seal(update, to, documentId)) });
+    for (const chunk of savedChunks) newRecords.push({ documentId, ...(await seal(chunk, to, documentId)), isSaved: true });
+    const newKeyCheck = await sealKeyCheck(to, documentId);
+    const newCopyId = crypto.randomUUID();
+    let isChanged = false;
+    let workError: unknown;
+    try {
+      await transact(db, [documentsStore, updatesStore], "readwrite", (tx) => {
+        const documents = tx.objectStore(documentsStore);
+        const store = tx.objectStore(updatesStore);
+        const current = documents.get(documentId);
+        const currentKeys = store.index(byDocument).getAllKeys(documentId);
+        current.onsuccess = () => {
+          currentKeys.onsuccess = () => {
+            const now = current.result as DocumentRecord | undefined;
+            const isSame =
+              (now === undefined) === !hasRecord &&
+              now?.copyId === record?.copyId &&
+              currentKeys.result.length === keys.length &&
+              currentKeys.result.every((key, index) => key === keys[index]);
+            if (!isSame) {
+              // Edits arrived since the read; nothing is changed, the caller can retry.
+              isChanged = true;
+              return;
+            }
+            try {
+              for (const key of keys) store.delete(key);
+              for (const next of newRecords) store.add(next);
+              const base = now ?? emptyRecord(documentId, newCopyId);
+              documents.put({ ...base, copyId: base.copyId || newCopyId, keyCheck: newKeyCheck } satisfies DocumentRecord);
+            } catch (error) {
+              // Thrown inside a request callback (a full disk): abort, and report this error rather than the abort.
+              workError = error;
+              tx.abort();
+            }
+          };
+        };
+      });
+    } catch (error) {
+      throw asStoreError(workError ?? error);
+    }
+    if (isChanged) throw new LocalStoreError("unavailable", "the local copy changed while it was being re-encrypted");
   }
 
   /** Only the stored counts, without reading any update (for when reading the updates failed). */
@@ -301,9 +369,8 @@ export class LocalStore {
 
   /**
    * Merges the stored updates into as few records as fit under `maxRecordBytes` each (a stored update already
-   * over it stays as it is). With `extra` (the whole document, when a write failed), everything is merged into
-   * one record, whatever its size: that path is about making room, and splitting the whole document isn't
-   * possible yet.
+   * over it stays as it is). With `extra` (the whole document, when a write failed), everything is merged and
+   * split into records of the same limit, so only a single struct over it can be too large to send.
    * The swap is one transaction, so a crash leaves either the old records or the new ones, never neither.
    */
   async compact(extra?: Uint8Array): Promise<void> {
@@ -314,7 +381,7 @@ export class LocalStore {
     let merged: Uint8Array[];
     if (extra) {
       updates.push(extra);
-      merged = [Y.mergeUpdates(updates)];
+      merged = splitUnderLimit(Y.mergeUpdates(updates), this.maxRecordBytes);
     } else {
       merged = this.chunksUnderLimit(updates);
       if (merged.length >= records.length) return;
@@ -513,6 +580,53 @@ export async function clearLocalCopy(scope: { documentId: string } | "all", opti
   }
   if (pending.size > 0) throw refuse();
   announce(databaseName, { type: "cleared", documentId });
+}
+
+export interface ReencryptLocalDataOptions {
+  /** The key the copy is stored under now, or null if it is stored without encryption. */
+  from: CryptoKey | null;
+  /** The AES-GCM key to store it under. */
+  to: CryptoKey;
+  indexedDB?: IDBFactory;
+  databaseName?: string;
+  /** Web Locks, the same API the provider takes the document's lock from. Default `navigator.locks`. */
+  locks?: LockManager | null;
+  /** No record written is larger than this, unless one unsaved update already is. Default `defaultMaxRecordBytes`. */
+  maxRecordBytes?: number;
+}
+
+/**
+ * Turns encryption on for a document's local copy (`from: null`), or moves it to another key, keeping unsent edits.
+ * The records and the new key check are swapped in one transaction, so a crash leaves the copy readable with `from`.
+ * Throws `LocalStoreError`: "unreadable" when `from` is not the key the copy is stored under (nothing is changed),
+ * "in-use" while a provider has the document open (or when Web Locks are missing, so that can't be known).
+ * A provider that elects its leader without Web Locks is not seen: close those first.
+ */
+export async function reencryptLocalData(documentId: string, options: ReencryptLocalDataOptions): Promise<void> {
+  const factory = options.indexedDB ?? (typeof indexedDB === "object" ? indexedDB : null);
+  if (!factory) throw new LocalStoreError("unavailable", "IndexedDB is not available");
+  const locks = options.locks === undefined ? (typeof navigator === "object" ? (navigator.locks ?? null) : null) : options.locks;
+  if (!locks) throw new LocalStoreError("in-use", "Web Locks are needed to know that no provider has the document open");
+  const databaseName = options.databaseName ?? defaultDatabaseName;
+  const lockName = `molat-offline/${databaseName}/${documentId}`;
+  const maxRecordBytes = options.maxRecordBytes ?? defaultMaxRecordBytes;
+  let failure: unknown;
+  let hasFailed = false;
+  const result = await locks.request(lockName, { ifAvailable: true }, async (lock) => {
+    if (!lock) return false;
+    const db = await openDatabase(factory, databaseName);
+    try {
+      await LocalStore.reencrypt(documentId, db, options.from, options.to, maxRecordBytes);
+    } catch (error) {
+      failure = asStoreError(error);
+      hasFailed = true;
+    } finally {
+      db.close();
+    }
+    return true;
+  });
+  if (!result) throw new LocalStoreError("in-use", "a provider has this document open");
+  if (hasFailed) throw failure;
 }
 
 /** The channel every provider of a database listens on for clears and pending-change queries. */

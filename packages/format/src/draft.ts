@@ -23,9 +23,17 @@ export interface ReadOptions {
   /** The longest input to read, in UTF-16 code units. Longer input is a `too_large` error. Default 256 KiB: larger documents should be read in parts, or off the main thread with a larger limit. */
   readonly maxLength?: number;
   /**
+   * Markdown only: the most parsing work to accept, as estimated by one pass over the text (lines, line starts that
+   * are not plain text, and emphasis, link, table and tag delimiters). More is a `too_large` error. Default 120000, about
+   * 150 ms of parsing on a development machine; a 70 KB document with a link or emphasis every few words is under it.
+   * Raise it for input you read off the main thread.
+   */
+  readonly maxWork?: number;
+  /**
    * Keep `comment`, `insertion` and `deletion` marks. Default false: readers drop them and keep the
    * text, so input from anyone (paste, upload, REST, agents) never brings anchors or forged authors.
-   * A deletion's text stays as plain text, so nothing is lost. Pass true only for input that came
+   * A deletion's text stays as plain text, so nothing is lost. This covers Molat Markdown's
+   * `{++ ++}`, `{-- --}` and `{== ==}` spans too (SPEC.md §9). Pass true only for input that came
    * from our own writer (a round trip); even then, a mark whose thread id, suggestion id or author
    * doesn't pass the engine's checks is dropped.
    */

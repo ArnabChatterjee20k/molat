@@ -1,8 +1,12 @@
 // What each Molat element takes as properties and fires as events, for the framework typings
 // beside this file. Types only: nothing here runs.
+import type { CommentStore } from "@molat/backend";
 import type { Doc, EditorController, Schema } from "@molat/engine";
 import type { ViewOptions } from "@molat/view";
+import type { ImageUploader } from "../image-upload.ts";
 import type { MolatBubbleMenu } from "../bubble-menu.ts";
+import type { MolatCommentPanel } from "../comment-panel.ts";
+import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
@@ -21,6 +25,10 @@ export interface MolatEditorProps {
   /** Read when the view mounts. */
   viewOptions?: ViewOptions;
   docChangeDelay?: number;
+  /** Where image files are uploaded (a backend's `assets`). The slash menu for this editor then offers a file and uploads pasted images. */
+  assets?: ImageUploader | null;
+  /** The document's id, passed to `assets` with each upload. */
+  documentId?: string | null;
   "doc-change-delay"?: number | string;
 }
 
@@ -28,14 +36,27 @@ export interface ChromeProps {
   controller?: EditorController | null;
 }
 
-/** The toolbar and bubble menu: `link-popover` is the id of the `<molat-link-popover>` their link button opens. */
+/**
+ * The toolbar and bubble menu: `link-popover` is the id of the `<molat-link-popover>` their link button opens,
+ * and `comment-popover` the id of the `<molat-comment-popover>` their comment button opens.
+ */
 export interface LinkingChromeProps extends ChromeProps {
   "link-popover"?: string;
+  "comment-popover"?: string;
+}
+
+/** The comment popover and panel: where the document's comment threads are read and written. */
+export interface CommentsProps extends ChromeProps {
+  store?: CommentStore | null;
+  documentId?: string | null;
 }
 
 export interface SlashMenuProps extends ChromeProps {
   /** The element people type in, or its id. */
   surface?: HTMLElement | string | null;
+  /** Wins over the `assets` of the `<molat-editor>` the menu is pointed at. */
+  assets?: ImageUploader | null;
+  documentId?: string | null;
 }
 
 /** Each tag with its element class, properties and events. */
@@ -44,6 +65,8 @@ export interface MolatElements {
   "molat-toolbar": { element: MolatToolbar; props: LinkingChromeProps; events: {} };
   "molat-bubble-menu": { element: MolatBubbleMenu; props: LinkingChromeProps; events: {} };
   "molat-link-popover": { element: MolatLinkPopover; props: ChromeProps; events: {} };
+  "molat-comment-popover": { element: MolatCommentPopover; props: CommentsProps; events: {} };
+  "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
   "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
 }
