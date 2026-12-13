@@ -11,7 +11,7 @@ import { normalizeContent } from "./inline.ts";
 import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
-import { isTooDeep, MAX_NESTING } from "./json.ts";
+import { isPlainObject, isTooDeep, MAX_NESTING } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateDoc } from "./validate.ts";
@@ -52,12 +52,29 @@ function isObjectOrAbsent(value: unknown): boolean {
   return value === undefined || (typeof value === "object" && value !== null && !Array.isArray(value));
 }
 
-/** Whether an inline (and its marks) can be normalized: objects, with attrs and extra objects when present. */
+/**
+ * Whether an inline (and its marks) can be normalized: a { text } run or { type } atom, marks a
+ * list of { type } objects, all plain objects (the same rule validateDoc applies), and attrs and
+ * extra objects when present. Anything else is left as it is for validateDoc to report.
+ */
 function isInlineShaped(inline: unknown): boolean {
-  if (typeof inline !== "object" || inline === null) return false;
-  const { marks, attrs, extra } = inline as { marks?: unknown; attrs?: unknown; extra?: unknown };
+  if (!isPlainObject(inline)) return false;
+  const { text, type, marks, attrs, extra } = inline as { text?: unknown; type?: unknown; marks?: unknown; attrs?: unknown; extra?: unknown };
+  if (typeof text !== "string" && typeof type !== "string") return false;
   if (!isObjectOrAbsent(attrs) || !isObjectOrAbsent(extra)) return false;
-  return marks === undefined || (Array.isArray(marks) && marks.every((mark) => typeof mark === "object" && mark !== null && isObjectOrAbsent((mark as { attrs?: unknown }).attrs) && isObjectOrAbsent((mark as { extra?: unknown }).extra)));
+  return marks === undefined || (Array.isArray(marks) && isListOf(marks, isMarkShaped));
+}
+
+/** Whether every item of a list passes; by index, so a hole reads as undefined and fails. */
+function isListOf(list: readonly unknown[], passes: (item: unknown) => boolean): boolean {
+  for (let i = 0; i < list.length; i++) if (!passes(list[i])) return false;
+  return true;
+}
+
+function isMarkShaped(mark: unknown): boolean {
+  if (!isPlainObject(mark)) return false;
+  const { type, attrs, extra } = mark as { type?: unknown; attrs?: unknown; extra?: unknown };
+  return typeof type === "string" && isObjectOrAbsent(attrs) && isObjectOrAbsent(extra);
 }
 
 /** Canonical form of a block tree: normalized content, no empty attrs. Leaves malformed parts for validateDoc to report. */
@@ -69,7 +86,7 @@ function canonicalBlock(block: Block): Block {
   if (block.extra !== null && typeof block.extra === "object" && Object.keys(block.extra).length > 0) out.extra = block.extra;
   else if (block.extra !== undefined && (block.extra === null || typeof block.extra !== "object")) out.extra = block.extra;
   // Content with items that aren't objects is left for validateDoc to report.
-  if (block.content !== undefined) out.content = Array.isArray(block.content) && block.content.every(isInlineShaped) ? normalizeContent(block.content) : block.content;
+  if (block.content !== undefined) out.content = Array.isArray(block.content) && isListOf(block.content, isInlineShaped) ? normalizeContent(block.content) : block.content;
   if (block.children !== undefined) out.children = Array.isArray(block.children) ? block.children.map(canonicalBlock) : block.children;
   return out;
 }

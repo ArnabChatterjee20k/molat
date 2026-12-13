@@ -35,22 +35,37 @@ function checkExtra(where: string, extra: unknown, details: Record<string, unkno
 }
 
 /**
+ * The first problem with an inline item's shape, or null: it must be a { text } run or a { type }
+ * atom, and its marks, when present, a list of { type } objects. Checked before anything reads
+ * the item's fields, so a malformed item fails with schema_violation, never a TypeError.
+ */
+function inlineShapeError(block: Block, inline: unknown, details: Record<string, unknown>): MolatError | null {
+  const fix = "Use { text, marks? } runs and { type, attrs? } atoms.";
+  if (!isPlainObject(inline)) return violation(`Block "${block.id}" content has an item that is not an object.`, fix, details);
+  const item = inline as { text?: unknown; type?: unknown; marks?: unknown };
+  if (typeof item.text !== "string" && typeof item.type !== "string") return violation(`Block "${block.id}" content has an item with neither text nor type.`, fix, details);
+  if (item.marks === undefined) return null;
+  if (!Array.isArray(item.marks)) return violation(`Block "${block.id}" content has marks that are not a list.`, "Pass marks as an array.", details);
+  for (let i = 0; i < item.marks.length; i++) {
+    const mark: unknown = item.marks[i];
+    if (!isPlainObject(mark) || typeof mark.type !== "string") return violation(`Block "${block.id}" content has a mark without a type.`, "Use { type, attrs? } marks.", details);
+  }
+  return null;
+}
+
+/**
  * Inside a block of unknown type only the shape is checked: inlines are { text } runs or { type }
  * atoms, marks are { type }, and attrs and extra are objects within the attr limits.
  */
 function checkOpaqueContent(block: Block, content: readonly unknown[]): MolatError | null {
   for (const [index, inline] of content.entries()) {
     const details = { blockId: block.id, index };
-    if (!isPlainObject(inline)) return violation(`Block "${block.id}" content has an item that is not an object.`, "Use { text, marks? } runs and { type, attrs? } atoms.", details);
-    const item = inline as { text?: unknown; type?: unknown; attrs?: Attrs; marks?: unknown; extra?: unknown };
-    if (typeof item.text !== "string" && typeof item.type !== "string") return violation(`Block "${block.id}" content has an item with neither text nor type.`, "Use { text, marks? } runs and { type, attrs? } atoms.", details);
+    const shapeError = inlineShapeError(block, inline, details);
+    if (shapeError) return shapeError;
+    const item = inline as { text?: unknown; type?: unknown; attrs?: Attrs; marks?: readonly Mark[]; extra?: unknown };
     const error = checkExtra("An inline", item.extra, details) ?? (typeof item.text === "string" ? null : checkAttrs(`Atom "${String(item.type)}"`, undefined, item.attrs, details));
     if (error) return error;
-    if (item.marks === undefined) continue;
-    if (!Array.isArray(item.marks)) return violation(`Block "${block.id}" content has marks that are not a list.`, "Pass marks as an array.", details);
-    for (const value of item.marks as unknown[]) {
-      if (!isPlainObject(value) || typeof value.type !== "string") return violation(`Block "${block.id}" content has a mark without a type.`, "Use { type, attrs? } marks.", details);
-      const mark = value as unknown as Mark;
+    for (const mark of item.marks ?? []) {
       const markError = checkExtra(`Mark "${mark.type}"`, mark.extra, details) ?? checkAttrs(`Mark "${mark.type}"`, undefined, mark.attrs, details);
       if (markError) return markError;
     }
@@ -136,6 +151,8 @@ function checkContent(schema: Schema, block: Block, content: readonly Inline[]):
   let offset = 0;
   for (const inline of content) {
     const details = { blockId: block.id, offset };
+    const shapeError = inlineShapeError(block, inline, details);
+    if (shapeError) return shapeError;
     const extraError = checkExtra("An inline", inline.extra, details);
     if (extraError) return extraError;
     if (isTextRun(inline)) {

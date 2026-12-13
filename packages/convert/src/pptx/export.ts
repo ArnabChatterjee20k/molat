@@ -236,12 +236,13 @@ function flatten(blocks: readonly Block[], baseSize: number): SlideContent {
         const itemLevel = Math.min(level + 1, maxLevel);
         for (let i = items.length - 1; i >= 0; i--) {
           const item = items[i]!;
-          const children = item.children ?? [];
+          // A block of another type in a list (only an unknown type can be there) is written as an item holding it.
+          const children = item.type === "list_item" || item.type === "task_item" ? item.children ?? [] : [item];
           const itemBullet: Bullet =
             block.type === "ordered_list"
               ? { kind: "number", startAt: Math.min(start + i, 32767) }
               : block.type === "task_list"
-                ? { kind: "char", char: item.attrs?.checked === true ? "☑" : "☐", font: "Segoe UI Symbol" }
+                ? { kind: "char", char: item.type === "task_item" && item.attrs?.checked === true ? "☑" : "☐", font: "Segoe UI Symbol" }
                 : { kind: "char", char: "•" };
           const first = children[0];
           const firstIsText = first !== undefined && (first.type === "paragraph" || first.type === "heading");

@@ -35,6 +35,13 @@ describe("normalizeHref", () => {
     "vbscript:x",
     "ftp://example.com/file",
     "two words",
+    // Schemes spelled with character references: a page decodes them, so they count as written decoded.
+    "javascript&#58;alert(1)",
+    "javascript&#x3A;alert(1)",
+    "&#106;avascript:alert(1)",
+    "&#x6A;avascript:alert(1)",
+    "javascript&colon;alert(1)",
+    "data&#58;text/html,hi",
   ])("refuses %j", (typed) => {
     expect(normalizeHref(typed)).toBeNull();
   });
@@ -80,6 +87,19 @@ describe("<molat-link-popover>", () => {
     expect(controller.runs.at(-1)).toEqual({ command: "setMark", args: { type: "link", attrs: { href: "https://molat.dev" } } });
     expect(element.isEditing).toBe(false);
     expect(controller.focusCount).toBe(1);
+  });
+
+  test("an address with a scheme spelled in character references shows the error and changes nothing", async () => {
+    const { controller } = setup();
+    const { element, input, submit, content } = await mountPopover(controller);
+    element.edit();
+    await settle();
+    input.value = "javascript&#58;alert(1)";
+    submit();
+    await settle();
+    expect(controller.runs).toEqual([]);
+    expect(element.isEditing).toBe(true);
+    expect(content.querySelector<HTMLElement>(".molat-link-error")!.hidden).toBe(false);
   });
 
   test("an address it can't use shows an error and changes nothing", async () => {
