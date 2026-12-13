@@ -31,11 +31,14 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e -w @molat/playground
+      - run: npm run e2e -w @molat/writer
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: playwright-results
-          path: apps/playground/test-results
+          path: |
+            apps/playground/test-results
+            apps/writer/test-results
           retention-days: 7
   next-smoke:
     # The bare <molat-editor> server-rendered by a Next.js App Router app: from a server component,

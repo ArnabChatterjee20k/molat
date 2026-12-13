@@ -1,0 +1,368 @@
+// Molat Writer: an agent drafts with you, rewrites on request, and checks the document with suggestions.
+import "@molat/elements";
+import "@molat/elements/styles.css";
+import type { MolatEditor, MolatStreamStatus, MolatSuggestionCard, MolatSuggestionsPanel, MolatToolbar } from "@molat/elements";
+import { blockHash, contentText, createBlockId, createEditor, findBlock, findSuggestions, textBlocks } from "@molat/engine";
+import type { Actor, Block, BlockId, Doc, Editor } from "@molat/engine";
+import { startStreamSession, toMarkdown, type StreamPlace } from "@molat/format";
+import type { InputMode } from "@molat/view";
+import { createMemoryBackend } from "../../../packages/backend-conformance/src/memory-backend.ts";
+import { applyCheckEdits, checkKinds, checkLimits, kindLabels, parseCheckResult, type CheckKind } from "./check-result.ts";
+import { startSuggestedReplacement } from "./replace-stream.ts";
+import { createStubModel } from "./stub-model.ts";
+import { collectAnswer, createProviderModel, providerChoices, type ProviderChoice, type WriterCommand, type WriterModel } from "./writer-model.ts";
+
+declare global {
+  interface Window {
+    /** The editor and what happened to it, for e2e tests and poking in the console. */
+    molatWriter: {
+      controller: Editor;
+      /** Who made each change to the document or the selection, in order. */
+      changes: { readonly actor: Actor; readonly docChanged: boolean }[];
+      /** Whether the agent is working (drafting, rewriting or checking). */
+      isBusy(): boolean;
+    };
+  }
+}
+
+const you: Actor = { kind: "user", id: "you" };
+const documentId = "molat-writer";
+const params = new URLSearchParams(location.search);
+const input = (params.get("input") as InputMode | null) ?? "auto";
+/** The most Markdown one check sends to a model. */
+const MAX_CHECK_MARKDOWN = 100_000;
+
+const initialDoc: Doc = {
+  blocks: [
+    { id: "title", type: "heading", attrs: { level: 1 }, content: [{ text: "Launch post: offline sync" }] },
+    { id: "notes", type: "paragraph", content: [{ text: "My notes:" }] },
+  ],
+};
+
+const editor = createEditor({ doc: initialDoc, actor: you });
+const element = document.getElementById("editor") as MolatEditor;
+element.viewOptions = { actor: you, input };
+element.controller = editor;
+
+const byId = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+byId<MolatToolbar>("toolbar").controller = editor;
+byId<MolatSuggestionsPanel>("panel").controller = editor;
+const streamStatus = byId<MolatStreamStatus>("stream-status");
+streamStatus.controller = editor;
+const briefField = byId<HTMLTextAreaElement>("brief");
+const statusLine = byId("status");
+const cancelButton = byId<HTMLButtonElement>("cancel");
+const kindsList = byId("kinds");
+
+// What a suggestion carries beside the document (its reason and other wordings) lives in the memory backend.
+const store = createMemoryBackend().backend({ actor: you }).suggestionDetails!;
+const card = byId<MolatSuggestionCard>("card");
+card.controller = editor;
+card.details = (id) => store.get(documentId, id);
+
+/** The kind of each suggestion the check made, for "accept all grammar fixes". */
+const kindOfSuggestion = new Map<string, CheckKind>();
+
+const changes: Window["molatWriter"]["changes"] = [];
+editor.subscribe((change) => {
+  if (changes.length < 10_000) changes.push({ actor: change.actor, docChanged: change.docChanged });
+  if (change.docChanged) drawKinds();
+});
+
+// ---- The model. The key is only in this variable: never stored, never logged.
+
+let apiKey = "";
+const keyField = byId<HTMLInputElement>("key");
+const providerField = byId<HTMLSelectElement>("provider");
+const modelField = byId<HTMLInputElement>("model-name");
+const badge = byId("model-badge");
+
+function stubDelay(): number {
+  const delay = Number(params.get("stubDelay"));
+  return Number.isFinite(delay) && params.has("stubDelay") ? delay : 25;
+}
+
+function chooseModel(): WriterModel {
+  if (params.get("model") === "stub" || apiKey === "") return createStubModel({ pieceDelayMs: stubDelay() });
+  return createProviderModel(providerField.value as ProviderChoice, apiKey, modelField.value.trim());
+}
+
+function drawBadge(): void {
+  badge.textContent = apiKey === "" || params.get("model") === "stub" ? "Demo model" : `${providerField.value} (your key)`;
+}
+
+for (const choice of providerChoices) providerField.append(new Option(choice, choice));
+byId<HTMLFormElement>("key-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  apiKey = keyField.value.trim();
+  keyField.value = "";
+  byId("key-state").textContent = apiKey === "" ? "No key: the demo model answers." : "Key set for this tab. It is kept in memory only.";
+  drawBadge();
+});
+byId("key-remove").addEventListener("click", () => {
+  apiKey = "";
+  keyField.value = "";
+  byId("key-state").textContent = "No key: the demo model answers.";
+  drawBadge();
+});
+drawBadge();
+
+// ---- One agent run at a time.
+
+interface ActiveRun {
+  cancel(): void;
+  /** Whether `<molat-stream-status>` shows this run, with its own Cancel. */
+  readonly usesStatus: boolean;
+}
+let active: ActiveRun | null = null;
+const agentButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-agent]")];
+
+function say(text: string): void {
+  statusLine.textContent = text;
+}
+
+function begin(label: string, run: ActiveRun): void {
+  active = run;
+  for (const button of agentButtons) button.disabled = true;
+  cancelButton.hidden = run.usesStatus;
+  say(label);
+}
+
+function end(message: string): void {
+  active = null;
+  streamStatus.session = null;
+  for (const button of agentButtons) button.disabled = false;
+  cancelButton.hidden = true;
+  say(message);
+}
+
+cancelButton.addEventListener("click", () => active?.cancel());
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && active && !active.usesStatus) {
+    event.preventDefault();
+    active.cancel();
+  }
+});
+// A press on these buttons keeps the caret and the selection where they are.
+for (const button of document.querySelectorAll("button")) button.addEventListener("mousedown", (event) => event.preventDefault());
+
+function agentActor(model: WriterModel): Actor {
+  return { kind: "agent", id: "molat-writer", model: model.name, runId: `run-${createBlockId()}` };
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : "Something went wrong.";
+}
+
+// ---- Draft from a brief, and continue or expand: whole blocks streamed into the document.
+
+async function streamBlocks(label: string, task: Parameters<WriterModel["run"]>[0], at: StreamPlace, mode: "direct" | "suggested"): Promise<void> {
+  const model = chooseModel();
+  const actor = agentActor(model);
+  const started = startStreamSession({ controller: editor, schema: editor.schema.spec, at, ...(mode === "direct" ? { actor } : { asSuggestion: { author: actor } }) });
+  if (!started.ok) return say(started.error.message);
+  const session = started.value;
+  const abort = new AbortController();
+  streamStatus.session = session;
+  // Cancel from the status element ends the model's stream too.
+  const stopWatching = session.subscribe(() => {
+    if (session.state === "cancelled") abort.abort();
+  });
+  begin(label, { cancel: () => void session.cancel(), usesStatus: true });
+  let message = "";
+  try {
+    const result = await session.consume(model.run(task, abort.signal), abort.signal);
+    message = result.ok ? (session.state === "cancelled" ? "Cancelled." : mode === "direct" ? "Done." : "Suggested. Accept or reject it in the panel.") : result.error.message;
+  } finally {
+    stopWatching();
+    end(message);
+  }
+}
+
+function draftFromBrief(): void {
+  const brief = briefField.value.trim();
+  if (brief === "") return say("Write a brief first.");
+  const first = editor.doc.blocks[0];
+  void streamBlocks("Drafting…", { kind: "draft", brief }, first ? { after: first.id } : "caret", "direct");
+}
+
+// ---- Commands on the selection or the block with the caret.
+
+interface CommandTarget {
+  readonly blockId: BlockId;
+  readonly from: number;
+  readonly to: number;
+  readonly text: string;
+}
+
+/** The words the person means: the selected words in one block, else the whole block the caret is in. */
+function commandTarget(): CommandTarget | null {
+  const selection = editor.selection;
+  let blockId: BlockId | undefined;
+  let range: { from: number; to: number } | null = null;
+  if (selection.kind === "text") {
+    blockId = selection.head.blockId;
+    if (selection.anchor.blockId === blockId && selection.anchor.offset !== selection.head.offset) {
+      range = { from: Math.min(selection.anchor.offset, selection.head.offset), to: Math.max(selection.anchor.offset, selection.head.offset) };
+    }
+  } else blockId = selection.blockIds[0];
+  const block = blockId === undefined ? undefined : findBlock(editor.doc, blockId);
+  if (!block?.content) return null;
+  const full = contentText(block.content);
+  const { from, to } = range ?? { from: 0, to: full.length };
+  const text = full.slice(from, to);
+  return text.trim() === "" ? null : { blockId: block.id, from, to, text };
+}
+
+async function runCommand(command: WriterCommand): Promise<void> {
+  const target = commandTarget();
+  if (!target) return say("Put the caret in a paragraph with text, or select some words.");
+  if (command === "continue") return streamBlocks("Continuing…", { kind: "command", command, text: target.text }, { after: target.blockId }, "direct");
+  if (command === "expand") return streamBlocks("Expanding…", { kind: "command", command, text: target.text }, { after: target.blockId }, "suggested");
+  const model = chooseModel();
+  const actor = agentActor(model);
+  const started = startSuggestedReplacement(editor, target, actor);
+  if (!started.ok) return say(started.error.message);
+  const replacement = started.value;
+  const abort = new AbortController();
+  begin(command === "rewrite" ? "Rewriting…" : "Shortening…", { cancel: () => (abort.abort(), void replacement.cancel()), usesStatus: false });
+  let message = "";
+  try {
+    for await (const piece of model.run({ kind: "command", command, text: target.text }, abort.signal)) {
+      if (abort.signal.aborted) break;
+      const pushed = replacement.push(piece);
+      if (!pushed.ok) {
+        replacement.cancel();
+        message = pushed.error.message;
+        break;
+      }
+    }
+    if (abort.signal.aborted) message = "Cancelled.";
+    else if (message === "") {
+      const finished = replacement.finish();
+      if (finished.ok) {
+        await store.put(documentId, replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [] }).catch(() => undefined);
+        message = "Suggested. Accept or reject it on the card.";
+      } else message = finished.error.message;
+    }
+  } catch (error) {
+    replacement.cancel();
+    message = describe(error);
+  } finally {
+    end(message);
+  }
+}
+
+// ---- Check: a review pass over the document or the selection, applied as suggestions.
+
+/** The text blocks the check looks at: those the selection covers, else every text block. */
+function blocksToCheck(): { readonly blocks: readonly Block[]; readonly scope: "selection" | "document" } {
+  const selection = editor.selection;
+  const all = textBlocks(editor.doc);
+  if (selection.kind === "text" && selection.anchor.blockId !== selection.head.blockId) {
+    const first = all.findIndex((block) => block.id === selection.anchor.blockId);
+    const last = all.findIndex((block) => block.id === selection.head.blockId);
+    if (first !== -1 && last !== -1) return { blocks: all.slice(Math.min(first, last), Math.max(first, last) + 1), scope: "selection" };
+  }
+  if (selection.kind === "text" && selection.anchor.blockId === selection.head.blockId && selection.anchor.offset !== selection.head.offset) {
+    const only = findBlock(editor.doc, selection.head.blockId);
+    if (only?.content) return { blocks: [only], scope: "selection" };
+  }
+  return { blocks: all, scope: "document" };
+}
+
+async function runCheck(): Promise<void> {
+  const { blocks, scope } = blocksToCheck();
+  const shown = new Map<BlockId, string>(blocks.map((block) => [block.id, blockHash(block)]));
+  const checked = blocks.filter((block) => contentText(block.content!).trim() !== "");
+  if (checked.length === 0) return say("There is nothing to check yet.");
+  // Whole document: the Markdown as it is. A selection: only its text blocks, each still named by its id.
+  const markdown = scope === "document" ? toMarkdown(editor.doc, { ids: true }) : toMarkdown({ blocks }, { ids: true });
+  if (markdown.length > MAX_CHECK_MARKDOWN) return say("The document is too long to check at once. Select a part of it.");
+  const model = chooseModel();
+  const actor = agentActor(model);
+  const abort = new AbortController();
+  begin(scope === "selection" ? "Checking the selection…" : "Checking the document…", { cancel: () => abort.abort(), usesStatus: false });
+  let message = "";
+  try {
+    const answer = await collectAnswer(model.run({ kind: "check", markdown }, abort.signal), checkLimits.maxChars);
+    if (abort.signal.aborted) message = "Cancelled.";
+    else {
+      const parsed = parseCheckResult(answer);
+      if (!parsed.ok) message = parsed.error.message;
+      else {
+        const outcome = await applyCheckEdits(editor, parsed.value.edits, {
+          actor,
+          shown,
+          saveDetails: (suggestion, details) => store.put(documentId, suggestion, details),
+        });
+        for (const { suggestion, edit } of outcome.applied) kindOfSuggestion.set(suggestion, edit.kind);
+        drawKinds();
+        const skipped = outcome.skipped.length + parsed.value.dropped;
+        const count = outcome.applied.length;
+        message = `Checked the ${scope}: ${count} suggestion${count === 1 ? "" : "s"}${skipped > 0 ? `, ${skipped} skipped (the words were not found once, or the text changed)` : ""}.`;
+      }
+    }
+  } catch (error) {
+    message = describe(error);
+  } finally {
+    end(message);
+  }
+}
+
+// ---- Suggestions by kind: accept or reject every one of a kind in one step.
+
+function suggestionsOfKind(kind: CheckKind): string[] {
+  return findSuggestions(editor.doc).filter((suggestion) => kindOfSuggestion.get(suggestion.id) === kind).map((suggestion) => suggestion.id);
+}
+
+function drawKinds(): void {
+  const rows: HTMLElement[] = [];
+  for (const kind of checkKinds) {
+    const count = suggestionsOfKind(kind).length;
+    if (count === 0) continue;
+    const row = document.createElement("li");
+    row.className = "kind-row";
+    const name = document.createElement("span");
+    name.textContent = `${kindLabels[kind]} (${count})`;
+    row.append(name);
+    for (const action of ["accept", "reject"] as const) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "molat-button";
+      button.dataset.kind = kind;
+      button.dataset.action = action;
+      button.textContent = action === "accept" ? "Accept all" : "Reject all";
+      button.setAttribute("aria-label", `${action === "accept" ? "Accept" : "Reject"} all ${kindLabels[kind].toLowerCase()}`);
+      button.addEventListener("mousedown", (event) => event.preventDefault());
+      row.append(button);
+    }
+    rows.push(row);
+  }
+  kindsList.replaceChildren(...rows);
+  kindsList.parentElement!.hidden = rows.length === 0;
+}
+
+kindsList.addEventListener("click", (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>("button[data-kind]");
+  if (!button) return;
+  const ids = suggestionsOfKind(button.dataset.kind as CheckKind);
+  if (ids.length === 0) return;
+  editor.run(button.dataset.action === "accept" ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
+  element.view?.focus();
+});
+
+// ---- Buttons and keys.
+
+byId("draft").addEventListener("click", draftFromBrief);
+briefField.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !active) {
+    event.preventDefault();
+    draftFromBrief();
+  }
+});
+byId("check").addEventListener("click", () => void runCheck());
+for (const command of ["rewrite", "shorten", "expand", "continue"] as const) byId(`cmd-${command}`).addEventListener("click", () => void runCommand(command));
+
+window.molatWriter = { controller: editor, changes, isBusy: () => active !== null };
+drawKinds();
