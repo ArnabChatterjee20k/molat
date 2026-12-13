@@ -287,7 +287,8 @@ describe("bounded work on many review marks", () => {
 
   it("refuses one suggestion made of 150,000 separate spans with too_complex, never a stack overflow", () => {
     const content: Inline[] = [];
-    for (let i = 0; i < 150_000; i++) content.push(t("a", ins("s1")), t("b"));
+    // Neighbours differ in author, so each run is its own span without plain text between them.
+    for (let i = 0; i < 150_000; i++) content.push(t("a", ins("s1", i % 2 ? user : agent)));
     const state = stateOf([{ ...p("b1"), content }]); // no spread: 600,000 arguments would overflow the test itself
     for (const name of ["acceptSuggestion", "rejectSuggestion"] as const) {
       const { value, ms } = timed(() => runCommand(state, name, { suggestion: "s1" }, user));
