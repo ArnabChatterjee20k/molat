@@ -510,6 +510,9 @@ function toggleHeader(d: Draft, args: Record<string, unknown>, of: "row" | "colu
   const headerCells = line.filter((cell) => cell.block.type === "table_header");
   let plain = headerCells.filter((cell) => !otherHeaders[cell[other]]);
   if (plain.length === 0 && headerCells.length === line.length) plain = headerCells;
+  // A converted cell may be what made the other line a header (all its cells header cells): flag that line first, so it stays one.
+  const keptLines = new Set(plain.map((cell) => cell[other]).filter((i) => otherHeaders[i]));
+  for (const i of keptLines) patchAttrs(d, (other === "row" ? grid.rows[i]! : grid.columns[i]!).id, { header: true }, { header: false });
   for (const cell of plain) step(d, { type: "set_block", blockId: cell.block.id, blockType: "table_cell" });
 }
 
@@ -599,7 +602,7 @@ function repairSize(table: Block, grid: TableGrid, cellsById: ReadonlyMap<BlockI
     size += 1 + (cell && !isEmptyCell(cell) ? cell.children!.length : 0);
     if (size > MAX_REPAIRED_BLOCKS) return Infinity;
   }
-  return size;
+  return size > MAX_REPAIRED_BLOCKS ? Infinity : size;
 }
 
 /** For each column of a row, the shown cell covering it, else the nearest one to its left, else to its right. */
