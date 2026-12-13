@@ -1,12 +1,13 @@
 // Commands that insert a table and insert or delete its rows and columns. See tableGrid for what a table means.
 import { createBlockId } from "./block-id.ts";
-import { abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { blockOf, firstTextIn, placeOf } from "./doc-index.ts";
 import { ownValue } from "./json.ts";
-import type { Attrs, Block, BlockId, JsonValue, Point } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, JsonValue, Point } from "./model.ts";
+import type { Result } from "./operation.ts";
 import { caret } from "./selection.ts";
-import { isIdTaken } from "./state.ts";
-import type { Draft } from "./state.ts";
+import { finishDraft, isIdTaken, startDraft } from "./state.ts";
+import type { AppliedTransaction, Draft, EditorState } from "./state.ts";
 import { isTableCellType, MAX_TABLE_COLUMNS, tableGrid } from "./table.ts";
 import type { GridCell, TableGrid } from "./table.ts";
 
@@ -260,13 +261,13 @@ function deleteColumnCommand(d: Draft, args: Record<string, unknown>): void {
   caretAtSlot(d, target.tableId, placed.row - emptyRows.slice(0, placed.row).filter(Boolean).length, c);
 }
 
-/** Replaces a table with an empty text block and puts the caret there. */
-function removeTable(d: Draft, tableId: BlockId): void {
+/** Replaces a table with an empty text block and, unless told not to, puts the caret there. */
+function removeTable(d: Draft, tableId: BlockId, movesCaret = true): void {
   const place = placeOf(view(d), tableId)!;
   const id = idSource(d)();
   step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: { id, type: d.state.schema.defaultBlock, content: [] } });
   step(d, { type: "remove_block", blockId: tableId });
-  d.selection = caret({ blockId: id, offset: 0 });
+  if (movesCaret) d.selection = caret({ blockId: id, offset: 0 });
 }
 
 function deleteTableCommand(d: Draft, args: Record<string, unknown>): void {
@@ -329,3 +330,97 @@ export const tableCommands = {
   deleteColumn: deleteColumnCommand,
   deleteTable: deleteTableCommand,
 };
+
+// Repair. Concurrent edits can leave orphans (cells of a deleted column), overlaps (a cell inserted
+// inside a concurrently merged area) and cells past the last column. Repair only removes and moves
+// blocks that exist and sets attrs to values every replica computes alike, so replicas that repair
+// the same state at once converge. Gaps are left for a person to fill: two replicas filling one gap
+// would make two cells.
+
+function isEmptyCell(cell: Block): boolean {
+  return cell.children!.every((child) => child.content !== undefined && child.content.length === 0);
+}
+
+/** Where a hidden cell's content goes: the cell covering where it would start, or the row's last shown cell. */
+function cellTaking(grid: TableGrid, row: number, column: number): GridCell | null {
+  for (let c = Math.min(column, grid.columnCount - 1); c >= 0; c--) {
+    const cell = grid.cellAt(row, c);
+    if (cell) return cell;
+  }
+  for (let c = column + 1; c < grid.columnCount; c++) {
+    const cell = grid.cellAt(row, c);
+    if (cell) return cell;
+  }
+  return null;
+}
+
+function repairTable(d: Draft, tableId: BlockId): void {
+  const first = gridOf(d, tableId);
+  if (first.isAnchored && !first.problems.some((problem) => problem.kind !== "gap")) return;
+  const grid = first.columnCount > 0 && !first.isAnchored ? anchoredGrid(d, tableId) : first;
+  const rowOf = new Map<BlockId, number>();
+  grid.rows.forEach((row, r) => {
+    for (const child of row.children!) rowOf.set(child.id, r);
+  });
+  const columnOf = new Map<BlockId, number>();
+  grid.columns.forEach((column, c) => {
+    if (!columnOf.has(column.id)) columnOf.set(column.id, c);
+  });
+  for (const problem of grid.problems) {
+    if (problem.kind === "gap") continue;
+    const cell = block(d, problem.cellId);
+    // A deleted column takes its cells with it, as a deleted block takes its children.
+    if (problem.kind !== "orphan" && !isEmptyCell(cell)) {
+      const anchor = ownValue(cell.attrs, "column");
+      const column = problem.kind === "outside" ? grid.columnCount - 1 : typeof anchor === "string" ? (columnOf.get(anchor) ?? 0) : 0;
+      const target = cellTaking(grid, rowOf.get(cell.id)!, column);
+      if (target) {
+        const at = block(d, target.block.id).children!.length;
+        cell.children!.forEach((child, i) => step(d, { type: "move_block", blockId: child.id, parentId: target.block.id, index: at + i }));
+      }
+    }
+    step(d, { type: "remove_block", blockId: cell.id });
+  }
+  // Rows left without cells go; cells spanning across them get shorter.
+  const emptyRows = grid.rows.map((row) => block(d, row.id).children!.length === 0);
+  if (emptyRows.every(Boolean) || grid.columnCount === 0) return removeTable(d, tableId, false);
+  for (const cell of grid.cells) {
+    let lost = 0;
+    for (let r = cell.row + 1; r < cell.row + cell.rowspan; r++) if (emptyRows[r]) lost++;
+    if (lost > 0) patchAttrs(d, cell.block.id, { rowspan: cell.rowspan - lost }, spanDefaults);
+  }
+  grid.rows.forEach((row, r) => {
+    if (emptyRows[r]) step(d, { type: "remove_block", blockId: row.id });
+  });
+}
+
+const repairActor: Actor = { kind: "system", id: "table-repair" };
+
+/**
+ * Repairs every table in the doc that has orphans, overlaps or cells past the last column, and
+ * anchors tables written without columns. Run it after remote transactions: the result is not
+ * added to undo history. Content of a cell inside a merged area moves into the merged cell; cells
+ * of a deleted column are removed; gaps are left as they are. Repairing a repaired doc changes nothing.
+ */
+export function repairTables(state: EditorState, actor: Actor = repairActor): Result<AppliedTransaction> {
+  const d = startDraft(state, actor);
+  const tables: BlockId[] = [];
+  const stack = [...state.doc.blocks];
+  while (stack.length) {
+    const next = stack.pop()!;
+    if (next.type === "table") tables.push(next.id);
+    if (next.children) stack.push(...next.children);
+  }
+  try {
+    for (const id of tables) {
+      const table = blockOf(view(d), id);
+      if (!table || table.type !== "table") continue;
+      const grid = tableGrid(table);
+      if (grid.ok) repairTable(d, id);
+    }
+  } catch (error) {
+    if (error instanceof Abort) return { ok: false, error: error.error };
+    throw error;
+  }
+  return finishDraft(d, { transaction: { actor, addToHistory: false } });
+}

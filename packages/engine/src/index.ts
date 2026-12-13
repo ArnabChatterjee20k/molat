@@ -43,6 +43,6 @@ export { attrLimits, findAttrsProblem, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_NE
 export type { AttrsProblem } from "./json.ts";
 export { MAX_BLOCK_DEPTH } from "./doc-index.ts";
 // Tables.
-export { isTableCellType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
+export { isTableCellType, isTableStructureType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
 export type { GridCell, TableGrid, TableProblem } from "./table.ts";
-export { MAX_INSERTED_TABLE_CELLS } from "./table-commands.ts";
+export { MAX_INSERTED_TABLE_CELLS, repairTables } from "./table-commands.ts";
