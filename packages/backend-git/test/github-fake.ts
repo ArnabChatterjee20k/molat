@@ -33,6 +33,8 @@ export interface FakeGitHub {
   /** Makes a commit by someone else, as an outside edit does. */
   commitFile(path: string, content: string | Uint8Array, message?: string): string;
   /** Answers the matching requests with this instead of the normal answer, until `answer` returns undefined or it is cleared. */
+  /** When true, the next write sees the branch move (a commit to another file) and is answered 409 though its file is unchanged. */
+  movesBranchDuringNextWrite: boolean;
   override: ((request: FakeRequest) => Response | Promise<Response> | undefined) | undefined;
 }
 
@@ -104,6 +106,11 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
         const body = request.body ?? {};
         if (body.branch !== branch) return jsonResponse(404, { message: "Branch not found" });
         const current = files.get(filePath);
+        if (fake.movesBranchDuringNextWrite) {
+          fake.movesBranchDuringNextWrite = false;
+          commit("elsewhere.md", new TextEncoder().encode(`moved ${counter}\n`), "Move the branch", "Outside Editor", "outside@example.invalid");
+          return jsonResponse(409, { message: `${filePath} does not match ${String(body.sha)}` });
+        }
         const given = body.sha;
         if (current !== undefined && given === undefined) return jsonResponse(422, { message: 'Invalid request.\n\n"sha" wasn\'t supplied.' });
         if (current !== undefined && given !== blobId(current)) return jsonResponse(409, { message: `${filePath} does not match ${String(given)}` });
@@ -147,6 +154,7 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
     files,
     commits,
     override: undefined,
+    movesBranchDuringNextWrite: false,
     commitFile(path, content, message = `Edit ${path}`) {
       return commit(path, typeof content === "string" ? new TextEncoder().encode(content) : content, message, "Outside Editor", "outside@example.invalid");
     },
