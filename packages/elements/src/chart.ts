@@ -20,6 +20,9 @@ th, td { padding: 4px 10px; border-bottom: 1px solid var(--molat-chart-border, r
 td.number { text-align: end; }
 `;
 
+// On the server there is no HTMLElement; the class still loads and nothing registers.
+const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
+
 let chartCount = 0;
 
 /**
@@ -28,7 +31,7 @@ let chartCount = 0;
  * "Show data" table. Data or a spec that can't be drawn shows a plain message instead. Set the
  * `theme` attribute to "light" or "dark" to override the page's colour scheme.
  */
-export class MolatChart extends HTMLElement {
+export class MolatChart extends ElementBase {
   static observedAttributes = ["theme"];
   readonly #chart: HTMLElement;
   readonly #data: HTMLElement;

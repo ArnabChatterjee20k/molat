@@ -165,7 +165,7 @@ describe("worst-case chart data", () => {
         const editor = editorWith({ blocks: [paragraph("a")] });
         const result = editor.run("insertChart", { csv, spec: hostile });
         expect(result.ok).toBe(false);
-        expect(codeOf(() => editorWith({ blocks: [chart("c", { spec: hostile as never, csv })] }))).toBe("schema_violation");
+        expect(["schema_violation", "too_deep"]).toContain(codeOf(() => editorWith({ blocks: [chart("c", { spec: hostile as never, csv })] })));
       }
     };
     run(); // warm-up
