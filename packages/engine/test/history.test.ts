@@ -478,6 +478,31 @@ describe("undo per actor", () => {
       expect(undoAll(state, path)).toEqual(["<p>xaZbcy</p>", "<p>xZy</p>"]);
     });
 
+    it.each(["auto", "mapped"] as const)("removes the user's letter deleted next to the agent's text and put back after the agent undid and redid it (%s)", (path) => {
+      // The user types "abc", the agent writes "Z" inside it, the user deletes "b" next to "Z", and
+      // the agent undoes and redoes "Z". Undoing the deletion puts "b" back after "Z", inside the typing.
+      let state = edit(stateOf("<p>xy</p>"), ann, { type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "abc" }] }, 0);
+      state = edit(state, agent, { type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Z" }] }, 1000);
+      state = edit(state, ann, { type: "remove_inline", blockId: "b1", offset: 3, length: 1 }, 5000);
+      state = must(undo(state, agent, { time: 6000 })).state;
+      state = must(redo(state, agent, { time: 7000 })).state;
+      expect(render(state.doc)).toBe("<p>xaZcy</p>");
+      expect(undoAll(state, path)).toEqual(["<p>xaZbcy</p>", "<p>xZy</p>"]);
+    });
+
+    it.each(["auto", "mapped"] as const)("keeps the user's text typed at the start of a block the agent split again by redo (%s)", (path) => {
+      // The agent writes "Z" and splits the paragraph before it, undoes and redoes that, and the
+      // user types "X" at the start of the new block. The agent's undo takes only its own text.
+      let state = must(applyTransaction(stateOf("<p>abcd</p>"), { ops: [{ type: "insert_inline", blockId: "b1", offset: 2, inlines: [{ text: "Z" }] }, { type: "split_block", blockId: "b1", offset: 2, newBlockId: "s" }], actor: agent }, { time: 0 })).state;
+      state = must(undo(state, agent, { time: 1000 })).state;
+      state = must(redo(state, agent, { time: 2000 })).state;
+      expect(render(state.doc)).toBe("<p>ab</p><p>Zcd</p>");
+      state = edit(state, ann, { type: "insert_inline", blockId: "s", offset: 0, inlines: [{ text: "X" }] }, 3000);
+      state = must(replay(state, agent, "undo", { time: 4000 }, path)).state;
+      expect(render(state.doc)).toBe("<p>abXcd</p>");
+      expect(undoAll(state, path)).toEqual(["<p>abcd</p>"]);
+    });
+
     it.each(["auto", "mapped"] as const)("keeps the redone text that lands where the user deleted across the start of their typing (%s)", (path) => {
       // The agent writes "Z" just before the user's typing, undoes it, the user deletes "xa" across
       // that point, and the agent redoes "Z". Undoing the deletion puts "xa" back before "Z".

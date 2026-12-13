@@ -203,6 +203,20 @@ describe("undo per actor (property)", () => {
     [0, 74], // agent text lost
     [-1013502031, 7], // undo_conflict
   ])("seed %i, %i steps, the agent undoes and redoes (#255)", (seed, steps) => checkUndoPerActor(seed, steps, "wide", "replays"));
+  it.each([
+    [57, 40], // agent text lost
+    [102, 40],
+    [192, 40],
+    [315, 40],
+    [771, 20], // undo_conflict
+    [343, 40], // undo_conflict
+    [1687, 20],
+    [1884, 20],
+    [-1995971439, 12], // user text left behind: a letter deleted next to the agent's text
+    [998022668, 14], // undo_conflict
+    [-1906948128, 18], // user text left behind after redone block splits
+    [1618573278, 19],
+  ])("seed %i, %i steps, the agent undoes and redoes after the user edited around its text (#512)", (seed, steps) => checkUndoPerActor(seed, steps));
 });
 
 describe("history performance", () => {
@@ -324,78 +338,27 @@ function checkDirectPathMatchesMapped(seed: number, steps: number): void {
   }
 }
 
-// TEMPORARY (#512 diagnosis, removed before review): sweeps seeds under each fix switch and logs
-// the failures with a trace of the smallest one, so CI shows what still fails.
+// TEMPORARY (#512 diagnosis, removed before review): a wide sweep of the final change.
 describe("diagnose #512", () => {
-  it("sweeps", async () => {
-    const { rebaseExperiment } = await import("../src/rebase.ts");
-    const off = { emptyJoin: false, neverJoin: false, mirrorWaitingSplit: false, mirrorSplitMoves: false } as const;
-    const variants: Record<string, typeof rebaseExperiment> = {
-      main: { ...off },
-      emptyJoin: { ...off, emptyJoin: true },
-      neverJoin: { ...off, neverJoin: true },
-      "emptyJoin+precise": { ...off, emptyJoin: true, mirrorWaitingSplit: "precise" },
-      "neverJoin+precise": { ...off, neverJoin: true, mirrorWaitingSplit: "precise" },
-      "neverJoin+precise+splitMoves": { ...off, neverJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: true },
-      "emptyJoin+precise+splitMoves": { ...off, emptyJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: true },
-      "neverJoin+splitMoves": { ...off, neverJoin: true, mirrorSplitMoves: true },
-    };
-    const saved = { ...rebaseExperiment };
-    const firstLine = (error: unknown) => String(error instanceof Error ? error.message : error).split("\n")[0]!.slice(0, 160);
-    const issueSeeds = [[57, 40], [102, 40], [192, 40], [315, 40], [771, 20], [343, 40], [1374, 20], [1687, 20], [1884, 20], [2280, 20]] as const;
-    const pinned: [number, number, UserEdits, AgentEdits][] = [[948864401, 25, "narrow", "inserts"], [-1358018245, 12, "wide", "inserts"], [565026580, 21, "wide", "inserts"], [2130617626, 27, "wide", "inserts"], [-1447817203, 30, "wide", "inserts"], [-967591333, 57, "wide", "inserts"], [0, 74, "wide", "replays"], [-1013502031, 7, "wide", "replays"]];
-    try {
-      for (const [name, flags] of Object.entries(variants)) {
-        Object.assign(rebaseExperiment, flags);
-        const lines: string[] = [];
-        const fails = (run: () => void) => {
-          try {
-            run();
-            return null;
-          } catch (error) {
-            return firstLine(error);
-          }
-        };
-        lines.push(`issue seeds: ${issueSeeds.map(([seed, steps]) => `${seed}:${fails(() => checkUndoPerActor(seed, steps)) ? "FAIL" : "ok"}`).join(" ")}`);
-        lines.push(`pinned: ${pinned.map(([seed, steps, u, a]) => `${seed}:${fails(() => checkUndoPerActor(seed, steps, u, a)) ?? "ok"}`).join(" ")}`);
-        const directFails: string[] = [];
-        for (let i = 0; i < 2000; i++) {
-          const seed = Math.imul(i + 1, 2654435761) | 0;
-          const steps = 1 + (i % 30);
-          const message = fails(() => checkDirectPathMatchesMapped(seed, steps));
-          if (message) directFails.push(`(${seed}, ${steps}) ${message}`);
-        }
-        lines.push(`direct path: ${directFails.length} of 2000 fail${directFails.slice(0, 5).map((f) => `\n    ${f}`).join("")}`);
-        const failures: { seed: number; steps: number; message: string; mapped: string | null }[] = [];
-        for (let i = 0; i < 4000; i++) {
-          const seed = Math.imul(i + 7, 2246822519) | 0;
-          const steps = 1 + (i % 80);
-          const message = fails(() => checkUndoPerActor(seed, steps));
-          if (!message) continue;
-          // The smallest prefix of the run that fails: runs with fewer steps make the same edits.
-          let least = steps;
-          for (let k = 1; k < steps; k++) {
-            if (fails(() => checkUndoPerActor(seed, k))) {
-              least = k;
-              break;
-            }
-          }
-          failures.push({ seed, steps: least, message: fails(() => checkUndoPerActor(seed, least))!, mapped: fails(() => checkUndoPerActor(seed, least, "wide", "later", undefined, "mapped")) });
-        }
-        lines.push(`property: ${failures.length} of 4000 fail`);
-        failures.sort((a, b) => a.steps - b.steps);
-        for (const f of failures.slice(0, 12)) lines.push(`    (${f.seed}, ${f.steps}) auto: ${f.message} | mapped: ${f.mapped ?? "ok"}`);
-        if (name === "neverJoin+precise+splitMoves") {
-          for (const f of failures.slice(0, 10)) {
-            const trace: string[] = [];
-            fails(() => checkUndoPerActor(f.seed, f.steps, "wide", "later", trace));
-            lines.push(`  trace (${f.seed}, ${f.steps}):${trace.map((t) => `\n      ${t}`).join("")}`);
-          }
-        }
-        console.log(`#512 variant ${name}\n  ${lines.join("\n  ")}`);
+  it("sweeps", () => {
+    const failed: string[] = [];
+    for (let i = 0; i < 20000; i++) {
+      const seed = Math.imul(i + 11, 2246822519) | 0;
+      const steps = 1 + (i % 80);
+      try {
+        checkUndoPerActor(seed, steps);
+      } catch (error) {
+        failed.push(`(${seed}, ${steps}) ${String(error instanceof Error ? error.message : error).split("\n")[0]!.slice(0, 160)}`);
       }
-    } finally {
-      Object.assign(rebaseExperiment, saved);
     }
+    let direct = 0;
+    for (let i = 0; i < 5000; i++) {
+      try {
+        checkDirectPathMatchesMapped(Math.imul(i + 5, 2654435761) | 0, 1 + (i % 30));
+      } catch {
+        direct++;
+      }
+    }
+    console.log(`#512 final: property ${failed.length} of 20000 fail, direct path ${direct} of 5000 fail${failed.slice(0, 10).map((f) => `\n    ${f}`).join("")}`);
   }, 600_000);
 });

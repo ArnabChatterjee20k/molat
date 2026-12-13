@@ -286,7 +286,9 @@ describe("commands (property)", () => {
     return { kind: "text", anchor, head: r.chance(0.6) ? anchor : point() };
   }
 
-  const checkUndoEverything = (seed: number, steps: number) => {
+  it("keep the doc valid, and undoing every step restores the start", () => {
+    fc.assert(
+      fc.property(fc.integer(), fc.integer({ min: 1, max: 30 }), (seed, steps) => {
         const r = randomFrom(seed);
         const start = createState({ doc: reviewedStartDoc() });
         let state = start;
@@ -326,45 +328,8 @@ describe("commands (property)", () => {
         // Comment commands are outside undo, so anchors may differ once one ran; otherwise the whole doc is back.
         if (commentCommandRan) expect(withoutComments(state.doc)).toEqual(withoutComments(start.doc));
         else expect(state.doc).toEqual(start.doc);
-  };
-
-  it("keep the doc valid, and undoing every step restores the start", () => {
-    fc.assert(
-      fc.property(fc.integer(), fc.integer({ min: 1, max: 30 }), checkUndoEverything),
+      }),
       { numRuns: propertyRuns() },
     );
   }, 120_000);
-
-  // TEMPORARY (#512 diagnosis, removed before review).
-  it("diagnose #512: sweeps the fix switches", async () => {
-    const { rebaseExperiment } = await import("../src/rebase.ts");
-    const saved = { ...rebaseExperiment };
-    const off = { emptyJoin: false, neverJoin: false, mirrorWaitingSplit: false, mirrorSplitMoves: false } as const;
-    const variants: Record<string, typeof rebaseExperiment> = {
-      main: { ...off },
-      emptyJoin: { ...off, emptyJoin: true },
-      neverJoin: { ...off, neverJoin: true },
-      precise: { ...off, mirrorWaitingSplit: "precise" },
-      splitMoves: { ...off, mirrorSplitMoves: true },
-      "neverJoin+precise+splitMoves": { ...off, neverJoin: true, mirrorWaitingSplit: "precise", mirrorSplitMoves: true },
-    };
-    try {
-      for (const [name, flags] of Object.entries(variants)) {
-        Object.assign(rebaseExperiment, flags);
-        const failed: string[] = [];
-        for (let i = 0; i < 3000; i++) {
-          const seed = Math.imul(i + 3, 2654435761) | 0;
-          const steps = 1 + (i % 30);
-          try {
-            checkUndoEverything(seed, steps);
-          } catch (error) {
-            failed.push(`(${seed}, ${steps}) ${String(error instanceof Error ? error.message : error).split("\n")[0]!.slice(0, 120)}`);
-          }
-        }
-        console.log(`#512 operations variant ${name}: ${failed.length} of 3000 fail${failed.slice(0, 4).map((f) => `\n    ${f}`).join("")}`);
-      }
-    } finally {
-      Object.assign(rebaseExperiment, saved);
-    }
-  }, 600_000);
 });
