@@ -1175,7 +1175,7 @@ function removeCommentCommand(d: Draft, args: Record<string, unknown>): void {
   if (!spans) return abort("thread_not_found", `No comment thread "${thread}" is anchored in the document.`, "Read the document again (findCommentThreads) and use a current thread id.", { thread });
   const opsPerBlock = new Map<BlockId, number>();
   for (const span of spans) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
-  checkReviewWork(d, opsPerBlock, "Remove the comment from part of the text at a time with removeMark on a selection (unlike removeComment, undo records that).");
+  checkReviewWork(d, opsPerBlock, "Remove the comment from part of the text at a time with removeMark { type: "comment", attrs: { thread } } on a selection (unlike removeComment, undo records that).");
   for (const span of spans) step(d, { type: "remove_mark", blockId: span.blockId, from: span.from, to: span.to, markType: COMMENT_MARK, attrs: span.mark.attrs ?? {} });
 }
 
