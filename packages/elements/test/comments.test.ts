@@ -1,0 +1,664 @@
+// @vitest-environment happy-dom
+// Comment threads: the popover, the panel, the toolbar button and Mod+Alt+M, on the real engine and the memory backend's store.
+import { createMemoryBackend } from "@molat/backend-conformance/memory";
+import type { CommentStore } from "@molat/backend";
+import { createEditor, findCommentThreads, type Doc } from "@molat/engine";
+import { afterEach, describe, expect, test } from "vitest";
+import "../src/index.ts";
+import type { MolatCommentPanel, MolatCommentPopover, MolatEditor } from "../src/index.ts";
+import { button, cleanup, mount, settle } from "./dom.ts";
+import { caret, createTestEditor, range, type TestEditor } from "./editor.ts";
+
+afterEach(async () => {
+  await cleanup();
+  document.head.querySelectorAll("style[data-molat-resolved-threads]").forEach((style) => style.remove());
+});
+
+/** Waits until `check` stops throwing; it may be async, for reads from the store. */
+async function until(check: () => Promise<void> | void, timeoutMs = 5000): Promise<void> {
+  const start = Date.now();
+  for (;;) {
+    try {
+      await check();
+      return;
+    } catch (error) {
+      if (Date.now() - start > timeoutMs) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+}
+
+const documentId = "doc-1";
+const writer = { kind: "user", id: "ana" } as const;
+
+/** One paragraph "Hello brave world" with the first thread on "brave", and "Second block" with the second thread on "Second". */
+function commentedDoc(first?: string, second?: string): Doc {
+  const on = (thread?: string) => (thread ? [{ type: "comment", attrs: { thread } }] : undefined);
+  return {
+    blocks: [
+      { id: "p1", type: "paragraph", content: [{ text: "Hello " }, { text: "brave", ...(on(first) ? { marks: on(first)! } : {}) }, { text: " world" }] },
+      { id: "p2", type: "paragraph", content: [{ text: "Second", ...(on(second) ? { marks: on(second)! } : {}) }, { text: " block" }] },
+    ],
+  };
+}
+
+function storeFor(options?: Parameters<typeof createMemoryBackend>[0], actor: { kind: "user"; id: string } = writer): CommentStore {
+  return createMemoryBackend(options).backend({ actor }).comments!;
+}
+
+async function mountComments(controller: TestEditor, store: CommentStore | null, markup = "") {
+  const root = await mount(`<molat-comment-popover></molat-comment-popover><molat-comment-panel></molat-comment-panel>${markup}`, controller);
+  const popover = root.querySelector<MolatCommentPopover>("molat-comment-popover")!;
+  const panel = root.querySelector<MolatCommentPanel>("molat-comment-panel")!;
+  if (store) {
+    popover.store = panel.store = store;
+    popover.documentId = panel.documentId = documentId;
+  }
+  await settle();
+  return { root, popover, panel };
+}
+
+const content = () => document.querySelector<HTMLElement>(".molat-comment-popover-content")!;
+const composeForm = () => content().querySelector<HTMLFormElement>("form[data-compose]")!;
+const submitForm = (form: Element) => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+const replyInput = () => content().querySelector<HTMLTextAreaElement>(".molat-comment-thread textarea")!;
+const replyForm = () => replyInput().closest("form")!;
+const visibleError = (scope: Element) => [...scope.querySelectorAll<HTMLElement>(".molat-comment-error")].find((error) => !error.hidden);
+const items = (panel: Element, list: "open" | "resolved") => [...panel.querySelectorAll<HTMLElement>(`ol[data-${list}] > li button`)];
+const escape = (root: Element) =>
+  (root.querySelector("ui-popover") as HTMLElement & { api: { setOpen(open: boolean, options: { reason: string }): boolean } }).api.setOpen(false, { reason: "escape-key" });
+
+/** A thread started on "brave" through the store, and an editor whose text carries it. */
+async function threadOnBrave(store: CommentStore, body = "Is this the right word?") {
+  const thread = await store.create(documentId, { quote: "brave", blockId: "p1" }, body);
+  const controller = createTestEditor({ doc: commentedDoc(thread.id), selection: caret("p1", 0) });
+  return { thread, controller };
+}
+
+describe("starting a thread", () => {
+  test("Comment on selected words creates the thread from the quoted words, then puts its mark on them", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+
+    expect(popover.compose()).toBe(true);
+    await settle();
+    expect(popover.isComposing).toBe(true);
+    composeForm().querySelector("textarea")!.value = "Is this the right word?";
+    submitForm(composeForm());
+
+    await until(() => expect(findCommentThreads(controller.doc)).toHaveLength(1));
+    const [thread] = await store.list(documentId);
+    expect(thread!.anchor).toEqual({ quote: "brave", blockId: "p1" });
+    expect(thread!.comments.map((comment) => comment.body)).toEqual(["Is this the right word?"]);
+    expect(findCommentThreads(controller.doc)[0]).toEqual({ thread: thread!.id, ranges: [{ blockId: "p1", from: 6, to: 11 }] });
+    expect(controller.runs.at(-1)).toEqual({ command: "addComment", args: { thread: thread!.id } });
+    expect(popover.isOpen).toBe(false);
+    // The person is back in the text, with the same words selected.
+    expect(controller.focusCount).toBe(1);
+    expect(controller.selection).toEqual(range("p1", 6, 11));
+  });
+
+  test("an empty comment is refused before anything is stored", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    composeForm().querySelector("textarea")!.value = "   ";
+    submitForm(composeForm());
+    await settle();
+    expect(visibleError(composeForm())?.textContent).toBe("Write a comment first.");
+    expect(await store.list(documentId)).toEqual([]);
+    expect(controller.runs).toEqual([]);
+  });
+
+  test("a caret has nothing to comment on: no form opens", async () => {
+    const controller = createTestEditor({ doc: commentedDoc(), selection: caret("p1", 8) });
+    const { popover } = await mountComments(controller, storeFor());
+    expect(popover.compose()).toBe(false);
+    expect(popover.start()).toBe(false);
+    await settle();
+    expect(popover.isOpen).toBe(false);
+  });
+
+  test("without a store there is nothing to start", async () => {
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, null);
+    expect(popover.isAvailable).toBe(false);
+    expect(popover.compose()).toBe(false);
+    expect(popover.start()).toBe(false);
+  });
+
+  test("the thread's mark is not an undo step: undo never takes a comment off the words", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    composeForm().querySelector("textarea")!.value = "Why?";
+    submitForm(composeForm());
+    await until(() => expect(findCommentThreads(controller.doc)).toHaveLength(1));
+    expect(controller.can("undo")).toBe(false);
+  });
+});
+
+describe("a thread popover", () => {
+  test("opens beside commented words when the caret is in them, showing who said what and when", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const { popover } = await mountComments(controller, store);
+
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    const comment = content().querySelector(".molat-comment")!;
+    expect(comment.querySelector(".molat-comment-author")!.textContent).toBe("ana");
+    expect(comment.querySelector(".molat-comment-body")!.textContent).toBe("Is this the right word?");
+    expect(comment.querySelector("time")!.getAttribute("datetime")).toBe(new Date(thread.comments[0]!.createdAt).toISOString());
+    // The text keeps the focus: opening on the caret never takes it.
+    expect(content().getAttribute("initial-focus")).toBe("none");
+  });
+
+  test("shows a comment's text as text, never as markup", async () => {
+    const store = storeFor();
+    const { controller } = await threadOnBrave(store, '<img src=x onerror="alert(1)"><b>bold</b>');
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    const body = content().querySelector(".molat-comment-body")!;
+    expect(body.textContent).toBe('<img src=x onerror="alert(1)"><b>bold</b>');
+    expect(body.children).toHaveLength(0);
+  });
+
+  test("a reply is added to the thread and the box is emptied", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+
+    replyInput().value = "Yes, keep it.";
+    submitForm(replyForm());
+    await until(() => expect(content().querySelectorAll(".molat-comment")).toHaveLength(2));
+    expect(replyInput().value).toBe("");
+    expect(content().querySelectorAll(".molat-comment-body")[1]!.textContent).toBe("Yes, keep it.");
+    expect((await store.get(thread.id))!.comments.map((comment) => comment.body)).toEqual(["Is this the right word?", "Yes, keep it."]);
+  });
+
+  test("Mod+Enter in the reply box sends it", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    replyInput().value = "Sent with the keyboard";
+    replyInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await until(async () => expect((await store.get(thread.id))!.comments).toHaveLength(1 + 1));
+  });
+
+  test("Resolve marks the thread resolved, styles its words as resolved and returns to the text", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+
+    content().querySelector<HTMLButtonElement>('button[data-action="resolve"]')!.click();
+    await until(() => expect(popover.isOpen).toBe(false));
+    expect((await store.get(thread.id))!.isResolved).toBe(true);
+    // The mark stays; the words lose their highlight.
+    expect(findCommentThreads(controller.doc)).toHaveLength(1);
+    expect(document.head.querySelector("style[data-molat-resolved-threads]")!.textContent).toContain(`[data-comment-thread="${thread.id}"]`);
+    expect(controller.focusCount).toBe(1);
+  });
+
+  test("a resolved thread can be reopened from its popover", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    await store.resolve(thread.id, true);
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    const resolve = content().querySelector<HTMLButtonElement>('button[data-action="resolve"]')!;
+    expect(resolve.textContent).toBe("Reopen");
+    resolve.click();
+    await until(async () => expect((await store.get(thread.id))!.isResolved).toBe(false));
+    expect(document.head.querySelector("style[data-molat-resolved-threads]")).toBeNull();
+  });
+
+  test("a mark whose thread the store doesn't have shows nothing, and is not an error", async () => {
+    const controller = createTestEditor({ doc: commentedDoc("ghost-thread"), selection: caret("p1", 0) });
+    const { popover, panel } = await mountComments(controller, storeFor());
+    controller.select(caret("p1", 8));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await settle();
+    expect(popover.isOpen).toBe(false);
+    expect(panel.querySelector(".molat-comment-error:not([hidden])")).toBeNull();
+    expect(items(panel, "open")).toEqual([]);
+    expect(panel.querySelector<HTMLElement>(".molat-comment-empty")!.hidden).toBe(false);
+  });
+
+  test("a thread of another document shows nothing either", async () => {
+    const store = storeFor();
+    const elsewhere = await store.create("other-doc", { quote: "brave", blockId: "p1" }, "Not for this document");
+    const controller = createTestEditor({ doc: commentedDoc(elsewhere.id), selection: caret("p1", 0) });
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(popover.isOpen).toBe(false);
+  });
+
+  test("typing inside commented words doesn't open it, and a caret in other words closes it", async () => {
+    const store = storeFor();
+    const { controller } = await threadOnBrave(store);
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 2));
+    controller.apply({
+      ops: [{ type: "insert_inline", blockId: "p1", offset: 8, inlines: [{ text: "x" }] }],
+      actor: controller.actor,
+      selectionAfter: caret("p1", 9),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(popover.isOpen).toBe(false);
+
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    controller.select(caret("p1", 1));
+    await until(() => expect(popover.isOpen).toBe(false));
+  });
+
+  test("after Escape it stays closed until the caret leaves the thread's words, and a click in them asks again", async () => {
+    const store = storeFor();
+    const { controller } = await threadOnBrave(store);
+    const { root, popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    escape(root);
+    await settle();
+    expect(popover.isOpen).toBe(false);
+    expect(controller.focusCount).toBe(1);
+
+    controller.select(caret("p1", 9));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(popover.isOpen).toBe(false);
+
+    controller.select(caret("p1", 0));
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+  });
+
+  test("opened by the keyboard it skips its entrance animation; opened by a click it grows in", async () => {
+    const store = storeFor();
+    const { controller } = await threadOnBrave(store);
+    const { popover } = await mountComments(controller, store);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    expect(content().hasAttribute("data-molat-instant")).toBe(true);
+
+    controller.select(caret("p1", 0));
+    await until(() => expect(popover.isOpen).toBe(false));
+    document.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    expect(content().hasAttribute("data-molat-instant")).toBe(false);
+  });
+
+  test("two threads on the same words are both shown", async () => {
+    const store = storeFor();
+    const first = await store.create(documentId, { quote: "brave", blockId: "p1" }, "First thread");
+    const second = await store.create(documentId, { quote: "brave", blockId: "p1" }, "Second thread");
+    const marks = [
+      { type: "comment", attrs: { thread: first.id } },
+      { type: "comment", attrs: { thread: second.id } },
+    ];
+    const controller = createTestEditor({ doc: { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "brave", marks }] }] }, selection: caret("p1", 0) });
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 2));
+    await until(() => expect(popover.isOpen).toBe(true));
+    const bodies = [...content().querySelectorAll(".molat-comment-body")].map((body) => body.textContent);
+    expect(bodies.sort()).toEqual(["First thread", "Second thread"]);
+  });
+});
+
+describe("store errors", () => {
+  test("a comment the store refuses shows why, inline, and keeps what was typed and the words unmarked", async () => {
+    const store = storeFor({ accessFor: () => "read" });
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    const input = composeForm().querySelector("textarea")!;
+    input.value = "A careful note";
+    submitForm(composeForm());
+    await until(() => expect(visibleError(composeForm())).toBeDefined());
+    expect(visibleError(composeForm())!.textContent).toBe("You don't have permission to comment on this document.");
+    expect(input.value).toBe("A careful note");
+    expect(popover.isOpen).toBe(true);
+    expect(findCommentThreads(controller.doc)).toEqual([]);
+    expect(controller.runs).toEqual([]);
+  });
+
+  test("a comment over the store's limit says it is too long, and keeps the text", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    const input = composeForm().querySelector("textarea")!;
+    input.value = "x".repeat(10_001);
+    submitForm(composeForm());
+    await until(() => expect(visibleError(composeForm())).toBeDefined());
+    expect(visibleError(composeForm())!.textContent).toBe("That's too long to post. Shorten it and try again.");
+    expect(input.value).toHaveLength(10_001);
+    expect(await store.list(documentId)).toEqual([]);
+  });
+
+  test("a reply the store refuses keeps the typed reply in its box", async () => {
+    const memory = createMemoryBackend({ accessFor: (actor) => (actor.id === "reader" ? "read" : "edit") });
+    const { thread, controller } = await threadOnBrave(memory.backend({ actor: writer }).comments!);
+    const reader = memory.backend({ actor: { kind: "user", id: "reader" } }).comments!;
+    const { popover } = await mountComments(controller, reader);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+
+    replyInput().value = "I can only read";
+    submitForm(replyForm());
+    await until(() => expect(visibleError(content())).toBeDefined());
+    expect(visibleError(content())!.textContent).toBe("You don't have permission to comment on this document.");
+    expect(replyInput().value).toBe("I can only read");
+    expect((await reader.get(thread.id))!.comments).toHaveLength(1);
+  });
+
+  test("a reply over the limit keeps the text, and a shorter one then goes through", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const { popover } = await mountComments(controller, store);
+    controller.select(caret("p1", 8));
+    await until(() => expect(popover.isOpen).toBe(true));
+    replyInput().value = "y".repeat(10_001);
+    submitForm(replyForm());
+    await until(() => expect(visibleError(content())).toBeDefined());
+    expect(visibleError(content())!.textContent).toContain("too long");
+    expect(replyInput().value).toHaveLength(10_001);
+
+    replyInput().value = "Short enough";
+    replyInput().dispatchEvent(new Event("input", { bubbles: true }));
+    expect(visibleError(content())).toBeUndefined();
+    submitForm(replyForm());
+    await until(async () => expect((await store.get(thread.id))!.comments).toHaveLength(2));
+  });
+
+  test("when the words can't be marked after the thread is stored, a second try marks them without a second thread", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    const input = composeForm().querySelector("textarea")!;
+    input.value = "Keep this";
+    controller.refused.add("addComment");
+    submitForm(composeForm());
+    await until(() => expect(visibleError(composeForm())).toBeDefined());
+    expect(visibleError(composeForm())!.textContent).toContain("listed in the comments panel");
+    expect(input.value).toBe("Keep this");
+    expect(await store.list(documentId)).toHaveLength(1);
+
+    controller.refused.delete("addComment");
+    submitForm(composeForm());
+    await until(() => expect(findCommentThreads(controller.doc)).toHaveLength(1));
+    expect(await store.list(documentId)).toHaveLength(1);
+  });
+});
+
+describe("the panel", () => {
+  test("lists open threads in the order of their words, then detached ones, and resolved ones in a collapsible section", async () => {
+    const store = storeFor();
+    const second = await store.create(documentId, { quote: "Second", blockId: "p2" }, "About the second block");
+    const first = await store.create(documentId, { quote: "brave", blockId: "p1" }, "About brave");
+    const gone = await store.create(documentId, { quote: "deleted words", blockId: "p2" }, "Text was removed");
+    const done = await store.create(documentId, { quote: "world", blockId: "p1" }, "Settled");
+    await store.reply(first.id, "A reply");
+    await store.resolve(done.id, true);
+    const controller = createTestEditor({ doc: commentedDoc(first.id, second.id), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, store);
+    await until(() => expect(items(panel, "open")).toHaveLength(3));
+
+    expect(items(panel, "open").map((item) => item.dataset["thread"])).toEqual([first.id, second.id, gone.id]);
+    const brave = items(panel, "open")[0]!;
+    expect(brave.querySelector(".molat-comment-quote")!.textContent).toBe("brave");
+    expect(brave.querySelector(".molat-comment-excerpt")!.textContent).toBe("About brave");
+    expect(brave.querySelector(".molat-comment-replies")!.textContent).toBe("1 reply");
+    expect(brave.hasAttribute("data-detached")).toBe(false);
+
+    const detached = items(panel, "open")[2]!;
+    expect(detached.hasAttribute("data-detached")).toBe(true);
+    expect(detached.querySelector(".molat-comment-quote")!.textContent).toBe("deleted words");
+    expect(detached.textContent).toContain("The text was removed");
+
+    expect(panel.querySelector<HTMLElement>("details")!.hidden).toBe(false);
+    expect(panel.querySelector("[data-count]")!.textContent).toBe("1");
+    expect(items(panel, "resolved").map((item) => item.dataset["thread"])).toEqual([done.id]);
+  });
+
+  test("shows a comment's text as text", async () => {
+    const store = storeFor({}, { kind: "user", id: "<b>ana</b>" });
+    const thread = await store.create(documentId, { quote: "<i>q</i>", blockId: "p1" }, "<u>body</u>");
+    const controller = createTestEditor({ doc: commentedDoc(thread.id), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, store);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(panel.querySelector("u, i, b")).toBeNull();
+    expect(items(panel, "open")[0]!.textContent).toContain("<u>body</u>");
+    expect(items(panel, "open")[0]!.textContent).toContain("<b>ana</b>");
+  });
+
+  test("names an agent's comment as an agent's", async () => {
+    const agent = createMemoryBackend().backend({ actor: { kind: "agent", id: "claude" } }).comments!;
+    const thread = await agent.create(documentId, { quote: "brave", blockId: "p1" }, "From an agent");
+    const controller = createTestEditor({ doc: commentedDoc(thread.id), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, agent);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(items(panel, "open")[0]!.querySelector(".molat-comment-meta .molat-comment-author")!.textContent).toBe("claude (agent)");
+  });
+
+  test("choosing a thread selects its words in the text", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const { panel } = await mountComments(controller, store);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    items(panel, "open")[0]!.click();
+    expect(controller.selection).toEqual(range("p1", 6, 11));
+    expect(controller.focusCount).toBe(1);
+    expect(items(panel, "open")[0]!.dataset["thread"]).toBe(thread.id);
+  });
+
+  test("choosing a detached thread selects the words it quoted, where they still are in its block", async () => {
+    const store = storeFor();
+    const detached = await store.create(documentId, { quote: "Second", blockId: "p2" }, "Where did it go?");
+    const controller = createTestEditor({ doc: commentedDoc(), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, store);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(items(panel, "open")[0]!.dataset["thread"]).toBe(detached.id);
+    items(panel, "open")[0]!.click();
+    expect(controller.selection).toEqual(range("p2", 0, 6));
+  });
+
+  test("a thread whose mark is removed from the text moves to detached", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    const { panel } = await mountComments(controller, store);
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+    expect(items(panel, "open")[0]!.hasAttribute("data-detached")).toBe(false);
+
+    controller.apply({ ops: [{ type: "remove_mark", blockId: "p1", from: 6, to: 11, markType: "comment", attrs: { thread: thread.id } }], actor: controller.actor });
+    await until(() => expect(items(panel, "open")[0]!.hasAttribute("data-detached")).toBe(true));
+  });
+
+  test("a thread a peer started appears once its mark arrives in the document", async () => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, store);
+    expect(items(panel, "open")).toEqual([]);
+    const peers = await store.create(documentId, { quote: "brave", blockId: "p1" }, "From a peer");
+    controller.select(range("p1", 6, 11));
+    controller.run("addComment", { thread: peers.id });
+    await until(() => expect(items(panel, "open")).toHaveLength(1));
+  });
+
+  test("a failed read says so and lists nothing", async () => {
+    const store = storeFor({ accessFor: () => "none" });
+    const controller = createTestEditor({ doc: commentedDoc(), selection: caret("p1", 0) });
+    const { panel } = await mountComments(controller, store);
+    await until(() => expect(panel.querySelector<HTMLElement>("[data-status]")!.hidden).toBe(false));
+    expect(panel.querySelector("[data-status]")!.textContent).toBe("You don't have permission to comment on this document.");
+    expect(items(panel, "open")).toEqual([]);
+  });
+});
+
+describe("the Comment button", () => {
+  test("appears once comments are set up, is enabled over selected words, and starts a thread", async () => {
+    const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    const { root, popover } = await mountComments(controller, null, `<molat-toolbar></molat-toolbar>`);
+    const toolbar = root.querySelector("molat-toolbar")!;
+    const controls = () => [...toolbar.querySelectorAll<HTMLElement>("[data-comment-control]")];
+    expect(controls().length).toBeGreaterThan(0);
+    expect(controls().every((control) => control.hidden)).toBe(true);
+
+    popover.store = storeFor();
+    popover.documentId = documentId;
+    await settle();
+    expect(controls().every((control) => !control.hidden)).toBe(true);
+    const wrapper = toolbar.querySelector('ui-toolbar-button[data-action="comment"]')!;
+    expect(wrapper.hasAttribute("disabled")).toBe(false);
+    expect(button(toolbar, "Comment").getAttribute("aria-keyshortcuts")).toBe("Control+Alt+M");
+
+    button(toolbar, "Comment").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await settle();
+    expect(popover.isComposing).toBe(true);
+  });
+
+  test("is disabled with the caret outside any selection", async () => {
+    const controller = createTestEditor({ doc: commentedDoc(), selection: caret("p1", 3) });
+    const { root } = await mountComments(controller, storeFor(), `<molat-toolbar></molat-toolbar>`);
+    expect(root.querySelector('ui-toolbar-button[data-action="comment"]')!.hasAttribute("disabled")).toBe(true);
+  });
+
+  test("the bubble menu offers it too, and steps aside while the comment is written", async () => {
+    const controller = createTestEditor({ doc: commentedDoc(), selection: caret("p1", 3) });
+    const { popover } = await mountComments(controller, storeFor(), `<molat-bubble-menu></molat-bubble-menu>`);
+    controller.select(range("p1", 6, 11));
+    await settle();
+    const bubble = document.querySelector<HTMLElement>(".molat-bubble-menu-content")!;
+    expect(bubble.querySelector('ui-toolbar-button[data-action="comment"]')).not.toBeNull();
+    button(bubble, "Comment").dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+    await settle();
+    expect(popover.isComposing).toBe(true);
+    const bubblePopover = document.querySelector("molat-bubble-menu ui-popover") as HTMLElement & { open: boolean };
+    expect(bubblePopover.open).toBe(false);
+  });
+});
+
+describe("keyboard only", () => {
+  function commentEditor() {
+    const editor = createEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
+    // happy-dom lays nothing out; the popover needs a box to open beside.
+    return Object.assign(editor, { rectOf: () => ({ x: 10, y: 10, width: 40, height: 16 }) });
+  }
+
+  const modAltM = () => new KeyboardEvent("keydown", { key: "m", code: "KeyM", ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
+
+  test("Mod+Alt+M, type, Mod+Enter; then Tab from the caret into the thread, and Escape back to the text", async () => {
+    const store = storeFor();
+    const root = document.createElement("div");
+    root.innerHTML = `<molat-editor></molat-editor><molat-comment-popover></molat-comment-popover>`;
+    document.body.append(root);
+    const editor = commentEditor();
+    const element = root.querySelector<MolatEditor>("molat-editor")!;
+    const popover = root.querySelector<MolatCommentPopover>("molat-comment-popover")!;
+    element.controller = popover.controller = editor;
+    popover.store = store;
+    popover.documentId = documentId;
+    await settle();
+    const surface = element.view!.dom;
+    surface.focus();
+
+    // Mod+Alt+M over the selected words opens the form, without animation, asking for focus in the box.
+    const press = modAltM();
+    surface.dispatchEvent(press);
+    await settle();
+    expect(press.defaultPrevented).toBe(true);
+    expect(popover.isComposing).toBe(true);
+    expect(content().hasAttribute("data-molat-instant")).toBe(true);
+    expect(content().getAttribute("initial-focus")).toBe("[data-autofocus]");
+    const input = composeForm().querySelector("textarea")!;
+    expect(input.hasAttribute("data-autofocus")).toBe(true);
+
+    input.value = "Typed without a mouse";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    await until(() => expect(findCommentThreads(editor.doc)).toHaveLength(1));
+    expect(popover.isOpen).toBe(false);
+    expect(document.activeElement).toBe(surface);
+
+    // The caret in the words opens the thread without taking focus; Tab moves into its reply box.
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: caret("p1", 8), addToHistory: false });
+    await until(() => expect(popover.isOpen).toBe(true));
+    expect(document.activeElement).toBe(surface);
+    const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+    surface.dispatchEvent(tab);
+    expect(tab.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(replyInput());
+
+    // Escape closes it and puts the caret back in the text.
+    escape(root);
+    await settle();
+    expect(popover.isOpen).toBe(false);
+    expect(document.activeElement).toBe(surface);
+  });
+
+  test("Mod+Alt+M with the caret in commented words opens the thread with focus in its reply box", async () => {
+    const store = storeFor();
+    const { thread } = await threadOnBrave(store);
+    const root = document.createElement("div");
+    root.innerHTML = `<molat-editor></molat-editor><molat-comment-popover></molat-comment-popover>`;
+    document.body.append(root);
+    const editor = createEditor({ doc: commentedDoc(thread.id), selection: caret("p1", 8) });
+    Object.assign(editor, { rectOf: () => ({ x: 10, y: 10, width: 40, height: 16 }) });
+    const element = root.querySelector<MolatEditor>("molat-editor")!;
+    const popover = root.querySelector<MolatCommentPopover>("molat-comment-popover")!;
+    element.controller = popover.controller = editor;
+    popover.store = store;
+    popover.documentId = documentId;
+    await settle();
+    element.view!.dom.focus();
+    element.view!.dom.dispatchEvent(modAltM());
+    await until(() => expect(popover.isOpen).toBe(true));
+    expect(content().getAttribute("initial-focus")).toBe("[data-autofocus]");
+    expect(replyInput().hasAttribute("data-autofocus")).toBe(true);
+  });
+
+  test("with no comment popover for the editor, the key is left to the browser", async () => {
+    const root = document.createElement("div");
+    root.innerHTML = `<molat-editor></molat-editor>`;
+    document.body.append(root);
+    const element = root.querySelector<MolatEditor>("molat-editor")!;
+    element.controller = commentEditor();
+    await settle();
+    const press = modAltM();
+    element.view!.dom.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(false);
+  });
+
+  test("with a popover that has no store, the key is left to the browser too", async () => {
+    const root = document.createElement("div");
+    root.innerHTML = `<molat-editor></molat-editor><molat-comment-popover></molat-comment-popover>`;
+    document.body.append(root);
+    const element = root.querySelector<MolatEditor>("molat-editor")!;
+    const editor = commentEditor();
+    element.controller = root.querySelector<MolatCommentPopover>("molat-comment-popover")!.controller = editor;
+    await settle();
+    const press = modAltM();
+    element.view!.dom.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(false);
+  });
+});

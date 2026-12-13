@@ -1,6 +1,8 @@
 // Importing this module registers every element.
 export { MolatBubbleMenu } from "./bubble-menu.ts";
 export { DEFAULT_DOC_CHANGE_DELAY, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
+export { MolatCommentPanel, MAX_LISTED_THREADS } from "./comment-panel.ts";
+export { MolatCommentPopover } from "./comment-popover.ts";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";

@@ -5,6 +5,7 @@ import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 import { trackInput } from "./input-modality.ts";
+import { listenForCommentShortcut } from "./comment-shortcut.ts";
 import { listenForLinkShortcut } from "./link-shortcut.ts";
 
 // On the server there is no HTMLElement; the class still loads and nothing registers.
@@ -447,6 +448,7 @@ export class MolatEditor extends ElementBase {
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
     listenForLinkShortcut(this, surface, controller);
+    listenForCommentShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }

@@ -47,6 +47,7 @@
 molat-toolbar,
 molat-bubble-menu,
 molat-link-popover,
+molat-comment-popover,
 molat-slash-menu {
   display: contents;
 }
@@ -132,6 +133,10 @@ molat-toolbar .molat-bar {
   .molat-button[data-pressed]:hover {
     background: var(--molat-pressed);
   }
+  .molat-comment-button:hover:not(:disabled),
+  .molat-comment-item:hover {
+    background: var(--molat-hover);
+  }
 }
 
 .molat-icon {
@@ -164,7 +169,8 @@ molat-toolbar .molat-bar {
 /* Bubble menu and link popover: grow out of the selection, leave faster than they came. */
 
 .molat-bubble-menu-content,
-.molat-link-popover-content {
+.molat-link-popover-content,
+.molat-comment-popover-content {
   padding: 0;
   transform-origin: var(--transform-origin);
   transition:
@@ -173,13 +179,15 @@ molat-toolbar .molat-bar {
 }
 
 .molat-bubble-menu-content[data-starting-style],
-.molat-link-popover-content[data-starting-style] {
+.molat-link-popover-content[data-starting-style],
+.molat-comment-popover-content[data-starting-style] {
   opacity: 0;
   transform: scale(0.97);
 }
 
 .molat-bubble-menu-content[data-ending-style],
-.molat-link-popover-content[data-ending-style] {
+.molat-link-popover-content[data-ending-style],
+.molat-comment-popover-content[data-ending-style] {
   opacity: 0;
   transform: scale(0.97);
   transition-duration: 100ms;
@@ -187,7 +195,8 @@ molat-toolbar .molat-bar {
 
 /* Opened or closed from the keyboard (data-molat-instant, set by the elements): no motion. */
 .molat-bubble-menu-content[data-molat-instant],
-.molat-link-popover-content[data-molat-instant] {
+.molat-link-popover-content[data-molat-instant],
+.molat-comment-popover-content[data-molat-instant] {
   transition: none;
 }
 
@@ -237,6 +246,223 @@ molat-toolbar .molat-bar {
   font-size: 12px;
 }
 
+/* Comments: the thread popover beside commented words, and the panel that lists every thread. */
+
+.molat-comment-popover-content {
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(420px, var(--available-height, 420px));
+  overflow-y: auto;
+}
+
+.molat-comment-threads {
+  display: flex;
+  flex-direction: column;
+}
+
+.molat-comment-thread + .molat-comment-thread {
+  border-top: 1px solid var(--molat-border);
+}
+
+.molat-comment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 10px 12px 2px;
+  list-style: none;
+}
+
+.molat-comment-thread[data-resolved] .molat-comment-list {
+  opacity: 0.7;
+}
+
+.molat-comment-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.molat-comment-author {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.molat-comment-head time,
+.molat-comment-meta time {
+  flex: none;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.molat-comment-body {
+  margin: 2px 0 0;
+  font-weight: 400;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.molat-comment-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 10px;
+}
+
+.molat-comment-form[hidden],
+.molat-comment-threads[hidden],
+.molat-comment-error[hidden],
+.molat-comment-empty[hidden],
+.molat-comment-resolved[hidden] {
+  display: none;
+}
+
+.molat-comment-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  padding: 6px 8px;
+  border: 1px solid var(--molat-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 400 13px/1.4 var(--molat-font);
+  resize: vertical;
+}
+
+.molat-comment-input:focus-visible,
+.molat-comment-item:focus-visible,
+.molat-comment-button:focus-visible {
+  outline: 2px solid var(--molat-accent);
+  outline-offset: -1px;
+}
+
+.molat-comment-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.molat-comment-button {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: 500 13px/1 var(--molat-font);
+  cursor: default;
+  transition: transform 160ms var(--molat-ease-out);
+}
+
+.molat-comment-button[data-primary] {
+  border-color: transparent;
+  background: var(--molat-pressed);
+  color: var(--molat-accent);
+}
+
+.molat-comment-button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.molat-comment-button:disabled {
+  opacity: 0.5;
+}
+
+molat-comment-panel {
+  display: block;
+  color: var(--molat-text);
+  font: 400 13px/1.4 var(--molat-font);
+}
+
+.molat-comment-panel-title {
+  margin: 0 0 8px;
+  font: 600 13px/1.2 var(--molat-font);
+}
+
+.molat-comment-items {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.molat-comment-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--molat-border);
+  border-radius: var(--molat-radius);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: default;
+}
+
+.molat-comment-item[data-detached] {
+  border-style: dashed;
+}
+
+.molat-comment-quote,
+.molat-comment-excerpt {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.molat-comment-quote {
+  padding-inline-start: 8px;
+  border-inline-start: 2px solid rgb(255 200 0 / 0.7);
+  color: var(--molat-text-muted);
+}
+
+.molat-comment-detached {
+  color: var(--molat-danger);
+  font-size: 12px;
+}
+
+.molat-comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--molat-text-muted);
+  font-size: 12px;
+}
+
+.molat-comment-meta .molat-comment-author {
+  max-width: 14ch;
+  font-weight: 500;
+}
+
+.molat-comment-empty,
+.molat-comment-more {
+  margin: 0;
+  color: var(--molat-text-muted);
+}
+
+.molat-comment-resolved {
+  margin-top: 12px;
+}
+
+.molat-comment-resolved > summary {
+  margin-bottom: 6px;
+  color: var(--molat-text-muted);
+  cursor: default;
+}
+
 /* Tooltips: a short wait before the first, then the rest appear at once. */
 
 [data-slot="tooltip-content"][data-tooltip-for] {
@@ -265,6 +491,12 @@ molat-toolbar .molat-bar {
   margin-inline-start: 6px;
   font: inherit;
   opacity: 0.6;
+}
+
+/* The Comment button and its separator stay out until comments are set up. */
+
+[data-comment-control][hidden] {
+  display: none !important;
 }
 
 /* Block type select */
@@ -735,12 +967,14 @@ molat-editor figure img {
 
 /* Reduced motion: keep the fades, drop the movement. */
 @media (prefers-reduced-motion: reduce) {
-  .molat-button:active:not([aria-disabled="true"], :disabled) {
+  .molat-button:active:not([aria-disabled="true"], :disabled),
+  .molat-comment-button:active:not(:disabled) {
     transform: none;
   }
   .molat-slash-prompt-content[data-image]:is([data-starting-style], [data-ending-style]),
   .molat-bubble-menu-content:is([data-starting-style], [data-ending-style]),
   .molat-link-popover-content:is([data-starting-style], [data-ending-style]),
+  .molat-comment-popover-content:is([data-starting-style], [data-ending-style]),
   .molat-menu:is([data-starting-style], [data-ending-style]),
   [data-slot="tooltip-content"][data-tooltip-for]:is([data-starting-style], [data-ending-style]) {
     transform: none;

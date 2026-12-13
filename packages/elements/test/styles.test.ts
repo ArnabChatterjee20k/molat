@@ -79,7 +79,7 @@ describe("styles.css", () => {
   });
 
   test("popups opened or closed from the keyboard skip their animation", () => {
-    for (const popup of [".molat-bubble-menu-content", ".molat-link-popover-content", ".molat-menu", "[data-slot=\"tooltip-content\"]"]) {
+    for (const popup of [".molat-bubble-menu-content", ".molat-link-popover-content", ".molat-comment-popover-content", ".molat-menu", "[data-slot=\"tooltip-content\"]"]) {
       const skips = rules().some(
         ({ selector, body }) => selector.includes(popup) && selector.includes("[data-molat-instant]") && /transition:\s*none/.test(body),
       );

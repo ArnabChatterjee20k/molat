@@ -4,8 +4,10 @@ import "@ui-sdk/web/toggle";
 import "@ui-sdk/web/toolbar";
 import "@ui-sdk/web/tooltip";
 import { isRangeSelection } from "./doc-reading.ts";
-import { define, EditorElement, findLinkPopover, uniqueId, setMarkup } from "./editor-element.ts";
+import { define, EditorElement, findCommentPopover, findLinkPopover, uniqueId, setMarkup } from "./editor-element.ts";
 import {
+  commentButtonHtml,
+  commentHint,
   connectControls,
   connectTooltip,
   linkButtonHtml,
@@ -49,12 +51,13 @@ export class MolatBubbleMenu extends EditorElement {
             ${markTogglesHtml(tooltipId)}
             <ui-toolbar-separator></ui-toolbar-separator>
             ${linkButtonHtml(tooltipId)}
+            ${commentButtonHtml(tooltipId)}
           </ui-toolbar>
         </ui-popover-content>
       </ui-popover>
       ${tooltipHtml(tooltipId)}
     `);
-    connectTooltip(this, tooltipId, { ...markHints, link: linkHint });
+    connectTooltip(this, tooltipId, { ...markHints, link: linkHint, comment: commentHint });
     this.#content = this.querySelector("ui-popover-content")!;
 
     const popover = this.#popover();
@@ -84,11 +87,11 @@ export class MolatBubbleMenu extends EditorElement {
         this.#dismissedOver = selectionKey(this.controller.selection);
       }
     });
-    // The link popover takes over from the bubble menu.
+    // The link and comment popovers take over from the bubble menu.
     this.#content.addEventListener(
       "click",
       (event) => {
-        if (!(event.target as Element).closest('ui-toolbar-button[data-action="link"]')) return;
+        if (!(event.target as Element).closest('ui-toolbar-button[data-action="link"], ui-toolbar-button[data-action="comment"]')) return;
         // Step aside at once, so only the link popover animates in this spot.
         markInstant(this.#content, true);
         popover.api.close();
@@ -100,7 +103,7 @@ export class MolatBubbleMenu extends EditorElement {
   protected update(controller: EditorController): void {
     this.#disconnectControls ??= connectControls(this.#content, () => this.controller, this);
     this.#stopWaitingForPointer ??= onPointerRelease(() => this.controller && this.#place(this.controller));
-    syncMarkToggles(this.#content, controller);
+    syncMarkToggles(this.#content, controller, this);
     this.#place(controller);
   }
 
@@ -122,7 +125,11 @@ export class MolatBubbleMenu extends EditorElement {
     if (this.#dismissedOver !== null && this.#dismissedOver !== key) this.#dismissedOver = null;
 
     const shows =
-      isRangeSelection(selection) && screenRectOf(controller, selection) !== null && this.#dismissedOver === null && !linkPopoverIsOpen(this);
+      isRangeSelection(selection) &&
+      screenRectOf(controller, selection) !== null &&
+      this.#dismissedOver === null &&
+      !linkPopoverIsOpen(this) &&
+      !commentPopoverIsComposing(this);
     if (!shows) {
       if (popover.open) {
         markInstant(this.#content);
@@ -146,6 +153,10 @@ function selectionKey(selection: Selection): string {
 function linkPopoverIsOpen(element: Element): boolean {
   const popover = findLinkPopover(element) as (Element & { isEditing?: boolean }) | null;
   return popover?.isEditing === true;
+}
+
+function commentPopoverIsComposing(element: Element): boolean {
+  return (findCommentPopover(element, undefined, false) as (Element & { isComposing?: boolean }) | null)?.isComposing === true;
 }
 
 define("molat-bubble-menu", MolatBubbleMenu);

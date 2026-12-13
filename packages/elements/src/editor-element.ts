@@ -95,7 +95,37 @@ export function define(tag: string, element: CustomElementConstructor): void {
   if (typeof customElements !== "undefined" && !customElements.get(tag)) customElements.define(tag, element);
 }
 
+/** Fired on a page or shadow root when a `<molat-comment-popover>` gains or loses its store, so Comment buttons can show or hide. */
+export const COMMENTS_CHANGE_EVENT = "molat-comments-change";
+
 type LinkPopover = Element & { edit(): void; controller?: unknown };
+
+/** The comment popover as the editor's chrome sees it: whether comments are set up, and how to start one. */
+type CommentPopover = Element & { isAvailable: boolean; start(): boolean; controller?: unknown };
+
+/**
+ * The popover of `tag` for an element: the one it names with the attribute `attribute="id"`, else the page's
+ * popover with `controller` (by default the element's own), else, with `fallBackToFirst`, the first on its page.
+ * `isPopover` tells a defined element from a tag that isn't defined yet.
+ */
+function findPopover<Popover extends Element & { controller?: unknown }>(
+  element: Element,
+  controller: unknown,
+  fallBackToFirst: boolean,
+  tag: string,
+  attribute: string,
+  isPopover: (candidate: Element) => boolean,
+): Popover | null {
+  const root = element.getRootNode() as Document | ShadowRoot;
+  const id = element.getAttribute(attribute);
+  if (id) {
+    const named = root.getElementById?.(id);
+    return named && isPopover(named) ? (named as Popover) : null;
+  }
+  const popovers = [...(root.querySelectorAll?.<Popover>(tag) ?? [])].filter(isPopover);
+  const own = controller == null ? undefined : popovers.find((popover) => popover.controller === controller);
+  return own ?? (fallBackToFirst ? (popovers[0] ?? null) : null);
+}
 
 /**
  * The link popover for an element: the one it names with `link-popover="id"`, else the page's popover
@@ -106,13 +136,14 @@ export function findLinkPopover(
   controller: unknown = (element as { controller?: unknown }).controller,
   fallBackToFirst = true,
 ): LinkPopover | null {
-  const root = element.getRootNode() as Document | ShadowRoot;
-  const id = element.getAttribute("link-popover");
-  if (id) {
-    const named = root.getElementById?.(id);
-    return named && "edit" in named ? (named as LinkPopover) : null;
-  }
-  const popovers = [...(root.querySelectorAll?.<LinkPopover>("molat-link-popover") ?? [])].filter((popover) => "edit" in popover);
-  const own = controller == null ? undefined : popovers.find((popover) => popover.controller === controller);
-  return own ?? (fallBackToFirst ? (popovers[0] ?? null) : null);
+  return findPopover<LinkPopover>(element, controller, fallBackToFirst, "molat-link-popover", "link-popover", (candidate) => "edit" in candidate);
+}
+
+/** The comment popover for an element, found the way `findLinkPopover` finds the link popover (`comment-popover="id"`). */
+export function findCommentPopover(
+  element: Element,
+  controller: unknown = (element as { controller?: unknown }).controller,
+  fallBackToFirst = true,
+): CommentPopover | null {
+  return findPopover<CommentPopover>(element, controller, fallBackToFirst, "molat-comment-popover", "comment-popover", (candidate) => "start" in candidate);
 }
