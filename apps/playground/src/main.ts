@@ -79,7 +79,7 @@ const memoryBackend = createMemoryBackend();
 const documentId = "playground-welcome";
 
 // With `#token=<token for playground-welcome>` in the address, images chosen or pasted are uploaded to molat-server
-// (proxied at /assets by the dev server) and inserted. Without it the Image popover takes a link only.
+// (proxied at /assets by the dev and preview servers) and inserted. Without it the Image popover takes a link only.
 const serverToken = new URLSearchParams(location.hash.slice(1)).get("token");
 const assets = serverToken === null ? null : createMolatAssetStore({ url: location.origin, identity: { actor: { kind: "user", id: "playground" }, token: async () => serverToken } });
 
