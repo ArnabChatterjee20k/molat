@@ -1,0 +1,423 @@
+import { describe, expect, it } from "vitest";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { agentLimits, blockHash, createEditor, createState, findBlock, planAgentEdit, readDocument, runAgentEdit, searchDocument, topLevelHash, undo } from "../src/index.ts";
+import type { Block, Doc, EditorState, MolatError, Result } from "../src/index.ts";
+
+const agent = { kind: "agent", id: "writer", model: "test-model", runId: "run-1" } as const;
+
+function sampleDoc(): Doc {
+  return {
+    blocks: [
+      { id: "h1", type: "heading", attrs: { level: 1 }, content: [{ text: "Launch post" }] },
+      { id: "p1", type: "paragraph", content: [{ text: "Offline sync is " }, { text: "here", marks: [{ type: "bold" }] }, { text: "." }] },
+      {
+        id: "list",
+        type: "bullet_list",
+        children: [
+          { id: "li1", type: "list_item", children: [{ id: "lp1", type: "paragraph", content: [{ text: "Fast" }] }] },
+          { id: "li2", type: "list_item", children: [{ id: "lp2", type: "paragraph", content: [{ text: "Safe and fast" }] }] },
+        ],
+      },
+      { id: "p2", type: "paragraph", content: [{ text: "Ask " }, { type: "mention", attrs: { id: "u1", label: "Ana" } }, { text: " for a demo." }] },
+    ],
+  };
+}
+
+function stateOf(doc: Doc = sampleDoc()): EditorState {
+  return createState({ doc });
+}
+
+function hashOf(state: EditorState, id: string): string {
+  return blockHash(findBlock(state.doc, id)!);
+}
+
+function errorOf<T>(result: Result<T>): MolatError {
+  if (result.ok) throw new Error("expected a failure");
+  return result.error;
+}
+
+function valueOf<T>(result: Result<T>): T {
+  if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+  return result.value;
+}
+
+function timed<T>(run: () => T): { value: T; ms: number } {
+  run(); // warm-up
+  const start = performance.now();
+  const value = run();
+  return { value, ms: performance.now() - start };
+}
+
+describe("readDocument", () => {
+  it("reads every block in document order with its place, hash and text", () => {
+    const state = stateOf();
+    const read = valueOf(readDocument(state.doc));
+    expect(read.blocks.map((block) => block.id)).toEqual(["h1", "p1", "list", "li1", "lp1", "li2", "lp2", "p2"]);
+    expect(read.next).toBeUndefined();
+    expect(read.rootHash).toBe(topLevelHash(state.doc));
+    const lp2 = read.blocks.find((block) => block.id === "lp2")!;
+    expect(lp2).toMatchObject({ type: "paragraph", parentId: "li2", index: 0, text: "Safe and fast", hash: hashOf(state, "lp2") });
+    expect(read.blocks.find((block) => block.id === "list")).toMatchObject({ parentId: null, index: 2, children: ["li1", "li2"] });
+    expect(read.blocks.find((block) => block.id === "p2")!.text).toBe("Ask ￼ for a demo.");
+  });
+
+  it("pages with after and limit", () => {
+    const doc = sampleDoc();
+    const first = valueOf(readDocument(doc, { limit: 3 }));
+    expect(first.blocks.map((block) => block.id)).toEqual(["h1", "p1", "list"]);
+    expect(first.next).toBe("list");
+    const second = valueOf(readDocument(doc, { after: first.next!, limit: 3 }));
+    expect(second.blocks.map((block) => block.id)).toEqual(["li1", "lp1", "li2"]);
+    const last = valueOf(readDocument(doc, { after: second.next!, limit: 3 }));
+    expect(last.blocks.map((block) => block.id)).toEqual(["lp2", "p2"]);
+    expect(last.next).toBeUndefined();
+  });
+
+  it("reads blocks by id and lists the ids it did not find, including built-in object names", () => {
+    const read = valueOf(readDocument(sampleDoc(), { blockIds: ["p2", "gone", "constructor", "__proto__"] }));
+    expect(read.blocks.map((block) => block.id)).toEqual(["p2"]);
+    expect(read.missing).toEqual(["gone", "constructor", "__proto__"]);
+  });
+
+  it("refuses malformed reads with invalid_request, too_large or block_not_found", () => {
+    const doc = sampleDoc();
+    expect(errorOf(readDocument(doc, { blockIds: ["p1"], limit: 2 })).code).toBe("invalid_request");
+    expect(errorOf(readDocument(doc, { limit: 0 })).code).toBe("invalid_request");
+    expect(errorOf(readDocument(doc, { limit: 1.5 })).code).toBe("invalid_request");
+    expect(errorOf(readDocument(doc, { blockIds: [1] })).code).toBe("invalid_request");
+    expect(errorOf(readDocument(doc, null as never)).code).toBe("invalid_request");
+    expect(errorOf(readDocument(doc, { after: "gone" })).code).toBe("block_not_found");
+    const tooMany = Array.from({ length: agentLimits.readBlocks + 1 }, (_, i) => `b${i}`);
+    expect(errorOf(readDocument(doc, { blockIds: tooMany })).code).toBe("too_large");
+  });
+});
+
+describe("searchDocument", () => {
+  it("finds text in either case by default, with offsets, hashes and a snippet", () => {
+    const state = stateOf();
+    const { hits, truncated } = valueOf(searchDocument(state.doc, { query: "FAST" }));
+    expect(truncated).toBe(false);
+    expect(hits).toEqual([
+      { blockId: "lp1", from: 0, to: 4, hash: hashOf(state, "lp1"), snippet: "Fast" },
+      { blockId: "lp2", from: 9, to: 13, hash: hashOf(state, "lp2"), snippet: "Safe and fast" },
+    ]);
+    expect(valueOf(searchDocument(state.doc, { query: "Fast", caseSensitive: true })).hits.map((hit) => hit.blockId)).toEqual(["lp1"]);
+  });
+
+  it("counts an inline atom as one unit and finds text across marks", () => {
+    const doc = sampleDoc();
+    expect(valueOf(searchDocument(doc, { query: "for a demo" })).hits[0]).toMatchObject({ blockId: "p2", from: 6, to: 16 });
+    expect(valueOf(searchDocument(doc, { query: "is here." })).hits[0]).toMatchObject({ blockId: "p1", from: 13, to: 21 });
+  });
+
+  it("keeps offsets right after a letter whose lower case is longer", () => {
+    const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "İİ x" }] }] };
+    expect(valueOf(searchDocument(doc, { query: "X" })).hits[0]).toMatchObject({ from: 3, to: 4 });
+  });
+
+  it("returns hits that do not overlap, and stops at the limit", () => {
+    const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "aaaaa" }] }] };
+    expect(valueOf(searchDocument(doc, { query: "aa" })).hits.map((hit) => hit.from)).toEqual([0, 2]);
+    const limited = valueOf(searchDocument(doc, { query: "a", limit: 2 }));
+    expect(limited.hits).toHaveLength(2);
+    expect(limited.truncated).toBe(true);
+  });
+
+  it("refuses empty, long or malformed queries", () => {
+    const doc = sampleDoc();
+    expect(errorOf(searchDocument(doc, { query: "" })).code).toBe("invalid_request");
+    expect(errorOf(searchDocument(doc, { query: 3 })).code).toBe("invalid_request");
+    expect(errorOf(searchDocument(doc, { query: "x", caseSensitive: "yes" })).code).toBe("invalid_request");
+    expect(errorOf(searchDocument(doc, { query: "x", limit: agentLimits.searchHits + 1 })).code).toBe("invalid_request");
+    expect(errorOf(searchDocument(doc, { query: "x".repeat(agentLimits.searchQuery + 1) })).code).toBe("too_large");
+  });
+});
+
+describe("insert", () => {
+  it("inserts after an anchor, gives fresh ids to blocks without one, and returns them with hashes", () => {
+    const state = stateOf();
+    const result = valueOf(
+      runAgentEdit(
+        state,
+        {
+          kind: "insert",
+          at: { after: "p1" },
+          blocks: [
+            { type: "paragraph", content: [{ text: "New" }] },
+            { type: "bullet_list", children: [{ type: "list_item", children: [{ type: "paragraph", content: [{ text: "item" }] }] }] },
+          ],
+          expectedBlocks: { p1: hashOf(state, "p1") },
+        },
+        agent,
+      ),
+    );
+    const top = result.state.doc.blocks;
+    expect(top.map((block) => block.type)).toEqual(["heading", "paragraph", "paragraph", "bullet_list", "bullet_list", "paragraph"]);
+    const inserted = [top[2]!, top[3]!, top[3]!.children![0]!, top[3]!.children![0]!.children![0]!];
+    for (const block of inserted) {
+      expect(block.id).toMatch(/^[0-9a-z]{8}$/);
+      expect(result.blocks.find((view) => view.id === block.id)?.hash).toBe(blockHash(block));
+    }
+    expect(result.transaction.actor).toEqual(agent);
+    expect(result.dryRun).toBe(false);
+    expect(result.rootHash).toBe(topLevelHash(result.state.doc));
+  });
+
+  it("inserts before an anchor and at a parent's index guarded by the parent's hash", () => {
+    const state = stateOf();
+    const before = valueOf(runAgentEdit(state, { kind: "insert", at: { before: "h1" }, blocks: [{ id: "intro", type: "paragraph", content: [] }], expectedBlocks: { h1: hashOf(state, "h1") } }, agent));
+    expect(before.state.doc.blocks[0]!.id).toBe("intro");
+    const item = { id: "li3", type: "list_item", children: [{ id: "lp3", type: "paragraph", content: [{ text: "Small" }] }] };
+    const atIndex = valueOf(runAgentEdit(state, { kind: "insert", at: { parentId: "list", index: 2 }, blocks: [item], expectedBlocks: { list: hashOf(state, "list") } }, agent));
+    expect(findBlock(atIndex.state.doc, "list")!.children!.map((child) => child.id)).toEqual(["li1", "li2", "li3"]);
+    expect(atIndex.blocks.map((block) => block.id)).toEqual(["list", "li3", "lp3"]);
+    const top = valueOf(runAgentEdit(state, { kind: "insert", at: { parentId: null, index: 4 }, blocks: [{ id: "end", type: "paragraph", content: [] }], expectedBlocks: { $root: topLevelHash(state.doc) } }, agent));
+    expect(top.state.doc.blocks.at(-1)!.id).toBe("end");
+  });
+
+  it("needs the hash of the anchor, or of the parent of an index", () => {
+    const state = stateOf();
+    const missingAnchor = errorOf(runAgentEdit(state, { kind: "insert", at: { after: "p1" }, blocks: [{ type: "paragraph", content: [] }], expectedBlocks: {} }, agent));
+    expect(missingAnchor.code).toBe("expected_blocks_missing");
+    expect(missingAnchor.details).toEqual({ blockIds: ["p1"] });
+    expect(missingAnchor.fix).toBeTruthy();
+    const missingRoot = errorOf(runAgentEdit(state, { kind: "insert", at: { parentId: null, index: 0 }, blocks: [{ type: "paragraph", content: [] }], expectedBlocks: {} }, agent));
+    expect(missingRoot.details).toEqual({ blockIds: ["$root"] });
+  });
+
+  it("fails with version_conflict, carrying the current block, when the anchor changed", () => {
+    const state = stateOf();
+    const staleHash = hashOf(state, "p1");
+    const edited = valueOf(runAgentEdit(state, { kind: "replace", blockId: "p1", text: "Changed", expectedBlocks: { p1: staleHash } }, { kind: "user", id: "u" }));
+    const conflict = errorOf(runAgentEdit(edited.state, { kind: "insert", at: { after: "p1" }, blocks: [{ type: "paragraph", content: [] }], expectedBlocks: { p1: staleHash } }, agent));
+    expect(conflict.code).toBe("version_conflict");
+    expect(conflict.details).toMatchObject({ blockId: "p1", expected: staleHash, block: findBlock(edited.state.doc, "p1") });
+  });
+
+  it("reports schema and id problems with the engine's codes", () => {
+    const state = stateOf();
+    const expectedBlocks = { p1: hashOf(state, "p1") };
+    expect(errorOf(runAgentEdit(state, { kind: "insert", at: { after: "p1" }, blocks: [{ type: "list_item", children: [] }], expectedBlocks }, agent)).code).toBe("schema_violation");
+    expect(errorOf(runAgentEdit(state, { kind: "insert", at: { after: "p1" }, blocks: [{ id: "p2", type: "paragraph", content: [] }], expectedBlocks }, agent)).code).toBe("duplicate_block_id");
+    expect(errorOf(runAgentEdit(state, { kind: "insert", at: { after: "p1" }, blocks: [], expectedBlocks }, agent)).code).toBe("invalid_request");
+    expect(errorOf(runAgentEdit(state, { kind: "insert", at: { after: "p1", before: "h1" }, blocks: [{ type: "paragraph", content: [] }], expectedBlocks: { ...expectedBlocks, h1: hashOf(state, "h1") } }, agent)).code).toBe("invalid_request");
+  });
+
+  it("applies through an editor, attributed to the agent, and the agent's undo takes it back", () => {
+    const editor = createEditor({ doc: sampleDoc(), actor: { kind: "user", id: "u" } });
+    const plan = valueOf(planAgentEdit(editor.state, { kind: "insert", at: { after: "p2" }, blocks: [{ type: "paragraph", content: [{ text: "Agent line" }] }], expectedBlocks: { p2: hashOf(editor.state, "p2") } }, agent));
+    expect(plan.expectedBlocks).toEqual({ p2: hashOf(editor.state, "p2") });
+    valueOf(editor.apply(plan));
+    expect(editor.doc.blocks).toHaveLength(5);
+    const undone = valueOf(undo(editor.state, agent));
+    expect(undone.state.doc).toEqual(createState({ doc: sampleDoc() }).doc);
+  });
+});
+
+describe("replace", () => {
+  it("replaces a whole text block by default", () => {
+    const state = stateOf();
+    const result = valueOf(runAgentEdit(state, { kind: "replace", blockId: "lp1", text: "Quick", expectedBlocks: { lp1: hashOf(state, "lp1") } }, agent));
+    expect(findBlock(result.state.doc, "lp1")!.content).toEqual([{ text: "Quick" }]);
+    expect(result.blocks).toEqual([expect.objectContaining({ id: "lp1", text: "Quick", hash: hashOf(result.state, "lp1") })]);
+  });
+
+  it("replaces a range, and text takes the marks of the first replaced unit", () => {
+    const state = stateOf();
+    const result = valueOf(runAgentEdit(state, { kind: "replace", blockId: "p1", from: 16, to: 20, text: "ready", expectedBlocks: { p1: hashOf(state, "p1") } }, agent));
+    expect(findBlock(result.state.doc, "p1")!.content).toEqual([{ text: "Offline sync is " }, { text: "ready", marks: [{ type: "bold" }] }, { text: "." }]);
+  });
+
+  it("replaces with content, and deletes with empty text", () => {
+    const state = stateOf();
+    const expectedBlocks = { lp2: hashOf(state, "lp2") };
+    const content = valueOf(runAgentEdit(state, { kind: "replace", blockId: "lp2", from: 0, to: 4, content: [{ text: "Secure", marks: [{ type: "italic" }] }], expectedBlocks }, agent));
+    expect(findBlock(content.state.doc, "lp2")!.content).toEqual([{ text: "Secure", marks: [{ type: "italic" }] }, { text: " and fast" }]);
+    const removed = valueOf(runAgentEdit(state, { kind: "replace", blockId: "lp2", from: 4, to: 13, text: "", expectedBlocks }, agent));
+    expect(findBlock(removed.state.doc, "lp2")!.content).toEqual([{ text: "Safe" }]);
+  });
+
+  it("chains from a search hit without another read", () => {
+    const state = stateOf();
+    const hit = valueOf(searchDocument(state.doc, { query: "demo" })).hits[0]!;
+    const result = valueOf(runAgentEdit(state, { kind: "replace", blockId: hit.blockId, from: hit.from, to: hit.to, text: "walkthrough", expectedBlocks: { [hit.blockId]: hit.hash } }, agent));
+    expect(findBlock(result.state.doc, "p2")!.content!.at(-1)).toEqual({ text: " for a walkthrough." });
+  });
+
+  it("refuses bad ranges, containers and ambiguous input", () => {
+    const state = stateOf();
+    const p1 = { p1: hashOf(state, "p1") };
+    expect(errorOf(runAgentEdit(state, { kind: "replace", blockId: "p1", from: 5, to: 2, text: "x", expectedBlocks: p1 }, agent)).code).toBe("offset_out_of_range");
+    expect(errorOf(runAgentEdit(state, { kind: "replace", blockId: "p1", to: 999, text: "x", expectedBlocks: p1 }, agent)).code).toBe("offset_out_of_range");
+    expect(errorOf(runAgentEdit(state, { kind: "replace", blockId: "p1", text: "x", content: [], expectedBlocks: p1 }, agent)).code).toBe("invalid_request");
+    expect(errorOf(runAgentEdit(state, { kind: "replace", blockId: "list", text: "x", expectedBlocks: { list: hashOf(state, "list") } }, agent)).code).toBe("not_a_text_block");
+    expect(errorOf(runAgentEdit(state, { kind: "replace", blockId: "p1", text: "x", expectedBlocks: {} }, agent)).code).toBe("expected_blocks_missing");
+  });
+});
+
+describe("patch", () => {
+  it("applies contract operations as one transaction", () => {
+    const state = stateOf();
+    const result = valueOf(
+      runAgentEdit(
+        state,
+        { kind: "patch", ops: [{ type: "set_block", blockId: "h1", attrs: { level: 2 } }, { type: "remove_block", blockId: "p2" }], expectedBlocks: { h1: hashOf(state, "h1"), p2: hashOf(state, "p2") } },
+        agent,
+      ),
+    );
+    expect(findBlock(result.state.doc, "h1")!.attrs).toEqual({ level: 2 });
+    expect(findBlock(result.state.doc, "p2")).toBeUndefined();
+    expect(result.transaction.ops[1]).toMatchObject({ type: "remove_block", removed: { parentId: null, index: 3 } });
+  });
+
+  it("lets later ops address blocks that earlier ops of the patch created", () => {
+    const state = stateOf();
+    const result = valueOf(
+      runAgentEdit(
+        state,
+        {
+          kind: "patch",
+          ops: [
+            { type: "split_block", blockId: "lp2", offset: 4, newBlockId: "lp2b" },
+            { type: "insert_inline", blockId: "lp2b", offset: 0, inlines: [{ text: "!" }] },
+            { type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "blockquote", children: [{ id: "qp", type: "paragraph", content: [] }] } },
+            { type: "insert_inline", blockId: "qp", offset: 0, inlines: [{ text: "quote" }] },
+          ],
+          expectedBlocks: { lp2: hashOf(state, "lp2"), $root: topLevelHash(state.doc) },
+        },
+        agent,
+      ),
+    );
+    expect(findBlock(result.state.doc, "lp2b")!.content).toEqual([{ text: "! and fast" }]);
+    expect(findBlock(result.state.doc, "qp")!.content).toEqual([{ text: "quote" }]);
+  });
+
+  it("needs a hash for every addressed block and for the parent of every index", () => {
+    const state = stateOf();
+    const error = errorOf(
+      runAgentEdit(
+        state,
+        {
+          kind: "patch",
+          ops: [
+            { type: "merge_block", blockId: "p2", intoBlockId: "p1" },
+            { type: "move_block", blockId: "h1", parentId: null, index: 1 },
+          ],
+          expectedBlocks: { p2: hashOf(state, "p2") },
+        },
+        agent,
+      ),
+    );
+    expect(error.code).toBe("expected_blocks_missing");
+    expect(error.details).toEqual({ blockIds: ["p1", "h1", "$root"] });
+  });
+
+  it("reports which op failed", () => {
+    const state = stateOf();
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [{ type: "set_block", blockId: "h1", attrs: { level: 2 } }, { type: "insert_inline", blockId: "h1", offset: 999, inlines: [{ text: "x" }] }], expectedBlocks: { h1: hashOf(state, "h1") } }, agent));
+    expect(error.code).toBe("offset_out_of_range");
+    expect(error.details).toMatchObject({ opIndex: 1 });
+  });
+
+  it("refuses unknown kinds and malformed expectedBlocks", () => {
+    const state = stateOf();
+    expect(errorOf(runAgentEdit(state, { kind: "rewrite", expectedBlocks: {} }, agent)).code).toBe("invalid_request");
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops: [] }, agent)).code).toBe("invalid_request");
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops: [], expectedBlocks: { p1: 1 } }, agent)).code).toBe("invalid_request");
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops: [], expectedBlocks: {}, dryRun: "yes" }, agent)).code).toBe("invalid_request");
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops: {}, expectedBlocks: {} }, agent)).code).toBe("invalid_request");
+  });
+
+  it("treats built-in object names in expectedBlocks as block ids", () => {
+    const state = stateOf();
+    const expectedBlocks = JSON.parse('{"__proto__": "x", "constructor": "y"}') as Record<string, string>;
+    const error = errorOf(runAgentEdit(state, { kind: "patch", ops: [], expectedBlocks }, agent));
+    expect(error.code).toBe("version_conflict");
+    expect(error.details).toMatchObject({ blockId: "__proto__", actual: null });
+    const missing = errorOf(runAgentEdit(state, { kind: "replace", blockId: "constructor", text: "x", expectedBlocks: {} }, agent));
+    expect(missing).toMatchObject({ code: "expected_blocks_missing", details: { blockIds: ["constructor"] } });
+  });
+});
+
+describe("dry run", () => {
+  it("previews an edit without changing the state or its history", () => {
+    const state = stateOf();
+    const docBefore = state.doc;
+    const historyBefore = state.history;
+    const edit = { kind: "replace", blockId: "lp1", text: "Quick", expectedBlocks: { lp1: hashOf(state, "lp1") } } as const;
+    const preview = valueOf(runAgentEdit(state, { ...edit, dryRun: true }, agent));
+    expect(preview.dryRun).toBe(true);
+    expect(state.doc).toBe(docBefore);
+    expect(state.history).toBe(historyBefore);
+    expect(preview.state.history).toBe(historyBefore);
+    expect(findBlock(state.doc, "lp1")!.content).toEqual([{ text: "Fast" }]);
+    const real = valueOf(runAgentEdit(state, edit, agent));
+    expect(preview.state.doc).toEqual(real.state.doc);
+    expect(preview.blocks).toEqual(real.blocks);
+    expect(preview.transaction.ops).toEqual(real.transaction.ops);
+  });
+
+  it("fails a dry run the same way as the real edit", () => {
+    const state = stateOf();
+    const error = errorOf(runAgentEdit(state, { kind: "replace", blockId: "p1", text: "x", expectedBlocks: { p1: "stale" }, dryRun: true }, agent));
+    expect(error.code).toBe("version_conflict");
+  });
+});
+
+describe("hostile agent requests", () => {
+  const budget = timeBudgetMs();
+
+  it("searches a 300 KB block for a query that almost matches everywhere, in linear time", () => {
+    const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "a".repeat(300_000) }] }] };
+    const query = "a".repeat(agentLimits.searchQuery - 1) + "b";
+    for (const caseSensitive of [true, false]) {
+      const { value, ms } = timed(() => searchDocument(doc, { query, caseSensitive }));
+      expect(valueOf(value).hits).toEqual([]);
+      expect(ms).toBeLessThan(budget);
+    }
+  });
+
+  it("stops at the hit limit on text that matches at every unit", () => {
+    const doc: Doc = { blocks: Array.from({ length: 300 }, (_, i): Block => ({ id: `p${i}`, type: "paragraph", content: [{ text: "a".repeat(1000) }] })) };
+    const { value, ms } = timed(() => searchDocument(doc, { query: "a", limit: agentLimits.searchHits }));
+    expect(valueOf(value)).toMatchObject({ truncated: true });
+    expect(valueOf(value).hits).toHaveLength(agentLimits.searchHits);
+    expect(ms).toBeLessThan(budget);
+  });
+
+  it("refuses requests nested 100,000 levels deep with too_deep", () => {
+    const state = stateOf();
+    let deep: Record<string, unknown> = { type: "paragraph", content: [] };
+    for (let i = 0; i < 100_000; i++) deep = { type: "blockquote", children: [deep] };
+    const insert = timed(() => runAgentEdit(state, { kind: "insert", at: { after: "p1" }, blocks: [deep], expectedBlocks: { p1: hashOf(state, "p1") } }, agent));
+    expect(errorOf(insert.value).code).toBe("too_deep");
+    expect(insert.ms).toBeLessThan(budget);
+    const read = timed(() => readDocument(state.doc, { blockIds: [deep] } as never));
+    expect(errorOf(read.value).code).toBe("too_deep");
+    expect(read.ms).toBeLessThan(budget);
+  });
+
+  it("refuses oversized inserts, patches and expectedBlocks with too_large before any work", () => {
+    const state = stateOf();
+    const p1 = { p1: hashOf(state, "p1") };
+    const wide = { type: "blockquote", children: Array.from({ length: agentLimits.insertBlocks }, () => ({ type: "paragraph", content: [] })) };
+    const insert = timed(() => runAgentEdit(state, { kind: "insert", at: { after: "p1" }, blocks: [wide], expectedBlocks: p1 }, agent));
+    expect(errorOf(insert.value).code).toBe("too_large");
+    expect(insert.ms).toBeLessThan(budget);
+    const ops = Array.from({ length: agentLimits.patchOps + 1 }, () => ({ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "x" }] }));
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops, expectedBlocks: p1 }, agent)).code).toBe("too_large");
+    const expectedBlocks = Object.fromEntries(Array.from({ length: agentLimits.expectedBlocks + 1 }, (_, i) => [`b${i}`, "h"]));
+    expect(errorOf(runAgentEdit(state, { kind: "patch", ops: [], expectedBlocks }, agent)).code).toBe("too_large");
+  });
+
+  it("applies the largest allowed patch on a 2,000-block document within the time budget", () => {
+    const doc: Doc = { blocks: Array.from({ length: 2000 }, (_, i): Block => ({ id: `p${i}`, type: "paragraph", content: [{ text: `line ${i}` }] })) };
+    const state = stateOf(doc);
+    const read = valueOf(readDocument(state.doc, { limit: agentLimits.readBlocks }));
+    const expectedBlocks = Object.fromEntries(read.blocks.map((block) => [block.id, block.hash]));
+    const ops = Array.from({ length: agentLimits.patchOps }, (_, i) => ({ type: "insert_inline", blockId: `p${i % agentLimits.readBlocks}`, offset: 0, inlines: [{ text: "x" }] }));
+    const { value, ms } = timed(() => runAgentEdit(state, { kind: "patch", ops, expectedBlocks }, agent));
+    expect(valueOf(value).blocks).toHaveLength(agentLimits.readBlocks);
+    expect(ms).toBeLessThan(budget);
+  });
+});
