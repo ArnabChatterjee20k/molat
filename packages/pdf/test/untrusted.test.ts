@@ -264,20 +264,18 @@ describe("worst-case input", () => {
     }
   });
 
-  it("decodes transparent PNGs within the time budget: an RGB8 color key, an 8-bit palette with alpha, a 1-bit Adam7 palette with alpha", async () => {
-    // The paths that spread transparency into one alpha byte a pixel (the color-key loop, the palette-alpha loop).
-    const cases = [
-      screenshotPng(1024, 1024, 2, 8, 0, new Uint8Array(6)), // key (0, 0, 0): most of the black image is clear
-      screenshotPng(1024, 1024, 3, 8, 0, Uint8Array.from({ length: 256 }, (_, i) => (i === 0 ? 0 : 128))), // index 0 clear, the rest half
-      screenshotPng(2048, 2048, 3, 1, 1, Uint8Array.of(0, 255)), // index 0 clear, index 1 opaque
-    ];
-    for (const png of cases) {
-      const { ms, result } = await timed(() => decodeImage(png));
-      // Compare the alpha's contents, not the image: printing a decoded image's samples in a failure message takes minutes.
-      const alpha = (result as { alpha?: Uint8Array | null } | null)?.alpha;
-      expect(alpha instanceof Uint8Array && alpha.includes(0)).toBe(true);
-      expect(ms).toBeLessThan(timeBudgetMs());
-    }
+  // The paths that spread transparency into one alpha byte a pixel: the color-key loop and the palette-alpha loop.
+  it.each([
+    ["an RGB8 color key", () => screenshotPng(1024, 1024, 2, 8, 0, new Uint8Array(6))], // key (0, 0, 0): most of the black image is clear
+    ["an 8-bit palette with alpha", () => screenshotPng(1024, 1024, 3, 8, 0, Uint8Array.from({ length: 256 }, (_, i) => (i === 0 ? 0 : 128)))], // index 0 clear, the rest half
+    ["a 1-bit Adam7 palette with alpha", () => screenshotPng(2048, 2048, 3, 1, 1, Uint8Array.of(0, 255))], // index 0 clear, index 1 opaque
+  ])("decodes %s within the time budget", async (_, makePng) => {
+    const png = makePng();
+    const { ms, result } = await timed(() => decodeImage(png));
+    // Compare the alpha's contents, not the image: printing a decoded image's samples in a failure message takes minutes.
+    const alpha = (result as { alpha?: Uint8Array | null } | null)?.alpha;
+    expect(alpha instanceof Uint8Array && alpha.includes(0)).toBe(true);
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("exports a large RGBA image with partial alpha within the time budget", async () => {
