@@ -34,6 +34,26 @@ function idsOf(doc: Doc): Set<string> {
   return ids;
 }
 
+/**
+ * A bound editor on a chain q0…q101 of blockquotes (each inside the one before). q98 (level 99)
+ * holds the paragraphs `leaf` and `extra`; q99 and what is below it are stored but hidden, so q99
+ * (level 100, whose only child is past the limit) is not shown. A paragraph `k` sits at the top level.
+ */
+function boundChain(): { a: Y.Doc; b: Y.Doc; editor: ReturnType<typeof createEditor>; binding: ReturnType<typeof bindEditor> } {
+  const { a, b } = connected();
+  a.transact(() => {
+    const blocks = blocksOf(a);
+    for (let i = 0; i < MAX_BLOCK_DEPTH + 2; i++) blocks.set(`q${i}`, createEntry(container(`q${i}`), i === 0 ? null : `q${i - 1}`, "a", undefined));
+    blocks.set("leaf", createEntry(paragraph("leaf"), `q${MAX_BLOCK_DEPTH - 2}`, "b", undefined));
+    blocks.set("extra", createEntry(paragraph("extra"), `q${MAX_BLOCK_DEPTH - 2}`, "c", undefined));
+    blocks.set("k", createEntry(paragraph("k"), null, "b", undefined));
+  });
+  const editor = createEditor({ doc: readDoc(b) });
+  const binding = bindEditor(b, editor);
+  expect(idsOf(editor.doc).has(`q${MAX_BLOCK_DEPTH - 1}`)).toBe(false);
+  return { a, b, editor, binding };
+}
+
 const fromPeer = Symbol("peer");
 
 /** Two Y.Docs that pass every update to each other, as over a connection. */
@@ -139,13 +159,39 @@ describe("replicas agree on containers left without shown children", () => {
     expect(storedDoc(a)).toEqual(storedDoc(b));
   });
 
-  it("a local removal of the last shown child hides the container and the ones above it", () => {
-    const [a, b, net] = sharedChain(true);
-    a.edit([{ type: "remove_block", blockId: "leaf" }]);
-    net.settle();
-    expectInStep(a, b);
-    expect([...idsOf(a.doc)]).toEqual(["k"]);
-    expect([a.binding.isShown("q0"), b.binding.isShown("q0"), a.binding.isShown(`q${MAX_BLOCK_DEPTH - 2}`)]).toEqual([false, false, false]);
+  it("the engine refuses a local removal that would empty a shown container, and nothing is written", () => {
+    const { a, b, editor, binding } = boundChain();
+    const before = editor.doc;
+    const removal = editor.apply({ ops: [{ type: "remove_block", blockId: "leaf" }], actor: editor.actor });
+    expect(removal.ok).toBe(false);
+    expect(editor.doc).toEqual(before);
+    expect(editor.doc).toEqual(readDoc(a));
+    expect(editor.doc).toEqual(readDoc(b));
+    binding.destroy();
+  });
+
+  it("local changes the engine accepts next to hidden content, and their undo, keep the editor and both replicas equal", () => {
+    const { a, b, editor, binding } = boundChain();
+    const same = (): void => {
+      expect(editor.doc).toEqual(readDoc(a));
+      expect(editor.doc).toEqual(readDoc(b));
+    };
+    const start = editor.doc;
+    const parentOfLeaf = `q${MAX_BLOCK_DEPTH - 2}`;
+    // Removing a sibling: q98 keeps `leaf`, so it stays shown.
+    expect(editor.apply({ ops: [{ type: "remove_block", blockId: "extra" }], actor: editor.actor }).ok).toBe(true);
+    expect(idsOf(editor.doc).has(parentOfLeaf)).toBe(true);
+    same();
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc).toEqual(start);
+    same();
+    // Moving a sibling out to the top level.
+    expect(editor.apply({ ops: [{ type: "move_block", blockId: "extra", parentId: null, index: 0, from: { parentId: parentOfLeaf, index: 1 } }], actor: editor.actor }).ok).toBe(true);
+    same();
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc).toEqual(start);
+    same();
+    binding.destroy();
   });
 
   it("a peer's removal of the last shown child does the same on the other replica", () => {

@@ -1004,63 +1004,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
   };
 
-  /**
-   * After a local change, shown blocks that placement now hides because they were left with no
-   * shown child (their other stored children sit past MAX_BLOCK_DEPTH, or are hidden themselves)
-   * are removed from the editor, as a remote transaction: peers hide them, so this replica does too.
-   * Only the blocks the change touched and the blocks above them can be affected.
-   */
-  const hideEmptied = (touched: ReadonlySet<BlockId>, origin: unknown): void => {
-    const candidates = new Set<BlockId>();
-    for (const start of touched) {
-      let above: BlockId | null = start;
-      for (let steps = 0; above !== null && steps <= MAX_BLOCK_DEPTH && shownParent.has(above) && !candidates.has(above); steps++) {
-        candidates.add(above);
-        above = shownParent.get(above) ?? null;
-      }
-    }
-    if (candidates.size === 0) return;
-    const placer = placerOfStored();
-    const gone = new Set([...candidates].filter((id) => !placer.placementOf(id).isShown));
-    if (gone.size === 0) return;
-    const ops: Operation[] = [];
-    for (const id of gone) {
-      if (!shownParent.has(id)) continue;
-      // The topmost only: the rest of the subtree goes with it.
-      const parent = shownParent.get(id) ?? null;
-      if (parent !== null && gone.has(parent)) continue;
-      ops.push({ type: "remove_block", blockId: id });
-    }
-    for (const op of ops) {
-      if (op.type !== "remove_block") continue;
-      for (const hidden of shownSubtree(op.blockId).reverse()) {
-        unplace(hidden);
-        childrenOf.delete(hidden);
-      }
-    }
-    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
-  };
-
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
     if (ops.length === 0) return;
     restacked = new Set();
     placedLocally = [];
-    // Blocks whose children these operations change (before they are applied, while their old places are known).
-    const touched = new Set<BlockId>();
-    for (const op of ops) {
-      if (op.type === "insert_block") {
-        touched.add(op.block.id);
-        if (op.parentId !== null) touched.add(op.parentId);
-      } else if (op.type === "move_block") {
-        touched.add(op.blockId);
-        if (op.parentId !== null) touched.add(op.parentId);
-        const before = shownParent.get(op.blockId);
-        if (before !== undefined && before !== null) touched.add(before);
-      } else if (op.type === "remove_block") {
-        const parent = shownParent.get(op.blockId);
-        if (parent !== undefined && parent !== null) touched.add(parent);
-      }
-    }
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
@@ -1074,7 +1021,6 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const moved = placedLocally;
     placedLocally = [];
     revealBelow(moved, origin ?? null);
-    hideEmptied(touched, origin ?? null);
   };
 
   /**

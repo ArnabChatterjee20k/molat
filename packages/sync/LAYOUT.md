@@ -149,9 +149,8 @@ stay stored; as soon as a child shows (a move brings them within the limit, or a
 added) the container and its subtree are inserted again, like any block that placement reveals.
 A block that never had a stored child is not affected, and neither is the smallest block of a
 parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).
-A local change that leaves a shown container with only hidden children (removing its last shown
-child) sends the editor a `remove_block` for it, as a remote transaction, so this replica shows
-what its peers do. Placement stays linear: each block is worked out once from its parent's
+The engine refuses a local change that would leave a shown container with no children, so a local
+edit never needs the binding to hide a container; only a peer's change can. Placement stays linear: each block is worked out once from its parent's
 level and its children's results (`createPlacer`), and the recursion goes only through blocks
 within the limit.
 
