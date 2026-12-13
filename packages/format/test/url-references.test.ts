@@ -147,6 +147,20 @@ describe("safe links and images still read", () => {
   });
 });
 
+describe("named references need a `;`, except the legacy `&amp`", () => {
+  // Browsers decode a named reference without `;` only for legacy names such as `amp`, so these are
+  // relative URLs, not schemes.
+  const relative = ["foo&colon=bar", "a&numbers", "x&colonel/y", "p&solx", "q&tab=1"];
+  test.each(relative)("Markdown %s stays a link and an image", (url) => {
+    const links = urlsOf(readMarkdown(`[x](${url}) ![i](${url})\n`).blocks);
+    expect(links.map((found) => found.url)).toEqual([url, url]);
+  });
+  test.each(relative)("JSON %s survives the writers", (url) => {
+    const doc: Doc = { blocks: [{ id: "a", type: "paragraph", content: [{ text: "x", marks: [{ type: "link", attrs: { href: url } }] }] }] };
+    expect(urlsOf(readHTML(toHTML(doc)).blocks).map((found) => found.url)).toEqual([url]);
+  });
+});
+
 describe("worst-case character references", () => {
   const openers = "&#".repeat(120_000);
   test.each([
