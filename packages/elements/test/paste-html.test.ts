@@ -2,10 +2,12 @@
 import { createEditor, isTextRun } from "@molat/engine";
 import type { Block, Doc, Editor, Mark } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
+import { anchoredTable } from "../../engine/test/table-doc.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { toHTML } from "@molat/format";
+import { defaultSchemaSpec, tableGrid } from "@molat/engine";
 import { MolatEditor } from "../src/editor.ts";
-import { readPastedHtml } from "../src/paste-html.ts";
+import { readPastedHtml, withoutUnknownNames } from "../src/paste-html.ts";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -140,6 +142,43 @@ describe("pasting Molat HTML with names the schema doesn't know", () => {
     expect(blocks[1]!.attrs).toEqual({ level: 2 });
     expect(JSON.stringify(controller.doc)).not.toMatch(/"type":"(aside|spark|glow)"|extra|pinned|tone/);
     expect(marksIn(blocks).map((mark) => mark.type)).toEqual(["bold"]);
+  });
+});
+
+describe("pasting an unknown container and a table", () => {
+  const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
+  const callout = (id: string, ...children: Block[]): Block => ({ id, type: "callout", children });
+  const texts = (blocks: readonly Block[]) => blocks.map(textOf);
+
+  it("keeps document order when an unknown container is flattened", () => {
+    const a = paragraph("a", "A");
+    expect(texts(withoutUnknownNames([a, callout("u", paragraph("b", "B")), paragraph("c", "C")], defaultSchemaSpec))).toEqual(["A", "B", "C"]);
+    expect(texts(withoutUnknownNames([callout("u1", paragraph("x", "X")), callout("u2", paragraph("y", "Y"))], defaultSchemaSpec))).toEqual(["X", "Y"]);
+    const nested = callout("u1", callout("u2", paragraph("b", "B")), paragraph("c", "C"), callout("u3", paragraph("d", "D")));
+    expect(texts(withoutUnknownNames([a, nested, paragraph("e", "E")], defaultSchemaSpec))).toEqual(["A", "B", "C", "D", "E"]);
+  });
+
+  it("keeps order inside known containers too", () => {
+    const list: Block = { id: "l", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [callout("u", paragraph("b", "B")), paragraph("c", "C")] }, { id: "i2", type: "list_item", children: [paragraph("d", "D")] }] };
+    const [read] = withoutUnknownNames([list], defaultSchemaSpec);
+    expect(read!.children!.map((item) => texts(item.children!))).toEqual([["B", "C"], ["D"]]);
+  });
+
+  it("pastes Molat HTML with an unknown container between known blocks in order", () => {
+    const written: Doc = { blocks: [paragraph("a", "A"), callout("u", paragraph("b", "B")), paragraph("c", "C")] };
+    const { element, controller } = mount();
+    paste(element, { "text/html": toHTML(written), "text/plain": "plain" });
+    expect(controller.doc.blocks.map(textOf)).toEqual(["abA", "B", "C"]);
+  });
+
+  it("pastes a table written by toHTML with its cells in their columns", () => {
+    const source = anchoredTable([["a/c2"], ["b", "c"]]);
+    const { element, controller } = mount();
+    paste(element, { "text/html": toHTML({ blocks: [source] }), "text/plain": "plain" });
+    const table = controller.doc.blocks.find((block) => block.type === "table")!;
+    const grid = tableGrid(table);
+    expect(grid.ok && grid.value.problems).toEqual([]);
+    expect(grid.ok && grid.value.isAnchored).toBe(true);
   });
 });
 

@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { canRunCommand, createEditor, createState, MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT, runCommand, undo, validateDoc } from "../src/index.ts";
+import { tableGrid, canRunCommand, createEditor, createState, MAX_INSERT_BLOCKS, MAX_INSERT_DEPTH, MAX_INSERT_TEXT, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, EditorState, Result } from "../src/index.ts";
 import { parse, render } from "./doc-text.ts";
-import { anchoredTable, docWith } from "./table-doc.ts";
+import { anchoredTable, docWith, positionalTable } from "./table-doc.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
 
@@ -307,5 +307,41 @@ describe("insertContent on hostile slices", () => {
     const result = runCommand(stateOf("<p>a|</p>"), "insertContent", { blocks: Array.from({ length: 200 }, () => shared) }, user);
     expect(result.ok).toBe(true);
     if (result.ok) expect(validateDoc(result.value.state.doc, result.value.state.schema).ok).toBe(true);
+  });
+});
+
+describe("insertContent with tables", () => {
+  function pastedTables(before: string, table: Block): Block[] {
+    const result = runCommand(stateOf(before), "insertContent", { blocks: [table] }, user);
+    if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+    return result.value.state.doc.blocks.filter((block) => block.type === "table");
+  }
+
+  it("keeps a pasted table well-formed: every cell names the new id of its column", () => {
+    const source = anchoredTable([["a/c2"], ["b", "c"]]);
+    const [table] = pastedTables("<p>x|</p>", source);
+    const grid = tableGrid(table!);
+    expect(grid.ok && grid.value.problems).toEqual([]);
+    expect(grid.ok && grid.value.isAnchored).toBe(true);
+    const oldColumns = new Set(source.children!.filter((child) => child.type === "table_column").map((child) => child.id));
+    const newColumns = table!.children!.filter((child) => child.type === "table_column").map((child) => child.id);
+    expect(newColumns).toHaveLength(oldColumns.size);
+    for (const id of newColumns) expect(oldColumns.has(id)).toBe(false);
+    const cells = table!.children!.filter((child) => child.type === "table_row").flatMap((row) => row.children!);
+    for (const cell of cells) expect(newColumns).toContain(cell.attrs?.column);
+  });
+
+  it("pastes a table written without columns as it is", () => {
+    const [table] = pastedTables("<p>x|</p>", positionalTable([["a", "b"]]));
+    const grid = tableGrid(table!);
+    expect(grid.ok && grid.value.problems).toEqual([]);
+  });
+
+  it("drops a column name the table doesn't have, so the cell takes the next free slot", () => {
+    const source = anchoredTable([["a", "b"]]);
+    const stray: Block = { ...source, children: source.children!.map((child) => (child.type === "table_row" ? { ...child, children: child.children!.map((cell, i) => (i === 0 ? { ...cell, attrs: { column: "nope" } } : cell)) } : child)) };
+    const [table] = pastedTables("<p>x|</p>", stray);
+    const grid = tableGrid(table!);
+    expect(grid.ok && grid.value.problems).toEqual([]);
   });
 });
