@@ -13,6 +13,7 @@ import { createBlockId } from "./block-id.ts";
 import { blockOf } from "./doc-index.ts";
 import { contentLength, inlineAt, inlineLength, withMarks } from "./inline.ts";
 import { isPlainObject } from "./json.ts";
+import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, BlockId, Inline, Mark } from "./model.ts";
 import type { Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
@@ -132,7 +133,7 @@ interface Piece {
 }
 
 /** The part of [from, to) in each kind of treatment, in order, with neighbours of one kind joined. */
-function piecesOf(content: readonly Inline[], from: number, to: number, actor: Actor): Piece[] {
+function piecesOf(content: readonly Inline[], from: number, to: number, actor: Actor, isKnownAtom: (type: string) => boolean): Piece[] {
   const pieces: Piece[] = [];
   let pos = 0;
   for (const inline of content) {
@@ -141,7 +142,8 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
     if (pos <= from) continue;
     if (start >= to) break;
     const own = ownInsertionIds(inline, actor);
-    const kind: PieceKind = own.length > 0 ? "remove" : isDeleted(inline) ? "skip" : "mark";
+    // An inline atom the schema doesn't know is never struck or removed.
+    const kind: PieceKind = !isTextRun(inline) && !isKnownAtom(inline.type) ? "skip" : own.length > 0 ? "remove" : isDeleted(inline) ? "skip" : "mark";
     const piece: Piece = { from: Math.max(from, start), to: Math.min(to, pos), kind, ...(kind === "remove" ? { insertion: own[0]! } : {}) };
     const last = pieces[pieces.length - 1];
     if (last && last.kind === kind && last.to === piece.from) {
@@ -160,7 +162,7 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
   const content = target?.content;
   mode.removedCount = 0;
   if (!content || !Number.isInteger(op.offset) || !Number.isInteger(op.length) || op.offset < 0 || op.length <= 0 || op.offset + op.length > contentLength(content)) return plain(d, op);
-  const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor);
+  const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor, (type) => d.state.schema.atoms.has(type));
   if (pieces.length > MAX_REMOVAL_PIECES) {
     return fail("suggestion_unsupported", `The range holds more than ${MAX_REMOVAL_PIECES} separate stretches of suggested and plain text, too many to suggest removing at once.`, "Delete a smaller range, or resolve some suggestions first.", { pieces: pieces.length });
   }

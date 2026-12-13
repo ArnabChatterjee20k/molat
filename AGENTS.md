@@ -42,7 +42,7 @@ npx vitest run packages/engine   # one package
 - Vitest runs at most 2 workers locally and fails a test after 15 s (`vitest.config.ts`). Don't raise these. A synchronous infinite loop ignores that timeout, so wrap long commands in a shell timeout too.
 - Property tests take `numRuns` from `propertyRuns()` in `test-support/property-runs.ts` (reads `MOLAT_PROPERTY_RUNS`, default 100; CI sets 1000). Never hard-code a count.
 - Never leave a dev server, watcher or browser running. Stop every process you start before you hand back.
-- Browser tests (once Playwright is added): Chromium only locally, one worker. Firefox and WebKit run in CI.
+- Browser tests: Chromium only, one worker locally. Firefox and WebKit are off for now (#439); `MOLAT_E2E_ALL_ENGINES=1` turns them back on.
 - A test that hangs is a bug: fix it, don't relaunch it.
 - Never use `git stash`: every worktree shares one stash list, so another agent's `pop` can take your work. Commit work in progress to your own branch instead.
 - Worktrees and scratch clones often link `node_modules` to the main checkout's with a junction, and that install links `@molat/*` back into the main checkout's `packages/`. Deleting through the link (a glob like `node_modules/*`, or a tool that follows junctions) wipes both, which has happened here. Before deleting such a folder, remove the link itself: `unlink <link>` in Git Bash, `cmd /c rmdir "<backslash path>"` in PowerShell (not `Remove-Item`, which prompts in PowerShell 5.1). Check with `ls` that it's gone, then delete the folder, then confirm `git -C <main checkout> status --short` shows no deletions.

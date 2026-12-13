@@ -2,10 +2,11 @@ import { defineConfig, devices } from "@playwright/test";
 import type { InputModeOption } from "./e2e/fixtures.ts";
 
 const isCI = !!process.env.CI;
+const allEngines = process.env.MOLAT_E2E_ALL_ENGINES === "1";
 const port = Number(process.env.MOLAT_E2E_PORT ?? 5199);
 
-// Chromium has EditContext, so it runs both input paths. Firefox and WebKit run in CI only:
-// the machine agents share locally can't take three browsers at once (AGENTS.md, machine limits).
+// Chromium has EditContext, so it runs both input paths. Chrome is the only supported browser for
+// now (#439): Firefox and WebKit run only when MOLAT_E2E_ALL_ENGINES=1 is set.
 const chromium = [
   { name: "chromium-editcontext", use: { ...devices["Desktop Chrome"], inputMode: "editcontext" as const } },
   { name: "chromium-contenteditable", use: { ...devices["Desktop Chrome"], inputMode: "contenteditable" as const } },
@@ -31,5 +32,5 @@ export default defineConfig<InputModeOption>({
     // Never test against some other process that happens to hold the port.
     reuseExistingServer: false,
   },
-  projects: isCI ? [...chromium, ...otherEngines] : chromium,
+  projects: allEngines ? [...chromium, ...otherEngines] : chromium,
 });

@@ -10,13 +10,19 @@ export {
   type Recovery,
 } from "./error.ts";
 export type { Identity } from "./identity.ts";
-export type {
-  AssetStore,
-  Comment,
-  CommentAnchor,
-  CommentStore,
-  CommentThread,
-  UnfurlService,
+export {
+  commentLimits,
+  isAnchorId,
+  suggestionDetailsLimits,
+  type AssetStore,
+  type Comment,
+  type CommentAnchor,
+  type CommentStore,
+  type CommentThread,
+  type SuggestionDetails,
+  type SuggestionDetailsInput,
+  type SuggestionDetailsStore,
+  type UnfurlService,
 } from "./optional-stores.ts";
 export {
   maxPresenceStateBytes,

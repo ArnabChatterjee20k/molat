@@ -239,6 +239,29 @@ describe("deleting in suggestion mode", () => {
   });
 });
 
+describe("ranges holding an inline atom the schema doesn't know", () => {
+  const unknown: Inline = { type: "from_the_future", attrs: { n: 1 } };
+  const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [t("ab"), unknown, t("cd")] }] };
+  const range: Selection = { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 5 } };
+
+  it("a suggested deletion strikes the text around it and leaves the atom as it was", () => {
+    const editor = editorOn(doc, range);
+    expectOk(editor.run("deleteSelection"));
+    expect(outline(editor.doc)).toEqual(["{-1:ab}<from_the_future>{-1:cd}"]);
+    expect(editor.doc.blocks[0]!.content!.filter((inline) => !("text" in inline))).toEqual([unknown]);
+    expect(findSuggestions(editor.doc)).toHaveLength(1);
+  });
+
+  it("a replacement keeps the atom once, and rejecting restores the document", () => {
+    const editor = editorOn(doc, range);
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["{-1:ab}<from_the_future>{-1:cd}{+1:X}"]);
+    const id = findSuggestions(editor.doc)[0]!.id;
+    expectOk(editor.run("rejectSuggestion", { suggestion: id }));
+    expect(editor.doc).toEqual(createEditor({ doc }).doc);
+  });
+});
+
 describe("replacing a selection", () => {
   it("is a replacement: both marks under one suggestion id", () => {
     const editor = suggesting("<p>a[bc]d</p>");

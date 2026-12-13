@@ -1,8 +1,8 @@
 // The DocumentStore rules from docs/backend/document-store.md, as checks.
-import { isBackendError, type BackendErrorKind } from "@molat/backend";
+import { isBackendError } from "@molat/backend";
 import type { Doc } from "@molat/engine";
 import { canOpen, type DocumentStoreSubject, type Rule, type RuleContext } from "./subject.ts";
-import { ConformanceFailure, describe, expectBackendError, expectThat, settles, skipRule, succeeds } from "./support.ts";
+import { ConformanceFailure, describe, expectBackendError, expectHiddenOrRefused, expectThat, settles, skipRule, succeeds } from "./support.ts";
 
 type DocumentRule = Rule<DocumentStoreSubject>;
 
@@ -144,24 +144,6 @@ async function someoneElsesDocument(subject: DocumentStoreSubject, context: Rule
   const editor = await subject.open("editor");
   const { version } = await succeeds(editor.save(documentId, paragraph("private"), null), "save", context.timeoutMs);
   return { documentId, version, editor };
-}
-
-/**
- * A load the client may not see: rejected with one of `kinds`, or null, which is how a backend that hides which documents
- * exist answers (its 404 becomes null: document-store.md rule 6). Returning the document fails.
- */
-async function expectHiddenOrRefused(load: Promise<unknown>, kinds: readonly BackendErrorKind[], what: string, ms: number): Promise<void> {
-  const expected = `should reject with ${kinds.map((kind) => `"${kind}"`).join(" or ")}, or return null`;
-  let loaded: unknown;
-  try {
-    loaded = await settles(load, what, ms);
-  } catch (error) {
-    if (error instanceof ConformanceFailure) throw error;
-    expectThat(isBackendError(error), `${what} ${expected}, but rejected with ${describe(error)}`);
-    expectThat(kinds.includes(error.kind), `${what} ${expected}, but rejected with "${error.kind}"`);
-    return;
-  }
-  expectThat(loaded === null, `${what} ${expected}, but returned the document`);
 }
 
 const noAccess: DocumentRule = {
