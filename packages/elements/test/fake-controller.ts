@@ -14,6 +14,7 @@ import type {
   Operation,
   Rect,
   Result,
+  RunOptions,
   Selection,
   TextRun,
   Transaction,
@@ -22,7 +23,7 @@ import { isTextRun } from "@molat/engine";
 
 export interface FakeController extends EditorController {
   /** Every `run` call, in order, for assertions. */
-  readonly runs: { command: string; args?: Readonly<Record<string, unknown>> }[];
+  readonly runs: { command: string; args?: Readonly<Record<string, unknown>>; before?: RunOptions["before"] }[];
   /** How many times `focus()` was called. */
   readonly focusCount: number;
   /** Moves the selection, as a click or arrow key would, and notifies subscribers. */
@@ -219,6 +220,7 @@ export function createFakeController(options: FakeControllerOptions = {}): FakeC
     get version() {
       return version;
     },
+    actor: user,
     get runs() {
       return runs;
     },
@@ -226,11 +228,13 @@ export function createFakeController(options: FakeControllerOptions = {}): FakeC
       return focusCount;
     },
     refused,
-    run(command, args = {}) {
-      runs.push({ command, args });
+    run(command, args = {}, options = {}) {
+      runs.push({ command, args, ...(options.before ? { before: options.before } : {}) });
       if (refused.has(command)) return fail("refused");
       const implementation = commands[command];
       if (!implementation) return fail("unknown_command");
+      // The engine applies `before` in the command's own transaction; the fake applies it just before.
+      if (options.before) commit([...options.before.ops], options.before.selectionAfter ?? selection);
       const result = implementation(args);
       return result.ok ? ok : result;
     },
