@@ -76,7 +76,7 @@ function gatedStore() {
           update,
           settle: (isStored) => {
             if (!isStored) return reject(new Error("write failed"));
-            void durable.appendUpdate(documentId, update).then(resolve);
+            void durable.appendUpdate(documentId, update).then(() => resolve());
           },
         });
       }),
