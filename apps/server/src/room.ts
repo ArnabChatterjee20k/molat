@@ -335,6 +335,31 @@ export class Room {
   }
 
   /**
+   * Runs `change` on the document as an edit that comes from no peer, so every peer receives it, and saves it.
+   * Returns false, running nothing, when the document may not have room for about `growth` more bytes.
+   * `change` runs at once, with nothing awaited between the caller reading the document and writing it.
+   */
+  async edit(origin: unknown, growth: number, change: (doc: Y.Doc) => void): Promise<{ isApplied: boolean; isSaved: boolean }> {
+    if (this.isClosed) throw new Error(`room ${this.documentId} is closed`);
+    const max = this.options.maxDocumentBytes;
+    if (max !== undefined && this.documentBytes + growth > max) {
+      if (!this.isDocumentBytesExact) this.measureDocument(Y.encodeStateAsUpdate(this.doc));
+      if (this.documentBytes + growth > max) {
+        countLimitHit(this.metrics, "document-size");
+        return { isApplied: false, isSaved: false };
+      }
+    }
+    change(this.doc);
+    try {
+      await this.flush();
+      return { isApplied: true, isSaved: true };
+    } catch {
+      // The edit is in the room and kept for the next flush; the failure is already logged and counted.
+      return { isApplied: true, isSaved: false };
+    }
+  }
+
+  /**
    * Flushes, writes a final snapshot if anything changed since the last one, and frees the document.
    * A failing flush is retried with backoff until it succeeds or `deadline` (epoch ms) passes, so edits are
    * not dropped on a short database outage. Calling again returns the same promise and can only move the deadline closer.

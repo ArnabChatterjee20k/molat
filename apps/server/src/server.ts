@@ -8,6 +8,8 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
+import { createMcpRoute, type McpOptions } from "./mcp.ts";
+import { readBody } from "./read-body.ts";
 import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
 import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
@@ -50,6 +52,11 @@ export interface CollabServerOptions extends RoomOptions {
   unfurl?: Omit<UnfurlRouteOptions, "authorize" | "isDocumentId">;
   /** Serves GET /image with these settings when set: provider images, and images /unfurl answered with. */
   images?: ImageRouteOptions;
+  /**
+   * Serves `POST /mcp/<documentId>` when set: an MCP endpoint for agents to read, search and edit a document through
+   * the engine's agent operations. Callers authenticate like WebSocket clients. See docs/connect-an-agent.md.
+   */
+  mcp?: McpOptions;
   /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
   trustedProxies?: number;
   /** Accept the deprecated `?token=` query parameter. Default true, until clients send the token as a subprotocol. */
@@ -129,7 +136,8 @@ const maxBufferedBytes = 64 * 1024 * 1024;
 
 /**
  * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics,
- * GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set, and GET /image?url=<image> when `images` is set.
+ * GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set, GET /image?url=<image> when `images` is set, and
+ * POST /mcp/<documentId> when `mcp` is set.
  * Clients authenticate with `Authorization: Bearer <token>` or `?token=<token>`.
  */
 export function createCollabServer(options: CollabServerOptions): CollabServer {
@@ -191,6 +199,20 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
             options.unfurl?.onAnswer?.(data);
           },
         });
+  const mcp =
+    options.mcp === undefined
+      ? null
+      : createMcpRoute({
+          ...options.mcp,
+          authorize,
+          isDocumentId: (id) => documentIdPattern.test(id),
+          openRoom: (documentId) => {
+            if (isShuttingDown) return null;
+            const entry = enterRoom(documentId);
+            return { room: entry.room, release: () => releaseRoom(entry) };
+          },
+          onRateLimited: () => countLimitHit(metrics, "mcp-requests"),
+        });
   const trustedProxies = options.trustedProxies ?? 0;
 
   const wss = new WebSocketServer({
@@ -209,6 +231,11 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     } else if (restorePath.test(path)) {
       void serveRestore(request, response, path).catch((error: unknown) => {
         logEvent("error", "admin.restore_failed", { error });
+        if (!response.headersSent) response.writeHead(500).end();
+      });
+    } else if (mcp !== null && mcpPath.test(path)) {
+      void mcp.handle(request, response, mcpPath.exec(path)![1]!).catch((error: unknown) => {
+        logEvent("error", "mcp.failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
     } else if (path === "/unfurl" && unfurl !== null) {
@@ -644,20 +671,6 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   };
 }
 
-/** Reads a request body up to `maxBytes`; null when it is longer, after which the body is drained, not kept. */
-function readBody(request: IncomingMessage, maxBytes: number): Promise<string | null> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    request.on("data", (chunk: Buffer) => {
-      size += chunk.byteLength;
-      if (size <= maxBytes) chunks.push(chunk);
-    });
-    request.on("end", () => resolve(size > maxBytes ? null : Buffer.concat(chunks).toString("utf8")));
-    request.on("error", reject);
-  });
-}
-
 /**
  * The filter in an admin request body: `{"actor"?: string, "documentId"?: string}` with at least one field, or
  * `{"all": true}` for every connection, so a stray `{}` can't re-check every connection at once. Null otherwise.
@@ -681,6 +694,9 @@ function connectionFilter(body: string): ConnectionFilter | null {
   }
   return entries.length > 0 ? filter : null;
 }
+
+/** `/mcp/<documentId>`. */
+const mcpPath = /^\/mcp\/([^/]+)$/;
 
 /** `/admin/documents/<id>/restore-points` or `/admin/documents/<id>/restore`. */
 const restorePath = /^\/admin\/documents\/([^/]+)\/(restore-points|restore)$/;

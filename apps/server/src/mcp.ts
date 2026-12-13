@@ -1,0 +1,512 @@
+// The MCP endpoint: `POST /mcp/<documentId>` speaks JSON-RPC 2.0 so an agent can read, search and edit a document
+// through the engine's agent operations, on the live room. See docs/connect-an-agent.md.
+import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  contentLength,
+  createBlockId,
+  createSchema,
+  createState,
+  defaultSchemaSpec,
+  findBlock,
+  MAX_NESTING,
+  readDoc as readAgentDoc,
+  runAgentEdit,
+  schemaWithBlocks,
+  searchDoc,
+  type Actor,
+  type BlockDefinition,
+  type BlockEdit,
+  type Doc,
+  type EditorState,
+  type MolatError,
+  type Result,
+  type Schema,
+  type Selection,
+} from "@molat/engine";
+import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
+import { canEdit, type Authorization, type Authorize } from "./auth.ts";
+import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
+import { logEvent } from "./log.ts";
+import { readBody } from "./read-body.ts";
+import type { Room } from "./room.ts";
+
+/** An edit an agent made through MCP, reported to `McpOptions.onEdit`. */
+export interface McpEdit {
+  readonly documentId: string;
+  /** The tool that made it, e.g. "replace_text". */
+  readonly tool: string;
+  /** Who made it: always `kind: "agent"`, with the `Molat-Agent-Model` and `Molat-Run-Id` headers of the request. */
+  readonly actor: Actor;
+  /** The blocks the edit changed or created. */
+  readonly blockIds: readonly string[];
+}
+
+export interface McpOptions {
+  /** Custom blocks (from `defineBlock`): the server's schema includes them, and each of their commands is a `block_<command>` tool. */
+  blocks?: readonly BlockDefinition[];
+  /** Largest request body, in bytes. Larger ones are refused with 413. Default 1 MiB. */
+  maxBodyBytes?: number;
+  /** Calls one actor may make, across documents. Past it: HTTP 429. Default `defaultLimits.mcpRate`. */
+  rate?: Rate;
+  /** Called after each applied edit (not a dry run), for audit logs. A throw is logged and ignored. */
+  onEdit?: (edit: McpEdit) => void;
+}
+
+/** What the route needs from the server around it. */
+export interface McpRouteOptions extends McpOptions {
+  authorize: Authorize;
+  isDocumentId(id: string): boolean;
+  /** Holds the document's room until `release` is called; null while the server is shutting down. */
+  openRoom(documentId: string): { room: Promise<Room>; release(): void } | null;
+  /** Called when a call is refused for its rate. */
+  onRateLimited?(): void;
+}
+
+export interface McpRoute {
+  handle(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void>;
+}
+
+/** The protocol versions this endpoint speaks, newest first. */
+const protocolVersions = ["2025-06-18", "2025-03-26", "2024-11-05"] as const;
+const defaultMaxBodyBytes = 1024 * 1024;
+/** The envelope (request, params, arguments) wraps what the engine allows, which it checks again exactly. */
+const maxRequestNesting = MAX_NESTING + 8;
+const maxHeaderValue = /^[\x20-\x7e]{1,128}$/;
+
+const errorCode = { parse: -32700, invalidRequest: -32600, methodNotFound: -32601, invalidParams: -32602, unavailable: -32000 } as const;
+
+type Id = string | number | null;
+
+interface ToolReply {
+  readonly content: readonly { readonly type: "text"; readonly text: string }[];
+  readonly structuredContent: unknown;
+  readonly isError?: true;
+}
+
+interface CallContext {
+  readonly documentId: string;
+  readonly authorization: Authorization;
+  readonly actor: Actor;
+  readonly room: Room;
+  /** The request's size in bytes: an edit cannot grow the document by much more than it. */
+  readonly bodyBytes: number;
+}
+
+/** An edit ready to run: the state it is made against and the engine request. */
+interface Planned {
+  readonly state: EditorState;
+  readonly request: Record<string, unknown>;
+}
+
+interface Tool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema: Readonly<Record<string, unknown>>;
+  /** What a principal needs to call it: reading, or editing (comment and suggest tools come with #348). */
+  readonly access: "read" | "edit";
+  call(context: CallContext, args: Record<string, unknown>): Promise<ToolReply> | ToolReply;
+}
+
+/** The route, with its tools made once for the server's schema. */
+export function createMcpRoute(options: McpRouteOptions): McpRoute {
+  const maxBodyBytes = options.maxBodyBytes ?? defaultMaxBodyBytes;
+  const rate = options.rate ?? defaultLimits.mcpRate;
+  const schema = createSchema(schemaWithBlocks(defaultSchemaSpec, options.blocks ?? []));
+  const tools = makeTools(schema, options);
+  const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
+  /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
+  const buckets = new Map<string, TokenBucket>();
+
+  const takeCall = (actor: string): boolean => {
+    if (buckets.size > 1000) for (const [key, bucket] of buckets) if (bucket.isFull()) buckets.delete(key);
+    let bucket = buckets.get(actor);
+    if (!bucket) buckets.set(actor, (bucket = new TokenBucket(rate)));
+    return bucket.take(1);
+  };
+
+  async function handle(request: IncomingMessage, response: ServerResponse, documentId: string): Promise<void> {
+    if (request.method !== "POST") return void send(response, 405, errorBody(null, errorCode.invalidRequest, "Use POST."), { allow: "POST" });
+    if (!options.isDocumentId(documentId)) return void response.writeHead(404).end();
+    const given = /^Bearer\s+(\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
+    const authorization = given === undefined ? null : await options.authorize(given, documentId);
+    if (!authorization || (authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt)) {
+      return void send(response, 401, errorBody(null, errorCode.unavailable, "A valid bearer token for this document is required."), { "www-authenticate": "Bearer" });
+    }
+    const model = request.headers["molat-agent-model"];
+    const runId = request.headers["molat-run-id"];
+    for (const value of [model, runId]) {
+      if (value !== undefined && !(typeof value === "string" && maxHeaderValue.test(value))) {
+        return void send(response, 400, errorBody(null, errorCode.invalidRequest, "Molat-Agent-Model and Molat-Run-Id must be 1 to 128 printable ASCII characters."));
+      }
+    }
+    if (!takeCall(authorization.actor)) {
+      options.onRateLimited?.();
+      const retryAfter = String(Math.max(1, Math.ceil(1 / rate.perSecond)));
+      return void send(response, 429, errorBody(null, errorCode.unavailable, "Too many calls; retry later."), { "retry-after": retryAfter });
+    }
+    const text = await readBody(request, maxBodyBytes);
+    if (text === null) return void send(response, 413, errorBody(null, errorCode.invalidRequest, `The request is larger than ${maxBodyBytes} bytes.`), { connection: "close" });
+    // Before parsing: a body of openers is refused in one linear pass over the text.
+    if (nestsDeeperThan(text, maxRequestNesting)) {
+      return void send(response, 400, errorBody(null, errorCode.invalidRequest, `The request nests deeper than ${maxRequestNesting} levels.`));
+    }
+    let message: unknown;
+    try {
+      message = JSON.parse(text);
+    } catch {
+      return void send(response, 400, errorBody(null, errorCode.parse, "The request is not JSON."));
+    }
+    if (Array.isArray(message)) return void send(response, 400, errorBody(null, errorCode.invalidRequest, "Batches are not supported: send one request per call."));
+    if (!isRecord(message) || message.jsonrpc !== "2.0") return void send(response, 400, errorBody(null, errorCode.invalidRequest, 'A request is a JSON object with "jsonrpc": "2.0".'));
+    const hasId = Object.hasOwn(message, "id");
+    const id = message.id;
+    if (hasId && id !== null && typeof id !== "string" && typeof id !== "number") return void send(response, 400, errorBody(null, errorCode.invalidRequest, "id must be a string, a number or null."));
+    // Notifications, and the client's answers to requests (this endpoint sends none), need no reply.
+    if (typeof message.method !== "string") {
+      if (!hasId && (Object.hasOwn(message, "result") || Object.hasOwn(message, "error"))) return void response.writeHead(202).end();
+      return void send(response, 400, errorBody(hasId ? (id as Id) : null, errorCode.invalidRequest, "A request has a method."));
+    }
+    if (!hasId) return void response.writeHead(202).end();
+    const method = message.method;
+    const requestId = id as Id;
+    const params = message.params;
+    switch (method) {
+      case "initialize": {
+        const asked = isRecord(params) ? params.protocolVersion : undefined;
+        const protocolVersion = protocolVersions.find((version) => version === asked) ?? protocolVersions[0];
+        return void send(response, 200, resultBody(requestId, {
+          protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "molat-server", version: "0.0.0" },
+          instructions:
+            "Read blocks with read_document or search_document, which give each block's hash. Pass the hashes of every block an edit addresses in expectedBlocks. Use dryRun to check an edit first. On version_conflict, read again and retry.",
+        }));
+      }
+      case "ping":
+        return void send(response, 200, resultBody(requestId, {}));
+      case "tools/list": {
+        const listed = tools.filter((tool) => tool.access === "read" || canEdit(authorization.access));
+        return void send(response, 200, resultBody(requestId, { tools: listed.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) }));
+      }
+      case "tools/call": {
+        if (!isRecord(params) || typeof params.name !== "string") return void send(response, 200, errorBody(requestId, errorCode.invalidParams, "tools/call needs params.name."));
+        const tool = toolsByName.get(params.name);
+        if (!tool) return void send(response, 200, errorBody(requestId, errorCode.invalidParams, `Unknown tool ${JSON.stringify(params.name.slice(0, 100))}.`));
+        const args = params.arguments ?? {};
+        if (!isRecord(args)) return void send(response, 200, errorBody(requestId, errorCode.invalidParams, "params.arguments must be an object."));
+        if (tool.access === "edit" && !canEdit(authorization.access)) {
+          return void send(response, 200, resultBody(requestId, failure({ code: "forbidden", message: `${tool.name} needs edit access.`, fix: "Use a token with edit access to this document." })));
+        }
+        const actor: Actor = {
+          kind: "agent",
+          id: authorization.actor,
+          ...(typeof model === "string" ? { model } : {}),
+          ...(typeof runId === "string" ? { runId } : {}),
+        };
+        const held = options.openRoom(documentId);
+        if (!held) return void send(response, 503, errorBody(requestId, errorCode.unavailable, "The server is shutting down."));
+        try {
+          let room: Room;
+          try {
+            room = await held.room;
+          } catch (error) {
+            logEvent("error", "mcp.document_load_failed", { documentId, error });
+            return void send(response, 200, resultBody(requestId, failure({ code: "document_unavailable", message: "The document could not be loaded.", fix: "Retry later." })));
+          }
+          const reply = await tool.call({ documentId, authorization, actor, room, bodyBytes: Buffer.byteLength(text) }, args);
+          return void send(response, 200, resultBody(requestId, reply));
+        } catch (error) {
+          logEvent("error", "mcp.tool_failed", { documentId, tool: tool.name, error });
+          return void send(response, 200, resultBody(requestId, failure({ code: "internal_error", message: "The tool failed.", fix: "Retry; if it keeps failing, tell the operator." })));
+        } finally {
+          held.release();
+        }
+      }
+      default:
+        return void send(response, 200, errorBody(requestId, errorCode.methodNotFound, `Unknown method ${JSON.stringify(method.slice(0, 100))}.`));
+    }
+  }
+
+  return { handle };
+}
+
+// Tools
+
+const expectedBlocksSchema = {
+  type: "object",
+  description:
+    'Block id -> hash, from read_document or search_document, for every block the edit addresses. Use "$root" with the rootHash of read_document when the edit gives a top-level index.',
+  additionalProperties: { type: "string" },
+} as const;
+const dryRunSchema = { type: "boolean", description: "Check the edit and return what it would do, without changing the document." } as const;
+const blockInputSchema = {
+  type: "object",
+  description: "A block: type, and as the type needs, attrs, content (inline runs { text, marks? } and atoms { type, attrs? }), children and extra. Leave out id to get a fresh one.",
+  properties: {
+    id: { type: "string" },
+    type: { type: "string" },
+    attrs: { type: "object" },
+    content: { type: "array", items: { type: "object" } },
+    children: { type: "array", items: { type: "object" } },
+    extra: { type: "object" },
+  },
+  required: ["type"],
+} as const;
+
+function makeTools(schema: Schema, options: McpOptions): Tool[] {
+  const readState = (room: Room): Doc => readSyncedDoc(room.doc, schema.spec);
+
+  /** Checks and applies an edit to the room's document, or only previews it for a dry run. */
+  async function edit(context: CallContext, toolName: string, plan: (doc: Doc) => Result<Planned>): Promise<ToolReply> {
+    // Read, plan and write without awaiting in between, so no other change comes between the document that was read and the edit.
+    let state: Result<Planned>;
+    try {
+      state = plan(readState(context.room));
+    } catch (error) {
+      logEvent("warn", "mcp.document_unreadable", { documentId: context.documentId, error });
+      return failure({ code: "document_unreadable", message: "The document holds content this server cannot edit.", fix: "Open it in an editor to repair it." });
+    }
+    if (!state.ok) return failure(state.error);
+    const planned = runAgentEdit(state.value.state, state.value.request, context.actor);
+    if (!planned.ok) return failure(planned.error);
+    const { transaction, blocks, rootHash, dryRun } = planned.value;
+    const view = { dryRun, actor: context.actor, blocks, rootHash };
+    if (dryRun) return success({ ...view, ops: transaction.ops });
+    const origin = { mcp: context.actor };
+    const applied = await context.room.edit(origin, 2 * context.bodyBytes, (ydoc) => {
+      const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
+      try {
+        binding.applyOperations(transaction.ops, origin);
+      } finally {
+        binding.destroy();
+      }
+    });
+    if (!applied.isApplied) {
+      return failure({ code: "document_too_large", message: "The document has no room for this edit.", fix: "Remove content first, or make the edit smaller." });
+    }
+    const blockIds = blocks.map((block) => block.id);
+    logEvent("info", "mcp.edit", { documentId: context.documentId, tool: toolName, actor: context.actor.id, model: context.actor.model, runId: context.actor.runId, ops: transaction.ops.length });
+    try {
+      options.onEdit?.({ documentId: context.documentId, tool: toolName, actor: context.actor, blockIds });
+    } catch (error) {
+      logEvent("warn", "mcp.on_edit_failed", { documentId: context.documentId, error });
+    }
+    return success({ ...view, opCount: transaction.ops.length, saved: applied.isSaved });
+  }
+
+  /** The edit as a request of the engine, with the state it is made against. */
+  const planOf =
+    (kind: string, args: Record<string, unknown>) =>
+    (doc: Doc): Result<Planned> => ({ ok: true, value: { state: createState({ schema, doc }), request: { ...args, kind } } });
+
+  const tools: Tool[] = [
+    {
+      name: "read_document",
+      description: "Reads blocks with their hashes: the blocks named in blockIds, or a page of blocks in document order (after, limit; next is the cursor for the following page). rootHash goes in expectedBlocks as $root.",
+      access: "read",
+      inputSchema: {
+        type: "object",
+        properties: {
+          blockIds: { type: "array", items: { type: "string" }, description: "Read these blocks. Leave out to read a page." },
+          after: { type: "string", description: "Page: start after this block (the next of the previous page)." },
+          limit: { type: "integer", minimum: 1, maximum: 500, description: "Page: blocks per page." },
+        },
+      },
+      call: (context, args) => {
+        const result = readAgentDoc(readState(context.room), args);
+        return result.ok ? success(result.value) : failure(result.error);
+      },
+    },
+    {
+      name: "search_document",
+      description: "Finds plain text in the document's text blocks. Each hit has the block id, the [from, to) range, the block's hash and a snippet.",
+      access: "read",
+      inputSchema: {
+        type: "object",
+        properties: {
+          query: { type: "string", minLength: 1, maxLength: 1000 },
+          caseSensitive: { type: "boolean", description: "Default false." },
+          limit: { type: "integer", minimum: 1, maximum: 500, description: "Default 50." },
+        },
+        required: ["query"],
+      },
+      call: (context, args) => {
+        const result = searchDoc(readState(context.room), args);
+        return result.ok ? success(result.value) : failure(result.error);
+      },
+    },
+    {
+      name: "insert_blocks",
+      description: "Inserts blocks next to a block (at.after or at.before) or at an index of a parent (at.parentId, null for the top level, and at.index).",
+      access: "edit",
+      inputSchema: {
+        type: "object",
+        properties: {
+          at: {
+            type: "object",
+            description: "Exactly one of { after: blockId }, { before: blockId } or { parentId: blockId | null, index: integer }.",
+            properties: { after: { type: "string" }, before: { type: "string" }, parentId: { type: ["string", "null"] }, index: { type: "integer" } },
+          },
+          blocks: { type: "array", items: blockInputSchema, minItems: 1 },
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["at", "blocks", "expectedBlocks"],
+      },
+      call: (context, args) => edit(context, "insert_blocks", planOf("insert", args)),
+    },
+    {
+      name: "replace_text",
+      description: "Replaces the range [from, to) of one text block (default: all of it) with text, or with content to give marks and atoms. Text takes the marks of the first replaced character.",
+      access: "edit",
+      inputSchema: {
+        type: "object",
+        properties: {
+          blockId: { type: "string" },
+          from: { type: "integer", minimum: 0 },
+          to: { type: "integer", minimum: 0 },
+          text: { type: "string", description: "Plain replacement. Pass this or content." },
+          content: { type: "array", items: { type: "object" }, description: "Replacement inlines: { text, marks? } runs and { type, attrs? } atoms." },
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["blockId", "expectedBlocks"],
+      },
+      call: (context, args) => edit(context, "replace_text", planOf("replace", args)),
+    },
+    {
+      name: "patch_document",
+      description: "Applies a list of Molat operations (insert_inline, remove_inline, add_mark, remove_mark, insert_block, remove_block, move_block, set_block, split_block, merge_block) in one step: all apply or none does.",
+      access: "edit",
+      inputSchema: {
+        type: "object",
+        properties: {
+          ops: {
+            type: "array",
+            maxItems: 1000,
+            items: {
+              type: "object",
+              properties: {
+                type: {
+                  type: "string",
+                  enum: ["insert_inline", "remove_inline", "add_mark", "remove_mark", "insert_block", "remove_block", "move_block", "set_block", "split_block", "merge_block"],
+                },
+              },
+              required: ["type"],
+            },
+          },
+          expectedBlocks: expectedBlocksSchema,
+          dryRun: dryRunSchema,
+        },
+        required: ["ops", "expectedBlocks"],
+      },
+      call: (context, args) => edit(context, "patch_document", planOf("patch", args)),
+    },
+  ];
+
+  // Each command of each custom block: its edit is applied like a patch, with the caller's hashes.
+  const taken = new Set(tools.map((tool) => tool.name));
+  for (const block of options.blocks ?? []) {
+    for (const [commandName, command] of block.commands) {
+      const name = `block_${commandName}`;
+      if (taken.has(name)) throw new Error(`MCP tool ${name} is defined twice`);
+      taken.add(name);
+      tools.push({
+        name,
+        description: `Runs the "${commandName}" command of the "${block.type}" block. Pass its arguments in args.`,
+        access: "edit",
+        inputSchema: {
+          type: "object",
+          properties: {
+            args: { type: "object", description: `Arguments of ${commandName}.` },
+            selectBlockId: { type: "string", description: "Run the command with the caret at the end of this text block (or this block selected). Default: the start of the document." },
+            expectedBlocks: expectedBlocksSchema,
+            dryRun: dryRunSchema,
+          },
+          required: ["expectedBlocks"],
+        },
+        call: (context, args) => {
+          const { args: commandArgs = {}, selectBlockId, ...rest } = args;
+          if (!isRecord(commandArgs)) return failure({ code: "invalid_request", message: "args must be an object.", fix: "Pass the command's arguments as an object." });
+          if (selectBlockId !== undefined && typeof selectBlockId !== "string") return failure({ code: "invalid_request", message: "selectBlockId must be a block id.", fix: "Pass the id of a block." });
+          return edit(context, name, (doc) => {
+            const state = createState({ schema, doc });
+            let selection: Selection = state.selection;
+            if (selectBlockId !== undefined) {
+              const target = findBlock(doc, selectBlockId);
+              if (!target) return { ok: false, error: { code: "block_not_found", message: "No block with that id.", fix: "Read the document again to get current block ids.", details: { blockId: selectBlockId } } };
+              const end = target.content ? contentLength(target.content) : 0;
+              selection = target.content
+                ? { kind: "text", anchor: { blockId: target.id, offset: end }, head: { blockId: target.id, offset: end } }
+                : { kind: "blocks", blockIds: [target.id] };
+            }
+            let made: Result<BlockEdit>;
+            try {
+              made = command({ doc, selection, schema, createBlockId: () => createBlockId((candidate) => findBlock(doc, candidate) !== undefined) }, commandArgs);
+            } catch (error) {
+              logEvent("warn", "mcp.command_threw", { documentId: context.documentId, command: commandName, error });
+              return { ok: false, error: { code: "command_failed", message: `The command ${commandName} failed.`, fix: "Check its arguments." } };
+            }
+            if (!made.ok) return made;
+            const ops: unknown = made.value?.ops;
+            if (!Array.isArray(ops)) return { ok: false, error: { code: "command_failed", message: `The command ${commandName} returned no operations.`, fix: "Check its arguments." } };
+            // The command's operations are applied as a patch, with the caller's hashes.
+            return { ok: true, value: { state, request: { ...rest, kind: "patch", ops } } };
+          });
+        },
+      });
+    }
+  }
+  return tools;
+}
+
+// Replies
+
+function success(value: unknown): ToolReply {
+  return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value };
+}
+
+/** A tool error: the engine's error as it is (code, message, fix, details), with one field renamed to what the request calls it. */
+function failure(error: MolatError): ToolReply {
+  // The limit on blocks a patch removes names no request field; the request field it limits is `ops`.
+  const details =
+    error.code === "too_large" && error.details?.field === "removed blocks" ? { ...error.details, field: "ops", limit: "removed blocks" } : error.details;
+  const shown: MolatError = { ...error, ...(details !== undefined ? { details } : {}) };
+  return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: shown }) }], structuredContent: { error: shown } };
+}
+
+function resultBody(id: Id, result: unknown): unknown {
+  return { jsonrpc: "2.0", id, result };
+}
+
+function errorBody(id: Id, code: number, message: string): unknown {
+  return { jsonrpc: "2.0", id, error: { code, message } };
+}
+
+function send(response: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...headers }).end(JSON.stringify(body));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether JSON text nests objects and lists deeper than `max`. One linear pass; strings are skipped, so their contents don't count. */
+export function nestsDeeperThan(text: string, max: number): boolean {
+  let depth = 0;
+  let isInString = false;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (isInString) {
+      if (unit === 0x5c) i++;
+      else if (unit === 0x22) isInString = false;
+    } else if (unit === 0x22) {
+      isInString = true;
+    } else if (unit === 0x5b || unit === 0x7b) {
+      if (++depth > max) return true;
+    } else if ((unit === 0x5d || unit === 0x7d) && depth > 0) {
+      depth--;
+    }
+  }
+  return false;
+}
