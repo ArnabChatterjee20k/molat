@@ -9,17 +9,17 @@ import type { ChainLink } from "./rebase.ts";
 import { contentLength, contentText, inlineAt, inlineLength, markEqual, sliceContent } from "./inline.ts";
 import { attrsEqual, ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
-import type { Actor, Attrs, Block, BlockId, Inline, Mark, Point, Selection } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark, Point, Selection } from "./model.ts";
 import type { MolatError, Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isReviewId, reviewSpans, withoutSuggestionMarks } from "./review.ts";
-import type { ReviewSpan } from "./review.ts";
+import { COMMENT_MARK, DELETION_MARK, findBlockSuggestions, INSERTION_MARK, isReviewId, reviewSpans, withoutSuggestionMarks } from "./review.ts";
+import type { ReviewSpan, SuggestedBlock } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { directCommands, skipDeletedText, suggestionUnsupported } from "./suggest.ts";
+import { directCommands, insertedAround, isOwnSuggestion, skipDeletedText, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -420,6 +420,10 @@ function conformContent(d: Draft, blockId: BlockId, targetType: string): void {
   const target = block(d, blockId);
   if (!spec || !target.content) return;
   const length = contentLength(target.content);
+  if (d.suggest && !fitsType(d, target.content, spec)) {
+    // A reject could not bring back what the change would drop.
+    return refuseWhileSuggesting(`a change to a ${targetType} that drops formatting or inline items it doesn't allow`);
+  }
   if (spec.marks) {
     const allowed = new Set(spec.marks);
     const present = new Set<string>();
@@ -443,13 +447,117 @@ function conformContent(d: Draft, blockId: BlockId, targetType: string): void {
   }
 }
 
-/** Appends a text block's content to another text block, then removes containers left empty. Returns the join offset. */
-function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): number {
-  const joinOffset = lengthOf(d, targetId);
-  conformContent(d, sourceId, block(d, targetId).type);
+/** Whether every mark and inline atom of `content` is allowed in a block of `spec` (or unknown to the schema, so kept). */
+function fitsType(d: Draft, content: readonly Inline[], spec: BlockSpec): boolean {
+  const schema = d.state.schema;
+  const allowedMarks = spec.marks ? new Set(spec.marks) : null;
+  const allowedAtoms = spec.atoms ? new Set(spec.atoms) : null;
+  for (const inline of content) {
+    if (!isTextRun(inline) && allowedAtoms && !allowedAtoms.has(inline.type) && schema.atoms.has(inline.type)) return false;
+    for (const mark of inline.marks ?? []) if (allowedMarks && !allowedMarks.has(mark.type) && schema.marks.has(mark.type)) return false;
+  }
+  return true;
+}
+
+/** Appends a text block's content to another text block, then removes containers left empty. Returns where the two texts meet. */
+function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   const parentId = parentOf(d, sourceId);
-  step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
+  if (d.suggest) {
+    const target = block(d, targetId);
+    if (target.suggestion?.kind === "insert" && isOwnSuggestion(target.suggestion, d.suggest.actor) && lengthOf(d, targetId) === 0) {
+      // Joining onto the actor's own suggested empty line takes that line back.
+      const targetParent = parentOf(d, targetId);
+      step(d, { type: "remove_block", blockId: targetId });
+      removeEmptyAncestors(d, targetParent);
+      return { blockId: sourceId, offset: 0 };
+    }
+    // A suggested join moves nothing yet: accepting it fits the content to the block it joins.
+    const joinOffset = lengthOf(d, targetId);
+    step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
+    removeEmptyAncestors(d, parentId);
+    return { blockId: targetId, offset: joinOffset };
+  }
+  const joinOffset = mergeText(d, sourceId, targetId);
   removeEmptyAncestors(d, parentId);
+  return { blockId: targetId, offset: joinOffset };
+}
+
+/** The split suggestions made off each block: `from` -> the split blocks. */
+type SplitsByOrigin = Map<BlockId, BlockId[]>;
+
+function splitsByOrigin(d: Draft): SplitsByOrigin {
+  const index: SplitsByOrigin = new Map();
+  for (const found of findBlockSuggestions(view(d).doc)) {
+    if (found.kind !== "split" || found.from === undefined) continue;
+    let list = index.get(found.from);
+    if (!list) index.set(found.from, (list = []));
+    list.push(found.blockId);
+  }
+  return index;
+}
+
+/** Points the split suggestions made off `from` (a block merged away) at `to`, the block it merged into. */
+function repointSplits(d: Draft, from: BlockId, to: BlockId, splits: SplitsByOrigin): void {
+  const moved = splits.get(from);
+  if (!moved) return;
+  splits.delete(from);
+  let into = splits.get(to);
+  if (!into) splits.set(to, (into = []));
+  for (const id of moved) {
+    const suggestion = blockOf(view(d), id)?.suggestion;
+    if (id === to || suggestion?.kind !== "split" || suggestion.from !== from) continue;
+    step(d, { type: "set_block", blockId: id, suggestion: { ...suggestion, from: to } });
+    into.push(id);
+  }
+}
+
+/** Marks all of a block's content as part of a pending inserted block's suggestion. */
+function markAsInserted(d: Draft, blockId: BlockId, insert: BlockSuggestion): void {
+  const length = lengthOf(d, blockId);
+  if (length === 0) return;
+  step(d, { type: "add_mark", blockId, from: 0, to: length, mark: { type: INSERTION_MARK, attrs: { suggestion: insert.suggestion, author: insert.author as unknown as Attrs } } });
+}
+
+/**
+ * Merges text block `sourceId` into `targetId` for real (a direct join, an accepted join, a rejected
+ * split), keeping pending block suggestions true to what they cover, since rejecting an inserted
+ * block removes everything in it:
+ * - text leaving a pending inserted block is marked as that insertion, so rejecting it still takes the text out;
+ * - text joining a pending inserted block from outside stays: the block's own text is marked as the
+ *   insertion instead, and its marker becomes the type change the merge makes (or goes). Into a
+ *   block inside a pending inserted container the two can't be kept apart, so that merge is refused;
+ * - split suggestions made off the source now point at the target.
+ * An empty source moves nothing, so it needs none of the care above (select-all and Delete from
+ * inside a suggested new container leaves one).
+ * `resolving` holds the suggestion ids a review command is resolving now: their blocks need no care.
+ * Returns the offset where the source's text starts.
+ */
+function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: SplitsByOrigin, resolving?: ReadonlySet<string>): number {
+  const pending = (found: Block | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
+  const sourceInserted = pending(insertedAround(view(d), sourceId));
+  const targetInserted = pending(insertedAround(view(d), targetId));
+  const movesText = lengthOf(d, sourceId) > 0;
+  if (targetInserted && targetInserted.id !== sourceInserted?.id && movesText) {
+    if (targetInserted.id !== targetId) {
+      return abort(
+        "command_not_applicable",
+        `Block "${targetId}" is inside a suggested new block ("${targetInserted.id}"): text joined into it would be removed if that suggestion were rejected.`,
+        "Accept or reject that suggestion first (findBlockSuggestions lists it).",
+        { blockId: targetId, suggestion: targetInserted.suggestion!.suggestion },
+      );
+    }
+    const insert = targetInserted.suggestion!;
+    const source = block(d, sourceId);
+    markAsInserted(d, targetId, insert);
+    const isSameType = source.type === targetInserted.type && attrsEqual(source.attrs, targetInserted.attrs);
+    const previous = { blockType: source.type, ...(source.attrs !== undefined && Object.keys(source.attrs).length > 0 ? { attrs: source.attrs } : {}) };
+    step(d, { type: "set_block", blockId: targetId, suggestion: isSameType ? null : { kind: "set", suggestion: insert.suggestion, author: insert.author, previous } });
+  }
+  if (sourceInserted && sourceInserted.id !== targetInserted?.id) markAsInserted(d, sourceId, sourceInserted.suggestion!);
+  conformContent(d, sourceId, block(d, targetId).type);
+  const joinOffset = lengthOf(d, targetId);
+  step(d, { type: "merge_block", blockId: sourceId, intoBlockId: targetId });
+  repointSplits(d, sourceId, targetId, splits ?? splitsByOrigin(d));
   return joinOffset;
 }
 
@@ -653,8 +761,13 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
   }
   for (const id of cleared) clearRegion(d, id);
   // The two ends don't join across content the schema doesn't know.
-  if (!keepsUnknown && regionOf(d, from.blockId) === regionOf(d, to.blockId)) joinText(d, to.blockId, from.blockId);
-  setCaret(d, from);
+  let caretAt = from;
+  if (!keepsUnknown && regionOf(d, from.blockId) === regionOf(d, to.blockId)) {
+    const seam = joinText(d, to.blockId, from.blockId);
+    // The block the range started in was the actor's own suggested empty line, taken back.
+    if (seam.blockId !== from.blockId) caretAt = seam;
+  }
+  setCaret(d, caretAt);
 }
 
 /** The outermost block of unknown type that holds `id` (or is it), if any. */
@@ -834,9 +947,12 @@ function deleteBackwardCommand(d: Draft): void {
   if (point.offset === 0) return joinBackwardCommand(d);
   const text = textOf(d, point.blockId);
   let end = snapOffset(text, point.offset);
-  // Suggestion mode leaves struck text in place: Backspace goes on to the text before it.
+  // Suggestion mode leaves struck text in place: Backspace goes on to the text before it, or joins the block before.
   if (d.suggest) end = skipDeletedText(block(d, point.blockId).content ?? [], end, -1);
-  if (d.suggest && end === 0) return refuseWhileSuggesting("joining blocks");
+  if (d.suggest && end === 0) {
+    setCaret(d, { blockId: point.blockId, offset: 0 });
+    return joinBackwardCommand(d);
+  }
   const start = previousBoundary(text, end);
   step(d, { type: "remove_inline", blockId: point.blockId, offset: start, length: end - start });
   setCaret(d, { blockId: point.blockId, offset: start });
@@ -849,7 +965,11 @@ function deleteForwardCommand(d: Draft): void {
   if (point.offset >= text.length) return joinForwardCommand(d);
   let start = snapOffset(text, point.offset);
   if (d.suggest) start = skipDeletedText(block(d, point.blockId).content ?? [], start, 1);
-  if (start >= text.length) return d.suggest ? refuseWhileSuggesting("joining blocks") : joinForwardCommand(d);
+  if (start >= text.length) {
+    // Only struck text is left after the caret: Delete joins the block after.
+    setCaret(d, { blockId: point.blockId, offset: text.length });
+    return joinForwardCommand(d);
+  }
   const end = nextBoundary(text, start);
   step(d, { type: "remove_inline", blockId: point.blockId, offset: start, length: end - start });
   // Struck text stays: the caret goes after it, so the next Delete takes the next character.
@@ -903,8 +1023,7 @@ function joinBackwardCommand(d: Draft): void {
       return stopAtRegion(d, id, text ? { blockId: text.id, offset: lengthOf(d, text.id) } : null);
     }
     if (!specOf(d, target.type)) return selectBlock(d, target.id);
-    const offset = joinText(d, id, target.id);
-    setCaret(d, { blockId: target.id, offset });
+    setCaret(d, joinText(d, id, target.id));
     return;
   }
   if (place.parentId !== null) {
@@ -940,8 +1059,7 @@ function joinForwardCommand(d: Draft): void {
     return stopAtRegion(d, point.blockId, text ? { blockId: text.id, offset: 0 } : null);
   }
   if (!specOf(d, source.type)) return selectBlock(d, source.id);
-  joinText(d, source.id, point.blockId);
-  setCaret(d, point);
+  setCaret(d, joinText(d, source.id, point.blockId));
 }
 
 /** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
@@ -1371,23 +1489,28 @@ function checkReviewWork(d: Draft, opsPerBlock: ReadonlyMap<BlockId, number>, fi
 
 /**
  * Accepts or rejects suggestions in one transaction. Accepting keeps inserted text (without its
- * mark) and removes text marked for deletion; rejecting does the opposite.
+ * mark) and removes text marked for deletion; rejecting does the opposite. Then the block
+ * suggestions of the same ids (see resolveBlockSuggestions).
  */
 function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): void {
   const doc = view(d).doc;
   const insertions = reviewSpans(doc, INSERTION_MARK, "suggestion");
   const deletions = reviewSpans(doc, DELETION_MARK, "suggestion");
+  const chosen = new Set(ids);
+  const blockSuggestions = findBlockSuggestions(doc).filter((found) => chosen.has(found.suggestion));
+  const withBlocks = new Set(blockSuggestions.map((found) => found.suggestion));
   // Count each block's ops in one pass over the chosen ids' spans, and refuse before building any arrays.
   const opsPerBlock = new Map<BlockId, number>();
   for (const id of ids) {
     const inserted = insertions.get(id);
     const deleted = deletions.get(id);
-    if (!inserted && !deleted) {
-      return abort("suggestion_not_found", `No suggestion with id "${id}".`, "Read the document again (findSuggestions) and use a current id.", { suggestion: id });
+    if (!inserted && !deleted && !withBlocks.has(id)) {
+      return abort("suggestion_not_found", `No suggestion with id "${id}".`, "Read the document again (findSuggestions, findBlockSuggestions) and use a current id.", { suggestion: id });
     }
     for (const span of inserted ?? []) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
     for (const span of deleted ?? []) opsPerBlock.set(span.blockId, (opsPerBlock.get(span.blockId) ?? 0) + 1);
   }
+  for (const found of blockSuggestions) opsPerBlock.set(found.blockId, (opsPerBlock.get(found.blockId) ?? 0) + 1);
   checkReviewWork(d, opsPerBlock, "Accept or reject fewer suggestions at once.");
   const kept: ReviewSpan[] = [];
   const removed: ReviewSpan[] = [];
@@ -1418,6 +1541,67 @@ function resolveSuggestions(d: Draft, ids: readonly string[], accept: boolean): 
     }
     for (let i = joined.length - 1; i >= 0; i--) step(d, { type: "remove_inline", blockId, offset: joined[i]!.from, length: joined[i]!.to - joined[i]!.from });
   }
+  if (blockSuggestions.length > 0) resolveBlockSuggestions(d, blockSuggestions, accept);
+}
+
+/**
+ * Accepts or rejects block suggestions (found in document order). Those that only need their
+ * marker cleared, and rejected type changes, go first; then joins, rejected splits and rejected
+ * inserts from the end of the document back, each against the document as it is by then. A join
+ * or split whose partner block is gone or out of reach (a concurrent edit) only loses its marker.
+ */
+function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], accept: boolean): void {
+  const moving: SuggestedBlock[] = [];
+  for (const suggestion of found) {
+    const { blockId, kind } = suggestion;
+    if (accept ? kind === "join" : kind === "split" || kind === "insert") moving.push(suggestion);
+    else if (!accept && kind === "set" && suggestion.previous) {
+      // Formatting the old type can't hold (added since the change was suggested) goes, as in a direct type change.
+      conformContent(d, blockId, suggestion.previous.blockType);
+      step(d, { type: "set_block", blockId, blockType: suggestion.previous.blockType, attrs: suggestion.previous.attrs ?? {}, suggestion: null });
+    } else step(d, { type: "set_block", blockId, suggestion: null });
+  }
+  // Merges below re-point the splits made off the block they merge away, so a later reject still finds its origin.
+  const splits = splitsByOrigin(d);
+  const resolving = new Set(found.map((suggestion) => suggestion.suggestion));
+  for (let i = moving.length - 1; i >= 0; i--) {
+    const suggestion = moving[i]!;
+    const current = blockOf(view(d), suggestion.blockId);
+    // Gone with a block resolved before it.
+    if (!current) continue;
+    const parentId = parentOf(d, current.id);
+    if (suggestion.kind === "insert") {
+      step(d, { type: "remove_block", blockId: current.id });
+      removeEmptyAncestors(d, parentId);
+      continue;
+    }
+    // A split's origin as it is now: merges resolved before it may have re-pointed it.
+    const live = current.suggestion;
+    const into = suggestion.kind === "split" ? splitOrigin(d, current, live?.kind === "split" ? live.from : suggestion.from) : joinTarget(d, current);
+    if (!into) {
+      step(d, { type: "set_block", blockId: current.id, suggestion: null });
+      continue;
+    }
+    mergeText(d, current.id, into.id, splits, resolving);
+    removeEmptyAncestors(d, parentId);
+  }
+  ensureDocNotEmpty(d);
+}
+
+/** The text block a suggested split came from, when it is still a text block beside it (same parent). */
+function splitOrigin(d: Draft, split: Block, from: BlockId | undefined): Block | undefined {
+  if (!split.content || !specOf(d, split.type) || from === undefined) return undefined;
+  const origin = blockOf(view(d), from);
+  if (!origin?.content || !specOf(d, origin.type) || parentOf(d, origin.id) !== parentOf(d, split.id)) return undefined;
+  return origin;
+}
+
+/** The text block a suggested join joins: the one before it, in the same table cell or caption. */
+function joinTarget(d: Draft, joining: Block): Block | undefined {
+  if (!joining.content || !specOf(d, joining.type)) return undefined;
+  const target = previousTextBlock(view(d), joining.id);
+  if (!target || !specOf(d, target.type) || regionOf(d, target.id) !== regionOf(d, joining.id)) return undefined;
+  return target;
 }
 
 function addCommentCommand(d: Draft, args: Record<string, unknown>): void {

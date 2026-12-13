@@ -1,0 +1,536 @@
+import { describe, expect, it } from "vitest";
+import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlockSuggestions, findSuggestions, invertOperation, isBlockSuggestion, validateDoc } from "../src/index.ts";
+import type { Actor, BlockSuggestion, Doc, Editor } from "../src/index.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { parse, render } from "./doc-text.ts";
+import { outline } from "./suggest-doc.ts";
+
+const user: Actor = { kind: "user", id: "u1" };
+const agent: Actor = { kind: "agent", id: "writer", model: "m1" };
+const reviewer: Actor = { kind: "user", id: "reviewer" };
+
+type Step = readonly [string, Record<string, unknown>?];
+
+function expectOk(result: { ok: boolean; error?: { code: string; message: string } }): void {
+  if (!result.ok) throw new Error(`${result.error?.code}: ${result.error?.message}`);
+}
+
+function codeOf(result: { ok: boolean; error?: { code: string } }): string {
+  return result.ok ? "ok" : result.error!.code;
+}
+
+function editorOn(text: string, actor: Actor = user, isSuggesting = true): Editor {
+  const { doc, selection } = parse(text);
+  const editor = createEditor({ doc, ...(selection ? { selection } : {}), actor, now: () => 0 });
+  if (isSuggesting) expectOk(editor.run("setSuggesting", { on: true }));
+  return editor;
+}
+
+/** Every suggestion id in the doc, text and block ones. */
+function suggestionIds(doc: Doc): string[] {
+  return [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
+}
+
+/** The doc after a reviewer accepts (or rejects) every suggestion in one command. */
+function resolveAll(doc: Doc, accept: boolean): Doc {
+  const editor = createEditor({ doc, actor: reviewer });
+  const ids = suggestionIds(doc);
+  if (ids.length > 0) expectOk(editor.run(accept ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids }));
+  expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+  return editor.doc;
+}
+
+/** Runs the steps with suggestion mode on and off, from the same doc. */
+function runBoth(text: string, steps: readonly Step[]): { original: Doc; suggested: Editor; direct: Editor } {
+  const original = editorOn(text, user, false).doc;
+  const suggested = editorOn(text);
+  const direct = editorOn(text, user, false);
+  for (const [command, args] of steps) {
+    expectOk(suggested.run(command, args));
+    expectOk(direct.run(command, args));
+    expect(validateDoc(suggested.doc, suggested.schema).ok, `${command} on ${text}`).toBe(true);
+  }
+  return { original, suggested, direct };
+}
+
+const kinds = (doc: Doc) => findBlockSuggestions(doc).map((found) => found.kind);
+
+describe("block suggestions: reject all gives the original, accept all gives the direct edits", () => {
+  const cases: [string, Step[]][] = [
+    ["<p>ab|cd</p>", [["splitBlock"]]],
+    ["<p>ab|cd</p>", [["splitBlock"], ["insertText", { text: "X" }]]],
+    ["<h1>ab|</h1>", [["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<p>|ab</p>", [["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<p>ab|</p>", [["splitBlock"], ["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<p>ab|cd</p>", [["splitBlock"], ["splitBlock"]]],
+    ["<p>ab</p><p>|cd</p>", [["deleteBackward"]]],
+    ["<p>ab</p><p>|cd</p>", [["deleteBackward"], ["insertText", { text: "X" }]]],
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"]]],
+    ["<p>ab</p><p>c|d</p>", [["deleteBackward"], ["deleteBackward"]]],
+    ["<p>ab|</p><p>cd</p>", [["deleteForward"], ["splitBlock"]]],
+    ["<p>a|b</p>", [["setBlockType", { type: "heading", attrs: { level: 2 } }]]],
+    ["<p>a|b</p>", [["setBlockType", { type: "heading", attrs: { level: 2 } }], ["splitBlock"], ["insertText", { text: "x" }]]],
+    ["<p>ab</p><p>|cd</p>", [["setBlockType", { type: "heading", attrs: { level: 1 } }], ["deleteBackward"]]],
+    ["<h2>|ab</h2>", [["deleteBackward"]]],
+    ["<pre>ab</pre><p>|c<b>d</b></p>", [["deleteBackward"]]],
+    ["<p>a[b</p><p>c]d</p>", [["deleteSelection"]]],
+    ["<p>a[b</p><p>c]d</p>", [["insertText", { text: "X" }]]],
+    ["<bq><p>ab</p></bq><p>|cd</p>", [["deleteBackward"]]],
+  ];
+  for (const [text, steps] of cases) {
+    it(`${steps.map(([command]) => command).join(", ")} on ${text}`, () => {
+      const { original, suggested, direct } = runBoth(text, steps);
+      expect(suggestionIds(suggested.doc).length).toBeGreaterThan(0);
+      expect(resolveAll(suggested.doc, false)).toEqual(original);
+      const accepted = resolveAll(suggested.doc, true);
+      expect(render(accepted)).toBe(render(direct.doc));
+      expect(suggestionIds(accepted)).toEqual([]);
+    });
+  }
+
+  it("a paste of several blocks", () => {
+    const blocks = [
+      { id: "x1", type: "paragraph", content: [{ text: "one" }] },
+      { id: "x2", type: "heading", attrs: { level: 2 }, content: [{ text: "two" }] },
+    ];
+    const { original, suggested, direct } = runBoth("<p>a|b</p>", [["insertContent", { blocks }]]);
+    expect(resolveAll(suggested.doc, false)).toEqual(original);
+    expect(render(resolveAll(suggested.doc, true))).toBe(render(direct.doc));
+  });
+});
+
+describe("what suggestion mode makes of block edits", () => {
+  it("Enter splits the block and marks the new one as a suggested split of it", () => {
+    const editor = editorOn("<p>ab|cd</p>", agent);
+    expectOk(editor.run("splitBlock"));
+    expect(outline(editor.doc)).toEqual(["ab", "cd"]);
+    const newId = editor.doc.blocks[1]!.id;
+    expect(findBlockSuggestions(editor.doc)).toEqual([{ kind: "split", suggestion: expect.any(String), author: agent, from: "b1", blockId: newId }]);
+    expect(editor.selection).toEqual({ kind: "text", anchor: { blockId: newId, offset: 0 }, head: { blockId: newId, offset: 0 } });
+  });
+
+  it("Backspace at the start of a block marks it as a suggested join and moves the caret, not the text", () => {
+    const editor = editorOn("<p>ab</p><p>|cd</p>");
+    expectOk(editor.run("deleteBackward"));
+    expect(outline(editor.doc)).toEqual(["ab", "cd"]);
+    expect(findBlockSuggestions(editor.doc).map(({ kind, blockId }) => ({ kind, blockId }))).toEqual([{ kind: "join", blockId: "b2" }]);
+    expect(editor.selection).toEqual({ kind: "text", anchor: { blockId: "b1", offset: 2 }, head: { blockId: "b1", offset: 2 } });
+    // A second Backspace at the start of the same block changes nothing more.
+    const again = editorOn("<p>ab</p><p>|cd</p>");
+    expectOk(again.run("deleteBackward"));
+    expect(again.apply({ ops: [{ type: "merge_block", blockId: "b2", intoBlockId: "b1" }], actor: user }).ok).toBe(true);
+    expect(kinds(again.doc)).toEqual(["join"]);
+  });
+
+  it("a type change is made and remembers the type before; changing it back takes the suggestion back", () => {
+    const editor = editorOn("<p>a|b</p>");
+    expectOk(editor.run("setBlockType", { type: "heading", attrs: { level: 2 } }));
+    expect(editor.doc.blocks[0]!.type).toBe("heading");
+    expect(findBlockSuggestions(editor.doc)).toEqual([expect.objectContaining({ kind: "set", previous: { blockType: "paragraph" }, blockId: "b1" })]);
+    expectOk(editor.run("setBlockType", { type: "heading", attrs: { level: 3 } }));
+    expect(findBlockSuggestions(editor.doc)).toEqual([expect.objectContaining({ kind: "set", previous: { blockType: "paragraph" } })]);
+    expectOk(editor.run("setBlockType", { type: "paragraph" }));
+    expect(findBlockSuggestions(editor.doc)).toEqual([]);
+    expect(editor.doc).toEqual(editorOn("<p>ab</p>", user, false).doc);
+  });
+
+  it("joining an own suggested split back takes it back, leaving the original", () => {
+    const editor = editorOn("<p>ab|cd</p>");
+    const original = editor.doc;
+    expectOk(editor.run("splitBlock"));
+    expectOk(editor.run("deleteBackward"));
+    expect(editor.doc).toEqual(original);
+    expect(suggestionIds(editor.doc)).toEqual([]);
+  });
+
+  it("text in an own suggested new block is new with it, and removing it is real", () => {
+    const editor = editorOn("<p>|ab</p>");
+    expectOk(editor.run("splitBlock"));
+    expect(kinds(editor.doc)).toEqual(["insert"]);
+    const inserted = findBlockSuggestions(editor.doc)[0]!.blockId;
+    expectOk(editor.apply({ ops: [{ type: "insert_inline", blockId: inserted, offset: 0, inlines: [{ text: "xyz" }] }], actor: user }));
+    expectOk(editor.apply({ ops: [{ type: "remove_inline", blockId: inserted, offset: 1, length: 1 }], actor: user }));
+    expect(outline(editor.doc)).toEqual(["xz", "ab"]);
+    expect(findSuggestions(editor.doc)).toEqual([]);
+    // Enter inside it makes more of the same inserted suggestion.
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: inserted, offset: 1, newBlockId: "n9" }], actor: user }));
+    const found = findBlockSuggestions(editor.doc);
+    expect(found.map((item) => item.kind)).toEqual(["insert", "insert"]);
+    expect(found[0]!.suggestion).toBe(found[1]!.suggestion);
+  });
+
+  it("all block suggestions of one command share one id", () => {
+    const editor = editorOn("<p>[a</p><p>b]</p>");
+    expectOk(editor.run("setBlockType", { type: "heading", attrs: { level: 1 } }));
+    expect(new Set(findBlockSuggestions(editor.doc).map((found) => found.suggestion)).size).toBe(1);
+    expect(findBlockSuggestions(editor.doc)).toHaveLength(2);
+  });
+
+  it("refuses to change a block that has someone else's pending change", () => {
+    const editor = editorOn("<p>ab|cd</p>", agent);
+    expectOk(editor.run("splitBlock"));
+    const newId = editor.doc.blocks[1]!.id;
+    const other = createEditor({ doc: editor.doc, selection: { kind: "text", anchor: { blockId: newId, offset: 0 }, head: { blockId: newId, offset: 0 } }, actor: user });
+    expectOk(other.run("setSuggesting", { on: true }));
+    const before = other.doc;
+    expect(codeOf(other.run("deleteBackward"))).toBe("suggestion_unsupported");
+    expect(codeOf(other.run("setBlockType", { type: "heading", attrs: { level: 1 } }))).toBe("suggestion_unsupported");
+    expect(other.doc).toBe(before);
+  });
+
+  it("refuses an inserted block that brings block suggestions of its own", () => {
+    const editor = editorOn("<p>a</p>");
+    const forged: BlockSuggestion = { kind: "insert", suggestion: "s1", author: agent };
+    const result = editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: { id: "n1", type: "paragraph", content: [], suggestion: forged } }], actor: user });
+    expect(codeOf(result)).toBe("suggestion_unsupported");
+  });
+
+  it("refuses joining blocks that are not next to each other", () => {
+    const editor = editorOn("<p>a</p><p>b</p><p>c</p>");
+    expect(codeOf(editor.apply({ ops: [{ type: "merge_block", blockId: "b3", intoBlockId: "b1" }], actor: user }))).toBe("suggestion_unsupported");
+  });
+});
+
+describe("accepting and rejecting block suggestions", () => {
+  it("resolves one suggestion and leaves the others", () => {
+    const editor = editorOn("<p>ab|cd</p><p>ef</p>");
+    expectOk(editor.run("splitBlock"));
+    const split = findBlockSuggestions(editor.doc)[0]!.suggestion;
+    const last = editor.doc.blocks[2]!.id;
+    expectOk(editor.apply({ ops: [{ type: "set_block", blockId: last, blockType: "heading", attrs: { level: 1 } }], actor: user }));
+    const review = createEditor({ doc: editor.doc, actor: reviewer });
+    expectOk(review.run("rejectSuggestion", { suggestion: split }));
+    expect(outline(review.doc)).toEqual(["abcd", "ef"]);
+    expect(kinds(review.doc)).toEqual(["set"]);
+    expect(review.doc.blocks[1]!.type).toBe("heading");
+  });
+
+  it("text and block parts of one suggestion id resolve together; unknown ids fail", () => {
+    const editor = editorOn("<p>ab|</p>");
+    expectOk(editor.run("splitBlock"));
+    const review = createEditor({ doc: editor.doc, actor: reviewer });
+    expect(codeOf(review.run("acceptSuggestion", { suggestion: "nope" }))).toBe("suggestion_not_found");
+    expectOk(review.run("acceptSuggestion", { suggestion: findBlockSuggestions(editor.doc)[0]!.suggestion }));
+    expect(findBlockSuggestions(review.doc)).toEqual([]);
+    expect(outline(review.doc)).toEqual(["ab", ""]);
+  });
+
+  it("accept and reject are one undo step each", () => {
+    const editor = editorOn("<p>ab</p><p>|cd</p>");
+    expectOk(editor.run("deleteBackward"));
+    const suggested = editor.doc;
+    const review = createEditor({ doc: suggested, actor: reviewer });
+    expectOk(review.run("acceptSuggestions", { suggestions: suggestionIds(suggested) }));
+    expect(outline(review.doc)).toEqual(["abcd"]);
+    expectOk(review.run("undo"));
+    expect(review.doc).toEqual(suggested);
+  });
+
+  it("undo takes back a suggested Enter, and redo puts it back with its marker", () => {
+    const editor = editorOn("<p>ab|cd</p>");
+    const original = editor.doc;
+    expectOk(editor.run("splitBlock"));
+    const suggested = editor.doc;
+    expectOk(editor.run("undo"));
+    expect(editor.doc).toEqual(original);
+    expectOk(editor.run("redo"));
+    expect(editor.doc).toEqual(suggested);
+  });
+
+  it("splitting a block again, before an earlier split of it, still rejects back to the original order", () => {
+    const editor = editorOn("<p>abcd</p>");
+    const original = editor.doc;
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: "b1", offset: 3, newBlockId: "n1" }], actor: user }));
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: "b1", offset: 1, newBlockId: "n2" }], actor: user }));
+    expect(outline(editor.doc)).toEqual(["a", "bc", "d"]);
+    expect(findBlockSuggestions(editor.doc).map(({ blockId, from }) => ({ blockId, from }))).toEqual([{ blockId: "n2", from: "b1" }, { blockId: "n1", from: "n2" }]);
+    expect(resolveAll(editor.doc, false)).toEqual(original);
+  });
+
+  it("a split whose origin is gone only loses its marker on reject", () => {
+    const editor = editorOn("<p>ab|cd</p><p>ef</p>");
+    expectOk(editor.run("splitBlock"));
+    expectOk(editor.run("setSuggesting", { on: false }));
+    expectOk(editor.apply({ ops: [{ type: "remove_block", blockId: "b1" }], actor: user }));
+    const rejected = resolveAll(editor.doc, false);
+    expect(outline(rejected)).toEqual(["cd", "ef"]);
+    expect(findBlockSuggestions(rejected)).toEqual([]);
+  });
+
+  it("an accepted join drops formatting the block it joins doesn't allow, as a direct join does", () => {
+    const editor = editorOn("<pre>ab</pre><p>|c<b>d</b></p>");
+    expectOk(editor.run("deleteBackward"));
+    const accepted = resolveAll(editor.doc, true);
+    expect(render(accepted)).toBe("<pre>abcd</pre>");
+  });
+});
+
+const caretAt = (blockId: string, offset: number) => ({ kind: "text" as const, anchor: { blockId, offset }, head: { blockId, offset } });
+
+/** `<p>ab</p>` with a heading "new" suggested before it by the agent. */
+function withSuggestedLine(): Doc {
+  const editor = editorOn("<p>|ab</p>", agent);
+  expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "heading", attrs: { level: 1 }, content: [{ text: "new" }] } }], actor: agent }));
+  expect(kinds(editor.doc)).toEqual(["insert"]);
+  return editor.doc;
+}
+
+function reviewOne(doc: Doc, suggestion: string, accept: boolean): Doc {
+  const review = createEditor({ doc, actor: reviewer });
+  expectOk(review.run(accept ? "acceptSuggestion" : "rejectSuggestion", { suggestion }));
+  expect(validateDoc(review.doc, review.schema).ok).toBe(true);
+  return review.doc;
+}
+
+describe("resolving block suggestions one at a time", () => {
+  it("a merge made by a reject re-points the splits made off the merged block", () => {
+    const editor = editorOn("<p>abcd</p>");
+    const original = editor.doc;
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: "b1", offset: 3, newBlockId: "n1" }], actor: user }));
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: "b1", offset: 1, newBlockId: "n2" }], actor: user }));
+    const byBlock = new Map(findBlockSuggestions(editor.doc).map((found) => [found.blockId, found.suggestion]));
+    const afterFirst = reviewOne(editor.doc, byBlock.get("n2")!, false);
+    expect(findBlockSuggestions(afterFirst).map(({ blockId, from }) => ({ blockId, from }))).toEqual([{ blockId: "n1", from: "b1" }]);
+    expect(reviewOne(afterFirst, byBlock.get("n1")!, false)).toEqual(original);
+  });
+
+  it("a merge made by an accepted join re-points the splits made off the joined block", () => {
+    const editor = editorOn("<p>ab</p><p>|cd</p>");
+    expectOk(editor.run("deleteBackward"));
+    const join = findBlockSuggestions(editor.doc)[0]!.suggestion;
+    expectOk(editor.apply({ ops: [{ type: "split_block", blockId: "b2", offset: 1, newBlockId: "n1" }], actor: user }));
+    const split = findBlockSuggestions(editor.doc).find((found) => found.kind === "split")!.suggestion;
+    const joined = reviewOne(editor.doc, join, true);
+    expect(outline(joined)).toEqual(["abc", "d"]);
+    expect(render(reviewOne(joined, split, false))).toBe("<p>abcd</p>");
+  });
+
+  it("a direct join re-points the splits made off the joined block", () => {
+    const editor = editorOn("<p>ab</p><p>c|d</p>");
+    expectOk(editor.run("splitBlock"));
+    const direct = createEditor({ doc: editor.doc, selection: caretAt("b2", 0), actor: user, now: () => 0 });
+    expectOk(direct.run("deleteBackward"));
+    expect(outline(direct.doc)).toEqual(["abc", "d"]);
+    expect(findBlockSuggestions(direct.doc).map(({ from }) => from)).toEqual(["b1"]);
+    expect(render(resolveAll(direct.doc, false))).toBe("<p>abcd</p>");
+  });
+
+  it("a type change rejected after formatting its old type can't hold drops that formatting", () => {
+    const editor = editorOn("<pre>a|b</pre>");
+    expectOk(editor.run("setBlockType", { type: "paragraph" }));
+    expectOk(editor.apply({ ops: [{ type: "add_mark", blockId: "b1", from: 0, to: 2, mark: { type: "bold" } }], actor: user }));
+    expect(render(resolveAll(editor.doc, false))).toBe("<pre>ab</pre>");
+  });
+});
+
+describe("text joined into a suggested new block is never removed with it", () => {
+  it("Backspace after the actor's own suggested empty line takes the line back", () => {
+    const editor = editorOn("<p>|ab</p>");
+    const original = editor.doc;
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: { id: "x", type: "paragraph", content: [] } }], actor: user }));
+    expect(kinds(editor.doc)).toEqual(["insert"]);
+    const again = createEditor({ doc: editor.doc, selection: caretAt("b1", 0), actor: user, now: () => 0 });
+    expectOk(again.run("setSuggesting", { on: true }));
+    expectOk(again.run("deleteBackward"));
+    expect(again.doc).toEqual(original);
+    expect(again.selection).toEqual(caretAt("b1", 0));
+  });
+
+  it("an accepted join into someone else's suggested line keeps the joined text when the line is rejected", () => {
+    const doc = withSuggestedLine();
+    const insert = findBlockSuggestions(doc)[0]!.suggestion;
+    const editor = createEditor({ doc, selection: caretAt("b1", 0), actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("deleteBackward"));
+    const join = findBlockSuggestions(editor.doc).find((found) => found.kind === "join")!.suggestion;
+    const joined = reviewOne(editor.doc, join, true);
+    expect(render(reviewOne(joined, insert, false))).toBe("<p>ab</p>");
+    expect(render(reviewOne(joined, insert, true))).toBe("<h1>newab</h1>");
+  });
+
+  it("a direct Backspace into a suggested line keeps the joined text when the line is rejected", () => {
+    const doc = withSuggestedLine();
+    const editor = createEditor({ doc, selection: caretAt("b1", 0), actor: user, now: () => 0 });
+    expectOk(editor.run("deleteBackward"));
+    // The line's own text is now marked as the suggested insertion; the joined text isn't.
+    expect(outline(editor.doc)).toEqual(["{+1:new}ab"]);
+    expect(render(resolveAll(editor.doc, false))).toBe("<p>ab</p>");
+    expect(render(resolveAll(editor.doc, true))).toBe("<h1>newab</h1>");
+  });
+
+  it("a join into a block inside a suggested new container is refused, directly and as a suggestion", () => {
+    const editor = editorOn("<p>|ab</p>", agent);
+    const quote = { id: "q", type: "blockquote", children: [{ id: "q1", type: "paragraph", content: [{ text: "q" }] }] };
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: quote }], actor: agent }));
+    const direct = createEditor({ doc: editor.doc, selection: caretAt("b1", 0), actor: user, now: () => 0 });
+    expect(codeOf(direct.run("deleteBackward"))).toBe("command_not_applicable");
+    const suggesting = createEditor({ doc: editor.doc, selection: caretAt("b1", 0), actor: user, now: () => 0 });
+    expectOk(suggesting.run("setSuggesting", { on: true }));
+    expect(codeOf(suggesting.run("deleteBackward"))).toBe("suggestion_unsupported");
+  });
+
+  it("Enter inside someone else's suggested new line is part of that new line: rejecting it removes all of it", () => {
+    const doc = withSuggestedLine();
+    const insert = findBlockSuggestions(doc)[0]!.suggestion;
+    const editor = createEditor({ doc, selection: caretAt("x", 2), actor: user, now: () => 0 });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run("splitBlock"));
+    expect(outline(editor.doc)).toEqual(["ne", "w", "ab"]);
+    expect(findBlockSuggestions(editor.doc).map(({ kind, suggestion }) => ({ kind, suggestion }))).toEqual([
+      { kind: "insert", suggestion: insert },
+      { kind: "insert", suggestion: insert },
+    ]);
+    expect(render(reviewOne(editor.doc, insert, false))).toBe("<p>ab</p>");
+    const accepted = reviewOne(editor.doc, insert, true);
+    expect(outline(accepted)).toEqual(["ne", "w", "ab"]);
+    expect(findBlockSuggestions(accepted)).toEqual([]);
+  });
+
+  it("deleting a range that starts inside a suggested new container moves nothing original, so it goes ahead", () => {
+    const editor = editorOn("<p>|ab</p>", agent);
+    const quote = { id: "q", type: "blockquote", children: [{ id: "q1", type: "paragraph", content: [{ text: "q" }] }] };
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 0, block: quote }], actor: agent }));
+    const range = { kind: "text" as const, anchor: { blockId: "q1", offset: 0 }, head: { blockId: "b1", offset: 2 } };
+    for (const [command, args] of [["deleteSelection", undefined], ["insertText", { text: "z" }]] as const) {
+      const direct = createEditor({ doc: editor.doc, selection: range, actor: user, now: () => 0 });
+      expectOk(direct.run(command, args));
+      expect(kinds(direct.doc)).toEqual(["insert"]);
+      expect(validateDoc(direct.doc, direct.schema).ok).toBe(true);
+      resolveAll(direct.doc, false);
+    }
+  });
+
+  it("in suggestion mode, an op can't set or clear a block suggestion itself", () => {
+    const editor = editorOn("<p>ab|cd</p>", agent);
+    expectOk(editor.run("splitBlock"));
+    const split = editor.doc.blocks[1]!.id;
+    const other = createEditor({ doc: editor.doc, actor: user, now: () => 0 });
+    expectOk(other.run("setSuggesting", { on: true }));
+    expect(codeOf(other.apply({ ops: [{ type: "set_block", blockId: split, suggestion: null }], actor: user }))).toBe("suggestion_unsupported");
+    const forged: BlockSuggestion = { kind: "set", suggestion: "s1", author: agent, previous: { blockType: "heading", attrs: { level: 1 } } };
+    expect(codeOf(other.apply({ ops: [{ type: "set_block", blockId: "b1", suggestion: forged }], actor: user }))).toBe("suggestion_unsupported");
+    expect(other.doc).toEqual(editor.doc);
+  });
+});
+
+describe("the block suggestion field", () => {
+  const author = { kind: "user", id: "u" };
+  it("isBlockSuggestion accepts the four kinds with exactly their fields", () => {
+    expect(isBlockSuggestion({ kind: "insert", suggestion: "s", author })).toBe(true);
+    expect(isBlockSuggestion({ kind: "join", suggestion: "s", author })).toBe(true);
+    expect(isBlockSuggestion({ kind: "split", suggestion: "s", author, from: "b1" })).toBe(true);
+    expect(isBlockSuggestion({ kind: "set", suggestion: "s", author, previous: { blockType: "heading", attrs: { level: 1 } } })).toBe(true);
+    for (const bad of [
+      null,
+      "insert",
+      { kind: "move", suggestion: "s", author },
+      { kind: "insert", suggestion: "bad id", author },
+      { kind: "insert", suggestion: "s", author: { kind: "robot", id: "x" } },
+      { kind: "insert", suggestion: "s", author, extra: 1 },
+      { kind: "split", suggestion: "s", author },
+      { kind: "split", suggestion: "s", author, from: "$root" },
+      { kind: "join", suggestion: "s", author, from: "b1" },
+      { kind: "set", suggestion: "s", author },
+      { kind: "set", suggestion: "s", author, previous: { blockType: "" } },
+      { kind: "set", suggestion: "s", author, previous: { blockType: "p", attrs: [] } },
+      { kind: "set", suggestion: "s", author, previous: { blockType: "p", other: 1 } },
+      { kind: "insert", suggestion: "s", author, previous: { blockType: "p" } },
+      { kind: "insert", suggestion: "s", author, ["__proto__"]: { kind: "x" } },
+    ]) {
+      expect(isBlockSuggestion(bad), JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it("a document or operation with an invalid suggestion is a schema violation", () => {
+    const doc = { blocks: [{ id: "b1", type: "paragraph", content: [], suggestion: { kind: "join", suggestion: "s" } }] } as unknown as Doc;
+    expect(validateDoc(doc, defaultSchema).ok).toBe(false);
+    expect(() => createState({ doc })).toThrow();
+    const state = createState({ doc: { blocks: [{ id: "b1", type: "paragraph", content: [] }] } });
+    const editor = createEditor({ doc: state.doc, actor: user });
+    expect(codeOf(editor.apply({ ops: [{ type: "set_block", blockId: "b1", suggestion: { kind: "split" } as unknown as BlockSuggestion }], actor: user }))).toBe("schema_violation");
+    expect(codeOf(editor.apply({ ops: [{ type: "set_block", blockId: "b1", suggestion: "join" as unknown as BlockSuggestion }], actor: user }))).toBe("invalid_operation");
+  });
+
+  it("is kept by load, carried by a merge's undo, and covered by the block hash", () => {
+    const suggestion: BlockSuggestion = { kind: "join", suggestion: "s1", author: user };
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [{ text: "a" }] }, { id: "b2", type: "paragraph", content: [{ text: "b" }], suggestion }] };
+    const state = createState({ doc });
+    expect(state.doc.blocks[1]!.suggestion).toEqual(suggestion);
+    const { suggestion: _gone, ...plain } = doc.blocks[1]!;
+    expect(blockHash(doc.blocks[1]!)).not.toBe(blockHash(plain));
+    const merged = applyOperation(state.doc, { type: "merge_block", blockId: "b2", intoBlockId: "b1" }, state.schema);
+    if (!merged.ok) throw new Error(merged.error.message);
+    const inverse = invertOperation(merged.value.operation);
+    if (!inverse.ok) throw new Error(inverse.error.message);
+    let restored = merged.value.doc;
+    for (const op of inverse.value) {
+      const step = applyOperation(restored, op, state.schema);
+      if (!step.ok) throw new Error(step.error.message);
+      restored = step.value.doc;
+    }
+    expect(restored).toEqual(state.doc);
+  });
+
+  it("set_block leaves it alone unless it names it, and its inverse puts it back", () => {
+    const suggestion: BlockSuggestion = { kind: "insert", suggestion: "s1", author: user };
+    const state = createState({ doc: { blocks: [{ id: "b1", type: "paragraph", content: [], suggestion }] } });
+    const retyped = applyOperation(state.doc, { type: "set_block", blockId: "b1", blockType: "heading", attrs: { level: 1 } }, state.schema);
+    if (!retyped.ok) throw new Error(retyped.error.message);
+    expect(retyped.value.doc.blocks[0]!.suggestion).toEqual(suggestion);
+    const cleared = applyOperation(state.doc, { type: "set_block", blockId: "b1", suggestion: null }, state.schema);
+    if (!cleared.ok) throw new Error(cleared.error.message);
+    expect(cleared.value.doc.blocks[0]!.suggestion).toBeUndefined();
+    const inverse = invertOperation(cleared.value.operation);
+    if (!inverse.ok) throw new Error(inverse.error.message);
+    const back = applyOperation(cleared.value.doc, inverse.value[0]!, state.schema);
+    if (!back.ok) throw new Error(back.error.message);
+    expect(back.value.doc).toEqual(state.doc);
+  });
+
+  it("split_block never copies it to the new block", () => {
+    const suggestion: BlockSuggestion = { kind: "join", suggestion: "s1", author: user };
+    const state = createState({ doc: { blocks: [{ id: "b0", type: "paragraph", content: [] }, { id: "b1", type: "paragraph", content: [{ text: "ab" }], suggestion }] } });
+    const split = applyOperation(state.doc, { type: "split_block", blockId: "b1", offset: 1, newBlockId: "n1" }, state.schema);
+    if (!split.ok) throw new Error(split.error.message);
+    expect(split.value.doc.blocks.map((block) => block.suggestion)).toEqual([undefined, suggestion, undefined]);
+  });
+});
+
+describe("untrusted input", () => {
+  it("a paste drops block suggestions from the pasted blocks", () => {
+    const editor = editorOn("<p>a|b</p>", user, false);
+    const suggestion: BlockSuggestion = { kind: "insert", suggestion: "s1", author: agent };
+    const blocks = [
+      { id: "x1", type: "paragraph", content: [{ text: "one" }], suggestion },
+      { id: "x2", type: "blockquote", children: [{ id: "x3", type: "paragraph", content: [{ text: "two" }], suggestion }], suggestion },
+    ];
+    expectOk(editor.run("insertContent", { blocks }));
+    expect(findBlockSuggestions(editor.doc)).toEqual([]);
+  });
+
+  it("rejecting thousands of suggested splits at once stays within the time budget", () => {
+    const blocks = [{ id: "b0", type: "paragraph", content: [{ text: "x" }] }, ...Array.from({ length: 2000 }, (_, i) => ({ id: `b${i + 1}`, type: "paragraph", content: [{ text: "y" }], suggestion: { kind: "split" as const, suggestion: "s1", author: agent, from: `b${i}` } }))];
+    const doc = createState({ doc: { blocks } }).doc;
+    const review = () => {
+      const editor = createEditor({ doc, actor: reviewer });
+      expectOk(editor.run("rejectSuggestion", { suggestion: "s1" }));
+      return editor;
+    };
+    review(); // warm-up
+    const { ms, value } = timeFastest(review);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(value.doc.blocks).toHaveLength(1);
+  });
+
+  it("finds and validates many block suggestions in linear time", () => {
+    const blocks = Array.from({ length: 20_000 }, (_, i) => ({ id: `b${i}`, type: "paragraph", content: [], suggestion: { kind: "insert" as const, suggestion: `s${i % 7}`, author: agent } }));
+    const run = () => {
+      const state = createState({ doc: { blocks } });
+      return findBlockSuggestions(state.doc).length;
+    };
+    run();
+    const { ms, value } = timeFastest(run);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(value).toBe(20_000);
+  });
+});

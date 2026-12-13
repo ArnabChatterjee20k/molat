@@ -51,6 +51,26 @@ export interface Block {
   readonly children?: readonly Block[];
   /** Fields from a newer client or a plugin this one doesn't have. Kept and passed on unchanged; never interpreted. */
   readonly extra?: { readonly [key: string]: JsonValue };
+  /** A pending suggested change to this block's structure (suggestion mode). `split_block` never copies it to the new block. */
+  readonly suggestion?: BlockSuggestion;
+}
+
+/**
+ * A suggested change to a block's structure, waiting to be accepted or rejected (see the engine's review.ts).
+ * - "insert": the block, with all it holds, is suggested new. Reject removes it.
+ * - "split": suggested Enter: the block was split off the text block `from`. Reject joins it back into `from`.
+ * - "join": suggested join of this text block into the text block before it. Accept joins them.
+ * - "set": its type and attrs are a suggested change from `previous`. Reject sets `previous` back.
+ */
+export interface BlockSuggestion {
+  readonly kind: "insert" | "split" | "join" | "set";
+  /** The suggestion id, shared with the `insertion` and `deletion` marks of the same suggestion. */
+  readonly suggestion: string;
+  readonly author: Actor;
+  /** For "split": the block it was split from. */
+  readonly from?: BlockId;
+  /** For "set": the type and attrs before the change. */
+  readonly previous?: { readonly blockType: string; readonly attrs?: Attrs };
 }
 
 export interface Doc {

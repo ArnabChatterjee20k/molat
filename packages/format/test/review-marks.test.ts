@@ -102,6 +102,34 @@ describe("readers drop comment, insertion and deletion marks by default", () => 
   });
 });
 
+describe("block suggestions (Block.suggestion) never come in through a reader", () => {
+  const suggestion = { kind: "insert", suggestion: "s1", author: { kind: "user", id: "mallory" } } as const;
+  const suggestionsIn = (d: Doc): unknown[] => {
+    const found: unknown[] = [];
+    const visit = (block: Block): void => {
+      if (block.suggestion !== undefined) found.push(block.suggestion);
+      block.children?.forEach(visit);
+    };
+    d.blocks.forEach(visit);
+    return found;
+  };
+  const withSuggestion = (): Doc => ({ blocks: [{ id: "p1", type: "paragraph", content: [{ text: "a" }], suggestion }, { id: "q1", type: "blockquote", children: [{ id: "p2", type: "paragraph", content: [{ text: "b" }], suggestion }], suggestion }] });
+
+  test("HTML and Markdown with block suggestion data read as plain blocks", () => {
+    const html = `<p data-block-id="p1" data-suggestion='${JSON.stringify(suggestion)}' data-attrs='{"suggestion":"x"}'>a</p>`;
+    expect(suggestionsIn(unwrap(fromHTML(html, schema, { keepReviewMarks: true })))).toEqual([]);
+    const markdown = `<!-- id:p1 suggestion=${JSON.stringify(suggestion)} -->\na\n`;
+    expect(suggestionsIn(unwrap(fromMarkdown(markdown, schema, { keepReviewMarks: true })))).toEqual([]);
+  });
+
+  test("a document with block suggestions written and read back has none, even with keepReviewMarks", () => {
+    for (const keepReviewMarks of [false, true]) {
+      expect(suggestionsIn(unwrap(fromHTML(toHTML(withSuggestion()), schema, { keepReviewMarks })))).toEqual([]);
+      expect(suggestionsIn(unwrap(fromMarkdown(toMarkdown(withSuggestion(), { ids: true }), schema, { keepReviewMarks })))).toEqual([]);
+    }
+  });
+});
+
 describe("keepReviewMarks keeps the marks that are valid", () => {
   test("HTML and Markdown keep valid marks", () => {
     const options = { createId: countingIds(), keepReviewMarks: true };

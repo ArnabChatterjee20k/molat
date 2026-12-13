@@ -9,6 +9,7 @@ import type { MolatError, Result } from "./operation.ts";
 import { findAttrsProblem, isPlainObject, MAX_ATTR_NESTING, nestingProblem, MAX_ATTR_VALUES, MAX_NESTING, ownValue } from "./json.ts";
 import type { AttrsProblem } from "./json.ts";
 import { fail, ok } from "./result.ts";
+import { isBlockSuggestion } from "./review.ts";
 import type { AttrSpec } from "./schema.ts";
 
 /** A value as JSON for an error message; never throws (BigInt, cycles). */
@@ -182,6 +183,9 @@ export function checkBlock(schema: Schema, block: Block): MolatError | null {
   if (typeof block.type !== "string") return violation(`Block "${block.id}" has no type.`, "Set a block type.", details);
   const extraError = checkExtra(`Block "${block.id}"`, block.extra, details);
   if (extraError) return extraError;
+  if (block.suggestion !== undefined && !isBlockSuggestion(block.suggestion)) {
+    return violation(`Block "${block.id}" has a suggestion that is not valid.`, 'Use { kind: "insert" | "split" | "join" | "set", suggestion, author }, with from (a block id) for "split" and previous { blockType, attrs? } for "set", and no other fields.', details);
+  }
   const spec = schema.blocks.get(block.type);
   if (!spec) {
     // A type this schema doesn't know: kept as it is, with only its shape checked.
