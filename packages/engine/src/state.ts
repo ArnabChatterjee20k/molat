@@ -11,7 +11,7 @@ import { normalizeContent } from "./inline.ts";
 import type { Actor, Block, Doc, Mark, Selection } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
-import { isPlainObject, isTooDeep, MAX_NESTING } from "./json.ts";
+import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
 import { errorOf, fail, ok } from "./result.ts";
 import { checkSelectionIn, mapSelection, selectionsEqual, startSelection } from "./selection.ts";
 import { checkTouched, validateDoc } from "./validate.ts";
@@ -91,9 +91,16 @@ function canonicalBlock(block: Block): Block {
   return out;
 }
 
+/** Throws too_deep for a document nested too deeply and schema_violation for one with a list with a hole, before anything walks it. */
+function throwIfUnreadable(doc: Doc): void {
+  const problem = nestingProblem(doc);
+  if (problem === "too_deep") throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
+  if (problem === "hole") throw errorOf({ code: "schema_violation", message: "The document has a list with a hole (a missing item).", fix: "Pass lists with every item set, as JSON has." });
+}
+
 /** A doc in canonical form (normalized text runs and marks, no empty attrs). Operations keep docs canonical. */
 export function normalizeDoc(doc: Doc): Doc {
-  if (isTooDeep(doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
+  throwIfUnreadable(doc);
   return { blocks: doc.blocks.map(canonicalBlock) };
 }
 
@@ -115,7 +122,7 @@ export function createState(options: StateOptions = {}): EditorState {
   if (options.doc !== undefined && (typeof options.doc !== "object" || options.doc === null || !Array.isArray(options.doc.blocks))) {
     throw errorOf({ code: "schema_violation", message: "A document is { blocks: Block[] }.", fix: "Pass an object with a blocks array." });
   }
-  if (options.doc !== undefined && isTooDeep(options.doc)) throw errorOf({ code: "too_deep", message: `The document nests deeper than ${MAX_NESTING} levels.`, fix: "Flatten the document: fewer nested lists or quotes, simpler attrs." });
+  if (options.doc !== undefined) throwIfUnreadable(options.doc);
   const doc = options.doc ? normalizeDoc(options.doc) : createDoc(schema);
   const valid = validateDoc(doc, schema);
   if (!valid.ok) throw errorOf(valid.error);
