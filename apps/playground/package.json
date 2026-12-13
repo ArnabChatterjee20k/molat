@@ -11,6 +11,8 @@
     "bench": "playwright test -c playwright.bench.config.ts"
   },
   "dependencies": {
+    "@molat/backend": "*",
+    "@molat/backend-conformance": "*",
     "@molat/charts": "*",
     "@molat/elements": "*",
     "@molat/embeds": "*",
