@@ -27,11 +27,12 @@ export const closeCode = {
   readOnly: 4403,
   /** The document would grow past molat-server's size limit. Retrying the same update won't help. */
   documentTooLarge: 4413,
-  /**
-   * This connection or actor went over a rate or connection limit. #177 renames this code to 4529: it must update
-   * this mapping (and `errorFor`) when it does.
-   */
-  rateLimited: 4429,
+  /** molat-server can't serve the connection now (it can't reach its auth backend): retry later. */
+  unavailable: 4503,
+  /** This connection or actor went over a rate or connection limit: retry with backoff. */
+  rateLimited: 4529,
+  /** molat-server couldn't load the document. */
+  documentUnavailable: 1011,
 } as const;
 
 /** The subprotocol molat-server selects; the token is offered next to it as `molat.token.<token>` and never echoed. */
@@ -78,7 +79,7 @@ function errorFor(code: number, reason: string | undefined): BackendError {
           ? "forbidden"
           : code === closeCode.malformedMessage
             ? "invalid"
-            : code === closeCode.restarting || code === 1001 || code === 1013
+            : code === closeCode.restarting || code === closeCode.unavailable || code === closeCode.documentUnavailable || code === 1001 || code === 1013
               ? "unavailable"
               : "offline";
   return new BackendError(kind, `molat-server closed the connection (${code}${reason ? ` ${reason}` : ""})`);

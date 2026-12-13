@@ -8,7 +8,7 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countLimitHit, countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
-import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "./room.ts";
+import { closeCode, closeReason, Room, savedSubprotocol, type CloseReason, type Peer, type RoomOptions } from "./room.ts";
 import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
@@ -22,9 +22,9 @@ export interface CollabServerOptions extends RoomOptions {
   maxMessageBytes: number;
   /** How often idle connections are pinged; a connection that misses one pong is dropped. */
   heartbeatIntervalMs?: number;
-  /** Messages one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.messageRate`. */
+  /** Messages one connection may send. Past it the connection is closed with 4529. Default `defaultLimits.messageRate`. */
   messageRate?: Rate;
-  /** Message bytes one connection may send. Past it the connection is closed with 4429. Default `defaultLimits.byteRate`. */
+  /** Message bytes one connection may send. Past it the connection is closed with 4529. Default `defaultLimits.byteRate`. */
   byteRate?: Rate;
   /**
    * Sync replies computed from the document, per actor across its connections. Past it the actor's clients get the
@@ -42,7 +42,7 @@ export interface CollabServerOptions extends RoomOptions {
   roomIdleMs?: number;
   /** Most documents kept loaded with no connection, across the server; past it the longest idle closes. Default 1000. */
   maxIdleRooms?: number;
-  /** Open connections one actor may hold on this server. Past it a new one is closed with 4429. */
+  /** Open connections one actor may hold on this server. Past it a new one is closed with 4529. */
   maxConnectionsPerActor?: number;
   /** When set, /metrics answers only requests with `Authorization: Bearer <metricsToken>`. */
   metricsToken?: string;
@@ -60,7 +60,7 @@ export interface CollabServerOptions extends RoomOptions {
   reauthorizeTimeoutMs?: number;
   /**
    * How long a connection stays open while its re-authorization keeps failing (the auth backend is down), counted
-   * from its last successful check; past it the connection is closed with 4401. 0 keeps it open. Default 15 min.
+   * from its last successful check; past it the connection is closed with 4503. 0 keeps it open. Default 15 min.
    */
   reauthorizeMaxStaleMs?: number;
   /**
@@ -301,7 +301,14 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     const token = headerToken ?? queryToken;
     const isQueryToken = (headerToken ?? null) === null && queryToken !== null;
     if (!token) return refuseUpgrade(socket, 401);
-    const authorization = await authorize(token, documentId);
+    let authorization: Authorization | null;
+    try {
+      authorization = await authorize(token, documentId);
+    } catch (error) {
+      // The auth backend is unreachable: not a refusal, so the client retries later.
+      logEvent("warn", "connection.authorize_failed", { documentId, error });
+      return refuseUpgrade(socket, 503);
+    }
     if (!authorization || isExpired(authorization)) return refuseUpgrade(socket, 401);
     if (isShuttingDown) return refuseUpgrade(socket, 503);
     if (socket.destroyed) return;
@@ -327,7 +334,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     if (actorState.connections >= maxConnectionsPerActor) {
       countLimitHit(metrics, "connections-per-actor");
       metrics.connectionsRefused += 1;
-      return ws.close(closeCode.rateLimited, "too many connections");
+      return ws.close(closeCode.rateLimited, closeReason.tooManyConnections);
     }
     actorState.connections += 1;
     const { syncRequests, replyBytes } = actorState;
@@ -348,7 +355,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
     let terminateTimer: NodeJS.Timeout | undefined;
     // Leaves the room at once, and destroys the socket if the client doesn't answer the close frame in time:
     // `ws` keeps delivering messages while it waits for the client's close frame.
-    function closeConnection(code: number, reason: string): void {
+    function closeConnection(code: number, reason: CloseReason): void {
       if (isClosing) return;
       isClosing = true;
       room?.leave(peer);
@@ -371,7 +378,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       // Capped at the burst, so a full bucket always lets one reply through, however large the document.
       takeReplyBytes: (size) => replyBytes.take(Math.min(size, byteRate.burst)),
     };
-    const expire = () => closeConnection(closeCode.authorizationExpired, "authorization expired");
+    const expire = () => closeConnection(closeCode.authorizationExpired, closeReason.authorizationExpired);
     let stopExpiryTimer = onExpiry(current, expire);
     type Outcome = "kept" | "revoked" | "failed";
     let checking: Promise<Outcome> | undefined;
@@ -404,7 +411,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         if (!isOpen || isClosing) return "failed";
         if (reauthorizeMaxStaleMs > 0 && performance.now() - confirmedAt > reauthorizeMaxStaleMs) {
           metrics.authorizationsRevoked += 1;
-          closeConnection(closeCode.authorizationExpired, "authorization unconfirmed");
+          closeConnection(closeCode.unavailable, closeReason.authorizationUnconfirmed);
           return "revoked";
         }
         return "failed";
@@ -414,7 +421,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       if (!isOpen || isClosing) return "kept";
       if (!next || isExpired(next) || next.actor !== authorization.actor) {
         metrics.authorizationsRevoked += 1;
-        closeConnection(closeCode.authorizationExpired, "authorization revoked");
+        closeConnection(closeCode.authorizationExpired, closeReason.authorizationRevoked);
         return "revoked";
       }
       current = next;
@@ -438,25 +445,25 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
 
     ws.on("message", (data, isBinary) => {
       if (isClosing || ws.readyState !== ws.OPEN) return;
-      if (!messages.take(1)) return limit("messages", "too many messages");
-      if (!bytes.take((data as Buffer).byteLength)) return limit("bytes", "too many bytes");
+      if (!messages.take(1)) return limit("messages", closeReason.tooManyMessages);
+      if (!bytes.take((data as Buffer).byteLength)) return limit("bytes", closeReason.tooManyBytes);
       if (!isBinary) {
         countRejection(metrics, "text-message");
-        return closeConnection(closeCode.malformedMessage, "binary messages only");
+        return closeConnection(closeCode.malformedMessage, closeReason.binaryMessagesOnly);
       }
       if (isExpired(current)) {
         countRejection(metrics, "authorization-expired");
-        return closeConnection(closeCode.authorizationExpired, "authorization expired");
+        return closeConnection(closeCode.authorizationExpired, closeReason.authorizationExpired);
       }
       const message = data as Buffer;
       if (room) return room.receive(peer, message);
       if (waiting.length >= maxMessagesWhileLoading) {
         countRejection(metrics, "too-many-messages");
-        return closeConnection(1008, "too many messages before sync");
+        return closeConnection(closeCode.rateLimited, closeReason.tooManyMessagesBeforeSync);
       }
       waiting.push(message);
     });
-    function limit(name: string, reason: string): void {
+    function limit(name: string, reason: CloseReason): void {
       countLimitHit(metrics, name);
       closeConnection(closeCode.rateLimited, reason);
     }
@@ -477,11 +484,11 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       room = await entry.room;
     } catch (error) {
       logEvent("error", "document.load_failed", { documentId, error });
-      ws.close(1011, "document unavailable");
+      ws.close(1011, closeReason.documentUnavailable);
       return;
     }
     if (!isOpen || isClosing) return;
-    if (isShuttingDown) return void ws.close(serverRestartCode, "server restarting");
+    if (isShuttingDown) return void ws.close(serverRestartCode, closeReason.serverRestarting);
     room.join(peer);
     for (const message of waiting.splice(0)) room.receive(peer, message);
   }
@@ -628,7 +635,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       if (isShuttingDown) return;
       isShuttingDown = true;
       clearInterval(heartbeat);
-      for (const ws of connections) ws.close(serverRestartCode, "server restarting");
+      for (const ws of connections) ws.close(serverRestartCode, closeReason.serverRestarting);
       // Rooms already closing keep retrying their flush; shutdown gives them all the same deadline.
       const deadline = Date.now() + shutdownSaveMs;
       for (const entry of rooms.values()) clearTimeout(entry.idleTimer);

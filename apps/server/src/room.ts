@@ -20,16 +20,46 @@ export const messageType = { sync: 0, awareness: 1, queryAwareness: 3, saved: 10
 /** The subprotocol a client offers to receive `saved` messages. */
 export const savedSubprotocol = "molat.saved";
 
-/** WebSocket close codes the server uses, besides the standard ones. */
+/**
+ * WebSocket close codes the server uses, besides the standard ones. 4400–4499: don't retry without a change (a new
+ * token, other access, a smaller edit); y-websocket never reconnects after these. 4500–4599: retry later, with backoff.
+ */
 export const closeCode = {
   malformedMessage: 4400,
+  /** The token expired or was revoked: reconnect once with a fresh token, then stop. */
   authorizationExpired: 4401,
+  /** Read access only: reconnect read-only. */
   readOnly: 4403,
   /** The change would grow the document past its size limit. Retrying it won't help. */
   documentTooLarge: 4413,
+  /** The server can't serve the connection now (it can't reach its auth backend): reconnect later. */
+  unavailable: 4503,
   /** Too many messages, bytes or connections: back off before reconnecting. */
-  rateLimited: 4429,
+  rateLimited: 4529,
 } as const;
+
+/** The reason sent with each close, one fixed string per cause; clients may show them, and should act on the code. */
+export const closeReason = {
+  unknownMessageType: "unknown message type",
+  malformedMessage: "malformed message",
+  unknownSyncType: "unknown sync type",
+  binaryMessagesOnly: "binary messages only",
+  tooManyPresenceIds: "too many presence ids",
+  authorizationExpired: "authorization expired",
+  authorizationRevoked: "authorization revoked",
+  readOnly: "read only",
+  documentTooLarge: "document too large",
+  authorizationUnconfirmed: "authorization unconfirmed",
+  tooManyMessages: "too many messages",
+  tooManyBytes: "too many bytes",
+  tooManyConnections: "too many connections",
+  tooManyMessagesBeforeSync: "too many messages before sync",
+  tooManyRequestsWaitingForStorage: "too many requests waiting for storage",
+  documentUnavailable: "document unavailable",
+  serverRestarting: "server restarting",
+} as const;
+
+export type CloseReason = (typeof closeReason)[keyof typeof closeReason];
 
 /** Origin of edits a room takes in from its store, as opposed to from a peer. */
 const fromStore = Symbol("from store");
@@ -281,9 +311,9 @@ export class Room {
       if (type === messageType.sync) this.receiveSync(peer, decoder);
       else if (type === messageType.awareness) this.receiveAwareness(peer, decoding.readVarUint8Array(decoder));
       else if (type === messageType.queryAwareness) this.reply(peer, this.awarenessMessage([...this.awareness.getStates().keys()]));
-      else this.refuse(peer, "unknown-message-type", closeCode.malformedMessage);
+      else this.refuse(peer, "unknown-message-type", closeCode.malformedMessage, closeReason.unknownMessageType);
     } catch {
-      this.refuse(peer, "malformed-message", closeCode.malformedMessage);
+      this.refuse(peer, "malformed-message", closeCode.malformedMessage, closeReason.malformedMessage);
     }
   }
 
@@ -385,7 +415,7 @@ export class Room {
     const progress = this.progress.get(peer)!;
     if (syncType === syncProtocol.messageYjsSyncStep1) return this.receiveStepOne(peer, decoding.readVarUint8Array(decoder));
     if (syncType !== syncProtocol.messageYjsSyncStep2 && syncType !== syncProtocol.messageYjsUpdate) {
-      this.refuse(peer, "unknown-sync-type", closeCode.malformedMessage);
+      this.refuse(peer, "unknown-sync-type", closeCode.malformedMessage, closeReason.unknownSyncType);
       return;
     }
     const update = decoding.readVarUint8Array(decoder);
@@ -422,12 +452,12 @@ export class Room {
     if (!canEdit(peer.authorization.access)) {
       // A read-only client's sync step 2 repeats what we already have (its delete set always comes along);
       // refuse only an update that would change the document.
-      if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly);
+      if (wouldChange(this.doc, update)) this.refuse(peer, "read-only", closeCode.readOnly, closeReason.readOnly);
       return;
     }
     if (this.wouldExceedSizeLimit(update, peer)) {
       countLimitHit(this.metrics, "document-size");
-      this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
+      this.refuse(peer, "document-too-large", closeCode.documentTooLarge, closeReason.documentTooLarge);
       return;
     }
     Y.applyUpdate(this.doc, update, peer);
@@ -463,7 +493,7 @@ export class Room {
     }
     if (skipped > 0) countRejection(this.metrics, "awareness-entries-skipped");
     if (owned.size + claimed.length > maxPresenceIdsPerConnection) {
-      this.refuse(peer, "too-many-presence-ids", closeCode.malformedMessage);
+      this.refuse(peer, "too-many-presence-ids", closeCode.malformedMessage, closeReason.tooManyPresenceIds);
       return;
     }
     for (const id of claimed) {
@@ -598,7 +628,7 @@ export class Room {
     // Only a request actually held counts against the room (one per peer); replaced ones are a counter, bounded per peer.
     if (replaced > maxReplacedRepliesPerPeer || (!progress.held && this.heldReplies + 1 > maxHeld)) {
       countLimitHit(this.metrics, "held-replies");
-      this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many requests waiting for storage");
+      this.refuse(peer, "rate-limited", closeCode.rateLimited, closeReason.tooManyRequestsWaitingForStorage);
       return;
     }
     if (!progress.held) this.heldReplies += 1;
@@ -696,11 +726,11 @@ export class Room {
     return true;
   }
 
-  /** Charges work done for a peer's request to its byte allowance; closes the peer with 4429 when it runs out. */
+  /** Charges work done for a peer's request to its byte allowance; closes the peer with 4529 when it runs out. */
   private charge(peer: Peer, bytes: number): boolean {
     if (!peer.takeReplyBytes || peer.takeReplyBytes(bytes)) return true;
     countLimitHit(this.metrics, "bytes");
-    this.refuse(peer, "rate-limited", closeCode.rateLimited, "too many bytes");
+    this.refuse(peer, "rate-limited", closeCode.rateLimited, closeReason.tooManyBytes);
     return false;
   }
 
@@ -811,10 +841,11 @@ export class Room {
     return encoding.toUint8Array(encoder);
   }
 
-  private refuse(peer: Peer, reason: string, code: number, message = reason): void {
-    countRejection(this.metrics, reason);
+  /** Closes a peer: `rejection` names the cause in metrics, `reason` goes to the client. */
+  private refuse(peer: Peer, rejection: string, code: number, reason: CloseReason): void {
+    countRejection(this.metrics, rejection);
     this.leave(peer);
-    peer.close(code, message);
+    peer.close(code, reason);
   }
 
   private scheduleFlush(): void {

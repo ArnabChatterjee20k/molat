@@ -653,7 +653,7 @@ describe("Room", () => {
     expect(room.waitingRequests).toBe(2);
     // Names one client, then ends before its clock.
     room.receive(viewer, stepOneWith(new Uint8Array([1, 57])));
-    expect(viewer.closedWith).toEqual({ code: closeCode.malformedMessage, reason: "malformed-message" });
+    expect(viewer.closedWith).toEqual({ code: closeCode.malformedMessage, reason: "malformed message" });
     await settle();
     const replica = new Y.Doc();
     applyReplies(other, 0, replica);

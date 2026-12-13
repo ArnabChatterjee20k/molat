@@ -499,10 +499,17 @@ describe("close codes of the server's limits", () => {
     expect(statuses.map((status) => status.state)).not.toContain("offline");
   });
 
-  it("reports a 4429 close (a rate or connection limit) as rate-limited", async () => {
-    // #177 renames this code to 4529 and must update the adapter's mapping and this test.
-    const channel = openScripted(scriptedServer((step, _payload, _reply, close) => step === syncStep.update && close(4429)));
+  it("reports a 4529 close (a rate or connection limit) as rate-limited", async () => {
+    const channel = openScripted(scriptedServer((step, _payload, _reply, close) => step === syncStep.update && close(4529)));
     const error = await rejection(channel.send(edit(new Y.Doc(), "x")));
     expect(isBackendError(error) && error.kind).toBe("rate-limited");
+  });
+
+  it("reports a 4503 close (the server can't confirm the token now) and a 1011 close as unavailable", async () => {
+    for (const code of [4503, 1011]) {
+      const channel = openScripted(scriptedServer((step, _payload, _reply, close) => step === syncStep.update && close(code)));
+      const error = await rejection(channel.send(edit(new Y.Doc(), "x")));
+      expect(isBackendError(error) && error.kind, String(code)).toBe("unavailable");
+    }
   });
 });
