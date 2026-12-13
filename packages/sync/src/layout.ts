@@ -180,7 +180,7 @@ const needsEscaping = /[\u001d-\u001f]/;
 /** The formatting key part for a mark type: the type itself, or an escaped form when it needs one. */
 function typeToKey(type: string): string {
   if (type !== "__proto__" && !needsEscaping.test(type)) return type;
-  return escapedTypePrefix + type.replace(/[\u001d-\u001f]/g, (char) => "\u001d" + String.fromCharCode(char.charCodeAt(0) - 0x1c));
+  return escapedTypePrefix + type.replace(/[\u001d-\u001f]/g, (char) => "\u001d" + String(char.charCodeAt(0) - 0x1c));
 }
 
 function keyToType(key: string): string {
