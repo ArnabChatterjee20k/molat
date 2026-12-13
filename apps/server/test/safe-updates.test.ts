@@ -188,6 +188,26 @@ describe("stored data over the peer limits", () => {
     });
   });
 
+  it("a stored log with an update ahead of the one it builds on reloads to the full document, without a warning", async () => {
+    const doc = new Y.Doc();
+    const rows: Uint8Array[] = [];
+    doc.on("update", (update: Uint8Array) => rows.push(update));
+    doc.getText("t").insert(0, "one ");
+    doc.getText("t").insert(4, "two ");
+    doc.getText("t").insert(8, "three");
+    const store = createMemoryStore();
+    store.documents.set("doc", { snapshot: null, snapshotVersion: null, updates: [rows[2]!, rows[0]!, rows[1]!] });
+    const metrics = createMetrics();
+    const events = await errorEvents(async () => {
+      const room = await Room.load("doc", store, options, metrics);
+      expect(room.doc.getText("t").toString()).toBe("one two three");
+      expect(room.doc.store.pendingStructs).toBeNull();
+      await room.close();
+    });
+    expect(events).not.toContainEqual(expect.objectContaining({ event: "stored-data.over-limits" }));
+    expect(metrics.messagesRejected.get("unsafe-stored-update")).toBeUndefined();
+  });
+
   it("a snapshot the store returns at compaction that fails the check is applied, with a warning", async () => {
     const memory = createMemoryStore();
     const otherWriter = Y.encodeStateAsUpdate(documentWithOneOverLimitMark());
@@ -209,24 +229,69 @@ describe("stored data over the peer limits", () => {
 });
 
 describe("peer updates that depend on state the room lacks", () => {
-  /** The second edit of a client, without the first: its structs start above what the room holds. */
-  function updateWithAGap(): Uint8Array {
+  /** Three edits of one client, in order, each a separate update. */
+  function threeEdits(textLength = 5): Uint8Array[] {
     const doc = new Y.Doc();
-    doc.getText("t").insert(0, "first");
-    const before = Y.encodeStateVector(doc);
-    doc.getText("t").insert(5, " second");
-    return Y.encodeStateAsUpdate(doc, before);
+    const updates: Uint8Array[] = [];
+    doc.on("update", (update: Uint8Array) => updates.push(update));
+    const text = doc.getText("t");
+    text.insert(0, "a".repeat(textLength));
+    text.insert(textLength, "b".repeat(textLength));
+    text.insert(2 * textLength, "c".repeat(textLength));
+    return updates;
   }
 
-  it.each([["an update message", false], ["sync step 2", true]])("%s with a gap is refused with a retry-later code, so the client resyncs", async (_, step2) => {
-    const metrics = createMetrics();
-    const room = await Room.load("doc", createMemoryStore(), options, metrics);
+  it.each([["an update message", false], ["sync step 2", true]])("%s that arrives before the update it builds on is held, and the document is whole once that arrives", async (_, step2) => {
+    const [first, second, third] = threeEdits();
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
     const alice = fakePeer();
     room.join(alice);
-    room.receive(alice, syncMessage(updateWithAGap(), step2));
-    expect(alice.closedWith).toEqual({ code: 4510, reason: "update out of sync" });
-    expect(room.doc.getText("t").length).toBe(0);
+    room.receive(alice, syncMessage(third!, step2));
+    room.receive(alice, syncMessage(first!, step2));
+    expect(room.doc.getText("t").toString()).toBe("aaaaa");
+    room.receive(alice, syncMessage(second!, step2));
+    expect(alice.closedWith).toBeNull();
+    expect(room.doc.getText("t").toString()).toBe("aaaaabbbbbccccc");
+    expect(room.doc.store.pendingStructs).toBeNull();
+    await room.close();
+  });
+
+  it.each([["an update message", false], ["sync step 2", true]])("%s past the pending cap is refused with a retry-later code, and only that connection is closed", async (_, step2) => {
+    const [first, second, third] = threeEdits(100);
+    const metrics = createMetrics();
+    // Room for one of these updates held back, not two.
+    const room = await Room.load("doc", createMemoryStore(), { ...options, maxPendingBytes: third!.byteLength + 20 }, metrics);
+    const alice = fakePeer();
+    const bob = fakePeer("edit", "bob");
+    room.join(alice);
+    room.join(bob);
+    room.receive(alice, syncMessage(third!, step2));
+    expect(alice.closedWith).toBeNull();
+    room.receive(bob, syncMessage(second!, step2));
+    expect(bob.closedWith).toEqual({ code: 4510, reason: "update out of sync" });
+    expect(alice.closedWith).toBeNull();
     expect(metrics.messagesRejected.get("unsafe-update")).toBe(1);
+    // The refused update was not kept: the one held back still waits for the update it needs.
+    room.receive(alice, syncMessage(first!, step2));
+    expect(room.doc.getText("t").toString()).toBe("a".repeat(100));
+    await room.close();
+  });
+
+  it("a client that holds pending structs of its own gets its other edits into the room (#388)", async () => {
+    const [, second, third] = threeEdits();
+    const client = new Y.Doc();
+    Y.applyUpdate(client, second!);
+    Y.applyUpdate(client, third!);
+    expect(client.store.pendingStructs).not.toBeNull();
+    const own = new Y.Doc();
+    own.getText("u").insert(0, "mine");
+    Y.applyUpdate(client, Y.encodeStateAsUpdate(own));
+    const room = await Room.load("doc", createMemoryStore(), options, createMetrics());
+    const alice = fakePeer();
+    room.join(alice);
+    room.receive(alice, syncMessage(Y.encodeStateAsUpdate(client, Y.encodeStateVector(room.doc)), true));
+    expect(alice.closedWith).toBeNull();
+    expect(room.doc.getText("u").toString()).toBe("mine");
     await room.close();
   });
 

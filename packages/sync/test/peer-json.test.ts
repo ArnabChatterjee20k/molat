@@ -889,4 +889,61 @@ describe("the writer stores attrs the way its peers read them", () => {
       { numRuns: propertyRuns() },
     );
   });
+
+describe("isSafePeerUpdate and pending structs", () => {
+  function threeEdits(): Uint8Array[] {
+    const doc = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    doc.on("update", (update: Uint8Array) => updates.push(update));
+    doc.getText("t").insert(0, "one ");
+    doc.getText("t").insert(4, "two ");
+    doc.getText("t").insert(8, "three");
+    return updates;
+  }
+
+  it("refuses an update that leaves structs pending by default, and with a pending limit of zero", () => {
+    const [, second] = threeEdits();
+    const doc = new Y.Doc();
+    expect(isSafePeerUpdate(second!, { doc })).toBe(false);
+    expect(isSafePeerUpdate(second!, { doc, maxPendingBytes: 0 })).toBe(false);
+  });
+
+  it("accepts it while the pending bytes (held plus this update) stay within the limit", () => {
+    const [first, second, third] = threeEdits();
+    const doc = new Y.Doc();
+    const limit = third!.byteLength + second!.byteLength;
+    expect(isSafePeerUpdate(third!, { doc, maxPendingBytes: limit })).toBe(true);
+    Y.applyUpdate(doc, third!);
+    expect(isSafePeerUpdate(second!, { doc, maxPendingBytes: limit })).toBe(true);
+    expect(isSafePeerUpdate(second!, { doc, maxPendingBytes: limit - 1 })).toBe(false);
+    // An update that leaves nothing pending needs no room.
+    expect(isSafePeerUpdate(first!, { doc, maxPendingBytes: 0 })).toBe(true);
+  });
+
+  it("still refuses a delete range past every known clock, and an empty one", () => {
+    const source = new Y.Doc();
+    source.getText("t").insert(0, "hello");
+    const known = Y.encodeStateAsUpdate(source);
+    const other = new Y.Doc();
+    other.getText("t").insert(0, "x");
+    other.getText("t").delete(0, 1);
+    // Delete set of the other client alone: its clocks are unknown to the doc and absent from the update.
+    const onlyDeletes = Y.diffUpdate(Y.encodeStateAsUpdate(other), Y.encodeStateVector(other));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, known);
+    expect(isSafePeerUpdate(onlyDeletes, { doc, maxPendingBytes: 1_000_000 })).toBe(false);
+  });
+
+  it("checks an update with many structs waiting on each other within budget", () => {
+    const source = new Y.Doc();
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    for (let i = 0; i < 20_000; i++) source.getText("t").insert(i, "x");
+    const doc = new Y.Doc();
+    const tail = Y.mergeUpdates(updates.slice(1));
+    isSafePeerUpdate(tail, { doc, maxPendingBytes: 10_000_000 });
+    const start = performance.now();
+    expect(isSafePeerUpdate(tail, { doc, maxPendingBytes: 10_000_000 })).toBe(true);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
 });
