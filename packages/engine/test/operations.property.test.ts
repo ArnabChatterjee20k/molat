@@ -229,6 +229,9 @@ describe("operations (property)", () => {
 });
 
 describe("commands (property)", () => {
+  /** Slices a paste may bring, written like documents; their ids (b1, b2, ...) collide with the document's on purpose. */
+  const pastedSlices: readonly (readonly Block[])[] = ["<p>x</p>", "<p>x<b>y</b></p><p>z</p>", "<ul><li><p>a</p></li></ul>", "<h2>t</h2><hr/>", "<hr/>", "<bq><p>q</p></bq><p>r</p>", "<pre>c</pre>"].map((text) => parse(text).doc.blocks);
+
   const user: Actor = { kind: "user", id: "u1" };
   const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined> = {
     insertText: (r) => ({ text: r.pick(["a", "bc", "😀", "x\ny"]) }),
@@ -239,6 +242,7 @@ describe("commands (property)", () => {
     toggleList: (r) => ({ type: r.pick(["bullet_list", "ordered_list", "task_list"]) }),
     toggleContainer: () => ({ type: "blockquote" }),
     insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
+    insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
     acceptSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
     rejectSuggestion: (r) => ({ suggestion: r.pick(["s1", "s2", "s3"]) }),
     acceptSuggestions: (r) => ({ suggestions: [r.pick(["s1", "s2", "s3"]), r.pick(["s1", "s2", "s3"])] }),
