@@ -1,6 +1,7 @@
 // Checks the default stylesheet against the design rules in AGENTS.md.
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
+import { contrast, darkSurface, over, parsePaint, resolveLightDark, reviewStacks, white } from "../../../test-support/contrast.ts";
 
 const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
 
@@ -114,5 +115,26 @@ describe("styles.css", () => {
 
   test("reduced motion removes the movement", () => {
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*transform:\s*none/);
+  });
+
+  test("review mark colours follow the page's colour scheme, not the operating system's", () => {
+    for (const name of ["comment-background", "insertion-color", "insertion-background", "deletion-color", "deletion-background"]) {
+      expect(css, name).toMatch(new RegExp(`--molat-${name}:\\s*light-dark\\(`));
+    }
+    const media = /@media \(prefers-color-scheme: dark\) \{([^@]*?\n  \})\n\}/.exec(css)?.[1] ?? "";
+    expect(media).not.toMatch(/--molat-(comment|insertion|deletion)-/);
+  });
+
+  test("review mark text keeps 4.5:1 contrast in every stack of highlights, on a light and on a dark page", () => {
+    const body = rules().find(({ selector }) => selector.endsWith(":root"))!.body;
+    const token = (name: string, scheme: "light" | "dark") => parsePaint(resolveLightDark(new RegExp(`--molat-${name}:\\s*([^;]+);`).exec(body)![1]!, scheme));
+    for (const [scheme, page] of [["light", white], ["dark", darkSurface]] as const) {
+      for (const { layers, text } of reviewStacks()) {
+        let background = page;
+        for (const layer of layers) background = over(token(layer === "comment" ? "comment-background" : `${layer}-background`, scheme), background);
+        const ratio = contrast(token(`${text}-color`, scheme).color, background);
+        expect(ratio, `${scheme} ${layers.join(" > ")}`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
   });
 });
