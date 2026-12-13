@@ -44,6 +44,15 @@ describe("<molat-editor>'s text box", () => {
     expect(surface.hasAttribute("aria-label")).toBe(false);
   });
 
+  test("drops the default name once the page names it with aria-labelledby", () => {
+    const { element, surface } = editorElement();
+    element.setAttribute("aria-labelledby", "title");
+    expect(surface.getAttribute("aria-labelledby")).toBe("title");
+    expect(surface.hasAttribute("aria-label")).toBe(false);
+    element.removeAttribute("aria-labelledby");
+    expect(surface.getAttribute("aria-label")).toBe("Editor");
+  });
+
   test("goes back to the default name when the page's label is removed", () => {
     const { element, surface } = editorElement(`aria-label="Notes"`);
     expect(surface.getAttribute("aria-label")).toBe("Notes");

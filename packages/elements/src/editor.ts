@@ -297,10 +297,11 @@ export class MolatEditor extends ElementBase {
     this.#nameSurface(surface);
   }
 
-  /** Copies the element's labels to the text box, which is named DEFAULT_SURFACE_LABEL while it has none. */
+  /** Names the text box DEFAULT_SURFACE_LABEL while the element gives it neither aria-label nor aria-labelledby. */
   #nameSurface(surface: HTMLElement): void {
-    const hasName = this.hasAttribute("aria-label") || this.hasAttribute("aria-labelledby");
-    if (!hasName) surface.setAttribute("aria-label", DEFAULT_SURFACE_LABEL);
+    if (this.hasAttribute("aria-label")) return;
+    if (this.hasAttribute("aria-labelledby")) surface.removeAttribute("aria-label");
+    else surface.setAttribute("aria-label", DEFAULT_SURFACE_LABEL);
   }
 
   /** Shows the controller in use, if it isn't shown already. `dropPending`: forget an unreported change. */
