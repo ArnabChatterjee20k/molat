@@ -5,6 +5,7 @@ import { applyTransaction, canRunCommand, commandNames, createState, runCommand,
 import type { Actor, Block, Doc, Selection } from "../src/index.ts";
 import { randomFrom, randomTable } from "./table-doc.ts";
 import type { Random } from "./table-doc.ts";
+import { parse } from "./doc-text.ts";
 
 // Every built-in command, run on documents with tables and on selections in, across and around
 // cells, must leave every table well-formed: no gaps, no orphans, no overlaps.
@@ -24,6 +25,9 @@ function allBlocks(doc: Doc): Block[] {
 
 const length = (block: Block) => (block.content ?? []).reduce((sum, inline) => sum + ("text" in inline ? inline.text.length : 1), 0);
 
+/** Slices a paste may bring, written like documents; their ids (b1, b2, ...) collide with the document's on purpose. */
+const pastedSlices: readonly (readonly Block[])[] = ["<p>x</p>", "<p>x<b>y</b></p><p>z</p>", "<ul><li><p>a</p></li></ul>", "<h2>t</h2><hr/>", "<hr/>", "<bq><p>q</p></bq><p>r</p>", "<pre>c</pre>"].map((text) => parse(text).doc.blocks);
+
 const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined> = {
   insertText: (r) => ({ text: r.pick(["a", "bc", "x\ny"]) }),
   toggleMark: (r) => ({ type: r.pick(["bold", "code"]) }),
@@ -34,6 +38,7 @@ const argsFor: Record<string, (r: Random) => Record<string, unknown> | undefined
   toggleContainer: () => ({ type: "blockquote" }),
   insertAtom: (r) => r.pick([{ type: "mention", attrs: { id: "u2" } }, { type: "horizontal_rule" }]),
   insertTable: (r) => ({ rows: 1 + r.int(2), columns: 1 + r.int(2) }),
+  insertContent: (r) => ({ blocks: r.pick(pastedSlices) }),
   setColumnWidth: (r) => ({ width: r.pick([120, null]) }),
   acceptSuggestion: () => ({ suggestion: "s1" }),
   rejectSuggestion: () => ({ suggestion: "s1" }),
