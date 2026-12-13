@@ -532,6 +532,173 @@ describe("nested Y types from a peer", () => {
   });
 });
 
+/** The update a relay gets from `client` for what `room` lacks: what a sync step 2 reply carries. */
+const missingFrom = (client: Y.Doc, room: Y.Doc): Uint8Array => Y.encodeStateAsUpdate(client, Y.encodeStateVector(room));
+
+describe("updates that would leave pending structs", () => {
+  /** Applies `update` to `room` when it passes the check, as a relay does. */
+  const relay = (room: Y.Doc, update: Uint8Array): boolean => {
+    const isSafe = isSafePeerUpdate(update, { doc: room });
+    if (isSafe) Y.applyUpdate(room, update);
+    return isSafe;
+  };
+
+  it("is refused: a gap with a decoy neighbour, then a second update that fills the gap, can't nest a Y type", () => {
+    // The room holds T, a Y.Map at x.o. X writes six values into T, the last one (X@5) at key "o".
+    const room = new Y.Doc();
+    room.clientID = 1;
+    room.getMap("x").set("o", new Y.Map());
+    const withX = new Y.Doc();
+    Y.applyUpdate(withX, Y.encodeStateAsUpdate(room));
+    withX.clientID = 2;
+    const topInX = withX.getMap("x").get("o") as Y.Map<unknown>;
+    for (let i = 0; i < 5; i++) topInX.set(`k${i}`, i);
+    const beforeLast = Y.encodeStateVector(withX);
+    topInX.set("o", 5);
+    // Update A: X@5 alone (clocks 0..4 are missing), written under a root map, plus D's Y.Map that
+    // overwrites X@5 (origin X@5, no parent written).
+    const decoy = new Y.Doc();
+    decoy.clientID = 2;
+    for (let i = 0; i < 5; i++) decoy.getMap("decoy").set(`k${i}`, i);
+    decoy.getMap("decoy").set("o", 5);
+    const lastOfX = Y.encodeStateAsUpdate(decoy, beforeLast);
+    const withD = new Y.Doc();
+    Y.applyUpdate(withD, Y.encodeStateAsUpdate(withX));
+    withD.clientID = 7;
+    const beforeD = Y.encodeStateVector(withD);
+    (withD.getMap("x").get("o") as Y.Map<unknown>).set("o", new Y.Map());
+    const updateA = Y.mergeUpdates([lastOfX, Y.encodeStateAsUpdate(withD, beforeD)]);
+    // Update B: X's six values, in the order they were written, with no Y types.
+    const updateB = Y.encodeStateAsUpdate(withX, Y.encodeStateVector(room));
+    // The premise: Yjs parks A's structs until B fills the gap, then nests D's map under T.
+    const probe = new Y.Doc();
+    Y.applyUpdate(probe, Y.encodeStateAsUpdate(room));
+    Y.applyUpdate(probe, updateA);
+    expect(probe.store.pendingStructs).not.toBeNull();
+    Y.applyUpdate(probe, updateB);
+    expect(mapDepth(probe.getMap("x"))).toBe(2);
+
+    expect(relay(room, updateA)).toBe(false);
+    expect(relay(room, updateB)).toBe(true);
+    expect(room.store.pendingStructs).toBeNull();
+    expect(mapDepth(room.getMap("x"))).toBe(1);
+    // Sending A again once B is applied: X@5 is in the room, with T as its parent, so D's map is nested.
+    expect(relay(room, updateA)).toBe(false);
+  });
+
+  it("a gap in one client's clocks is refused, so the room is never left with pending structs", () => {
+    const room = new Y.Doc();
+    const peer = new Y.Doc();
+    peer.clientID = 99;
+    peer.getMap("m").set("a", 1);
+    const before = Y.encodeStateVector(peer);
+    peer.getMap("m").set("b", 2);
+    expect(relay(room, Y.encodeStateAsUpdate(peer, before))).toBe(false);
+    expect(room.store.pendingStructs).toBeNull();
+    // An honest Y type created next to a neighbour in one update is not refused for it.
+    const writer = new Y.Doc();
+    writer.clientID = 5;
+    writer.transact(() => {
+      writer.getMap("blocks").set("b1", new Y.Map());
+      writer.getMap("blocks").set("b1", new Y.Map());
+    });
+    expect(relay(room, Y.encodeStateAsUpdate(writer))).toBe(true);
+  });
+
+  it("an origin that is nowhere (not in the room, not in the update) is refused", () => {
+    const room = new Y.Doc();
+    const writer = new Y.Doc();
+    writer.clientID = 5;
+    writer.getMap("m").set("a", 1);
+    const before = Y.encodeStateVector(writer);
+    writer.getMap("m").set("a", 2); // origin: the first value, which the room lacks
+    const second = Y.encodeStateAsUpdate(writer, before);
+    expect(relay(room, second)).toBe(false);
+    expect(room.store.pendingStructs).toBeNull();
+  });
+
+  it("whatever order honest updates arrive in, a gated room has no pending structs, and a resync fills it", () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.record({ who: fc.constantFrom(1, 2, 3), key: fc.constantFrom("a", "b", "c"), value: fc.integer(), type: fc.boolean() }), { minLength: 1, maxLength: 12 }),
+        fc.array(fc.nat(), { minLength: 12, maxLength: 12 }),
+        (edits, randoms) => {
+          const clients = new Map<number, Y.Doc>();
+          const updates: Uint8Array[] = [];
+          for (const { who, key, value, type } of edits) {
+            let client = clients.get(who);
+            if (client === undefined) {
+              client = new Y.Doc();
+              client.clientID = who;
+              clients.set(who, client);
+            }
+            const before = Y.encodeStateVector(client);
+            client.getMap("blocks").set(key, type ? new Y.Map() : value);
+            updates.push(Y.encodeStateAsUpdate(client, before));
+          }
+          // Delivered in a shuffled order, each once.
+          const order = updates.map((_, i) => i);
+          for (let i = order.length - 1; i > 0; i--) {
+            const j = randoms[i]! % (i + 1);
+            [order[i], order[j]] = [order[j]!, order[i]!];
+          }
+          const room = new Y.Doc();
+          const refused: number[] = [];
+          for (const index of order) {
+            if (!relay(room, updates[index]!)) refused.push(index);
+            expect(room.store.pendingStructs).toBeNull();
+          }
+          // Each sender resyncs and sends what the room still lacks.
+          for (const client of clients.values()) {
+            const missing = missingFrom(client, room);
+            if (!relay(room, missing)) throw new Error("a resync of an honest client was refused");
+            expect(room.store.pendingStructs).toBeNull();
+          }
+        },
+      ),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("an honest update that arrives out of order is refused, then accepted after a resync, and everyone converges", () => {
+    const room = new Y.Doc();
+    const client = new Y.Doc();
+    client.clientID = 4;
+    const sent: Uint8Array[] = [];
+    for (const value of [1, 2, 3]) {
+      const before = Y.encodeStateVector(client);
+      client.getMap("blocks").set("b1", value);
+      sent.push(Y.encodeStateAsUpdate(client, before));
+    }
+    // The first update is lost on the way; the second and third arrive.
+    expect(relay(room, sent[1]!)).toBe(false);
+    expect(relay(room, sent[2]!)).toBe(false);
+    expect(room.store.pendingStructs).toBeNull();
+    // Resync: the relay's state vector tells the client what to send (sync step 1 and 2).
+    const reply = missingFrom(client, room);
+    expect(relay(room, reply)).toBe(true);
+    expect(room.getMap("blocks").toJSON()).toEqual({ b1: 3 });
+    expect(Y.encodeStateVector(room)).toEqual(Y.encodeStateVector(client));
+    // And the other direction: a second client catches up from the room.
+    const other = new Y.Doc();
+    Y.applyUpdate(other, missingFrom(room, other));
+    expect(other.getMap("blocks").toJSON()).toEqual({ b1: 3 });
+  });
+
+  it("checking a long dependency chain stays linear, within budget", () => {
+    const sender = new Y.Doc();
+    sender.clientID = 3;
+    const list = sender.getArray<unknown>("a");
+    for (let i = 0; i < 40_000; i++) list.insert(0, [i]);
+    const update = Y.encodeStateAsUpdate(sender);
+    const check = () => isSafePeerUpdate(update, { doc: new Y.Doc(), maxBytes: Infinity });
+    check();
+    const start = performance.now();
+    expect(check()).toBe(true);
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  });
+});
+
 describe("update size", () => {
   it("is capped at jsonLimits.maxUpdateBytes unless the caller sets its own cap", () => {
     const doc = new Y.Doc();
