@@ -6,6 +6,8 @@ import "@ui-sdk/web/tooltip";
 import { canChoose, choose, containerChoices, isCurrent, textBlockChoices } from "./block-choices.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
 import {
+  commentButtonHtml,
+  commentHint,
   connectControls,
   connectTooltip,
   escapeHtml,
@@ -23,6 +25,7 @@ import {
 import { icons } from "./icons.ts";
 import { markInstant } from "./input-modality.ts";
 import { focusText } from "./shown-views.ts";
+import { suggestionShortcuts } from "./suggestion-shortcuts.ts";
 import type { MolatTablePicker } from "./table-picker.ts";
 import "./table-picker.ts";
 
@@ -40,6 +43,7 @@ const containerIcons: Record<string, string> = {
 export const toolbarHints: Record<string, Hint> = {
   ...markHints,
   link: linkHint,
+  comment: commentHint,
   undo: { label: "Undo", shortcut: "mod+z" },
   // The tooltip shows the first; aria-keyshortcuts lists both.
   redo: { label: "Redo", shortcut: "mod+shift+z mod+y" },
@@ -48,6 +52,9 @@ export const toolbarHints: Record<string, Hint> = {
   task_list: { label: "To-do list", shortcut: "mod+shift+9" },
   blockquote: { label: "Quote" },
 };
+
+/** The suggest-mode toggle's name and shortcut. Mod+Alt+S is bound by `<molat-editor>`, so it isn't in `toolbarHints`. */
+export const suggestHint: Hint = { label: "Suggest changes", shortcut: suggestionShortcuts.toggle };
 
 type SelectElement = HTMLElement & { value: string | null; disabled: boolean };
 
@@ -103,11 +110,35 @@ export class MolatToolbar extends EditorElement {
         ${containerToggles}
         <ui-toolbar-separator></ui-toolbar-separator>
         ${linkButtonHtml(tooltipId)}
+        ${commentButtonHtml(tooltipId)}
         <molat-table-picker></molat-table-picker>
+        <ui-toolbar-separator></ui-toolbar-separator>
+        ${withTooltip(
+          tooltipId,
+          "suggest",
+          `<ui-toggle data-suggesting><button type="button" class="molat-button" aria-label="${suggestHint.label}"${keyshortcutsAttribute(suggestHint)}>${icons.suggest}</button></ui-toggle>`,
+        )}
       </ui-toolbar>
       ${tooltipHtml(tooltipId)}
     `);
-    connectTooltip(this, tooltipId, toolbarHints);
+    connectTooltip(this, tooltipId, { ...toolbarHints, suggest: suggestHint });
+
+    // The toggle stays controlled, like the mark toggles: it presses once the editor reports the mode.
+    this.addEventListener(
+      "pressedchange",
+      (event) => {
+        const toggle = event.target as HTMLElement;
+        const controller = this.controller;
+        if (!controller || !toggle.matches("ui-toggle[data-suggesting]")) return;
+        event.preventDefault();
+        const { source } = (event as CustomEvent).detail;
+        queueMicrotask(() => {
+          if (source !== "keyboard") focusText(controller);
+          controller.run("setSuggesting", { on: !controller.isActive("suggesting") });
+        });
+      },
+      { capture: true },
+    );
 
     const select = this.querySelector("ui-select")!;
     // Held from the start: without top-layer support ui-sdk moves open content to <body>.
@@ -138,6 +169,13 @@ export class MolatToolbar extends EditorElement {
       const choice = containerChoices.find((candidate) => candidate.value === toggle.dataset.container)!;
       setIfChanged(toggle, "pressed", isCurrent(controller, choice));
       setIfChanged(toggle, "disabled", !canChoose(controller, choice));
+    }
+
+    const suggest = this.querySelector<HTMLElement & { pressed: boolean; disabled: boolean }>("ui-toggle[data-suggesting]");
+    if (suggest) {
+      const isSuggesting = controller.isActive("suggesting");
+      setIfChanged(suggest, "pressed", isSuggesting);
+      setIfChanged(suggest, "disabled", !controller.can("setSuggesting", { on: !isSuggesting }));
     }
 
     for (const command of ["undo", "redo"]) {

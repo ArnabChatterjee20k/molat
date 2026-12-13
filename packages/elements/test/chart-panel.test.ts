@@ -3,7 +3,7 @@ import { chartBlock, MAX_INLINE_CSV_LENGTH, readCsv, renderChart } from "@molat/
 import { createEditor } from "@molat/engine";
 import type { Attrs, Block, Editor } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { CHART_EDIT_EVENT, specForType, type MolatChartPanel } from "../src/index.ts";
 import { cleanup, settle } from "./dom.ts";
 
@@ -285,9 +285,7 @@ describe("<molat-chart-panel>", () => {
       typeCsv(csv);
     };
     run(); // warm-up
-    const start = performance.now();
-    run();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
     expect(errorLine().hidden).toBe(true);
   });
 

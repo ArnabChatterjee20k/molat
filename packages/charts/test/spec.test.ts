@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ChartError, parseChartSpec } from "../src/index.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 
 function codeOf(input: unknown): string {
   try {
@@ -65,9 +65,9 @@ describe("chart spec", () => {
     const sparse = (length: number) => ({ version: 1, type: "line", future: { list: new Array(length) } });
     codeOf(sparse(1e6));
     for (const length of [1e8, 2 ** 32 - 1]) {
-      const started = performance.now();
-      expect(codeOf(sparse(length))).toBe("invalid_spec");
-      expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+      const { ms, value } = timeFastest(() => codeOf(sparse(length)));
+      expect(value).toBe("invalid_spec");
+      expect(ms).toBeLessThan(timeBudgetMs());
     }
   });
 

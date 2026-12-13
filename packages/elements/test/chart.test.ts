@@ -4,7 +4,7 @@ import { createEditor } from "@molat/engine";
 import type { Attrs, Block, Doc, Editor } from "@molat/engine";
 import { mountView, type EditorView } from "@molat/view";
 import { afterEach, describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { CHART_EDIT_EVENT, MolatChart } from "../src/index.ts";
 
 const user = { kind: "user", id: "local" } as const;
@@ -99,9 +99,7 @@ describe("<molat-chart>", () => {
       document.body.replaceChildren();
     };
     run(); // warm-up
-    const start = performance.now();
-    run();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
   });
 });
 

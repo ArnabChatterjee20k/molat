@@ -37,6 +37,27 @@ jobs:
           name: playwright-results
           path: apps/playground/test-results
           retention-days: 7
+  bench:
+    # Keystroke latency and first render on a 200,000-word document, in Chromium (#50, #181). It fails only
+    # above a generous ceiling (24 ms p95, 3x the 8 ms target) so runner noise doesn't flake it; the numbers
+    # are in the job summary and the bench-results artifact.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run bench -w @molat/playground
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-results
+          path: apps/playground/bench-results
+          retention-days: 30
   next-smoke:
     # The bare <molat-editor> server-rendered by a Next.js App Router app: from a server component,
     # with @molat/elements imported in a client component. Checks the build and the server HTML;

@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import fc from "fast-check";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import type { EmbedProvider } from "../src/index.ts";
 import { UnfurlError, fetchImage, imageSizeOf, imageTypeOf, isProviderImage, isPublicAddress, type ImageFetchOptions } from "../src/server/index.ts";
 
@@ -175,9 +175,9 @@ describe("imageSizeOf", () => {
       [extensions, "image/gif"],
     ] as const) {
       imageSizeOf(file, type);
-      const started = performance.now();
-      expect(imageSizeOf(file, type)).toBeNull();
-      expect(performance.now() - started).toBeLessThan(budget);
+      const { ms, value } = timeFastest(() => imageSizeOf(file, type));
+      expect(value).toBeNull();
+      expect(ms).toBeLessThan(budget);
     }
   });
 });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { applyOperation, applyTransaction, createEditor, createState, defaultSchema, findUnknownContent, normalizeDoc, validateDoc } from "../src/index.ts";
 import type { Block, Doc, EditorState, Operation } from "../src/index.ts";
 
@@ -26,9 +26,8 @@ function nestedArrays(depth: number): unknown {
 
 function timed<T>(run: () => T): { value: T; ms: number } {
   run(); // warm-up
-  const start = performance.now();
-  const value = run();
-  return { value, ms: performance.now() - start };
+  const { ms, value } = timeFastest(run);
+  return { value, ms };
 }
 
 function codeOf(run: () => unknown): string | undefined {

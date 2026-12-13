@@ -4,29 +4,28 @@
 // short; each test also ends with a macrotask break, so the worker reads Vitest's RPC replies (they
 // time out after a minute of tests that never leave the microtask queue).
 import { afterEach, describe, expect, test } from "vitest";
+import { timeFastest } from "../../../test-support/time-budget.ts";
 import { fromMarkdown } from "../src/index.ts";
 import { schema } from "./schema.ts";
 
 /** `unit` repeated to `size` characters. */
 const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 
-/** How long one read of `markdown` takes, checking it ends in no reader bug. */
+/** How long the fastest of three reads of `markdown` takes, checking it ends in no reader bug. */
 const readMs = (markdown: string, maxLength: number): number => {
-  const start = performance.now();
-  const result = fromMarkdown(markdown, schema, { maxLength });
-  const ms = performance.now() - start;
+  const { ms, value: result } = timeFastest(() => fromMarkdown(markdown, schema, { maxLength }));
   expect(result.ok || result.error.code).not.toBe("unreadable");
   return ms;
 };
 
 /**
- * How much longer reading `large` takes than reading `small`. `small` is read once to warm up and
- * then twice, keeping the faster; that warms the code `large` runs through, so it is read once.
+ * How much longer reading `large` takes than reading `small`. `small` is read once to warm up;
+ * each size then counts as the fastest of three reads, so one slow run on a busy machine can't
+ * move the ratio, while work that grows faster than the input is slow on every run.
  */
 const growth = (small: string, large: string): number => {
-  readMs(small, large.length);
-  const smallMs = Math.min(readMs(small, large.length), readMs(small, large.length));
-  return readMs(large, large.length) / Math.max(smallMs, 1);
+  fromMarkdown(small, schema, { maxLength: large.length });
+  return readMs(large, large.length) / Math.max(readMs(small, large.length), 1);
 };
 
 /** `count` open inline tags, each with its own mark (comments with distinct ids). */
@@ -91,9 +90,9 @@ describe("the Markdown reader grows linearly", () => {
     const sameOpens = Array.from({ length: 199 }, () => `<span data-mark="note" data-attrs='{"id":"c0"}'>`).join("");
     const distinct = under(distinctOpens(199));
     const same = under(sameOpens.padEnd(distinctOpens(199).length, " "));
-    readMs(distinct, size);
-    readMs(same, size);
-    const ratio = Math.min(readMs(distinct, size), readMs(distinct, size)) / Math.max(Math.min(readMs(same, size), readMs(same, size)), 1);
+    fromMarkdown(distinct, schema, { maxLength: size }); // warm-up
+    fromMarkdown(same, schema, { maxLength: size });
+    const ratio = readMs(distinct, size) / Math.max(readMs(same, size), 1);
     expect(ratio).toBeLessThan(2);
   });
 

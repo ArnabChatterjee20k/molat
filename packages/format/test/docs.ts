@@ -20,11 +20,13 @@ export const doc = (...blocks: Block[]): Doc => ({ blocks });
 export const link = (href: string, title?: string): Mark => ({ type: "link", attrs: title ? { href, title } : { href } });
 export const br: Inline = { type: "hard_break" };
 export const mention = (userId: string, label: string): Inline => ({ type: "mention", attrs: { id: userId, label } });
-export const table = (header: string[], ...rows: string[][]): Block =>
-  block("table", [
-    block("table_row", header.map((text) => block("table_header", [text ? p(t(text)) : p()]))),
-    ...rows.map((row) => block("table_row", row.map((text) => block("table_cell", [text ? p(t(text)) : p()])))),
-  ]);
+/** An anchored table: columns first, a header row (flagged), then body rows. Rows are made before the columns, so ids of what follows stay put. */
+export const table = (header: string[], ...rows: string[][]): Block => {
+  const tableRows = [header, ...rows].map((texts, r) => block("table_row", texts.map((text) => block("table_cell", [text ? p(t(text)) : p()], { column: "" })), r === 0 ? { header: true } : undefined));
+  const columns = header.map((): Block => ({ id: id(), type: "table_column" }));
+  for (const row of tableRows) row.children!.forEach((cell, c) => ((cell as { attrs?: Block["attrs"] }).attrs = { column: columns[c]!.id }));
+  return block("table", [...columns, ...tableRows]);
+};
 
 /** One document with every block type and most inline features. */
 export function everything(): Doc {
@@ -51,8 +53,11 @@ export function everything(): Doc {
 /** Drops ids, to compare documents read from Markdown written without ids. */
 export function withoutIds(value: Doc): unknown {
   const strip = (b: Block): unknown => {
-    const { id: _id, children, ...rest } = b;
-    return children ? { ...rest, children: children.map(strip) } : rest;
+    const { id: _id, children, attrs, ...rest } = b;
+    // A cell's column is the id of a column, so it goes with the ids.
+    const { column: _column, ...otherAttrs } = attrs ?? {};
+    const kept = attrs ? (Object.keys(otherAttrs).length ? { attrs: otherAttrs } : {}) : {};
+    return children ? { ...rest, ...kept, children: children.map(strip) } : { ...rest, ...kept };
   };
   return value.blocks.map(strip);
 }

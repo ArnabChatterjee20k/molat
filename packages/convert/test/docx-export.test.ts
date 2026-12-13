@@ -5,7 +5,7 @@ import type { Block } from "@molat/engine";
 import { exportDocx } from "../src/index.ts";
 import { bold, doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 
 describe("DOCX export", () => {
   it("writes the package parts Word needs, [Content_Types].xml first", async () => {
@@ -155,9 +155,8 @@ describe("DOCX export", () => {
     ];
     const run = () => exportDocx(doc(...hostile.map((junk) => image(junk + "file://host/x.png", null, 10, 10))), { loadImage: () => null });
     await run();
-    const started = performance.now();
-    const file = await run();
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms, value: file } = await timeFastestAsync(run);
+    expect(ms).toBeLessThan(timeBudgetMs());
     expect(unzipText(file)["word/_rels/document.xml.rels"]).not.toContain('TargetMode="External"');
   });
 

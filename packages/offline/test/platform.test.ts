@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { closeRuleOf, retryHintMs } from "../src/connection.ts";
 import { documentUrl, requestPersistentStorage } from "../src/index.ts";
 
@@ -74,8 +74,8 @@ describe("retryHintMs", () => {
   it("reads a hostile reason in bounded time", () => {
     const hostile = "retry-after=1".repeat(50_000) + "x";
     retryHintMs(hostile);
-    const started = performance.now();
-    expect(retryHintMs(hostile)).toBeNull();
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms, value } = timeFastest(() => retryHintMs(hostile));
+    expect(value).toBeNull();
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 });
