@@ -2,7 +2,7 @@
 import type { Doc, Operation, Selection } from "@molat/engine";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
-import { docText, FakeController, paragraphs } from "./fake-controller.ts";
+import { createTestEditor, docText, paragraphs } from "./editor.ts";
 
 /** A stand-in for Chromium's EditContext: holds text and selection; the test plays the IME. */
 class FakeEditContext extends EventTarget {
@@ -61,8 +61,9 @@ const at = (blockId: string, offset: number): Selection => ({ kind: "text", anch
 function mount(doc: Doc, selection: Selection) {
   const el = document.createElement("div");
   document.body.append(el);
-  const controller = new FakeController(doc, selection);
+  const controller = createTestEditor(doc, selection);
   view = mountView(el, controller, { input: "editcontext" });
+  controller.view = view;
   view.focus();
   return { el, controller, ec: editContext! };
 }

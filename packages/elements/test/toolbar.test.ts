@@ -2,14 +2,14 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import { button, cleanup, isPressed, mount, settle } from "./dom.ts";
-import { caret, createFakeController, paragraph, range } from "./fake-controller.ts";
+import { caret, createTestEditor, paragraph, range } from "./editor.ts";
 
 afterEach(cleanup);
 
 function setup() {
   const first = paragraph("Hello world", undefined, "p1");
   const second = paragraph("bold", [{ type: "bold" }], "p2");
-  const controller = createFakeController({ doc: { blocks: [first, second] }, selection: caret("p1", 0) });
+  const controller = createTestEditor({ doc: { blocks: [first, second] }, selection: caret("p1", 0) });
   return { controller };
 }
 
@@ -55,8 +55,10 @@ describe("<molat-toolbar>", () => {
 
   test("a refused toggleMark leaves the toggle as the editor reports it", async () => {
     const { controller } = setup();
+    controller.refused.add("toggleMark");
+    // The button stays enabled, as it would if the command only failed when it ran.
+    vi.spyOn(controller, "can").mockReturnValue(true);
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
-    // A caret has no range to mark in the fake, so the command fails.
     button(root, "Bold").click();
     await settle();
     expect(controller.runs.at(-1)).toEqual({ command: "toggleMark", args: { type: "bold" } });
