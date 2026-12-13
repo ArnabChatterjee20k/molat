@@ -170,7 +170,8 @@ export function pendingBytesOf(doc: Y.Doc): number {
  * - with `doc`, a delete range that ends above both the document's state for that client and the
  *   end of that client's block in the update: Yjs would keep it as a pending delete set that never
  *   clears, is re-read on every later update, is copied into every state encoding, and deletes
- *   what that client writes later;
+ *   what that client writes later. With `maxPendingBytes` it is accepted instead, counted against that
+ *   limit like waiting structs, because the insert it deletes from may simply still be on the way;
  * - subdocuments, which the binding never writes.
  *
  * The answer holds only for the document state it was checked against: check and apply in the
@@ -190,8 +191,10 @@ export function isSafePeerUpdate(update: Uint8Array, check: PeerUpdateCheck = {}
   if (hasEmptyDeleteRange(deletes)) return false;
   let isWaiting = false;
   if (check.doc !== undefined) {
-    if (!deletesKnownClocks(deletes, byClient, check.doc)) return false;
-    if (!isFullyIntegrable(structs, byClient, check.doc)) {
+    // A delete for clocks the document doesn't hold yet (its insert is still on the way) waits like a struct
+    // does: Yjs keeps it as a pending delete set until those clocks arrive.
+    const isWaitingForState = !isFullyIntegrable(structs, byClient, check.doc) || !deletesKnownClocks(deletes, byClient, check.doc);
+    if (isWaitingForState) {
       if (pendingBytesOf(check.doc) + update.byteLength > (check.maxPendingBytes ?? 0)) return false;
       isWaiting = true;
     }

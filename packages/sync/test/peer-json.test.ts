@@ -922,18 +922,23 @@ describe("isSafePeerUpdate and pending structs", () => {
     expect(isSafePeerUpdate(first!, { doc, maxPendingBytes: 0 })).toBe(true);
   });
 
-  it("still refuses a delete range past every known clock, and an empty one", () => {
+  it("a delete for clocks the document doesn't hold yet waits within the limit, and is refused past it or without one", () => {
     const source = new Y.Doc();
-    source.getText("t").insert(0, "hello");
-    const known = Y.encodeStateAsUpdate(source);
-    const other = new Y.Doc();
-    other.getText("t").insert(0, "x");
-    other.getText("t").delete(0, 1);
-    // Delete set of the other client alone: its clocks are unknown to the doc and absent from the update.
-    const onlyDeletes = Y.diffUpdate(Y.encodeStateAsUpdate(other), Y.encodeStateVector(other));
+    const updates: Uint8Array[] = [];
+    source.on("update", (update: Uint8Array) => updates.push(update));
+    source.getText("t").insert(0, "abcdef");
+    source.getText("t").delete(1, 4);
+    const [insert, remove] = updates;
     const doc = new Y.Doc();
-    Y.applyUpdate(doc, known);
-    expect(isSafePeerUpdate(onlyDeletes, { doc, maxPendingBytes: 1_000_000 })).toBe(false);
+    expect(isSafePeerUpdate(remove!, { doc })).toBe(false);
+    expect(isSafePeerUpdate(remove!, { doc, maxPendingBytes: 0 })).toBe(false);
+    expect(isSafePeerUpdate(remove!, { doc, maxPendingBytes: remove!.byteLength })).toBe(true);
+    Y.applyUpdate(doc, remove!);
+    expect(doc.store.pendingDs).not.toBeNull();
+    // What waits counts: the same size again no longer fits.
+    expect(isSafePeerUpdate(remove!, { doc, maxPendingBytes: remove!.byteLength })).toBe(false);
+    Y.applyUpdate(doc, insert!);
+    expect(doc.getText("t").toString()).toBe("af");
   });
 
   it("checks an update with many structs waiting on each other within budget", () => {
