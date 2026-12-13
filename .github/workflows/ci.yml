@@ -18,7 +18,8 @@ jobs:
         env:
           MOLAT_PROPERTY_RUNS: 1000
   e2e:
-    # Typing, Enter, Backspace, selection, bold, paste and IME in real Chromium, Firefox and WebKit.
+    # Typing, Enter, Backspace, selection, bold, paste and IME in real Chromium (EditContext and
+    # contenteditable). Chrome is the only supported browser for now (#439).
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -28,7 +29,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npx playwright install --with-deps chromium
       - run: npm run e2e -w @molat/playground
       - uses: actions/upload-artifact@v4
         if: failure()

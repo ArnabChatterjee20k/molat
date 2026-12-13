@@ -19,5 +19,6 @@ export const icons = {
   check: icon('<path d="m3.25 8.5 3 3 6.5-7"/>'),
   comment: icon('<path d="M2.75 3.75h10.5v7h-5l-3 2.5v-2.5h-2.5z"/>'),
   openLink: icon('<path d="M9.25 2.75h4v4M13.25 2.75 7.5 8.5M11.25 9.75v3.5h-8.5v-8.5h3.5"/>'),
+  edit: icon('<path d="M9.75 3.75l2.5 2.5M2.75 13.25l.6-2.9 7.4-7.4a1.4 1.4 0 0 1 2 0l.3.3a1.4 1.4 0 0 1 0 2l-7.4 7.4z"/>'),
   removeLink: icon('<path d="M2.75 4.5h10.5M6.5 4.5V2.75h3V4.5M4.25 4.5l.6 8.75h6.3l.6-8.75"/>'),
 } as const;

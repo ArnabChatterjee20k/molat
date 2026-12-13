@@ -7,6 +7,7 @@ import { createAnnouncementRegion, formattingAnnouncer } from "./format-announce
 import { trackInput } from "./input-modality.ts";
 import { listenForCommentShortcut } from "./comment-shortcut.ts";
 import { listenForLinkShortcut } from "./link-shortcut.ts";
+import { listenForMenuShortcut } from "./menu-shortcut.ts";
 
 // On the server there is no HTMLElement; the class still loads and nothing registers.
 const ElementBase = (globalThis.HTMLElement ?? class {}) as typeof HTMLElement;
@@ -449,6 +450,7 @@ export class MolatEditor extends ElementBase {
     this.#announce = formattingAnnouncer(controller, surface, announcements);
     listenForLinkShortcut(this, surface, controller);
     listenForCommentShortcut(this, surface, controller);
+    listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }

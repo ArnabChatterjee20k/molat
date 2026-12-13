@@ -237,6 +237,21 @@ molat-toolbar .molat-bar {
   display: none;
 }
 
+/* The preview shows the address as text with Open, Edit and Remove; editing shows the field. */
+.molat-link-popover-content[data-mode="preview"] :is(.molat-link-input, button[type="submit"]),
+.molat-link-popover-content:not([data-mode="preview"]) :is(.molat-link-url, [data-action="edit"]) {
+  display: none;
+}
+
+.molat-link-url {
+  max-width: 240px;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
 .molat-link-error,
 .molat-prompt-error {
   margin: 0;

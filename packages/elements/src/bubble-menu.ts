@@ -19,7 +19,7 @@ import {
 } from "./formatting.ts";
 import { selectionAnchor } from "./selection-anchor.ts";
 import { isPointerDown, markInstant, onPointerRelease } from "./input-modality.ts";
-import { screenRectOf } from "./shown-views.ts";
+import { focusText, screenRectOf } from "./shown-views.ts";
 
 type PopoverElement = HTMLElement & {
   open: boolean;
@@ -76,6 +76,10 @@ export class MolatBubbleMenu extends EditorElement {
       },
       { capture: true },
     );
+    // Escape in the toolbar gives the text focus back before the menu closes, so the selection stays as it was.
+    this.#content.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented && this.controller) focusText(this.controller);
+    });
     popover.addEventListener("openchange", (event) => {
       const { value, reason } = (event as CustomEvent).detail;
       if (!value && reason === "focus-out" && isPressing) {
@@ -83,6 +87,10 @@ export class MolatBubbleMenu extends EditorElement {
         return;
       }
       if (!value && reason !== "imperative") markInstant(this.#content);
+      // Escape from inside the menu gives the text focus back; the selection is untouched.
+      if (!value && reason === "escape-key" && this.controller && this.#content.contains(this.#content.ownerDocument.activeElement)) {
+        focusText(this.controller);
+      }
       if (!value && reason !== "imperative" && this.controller) {
         this.#dismissedOver = selectionKey(this.controller.selection);
       }
@@ -112,6 +120,17 @@ export class MolatBubbleMenu extends EditorElement {
     this.#disconnectControls = null;
     this.#stopWaitingForPointer?.();
     this.#stopWaitingForPointer = null;
+  }
+
+  /**
+   * Moves focus into the menu's toolbar (arrow keys then move between its buttons), when the menu is showing.
+   * Returns whether it did.
+   */
+  focusFloatingMenu(): boolean {
+    if (!this.#popover().open) return false;
+    markInstant(this.#content, true);
+    (this.#content.querySelector("ui-toolbar") as (HTMLElement & { api: { focus(): void } }) | null)?.api.focus();
+    return true;
   }
 
   #popover(): PopoverElement {

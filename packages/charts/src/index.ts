@@ -33,3 +33,4 @@ export {
 export { type RenderedChart, renderChart, type RenderOptions } from "./render.ts";
 export { type ChartSuggestion, suggestChart } from "./suggest.ts";
 export { type ChartTheme, DARK_THEME, LIGHT_THEME, type ThemeName } from "./theme.ts";
+export { chartBlock, MAX_INLINE_CSV_LENGTH, SAMPLE_CSV } from "./chart-block.ts";

@@ -14,6 +14,7 @@
   },
   "dependencies": {
     "@molat/backend": "*",
+    "@molat/charts": "*",
     "@molat/engine": "*",
     "@molat/format": "*",
     "@molat/present": "*",
