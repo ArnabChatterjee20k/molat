@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createEditor, createSchema, defaultSchemaSpec } from "@molat/engine";
+import { createEditor, createSchema, defaultSchemaSpec, defineBlock, type BlockDefinition } from "@molat/engine";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import { MolatSlashMenu } from "../src/index.ts";
@@ -26,10 +26,11 @@ function schemaWithoutImage() {
   return createSchema({ ...spec, blocks, topLevel: spec.topLevel.filter((name) => name !== "image") } as typeof spec);
 }
 
-async function mountEditor(options: { assets?: ImageUploader; documentId?: string; schema?: ReturnType<typeof createSchema> } = {}) {
-  const editor = createEditor({ ...(options.schema ? { schema: options.schema } : {}), doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }] }, selection: caret("p1", 0) });
+async function mountEditor(options: { assets?: ImageUploader; documentId?: string; schema?: ReturnType<typeof createSchema>; blocks?: readonly BlockDefinition[] } = {}) {
+  const editor = createEditor({ ...(options.schema ? { schema: options.schema } : {}), ...(options.blocks ? { blocks: options.blocks } : {}), doc: { blocks: [{ id: "p1", type: "paragraph", content: [] }, ...(options.blocks ? [{ id: "c1", type: "stamp" }] : [])] }, selection: caret("p1", 0) });
   const controller = Object.assign(Object.create(editor) as typeof editor, { focus: () => {} });
   const element = document.createElement("molat-editor");
+  if (options.blocks) element.viewOptions = { customBlocks: options.blocks };
   const menu = document.createElement("molat-slash-menu") as MolatSlashMenu;
   document.body.append(element, menu);
   element.controller = controller;
@@ -179,7 +180,8 @@ describe("image popover on a <molat-editor>", () => {
     expect(without.editor.doc.blocks.some((block) => block.type === "image")).toBe(false);
   });
   const pasteOf = (target: Element, clipboard: { files: File[]; text?: string }) => {
-    const event = new Event("paste", { bubbles: true, cancelable: true });
+    const init = { bubbles: true, cancelable: true, composed: true };
+    const event = typeof ClipboardEvent === "function" ? new ClipboardEvent("paste", init) : new Event("paste", init);
     const items = clipboard.files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file }));
     Object.defineProperty(event, "clipboardData", {
       value: { files: clipboard.files, items, types: ["Files"], getData: (type: string) => (type === "text/plain" ? (clipboard.text ?? "") : "") },
@@ -199,17 +201,28 @@ describe("image popover on a <molat-editor>", () => {
     expect(menu.isAsking).toBe(false);
   });
 
-  test("an image pasted into a field inside the editor is left to that field", async () => {
-    decodesAs(8, 8);
-    const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
-    const { element, editor } = await mountEditor({ assets: { upload } });
-    const field = document.createElement("input");
-    element.querySelector(".molat-editor-surface")!.append(field);
-    pasteOf(field, { files: [png()] });
-    await settle();
-    await settle();
-    expect(upload).not.toHaveBeenCalled();
-    expect(editor.doc.blocks.some((block) => block.type === "image")).toBe(false);
+  describe("inside a custom atom block's element", () => {
+    const stamp = defineBlock({ type: "stamp", spec: { kind: "atom" }, element: "image-test-stamp" });
+    customElements.get("image-test-stamp") ?? customElements.define("image-test-stamp", class extends HTMLElement {});
+
+    async function pasteFrom(make: () => HTMLElement) {
+      decodesAs(8, 8);
+      const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
+      const { element, editor, menu } = await mountEditor({ assets: { upload }, blocks: [stamp] });
+      const host = element.querySelector<HTMLElement>('[data-block-id="c1"]')!;
+      const inner = make();
+      (host.shadowRoot ?? host.attachShadow({ mode: "open" })).append(inner);
+      const event = pasteOf(inner, { files: [png()] });
+      await settle();
+      await settle();
+      expect(upload).not.toHaveBeenCalled();
+      expect(menu.isAsking).toBe(false);
+      expect(event.defaultPrevented).toBe(false);
+      expect(editor.doc.blocks.some((block) => block.type === "image")).toBe(false);
+    }
+
+    test("an image pasted into an input in its shadow root is left to that input", () => pasteFrom(() => document.createElement("input")));
+    test("an image pasted from a focused button in it is left alone", () => pasteFrom(() => document.createElement("button")));
   });
 
   test("a paste of text with a picture beside it pastes the text and never uploads", async () => {
