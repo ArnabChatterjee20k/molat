@@ -151,7 +151,7 @@ describe("performance", () => {
     console.log(`image work per format, ns a unit: ${perFormat.join(", ")}`);
     console.log(`image work: ${(units / 1e6).toFixed(1)} million units in ${fastest[0]!.toFixed(0)} ms, ${nsPerUnit.toFixed(2)} ns a unit; maxImageWork would take ${((maxImageWork * nsPerUnit) / 1e9).toFixed(1)} s`);
     // The slowest format (or the mix) against the reference, then at the reference's speed on the slowest runner on
-    // record: the runner's own speed drops out, and the bound is still 10 seconds of real time on that runner. A
+    // record: the runner's own speed drops out, and the bound is 10 seconds of CPU time on that runner. A
     // regression in flate.ts would slow the reference and the formats together and partly cancel here; flate.ts is a
     // thin wrapper over the platform's zlib, so that risk is low.
     const slowestRatio = Math.max(nsPerUnit, ...formats) / referenceNs;
