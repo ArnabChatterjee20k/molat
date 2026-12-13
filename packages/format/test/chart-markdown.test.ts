@@ -1,4 +1,5 @@
-import { chartBlock, MAX_INLINE_CSV_LENGTH, readCsv, tableFromCells, writeCsv } from "@molat/charts";
+import { chartBlock, MAX_INLINE_CSV_LENGTH, readCsv, SAMPLE_CSV, tableFromCells, writeCsv } from "@molat/charts";
+import { createEditor } from "@molat/engine";
 import type { Block, Doc, JsonValue, SchemaSpec } from "@molat/engine";
 import { describe, expect, test } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
@@ -73,6 +74,16 @@ describe("a chart block in Markdown", () => {
     const csv = normal("Region,Sales\nNorth,10\nSouth,20");
     const markdown = toMarkdown(doc({ id: "c", type: "chart", attrs: { spec, csv } }));
     expect(markdown).toBe(`\`\`\`chart\n${JSON.stringify(spec)}\nRegion,Sales\nNorth,10\nSouth,20\n\`\`\`\n`);
+  });
+
+  test("a chart made by the insertChart command keeps its attrs through Markdown and back", () => {
+    const editor = createEditor({ blocks: [chartBlock], doc: { blocks: [{ id: "a", type: "paragraph", content: [] }] }, actor: { kind: "user", id: "local" } });
+    expect(editor.run("insertChart", { sample: true, after: "a" }).ok).toBe(true);
+    expect(editor.run("insertChart", { csv: SAMPLE_CSV.replace(/\n/g, "\r\n"), after: "a" }).ok).toBe(true);
+    for (const inserted of editor.doc.blocks.filter((b) => b.type === "chart")) {
+      const d = doc(inserted);
+      expect(read(toMarkdown(d)).blocks[0]!.attrs).toEqual(inserted.attrs);
+    }
   });
 
   test("a chart inside a quote and next to code is read back as written", () => {

@@ -2,8 +2,9 @@
 // The build (see precacheServiceWorker in vite.config.ts) puts `BUILD_ID` and `PRECACHE` in front of this
 // file: the id changes with the build, and PRECACHE lists every built file as a path relative to the scope.
 //
-// - Listed HTML pages: network first, so a reload gets the newest page; the cached copy is used when the
-//   network fails.
+// - Listed HTML pages: network first, so a reload gets the newest page; the copy saved at install is used
+//   when the network fails. A fetched page is never saved: install stores each build's pages and assets
+//   together, and a new page saved beside old assets would open blank offline.
 // - Other listed files (hashed scripts, styles): cache first.
 // - Everything else is left to the browser and never stored: other origins, non-GET requests, WebSockets
 //   (the collaboration socket is not a fetch at all), API responses (/unfurl, /image, ...) and uploads.
@@ -51,9 +52,7 @@ self.addEventListener("fetch", (event) => {
 async function networkFirst(key, request) {
   const cache = await caches.open(cacheName);
   try {
-    const response = await fetch(request);
-    if (response.ok && !response.redirected) await cache.put(key, response.clone());
-    return response;
+    return await fetch(request);
   } catch (error) {
     const cached = await cache.match(key);
     if (cached) return cached;
