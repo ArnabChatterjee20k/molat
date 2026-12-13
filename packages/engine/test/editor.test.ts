@@ -92,6 +92,25 @@ describe("createEditor", () => {
     expect(called).toBe(true);
     expect(render(editor.doc)).toBe("<p>x</p>");
   });
+
+  it("delivers changes in commit order: a change made by a listener reaches every listener after the change it replies to", () => {
+    const editor = createEditor({ doc: { blocks: [{ id: "p", type: "paragraph", content: [{ text: "ab" }] }] } });
+    const heard: string[][] = [[], []];
+    let replied = false;
+    editor.subscribe((change) => {
+      heard[0]!.push(change.transaction.ops.map((op) => (op.type === "insert_inline" ? op.inlines.map((inline) => inline.text).join("") : op.type)).join());
+      if (replied) return;
+      replied = true;
+      expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 3, inlines: [{ text: "!" }] }], actor: editor.actor }).ok).toBe(true);
+      // The reply is applied at once, though listeners hear it later.
+      expect(render(editor.doc)).toBe("<p>abc!</p>");
+    });
+    editor.subscribe((change) => {
+      heard[1]!.push(change.transaction.ops.map((op) => (op.type === "insert_inline" ? op.inlines.map((inline) => inline.text).join("") : op.type)).join());
+    });
+    expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "c" }] }], actor: editor.actor }).ok).toBe(true);
+    expect(heard).toEqual([["c", "!"], ["c", "!"]]);
+  });
 });
 
 describe("schema and state errors", () => {

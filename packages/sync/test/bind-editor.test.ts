@@ -70,6 +70,57 @@ describe("bindEditor", () => {
     peer.destroy();
   });
 
+  it("writes a listener's reply to a local change after that change, even when the listener was subscribed first", () => {
+    const { a, b } = connected();
+    const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
+    peer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "p", type: "paragraph", content: [{ text: "ab" }] } }]);
+    const editor = createEditor({ doc: readDoc(b) });
+    let replied = false;
+    editor.subscribe(() => {
+      if (replied) return;
+      replied = true;
+      expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 3, inlines: [{ text: "!" }] }], actor: editor.actor }).ok).toBe(true);
+    });
+    const binding = bindEditor(b, editor);
+    expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "c" }] }], actor: editor.actor }).ok).toBe(true);
+    expect(findBlock(editor.doc, "p")!.content).toEqual([{ text: "abc!" }]);
+    expect(readDoc(b)).toEqual(editor.doc);
+    expect(readDoc(a)).toEqual(editor.doc);
+    binding.destroy();
+    peer.destroy();
+  });
+
+  it("throws a remote transaction the editor refuses when onRemoteRefused is left out", () => {
+    const { a, b } = connected();
+    const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
+    peer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "p", type: "paragraph", content: [{ text: "ab" }] } }]);
+    const editor = createEditor({ doc: { blocks: [{ id: "q", type: "paragraph", content: [] }] } });
+    const binding = bindEditor(b, editor);
+    expect(() => peer.applyOperations([{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "x" }] }])).toThrow(/refused a remote transaction \(\w+\)/);
+    expect(findBlock(editor.doc, "q")).toBeDefined();
+    binding.destroy();
+    peer.destroy();
+  });
+
+  it("writes a listener's reply to a remote change even when it uses the remote change's actor", () => {
+    const { a, b } = connected();
+    const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
+    peer.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "p", type: "paragraph", content: [{ text: "ab" }] } }]);
+    const editor = createEditor({ doc: readDoc(b) });
+    const binding = bindEditor(b, editor);
+    let replied = false;
+    editor.subscribe((change) => {
+      if (replied) return;
+      replied = true;
+      expect(editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: ">" }] }], actor: change.actor }).ok).toBe(true);
+    });
+    peer.applyOperations([{ type: "insert_inline", blockId: "p", offset: 2, inlines: [{ text: "c" }] }]);
+    expect(findBlock(editor.doc, "p")!.content).toEqual([{ text: ">abc" }]);
+    expect(readDoc(a)).toEqual(editor.doc);
+    binding.destroy();
+    peer.destroy();
+  });
+
   it("reports a remote transaction the editor refuses instead of dropping it", () => {
     const { a, b } = connected();
     const peer = bindYDoc(a, { onRemoteTransaction: () => {} });
