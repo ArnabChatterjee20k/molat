@@ -34,6 +34,21 @@ describe("readConfig", () => {
         cacheBytes: 32 * 1024 * 1024,
         cacheSeconds: 86_400,
       },
+      images: {
+        isEnabled: true,
+        limits: {
+          addressRate: { perSecond: 20, burst: 600 },
+          maxConcurrent: 16,
+          maxRunningPerAddress: 4,
+          maxQueued: 512,
+          maxInProgressPerAddress: 64,
+          queueTimeoutMs: 10_000,
+          maxBytes: 5 * 1024 * 1024,
+          maxPixels: 40_000_000,
+          cacheBytes: 64 * 1024 * 1024,
+        },
+        cacheSeconds: 86_400,
+      },
       trustedProxies: 0,
       acceptQueryToken: true,
       reauthorizeIntervalMs: 60_000,
@@ -42,6 +57,43 @@ describe("readConfig", () => {
       restorePointKeepMs: 30 * 86_400_000,
       adminToken: undefined,
     });
+  });
+
+  it("reads the image proxy settings, and refuses values that make no sense", () => {
+    const config = readConfig({
+      ...minimal,
+      MOLAT_IMAGES: "off",
+      MOLAT_IMAGE_ADDRESS_PER_SECOND: "5",
+      MOLAT_IMAGE_ADDRESS_BURST: "50",
+      MOLAT_IMAGE_MAX_CONCURRENT: "8",
+      MOLAT_IMAGE_MAX_RUNNING_PER_ADDRESS: "2",
+      MOLAT_IMAGE_MAX_QUEUED: "100",
+      MOLAT_IMAGE_MAX_IN_PROGRESS_PER_ADDRESS: "10",
+      MOLAT_IMAGE_QUEUE_SECONDS: "5",
+      MOLAT_IMAGE_MAX_BYTES: "1048576",
+      MOLAT_IMAGE_MAX_PIXELS: "1000000",
+      MOLAT_IMAGE_CACHE_BYTES: "0",
+      MOLAT_IMAGE_CACHE_SECONDS: "3600",
+    });
+    expect(config.images).toEqual({
+      isEnabled: false,
+      limits: {
+        addressRate: { perSecond: 5, burst: 50 },
+        maxConcurrent: 8,
+        maxRunningPerAddress: 2,
+        maxQueued: 100,
+        maxInProgressPerAddress: 10,
+        queueTimeoutMs: 5000,
+        maxBytes: 1048576,
+        maxPixels: 1_000_000,
+        cacheBytes: 0,
+      },
+      cacheSeconds: 3600,
+    });
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGES: "yes" })).toThrowError(/MOLAT_IMAGES must be "on" or "off"/);
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGE_MAX_BYTES: "100" })).toThrowError(/MOLAT_IMAGE_MAX_BYTES/);
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGE_MAX_PIXELS: "0" })).toThrowError(/MOLAT_IMAGE_MAX_PIXELS/);
+    expect(() => readConfig({ ...minimal, MOLAT_IMAGE_CACHE_SECONDS: "1" })).toThrowError(/MOLAT_IMAGE_CACHE_SECONDS/);
   });
 
   it("reads the unfurl limits and trusted proxies, and refuses values that make no sense", () => {

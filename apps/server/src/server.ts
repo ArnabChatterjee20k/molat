@@ -8,6 +8,7 @@ import type { DocumentStore } from "./document-store.ts";
 import { logEvent } from "./log.ts";
 import { countRejection, createMetrics, renderMetrics, type Metrics } from "./metrics.ts";
 import { closeCode, Room, type Peer, type RoomOptions } from "./room.ts";
+import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
 
 /** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
@@ -22,6 +23,8 @@ export interface CollabServerOptions extends RoomOptions {
   heartbeatIntervalMs?: number;
   /** Serves GET /unfurl with these settings when set. Callers authenticate like WebSocket clients. */
   unfurl?: Omit<UnfurlRouteOptions, "authorize" | "isDocumentId">;
+  /** Serves GET /image with these settings when set: provider images, and images /unfurl answered with. */
+  images?: ImageRouteOptions;
   /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
   trustedProxies?: number;
   /** Accept the deprecated `?token=` query parameter. Default true, until clients send the token as a subprotocol. */
@@ -99,7 +102,7 @@ const maxBufferedBytes = 64 * 1024 * 1024;
 
 /**
  * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics,
- * and GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set.
+ * GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set, and GET /image?url=<image> when `images` is set.
  * Clients authenticate with `Authorization: Bearer <token>` or `?token=<token>`.
  */
 export function createCollabServer(options: CollabServerOptions): CollabServer {
@@ -123,7 +126,19 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
   const answeredPing = new WeakMap<WebSocket, boolean>();
   let isShuttingDown = false;
 
-  const unfurl = options.unfurl === undefined ? null : createUnfurlRoute({ ...options.unfurl, authorize, isDocumentId: (id) => documentIdPattern.test(id) });
+  const images = options.images === undefined ? null : createImageRoute(options.images);
+  const unfurl =
+    options.unfurl === undefined
+      ? null
+      : createUnfurlRoute({
+          ...options.unfurl,
+          authorize,
+          isDocumentId: (id) => documentIdPattern.test(id),
+          onAnswer: (data) => {
+            images?.allow(data);
+            options.unfurl?.onAnswer?.(data);
+          },
+        });
   const trustedProxies = options.trustedProxies ?? 0;
 
   const wss = new WebSocketServer({
@@ -146,13 +161,9 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       });
     } else if (path === "/unfurl" && unfurl !== null) {
       const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
-      // Aborts when the client goes away before the answer is written, so its unfurl can be dropped.
-      const gone = new AbortController();
-      response.on("close", () => {
-        if (!response.writableFinished) gone.abort();
-      });
+      const gone = whenGone(response);
       unfurl
-        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone.signal)
+        .handle({ method: request.method ?? "GET", url: request.url ?? "/", authorization: request.headers.authorization, address }, gone)
         .then(
           (answer) => {
             if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
@@ -162,6 +173,18 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
             if (!response.headersSent) response.writeHead(500).end();
           },
         );
+    } else if (path === "/image" && images !== null) {
+      const address = clientAddress(request.socket.remoteAddress, request.headers["x-forwarded-for"], trustedProxies);
+      const gone = whenGone(response);
+      images.handle({ method: request.method ?? "GET", url: request.url ?? "/", address }, gone).then(
+        (answer) => {
+          if (!response.destroyed) response.writeHead(answer.status, answer.headers).end(answer.body);
+        },
+        (error: unknown) => {
+          logEvent("error", "image.failed", { error });
+          if (!response.headersSent) response.writeHead(500).end();
+        },
+      );
     } else if (request.method !== "GET") {
       response.writeHead(405).end();
     } else if (path === "/healthz") {
@@ -171,9 +194,10 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
         response.writeHead(isReady ? 200 : 503, { "content-type": "text/plain" }).end(isReady ? "ready\n" : "not ready\n"),
       );
     } else if (path === "/metrics") {
+      const routes = (unfurl === null ? "" : renderUnfurlMetrics(unfurl.results)) + (images === null ? "" : renderImageMetrics(images.results));
       response
         .writeHead(200, { "content-type": "text/plain; version=0.0.4" })
-        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }) + (unfurl === null ? "" : renderUnfurlMetrics(unfurl.results)));
+        .end(renderMetrics(metrics, { rooms: rooms.size, connections: connections.size }) + routes);
     } else {
       response.writeHead(404).end();
     }
@@ -602,4 +626,13 @@ export function onExpiry(authorization: Authorization, expire: () => void, maxDe
 
 function isExpired(authorization: Authorization): boolean {
   return authorization.expiresAt !== undefined && Date.now() >= authorization.expiresAt;
+}
+
+/** Aborts when the client goes away before the answer is written, so work done only for it can be dropped. */
+function whenGone(response: ServerResponse): AbortSignal {
+  const gone = new AbortController();
+  response.on("close", () => {
+    if (!response.writableFinished) gone.abort();
+  });
+  return gone.signal;
 }
