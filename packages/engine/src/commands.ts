@@ -15,7 +15,7 @@ import { fail, ok } from "./result.ts";
 import type { BlockSpec } from "./schema.ts";
 import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
-import { Abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -483,6 +483,19 @@ function replaceSelectedBlocks(d: Draft, ids: readonly BlockId[]): void {
   if (roots.length === 0) return notApplicable("No selected block exists.");
   refuseUnknownSelected(d, roots);
   const first = roots.reduce((a, b) => (compareBlocks(view(d), a, b) <= 0 ? a : b));
+  const firstType = block(d, first).type;
+  if (isTableStructureType(firstType) && firstType !== "table") {
+    // Cells, rows and columns can't hold a new paragraph: they are cleared, and the caret goes in the first cleared cell.
+    const ordered = [...roots].sort((a, b) => compareBlocks(view(d), a, b));
+    removeBlocks(d, roots);
+    for (const id of ordered) {
+      const type = block(d, id).type;
+      const cell = isTableCellType(type) ? block(d, id) : type === "table_row" ? block(d, id).children!.find((child) => isTableCellType(child.type)) : undefined;
+      const text = cell ? (cell.content ? cell : firstTextIn(cell)) : undefined;
+      if (text) return setCaret(d, { blockId: text.id, offset: 0 });
+    }
+    return;
+  }
   const place = placeOf(view(d), first)!;
   const schema = d.state.schema;
   const textBlock: Block = { id: newBlockId(d), type: schema.defaultBlock, content: [] };
