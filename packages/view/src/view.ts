@@ -24,7 +24,6 @@ import {
   type BlockRenderer,
   type CompositionPreview,
   type MarkRenderer,
-  UNKNOWN_BLOCK_ATTR,
 } from "./render.ts";
 import { applyAttrsChange, customBlockRenderers, pasteCustomBlock } from "./custom-blocks.ts";
 import { offsetInBlock, sameSelection, SelectionMapping, textFromDOM, type DOMPosition } from "./selection.ts";
@@ -799,22 +798,9 @@ class View implements EditorView, InputHost {
     holder.append(sel.getRangeAt(0).cloneContents());
     event.clipboardData.setData("text/plain", sel.toString());
     event.clipboardData.setData("text/html", holder.innerHTML);
-    // The clipboard holds only what's shown, so a cut over unknown content copies and keeps it.
-    if (!this.#coversUnknownContent()) this.run("deleteSelection");
-  }
-
-  /**
-   * Whether the selection covers content the schema doesn't know (a placeholder block or an atom
-   * chip). Its type, attrs and children aren't on the clipboard, so a cut must leave it in place.
-   */
-  #coversUnknownContent(): boolean {
-    const model = this.controller.selection;
-    if (model.kind === "blocks" && model.blockIds.some((id) => this.tree.get(id)?.dom.hasAttribute(UNKNOWN_BLOCK_ATTR))) return true;
-    const sel = this.root.ownerDocument.getSelection();
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return false;
-    const range = sel.getRangeAt(0);
-    for (const el of this.root.querySelectorAll(`[${UNKNOWN_BLOCK_ATTR}]`)) if (range.intersectsNode(el)) return true;
-    return false;
+    // Same deletion as Backspace: unknown blocks and atoms inside a range stay, an exact single-atom
+    // or whole-block selection is removed. The copy above is what the clipboard holds.
+    this.run("deleteSelection");
   }
 
   /** The DOM selection, set to the browser's target range for this input if it gave one. */
@@ -868,8 +854,6 @@ class View implements EditorView, InputHost {
       this.run("deleteBackward");
     } else if (type === "deleteContentForward") {
       this.run("deleteForward");
-    } else if (type === "deleteByCut" && this.#coversUnknownContent()) {
-      // Like a cut event: content the clipboard can't hold is kept.
     } else if (RANGE_DELETES.has(type)) {
       const before = this.controller.selection;
       this.#selectTargetRange(event);
