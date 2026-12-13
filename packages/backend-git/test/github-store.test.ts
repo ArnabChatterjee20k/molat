@@ -159,6 +159,16 @@ describe("saves", () => {
     expect((await rejection(store.save("both", paragraphDoc("mine"), version))).kind).toBe("conflict");
   });
 
+  test("a token() that never returns fails each queued save instead of holding the queue", async () => {
+    const fake = createFakeGitHub();
+    const { store } = setup({ fake, limits: { requestTimeoutMs: 20 }, store: { token: () => new Promise<string>(() => undefined) } });
+    const first = rejection(store.save("hung", paragraphDoc("one"), null));
+    const second = rejection(store.save("hung-too", paragraphDoc("two"), null));
+    expect((await first).kind).toBe("offline");
+    expect((await second).kind).toBe("offline");
+    expect(fake.requests.length).toBe(0);
+  });
+
   test("saves of one store run one after another", async () => {
     const fake = createFakeGitHub();
     let inFlight = 0;
@@ -184,6 +194,18 @@ describe("saves", () => {
     expect(settled.map((entry) => entry.status)).toEqual(["fulfilled", "rejected", "fulfilled"]);
     expect(textOfFile(fake, "vault/queued.md")).toContain("one");
     expect(fake.files.has("vault/other.md")).toBe(true);
+  });
+
+  test("a create whose branch vanished between the write and the re-read is not-found", async () => {
+    const { fake, store } = setup();
+    fake.override = (request) => {
+      if (request.method === "PUT") {
+        fake.override = (later) => (later.url.pathname.includes("/contents/") || later.url.pathname.includes("/branches/") ? jsonResponse(404, { message: "Not Found" }) : undefined);
+        return jsonResponse(409, { message: "branch moved" });
+      }
+      return undefined;
+    };
+    expect((await rejection(store.save("vanishing", paragraphDoc("x"), null))).kind).toBe("not-found");
   });
 
   test("two creates of the same document: the one GitHub refuses (422, sha not supplied) is a conflict", async () => {

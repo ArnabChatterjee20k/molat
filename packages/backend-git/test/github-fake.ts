@@ -32,9 +32,9 @@ export interface FakeGitHub {
   readonly commits: FakeCommit[];
   /** Makes a commit by someone else, as an outside edit does. */
   commitFile(path: string, content: string | Uint8Array, message?: string): string;
-  /** Answers the matching requests with this instead of the normal answer, until `answer` returns undefined or it is cleared. */
   /** When true, the next write sees the branch move (a commit to another file) and is answered 409 though its file is unchanged. */
   movesBranchDuringNextWrite: boolean;
+  /** Answers the matching requests with this instead of the normal answer, until `answer` returns undefined or it is cleared. */
   override: ((request: FakeRequest) => Response | Promise<Response> | undefined) | undefined;
 }
 
