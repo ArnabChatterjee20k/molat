@@ -438,6 +438,9 @@ describe("an image upload that finishes after the popover closed", () => {
     await settle();
     await settle();
     await closePopover(menu);
+    // The person clicks back into the text and opens Image from the slash menu.
+    element.querySelector<HTMLElement>(".molat-editor-surface")!.focus();
+    await settle();
     await chooseImage();
     await chooseFile(png("b.png"));
     expect(pending).toHaveLength(2);
