@@ -53,7 +53,23 @@ export function mountSkillPicker(shelf: SkillShelf): void {
     previewText.scrollTop = 0;
   }
 
+  type FocusKey = { readonly kind: "skill" | "remove" | "preview"; readonly id: string };
+  const controlFor = ({ kind, id }: FocusKey): HTMLElement | undefined => [...popover.querySelectorAll<HTMLElement>("[data-skill],[data-remove],[data-preview]")].find((control) => control.dataset[kind] === id);
+  const keyOfFocus = (): FocusKey | null => {
+    const current = document.activeElement;
+    if (!(current instanceof HTMLElement) || !popover.contains(current)) return null;
+    for (const kind of ["skill", "remove", "preview"] as const) {
+      const id = current.dataset[kind];
+      if (id !== undefined) return { kind, id };
+    }
+    return null;
+  };
+  /** The control that opened the preview, so Cancel can give focus back to it. */
+  let opener: FocusKey | null = null;
+
   function draw(): void {
+    // The lists are rebuilt: focus goes to the replacement of the control that had it.
+    const focused = keyOfFocus();
     const installed = shelf.installed();
     const rows = installed.map((skill) => {
       const row = element("li", "skill-row");
@@ -73,7 +89,14 @@ export function mountSkillPicker(shelf: SkillShelf): void {
       const remove = element("button", "molat-button", "Remove");
       remove.type = "button";
       remove.dataset.remove = skill.id;
-      remove.addEventListener("click", () => shelf.remove(skill.id));
+      remove.addEventListener("click", () => {
+        // Focus moves to the next skill's checkbox, else the previous one, else the file button.
+        const ids = shelf.installed().map((other) => other.id);
+        const at = ids.indexOf(skill.id);
+        const next = ids[at + 1] ?? ids[at - 1];
+        shelf.remove(skill.id);
+        ((next !== undefined ? controlFor({ kind: "skill", id: next }) : undefined) ?? byId("skill-file-button")).focus();
+      });
       const top = element("div", "skill-top");
       top.append(label, remove);
       row.append(top);
@@ -90,7 +113,10 @@ export function mountSkillPicker(shelf: SkillShelf): void {
         const view = element("button", "molat-button", isInstalled ? "View" : "Preview");
         view.type = "button";
         view.dataset.preview = skill.id;
-        view.addEventListener("click", () => showPreview(skill, "Built in"));
+        view.addEventListener("click", () => {
+          opener = { kind: "preview", id: skill.id };
+          showPreview(skill, "Built in");
+        });
         top.append(element("strong", "", skill.name), view);
         row.append(top, element("p", "skill-description", skill.description));
         return row;
@@ -98,6 +124,7 @@ export function mountSkillPicker(shelf: SkillShelf): void {
     );
     const onCount = shelf.active().length;
     trigger.textContent = onCount === 0 ? "Skills" : `Skills (${onCount} on)`;
+    if (focused) controlFor(focused)?.focus();
   }
 
   installButton.addEventListener("click", () => {
@@ -105,11 +132,14 @@ export function mountSkillPicker(shelf: SkillShelf): void {
     const installed = shelf.install(previewed);
     if (!installed.ok) return tell(installed.error.message);
     tell(`Installed ${previewed.name}. Turn it on in the list above.`);
+    const id = previewed.id;
     closePreview();
+    controlFor({ kind: "skill", id })?.focus();
   });
   byId("skill-preview-close").addEventListener("click", () => {
     closePreview();
     tell("");
+    ((opener ? controlFor(opener) : undefined) ?? byId("skill-file-button")).focus();
   });
 
   async function previewFile(file: File): Promise<void> {
@@ -125,6 +155,7 @@ export function mountSkillPicker(shelf: SkillShelf): void {
       closePreview();
       return tell(`${parsed.error.message} ${parsed.error.fix ?? ""}`.trim());
     }
+    opener = null;
     showPreview(parsed.value, "From a file");
   }
 
@@ -145,6 +176,12 @@ export function mountSkillPicker(shelf: SkillShelf): void {
 
   // The popover grows from its trigger when opened with a pointer, and opens without any animation from the keyboard.
   trigger.addEventListener("click", (event) => void (isPointerOpen = event.detail > 0));
+  // Closing (Escape, or a press outside) gives focus back to the trigger when it was inside the popover or lost.
+  popover.addEventListener("toggle", (event) => {
+    if ((event as ToggleEvent).newState !== "closed") return;
+    const current = document.activeElement;
+    if (current === null || current === document.body || popover.contains(current)) trigger.focus();
+  });
   popover.addEventListener("beforetoggle", (event) => {
     if ((event as ToggleEvent).newState !== "open") return;
     const box = trigger.getBoundingClientRect();

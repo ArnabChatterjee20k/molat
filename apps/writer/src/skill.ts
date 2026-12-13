@@ -8,7 +8,7 @@ import { hasUnsafeCharacter } from "./plain-text.ts";
 export const skillLimits = {
   /** Characters in a whole skill file. */
   maxChars: 32_768,
-  /** Lines between the two `---` lines. */
+  /** Lines of front matter between the two `---` lines (the closing line is not counted). */
   maxFrontMatterLines: 32,
   maxFrontMatterLineChars: 400,
   maxNameChars: 60,
@@ -84,7 +84,7 @@ export function parseSkill(source: string): Result<Skill> {
     if (end === -1) break;
     position = end + 1;
   }
-  if (closedAt === -1) return fail("front_matter_too_large", `The front matter has no closing --- within ${skillLimits.maxFrontMatterLines} lines.`, "Close it with a --- line.");
+  if (closedAt === -1) return fail("front_matter_too_large", `The front matter has no closing --- after at most ${skillLimits.maxFrontMatterLines} lines.`, "Close it with a --- line.");
 
   const name = values.get("name")?.trim() ?? "";
   if (name === "" || name.length > skillLimits.maxNameChars || unsafeName.test(name)) return fail("invalid_name", `The skill needs a name of 1 to ${skillLimits.maxNameChars} characters without < > " or \`.`, "Add a name: line to the front matter.");
@@ -97,7 +97,8 @@ export function parseSkill(source: string): Result<Skill> {
 
 /** Keeps a skill's text from closing or reopening the fence it is placed in. */
 function fenceSafe(text: string): string {
-  return text.replace(/<\s*(\/?)\s{0,3}style-guide/gi, "&lt;$1style-guide");
+  // Any whitespace between `<`, an optional `/` and the tag name. The `/` is required for the second gap, so the pattern is linear.
+  return text.replace(/<\s*(?:\/\s*)?style-guide/gi, (match) => `&lt;${match.slice(1)}`);
 }
 
 /**

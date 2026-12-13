@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { createPieceCleaner, hasUnsafeCharacter, isPlainText } from "../src/plain-text.ts";
+import { createPieceCleaner, hasUnsafeCharacter, isPlainText, truncateUnits } from "../src/plain-text.ts";
 import { messageForFailure } from "../src/run-message.ts";
 
 describe("plain text from an untrusted source", () => {
@@ -33,6 +33,17 @@ describe("plain text from an untrusted source", () => {
     const cleaner = createPieceCleaner();
     expect(cleaner.clean("a\n")).toBe("a ");
     expect(cleaner.clean("\nb")).toBe("b");
+  });
+});
+
+describe("cutting text to a number of UTF-16 units", () => {
+  test("a pair is never cut in half, and short text is untouched", () => {
+    const smile = "\u{1F600}";
+    expect(truncateUnits("abc", 5)).toBe("abc");
+    expect(truncateUnits("abcdef", 3)).toBe("abc");
+    expect(truncateUnits(`${"a".repeat(127)}${smile}`, 128)).toBe("a".repeat(127));
+    expect(truncateUnits(`${"a".repeat(126)}${smile}`, 128)).toBe(`${"a".repeat(126)}${smile}`);
+    expect(hasUnsafeCharacter(truncateUnits(smile.repeat(100), 129))).toBe(false);
   });
 });
 

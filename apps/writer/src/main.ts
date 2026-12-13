@@ -9,6 +9,7 @@ import type { InputMode } from "@molat/view";
 import { createMemoryBackend } from "@molat/backend-conformance/memory";
 import { applyCheckEdits, checkKinds, checkLimits, kindLabels, parseCheckResult, type CheckKind } from "./check-result.ts";
 import { startSuggestedReplacement } from "./replace-stream.ts";
+import { truncateUnits } from "./plain-text.ts";
 import { messageForFailure } from "./run-message.ts";
 import { createSkillShelf } from "./skill-shelf.ts";
 import { mountSkillPicker } from "./skill-picker.ts";
@@ -165,6 +166,8 @@ removePartialButton.addEventListener("click", () => {
   removePartialButton.hidden = true;
   if (!session) return;
   const removed = session.cancel();
+  // The button hides itself: focus goes back to the text.
+  element.view?.focus();
   say(removed.ok ? "Removed what the agent wrote." : removed.error.message);
 });
 document.addEventListener("keydown", (event) => {
@@ -282,7 +285,7 @@ async function runCommand(command: WriterCommand): Promise<void> {
     else if (message === "") {
       const finished = replacement.finish();
       if (finished.ok) {
-        await store.put(documentId, replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: on.map((skill) => skill.name).join(", ").slice(0, 128) } : {}) }).catch(() => undefined);
+        await store.put(documentId, replacement.suggestion, { reason: `${command === "rewrite" ? "Rewrite" : "Shorter"}: you asked for this.`, alternatives: [], ...(on.length > 0 ? { skill: truncateUnits(on.map((skill) => skill.name).join(", "), 128) } : {}) }).catch(() => undefined);
         message = "Suggested. Accept or reject it on the card.";
       } else message = finished.error.message;
     }

@@ -60,3 +60,11 @@ export function createPieceCleaner(): { clean(piece: string): string } {
     },
   };
 }
+
+/** The first `maxUnits` UTF-16 units of `text`, without a surrogate pair cut in half. */
+export function truncateUnits(text: string, maxUnits: number): string {
+  if (text.length <= maxUnits) return text;
+  const cut = text.slice(0, maxUnits);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}

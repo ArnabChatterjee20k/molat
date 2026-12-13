@@ -411,3 +411,73 @@ test("the skills popover opens and closes from the keyboard without animation, a
   await expect(popover).toBeVisible();
   await expect(popover).toHaveClass(/is-pointer-open/);
 });
+
+test("the skills popover keeps focus in place from the keyboard: toggle twice, install, remove, cancel, Escape", async ({ page }) => {
+  const popover = page.locator("#skills-popover");
+  const box = (id: string) => popover.locator(`input[data-skill="${id}"]`);
+  await skillsButton(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(popover).toBeVisible();
+
+  // Preview a built-in skill and install it, all from the keyboard.
+  await popover.locator('[data-preview="plain-english"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-preview")).toBeVisible();
+  await popover.locator("#skill-install").focus();
+  await page.keyboard.press("Enter");
+  await expect(box("plain-english")).toBeFocused();
+
+  // Space twice on the same checkbox: it stays focused and ends where it began.
+  await page.keyboard.press("Space");
+  await expect(box("plain-english")).toBeChecked();
+  await expect(box("plain-english")).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(box("plain-english")).not.toBeChecked();
+  await expect(box("plain-english")).toBeFocused();
+
+  // Cancel in a preview gives focus back to the Preview button that opened it.
+  await popover.locator('[data-preview="academic"]').focus();
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-preview-close").focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator('[data-preview="academic"]')).toBeFocused();
+
+  // Install a second skill, then Remove the first: focus goes to the next skill's checkbox, then to the file button.
+  await page.keyboard.press("Enter");
+  await popover.locator("#skill-install").focus();
+  await page.keyboard.press("Enter");
+  await expect(box("academic")).toBeFocused();
+  await popover.locator('[data-remove="plain-english"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(box("plain-english")).toHaveCount(0);
+  await expect(box("academic")).toBeFocused();
+  await popover.locator('[data-remove="academic"]').focus();
+  await page.keyboard.press("Enter");
+  await expect(popover.locator("#skill-file-button")).toBeFocused();
+
+  // Escape closes the popover and focus is back on the Skills button.
+  await page.keyboard.press("Escape");
+  await expect(popover).toBeHidden();
+  await expect(skillsButton(page)).toBeFocused();
+});
+
+test("Remove what the agent wrote, pressed from the keyboard, leaves focus in the editor", async ({ page }) => {
+  await page.evaluate(() =>
+    window.molatWriter.useModel({
+      name: "flaky-model",
+      isDemo: false,
+      async *run() {
+        yield "## Part one\n\nSome words.\n\n## Part two\n\nMore";
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        throw new Error("provider down");
+      },
+    }),
+  );
+  await page.getByRole("button", { name: "Draft" }).click();
+  await waitUntilIdle(page);
+  const remove = page.getByRole("button", { name: "Remove what the agent wrote" });
+  await remove.focus();
+  await page.keyboard.press("Enter");
+  await expect(remove).toBeHidden();
+  expect(await page.evaluate(() => document.activeElement?.closest("molat-editor") !== null)).toBe(true);
+});
