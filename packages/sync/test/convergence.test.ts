@@ -45,6 +45,20 @@ describe("convergence", () => {
       undefined,
     );
   });
+
+  // The round-5 counterexample of the same issue (seed -608183514 of the property).
+  it("a split of a block whose type waits, then a peer's edit", () => {
+    runReplicas(
+      2,
+      [
+        { kind: "edit", replica: 0, seed: 505786413 },
+        { kind: "deliver", pick: 1292701780 },
+        { kind: "edit", replica: 1, seed: 952553571 },
+      ],
+      [],
+      undefined,
+    );
+  });
 });
 
 function runReplicas(count: number, steps: readonly Step[], finalPicks: readonly number[], textCapacity: number | undefined): void {
