@@ -168,8 +168,21 @@ describe("DOCX import: a realistic Word 365 document", () => {
       para({ text: "Figure: " }),
       img("Company logo", 200, 100),
       para({ text: " above." }),
-      para({ text: "Cell A" }),
-      para({ text: "Cell B" }),
+      {
+        type: "table",
+        children: [
+          { type: "table_column", attrs: { width: 312, header: false, align: null } },
+          { type: "table_column", attrs: { width: 312, header: false, align: null } },
+          {
+            type: "table_row",
+            attrs: { header: false },
+            children: [
+              { type: "table_cell", attrs: { column: "c0", colspan: 1, rowspan: 1 }, children: [para({ text: "Cell A" })] },
+              { type: "table_cell", attrs: { column: "c1", colspan: 1, rowspan: 1 }, children: [para({ text: "Cell B" })] },
+            ],
+          },
+        ],
+      },
       { type: "blockquote", children: [para({ text: "To be" }), para({ text: "or not to be" })] },
       { type: "code_block", attrs: { language: null }, content: [{ text: "for (;;) {\n\tloop();\n}" }] },
       { type: "horizontal_rule" },

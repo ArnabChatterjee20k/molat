@@ -8,7 +8,7 @@ import type { Table } from "../table.ts";
 import { inkOn } from "../theme.ts";
 import { AXIS_SIZE, bandLabels } from "./axes.ts";
 import { groupedTable, omittedNote } from "./bars.ts";
-import { type ChartContext, type ChartPlan, emptyPlot, type LegendItem } from "./frame.ts";
+import { addHoverMark, type ChartContext, type ChartPlan, emptyPlot, type LegendItem } from "./frame.ts";
 
 const MAX_SIDE = 50;
 
@@ -63,6 +63,7 @@ export function heatmapPlan(table: Table, spec: ChartSpec, context: ChartContext
           cells.push(
             el("rect", { x: x + 1, y: y + 1, width: Math.max(0.5, cellWidth - 2), height: Math.max(0.5, cellHeight - 2), rx: 2, fill }, tooltip(`${xLabels[column]}, ${series.name}: ${context.formatValue(value, data.valueKind)}`)),
           );
+          addHoverMark(context, { x: x + 1, y: y + 1, width: Math.max(0.5, cellWidth - 2), height: Math.max(0.5, cellHeight - 2), heading: `${xLabels[column]}, ${series.name}`, lines: [{ text: context.formatValue(value, data.valueKind), color: fill }] });
           if (spec.labels === true) {
             const text = context.formatValue(value, data.valueKind, { compact: true });
             if (textWidth(text, AXIS_SIZE) + 6 <= cellWidth && cellHeight >= AXIS_SIZE + 4) {

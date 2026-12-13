@@ -54,6 +54,8 @@ export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxIm
     pendingImages: [],
     fields: [],
     createId: options.createId ?? randomIds(),
+    tableDepth: 0,
+    tableCellCount: 0,
   };
   const body = firstChild(documentXml, "w:body");
   const blocks = body ? readBody(body.children.filter(isElement), ctx, 0) : [];
@@ -409,6 +411,10 @@ interface ReadContext {
   readonly pendingImages: PendingImage[];
   readonly fields: OpenField[];
   readonly createId: () => BlockId;
+  /** How many tables the reader is inside (a table in a cell is one deeper). */
+  tableDepth: number;
+  /** Cells read so far in the whole document, nested tables included. */
+  tableCellCount: number;
 }
 
 /** One body-level item before lists, quotes and code lines are grouped. */
@@ -433,22 +439,36 @@ function readBody(elements: readonly XmlElement[], ctx: ReadContext, quoteDepth:
 }
 
 function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDepth: number, lines: Line[]): void {
-  for (const element of elements) {
+  // A caption paragraph right before a table belongs to that table.
+  let caption: XmlElement | undefined;
+  elements.forEach((element, index) => {
     switch (element.name) {
       case "w:p":
+        if (ctx.tableDepth < maxTableDepth && isCaptionParagraph(element, ctx) && nextBodyElement(elements, index + 1)?.name === "w:tbl") {
+          caption = element;
+          break;
+        }
         lines.push(...readParagraph(element, ctx));
         break;
       case "w:sdt":
         collectContentControl(element, ctx, quoteDepth, lines);
         break;
-      case "w:tbl":
-        // Tables are not in the default schema yet: keep their content, cell by cell.
-        for (const row of childElements(element, "w:tr")) {
-          for (const cell of childElements(row, "w:tc")) {
-            for (const block of readBody(cell.children.filter(isElement), ctx, quoteDepth)) lines.push({ block, role: "block" });
+      case "w:tbl": {
+        const own = caption;
+        caption = undefined;
+        if (ctx.tableDepth >= maxTableDepth) {
+          // Tables nested deeper than this are read as their content, cell by cell.
+          for (const row of childElements(element, "w:tr")) {
+            for (const cell of childElements(row, "w:tc")) {
+              for (const block of readBody(cell.children.filter(isElement), ctx, quoteDepth)) lines.push({ block, role: "block" });
+            }
           }
+          break;
         }
+        const table = readTable(element, own, ctx);
+        if (table) lines.push({ block: table, role: "block" });
         break;
+      }
       case "w:customXml":
       case "w:ins":
       case "w:moveTo":
@@ -460,7 +480,184 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
       default:
         break;
     }
+  });
+}
+
+// ---- Tables ----
+
+/** Most columns a table may have; Word itself stops at 63. A wider table is refused. */
+const maxTableColumns = 100;
+/** Most rows a table may have. A longer table is refused. */
+const maxTableRows = 10_000;
+/** Most cells in all the tables of one document. A document with more is refused. */
+const maxTableCells = 100_000;
+/** Tables inside cells nest this deep; deeper ones are read as their content. */
+const maxTableDepth = 4;
+/** Pixels per twip: 96 pixels per inch, 1440 twips per inch. */
+const pixelsPerTwip = 1 / 15;
+
+function tableTooLarge(what: string): DocxImportError {
+  return new DocxImportError("too_large", `The table is refused: ${what}.`, "Split the table in Word into smaller tables.");
+}
+
+function isCaptionParagraph(p: XmlElement, ctx: ReadContext): boolean {
+  const styleId = val(firstChild(firstChild(p, "w:pPr"), "w:pStyle"));
+  if (styleId === undefined) return false;
+  const chain = styleChain(ctx.styles, styleId);
+  const names = chain.length > 0 ? chain.flatMap((style) => [style.id, style.name]) : [styleId];
+  return names.some((name) => /^caption$/i.test(name));
+}
+
+/** The next element that is not a bookmark or proofing mark, which sit between a caption and its table. */
+function nextBodyElement(elements: readonly XmlElement[], from: number): XmlElement | undefined {
+  for (let index = from; index < elements.length; index++) {
+    const element = elements[index]!;
+    if (!element.name.startsWith("w:bookmark") && element.name !== "w:proofErr") return element;
   }
+  return undefined;
+}
+
+/** A positive whole number from an attribute, or `fallback`; never larger than `max`. */
+function boundedCount(value: string | undefined, fallback: number, max: number): number {
+  const number = value === undefined ? NaN : Math.floor(Number(value));
+  return Number.isFinite(number) && number >= 1 ? Math.min(number, max) : fallback;
+}
+
+/** A cell as read from a row, before empty slots are filled. */
+interface DraftCell {
+  readonly column: number;
+  readonly colspan: number;
+  rowspan: number;
+  readonly children: MutableBlock[];
+}
+
+/**
+ * Reads a `w:tbl` into an anchored table: columns from `w:tblGrid` (and from the widest row), `w:gridSpan` as colspan,
+ * `w:vMerge` runs as rowspan, leading `w:tblHeader` rows as header rows. A merge that does not line up with the cell
+ * above, and a span past the last column, are cut back so the grid has no overlap, and empty cells fill the slots a
+ * short row leaves. Fails with `too_large` past maxTableColumns, maxTableRows and maxTableCells.
+ */
+function readTable(tbl: XmlElement, captionParagraph: XmlElement | undefined, ctx: ReadContext): MutableBlock | undefined {
+  const trs = childElements(tbl, "w:tr");
+  if (trs.length > maxTableRows) throw tableTooLarge(`it has more than ${maxTableRows} rows`);
+  const gridWidths = childElements(firstChild(tbl, "w:tblGrid") ?? { name: "", attrs: {}, children: [] }, "w:gridCol").map((gridCol) => {
+    const twipsWide = Number(gridCol.attrs["w:w"]);
+    return Number.isFinite(twipsWide) && twipsWide > 0 ? Math.max(1, Math.round(twipsWide * pixelsPerTwip)) : null;
+  });
+  if (gridWidths.length > maxTableColumns) throw tableTooLarge(`it has more than ${maxTableColumns} columns`);
+
+  let columnCount = gridWidths.length;
+  const byRow: DraftCell[][] = [];
+  const headerRows: boolean[] = [];
+  // The cell a vertical merge continues, by column; only cells of the row just read.
+  let open: (DraftCell | undefined)[] = [];
+  ctx.tableDepth++;
+  try {
+    for (const tr of trs) {
+      const trPr = firstChild(tr, "w:trPr");
+      headerRows.push(isOn(firstChild(trPr, "w:tblHeader")) === true);
+      const cells: DraftCell[] = [];
+      const nextOpen: (DraftCell | undefined)[] = [];
+      // A row can start after some empty columns.
+      let column = boundedCount(val(firstChild(trPr, "w:gridBefore")), 0, maxTableColumns);
+      for (const tc of childElements(tr, "w:tc")) {
+        if (++ctx.tableCellCount > maxTableCells) throw tableTooLarge(`the document has more than ${maxTableCells} table cells`);
+        const tcPr = firstChild(tc, "w:tcPr");
+        if (column >= maxTableColumns) throw tableTooLarge(`it has more than ${maxTableColumns} columns`);
+        // A span reaches at most the last column of the grid the table declares, or of the widest allowed table.
+        const colspan = boundedCount(val(firstChild(tcPr, "w:gridSpan")), 1, (gridWidths.length > column ? gridWidths.length : maxTableColumns) - column);
+        const merge = firstChild(tcPr, "w:vMerge");
+        const above = open[column];
+        if (merge && val(merge) !== "restart" && above && above.column === column && above.colspan === colspan) {
+          // The continuing cell's own content is empty by definition; it extends the cell above.
+          above.rowspan++;
+          for (let covered = column; covered < column + colspan; covered++) nextOpen[covered] = above;
+        } else {
+          const children = readBody(tc.children.filter(isElement), ctx, 0);
+          if (children.length === 0) children.push(textBlock(ctx, "paragraph", undefined, []));
+          const cell: DraftCell = { column, colspan, rowspan: 1, children };
+          cells.push(cell);
+          if (merge) for (let covered = column; covered < column + colspan; covered++) nextOpen[covered] = cell;
+        }
+        column += colspan;
+      }
+      columnCount = Math.max(columnCount, column);
+      open = nextOpen;
+      byRow.push(cells);
+    }
+  } finally {
+    ctx.tableDepth--;
+  }
+  if (columnCount > maxTableColumns) throw tableTooLarge(`it has more than ${maxTableColumns} columns`);
+  if (columnCount === 0 || byRow.length === 0) return undefined;
+  // Slots, merged ones too, are what the empty cells below fill; refuse before making any.
+  if (columnCount * byRow.length > maxTableCells) throw tableTooLarge(`it has more than ${maxTableCells} cells, counting merged ones`);
+
+  const columnIds = Array.from({ length: columnCount }, () => ctx.createId());
+  const columns: MutableBlock[] = columnIds.map((id, index) => ({
+    id,
+    type: "table_column",
+    attrs: { width: gridWidths[index] ?? null, header: false, align: null },
+  }));
+  let headerEnd = 0;
+  while (headerEnd < headerRows.length && headerRows[headerEnd]) headerEnd++;
+
+  // Cells in column order, with an empty cell wherever a short row leaves a slot nobody covers.
+  const coveredRows = new Array<number>(columnCount).fill(0);
+  // The cell covering each column while it has rows left to cover.
+  const coverers = new Array<MutableBlock | undefined>(columnCount);
+  const rows: MutableBlock[] = [];
+  byRow.forEach((cells, rowIndex) => {
+    const children: MutableBlock[] = [];
+    let next = 0;
+    for (let column = 0; column < columnCount; ) {
+      if (coveredRows[column]! > 0) {
+        column++;
+        continue;
+      }
+      while (cells[next] && cells[next]!.column < column) next++;
+      const draft = cells[next];
+      if (draft && draft.column === column) {
+        next++;
+        const colspan = Math.min(draft.colspan, columnCount - column);
+        const block: MutableBlock = { id: ctx.createId(), type: "table_cell", attrs: { column: columnIds[column]!, colspan, rowspan: draft.rowspan }, children: draft.children };
+        children.push(block);
+        for (let covered = column; covered < column + colspan; covered++) {
+          coveredRows[covered] = draft.rowspan;
+          coverers[covered] = block;
+        }
+        column += colspan;
+      } else {
+        if (++ctx.tableCellCount > maxTableCells) throw tableTooLarge(`the document has more than ${maxTableCells} table cells`);
+        children.push({
+          id: ctx.createId(),
+          type: "table_cell",
+          attrs: { column: columnIds[column]!, colspan: 1, rowspan: 1 },
+          children: [textBlock(ctx, "paragraph", undefined, [])],
+        });
+        coveredRows[column] = 1;
+        coverers[column] = children[children.length - 1];
+        column++;
+      }
+    }
+    if (children.length === 0) {
+      // Every slot of the row is covered from above, and a row needs a cell: the row goes, and the cells that covered it get shorter.
+      const shortened = new Set<MutableBlock>();
+      for (let column = 0; column < columnCount; column++) {
+        const block = coverers[column];
+        if (coveredRows[column]! > 0 && block && !shortened.has(block)) {
+          shortened.add(block);
+          block.attrs!.rowspan = (block.attrs!.rowspan as number) - 1;
+        }
+      }
+    }
+    for (let column = 0; column < columnCount; column++) if (coveredRows[column]! > 0) coveredRows[column]!--;
+    if (children.length > 0) rows.push({ id: ctx.createId(), type: "table_row", attrs: { header: rowIndex < headerEnd }, children });
+  });
+
+  const caption = captionParagraph ? readInlines(captionParagraph, ctx).inlines : [];
+  const parts: MutableBlock[] = caption.length > 0 ? [{ id: ctx.createId(), type: "table_caption", content: caption }] : [];
+  return { id: ctx.createId(), type: "table", children: [...parts, ...columns, ...rows] };
 }
 
 function collectContentControl(sdt: XmlElement, ctx: ReadContext, quoteDepth: number, lines: Line[]): void {

@@ -39,13 +39,19 @@ export const ol = (...items: Block[]): Block => ({ id: nextId(), type: "ordered_
 export const tasks = (...items: Block[]): Block => ({ id: nextId(), type: "task_list", children: items });
 export const doc = (...blocks: Block[]): Doc => ({ blocks });
 
-/** The document without block ids, for comparing structure. */
+/**
+ * The document without block ids, for comparing structure. A table cell's `column` is the id of a `table_column` of its
+ * table; it is replaced by that column's position, written `c0`, `c1`…
+ */
 export function withoutIds(value: Doc): unknown {
-  const strip = (block: Block): unknown => {
-    const { id: _id, children, ...rest } = block;
-    return children ? { ...rest, children: children.map(strip) } : rest;
+  const strip = (block: Block, columns: ReadonlyMap<string, string>): unknown => {
+    const { id: _id, children, attrs, ...rest } = block;
+    const own = block.type === "table" ? new Map((children ?? []).filter((child) => child.type === "table_column").map((child, index): [string, string] => [child.id, `c${index}`])) : columns;
+    const column = attrs?.column;
+    const cleanAttrs = typeof column === "string" ? { ...attrs, column: columns.get(column) ?? column } : attrs;
+    return { ...rest, ...(cleanAttrs ? { attrs: cleanAttrs } : {}), ...(children ? { children: children.map((child) => strip(child, own)) } : {}) };
   };
-  return value.blocks.map(strip);
+  return value.blocks.map((block) => strip(block, new Map()));
 }
 
 /** A 1×1 PNG. */

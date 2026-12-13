@@ -67,6 +67,17 @@ describe("styles.css", () => {
     expect(instant.body).toMatch(/transition:\s*none/);
   });
 
+  test("the chart panel grows from the chart, with opacity and transform only, and holds still for reduced motion", () => {
+    const grows = rules().find(({ selector, body }) => selector.includes(".molat-chart-panel-content") && body.includes("transform-origin"))!;
+    expect(grows.body).toMatch(/transform-origin:\s*var\(--transform-origin\)/);
+    expect(grows.body).toMatch(/opacity 150ms/);
+    expect(grows.body).toMatch(/transform 150ms/);
+    const starting = rules().find(({ selector }) => selector.includes(".molat-chart-panel-content[data-starting-style]"))!;
+    expect(starting.body).toMatch(/scale\(0\.97\)/);
+    const reduced = css.match(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/)?.[1] ?? "";
+    expect(reduced).toContain(".molat-chart-panel-content:is([data-starting-style], [data-ending-style])");
+  });
+
   test("the presenter window never animates, and shares the slide theme variables", () => {
     for (const { selector, body } of rules().filter(({ selector }) => selector.includes("molat-presenter"))) {
       expect(body, selector).not.toMatch(/\b(transition|animation)\s*:/);
@@ -79,7 +90,7 @@ describe("styles.css", () => {
   });
 
   test("popups opened or closed from the keyboard skip their animation", () => {
-    for (const popup of [".molat-bubble-menu-content", ".molat-link-popover-content", ".molat-menu", "[data-slot=\"tooltip-content\"]"]) {
+    for (const popup of [".molat-bubble-menu-content", ".molat-link-popover-content", ".molat-chart-panel-content", ".molat-table-picker-content", ".molat-menu", "[data-slot=\"tooltip-content\"]"]) {
       const skips = rules().some(
         ({ selector, body }) => selector.includes(popup) && selector.includes("[data-molat-instant]") && /transition:\s*none/.test(body),
       );

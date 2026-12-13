@@ -17,9 +17,11 @@ export class MolatStreamStatus extends EditorElement {
   #session: StreamSession | null = null;
   #unsubscribe: (() => void) | null = null;
   #isBuilt = false;
-  #parts!: { body: HTMLElement; label: HTMLElement; pending: HTMLElement; cancel: HTMLButtonElement; cancelLabel: HTMLElement };
+  /** Why the last Cancel did not work; shown until the next try or the next session. */
+  #cancelError: string | null = null;
+  #parts!: { body: HTMLElement; label: HTMLElement; pending: HTMLElement; problem: HTMLElement; cancel: HTMLButtonElement; cancelLabel: HTMLElement };
   readonly #onKeydown = (event: KeyboardEvent): void => {
-    if (event.key !== "Escape" || event.defaultPrevented || this.#session?.state !== "streaming") return;
+    if (event.key !== "Escape" || event.defaultPrevented || this.#session?.state !== "streaming" || !this.#isOwnEvent(event)) return;
     event.preventDefault();
     this.#cancel();
   };
@@ -32,6 +34,7 @@ export class MolatStreamStatus extends EditorElement {
     if (session === this.#session) return;
     this.#unsubscribe?.();
     this.#session = session;
+    this.#cancelError = null;
     this.#unsubscribe = session?.subscribe(() => this.#render()) ?? null;
     this.#render();
   }
@@ -51,6 +54,7 @@ export class MolatStreamStatus extends EditorElement {
       <div class="molat-stream-status-body" hidden>
         <span class="molat-stream-status-label"></span>
         <pre class="molat-stream-status-pending"></pre>
+        <span class="molat-stream-status-problem" hidden></span>
         <button type="button" class="molat-button molat-stream-status-cancel" data-action="cancel"><span></span></button>
       </div>
     `);
@@ -59,6 +63,7 @@ export class MolatStreamStatus extends EditorElement {
       body: this.querySelector(".molat-stream-status-body")!,
       label: this.querySelector(".molat-stream-status-label")!,
       pending: this.querySelector(".molat-stream-status-pending")!,
+      problem: this.querySelector(".molat-stream-status-problem")!,
       cancel,
       cancelLabel: cancel.querySelector("span")!,
     };
@@ -69,18 +74,33 @@ export class MolatStreamStatus extends EditorElement {
 
   protected update(_controller: EditorController): void {}
 
+  /** Whether a key event comes from this element or from the editor it belongs to, not from another editor or control. */
+  #isOwnEvent(event: Event): boolean {
+    const path = event.composedPath();
+    if (path.includes(this)) return true;
+    const controller = this.controller;
+    return controller !== null && path.some((node) => node instanceof Element && node.localName === "molat-editor" && (node as { controller?: unknown }).controller === controller);
+  }
+
+  /** Cancels the session; when that fails, says why and keeps the element, so what arrived can be removed another way. */
   #cancel(): void {
-    this.#session?.cancel();
-    this.controller?.focus();
+    const result = this.#session?.cancel();
+    this.#cancelError = result && !result.ok ? result.error.message : null;
+    this.#render();
   }
 
   #render(): void {
     if (!this.#isBuilt) return;
-    const { body, label, pending, cancelLabel } = this.#parts;
+    const { body, label, pending, problem, cancelLabel } = this.#parts;
     const session = this.#session;
     const state = session?.state;
-    body.hidden = state !== "streaming" && state !== "failed";
+    const isHiding = state !== "streaming" && state !== "failed";
+    // Hiding the element while Cancel has focus would drop focus to the page: it goes back to the editor.
+    if (isHiding && !body.hidden && this.contains(document.activeElement)) this.controller?.focus();
+    body.hidden = isHiding;
     if (body.hidden || !session) return;
+    problem.hidden = this.#cancelError === null;
+    problem.textContent = this.#cancelError === null ? "" : `Couldn't remove it: ${this.#cancelError}`;
     if (state === "failed") {
       label.textContent = `The answer stopped: ${session.error?.message ?? "the stream failed"}`;
       pending.hidden = true;

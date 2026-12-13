@@ -74,7 +74,7 @@ function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   const pane = element.closest(".pane")!;
-  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover")) {
+  for (const control of pane.querySelectorAll<HTMLElement & { controller: Editor | null }>("molat-toolbar, molat-bubble-menu, molat-slash-menu, molat-link-popover, molat-table-menu, molat-chart-panel")) {
     control.controller = editor;
   }
   // The slash menu offers "Chart" (a sample CSV drawn as a chart).

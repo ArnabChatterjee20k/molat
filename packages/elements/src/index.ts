@@ -1,5 +1,6 @@
 // Importing this module registers every element.
-export { MolatChart } from "./chart.ts";
+export { CHART_EDIT_EVENT, MolatChart } from "./chart.ts";
+export { MolatChartPanel, specForType } from "./chart-panel.ts";
 export { MolatBubbleMenu } from "./bubble-menu.ts";
 export { DEFAULT_DOC_CHANGE_DELAY, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
 export { EditorElement } from "./editor-element.ts";
@@ -12,4 +13,6 @@ export { MolatSlashMenu } from "./slash-menu.ts";
 export { MolatStreamStatus } from "./stream-status.ts";
 export { startStreamSession, type StreamSession } from "@molat/format";
 export { MolatToolbar } from "./toolbar.ts";
+export { MolatTableMenu, tableMenuItems, MIN_COLUMN_WIDTH, type TableMenuItem } from "./table-menu.ts";
+export { MolatTablePicker, PICKER_COLUMNS, PICKER_ROWS, defaultTableSize, sizeAfterKey, type TableSize } from "./table-picker.ts";
 export { slashChoices, listChoices, containerChoices, quoteChoice, textBlockChoices, type BlockChoice } from "./block-choices.ts";
