@@ -25,6 +25,13 @@ export const closeCode = {
   malformedMessage: 4400,
   authorizationExpired: 4401,
   readOnly: 4403,
+  /** The document would grow past molat-server's size limit. Retrying the same update won't help. */
+  documentTooLarge: 4413,
+  /**
+   * This connection or actor went over a rate or connection limit. #177 renames this code to 4529: it must update
+   * this mapping (and `errorFor`) when it does.
+   */
+  rateLimited: 4429,
 } as const;
 
 /** The subprotocol molat-server selects; the token is offered next to it as `molat.token.<token>` and never echoed. */
@@ -52,6 +59,8 @@ export interface ConnectionOptions {
 }
 
 interface Pending {
+  /** The updates that arrived since the request was sent and before its answer. */
+  readonly updates: Uint8Array[];
   resolve(reply: Uint8Array): void;
   reject(error: BackendError): void;
 }
@@ -59,9 +68,11 @@ interface Pending {
 /** What a close code means for the calls waiting on that connection, and for status. */
 function errorFor(code: number, reason: string | undefined): BackendError {
   const kind: BackendErrorKind =
-    code === closeCode.tooBig
+    code === closeCode.tooBig || code === closeCode.documentTooLarge
       ? "too-large"
-      : code === closeCode.authorizationExpired
+      : code === closeCode.rateLimited
+        ? "rate-limited"
+        : code === closeCode.authorizationExpired
         ? "unauthorized"
         : code === closeCode.readOnly
           ? "forbidden"
@@ -85,6 +96,8 @@ export class Connection {
   holders = 0;
   private socket: WebSocketLike | null = null;
   private pending: Pending[] = [];
+  /** Settles when the latest step 1 has been answered (or failed): the next one is sent only then. */
+  private lastRequest: Promise<void> = Promise.resolve();
   private attempt = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private isClosed = false;
@@ -167,8 +180,21 @@ export class Connection {
     this.socket.send(message);
   }
 
-  /** Sends sync step 1 with `stateVector` and resolves with the server's answer: everything it has beyond it. */
+  /**
+   * Sends sync step 1 with `stateVector` and resolves with the server's answer: everything it has beyond it. A step 1
+   * is sent only after the one before it was answered: the server answers a step 1 that a newer one replaced with an
+   * empty step 2, which would pass for the full answer.
+   */
   request(stateVector: StateVector): Promise<Uint8Array> {
+    const answer = this.lastRequest.then(() => this.sendRequest(stateVector));
+    this.lastRequest = answer.then(
+      () => undefined,
+      () => undefined,
+    );
+    return answer;
+  }
+
+  private sendRequest(stateVector: StateVector): Promise<Uint8Array> {
     const message = syncMessage(syncStep.stateVector, Y.encodeStateVector(stateVector));
     return new Promise((resolve, reject) => {
       let isDone = false;
@@ -189,6 +215,7 @@ export class Connection {
         return reject(error);
       }
       this.pending.push({
+        updates: [],
         resolve: (reply) => {
           finish();
           resolve(reply);
@@ -304,10 +331,16 @@ export class Connection {
       return;
     }
     if (message.step === syncStep.missing) {
-      this.pending.shift()?.resolve(message.payload);
+      const answered = this.pending.shift();
+      // The updates the server sent before its step 2 are part of the answer: it may be a kept state plus the
+      // updates since. Merged in, they also cover live updates that arrived meanwhile, which only makes it fuller.
+      answered?.resolve(answered.updates.length === 0 ? message.payload : Y.mergeUpdates([...answered.updates, message.payload]));
       return;
     }
-    if (message.step === syncStep.update) for (const listener of this.updateListeners) listener(message.payload);
+    if (message.step === syncStep.update) {
+      this.pending[0]?.updates.push(message.payload);
+      for (const listener of this.updateListeners) listener(message.payload);
+    }
   }
 
   /** Learns how far the server is, from one of its answers. An answer that isn't a Yjs update is refused with `invalid`. */

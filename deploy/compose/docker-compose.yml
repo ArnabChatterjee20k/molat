@@ -72,6 +72,9 @@ services:
       MOLAT_S3_ACCESS_KEY_ID: ${MOLAT_MINIO_ROOT_USER:-molat}
       MOLAT_S3_SECRET_ACCESS_KEY: ${MOLAT_MINIO_ROOT_PASSWORD:-molat-dev-password}
       MOLAT_AUTH_SECRET: ${MOLAT_AUTH_SECRET:-dev-only-secret-change-me-before-exposing}
+      MOLAT_METRICS_TOKEN: ${MOLAT_METRICS_TOKEN:-}
+      # Heap can reach ~45x a document's encoded size; 8 MiB keeps a few large documents inside mem_limit (512m).
+      MOLAT_MAX_DOCUMENT_BYTES: ${MOLAT_MAX_DOCUMENT_BYTES:-8388608}
       MOLAT_ADMIN_TOKEN: ${MOLAT_ADMIN_TOKEN:-}
     ports:
       - "${MOLAT_SERVER_ADDRESS:-127.0.0.1}:${MOLAT_SERVER_PORT:-8080}:8080"
