@@ -65,8 +65,8 @@ describe("unknown content and extra fields", () => {
     expect(docx.raw).not.toContain('<w14:checked w14:val="1"/>');
     const pptx = readPackage(await exportPptx(input));
     expect(pptx.text).toContain("other");
-    expect(pptx.text).toContain("☐");
-    expect(pptx.text).not.toContain("☑");
+    expect(pptx.raw).toContain('char="☐"');
+    expect(pptx.raw).not.toContain("☑");
   });
 
   it("importDocx never makes extra fields or names the schema doesn't know, even from a file it exported", async () => {
