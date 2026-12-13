@@ -5,7 +5,7 @@ import { mountView, type EditorView } from "../src/index.ts";
 import { normalizeKeyName } from "../src/keymap.ts";
 import { mapCompositionRange } from "../src/composition.ts";
 import { diffText } from "../src/text-change.ts";
-import { docText, FakeController, paragraphs } from "./fake-controller.ts";
+import { createTestEditor, docText, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;
 afterEach(() => {
@@ -18,8 +18,9 @@ afterEach(() => {
 function mount(doc: Doc, selection?: Selection) {
   const el = document.createElement("div");
   document.body.append(el);
-  const controller = new FakeController(doc, selection);
+  const controller = createTestEditor(doc, selection);
   view = mountView(el, controller, { input: "contenteditable" });
+  controller.view = view;
   el.focus();
   view.focus();
   return { el, controller, view };
@@ -151,10 +152,11 @@ describe("paste", () => {
 
   it("passes text/html and text/plain to the paste command", () => {
     const { el, controller } = mount(paragraphs("ab"), at("p1", 1));
+    // The engine has no paste command yet (insertContent is #38): offer one, and check what the view asks it.
+    vi.spyOn(controller, "can").mockImplementation((command) => command === "paste");
     const event = paste(el, { "text/plain": "x\ny", "text/html": "<p>x</p><p>y</p>" });
     expect(event.defaultPrevented).toBe(true);
-    expect(controller.calls.at(-1)).toEqual({ command: "paste", args: { html: "<p>x</p><p>y</p>", text: "x\ny" } });
-    expect(docText(controller.doc)).toBe("ax\nyb");
+    expect(controller.calls).toEqual([{ command: "paste", args: { html: "<p>x</p><p>y</p>", text: "x\ny" } }]);
   });
 
   it("falls back to insertText and splitBlock without a paste command", () => {
@@ -528,7 +530,7 @@ describe("input rules", () => {
   it("doesn't run in a block whose schema allows no marks", () => {
     const el = document.createElement("div");
     document.body.append(el);
-    const controller = new FakeController(paragraphs("#"), at("p1", 1));
+    const controller = createTestEditor(paragraphs("#"), at("p1", 1));
     view = mountView(el, controller, {
       input: "contenteditable",
       schema: { blocks: { paragraph: { kind: "text", marks: [] } }, marks: {}, atoms: {}, topLevel: ["paragraph"], defaultBlock: "paragraph" },
@@ -541,6 +543,7 @@ describe("input rules", () => {
 
   it("does nothing when the controller can't run the rule's command", () => {
     const { el, controller } = mount(paragraphs("-"), at("p1", 1));
+    vi.spyOn(controller, "can").mockImplementation((command) => command !== "toggleList");
     beforeInput(el, "insertText", { data: " " });
     expect(docText(controller.doc)).toBe("- ");
   });

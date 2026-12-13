@@ -1,20 +1,20 @@
 // What the element and framework tests share: a controller that counts its subscribers, and typing
 // into a mounted editor the way a browser does (one beforeinput per character).
-import { FakeController, paragraphs } from "../packages/view/test/fake-controller.ts";
+import { createTestEditor, paragraphs, type TestEditor } from "../packages/view/test/editor.ts";
 
-export { docText } from "../packages/view/test/fake-controller.ts";
+export { docText } from "../packages/view/test/editor.ts";
 
 export interface CountedController {
-  readonly controller: FakeController;
+  readonly controller: TestEditor;
   /** Subscriptions made and not yet undone: listeners an unmounted editor would leak. */
   activeSubscriptions(): number;
   /** Every subscription ever made: a view and an element subscribe once each per mount. */
   subscriptionsMade(): number;
 }
 
-/** A fake controller over one paragraph of `text`, caret at its end. */
+/** A real editor over one paragraph of `text`, caret at its end. */
 export function countedController(text = ""): CountedController {
-  const controller = new FakeController(paragraphs(text), {
+  const controller = createTestEditor(paragraphs(text), {
     kind: "text",
     anchor: { blockId: "p1", offset: text.length },
     head: { blockId: "p1", offset: text.length },
