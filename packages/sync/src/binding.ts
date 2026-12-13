@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import type { Actor, Attrs, Block, BlockId, Inline, Mark, Operation, Point, SchemaSpec, Transaction } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   blocksOf,
@@ -250,6 +250,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     shownParent.delete(id);
     shownSibling.delete(id);
     return index;
+  };
+
+  /** A shown block's level in the editor's Doc: 1 at the top. At most MAX_BLOCK_DEPTH (see placementOf). */
+  const shownLevelOf = (id: BlockId): number => {
+    let level = 1;
+    for (let parent = shownParent.get(id) ?? null; parent !== null && level <= MAX_BLOCK_DEPTH; parent = shownParent.get(parent) ?? null) level++;
+    return level;
   };
 
   const shownSubtree = (id: BlockId): BlockId[] => {
@@ -800,7 +807,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       const placement = placementOf(id, positionOf);
       next.set(id, placement);
       for (const member of cycleAbove(id, positionOf)) if (!next.has(member)) queue.push(member);
-      if (shownParent.has(id) !== placement.isShown) {
+      // A block that appears, disappears or changes level moves its stored children's level too,
+      // which can take them past MAX_BLOCK_DEPTH or back.
+      if (shownParent.has(id) !== placement.isShown || (placement.isShown && placement.level !== shownLevelOf(id))) {
         for (const child of storedChildren.get(id) ?? []) if (!next.has(child)) queue.push(child);
       }
     }
