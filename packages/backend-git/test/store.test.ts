@@ -1,6 +1,6 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { isBackendError, type BackendErrorKind } from "@molat/backend";
+import { isBackendError, type BackendError, type BackendErrorKind } from "@molat/backend";
 import type { Actor, Block, Doc } from "@molat/engine";
 import { afterEach, describe, expect, test } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
@@ -203,6 +203,51 @@ describe("what a save never runs", () => {
     expect(existsSync(marker)).toBe(false);
     expect(repo.git("show", "HEAD:filtered.md")).toBe(readFileSync(join(repo.root, "filtered.md"), "utf8"));
     expect(repo.git("log", "--format=%s", "-n", "2")).toBe("Update filtered\nCreate filtered\n");
+  });
+
+  test("a required filter does not make the user's index update fail: a recently added .md leaves git status clean", async () => {
+    const repo = newRepo();
+    commitVault(repo, ".gitattributes", "*.md filter=spy\n");
+    repo.git("config", "filter.spy.clean", "cat");
+    repo.git("config", "filter.spy.smudge", "cat");
+    repo.git("config", "filter.spy.required", "true");
+    const notices: string[] = [];
+    const store = createGitDocumentStore({ root: repo.root, actor: editor, onIndexNotUpdated: (error) => notices.push(error.message) });
+    const { version } = await store.save("filtered", paragraphDoc("one"), null);
+    await store.save("filtered", paragraphDoc("two"), version);
+    expect(notices).toEqual([]);
+    expect(repo.git("status", "--porcelain")).toBe("");
+  });
+
+  test("a failure to update the user's index is reported, and the commit stays", async () => {
+    const repo = newRepo();
+    // A git program whose `update-index` fails when it is not working on a temporary index.
+    const wrapper = join(repo.outside, "git-wrapper-index.sh");
+    writeFileSync(wrapper, `#!/bin/sh\nfor argument in "$@"; do\n  if [ "$argument" = update-index ] && [ -z "$GIT_INDEX_FILE" ]; then echo "fatal: index is broken" >&2; exit 128; fi\ndone\nexec git "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    const notices: BackendError[] = [];
+    const store = createGitDocumentStore({ root: repo.root, actor: editor, gitPath: wrapper, onIndexNotUpdated: (error) => notices.push(error) });
+    const { version } = await store.save("indexed", paragraphDoc("one"), null);
+    expect(version).toBe((await store.load("indexed"))?.version);
+    expect(repo.git("log", "--format=%s", "-n", "1")).toBe("Create indexed\n");
+    expect(notices).toHaveLength(1);
+    expect(notices[0]?.kind).toBe("unavailable");
+    expect(notices[0]?.message).toContain("the index was not updated");
+  });
+
+  test("a split index in the repository's config leaves no shared index file from the temporary index", async () => {
+    const repo = newRepo();
+    repo.git("config", "core.splitIndex", "true");
+    repo.write("staged.txt", "staged work\n");
+    repo.git("add", "--", "staged.txt");
+    const sharedIndexFiles = (): string[] => readdirSync(join(repo.root, ".git")).filter((name) => name.startsWith("sharedindex."));
+    const before = sharedIndexFiles();
+    await storeFor(repo).save("doc", paragraphDoc("x"), null);
+    // The user's own index may make a new shared index (and git keeps old ones for days); the temporary one must not add another.
+    const own = repo.git("rev-parse", "--shared-index-path").trim().split("/").pop();
+    const added = sharedIndexFiles().filter((name) => !before.includes(name) && name !== own);
+    expect(added).toEqual([]);
+    expect(readdirSync(join(repo.root, ".git")).filter((name) => name.startsWith("molat-"))).toEqual([]);
   });
 
   test("hooks from the repository do not run", async () => {
@@ -484,6 +529,30 @@ describe("concurrent saves", () => {
     expect((await rejection(store.save("race-file", paragraphDoc("mine"), version))).kind).toBe("conflict");
     expect(readFileSync(join(repo.root, "race-file.md"), "utf8")).toBe("changed by another process\n");
     expect(repo.git("log", "--format=%s", "--", "race-file.md")).toBe("Create race-file\n");
+  });
+
+  test("another process moving the branch between commit-tree and update-ref is unavailable with a retry hint; its commit stays and the file is put back", async () => {
+    const repo = newRepo();
+    const { version } = await storeFor(repo).save("moved", paragraphDoc("base"), null);
+    const before = readFileSync(join(repo.root, "moved.md"), "utf8");
+    // A git program that makes a plain commit when the store runs `commit-tree`, so the branch moves before `update-ref`.
+    const wrapper = join(repo.outside, "git-wrapper-branch.sh");
+    writeFileSync(wrapper, `#!/bin/sh\nfor argument in "$@"; do\n  if [ "$argument" = commit-tree ]; then git commit --quiet --allow-empty -m "made by another process"; fi\ndone\nexec git "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    const store = createGitDocumentStore({ root: repo.root, actor: editor, gitPath: wrapper });
+    let failure: unknown;
+    try {
+      await store.save("moved", paragraphDoc("mine"), version);
+    } catch (error) {
+      failure = error;
+    }
+    expect(isBackendError(failure)).toBe(true);
+    expect((failure as BackendError).kind).toBe("unavailable");
+    expect((failure as BackendError).retryAfterMs).toBe(250);
+    expect(repo.git("log", "--format=%s", "-n", "1")).toBe("made by another process\n");
+    expect(repo.git("log", "--format=%s")).not.toContain("Update moved");
+    expect(readFileSync(join(repo.root, "moved.md"), "utf8")).toBe(before);
+    expect(repo.git("status", "--porcelain")).toBe("");
   });
 
   test("two stores saving on the same version: one wins, the other gets a conflict, and the history has one commit for it", async () => {
