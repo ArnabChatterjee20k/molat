@@ -1,13 +1,14 @@
 // Commands that insert a table and insert or delete its rows and columns. See tableGrid for what a table means.
 import { createBlockId } from "./block-id.ts";
-import { abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
+import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { blockOf, firstTextIn, placeOf } from "./doc-index.ts";
 import { ownValue } from "./json.ts";
-import type { Attrs, Block, BlockId, JsonValue, Point } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, JsonValue, Point } from "./model.ts";
+import type { Result } from "./operation.ts";
 import { caret } from "./selection.ts";
-import { isIdTaken } from "./state.ts";
-import type { Draft } from "./state.ts";
-import { isTableCellType, MAX_TABLE_COLUMNS, tableGrid } from "./table.ts";
+import { finishDraft, isIdTaken, startDraft } from "./state.ts";
+import type { AppliedTransaction, Draft, EditorState } from "./state.ts";
+import { isTableCellType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
 import type { GridCell, TableGrid } from "./table.ts";
 
 /** Most cells `insertTable` creates at once. */
@@ -357,6 +358,198 @@ export function insertTableCommand(d: Draft, args: Record<string, unknown>, poin
   caretIn(d, tableRows[0]!.children![0]);
 }
 
+// Cell commands: merge and split cells, header rows and columns, column widths, the caption.
+
+/** The cells a merge covers: `args.cellIds`, else the selected cells, or the cells at both ends of a text selection. */
+function selectedCells(d: Draft, args: Record<string, unknown>): { tableId: BlockId; cellIds: BlockId[] } {
+  let starts: BlockId[];
+  if (args.cellIds !== undefined) {
+    if (!Array.isArray(args.cellIds) || !args.cellIds.every((id) => typeof id === "string")) {
+      return badArgs("mergeCells", "cellIds must be a list of block ids.", "Pass the ids of the cells to merge, or leave it out to use the selection.");
+    }
+    if (args.cellIds.length > MAX_TABLE_SLOTS) return badArgs("mergeCells", `cellIds may name at most ${MAX_TABLE_SLOTS} cells.`, "Pass the cells at two opposite corners: the merge covers the rectangle between them.");
+    starts = args.cellIds as BlockId[];
+    for (const id of starts) if (!blockOf(view(d), id)) return abort("block_not_found", `No block with id "${id}".`);
+  } else {
+    const selection = d.selection;
+    if (!selection) return notApplicable("Nothing is selected.");
+    starts = selection.kind === "blocks" ? [...selection.blockIds] : [selection.anchor.blockId, selection.head.blockId];
+  }
+  let tableId: BlockId | null = null;
+  const seenStarts = new Set<BlockId>();
+  const seenCells = new Set<BlockId>();
+  const cellIds: BlockId[] = [];
+  for (const start of starts) {
+    if (seenStarts.has(start)) continue;
+    seenStarts.add(start);
+    const target = targetCell(d, "mergeCells", { cellId: start });
+    if (tableId !== null && target.tableId !== tableId) return notApplicable("The cells are in different tables.");
+    tableId = target.tableId;
+    if (seenCells.has(target.cellId)) continue;
+    seenCells.add(target.cellId);
+    cellIds.push(target.cellId);
+  }
+  if (tableId === null) return notApplicable("No cells are selected.");
+  return { tableId, cellIds };
+}
+
+/** Removes rows left without children; cells spanning across them get shorter. False when every row is empty. */
+function dropEmptyRows(d: Draft, rows: readonly Block[], cells: readonly { readonly id: BlockId; readonly row: number; readonly rowspan: number }[]): boolean {
+  const isEmpty = rows.map((row) => block(d, row.id).children!.length === 0);
+  if (isEmpty.every(Boolean)) return false;
+  for (const cell of cells) {
+    if (!blockOf(view(d), cell.id)) continue;
+    let lost = 0;
+    for (let r = cell.row + 1; r < cell.row + cell.rowspan; r++) if (isEmpty[r]) lost++;
+    if (lost > 0) patchAttrs(d, cell.id, { rowspan: cell.rowspan - lost }, spanDefaults);
+  }
+  rows.forEach((row, r) => {
+    if (isEmpty[r]) step(d, { type: "remove_block", blockId: row.id });
+  });
+  return true;
+}
+
+/**
+ * Merges the smallest rectangle holding the selected cells (grown until no cell sticks out of it)
+ * into its first cell. Content of the other cells moves into it, in reading order.
+ */
+function mergeCellsCommand(d: Draft, args: Record<string, unknown>): void {
+  const { tableId, cellIds } = selectedCells(d, args);
+  const grid = anchoredGrid(d, tableId);
+  let top = Infinity;
+  let left = Infinity;
+  let bottom = -Infinity;
+  let right = -Infinity;
+  const include = (cell: GridCell): void => {
+    top = Math.min(top, cell.row);
+    left = Math.min(left, cell.column);
+    bottom = Math.max(bottom, cell.row + cell.rowspan - 1);
+    right = Math.max(right, cell.column + cell.colspan - 1);
+  };
+  for (const id of cellIds) include(shownCell(grid, id));
+  // Grow until no cell sticks out. Each pass scans only the slots the last pass added, so every slot is read once.
+  let scanned: [number, number, number, number] | null = null;
+  while (!scanned || scanned[0] !== top || scanned[1] !== left || scanned[2] !== bottom || scanned[3] !== right) {
+    const [t0, l0, b0, r0]: [number, number, number, number] = scanned ?? [top, left, top - 1, left - 1];
+    const [t, l, b, rt]: [number, number, number, number] = [top, left, bottom, right];
+    for (let r = t; r <= b; r++) {
+      const isOldRow = r >= t0 && r <= b0;
+      for (let c = l; c <= rt; c++) {
+        if (isOldRow && c >= l0 && c <= r0) {
+          c = r0;
+          continue;
+        }
+        const cell = grid.cellAt(r, c);
+        if (cell) include(cell);
+      }
+    }
+    scanned = [t, l, b, rt];
+  }
+  const covered = grid.cells.filter((cell) => cell.row >= top && cell.row <= bottom && cell.column >= left && cell.column <= right);
+  if (covered.length < 2) return notApplicable("Select at least two cells to merge.");
+  let moving = covered.length;
+  for (const cell of covered) if (!isEmptyCell(cell.block)) moving += cell.block.children!.length;
+  if (moving > MAX_MERGED_BLOCKS) return notApplicable(`A merge may move at most ${MAX_MERGED_BLOCKS} cells and blocks.`, "Merge a smaller area.");
+  const merged = covered[0]!;
+  const mergedId = merged.block.id;
+  if (merged.row !== top) step(d, { type: "move_block", blockId: mergedId, parentId: grid.rows[top]!.id, index: cellIndex(d, grid, grid.rows[top]!.id, left) });
+  const rowspan = bottom - top + 1;
+  patchAttrs(d, mergedId, { column: grid.columns[left]!.id, colspan: right - left + 1, rowspan }, spanDefaults);
+  for (const other of covered.slice(1)) {
+    const cell = block(d, other.block.id);
+    if (!isEmptyCell(cell)) {
+      const at = block(d, mergedId).children!.length;
+      cell.children!.forEach((child, i) => step(d, { type: "move_block", blockId: child.id, parentId: mergedId, index: at + i }));
+    }
+    step(d, { type: "remove_block", blockId: cell.id });
+  }
+  const spans = grid.cells.map((cell) => (cell === merged ? { id: mergedId, row: top, rowspan } : { id: cell.block.id, row: cell.row, rowspan: cell.rowspan }));
+  dropEmptyRows(d, grid.rows, spans);
+  caretIn(d, block(d, mergedId));
+}
+
+/** Most cells and content blocks one merge moves. */
+export const MAX_MERGED_BLOCKS = 5_000;
+
+/** Splits a merged cell back into one cell per slot; the new cells are empty. */
+function splitCellCommand(d: Draft, args: Record<string, unknown>): void {
+  const target = targetCell(d, "splitCell", args);
+  const grid = anchoredGrid(d, target.tableId);
+  const placed = shownCell(grid, target.cellId);
+  if (placed.colspan === 1 && placed.rowspan === 1) return notApplicable("The cell is not merged.");
+  if (placed.colspan * placed.rowspan - 1 > MAX_INSERTED_TABLE_CELLS) {
+    return notApplicable(`A split may add at most ${MAX_INSERTED_TABLE_CELLS} cells.`, "Split a smaller merged cell.");
+  }
+  patchAttrs(d, placed.block.id, { colspan: 1, rowspan: 1 }, spanDefaults);
+  const newId = idSource(d);
+  for (let r = placed.row; r < placed.row + placed.rowspan; r++) {
+    const rowId = grid.rows[r]!.id;
+    for (let c = placed.column; c < placed.column + placed.colspan; c++) {
+      if (r === placed.row && c === placed.column) continue;
+      step(d, { type: "insert_block", parentId: rowId, index: cellIndex(d, grid, rowId, c), block: emptyCell(d, newId, grid.columns[c]!.id, placed.block.type === "table_header") });
+    }
+  }
+}
+
+function toggleHeader(d: Draft, args: Record<string, unknown>, of: "row" | "column"): void {
+  const target = targetCell(d, of === "row" ? "toggleHeaderRow" : "toggleHeaderColumn", args);
+  const grid = anchoredGrid(d, target.tableId);
+  const placed = shownCell(grid, target.cellId);
+  const index = placed[of];
+  const owner = of === "row" ? grid.rows[index]! : grid.columns[index]!;
+  if (!headerLines(grid, of)[index]) {
+    patchAttrs(d, owner.id, { header: true }, { header: false });
+    return;
+  }
+  patchAttrs(d, owner.id, { header: false }, { header: false });
+  // Header cells that make the line a header become plain cells, unless the other line they start
+  // in is a header. If keeping those would leave the line all header cells, they go too.
+  const other = of === "row" ? "column" : "row";
+  const otherHeaders = headerLines(grid, other);
+  const line = grid.cells.filter((cell) => cell[of] === index);
+  const headerCells = line.filter((cell) => cell.block.type === "table_header");
+  let plain = headerCells.filter((cell) => !otherHeaders[cell[other]]);
+  if (plain.length === 0 && headerCells.length === line.length) plain = headerCells;
+  // A converted cell may be what made the other line a header (all its cells header cells): flag that line first, so it stays one.
+  const keptLines = new Set(plain.map((cell) => cell[other]).filter((i) => otherHeaders[i]));
+  for (const i of keptLines) patchAttrs(d, (other === "row" ? grid.rows[i]! : grid.columns[i]!).id, { header: true }, { header: false });
+  for (const cell of plain) step(d, { type: "set_block", blockId: cell.block.id, blockType: "table_cell" });
+}
+
+/** Most pixels `setColumnWidth` accepts. */
+export const MAX_COLUMN_WIDTH = 100_000;
+
+/** Sets the width, in pixels (null: automatic), of the column the cell starts in. */
+function setColumnWidthCommand(d: Draft, args: Record<string, unknown>): void {
+  const width = args.width;
+  if (width !== null && (typeof width !== "number" || !Number.isFinite(width) || width < 1 || width > MAX_COLUMN_WIDTH)) {
+    return badArgs("setColumnWidth", `width must be a number of pixels from 1 to ${MAX_COLUMN_WIDTH}, or null.`, "Pass { width: 120 }, or { width: null } for automatic.");
+  }
+  const target = targetCell(d, "setColumnWidth", args);
+  const grid = anchoredGrid(d, target.tableId);
+  const placed = shownCell(grid, target.cellId);
+  patchAttrs(d, grid.columns[placed.column]!.id, { width }, { width: null });
+}
+
+/** Adds an empty caption and puts the caret in it, or removes the caption. */
+function toggleCaptionCommand(d: Draft, args: Record<string, unknown>): void {
+  for (let id = startBlock(d, "toggleCaption", args); id !== null; id = parentOf(d, id)) {
+    if (block(d, id).type !== "table") continue;
+    const grid = gridOf(d, id);
+    if (grid.caption) {
+      const isCaretInCaption = d.selection?.kind === "text" && (d.selection.head.blockId === grid.caption.id || d.selection.anchor.blockId === grid.caption.id);
+      step(d, { type: "remove_block", blockId: grid.caption.id });
+      if (isCaretInCaption) caretIn(d, grid.cells[0]?.block);
+      return;
+    }
+    const captionId = idSource(d)();
+    step(d, { type: "insert_block", parentId: id, index: 0, block: { id: captionId, type: "table_caption", content: [] } });
+    d.selection = caret({ blockId: captionId, offset: 0 });
+    return;
+  }
+  return notApplicable("The selection is not in a table.", "Put the caret in a table, or pass cellId.");
+}
+
 /** Bodies of the table commands, by command name. */
 export const tableCommands = {
   insertRowBefore: (d: Draft, args: Record<string, unknown>) => insertRow(d, args, "before"),
@@ -366,4 +559,191 @@ export const tableCommands = {
   deleteRow: deleteRowCommand,
   deleteColumn: deleteColumnCommand,
   deleteTable: deleteTableCommand,
+  mergeCells: mergeCellsCommand,
+  splitCell: splitCellCommand,
+  toggleHeaderRow: (d: Draft, args: Record<string, unknown>) => toggleHeader(d, args, "row"),
+  toggleHeaderColumn: (d: Draft, args: Record<string, unknown>) => toggleHeader(d, args, "column"),
+  setColumnWidth: setColumnWidthCommand,
+  toggleCaption: toggleCaptionCommand,
 };
+
+// Repair. Concurrent edits can leave orphans (cells of a deleted column), overlaps (a cell inserted
+// inside a concurrently merged area) and cells past the last column. Repair only removes and moves
+// blocks that exist and sets attrs to values every replica computes alike, so replicas that repair
+// the same state at once converge. Gaps are left for a person to fill: two replicas filling one gap
+// would make two cells.
+
+/**
+ * Most blocks repair moves, removes or anchors in one table. A table needing more is left as it
+ * is, hidden cells and all: nothing in it is lost, and a person can still edit or delete it. Keeps
+ * repair, which runs after every remote transaction, bounded on hostile documents.
+ */
+export const MAX_REPAIRED_BLOCKS = 5_000;
+
+function isEmptyCell(cell: Block): boolean {
+  return cell.children!.every((child) => child.content !== undefined && child.content.length === 0);
+}
+
+/** An id for a block repair creates in place of a table: derived from the table's, so replicas repairing at once create the same block. */
+function derivedId(d: Draft, base: string): BlockId {
+  let id = base;
+  for (let n = 1; isIdTaken(d, id); n++) id = `${base}.${n}`;
+  return id;
+}
+
+/** How many blocks repairing the table would touch, or Infinity past MAX_REPAIRED_BLOCKS. */
+function repairSize(table: Block, grid: TableGrid, cellsById: ReadonlyMap<BlockId, Block>): number {
+  // Captions move out when the table is replaced.
+  let size = table.children!.filter((child) => child.type === "table_caption").length;
+  if (!grid.isAnchored) size += grid.columnCount + grid.cells.length;
+  for (const problem of grid.problems) {
+    if (problem.kind === "gap") continue;
+    const cell = cellsById.get(problem.cellId);
+    size += 1 + (cell && !isEmptyCell(cell) ? cell.children!.length : 0);
+    if (size > MAX_REPAIRED_BLOCKS) return Infinity;
+  }
+  return size > MAX_REPAIRED_BLOCKS ? Infinity : size;
+}
+
+/** For each column of a row, the shown cell covering it, else the nearest one to its left, else to its right. */
+function nearestCells(grid: TableGrid, row: number): (GridCell | null)[] {
+  const nearest: (GridCell | null)[] = new Array(grid.columnCount).fill(null);
+  let last: GridCell | null = null;
+  for (let c = 0; c < grid.columnCount; c++) {
+    last = grid.cellAt(row, c) ?? last;
+    nearest[c] = last;
+  }
+  let next: GridCell | null = null;
+  for (let c = grid.columnCount - 1; c >= 0; c--) {
+    const own = grid.cellAt(row, c);
+    if (own) next = own;
+    nearest[c] ??= next;
+  }
+  return nearest;
+}
+
+/**
+ * Removes a table that has nothing left to show. Its captions become paragraphs and content of
+ * hidden cells (already moved out, `movedOut` blocks just before it) stays where the table was;
+ * when there is neither, an empty paragraph takes its place.
+ */
+function replaceTable(d: Draft, tableId: BlockId, movedOut: number): void {
+  const place = placeOf(view(d), tableId)!;
+  // Two people adding a caption at once leave two: every one becomes a paragraph, in order.
+  const captions = block(d, tableId).children!.filter((child) => child.type === "table_caption");
+  captions.forEach((caption, i) => {
+    step(d, { type: "move_block", blockId: caption.id, parentId: place.parentId, index: place.index - movedOut + i });
+    step(d, { type: "set_block", blockId: caption.id, blockType: d.state.schema.defaultBlock, attrs: {} });
+  });
+  if (captions.length === 0 && movedOut === 0) {
+    step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: { id: derivedId(d, `${tableId}p`), type: d.state.schema.defaultBlock, content: [] } });
+  }
+  step(d, { type: "remove_block", blockId: tableId });
+}
+
+/**
+ * Repairs one table. Every hidden cell goes; its content moves into a shown cell of its row, the
+ * one covering where it would start (for an orphan, whose column is gone: the shown cell before it
+ * in the row, else after it), else any shown cell of the table, else out of the table. Text is
+ * never dropped. Work is linear in the table and capped by MAX_REPAIRED_BLOCKS.
+ */
+function repairTable(d: Draft, tableId: BlockId): void {
+  const first = gridOf(d, tableId);
+  if (first.isAnchored && !first.problems.some((problem) => problem.kind !== "gap")) return;
+  const original = new Map<BlockId, Block>();
+  for (const row of first.rows) for (const child of row.children!) original.set(child.id, child);
+  if (repairSize(block(d, tableId), first, original) === Infinity) return;
+  const grid = first.columnCount > 0 && !first.isAnchored ? anchoredGrid(d, tableId) : first;
+  const problemKind = new Map<BlockId, "orphan" | "overlap" | "outside">();
+  for (const problem of grid.problems) if (problem.kind !== "gap") problemKind.set(problem.cellId, problem.kind);
+  const columnOf = new Map<BlockId, number>();
+  grid.columns.forEach((column, c) => {
+    if (!columnOf.has(column.id)) columnOf.set(column.id, c);
+  });
+  const anyShown = grid.cells[0]?.block.id ?? null;
+  let movedOut = 0;
+  const moveContent = (cell: Block, targetId: BlockId | null): void => {
+    if (isEmptyCell(cell)) return;
+    for (const child of cell.children!) {
+      if (targetId !== null) {
+        step(d, { type: "move_block", blockId: child.id, parentId: targetId, index: block(d, targetId).children!.length });
+      } else {
+        const place = placeOf(view(d), tableId)!;
+        step(d, { type: "move_block", blockId: child.id, parentId: place.parentId, index: place.index });
+        movedOut++;
+      }
+    }
+  };
+  for (let r = 0; r < grid.rows.length; r++) {
+    const row = block(d, grid.rows[r]!.id);
+    if (!row.children!.some((child) => problemKind.has(child.id))) continue;
+    let nearest: (GridCell | null)[] | null = null;
+    const nearestAt = (column: number): BlockId | null => {
+      nearest ??= nearestCells(grid, r);
+      return nearest[Math.max(0, Math.min(column, grid.columnCount - 1))]?.block.id ?? anyShown;
+    };
+    const shownInRow = row.children!.filter((child) => grid.placeOfCell(child.id)?.row === r);
+    let before: BlockId | null = null;
+    let shownSeen = 0;
+    let cursor = 0;
+    for (const child of row.children!) {
+      const placed = grid.placeOfCell(child.id);
+      if (placed && placed.row === r) {
+        before = child.id;
+        shownSeen++;
+        cursor = placed.column + placed.colspan;
+        continue;
+      }
+      const kind = problemKind.get(child.id);
+      if (kind === undefined) continue;
+      let target: BlockId | null;
+      if (kind === "orphan") {
+        target = before ?? shownInRow[shownSeen]?.id ?? nearestAt(grid.columnCount - 1);
+      } else {
+        const anchor = ownValue(child.attrs, "column");
+        // A cell without a column (an older table) would start where the row's cells so far end.
+        const column = kind === "outside" ? grid.columnCount - 1 : typeof anchor === "string" ? (columnOf.get(anchor) ?? cursor) : cursor;
+        target = nearestAt(column);
+      }
+      moveContent(child, target);
+      step(d, { type: "remove_block", blockId: child.id });
+    }
+  }
+  if (grid.columnCount === 0 || !dropEmptyRows(d, grid.rows, grid.cells.map((cell) => ({ id: cell.block.id, row: cell.row, rowspan: cell.rowspan })))) {
+    return replaceTable(d, tableId, movedOut);
+  }
+}
+
+const repairActor: Actor = { kind: "system", id: "table-repair" };
+
+/**
+ * Repairs every table in the doc that has orphans, overlaps or cells past the last column, and
+ * anchors tables written without columns. Run it after remote transactions: the result is not
+ * added to undo history. Hidden cells are removed and their content moves into a shown cell, so no
+ * text is lost; gaps are left as they are. A table needing more than MAX_REPAIRED_BLOCKS changes is
+ * left alone. Repairing a repaired doc changes nothing.
+ */
+export function repairTables(state: EditorState, actor: Actor = repairActor): Result<AppliedTransaction> {
+  const d = startDraft(state, actor);
+  const tables: BlockId[] = [];
+  // A loop, not a spread: a container may have more children than a call takes arguments.
+  const stack: Block[] = [];
+  for (const top of state.doc.blocks) stack.push(top);
+  while (stack.length) {
+    const next = stack.pop()!;
+    if (next.type === "table") tables.push(next.id);
+    if (next.children) for (const child of next.children) stack.push(child);
+  }
+  try {
+    for (const id of tables) {
+      const table = blockOf(view(d), id);
+      if (!table || table.type !== "table") continue;
+      const grid = tableGrid(table);
+      if (grid.ok) repairTable(d, id);
+    }
+  } catch (error) {
+    if (error instanceof Abort) return { ok: false, error: error.error };
+    throw error;
+  }
+  return finishDraft(d, { transaction: { actor, addToHistory: false } });
+}
