@@ -36,6 +36,23 @@ jobs:
           name: playwright-results
           path: apps/playground/test-results
           retention-days: 7
+  next-smoke:
+    # The bare <molat-editor> server-rendered by a Next.js App Router app: from a server component,
+    # with @molat/elements imported in a client component. Checks the build and the server HTML;
+    # hydration is tested in packages/elements/test/frameworks. Next is installed here only.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm install --no-save next@16
+      - run: test-support/next-smoke/smoke.sh
+      - if: failure()
+        run: cat test-support/next-smoke/server.log || true
   server-integration:
     runs-on: ubuntu-latest
     steps:
@@ -51,13 +68,19 @@ jobs:
         run: npx vitest run apps/server/test/integration
         env:
           MOLAT_TEST_DATABASE_URL: postgres://molat:molat@127.0.0.1:5432/molat
-      - name: Compose server is ready and refuses unauthenticated connections and unfurls
+      - name: "@molat/backend-molat and the conformance kit against molat-server on Postgres and MinIO"
+        run: npx vitest run packages/backend-molat/test/integration
+        env:
+          MOLAT_TEST_DATABASE_URL: postgres://molat:molat@127.0.0.1:5432/molat
+      - name: Compose server is ready and refuses unauthenticated connections, unfurls and unknown images
         run: |
           curl -fsS http://127.0.0.1:8080/readyz
           status=$(curl -s -o /dev/null -w '%{http_code}' -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' http://127.0.0.1:8080/collab/smoke)
           test "$status" = 401
           status=$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/unfurl?doc=smoke&url=https%3A%2F%2Fexample.com%2F')
           test "$status" = 401
+          status=$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:8080/image?url=https%3A%2F%2Fexample.com%2Fx.png')
+          test "$status" = 404
       - name: Compose logs
         if: failure()
         run: docker compose -f deploy/compose/docker-compose.yml logs

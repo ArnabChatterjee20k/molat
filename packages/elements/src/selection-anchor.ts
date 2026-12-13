@@ -1,4 +1,5 @@
 import type { EditorController, Rect } from "@molat/engine";
+import { screenRectOf } from "./shown-views.ts";
 
 /**
  * Something a ui-sdk popup can sit beside: the editor's current selection.
@@ -10,7 +11,7 @@ export function selectionAnchor(controller: () => EditorController | null): { ge
   return {
     getBoundingClientRect() {
       const editor = controller();
-      const rect = editor ? editor.rectOf(editor.selection) : null;
+      const rect = editor ? screenRectOf(editor, editor.selection) : null;
       if (rect) last = rect;
       return new DOMRect(last.x, last.y, last.width, last.height);
     },

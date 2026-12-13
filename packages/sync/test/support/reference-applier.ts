@@ -1,6 +1,6 @@
 // TEMPORARY: a minimal, test-only operation applier for plain Docs. It stands in for the engine's
 // `applyOperation` (issue 2) and will be replaced by it once the engine runtime lands.
-import type { Attrs, Block, BlockId, Doc, Inline, InlineAtom, Mark, Operation, SchemaSpec } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Attrs, type Block, type BlockId, type Doc, type Inline, type InlineAtom, type Mark, type Operation, type SchemaSpec } from "@molat/engine";
 
 type Unit = { readonly char: string; marks: Mark[] } | { readonly atom: Omit<InlineAtom, "marks">; marks: Mark[] };
 
@@ -14,8 +14,28 @@ interface MutableBlock {
 
 export function applyOperations(doc: Doc, ops: readonly Operation[], schema: SchemaSpec): Doc {
   const root = doc.blocks.map(toMutable);
-  for (const op of ops) applyOne(root, op, schema);
+  for (const op of ops) {
+    applyOne(root, op, schema);
+    // The engine refuses an insert or move that nests blocks deeper than this, one op at a time.
+    if ((op.type === "insert_block" || op.type === "move_block") && heightOf(root) > MAX_BLOCK_DEPTH) {
+      throw new Error(`too_deep: ${op.type} of "${op.type === "insert_block" ? op.block.id : op.blockId}" nests blocks past ${MAX_BLOCK_DEPTH} levels`);
+    }
+  }
   return canonicalDoc({ blocks: root.map(toBlock) });
+}
+
+/** How many levels of blocks there are. Iterative, so a broken binding cannot overflow the stack here. */
+function heightOf(root: readonly MutableBlock[]): number {
+  let height = 0;
+  const stack: [readonly MutableBlock[], number][] = [[root, 1]];
+  while (stack.length > 0) {
+    const [blocks, level] = stack.pop()!;
+    for (const block of blocks) {
+      height = Math.max(height, level);
+      if (block.children) stack.push([block.children, level + 1]);
+    }
+  }
+  return height;
 }
 
 function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void {

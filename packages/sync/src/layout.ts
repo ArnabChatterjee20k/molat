@@ -2,6 +2,10 @@
 import * as Y from "yjs";
 import type { Attrs, Block, BlockId, Inline, InlineAtom, JsonValue, Mark, SchemaSpec, TextRun } from "@molat/engine";
 import type { Segment } from "./segments.ts";
+import { canonicalJson, readPeerAttrs } from "./peer-json.ts";
+import { isOrderKey } from "./order-key.ts";
+
+export { canonicalJson };
 
 /** Name of the top-level Y.Map holding every block by id. */
 export const blocksKey = "blocks";
@@ -50,9 +54,7 @@ export function readType(entry: Y.Map<unknown>): string {
 
 /** A block's attrs, or undefined when it has none. */
 export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
-  const attrs = entry.get(field.attrs);
-  if (attrs === null || typeof attrs !== "object" || Array.isArray(attrs)) return undefined;
-  return Object.keys(attrs).length > 0 ? (attrs as Attrs) : undefined;
+  return readPeerAttrs(entry.get(field.attrs));
 }
 
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
@@ -60,9 +62,10 @@ export function readParent(entry: Y.Map<unknown>): BlockId | null {
   return typeof parent === "string" ? parent : null;
 }
 
+/** A block's order key; "" (sorts first) when a peer wrote something that is not an order key. */
 export function readOrder(entry: Y.Map<unknown>): string {
   const order = entry.get(field.order);
-  return typeof order === "string" ? order : "";
+  return isOrderKey(order) ? order : "";
 }
 
 /** Where a text block's content is: a shared text's key and its boundary's token. */
@@ -85,7 +88,8 @@ export function writeTextPlace(entry: Y.Map<unknown>, place: TextPlace): void {
 /** Type and attrs are always written together, so concurrent changes keep a matching pair. */
 export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: Attrs | undefined): void {
   entry.set(field.type, type);
-  entry.set(field.attrs, { ...(attrs ?? {}) });
+  // Stored as every reader reads it (see peer-json.ts), so the writer and its peers agree.
+  entry.set(field.attrs, { ...(readPeerAttrs(attrs) ?? {}) });
 }
 
 /** Parent and order are always written together, so concurrent moves keep a matching pair. */
@@ -145,11 +149,11 @@ export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
 }
 
 export function markKey(mark: Mark, marks: MarkEncoding): string {
-  return marks.overlapping.has(mark.type) ? mark.type + overlapSeparator + canonicalJson(mark.attrs ?? {}) : mark.type;
+  return marks.overlapping.has(mark.type) ? mark.type + overlapSeparator + canonicalJson(readPeerAttrs(mark.attrs) ?? {}) : mark.type;
 }
 
 function markValue(mark: Mark): JsonValue {
-  return mark.attrs !== undefined && Object.keys(mark.attrs).length > 0 ? (mark.attrs as JsonValue) : true;
+  return (readPeerAttrs(mark.attrs) as JsonValue | undefined) ?? true;
 }
 
 /** The mark type a formatting key stands for. */
@@ -160,10 +164,8 @@ export function markTypeOfKey(key: string): string {
 
 export function markFromAttribute(key: string, value: unknown): Mark {
   const type = markTypeOfKey(key);
-  if (value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length > 0) {
-    return { type, attrs: value as Attrs };
-  }
-  return { type };
+  const attrs = readPeerAttrs(value);
+  return attrs === undefined ? { type } : { type, attrs };
 }
 
 export function marksToAttributes(marks: readonly Mark[] | undefined, encoding: MarkEncoding): Record<string, unknown> {
@@ -213,13 +215,15 @@ export interface DeltaInsert {
 
 /** An inline atom is stored as a Y.Text embed: `{ type, attrs? }`. */
 export function atomToEmbed(atom: InlineAtom): Record<string, unknown> {
-  return atom.attrs !== undefined && Object.keys(atom.attrs).length > 0 ? { type: atom.type, attrs: atom.attrs } : { type: atom.type };
+  const attrs = readPeerAttrs(atom.attrs);
+  return attrs === undefined ? { type: atom.type } : { type: atom.type, attrs };
 }
 
 export function embedToAtom(embed: object, marks: Mark[]): InlineAtom {
   const { type, attrs } = embed as { type?: unknown; attrs?: unknown };
   const atom: { type: string; attrs?: Attrs; marks?: Mark[] } = { type: typeof type === "string" ? type : "" };
-  if (attrs !== null && typeof attrs === "object" && Object.keys(attrs).length > 0) atom.attrs = attrs as Attrs;
+  const accepted = readPeerAttrs(attrs);
+  if (accepted !== undefined) atom.attrs = accepted;
   if (marks.length > 0) atom.marks = marks;
   return atom;
 }
@@ -277,10 +281,3 @@ function isText(inline: Inline): inline is TextRun {
   return typeof (inline as TextRun).text === "string";
 }
 
-/** JSON with object keys sorted, so equal values give equal strings. */
-export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  const keys = Object.keys(value).sort();
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson((value as Record<string, unknown>)[key])}`).join(",")}}`;
-}

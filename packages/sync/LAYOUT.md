@@ -148,7 +148,71 @@ gets `set_block` plus a full text replace for that block.
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new
   values must wait for an earlier update. A key can then be missing for a while; the binding keeps
-  the last value it saw until the new one arrives.
+  the last value it saw until the new one arrives. A kept `type` stays only while it fits where the
+  block is shown (its parent allows it and it allows its children; types the schema doesn't know
+  fit anywhere). When it stops fitting, for example because the parent's new type landed first
+  (a `bullet_list` retyped to `task_list` while its item's new `task_item` type still waits), the
+  block shows as stored, with no type, as `readDoc` reads it, until its type arrives.
+
+## Values from peers
+
+Anyone in a room can write any Yjs value anywhere, so every value is read defensively
+(`src/peer-json.ts`). Every replica refuses the same values, so they still converge.
+
+- **Attrs** (block attrs, mark values, atom attrs) are walked with an explicit stack. An attribute
+  is dropped when its value nests deeper than 64 levels, when the attrs hold more than 10,000 values
+  in all, or when it is not plain JSON (a Y type, a class instance, BigInt, binary, NaN). The block,
+  mark or atom keeps its other attributes. Yjs decodes a `__proto__` key as the object's prototype,
+  so such attrs are not plain and are refused whole.
+- **Normalized the same way everywhere.** Strings have lone surrogates replaced by U+FFFD (Yjs
+  writes map values with TextEncoder), `-0` becomes `0`, and `__proto__` keys are dropped at any
+  depth (lib0 decodes one as the prototype).
+- **Local values are stored the same way**, so the writer's Y.Doc matches its peers' and a relay
+  accepts its updates. Values past the limits are dropped from what is stored. The writer's editor
+  still holds them until the document is read again, because the engine's schema is what should
+  reject them. An attrs object's own `undefined` value is left out; `undefined` nested deeper
+  refuses that attribute, since Yjs writes format values and embeds as JSON.
+- **`canonicalJson`** uses an explicit stack, so it handles any depth, and writes non-JSON values as `null`.
+- **Order keys** that are not order keys read as `""` and sort first. A local insert next to them
+  gives them valid keys.
+- **Presence** passes on only the actor's `kind`, `id`, `model` and `runId` (strings of at most 256
+  characters), and a colour only if it is a hex colour, a name, or an `rgb()`/`hsl()`/`oklch()` call.
+- **Relays must check updates.** Yjs writes format values and embeds with a recursive
+  `JSON.stringify`, decodes other values with a recursive reader, and deletes nested Y types
+  recursively. Deep JSON or a deep chain of nested types therefore makes a Y.Doc throw a stack
+  overflow when it applies or encodes an update, before this package sees anything.
+  `isSafePeerUpdate(update, { doc, maxBytes })` decodes an update once (linear) and returns false
+  for:
+  - an update over `maxBytes` (default `jsonLimits.maxUpdateBytes`, 512 KiB);
+  - JSON past the attrs limits;
+  - a Y type that isn't directly under a root, or that it can't place. Yjs leaves out the parent of
+    an item that has a neighbour, so pass the document the update will be applied to: the check
+    resolves a neighbour from the document when it already has that clock (Yjs skips the update's
+    copy), and from the update otherwise. Without the document, a Y type must name a root as its
+    parent and no state check runs;
+  - with the document, an update that would leave pending structs: a client's block that starts
+    above the document's state for that client, or an origin, right origin or parent that is
+    neither in the document nor in an earlier-integrated struct of the same update (a circle of
+    waiting structs counts as missing). Yjs parks such structs and merges them with whatever later
+    fills the gap, so a struct that was checked is not necessarily the one that ends up in the
+    document. A gated room therefore never holds pending structs. Linear: each struct is visited
+    once;
+  - a delete range of length zero, with or without the document (Yjs throws while applying it,
+    after its listeners have run, and never writes one);
+  - with the document, a delete range that ends above the clocks the document and the update's own
+    block of that client hold (Yjs would park it as a pending delete set);
+  - a client listed twice in one update, or whose clocks don't run on (Yjs keeps only one block);
+  - a subdocument.
+
+  A server should call it before applying or forwarding each update.
+
+- **Refusal means resync.** An update refused for a gap or a missing origin is usually an honest
+  one that overtook an earlier update (a lost message, a reordered relay, a reconnect that raced
+  its catch-up). The relay closes the connection with a retry-later code (4500-4599; the offline
+  connection's `closeRuleOf` already reconnects with backoff on those). On reconnect the normal
+  handshake does the resync: the relay sends sync step 1 (its state vector), the client answers
+  with sync step 2 (everything the relay lacks, which fills the gap), and the relay applies it
+  because it is now complete. The client does not need to remember which update was refused.
 
 ## Known limits of this layout
 

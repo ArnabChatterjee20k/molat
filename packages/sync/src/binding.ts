@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import type { Actor, Attrs, Block, BlockId, Inline, Mark, Operation, Point, SchemaSpec, Transaction } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   blocksOf,
@@ -29,8 +29,9 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { keyBetween, keysBetween } from "./order-key.ts";
-import { comesBefore, cycleAbove, placementOf, type Placement, type StoredPosition } from "./placement.ts";
+import { readPeerAttrs } from "./peer-json.ts";
+import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
+import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 
 export interface BindingOptions {
@@ -113,7 +114,9 @@ const defaultTextCapacity = 128;
 /**
  * Binds a Y.Doc to an editor. The editor's Doc must equal `readDoc(ydoc)` at this moment.
  * Local changes go in through `applyOperations`; every other change to the Y.Doc comes out as
- * a transaction (`addToHistory: false`) through `onRemoteTransaction`.
+ * a transaction (`addToHistory: false`) through `onRemoteTransaction`; apply it with
+ * `editor.applyRemote(transaction)` or `applyTransaction(state, transaction, { origin: "remote" })`.
+ * `bindEditor` does both directions for an editor.
  */
 export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const entries = blocksOf(ydoc);
@@ -201,6 +204,56 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** Type and attrs of a shown block, as the editor's Doc has them. */
   const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
 
+  /** Whether the schema lets a block of `parentType` (null: the top level) hold a `childType`. Types it doesn't know hold and go anywhere. */
+  const allowsChild = (parentType: string | null, childType: string): boolean => {
+    const blocks = options.schema?.blocks;
+    if (blocks === undefined || !Object.hasOwn(blocks, childType)) return true;
+    if (parentType === null) return options.schema!.topLevel.includes(childType);
+    if (!Object.hasOwn(blocks, parentType)) return true;
+    const allowed = blocks[parentType]!.children;
+    return allowed === undefined || allowed.includes(childType);
+  };
+
+  /**
+   * A shown block whose stored type is missing (a peer's newer type waits for an earlier update,
+   * see readStored) keeps its last type only while that type fits its shown parent and children.
+   * Otherwise it shows as stored, with no type, which the editor takes anywhere. Checks the blocks
+   * among `changed`, their parents and their children; returns the type each one showed before.
+   */
+  const settleUntyped = (changed: Iterable<BlockId>): Map<BlockId, TypeAndAttrs> => {
+    const candidates = new Set<BlockId>();
+    const consider = (id: BlockId): void => {
+      if (shownParent.has(id) && entries.get(id)?.has(field.type) === false) candidates.add(id);
+    };
+    for (const id of changed) {
+      if (!shownParent.has(id)) continue;
+      consider(id);
+      const parent = shownParent.get(id) ?? null;
+      if (parent !== null) consider(parent);
+      for (const child of childrenOf.get(id) ?? []) consider(child.id);
+    }
+    const depths = new Map<BlockId, number>();
+    for (const id of candidates) {
+      let depth = 0;
+      for (let above = shownParent.get(id) ?? null; above !== null && depth <= MAX_BLOCK_DEPTH; above = shownParent.get(above) ?? null) depth++;
+      depths.set(id, depth);
+    }
+    const settled = new Map<BlockId, TypeAndAttrs>();
+    // Parents first: a parent that shows no type takes any child.
+    for (const id of [...candidates].sort((a, b) => depths.get(a)! - depths.get(b)!)) {
+      const kept = typeAndAttrsOf(id);
+      const parent = shownParent.get(id) ?? null;
+      const fits =
+        allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, kept.type) &&
+        (childrenOf.get(id) ?? []).every((child) => allowsChild(kept.type, typeAndAttrsOf(child.id).type));
+      if (fits) continue;
+      const entry = entries.get(id)!;
+      typesAndAttrs.set(id, { type: readType(entry), attrs: readAttrs(entry) });
+      settled.set(id, kept);
+    }
+    return settled;
+  };
+
   const siblingsOf = (parent: BlockId | null): Sibling[] => {
     let list = childrenOf.get(parent);
     if (list === undefined) childrenOf.set(parent, (list = []));
@@ -259,8 +312,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Initial state ------------------------------------------------------------------------
 
   for (const id of entries.keys()) readStored(id);
+  const initialPlacer = createPlacer(positionOf);
   for (const id of positions.keys()) {
-    const placement = placementOf(id, positionOf);
+    const placement = initialPlacer.placementOf(id);
     if (!placement.isShown) continue;
     const sibling = { id, order: positions.get(id)!.order };
     siblingsOf(placement.parent).push(sibling);
@@ -332,28 +386,32 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return segmentOf(id)!;
   };
 
-  /** Order key for a new block at `index` among `parent`'s children. Re-keys siblings whose keys collide. */
+  /**
+   * Order key for a new block at `index` among `parent`'s children. Re-keys siblings when nothing
+   * fits: keys that collide, and keys a peer wrote that are not order keys (they read as "", so
+   * they sort first; see `readOrder`).
+   */
   const keyAt = (parent: BlockId | null, index: number): string => {
     const list = siblingsOf(parent);
     const before = list[index - 1];
-    const after = list[index];
-    if (before === undefined || after === undefined || before.order !== after.order) {
-      return keyBetween(before?.order ?? null, after?.order ?? null);
-    }
-    // `before` and `after` share a key: nothing fits between them, so give the run new keys.
+    // Invalid keys sort first, so a block before an invalid one is invalid too: re-key from the start.
+    const start = before !== undefined && !isOrderKey(before.order) ? 0 : index;
     let end = index;
-    while (list[end]?.order === before.order) end++;
-    const keys = keysBetween(before.order, list[end]?.order ?? null, end - index + 1);
-    for (let i = index; i < end; i++) {
+    while (list[end] !== undefined && (!isOrderKey(list[end]!.order) || (before !== undefined && list[end]!.order === before.order))) end++;
+    const lower = start === 0 ? null : list[start - 1]!.order;
+    const upper = list[end]?.order ?? null;
+    if (start === index && end === index) return keyBetween(lower, upper);
+    const keys = keysBetween(lower, upper, end - start + 1);
+    for (let i = start; i < end; i++) {
       const sibling = list[i]!;
-      const order = keys[i - index + 1]!;
+      const order = keys[i < index ? i - start : i - start + 1]!;
       // Only the key: the block stays where it is, so a concurrent move of it still wins.
       entries.get(sibling.id)!.set(field.order, order);
       // The stored parent is unchanged; it differs from `parent` for a block shown at the top level after a cycle.
       setStored(sibling.id, { parent: positions.get(sibling.id)?.parent ?? parent, order });
       sibling.order = order;
     }
-    return keys[0]!;
+    return keys[index - start]!;
   };
 
   /** The last (or first) shown text block with a segment in a block's subtree, in reading order. */
@@ -403,6 +461,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return { shared: newText(), at: 0 };
   };
 
+  /**
+   * Stored blocks that were hidden below a block when this replica removed it. They were never
+   * the editor's to delete, so re-inserting that block (undo) keeps them.
+   */
+  const keptHidden = new Set<BlockId>();
+
   /** Deletes a stored block the editor does not show, and every stored block below it. */
   const dropHidden = (id: BlockId): void => {
     const ids = [id];
@@ -412,6 +476,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const hidden of ids) {
       entries.delete(hidden);
       setStored(hidden, undefined);
+      keptHidden.delete(hidden);
     }
   };
 
@@ -428,14 +493,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (textPlace !== undefined) places.set(block.id, textPlace);
     place(block.id, parent, order);
     const children = block.children ?? [];
-    // Blocks a peer put under this id while it was removed are hidden; the inserted block
-    // replaces them, so delete them rather than let them reappear on other replicas only.
-    const inserted = new Set(children.map((child) => child.id));
-    for (const stored of [...(storedChildren.get(block.id) ?? [])]) {
-      if (!inserted.has(stored) && !shownParent.has(stored)) dropHidden(stored);
-    }
     const keys = keysBetween(null, null, children.length);
     children.forEach((child, i) => writeBlock(child, block.id, i, keys[i]!));
+    // Blocks a peer put under this id while it was removed would now show on other replicas
+    // only; the inserted block replaces them, so delete them. Stored children that placement
+    // hides (past MAX_BLOCK_DEPTH) stay, and so do those that were hidden when the block was
+    // removed (see keptHidden); revealBelow shows them here if placement now does.
+    const leftovers = [...(storedChildren.get(block.id) ?? [])].filter((stored) => !shownParent.has(stored) && !keptHidden.has(stored));
+    if (leftovers.length === 0) return;
+    const placer = createPlacer(positionOf);
+    for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) dropHidden(stored);
   };
 
   /** Writes a new block at `index` among `parent`'s children, with its content and children. */
@@ -471,6 +538,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const removeBlock = (id: BlockId): void => {
     entryOf(id);
     for (const removed of shownSubtree(id).reverse()) {
+      for (const child of storedChildren.get(removed) ?? []) if (!shownParent.has(child)) keptHidden.add(child);
       clearText(removed);
       entries.delete(removed);
       unplace(removed);
@@ -566,7 +634,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return;
       }
       case "remove_mark": {
-        const wanted = op.attrs === undefined ? undefined : canonicalJson(op.attrs);
+        const wanted = op.attrs === undefined ? undefined : canonicalJson(readPeerAttrs(op.attrs) ?? {});
         // Also drop marks hidden by a conflicting mark, so removing that mark cannot reveal them.
         return clearMarks(op.blockId, op.from, op.to, (key, value, shown) => {
           if (!shown.has(key)) return true;
@@ -577,7 +645,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       case "insert_block": {
         if (op.parentId !== null) entryOf(op.parentId);
         const order = keyAt(op.parentId, op.index);
-        return writeBlock(op.block, op.parentId, op.index, order);
+        writeBlock(op.block, op.parentId, op.index, order);
+        placedLocally.push(op.block.id);
+        return;
       }
       case "remove_block":
         settleCycleAround(op.blockId);
@@ -591,6 +661,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         writePosition(entry, op.parentId, order);
         setStored(op.blockId, { parent: op.parentId, order });
         place(op.blockId, op.parentId, order);
+        placedLocally.push(op.blockId);
         return;
       }
       case "set_block": {
@@ -665,8 +736,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * and that block would fall back under its stored parent, which the editor does not expect.
    */
   const settleCycleAround = (id: BlockId): void => {
-    for (const top of [...hoisted]) {
-      if (top === id || !cycleAbove(top, positionOf).includes(id)) continue;
+    if (hoisted.size === 0) return;
+    const cycle = createPlacer(positionOf).cycleOf(id);
+    if (cycle === undefined || !cycle.includes(id)) return;
+    for (const top of cycle) {
+      if (top === id || !hoisted.has(top)) continue;
       const entry = entries.get(top);
       const order = positions.get(top)?.order;
       if (entry === undefined || order === undefined) continue;
@@ -676,12 +750,65 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
   };
 
+  /** Blocks a local move_block or insert_block placed in the current local transaction. */
+  let placedLocally: BlockId[] = [];
+
+  /**
+   * A shown stored block as the editor would get it, with its stored children that placement
+   * shows, each placed as it is added. Bounded: shown blocks sit at most MAX_BLOCK_DEPTH deep.
+   */
+  const revealed = (id: BlockId, placer: Placer): Block => {
+    const { type, attrs } = typeAndAttrsOf(id);
+    const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
+    const block: Block = { ...shallow, type, ...attrsField(attrs) };
+    if (block.children === undefined) return block;
+    const shown: Sibling[] = [];
+    for (const child of storedChildren.get(id) ?? []) {
+      if (!shownParent.has(child) && entries.has(child) && placer.placementOf(child).isShown) shown.push({ id: child, order: positions.get(child)!.order });
+    }
+    shown.sort(sortSiblings);
+    const children = shown.map((child) => {
+      place(child.id, id, child.order);
+      return revealed(child.id, placer);
+    });
+    return { ...block, children };
+  };
+
+  /**
+   * After a local move or insert, stored blocks below the placed one that were hidden (past
+   * MAX_BLOCK_DEPTH, or kept through a remove and undo) can now be shown. Peers show them (they
+   * place from stored state), so this replica shows them too, as a remote transaction.
+   */
+  const revealBelow = (moved: readonly BlockId[], origin: unknown): void => {
+    const ops: Operation[] = [];
+    if (moved.length === 0) return;
+    // Stored positions do not change here, so one placer serves the whole pass.
+    const placer = createPlacer(positionOf);
+    for (const top of moved) {
+      if (!shownParent.has(top)) continue;
+      for (const id of shownSubtree(top)) {
+        for (const child of [...(storedChildren.get(id) ?? [])]) {
+          if (shownParent.has(child) || !entries.has(child)) continue;
+          const placement = placer.placementOf(child);
+          if (!placement.isShown || placement.parent !== id) continue;
+          const index = place(child, id, positions.get(child)!.order);
+          ops.push({ type: "insert_block", parentId: id, index, block: revealed(child, placer) });
+        }
+      }
+    }
+    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
+  };
+
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
     if (ops.length === 0) return;
+    placedLocally = [];
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       for (const op of ops) applyOne(op);
     }, origin ?? null);
+    const moved = placedLocally;
+    placedLocally = [];
+    revealBelow(moved, origin ?? null);
   };
 
   // ---- Y.Doc events → operations ------------------------------------------------------------
@@ -790,15 +917,41 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 
     // 4. Placement. Which blocks may now sit somewhere else: changed ones, anything near a cycle,
     // and the stored children of every block that appears or disappears.
+    // Stored positions and the shown tree do not change in this loop, so levels are worked out
+    // once per block from its parent's (see createPlacer).
     const next = new Map<BlockId, Placement>();
     const queue = [...structural, ...hoisted];
+    const placer = createPlacer(positionOf);
+    // A cycle's members are queued once, not once for every block below the cycle.
+    const queuedCycles = new Set<readonly BlockId[]>();
+    const shownLevels = new Map<BlockId, number>();
+    const shownLevelBefore = (id: BlockId): number => {
+      const chain: BlockId[] = [];
+      let level = 0;
+      for (let current: BlockId | null = id; current !== null && chain.length <= MAX_BLOCK_DEPTH; current = shownParent.get(current) ?? null) {
+        const found = shownLevels.get(current);
+        if (found !== undefined) {
+          level = found;
+          break;
+        }
+        chain.push(current);
+      }
+      for (let i = chain.length - 1; i >= 0; i--) shownLevels.set(chain[i]!, ++level);
+      return shownLevels.get(id)!;
+    };
     while (queue.length > 0) {
       const id = queue.pop()!;
       if (next.has(id)) continue;
-      const placement = placementOf(id, positionOf);
+      const placement = placer.placementOf(id);
       next.set(id, placement);
-      for (const member of cycleAbove(id, positionOf)) if (!next.has(member)) queue.push(member);
-      if (shownParent.has(id) !== placement.isShown) {
+      const cycle = placer.cycleOf(id);
+      if (cycle !== undefined && !queuedCycles.has(cycle)) {
+        queuedCycles.add(cycle);
+        for (const member of cycle) if (!next.has(member)) queue.push(member);
+      }
+      // A block that appears, disappears or changes level moves its stored children's level too,
+      // which can take them past MAX_BLOCK_DEPTH or back.
+      if (shownParent.has(id) !== placement.isShown || (placement.isShown && placement.level !== shownLevelBefore(id))) {
         for (const child of storedChildren.get(id) ?? []) if (!next.has(child)) queue.push(child);
       }
     }
@@ -823,7 +976,44 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       return placement?.isShown ? placement.parent : (shownParent.get(id) ?? null);
     };
 
-    // 4a. New blocks, parents first. A new block's new children travel inside it.
+    // The editor refuses any op that nests blocks past MAX_BLOCK_DEPTH, so every op below leaves
+    // the shown tree within it: removals first, then moves and new blocks, shallowest final level
+    // first, each into a parent already at its final level.
+    const pendingMoves = new Set(moved);
+    /** Moves a shown block to the top level, where it and its subtree are always within the limit. */
+    const moveToTop = (id: BlockId): void => {
+      const from = { parentId: shownParent.get(id) ?? null, index: unplace(id) };
+      const index = place(id, null, positions.get(id)!.order);
+      ops.push({ type: "move_block", blockId: id, parentId: null, index, from });
+      if (!pendingMoves.has(id)) {
+        pendingMoves.add(id);
+        moved.push(id);
+      }
+    };
+
+    // 4a. Removals: only the topmost; descendants go with them, except blocks that stay shown,
+    // which first go to the top level and move to their place in 4b.
+    for (const id of removed) {
+      if (!shownParent.has(id)) continue;
+      const parent = shownParent.get(id) ?? null;
+      if (parent !== null && removed.has(parent)) continue;
+      const inside = [id];
+      for (let i = 0; i < inside.length; i++) {
+        for (const child of childrenOf.get(inside[i]!) ?? []) {
+          if (next.get(child.id)?.isShown === true) moveToTop(child.id);
+          else inside.push(child.id);
+        }
+      }
+      ops.push({ type: "remove_block", blockId: id });
+      for (const gone of shownSubtree(id).reverse()) {
+        unplace(gone);
+        childrenOf.delete(gone);
+      }
+    }
+
+    // 4b. Moves and new blocks, shallowest final level first, so each one's final parent is in
+    // place before it arrives and no move puts a block inside itself. A new block's new children
+    // travel inside it.
     const newChildren = new Map<BlockId | null, Sibling[]>();
     for (const id of inserted) {
       const parent = finalParent(id);
@@ -844,19 +1034,6 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       });
       return { ...block, children };
     };
-    const insertShown = (id: BlockId): void => {
-      if (shownParent.has(id)) return;
-      const parent = finalParent(id);
-      if (parent !== null && inserted.has(parent)) {
-        insertShown(parent);
-        if (shownParent.has(id)) return;
-      }
-      const index = place(id, parent, positions.get(id)!.order);
-      ops.push({ type: "insert_block", parentId: parent, index, block: snapshot(id) });
-    };
-    for (const id of inserted) insertShown(id);
-
-    // 4b. Moves, shallowest final depth first, so no move puts a block inside itself.
     const depths = new Map<BlockId, number>();
     const depthOf = (id: BlockId): number => {
       const known = depths.get(id);
@@ -866,34 +1043,51 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       depths.set(id, depth);
       return depth;
     };
-    moved.sort((a, b) => depthOf(a) - depthOf(b));
+    // Each block waiting to move, under the nearest block above it that also waits to move.
+    const waitingBelow = new Map<BlockId, BlockId[]>();
     for (const id of moved) {
-      const from = { parentId: shownParent.get(id) ?? null, index: unplace(id) };
+      let above = shownParent.get(id) ?? null;
+      for (let steps = 0; above !== null && !pendingMoves.has(above) && steps < MAX_BLOCK_DEPTH; steps++) above = shownParent.get(above) ?? null;
+      if (above === null || !pendingMoves.has(above)) continue;
+      const list = waitingBelow.get(above) ?? [];
+      list.push(id);
+      waitingBelow.set(above, list);
+    }
+    /**
+     * Before `id` moves deeper, blocks below it that still wait to move go to the top level, so
+     * they cannot take its subtree past the limit. What stays below `id` then sits as it will at
+     * the end, so it fits. A block that moves up or stays at its level fits already.
+     */
+    const makeRoom = (id: BlockId): void => {
+      let depth = 0;
+      for (let above = shownParent.get(id) ?? null; above !== null && depth <= MAX_BLOCK_DEPTH; above = shownParent.get(above) ?? null) depth++;
+      if (depthOf(id) <= depth) return;
+      for (const waiting of waitingBelow.get(id) ?? []) if (pendingMoves.has(waiting)) moveToTop(waiting);
+    };
+    const arrivals = [...moved, ...inserted].sort((a, b) => depthOf(a) - depthOf(b));
+    for (const id of arrivals) {
       const parent = finalParent(id);
+      if (inserted.has(id)) {
+        if (shownParent.has(id)) continue; // inside a new parent's snapshot
+        const index = place(id, parent, positions.get(id)!.order);
+        ops.push({ type: "insert_block", parentId: parent, index, block: snapshot(id) });
+        continue;
+      }
+      pendingMoves.delete(id);
+      makeRoom(id);
+      const from = { parentId: shownParent.get(id) ?? null, index: unplace(id) };
       const index = place(id, parent, positions.get(id)!.order);
       if (from.parentId === parent && from.index === index) continue;
       ops.push({ type: "move_block", blockId: id, parentId: parent, index, from });
     }
 
-    // 4c. Removals: only the topmost; descendants go with them.
-    for (const id of removed) {
-      if (!shownParent.has(id)) continue;
-      const parent = shownParent.get(id) ?? null;
-      if (parent !== null && removed.has(parent)) continue;
-      ops.push({ type: "remove_block", blockId: id });
-      for (const gone of shownSubtree(id).reverse()) {
-        unplace(gone);
-        childrenOf.delete(gone);
-      }
-    }
-
-    // 5. Type and attrs, then text, for blocks that were shown before and still are.
-    for (const id of retyped) {
-      if (!shownParent.has(id) || inserted.has(id)) continue;
-      const before = previousTypes.get(id);
+    // 5. Type and attrs, then text, for blocks that were shown before and still are. A block
+    // whose kept type no longer fits also changes type, new blocks included (after their insert).
+    const settled = settleUntyped([...retyped, ...inserted, ...moved]);
+    const setBlock = (id: BlockId, before: TypeAndAttrs | undefined): void => {
       const after = typesAndAttrs.get(id);
-      if (before === undefined || after === undefined) continue;
-      if (before.type === after.type && canonicalJson(before.attrs ?? {}) === canonicalJson(after.attrs ?? {})) continue;
+      if (before === undefined || after === undefined) return;
+      if (before.type === after.type && canonicalJson(before.attrs ?? {}) === canonicalJson(after.attrs ?? {})) return;
       ops.push({
         type: "set_block",
         blockId: id,
@@ -901,6 +1095,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         attrs: after.attrs ?? {},
         previous: { blockType: before.type, ...attrsField(before.attrs) },
       });
+    };
+    for (const id of retyped) {
+      if (shownParent.has(id) && !inserted.has(id)) setBlock(id, previousTypes.get(id));
+    }
+    for (const [id, kept] of settled) {
+      if (!retyped.has(id) || inserted.has(id)) setBlock(id, kept);
     }
     for (const [id, { before, after }] of textChanges) {
       if (!shownParent.has(id) || inserted.has(id)) continue;

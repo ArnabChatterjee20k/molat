@@ -29,12 +29,22 @@ const s3 = new S3Client({
 });
 
 const server = createCollabServer({
-  store: createPersistentStore(sql, s3, config.s3.bucket),
+  store: createPersistentStore(sql, s3, config.s3.bucket, { intervalMs: config.restorePointIntervalMs, keepMs: config.restorePointKeepMs }),
   authorize: createTokenAuthorizer(config.authSecret),
   maxMessageBytes: config.maxMessageBytes,
   flushIntervalMs: config.flushIntervalMs,
   compactAfterUpdates: config.compactAfterUpdates,
+  maxDocumentBytes: config.maxDocumentBytes,
+  messageRate: config.messageRate,
+  byteRate: config.byteRate,
+  maxConnectionsPerActor: config.maxConnectionsPerActor,
+  syncRequestRate: config.syncRequestRate,
+  encodeIntervalMs: config.encodeIntervalMs,
+  roomIdleMs: config.roomIdleMs,
+  maxIdleRooms: config.maxIdleRooms,
+  ...(config.metricsToken ? { metricsToken: config.metricsToken } : {}),
   trustedProxies: config.trustedProxies,
+  ...(config.images.isEnabled ? { images: { limits: config.images.limits, cacheSeconds: config.images.cacheSeconds } } : {}),
   ...(config.unfurl.isEnabled
     ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
     : {}),
@@ -42,6 +52,7 @@ const server = createCollabServer({
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,
   reauthorizeMaxStaleMs: config.reauthorizeMaxStaleMs,
   ...(config.adminToken ? { adminToken: config.adminToken } : {}),
+  snapshotIntervalMs: config.restorePointIntervalMs,
 });
 const address = await server.listen(config.port, config.host);
 logEvent("info", "server.listening", { host: address.address, port: address.port });
