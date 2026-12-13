@@ -44,9 +44,12 @@ describe("Escape in a table cell with a real slash menu", () => {
     await settle();
     const trigger = root.querySelector<HTMLElement & { open: boolean }>("ui-trigger-menu")!;
     expect(trigger.open).toBe(true);
+    // The menu marks the element it is attached to (<molat-editor>), not the inner text box.
+    expect(element.hasAttribute("aria-controls") || surface.closest("[aria-controls]") !== null).toBe(true);
+    const before = editor.selection;
     surface.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await settle();
     expect(trigger.open).toBe(false);
-    expect(editor.selection.kind).toBe("text");
+    expect(editor.selection).toEqual(before);
   });
 });
