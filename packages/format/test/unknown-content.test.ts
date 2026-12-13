@@ -1,7 +1,7 @@
 // Content the schema doesn't know, and `extra` fields, survive every format's round trip (#123).
 import { describe, expect, test } from "vitest";
-import { createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, validateDoc as validateForEngine } from "@molat/engine";
-import type { Doc, JsonValue } from "@molat/engine";
+import { createSchema, MAX_ATTR_NESTING, MAX_ATTR_VALUES, MAX_BLOCK_DEPTH, validateDoc as validateForEngine } from "@molat/engine";
+import type { Block, Doc, JsonValue } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
 import { unwrap } from "./docs.ts";
@@ -236,5 +236,69 @@ describe("empty type names", () => {
     expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
     expect(unwrap(fromHTML(toHTML(d), schema))).toEqual(d);
     expect(unwrap(fromMarkdown(toMarkdown(d, { ids: true }), schema))).toEqual(d);
+  });
+});
+
+describe("hand-edited HTML: a loose block after a list item of unknown type", () => {
+  const inputs = [
+    '<ul><li data-type="x" data-block-id="a"></li><ul><li>n</li></ul></ul>',
+    '<ol><li data-type="x" data-text data-block-id="a">t</li><ol><li>n</li></ol></ol>',
+    '<ul><li data-type="x" data-block-id="a"></li><div>d</div></ul>',
+    '<ul data-type="task_list"><li data-type="x" data-block-id="a"><p>c</p></li><p>loose</p></ul>',
+  ];
+  test.each(inputs)("%s reads, keeps the typed block unchanged, and loads in the engine", (html) => {
+    for (const read of [() => fromHTML(html, schema), () => fromMarkdown(html, schema)]) {
+      const d = unwrap(read());
+      expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+      const list = d.blocks[0]!;
+      expect(list.children![0]!.type).toBe("x");
+      expect(list.children![0]!.id).toBe("a");
+      expect(list.children!.length).toBe(2);
+    }
+  });
+
+  test("random documents written as HTML, with a loose list after every list item, still read and load", () => {
+    const random = seeded(126);
+    for (let i = 0; i < propertyRuns(); i++) {
+      const html = toHTML(randomDocWithUnknown(random)).replaceAll("</li>", "</li><ul><li>loose</li></ul>");
+      const d = unwrap(fromHTML(html, schema));
+      expect(validateForEngine(d, engineSchema)).toEqual({ ok: true });
+    }
+  });
+});
+
+describe("validateDoc ok means the engine loads the document", () => {
+  const codesOf = (d: unknown): string[] => {
+    const result = validateDoc(d, schema);
+    return result.ok ? [] : (result.error.details!.problems as { path: string; code: string }[]).map((p) => `${p.path} ${p.code}`);
+  };
+  const nested = (levels: number, type: string): Doc => {
+    let block: Block = { id: "p", type: "paragraph", content: [] };
+    for (let i = 0; i < levels - 1; i++) block = { id: `q${i}`, type, children: [block] };
+    return { blocks: [block] };
+  };
+
+  test("an empty document is a problem", () => {
+    expect(validateForEngine({ blocks: [] }, engineSchema).ok).toBe(false);
+    expect(codesOf({ blocks: [] })).toEqual(["blocks empty_doc"]);
+  });
+
+  test("a known container with no children is a problem; one of unknown type is not", () => {
+    const empty = { blocks: [{ id: "q", type: "blockquote", children: [] }] };
+    expect(validateForEngine(empty, engineSchema).ok).toBe(false);
+    expect(codesOf(empty)).toEqual(["blocks[0].children empty_container"]);
+    const unknown = { blocks: [{ id: "x", type: "x-box", children: [] }] };
+    expect(validateForEngine(unknown, engineSchema)).toEqual({ ok: true });
+    expect(codesOf(unknown)).toEqual([]);
+  });
+
+  test("blocks nest at most as deep as the engine allows", () => {
+    for (const type of ["blockquote", "x-box"]) {
+      expect(validateForEngine(nested(MAX_BLOCK_DEPTH, type), engineSchema)).toEqual({ ok: true });
+      expect(codesOf(nested(MAX_BLOCK_DEPTH, type))).toEqual([]);
+      expect(validateForEngine(nested(MAX_BLOCK_DEPTH + 1, type), engineSchema).ok).toBe(false);
+      expect(codesOf(nested(MAX_BLOCK_DEPTH + 1, type))).toHaveLength(1);
+      expect(codesOf(nested(MAX_BLOCK_DEPTH + 1, type))[0]).toMatch(/ too_deep$/);
+    }
   });
 });
