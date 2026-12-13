@@ -17,7 +17,7 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, BlockId, Inline, Mark } from "./model.ts";
 import type { Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { DELETION_MARK, INSERTION_MARK, isSuggestionMark } from "./review.ts";
+import { DELETION_MARK, INSERTION_MARK, withoutSuggestionMarks } from "./review.ts";
 import { addOperation } from "./state.ts";
 import type { Draft, SuggestionMode, SuggestionRun } from "./state.ts";
 
@@ -116,7 +116,7 @@ function suggestInsertion(d: Draft, mode: SuggestionMode, op: Extract<Operation,
   const id = joinedSuggestion(mode, content, op.blockId, op.offset) ?? newSuggestionId();
   const mark: Mark = { type: INSERTION_MARK, attrs: { suggestion: id, author: authorOf(mode.actor) } };
   // Inserted text never brings suggestion marks of its own: it would forge another suggestion or author.
-  const inlines = op.inlines.map((inline: Inline) => withMarks(inline, [...(inline.marks ?? []).filter((m: Mark) => !isSuggestionMark(m.type)), mark]));
+  const inlines = op.inlines.map((inline: Inline) => withMarks(inline, [...withoutSuggestionMarks(inline.marks ?? []), mark]));
   const result = plain(d, { ...op, inlines });
   if (result.ok) mode.run = { suggestion: id, blockId: op.blockId, offset: op.offset + contentLength(op.inlines), isInsertion: true };
   return result;
