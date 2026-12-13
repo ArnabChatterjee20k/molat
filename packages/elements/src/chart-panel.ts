@@ -95,7 +95,7 @@ export function specForType(table: Table, current: SpecDraft, type: ChartType): 
   const mappings: SpecDraft[] = [];
   if (Array.isArray(current.y) && current.y.length > 1) mappings.push({ x: current.x, y: [current.y[0]] });
   if (x !== undefined && firstValue) mappings.push({ x, y: [firstValue.name] });
-  for (const suggestion of suggestChart(table, { limit: 50 })) if (suggestion.spec.type === type) mappings.push(copyOf(suggestion.spec) as SpecDraft);
+  for (const suggestion of suggestChart(table, { limit: 50 })) if (suggestion.spec.type === type) mappings.push(JSON.parse(JSON.stringify(suggestion.spec)) as SpecDraft);
   if (firstValue) mappings.push({ x: firstValue.name });
   if (x !== undefined && columns.length > 1) mappings.push({ x, y: columns.filter((column) => column.name !== x).map((column) => column.name) });
   mappings.push({});
