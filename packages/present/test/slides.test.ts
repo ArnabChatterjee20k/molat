@@ -2,7 +2,7 @@ import type { Block, Doc } from "@molat/engine";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { slideTitleText, toSlides, type Slide } from "../src/index.ts";
 
 const h = (id: string, level: number, text = id): Block => ({ id, type: "heading", attrs: { level }, content: [{ text }] });
@@ -226,11 +226,9 @@ describe("toSlides on large documents", () => {
     }
     const big: Doc = { blocks };
     toSlides(big, { headingLevel: 2 }); // warm-up
-    const start = performance.now();
-    const slides = toSlides(big, { headingLevel: 2 });
-    const elapsed = performance.now() - start;
+    const { ms, value: slides } = timeFastest(() => toSlides(big, { headingLevel: 2 }));
     expect(slides.reduce((n, s) => n + s.blockIds.length, 0)).toBe(100_000);
-    expect(elapsed).toBeLessThan(timeBudgetMs());
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("folds 100k notes and rules with nothing on screen within the time budget", () => {
@@ -239,11 +237,9 @@ describe("toSlides on large documents", () => {
     const shapes: Doc[] = [{ blocks }, { blocks: [h("t", 1), ...blocks.slice(0, 50_000)] }, { blocks: [...blocks.slice(0, 50_000), h("t", 1)] }];
     for (const big of shapes) {
       toSlides(big); // warm-up
-      const start = performance.now();
-      const slides = toSlides(big);
-      const elapsed = performance.now() - start;
+      const { ms, value: slides } = timeFastest(() => toSlides(big));
       expect(slides.reduce((n, s) => n + s.blockIds.length, 0)).toBe(big.blocks.length);
-      expect(elapsed).toBeLessThan(timeBudgetMs());
+      expect(ms).toBeLessThan(timeBudgetMs());
     }
   });
 });

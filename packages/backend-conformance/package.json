@@ -5,7 +5,8 @@
   "type": "module",
   "description": "Checks that a backend adapter keeps the @molat/backend rules, in-process with Vitest, plus an in-memory reference backend that keeps them all.",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./memory": "./src/memory-backend.ts"
   },
   "sideEffects": false,
   "dependencies": {

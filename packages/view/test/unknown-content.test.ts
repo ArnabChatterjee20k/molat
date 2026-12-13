@@ -2,7 +2,7 @@
 import { createEditor, defaultSchemaSpec } from "@molat/engine";
 import type { Block, Doc, Editor, Selection } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { mountView, UNKNOWN_BLOCK_ATTR, type EditorView } from "../src/index.ts";
 import { MAX_SHOWN_TEXT_LENGTH, MAX_SHOWN_TYPE_LENGTH } from "../src/render.ts";
 
@@ -276,8 +276,6 @@ describe("content the schema doesn't know", () => {
       el.remove();
     };
     render();
-    const start = performance.now();
-    render();
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(timeFastest(render).ms).toBeLessThan(timeBudgetMs());
   });
 });

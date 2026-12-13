@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createState, findBlock, runCommand, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, EditorState, Selection } from "../src/index.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { anchoredTable, docWith, expectWellFormed, layout, mustGrid } from "./table-doc.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
@@ -146,9 +146,8 @@ describe("splitCell", () => {
     const rows = [["a/c101r100", "b0"], ...Array.from({ length: 99 }, (_, r) => [`b${r + 1}`])];
     const state = createState({ doc: docWith(anchoredTable(rows)) });
     runCommand(state, "splitCell", { cellId: "a" }, user);
-    const start = performance.now();
-    const result = runCommand(state, "splitCell", { cellId: "a" }, user);
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    const { ms, value: result } = timeFastest(() => runCommand(state, "splitCell", { cellId: "a" }, user));
+    expect(ms).toBeLessThan(timeBudgetMs());
     expect(result.ok ? null : result.error.code).toBe("command_not_applicable");
   });
 

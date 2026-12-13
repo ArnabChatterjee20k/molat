@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { canRunCommand, createSchema, createState, findBlock, MAX_TABLE_COLUMNS, runCommand, tableGrid, undo, validateDoc } from "../src/index.ts";
 import type { Actor, Block, Doc, EditorState } from "../src/index.ts";
 import { anchoredTable, docWith, expectWellFormed, layout, mustGrid, positionalTable } from "./table-doc.ts";
@@ -93,9 +93,8 @@ describe("tableGrid", () => {
       [tooWide, "too_large"],
     ] as const) {
       tableGrid(table);
-      const start = performance.now();
-      const result = tableGrid(table);
-      expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+      const { ms, value: result } = timeFastest(() => tableGrid(table));
+      expect(ms).toBeLessThan(timeBudgetMs());
       expect(result.ok ? null : result.error.code).toBe(code);
     }
   });

@@ -294,8 +294,9 @@ function mapRange(range: Range, link: ChainLink, joiners: ReadonlySet<number>): 
   }
   // Text removed strictly inside the range comes back inside it when the removal is undone. Split
   // the range at the removed text, so both new edges wait for it and return past it, and what is
-  // inserted there meanwhile falls between the pieces.
-  if (link.mirror === undefined && op.type === "remove_inline" && canKeep(link) && !start.gone && !end.gone && start.blockId === op.blockId && end.blockId === op.blockId && op.offset > start.offset && op.offset + op.length < end.offset) {
+  // inserted there meanwhile falls between the pieces. This holds for a removal made by undo or
+  // redo too: undoing it brings the text back just the same (#375).
+  if (op.type === "remove_inline" && canKeep(link) && !start.gone && !end.gone && start.blockId === op.blockId && end.blockId === op.blockId && op.offset > start.offset && op.offset + op.length < end.offset) {
     const seam = op.offset + op.length;
     const before: Range = { start, end: seamPos(end, op.blockId, seam, -1), splitBy: link.id };
     const after: Range = { start: seamPos(start, op.blockId, seam, 1), end, ...(range.splitBy !== undefined ? { splitBy: range.splitBy } : {}) };

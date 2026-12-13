@@ -5,6 +5,7 @@ import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
 import { trackInput } from "./input-modality.ts";
+import { listenForCommentShortcut } from "./comment-shortcut.ts";
 import { listenForLinkShortcut } from "./link-shortcut.ts";
 import { listenForSuggestionShortcuts } from "./suggestion-shortcuts.ts";
 import { listenForMenuShortcut } from "./menu-shortcut.ts";
@@ -449,6 +450,7 @@ export class MolatEditor extends ElementBase {
     this.#announcements = announcements;
     this.#announce = formattingAnnouncer(controller, surface, announcements);
     listenForLinkShortcut(this, surface, controller);
+    listenForCommentShortcut(this, surface, controller);
     listenForSuggestionShortcuts(surface, controller);
     listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));

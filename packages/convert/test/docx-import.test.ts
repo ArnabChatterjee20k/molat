@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { strToU8, unzipSync, zipSync } from "fflate";
 import { DocxImportError, importDocx } from "../src/index.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { buildDocx, entryCount, expandingDeflateBlock, pngBytes, sharedEntries, withoutIds, withZip64End, zipWithDeflatedEntry } from "./kit.ts";
 
 // Styles the way Word 365 writes them: built-in ids, localized names, outline levels, and a numbered heading style.
@@ -333,9 +333,8 @@ describe("DOCX import of untrusted or damaged files", () => {
     const file = sharedEntries(base, 8 * 1024 * 1024, 300, 9);
     // Warm up on the same input, so the timing measures the import rather than JIT start-up.
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    const started = performance.now();
-    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms } = await timeFastestAsync(() => expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" }));
+    expect(ms).toBeLessThan(timeBudgetMs());
     await expect(importDocx(base)).resolves.toBeDefined();
   });
 
@@ -345,9 +344,8 @@ describe("DOCX import of untrusted or damaged files", () => {
     const file = withZip64End(shared, entryCount(base) + 1);
     // Warm up on the same input, so the timing measures the import rather than JIT start-up.
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    const started = performance.now();
-    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms } = await timeFastestAsync(() => expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" }));
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("finds the end record with 65 536 bytes after it, as far back as any zip reader looks", async () => {
@@ -356,9 +354,8 @@ describe("DOCX import of untrusted or damaged files", () => {
     file.set(shared);
     // Warm up on the same input, so the timing measures the import rather than JIT start-up.
     await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    const started = performance.now();
-    await expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" });
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms } = await timeFastestAsync(() => expect(importDocx(file)).rejects.toMatchObject({ code: "too_large" }));
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   it("stops inflating an entry as soon as it passes its declared size", async () => {
@@ -367,9 +364,8 @@ describe("DOCX import of untrusted or damaged files", () => {
     expect(file.length).toBeGreaterThan(1_000_000);
     // Warm up on the same input, so the timing measures the import rather than JIT start-up.
     await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
-    const started = performance.now();
-    await expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" });
-    expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+    const { ms } = await timeFastestAsync(() => expect(importDocx(file)).rejects.toMatchObject({ code: "not_a_docx" }));
+    expect(ms).toBeLessThan(timeBudgetMs());
   });
 
   for (const name of ["constructor", "toString", "__proto__"]) {

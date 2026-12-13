@@ -6,6 +6,8 @@ import "@ui-sdk/web/tooltip";
 import { canChoose, choose, containerChoices, isCurrent, textBlockChoices } from "./block-choices.ts";
 import { define, EditorElement, uniqueId, setMarkup } from "./editor-element.ts";
 import {
+  commentButtonHtml,
+  commentHint,
   connectControls,
   connectTooltip,
   escapeHtml,
@@ -41,6 +43,7 @@ const containerIcons: Record<string, string> = {
 export const toolbarHints: Record<string, Hint> = {
   ...markHints,
   link: linkHint,
+  comment: commentHint,
   undo: { label: "Undo", shortcut: "mod+z" },
   // The tooltip shows the first; aria-keyshortcuts lists both.
   redo: { label: "Redo", shortcut: "mod+shift+z mod+y" },
@@ -107,6 +110,7 @@ export class MolatToolbar extends EditorElement {
         ${containerToggles}
         <ui-toolbar-separator></ui-toolbar-separator>
         ${linkButtonHtml(tooltipId)}
+        ${commentButtonHtml(tooltipId)}
         <molat-table-picker></molat-table-picker>
         <ui-toolbar-separator></ui-toolbar-separator>
         ${withTooltip(

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest, timeFastestAsync } from "../../../test-support/time-budget.ts";
 
 describe("timeBudgetMs", () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -22,5 +22,39 @@ describe("timeBudgetMs", () => {
     vi.stubEnv("CI", "");
     vi.stubEnv("MOLAT_TIME_BUDGET_MS", value);
     expect(timeBudgetMs()).toBe(2000);
+  });
+});
+
+describe("timeFastest", () => {
+  it("runs three times by default and returns the last result with the fastest time", () => {
+    const delays = [100, 1, 80];
+    let calls = 0;
+    const { ms, value } = timeFastest(() => {
+      const until = performance.now() + delays[calls]!;
+      while (performance.now() < until) continue;
+      return calls++;
+    });
+    expect(calls).toBe(3);
+    expect(value).toBe(2);
+    expect(ms).toBeGreaterThanOrEqual(1);
+    expect(ms).toBeLessThan(60);
+  });
+
+  it("takes the number of runs", () => {
+    let calls = 0;
+    timeFastest(() => calls++, 5);
+    expect(calls).toBe(5);
+  });
+
+  it("times asynchronous work the same way", async () => {
+    const delays = [100, 1, 80];
+    let calls = 0;
+    const { ms, value } = await timeFastestAsync(async () => {
+      await new Promise((resolve) => setTimeout(resolve, delays[calls]));
+      return calls++;
+    });
+    expect(calls).toBe(3);
+    expect(value).toBe(2);
+    expect(ms).toBeLessThan(60);
   });
 });

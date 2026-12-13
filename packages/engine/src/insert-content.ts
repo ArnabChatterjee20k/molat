@@ -6,7 +6,7 @@ import { contentLength, sliceContent } from "./inline.ts";
 import { isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
 import type { Block, BlockId, Inline, Point } from "./model.ts";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK } from "./review.ts";
+import { isReviewMark } from "./review.ts";
 import type { BlockSpec } from "./schema.ts";
 import { caret } from "./selection.ts";
 import { isIdTaken } from "./state.ts";
@@ -87,10 +87,6 @@ function freshId(d: Draft, used: Set<BlockId>): BlockId {
   const id = createBlockId((candidate) => used.has(candidate) || isIdTaken(d, candidate));
   used.add(id);
   return id;
-}
-
-function isReviewMark(type: string): boolean {
-  return type === COMMENT_MARK || type === INSERTION_MARK || type === DELETION_MARK;
 }
 
 /**

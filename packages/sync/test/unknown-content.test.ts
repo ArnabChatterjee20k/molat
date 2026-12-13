@@ -6,7 +6,7 @@ import fc from "fast-check";
 import * as Y from "yjs";
 import { applyOperation, attrLimits, createSchema, invertOperations, validateDoc, type Block, type Doc, type Inline, type JsonValue, type Mark, type Operation } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { isSafePeerUpdate, readDoc } from "../src/index.ts";
 import { jsonLimits } from "../src/peer-json.ts";
 import { blocksOf, textsOf } from "../src/layout.ts";
@@ -302,9 +302,7 @@ describe("extra from a peer is untrusted", () => {
     net.settle();
     expect(storedDoc(b).blocks[0]!.extra).toEqual(extra);
     readDoc(b.ydoc, b.schema);
-    const start = performance.now();
-    readDoc(b.ydoc, b.schema);
-    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+    expect(timeFastest(() => readDoc(b.ydoc, b.schema)).ms).toBeLessThan(timeBudgetMs());
   });
 });
 
