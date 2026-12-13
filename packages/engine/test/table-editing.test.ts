@@ -68,17 +68,41 @@ describe("joins stop at cell boundaries", () => {
   });
 
   it("Backspace in an empty paragraph after a table removes it and goes to the last cell; with text it does nothing", () => {
-    const state = run(stateOf(grid("above", ""), caretAt(at("below", 0))), "deleteBackward");
+    const doc = grid("above", "");
+    const followed: Doc = { blocks: [...doc.blocks, { id: "end", type: "paragraph", content: [{ text: "end" }] }] };
+    const state = run(stateOf(followed, caretAt(at("below", 0))), "deleteBackward");
     expect(findBlock(state.doc, "below")).toBeUndefined();
     expect(head(state)).toEqual(at("pgh", 2));
     expect(refused(stateOf(grid(), caretAt(at("below", 0))), "deleteBackward")).toBe("command_not_applicable");
   });
 
+  it("Backspace in the empty last paragraph after a table keeps it, so there is still a way out, and goes to the last cell", () => {
+    const state = run(stateOf(grid("above", ""), caretAt(at("below", 0))), "deleteBackward");
+    expect(state.doc.blocks.map((b) => b.id)).toEqual(["above", "t", "below"]);
+    expect(head(state)).toEqual(at("pgh", 2));
+  });
+
   it("Delete in an empty paragraph before a table removes it and goes to the first cell; with text it does nothing", () => {
-    const state = run(stateOf(grid("", "below"), caretAt(at("above", 0))), "deleteForward");
+    const doc = grid("", "below");
+    const preceded: Doc = { blocks: [{ id: "start", type: "paragraph", content: [{ text: "start" }] }, ...doc.blocks] };
+    const state = run(stateOf(preceded, caretAt(at("above", 0))), "deleteForward");
     expect(findBlock(state.doc, "above")).toBeUndefined();
     expect(head(state)).toEqual(at("pab", 0));
     expect(refused(stateOf(grid(), caretAt(at("above", 5))), "deleteForward")).toBe("command_not_applicable");
+  });
+
+  it("Delete in the empty first paragraph before a table keeps it and goes to the first cell", () => {
+    const state = run(stateOf(grid("", "below"), caretAt(at("above", 0))), "deleteForward");
+    expect(state.doc.blocks.map((b) => b.id)).toEqual(["above", "t", "below"]);
+    expect(head(state)).toEqual(at("pab", 0));
+  });
+
+  it("keeps the empty paragraph after a table that ends a blockquote", () => {
+    const doc = grid("above", "");
+    const quoted: Doc = { blocks: [doc.blocks[0]!, { id: "q", type: "blockquote", children: [doc.blocks[1]!, doc.blocks[2]!] }] };
+    const state = run(stateOf(quoted, caretAt(at("below", 0))), "deleteBackward");
+    expect(findBlock(state.doc, "q")!.children!.map((b) => b.id)).toEqual(["t", "below"]);
+    expect(head(state)).toEqual(at("pgh", 2));
   });
 
   it("Delete at the end of a caption doesn't remove a column", () => {
@@ -125,6 +149,11 @@ describe("range deletes across cells clear content and keep cells", () => {
 });
 
 describe("other text commands keep the table", () => {
+  it("select all with a range across cells selects the document", () => {
+    const state = run(stateOf(grid(), { kind: "text", anchor: at("pab", 0), head: at("pgh", 2) }), "selectAll");
+    expect(state.selection).toEqual({ kind: "text", anchor: at("above", 0), head: at("below", 5) });
+  });
+
   it("select all in a cell selects the cell, then the document", () => {
     const once = run(stateOf(grid(), caretAt(at("pcd", 1))), "selectAll");
     expect(once.selection).toEqual({ kind: "text", anchor: at("pcd", 0), head: at("pcd", 2) });

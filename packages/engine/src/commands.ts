@@ -351,7 +351,9 @@ function clearRegion(d: Draft, id: BlockId): void {
 
 /**
  * When a join would cross a cell's edge: an empty block that can go is removed and the caret
- * moves to `target` (the other side); otherwise nothing happens.
+ * moves to `target` (the other side); otherwise nothing happens. An empty block that is the only
+ * way out of a table (right after a table that ends its container, or right before one that starts
+ * it) stays, and only the caret moves.
  */
 function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   const own = block(d, id);
@@ -359,6 +361,13 @@ function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
   const parent = place.parentId === null ? null : block(d, place.parentId);
   const isOnlyInCell = parent !== null && isTableCellType(parent.type) && parent.children!.length === 1;
   if (!target || contentLength(own.content ?? []) > 0 || isTextRegion(own.type) || isOnlyInCell) return notApplicable("The caret is at the edge of a table cell.");
+  const siblings = siblingsOf(view(d), place.parentId);
+  const isLastAfterTable = place.index === siblings.length - 1 && siblings[place.index - 1]?.type === "table";
+  const isFirstBeforeTable = place.index === 0 && siblings[1]?.type === "table";
+  if (isLastAfterTable || isFirstBeforeTable) {
+    setCaret(d, target);
+    return;
+  }
   step(d, { type: "remove_block", blockId: id });
   removeEmptyAncestors(d, place.parentId);
   setCaret(d, target);
@@ -879,7 +888,8 @@ function selectAllCommand(d: Draft): void {
   const selection = d.selection;
   const headId = selection?.kind === "text" ? selection.head.blockId : null;
   const region = headId === null ? null : regionOf(d, headId);
-  if (region !== null && selection?.kind === "text") {
+  // Only a selection within one cell or caption grows to that cell first; a range across cells selects the document.
+  if (region !== null && selection?.kind === "text" && regionOf(d, selection.anchor.blockId) === region) {
     const first = firstTextIn(block(d, region));
     const last = lastTextIn(block(d, region));
     if (first && last) {

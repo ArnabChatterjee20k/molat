@@ -192,6 +192,39 @@ describe("insert columns", () => {
   });
 });
 
+describe("header cells in new rows and columns", () => {
+  /** Cell types of a table as rows of "h" (table_header) and "d" (table_cell). */
+  const kinds = (state: EditorState) => {
+    const grid = mustGrid(findBlock(state.doc, "t")!);
+    return grid.rows.map((_, r) => grid.cells.filter((cell) => cell.row === r).map((cell) => (cell.block.type === "table_header" ? "h" : "d")).join(""));
+  };
+  /** A table read from HTML or Markdown: header cells, no column blocks and no header flags. */
+  const imported = (rows: string[][], headers: string[]): Block => {
+    const table = positionalTable(rows);
+    const header = new Set(headers);
+    return { ...table, children: table.children!.map((row) => ({ ...row, children: row.children!.map((cell) => (header.has(cell.id) ? { ...cell, type: "table_header" } : cell)) })) };
+  };
+
+  it("a new column has a header cell in a header row, as an imported table has", () => {
+    const state = run(stateAt(docWith(imported([["a", "b"], ["c", "d"]], ["a", "b"])), "pb"), "insertColumnAfter");
+    expect(kinds(state)).toEqual(["hhh", "ddd"]);
+  });
+
+  it("a new row has a header cell in a header column, and is plain below a header row", () => {
+    const column = run(stateAt(docWith(imported([["a", "b"], ["c", "d"]], ["a", "c"])), "pc"), "insertRowAfter");
+    expect(kinds(column)).toEqual(["hd", "hd", "hd"]);
+    const row = run(stateAt(docWith(imported([["a", "b"], ["c", "d"]], ["a", "b"])), "pa"), "insertRowAfter");
+    expect(kinds(row)).toEqual(["hh", "dd", "dd"]);
+  });
+
+  it("follows header flags on rows and columns", () => {
+    const table = anchoredTable([["a", "b"], ["c", "d"]]);
+    const flagged: Block = { ...table, children: table.children!.map((child) => (child.id === "c0" ? { ...child, attrs: { header: true } } : child)) };
+    const state = run(stateAt(docWith(flagged), "pd"), "insertRowAfter");
+    expect(kinds(state)).toEqual(["dd", "dd", "hd"]);
+  });
+});
+
 describe("delete rows", () => {
   it("removes the caret's row and puts the caret in the row now in its place", () => {
     const state = run(stateAt(docWith(anchoredTable([["a", "b"], ["c", "d"], ["e", "f"]])), "pd"), "deleteRow");
@@ -243,6 +276,18 @@ describe("table commands", () => {
     expectWellFormed(table);
     expect(mustGrid(table).columns.map((column) => column.id).slice(0, 2)).toEqual(["tc0", "tc1"]);
     expect(layout(state.doc)).toEqual(["a b .", "a c ."]);
+  });
+
+  it("name columns deterministically when the derived id is taken, so two replicas anchoring at once agree", () => {
+    const base = docWith(positionalTable([["a", "b"]]));
+    const doc: Doc = { blocks: [{ id: "tc0", type: "paragraph", content: [] }, { id: "tc1.1", type: "paragraph", content: [] }, ...base.blocks] };
+    const columns = (actor: Actor) => {
+      const result = runCommand(stateAt(doc, "pb"), "insertRowAfter", undefined, actor);
+      if (!result.ok) throw new Error(result.error.message);
+      return mustGrid(findBlock(result.value.state.doc, "t")!).columns.map((column) => column.id);
+    };
+    expect(columns(user)).toEqual(["tc0.1", "tc1"]);
+    expect(columns({ kind: "user", id: "u2" })).toEqual(["tc0.1", "tc1"]);
   });
 
   it("act on cellId when given, and refuse outside a table", () => {
