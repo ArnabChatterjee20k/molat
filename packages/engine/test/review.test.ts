@@ -285,6 +285,17 @@ describe("bounded work on many review marks", () => {
     expect(errorOf(state, "removeComment", { thread: "t1" }).code).toBe("too_complex");
   });
 
+  it("refuses one suggestion made of 300,000 separate spans with too_complex, never a stack overflow", () => {
+    const content: Inline[] = [];
+    for (let i = 0; i < 300_000; i++) content.push(t("a", ins("s1")), t("b"));
+    const state = stateOf([p("b1", ...content)]);
+    for (const name of ["acceptSuggestion", "rejectSuggestion"] as const) {
+      const { value, ms } = timed(() => runCommand(state, name, { suggestion: "s1" }, user));
+      expect(value.ok ? "ok" : value.error.code).toBe("too_complex");
+      expect(ms).toBeLessThan(timeBudgetMs());
+    }
+  });
+
   it("accepts the most one command allows within the time budget", () => {
     const { state, ids } = crowded(250);
     const { value, ms } = timed(() => runCommand(state, "acceptSuggestions", { suggestions: ids }, user));
