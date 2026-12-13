@@ -513,8 +513,9 @@ class View implements EditorView, InputHost {
     if (this.#ownKeys.has(name)) return false;
     const isTab = name === "Tab" || name === "Shift-Tab";
     const isSelectAll = name === normalizeKeyName("Mod-a", this.#isApple);
-    // Escape belongs to an open popup (the text box then has aria-controls) before it selects the cell.
-    const isEscape = name === "Escape" && !event.defaultPrevented && !this.root.hasAttribute("aria-controls");
+    // Escape belongs to an open popup before it selects the cell. The popup's owner (the text box, or the element holding it, as <molat-editor> does for the slash menu) has aria-controls, and aria-expanded="false" when closed.
+    const popupOwner = this.root.closest("[aria-controls]");
+    const isEscape = name === "Escape" && !event.defaultPrevented && (popupOwner === null || popupOwner.getAttribute("aria-expanded") === "false");
     const arrow = ARROWS[name.replace(/^Shift-/, "")];
     if (!isTab && !arrow && !isSelectAll && !isEscape) return false;
     this.readDOMSelection();
