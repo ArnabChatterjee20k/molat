@@ -1,5 +1,6 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
+import { readPastedHtml } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
 import { startShowing, stopShowing } from "./shown-views.ts";
 import { createAnnouncementRegion, formattingAnnouncer } from "./format-announcements.ts";
@@ -436,7 +437,9 @@ export class MolatEditor extends ElementBase {
     this.replaceChildren(surface, notice, announcements);
     this.#mountedIn = this.ownerDocument;
     const schema = this.#readingSchema(controller);
-    const options = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
+    const withSchema = schema && !this.#viewOptions.schema ? { ...this.#viewOptions, schema: schema.spec } : this.#viewOptions;
+    // Pasted HTML is read for the document's schema (the default one when it isn't known), unless the host brings its own reader.
+    const options: ViewOptions = withSchema.readPastedHtml ? withSchema : { ...withSchema, readPastedHtml: (html) => readPastedHtml(html, withSchema.schema) };
     this.#viewSchema = schema;
     this.#view = mountView(surface, controller, options);
     // Menus given this controller measure and focus through this view, whoever made the controller.

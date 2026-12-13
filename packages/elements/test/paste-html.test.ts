@@ -3,6 +3,7 @@ import { createEditor, isTextRun } from "@molat/engine";
 import type { Block, Doc, Editor, Mark } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
+import { toHTML } from "@molat/format";
 import { MolatEditor } from "../src/editor.ts";
 import { readPastedHtml } from "../src/paste-html.ts";
 
@@ -120,6 +121,25 @@ describe("pasting HTML into <molat-editor>", () => {
     });
     paste(element, { "text/html": "<p>x</p>", "text/plain": "t" });
     expect(controller.doc.blocks.map(textOf)).toEqual(["abt"]);
+  });
+});
+
+describe("pasting Molat HTML with names the schema doesn't know", () => {
+  it("pastes the known content: unknown blocks as text, unknown marks, atoms, attrs and extra removed", () => {
+    const written: Doc = {
+      blocks: [
+        { id: "a1", type: "aside", attrs: { tone: "info" }, extra: { rev: 2 }, content: [{ text: "note " }, { type: "spark", attrs: { label: "S" } }, { text: "glow", marks: [{ type: "glow", extra: { k: "v" } }, { type: "bold", extra: { since: 3 } }] }] },
+        { id: "h1", type: "heading", attrs: { level: 2, tone: "loud" }, extra: { pinned: true }, content: [{ text: "T" }] },
+      ],
+    };
+    const { element, controller } = mount();
+    paste(element, { "text/html": toHTML(written), "text/plain": "plain" });
+    const blocks = controller.doc.blocks;
+    expect(blocks.map((block) => block.type)).toEqual(["paragraph", "heading"]);
+    expect(textOf(blocks[0]!)).toBe("abnote glow");
+    expect(blocks[1]!.attrs).toEqual({ level: 2 });
+    expect(JSON.stringify(controller.doc)).not.toMatch(/aside|spark|glow|extra|pinned|tone/);
+    expect(marksIn(blocks).map((mark) => mark.type)).toEqual(["bold"]);
   });
 });
 
