@@ -71,3 +71,11 @@ export function focusText(controller: EditorController): void {
   if (view) view.focus();
   else controller.focus();
 }
+
+/** Whether the text box answering for the controller has focus. True when nothing can tell (no view). */
+export function textHasFocus(controller: EditorController): boolean {
+  const view = viewOf(controller);
+  if (!view) return true;
+  const active = view.dom.ownerDocument.activeElement;
+  return active !== null && view.dom.contains(active);
+}
