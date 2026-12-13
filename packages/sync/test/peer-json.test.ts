@@ -889,6 +889,7 @@ describe("the writer stores attrs the way its peers read them", () => {
       { numRuns: propertyRuns() },
     );
   });
+});
 
 describe("isSafePeerUpdate and pending structs", () => {
   function threeEdits(): Uint8Array[] {
