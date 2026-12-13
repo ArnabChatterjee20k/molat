@@ -188,6 +188,10 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
   const git = (cwd: string, args: readonly string[], environment?: Record<string, string>, input?: Uint8Array): Promise<Buffer> =>
     runGit(args, { cwd, gitPath, timeoutMs: limits.gitTimeoutMs, maxOutputBytes: maxGitOutputBytes, ...(environment ? { environment } : {}), ...(input ? { input } : {}) });
 
+  // `check-ignore` refuses --literal-pathspecs. A document path never starts with ":" (ids can't hold a colon), so it can't be read as pathspec magic.
+  const checkIgnore = (cwd: string, path: string): Promise<Buffer> =>
+    runGit(["check-ignore", "--quiet", "--", path], { cwd, gitPath, timeoutMs: limits.gitTimeoutMs, maxOutputBytes: maxGitOutputBytes, allowsPathspecMagic: true });
+
   /** The file's bytes, or null when it doesn't exist. Refuses links, other kinds of file and files over the cap. */
   async function readFileCapped(location: DocumentLocation): Promise<Buffer | null> {
     let handle: FileHandle;
@@ -344,7 +348,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
   /** Refuses a path that .gitignore ignores, as `git add` would. A tracked file is never ignored. */
   async function assertNotIgnored(root: string, location: DocumentLocation): Promise<void> {
     try {
-      await git(root, ["check-ignore", "--quiet", "--", location.relative]);
+      await checkIgnore(root, location.relative);
     } catch (error) {
       if (error instanceof GitFailure && error.reason === "exit" && error.exitCode === 1) return;
       throw error;

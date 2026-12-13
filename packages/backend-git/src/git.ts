@@ -51,6 +51,8 @@ export interface GitRunOptions {
   readonly maxOutputBytes: number;
   readonly timeoutMs: number;
   readonly gitPath: string;
+  /** For `check-ignore`, which takes paths and refuses the literal-pathspecs setting. Only for a path that can't start with `:`. */
+  readonly allowsPathspecMagic?: boolean;
   /** Bytes written to the command's standard input. */
   readonly input?: Uint8Array;
 }
@@ -59,7 +61,7 @@ export interface GitRunOptions {
 export function runGit(args: readonly string[], options: GitRunOptions): Promise<Buffer> {
   const command = args[0] ?? "";
   const fullArgs = [
-    "--literal-pathspecs",
+    ...(options.allowsPathspecMagic === true ? [] : ["--literal-pathspecs"]),
     "-c", `core.hooksPath=${devNull}`,
     "-c", "commit.gpgsign=false",
     "-c", "core.quotepath=off",
