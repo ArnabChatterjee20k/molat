@@ -292,8 +292,8 @@ describe("bounded work on many review marks", () => {
     return stateOf([{ ...p("b1"), content }]); // no spread: 150,000 arguments would overflow the test itself
   }
 
-  // Not timed: it guards against a stack overflow, and a time limit on a slow runner would only make it flaky.
-  it("refuses one suggestion made of 150,000 separate spans with too_complex, never a stack overflow", () => {
+  // Not timed. One block holding this many spans is refused by the work check before any span array is built, so this tests the refusal; the accepted case below guards the stack.
+  it("refuses one suggestion made of 150,000 separate spans in one paragraph with too_complex", () => {
     const state = fragmented(150_000);
     for (const name of ["acceptSuggestion", "rejectSuggestion"] as const) {
       const result = runCommand(state, name, { suggestion: "s1" }, user);
@@ -308,6 +308,20 @@ describe("bounded work on many review marks", () => {
       expect(value.ok ? "ok" : value.error.code).toBe("too_complex");
       expect(ms).toBeLessThan(timeBudgetMs());
     }
+  });
+
+  // Not timed: it guards against a stack overflow, and a time limit on a slow runner would only make it flaky.
+  // One-character paragraphs keep the work estimate (ops x block length) under the limit, so the command runs and collects 150,000 spans of one id.
+  it("accepts and rejects one suggestion spread over 150,000 short paragraphs, never a stack overflow", () => {
+    const blocks: Block[] = [];
+    for (let i = 0; i < 150_000; i++) blocks.push(p(`b${i}`, t("a", ins("s1"))));
+    const state = stateOf(blocks);
+    const accepted = runCommand(state, "acceptSuggestion", { suggestion: "s1" }, user);
+    expect(accepted.ok).toBe(true);
+    if (accepted.ok) expect(findSuggestions(accepted.value.state.doc)).toHaveLength(0);
+    const rejected = runCommand(state, "rejectSuggestion", { suggestion: "s1" }, user);
+    expect(rejected.ok).toBe(true);
+    if (rejected.ok) expect(findSuggestions(rejected.value.state.doc)).toHaveLength(0);
   });
 
   it("accepts the most one command allows within the time budget", () => {
