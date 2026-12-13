@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
-import { createEditor, defaultSchemaSpec, findBlock, type Block, type Editor, type Operation } from "@molat/engine";
+import { createEditor, defaultSchemaSpec, findBlock, type Attrs, type Block, type Editor, type Operation } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 
@@ -105,6 +105,31 @@ describe("one peer's updates delivered out of order", () => {
     expect(receiver.editor.doc).toEqual(peer.editor.doc);
   });
 
+  it("moves an item into a task list when the item's later attrs change arrived first", () => {
+    const peer = createPeer([
+      { id: "b", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("p", "moving")] }, { id: "j", type: "list_item", children: [paragraph("q", "stays")] }] },
+      { id: "t", type: "task_list", children: [{ id: "k", type: "task_item", attrs: { checked: false }, children: [paragraph("r", "task")] }] },
+    ]);
+    const synced = peer.updates.length;
+    const receiver = createReceiver(peer, synced);
+
+    peer.apply([
+      { type: "move_block", blockId: "i", parentId: "t", index: 1, from: { parentId: "b", index: 0 } },
+      { type: "set_block", blockId: "i", blockType: "task_item", attrs: { checked: false }, previous: { blockType: "list_item" } },
+    ]);
+    peer.apply([{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text: "now " }] }]);
+    peer.apply([{ type: "set_block", blockId: "i", blockType: "task_item", attrs: { checked: true }, previous: { blockType: "task_item", attrs: { checked: false } } }]);
+    const [move, typing, tick] = peer.updates.slice(synced);
+
+    Y.applyUpdate(receiver.ydoc, tick!);
+    Y.applyUpdate(receiver.ydoc, move!);
+    expect(receiver.refused).toEqual([]);
+    Y.applyUpdate(receiver.ydoc, typing!);
+    expect(receiver.refused).toEqual([]);
+    expect(receiver.editor.doc).toEqual(readDoc(receiver.ydoc, schema));
+    expect(receiver.editor.doc).toEqual(peer.editor.doc);
+  });
+
   /** One step of the peer, as one transaction: one update. */
   type Step =
     | { readonly kind: "retype"; readonly list: "l" | "m" }
@@ -124,7 +149,7 @@ describe("one peer's updates delivered out of order", () => {
     const listBlock = findBlock(peer.editor.doc, list)!;
     const item = listBlock.children![0]!;
     const previousOf = (block: Block) => ({ blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}) });
-    const itemAttrs = (type: string, flip: boolean) => (type === "task_item" ? { checked: flip ? item.attrs?.checked !== true : false } : {});
+    const itemAttrs = (type: string, flip: boolean): Attrs => (type === "task_item" ? { checked: flip ? item.attrs?.checked !== true : false } : {});
     switch (kind) {
       case "retype": {
         // bullet_list → ordered_list (the item stays) → task_list (the item too) → bullet_list.
