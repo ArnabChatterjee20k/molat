@@ -171,6 +171,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (text instanceof Y.Text) register(key, text, SegmentedText.from(text.toDelta() as DeltaOp[]));
   }
   const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id);
+  /** A placer over the stored state as it is now (make a new one after any change to it). */
+  const placerOfStored = (): Placer =>
+    createPlacer(positionOf, (parent) => storedChildren.get(parent) ?? []);
   // The tree as the editor's Doc has it: placement and sorted siblings of every shown block.
   const shownParent = new Map<BlockId, BlockId | null>();
   const shownSibling = new Map<BlockId, Sibling>();
@@ -480,7 +483,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // ---- Initial state ------------------------------------------------------------------------
 
   for (const id of entries.keys()) readStored(id);
-  const initialPlacer = createPlacer(positionOf);
+  const initialPlacer = placerOfStored();
   for (const key of sharedTexts.keys()) resortText(key, placedParentIn(initialPlacer));
   for (const id of positions.keys()) {
     const placement = initialPlacer.placementOf(id);
@@ -676,7 +679,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // removed (see keptHidden); revealBelow shows them here if placement now does.
     const leftovers = [...(storedChildren.get(block.id) ?? [])].filter((stored) => !shownParent.has(stored) && !keptHidden.has(stored));
     if (leftovers.length === 0) return;
-    const placer = createPlacer(positionOf);
+    const placer = placerOfStored();
     for (const stored of leftovers.filter((leftover) => placer.placementOf(leftover).isShown)) dropHidden(stored);
   };
 
@@ -931,7 +934,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    */
   const settleCycleAround = (id: BlockId): void => {
     if (hoisted.size === 0) return;
-    const cycle = createPlacer(positionOf).cycleOf(id);
+    const cycle = placerOfStored().cycleOf(id);
     if (cycle === undefined || !cycle.includes(id)) return;
     for (const top of cycle) {
       if (top === id || !hoisted.has(top)) continue;
@@ -977,7 +980,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ops: Operation[] = [];
     if (moved.length === 0) return;
     // Stored positions do not change here, so one placer serves the whole pass.
-    const placer = createPlacer(positionOf);
+    const placer = placerOfStored();
     // A hidden block has no sort key from its text yet (only shown blocks get one), so derive them for the
     // texts of the blocks about to show, with this pass's placer, before any is placed by its key.
     const toShow = new Set<string>();
@@ -1193,7 +1196,18 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
     const previousPlaces = new Map<BlockId, TextPlace | undefined>();
     for (const id of [...structural, ...retyped, ...touched]) previousPlaces.set(id, places.get(id));
+    // A block that leaves or joins a parent (shown or not) can leave it without shown children, or give it one (see createPlacer).
+    const affectedParents = new Set<BlockId>();
+    for (const id of previousPlaces.keys()) {
+      const parent = positions.get(id)?.parent;
+      if (parent !== undefined && parent !== null) affectedParents.add(parent);
+    }
     for (const id of previousPlaces.keys()) if (positions.has(id) || entries.has(id)) readStored(id);
+    // A new child, even one that is hidden, can keep a parent from being left without shown children, or the reverse.
+    for (const id of previousPlaces.keys()) {
+      const parent = positions.get(id)?.parent;
+      if (parent !== undefined && parent !== null) affectedParents.add(parent);
+    }
 
     // 3. A shown text block whose text is now somewhere else (its entry names another boundary,
     // or its boundary appeared or went) leaves and comes back as a new block. The others whose
@@ -1226,8 +1240,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // Stored positions and the shown tree do not change in this loop, so levels are worked out
     // once per block from its parent's (see createPlacer).
     const next = new Map<BlockId, Placement>();
-    const queue = [...structural, ...hoisted];
-    const placer = createPlacer(positionOf);
+    const queue = [...structural, ...hoisted, ...affectedParents];
+    const placer = placerOfStored();
     // A cycle's members are queued once, not once for every block below the cycle.
     const queuedCycles = new Set<readonly BlockId[]>();
     const shownLevels = new Map<BlockId, number>();
@@ -1254,6 +1268,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (cycle !== undefined && !queuedCycles.has(cycle)) {
         queuedCycles.add(cycle);
         for (const member of cycle) if (!next.has(member)) queue.push(member);
+      }
+      // A block that appears, disappears or moves can leave its parents without shown children,
+      // or give them one (they are shown only while one of their children is).
+      if (shownParent.has(id) !== placement.isShown || (placement.isShown && shownParent.get(id) !== placement.parent)) {
+        for (const parent of [positions.get(id)?.parent, shownParent.get(id)]) if (parent !== undefined && parent !== null && !next.has(parent)) queue.push(parent);
       }
       // A block that appears, disappears or changes level moves its stored children's level too,
       // which can take them past MAX_BLOCK_DEPTH or back.
