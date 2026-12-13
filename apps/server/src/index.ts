@@ -6,3 +6,4 @@ export { createMcpRoute, type McpEdit, type McpOptions, type McpRoute, type McpR
 export { closeCode, messageType, Room, type Peer, type RoomOptions } from "./room.ts";
 export { createCollabServer, documentIdPattern, subprotocol, type CollabServer, type CollabServerOptions, type ConnectionFilter } from "./server.ts";
 export { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
+export { createAssetRoute, createMemoryAssetStorage, createS3AssetStorage, defaultMaxAssetBytes, type AssetOptions, type AssetRoute, type AssetStorage } from "./assets.ts";

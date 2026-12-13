@@ -68,6 +68,8 @@ services:
       MOLAT_IMAGES: ${MOLAT_IMAGES:-on}
       # POST /mcp/<documentId> lets agents read and edit a document; "off" removes the route.
       MOLAT_MCP: ${MOLAT_MCP:-on}
+      # POST /assets/<documentId> stores images uploaded by editors; "off" removes the routes.
+      MOLAT_ASSETS: ${MOLAT_ASSETS:-on}
       MOLAT_DATABASE_URL: postgres://molat:${MOLAT_POSTGRES_PASSWORD:-molat}@postgres:5432/molat
       MOLAT_S3_ENDPOINT: http://minio:9000
       MOLAT_S3_BUCKET: ${MOLAT_S3_BUCKET:-molat}

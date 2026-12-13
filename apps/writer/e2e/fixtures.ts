@@ -10,9 +10,9 @@ export const test = base.extend<InputModeOption>({
 });
 export { expect };
 
-/** Opens Molat Writer on the demo model (no key), with its title and a notes paragraph. */
-export async function openWriter(page: Page, inputMode: InputModeOption["inputMode"]): Promise<void> {
-  await page.goto(`/?input=${inputMode}`);
+/** Opens Molat Writer on the demo model (no key), with its title and a notes paragraph. `extraQuery` adds page options such as `&stubDelay=800`. */
+export async function openWriter(page: Page, inputMode: InputModeOption["inputMode"], extraQuery = ""): Promise<void> {
+  await page.goto(`/?input=${inputMode}${extraQuery}`);
   await page.waitForFunction(() => !!window.molatWriter);
 }
 

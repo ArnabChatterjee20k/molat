@@ -32,7 +32,8 @@ export interface ReadOptions {
   /**
    * Keep `comment`, `insertion` and `deletion` marks. Default false: readers drop them and keep the
    * text, so input from anyone (paste, upload, REST, agents) never brings anchors or forged authors.
-   * A deletion's text stays as plain text, so nothing is lost. Pass true only for input that came
+   * A deletion's text stays as plain text, so nothing is lost. This covers Molat Markdown's
+   * `{++ ++}`, `{-- --}` and `{== ==}` spans too (SPEC.md §9). Pass true only for input that came
    * from our own writer (a round trip); even then, a mark whose thread id, suggestion id or author
    * doesn't pass the engine's checks is dropped.
    */

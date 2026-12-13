@@ -355,13 +355,61 @@ underline and strike. `toMarkdown(doc, options)` takes:
 |---|---|---|
 | `suggestions` | `"original"` (default) | pending suggestions are not part of the document: insertions are left out, deletions stay as plain text |
 | | `"accepted"` | as if every suggestion were accepted: insertions are plain text, deletions are left out |
-| | `"markup"` | both texts stay, with their marks, ids and authors (`<span data-mark="insertion" data-attrs='…'>`, §4) |
+| | `"markup"` | both texts stay, with their marks, ids and authors, as `{++…++}` and `{--…--}` spans (below) |
 | `commentAnchors` | `false` (default) | the commented text is written plain |
-| | `true` | anchors are written with their thread id (`<span data-mark="comment" data-attrs='{"thread":"t1"}'>`) |
+| | `true` | anchors are written with their thread id, as `{==…==}` spans (below) |
 
 Defaults depend on `ids`. Without it (plain export), `suggestions` is `"original"` and `commentAnchors`
 is `false`. With `ids: true` (Molat Markdown, the agent format), `suggestions` is `"markup"` and
 `commentAnchors` is `true`, so a document with suggestions or comments reads back exactly from
 `toMarkdown(doc, { ids: true })` with `fromMarkdown(text, schema, { keepReviewMarks: true })`. Options
 passed explicitly win over these defaults.
-A CriticMarkup-style syntax (`{++ ++}`, `{-- --}`) for these marks is not defined yet.
+
+**Syntax in Molat Markdown.** Suggestions and comment anchors are CriticMarkup spans, each followed
+at once (no space) by a suffix `{>>…<<}` that carries the ids:
+
+```md
+a {++new++}{>>s:s1 a:user:ann<<}{--old--}{>>s:s1 a:agent:claude m:claude-1 r:run7<<} text {==anchored==}{>>t:t1<<}.
+```
+
+| span | mark | suffix |
+|---|---|---|
+| `{++text++}` | `insertion` | `s:ID a:AUTHOR` |
+| `{--text--}` | `deletion` | `s:ID a:AUTHOR` |
+| `{==text==}` | `comment` | `t:ID` |
+
+- `ID` is a suggestion or thread id: 1-64 of `A-Z a-z 0-9 _ -`.
+- `AUTHOR` is `KIND:ID` (kind `user`, `agent` or `system`; id one word of `A-Z a-z 0-9 _ . @ + -`),
+  then optionally ` m:MODEL` and ` r:RUNID` (one word each, in that order). An author with any field
+  that is not one word (a space, or anything else) is written as JSON instead, with `<`, `>` and `|`
+  as `\u003c`, `\u003e` and `\u007c`: `a:{"kind":"user","id":"Ann Lee"}`. The reader accepts both
+  forms, and the writer always picks the same one: JSON only when it must.
+- A span holds inline content (other marks, links, hard breaks, atoms); a mark spanning bold text is
+  `{++a **b** c++}{>>…<<}`. Spans of one kind nest; spans of different kinds may overlap
+  (`{++a{--b++}{>>…<<}c--}{>>…<<}` is an insertion and a deletion that share `b`). Two marks on the
+  same text are two spans, one inside the other, written in the order the writer opens them.
+- A mark that the syntax cannot hold (other attrs or `extra`, a suffix over 2048 characters) is
+  written with the HTML fallback of §4 instead; the reader reads both.
+
+**Reading.** A span is recognized when it is complete: an opener, the closer of the same kind that
+nearest follows it (a stack per kind, so nesting is exact), and a suffix that is valid for that kind
+(`t:` for `{==`, `s:` and `a:` for the other two, ids and author passing the checks above).
+Anything else is plain text: an opener with no closer, a closer with no opener, a closer without a
+suffix, a suffix with an invalid id or author, so `{++x++}` written by another tool, with no suffix,
+stays as typed. Code spans, code blocks, HTML tags, autolinks and backslash-escaped characters
+hold no spans. A span lives in one paragraph, heading or table cell: it never reaches across a blank
+line or a cell.
+Without `keepReviewMarks` the spans are read as everywhere else in this section: the braces and the
+suffix go and the text stays, so `{++new++}{>>…<<}` reads as `new` and a deletion's text stays too.
+With it, the spans become marks.
+
+The writer escapes what would be read as a span: `{>>` is always written `\{>>`. When it writes spans
+(`suggestions: "markup"` or `commentAnchors`), it also escapes a `{` that could join a neighbouring
+span: one followed by `++`, `--` or `==`, or by one or no such character at the end of its text; the
+same holds in link destinations and titles. Text reads back as written.
+
+**Limits.** The reader finds spans in one pass per paragraph: openers wait on a stack of at most 200
+per kind (more are text), and a suffix is looked for with cursors that only move forward and may not
+hold another `{>>`, so input with thousands of unmatched openers, closers or `{>>` takes linear time.
+A suffix longer than 2048 characters or reaching a line break is not a suffix. Nesting past 200 open
+review marks or tags in one paragraph is ignored beyond the limit, like HTML tags (§8).

@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import type { RateLimit } from "./connection.ts";
-import { batchUnderLimit } from "./update-batches.ts";
+import { batchUnderLimit, splitUnderLimit } from "./update-batches.ts";
 import { isKeyCheckValid, open, seal, sealKeyCheck, type StoredBytes } from "./encryption.ts";
 
 /** Bump when the stores change, and add the step to `upgrade`. */
@@ -301,9 +301,8 @@ export class LocalStore {
 
   /**
    * Merges the stored updates into as few records as fit under `maxRecordBytes` each (a stored update already
-   * over it stays as it is). With `extra` (the whole document, when a write failed), everything is merged into
-   * one record, whatever its size: that path is about making room, and splitting the whole document isn't
-   * possible yet.
+   * over it stays as it is). With `extra` (the whole document, when a write failed), everything is merged and
+   * split into records of the same limit, so only a single struct over it can be too large to send.
    * The swap is one transaction, so a crash leaves either the old records or the new ones, never neither.
    */
   async compact(extra?: Uint8Array): Promise<void> {
@@ -314,7 +313,7 @@ export class LocalStore {
     let merged: Uint8Array[];
     if (extra) {
       updates.push(extra);
-      merged = [Y.mergeUpdates(updates)];
+      merged = splitUnderLimit(Y.mergeUpdates(updates), this.maxRecordBytes);
     } else {
       merged = this.chunksUnderLimit(updates);
       if (merged.length >= records.length) return;

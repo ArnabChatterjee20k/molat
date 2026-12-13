@@ -10,7 +10,8 @@ import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/en
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readColumnsComment, readIdComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
-import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark } from "./dense.ts";
+import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
+import type { ReviewToken } from "./review-markup.ts";
 import { withLinearEdits } from "./linear-edits.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
 import { mergeData } from "./merge-data.ts";
@@ -66,9 +67,11 @@ export function markdownWorkOf(markdown: string): number {
 
 /** The inline content of one line of Markdown, without schema checks. Used to check the writer. */
 export function readInlineMarkdown(text: string): Inline[] {
-  const first = parse(text).children[0];
+  // Review markup is set aside as the reader does; nothing else is changed.
+  const { text: prepared, tags } = text.includes("{>>") ? escapeDenseMarkdown(text, false, false) : { text, tags: new Map<string, SetAside>() };
+  const first = parse(prepared).children[0];
   if (!first || first.type !== "paragraph") return [];
-  return withRunExtras(new MarkdownReader(text, new Map()).inline(first.children).content);
+  return withRunExtras(new MarkdownReader(prepared, new Map(), undefined, tags).inline(first.children).content);
 }
 
 const emptyParagraph = /^<p>\s*<\/p>\s*(<!--[\s\S]*-->)?$/i;
@@ -77,12 +80,12 @@ class MarkdownReader {
   private readonly source: string;
   private readonly definitions: ReadonlyMap<string, Definition>;
   private readonly schema: SchemaSpec | undefined;
-  /** The inline tags escapeDenseMarkdown set aside, by stand-in. */
-  private readonly tags: ReadonlyMap<string, string>;
+  /** The inline tags and review markup escapeDenseMarkdown set aside, by stand-in. */
+  private readonly tags: ReadonlyMap<string, SetAside>;
   /** The grid slots of every table in this read, pipe tables and raw HTML ones alike. */
   private readonly budget = new TableBudget();
 
-  constructor(source: string, definitions: ReadonlyMap<string, Definition>, schema?: SchemaSpec, tags: ReadonlyMap<string, string> = new Map()) {
+  constructor(source: string, definitions: ReadonlyMap<string, Definition>, schema?: SchemaSpec, tags: ReadonlyMap<string, SetAside> = new Map()) {
     this.source = source;
     this.definitions = definitions;
     this.schema = schema;
@@ -97,7 +100,7 @@ class MarkdownReader {
     let out = "";
     let from = 0;
     for (const { start, end, tag } of setAsideTagsIn(text, this.tags)) {
-      out += text.slice(from, start) + tag;
+      out += text.slice(from, start) + (typeof tag === "string" ? tag : tag.source);
       from = end;
     }
     return out + text.slice(from);
@@ -344,6 +347,30 @@ class MarkdownReader {
       images.push({ at: content.length, draft: { type: "image", attrs: { ...attrs, ...extra } } });
     };
 
+    /** Closes the nearest open tag of this name, if any. */
+    const closeTag = (name: string): void => {
+      if (!openNames.get(name)) return;
+      for (let i = tagStack.length - 1; i >= 0; i--) {
+        if (tagStack[i]!.name === name) {
+          openNames.set(name, openNames.get(name)! - 1);
+          tagStack.splice(i, 1);
+          openTagMarks = undefined;
+          break;
+        }
+      }
+    };
+
+    /** An opener or closer of review markup: it opens or closes the tag named for its pair, like an HTML tag. */
+    const reviewToken = (token: ReviewToken): void => {
+      if (atomDepth > 0) return;
+      if (!token.mark) return closeTag(token.name);
+      // Past maxDepth open tags, further opens are ignored (see html), and their closes find nothing.
+      if (tagStack.length >= maxDepth) return;
+      tagStack.push({ name: token.name, mark: token.mark });
+      openNames.set(token.name, 1);
+      openTagMarks = undefined;
+    };
+
     const html = (value: string, marks: readonly Mark[]): void => {
       const path = readIdComment(value);
       if (path) {
@@ -357,15 +384,7 @@ class MarkdownReader {
           if (tag.name === "span") atomDepth--;
           return;
         }
-        if (!openNames.get(tag.name)) return;
-        for (let i = tagStack.length - 1; i >= 0; i--) {
-          if (tagStack[i]!.name === tag.name) {
-            openNames.set(tag.name, openNames.get(tag.name)! - 1);
-            tagStack.splice(i, 1);
-            openTagMarks = undefined;
-            break;
-          }
-        }
+        closeTag(tag.name);
         return;
       }
       if (atomDepth > 0) {
@@ -407,7 +426,8 @@ class MarkdownReader {
           let from = 0;
           for (const { start, end, tag } of setAsideTagsIn(text, this.tags)) {
             pushText(text.slice(from, start), marks);
-            html(tag, marks);
+            if (typeof tag === "string") html(tag, marks);
+            else reviewToken(tag);
             from = end;
           }
           return pushText(text.slice(from), marks);

@@ -1,16 +1,50 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 
-// molat-server, for /unfurl and /image: same-origin through this proxy, as in production behind a reverse proxy.
+// molat-server, for /unfurl, /image and /assets: same-origin through this proxy, as in production behind a reverse proxy.
 const server = process.env.MOLAT_SERVER_URL ?? "http://127.0.0.1:8080";
 
+/**
+ * Writes `service-worker.js` into the build: the hand-written worker (service-worker.js in this folder) preceded by
+ * the list of every built file, so it can keep the app shell for offline use, and a build id taken from their
+ * contents, so a new build gets a new cache and the old one is deleted when the new worker activates.
+ */
+function precacheServiceWorker(): Plugin {
+  return {
+    name: "molat-precache-service-worker",
+    apply: "build",
+    // After Vite's own plugins, so the HTML pages are already in the bundle.
+    enforce: "post",
+    generateBundle(_options, bundle) {
+      const hash = createHash("sha256");
+      const files: string[] = [];
+      for (const fileName of Object.keys(bundle).sort()) {
+        const output = bundle[fileName]!;
+        if (fileName.endsWith(".map")) continue;
+        files.push(fileName);
+        hash.update(fileName).update(output.type === "chunk" ? output.code : output.source);
+      }
+      const buildId = hash.digest("hex").slice(0, 16);
+      const source = readFileSync(resolve(import.meta.dirname, "service-worker.js"), "utf8");
+      this.emitFile({
+        type: "asset",
+        fileName: "service-worker.js",
+        source: `const BUILD_ID = ${JSON.stringify(buildId)};\nconst PRECACHE = ${JSON.stringify(files)};\n${source}`,
+      });
+    },
+  };
+}
+
 export default defineConfig({
+  plugins: [precacheServiceWorker()],
   server: {
     port: 5199,
     strictPort: true,
-    proxy: { "/unfurl": server, "/image": server },
+    proxy: { "/unfurl": server, "/image": server, "/assets": server },
   },
   build: {
-    rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), editing: resolve(import.meta.dirname, "editing.html"), embeds: resolve(import.meta.dirname, "embeds.html"), suggestions: resolve(import.meta.dirname, "suggestions.html") } },
+    rollupOptions: { input: { main: resolve(import.meta.dirname, "index.html"), editing: resolve(import.meta.dirname, "editing.html"), embeds: resolve(import.meta.dirname, "embeds.html"), suggestions: resolve(import.meta.dirname, "suggestions.html"), offline: resolve(import.meta.dirname, "offline.html") } },
   },
 });

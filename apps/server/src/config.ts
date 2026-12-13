@@ -1,4 +1,5 @@
 import { defaultLimits, type Rate } from "./limits.ts";
+import { defaultMaxAssetBytes } from "./assets.ts";
 import { defaultImageLimits, type ImageLimits } from "./image.ts";
 import { defaultUnfurlLimits, type UnfurlLimits } from "./unfurl.ts";
 
@@ -35,6 +36,8 @@ export interface Config {
   unfurl: { isEnabled: boolean; limits: UnfurlLimits; cacheEntries: number; cacheBytes: number; cacheSeconds: number };
   /** GET /image. Off removes the route, so card and thumbnail images load from their own hosts. */
   images: { isEnabled: boolean; limits: ImageLimits; cacheSeconds: number };
+  /** POST /assets/<documentId> and GET /assets/<documentId>/<name>: image uploads kept in the S3 bucket. Off removes the routes. */
+  assets: { isEnabled: boolean; maxBytes: number };
   /** How many proxies in front of the server append to X-Forwarded-For; 0 uses the socket's peer. */
   trustedProxies: number;
   /** Accept the deprecated `?token=` query parameter. */
@@ -95,6 +98,10 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const unfurlSwitch = optional("MOLAT_UNFURL");
   if (unfurlSwitch !== undefined && unfurlSwitch !== "on" && unfurlSwitch !== "off") {
     problems.push(`MOLAT_UNFURL must be "on" or "off", got "${unfurlSwitch}"`);
+  }
+  const assetsSwitch = optional("MOLAT_ASSETS");
+  if (assetsSwitch !== undefined && assetsSwitch !== "on" && assetsSwitch !== "off") {
+    problems.push(`MOLAT_ASSETS must be "on" or "off", got "${assetsSwitch}"`);
   }
   const acceptQueryToken = optional("MOLAT_ACCEPT_QUERY_TOKEN");
   if (acceptQueryToken !== undefined && acceptQueryToken !== "true" && acceptQueryToken !== "false") {
@@ -199,6 +206,7 @@ export function readConfig(env: Record<string, string | undefined>): Config {
       },
       cacheSeconds: integer("MOLAT_IMAGE_CACHE_SECONDS", 86_400, 60, 30 * 86_400),
     },
+    assets: { isEnabled: assetsSwitch !== "off", maxBytes: integer("MOLAT_ASSETS_MAX_BYTES", defaultMaxAssetBytes, 1024, 64 * 1024 * 1024) },
     trustedProxies: integer("MOLAT_TRUSTED_PROXIES", 0, 0, 16),
     acceptQueryToken: acceptQueryToken !== "false",
     reauthorizeIntervalMs,
