@@ -1,15 +1,17 @@
 // The kit has teeth: for each rule, a backend that breaks only that rule fails it.
 import { describe, expect, it } from "vitest";
 import { ruleContext } from "../src/describe.ts";
+import { commentStoreRules } from "../src/comment-store-rules.ts";
 import { documentStoreRules } from "../src/document-store-rules.ts";
 import type { Flaw } from "../src/memory-backend.ts";
 import { presenceChannelRules } from "../src/presence-channel-rules.ts";
 import type { Rule } from "../src/subject.ts";
+import { suggestionDetailsStoreRules } from "../src/suggestion-details-rules.ts";
 import { ConformanceFailure } from "../src/support.ts";
 import { updateChannelRules } from "../src/update-channel-rules.ts";
 import { memorySubjects } from "./subjects.ts";
 
-type Contract = "updates" | "presence" | "documents";
+type Contract = "updates" | "presence" | "documents" | "comments" | "suggestions";
 
 /** Each flaw, the rule that must catch it, and a phrase from that rule's failure message for exactly this break. */
 const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
@@ -69,12 +71,42 @@ const caughtBy: readonly [Flaw, Contract, string, string | RegExp][] = [
   ["access-checked-on-create-only", "documents", "signed-out", "load with no or invalid credentials should reject with \"unauthorized\", but resolved"],
   ["reader-save-stored", "documents", "read-only", "a reader's save was refused with forbidden, but the document changed anyway"],
   ["save-creates-missing", "documents", "save-needs-document", "a save on a version of a missing document"],
+  ["thread-ids-repeat", "comments", "creates-thread", "two creates returned the same thread id"],
+  ["thread-anchor-trimmed", "comments", "creates-thread", "create returned the anchor"],
+  ["thread-list-mixes-documents", "comments", "reads-threads", "list returned 2 thread(s) for a document with one"],
+  ["thread-missing-is-error", "comments", "missing-thread", "of a missing thread should succeed here, but rejected with BackendError: no such thread"],
+  ["thread-ids-in-plain-object", "comments", "missing-thread", 'get("constructor") of a missing thread returned'],
+  ["reply-to-missing-creates", "comments", "missing-thread-mutations", "reply to the missing thread \"no-such-thread\" should reject with \"not-found\", but resolved"],
+  ["resolve-missing-ignored", "comments", "missing-thread-mutations", "resolve of the missing thread \"no-such-thread\" should reject with \"not-found\", but resolved"],
+  ["thread-replies-newest-first", "comments", "replies-and-resolves", "(oldest first)"],
+  ["thread-body-cap-ignored", "comments", "caps", "create with a body one over the cap should reject with \"too-large\", but resolved"],
+  ["thread-quote-cap-ignored", "comments", "caps", "create with a quote one over the cap should reject with \"too-large\", but resolved"],
+  ["thread-empty-body-accepted", "comments", "caps", "create with an empty body should reject with \"invalid\", but resolved"],
+  ["thread-stored-before-checks", "comments", "caps", "was refused, but it was stored anyway"],
+  ["thread-reader-may-write", "comments", "read-only", "a reader's create should reject with \"forbidden\", but resolved"],
+  ["no-access-as-unauthorized", "comments", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
+  ["signed-out-as-forbidden", "comments", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
+  ["details-ids-in-plain-object", "suggestions", "missing-details", 'get("constructor") without details returned'],
+  ["details-missing-is-error", "suggestions", "missing-details", "without details should succeed here, but rejected with BackendError: no details for this suggestion"],
+  ["details-put-merges", "suggestions", "put-replaces", "a second put without alternatives and skill kept"],
+  ["details-shared-across-documents", "suggestions", "per-document", "details put in one document were returned for another"],
+  ["details-reason-cap-ignored", "suggestions", "caps", "put with a reason one over the cap should reject with \"too-large\", but resolved"],
+  ["details-skill-cap-ignored", "suggestions", "caps", "put with a skill one over the cap should reject with \"too-large\", but resolved"],
+  ["details-alternatives-count-ignored", "suggestions", "caps", "put with one alternative too many should reject with \"too-large\", but resolved"],
+  ["details-alternative-cap-ignored", "suggestions", "caps", "put with an alternative one over the cap should reject with \"too-large\", but resolved"],
+  ["details-stored-before-checks", "suggestions", "caps", "was refused, but it was stored anyway"],
+  ["details-bad-id-accepted", "suggestions", "ids-checked", "should reject with \"invalid\", but resolved"],
+  ["details-reader-may-write", "suggestions", "read-only", "a reader's put should reject with \"forbidden\", but resolved"],
+  ["no-access-as-unauthorized", "suggestions", "no-access", "should reject with \"forbidden\" or \"not-found\", but rejected with \"unauthorized\""],
+  ["signed-out-as-forbidden", "suggestions", "signed-out", "should reject with \"unauthorized\", but rejected with \"forbidden\""],
 ];
 
 const rules: Record<Contract, readonly Rule<never>[]> = {
   updates: updateChannelRules as readonly Rule<never>[],
   presence: presenceChannelRules as readonly Rule<never>[],
   documents: documentStoreRules as readonly Rule<never>[],
+  comments: commentStoreRules as readonly Rule<never>[],
+  suggestions: suggestionDetailsStoreRules as readonly Rule<never>[],
 };
 
 describe("the conformance kit catches a backend that breaks one rule", () => {

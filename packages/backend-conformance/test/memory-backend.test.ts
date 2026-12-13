@@ -1,10 +1,12 @@
-import { describeDocumentStore, describePresenceChannel, describeUpdateChannel } from "../src/describe.ts";
+import { describeCommentStore, describeDocumentStore, describePresenceChannel, describeSuggestionDetailsStore, describeUpdateChannel } from "../src/describe.ts";
 import { memorySubjects } from "./subjects.ts";
 
 const reference = memorySubjects();
 describeUpdateChannel("memory backend", reference.updates);
 describePresenceChannel("memory backend", reference.presence);
 describeDocumentStore("memory backend", reference.documents);
+describeCommentStore("memory backend", reference.comments);
+describeSuggestionDetailsStore("memory backend", reference.suggestions);
 
 // The contract allows live delivery to be late, reordered and duplicated; every rule must still hold.
 const imperfect = memorySubjects(undefined, { liveDelivery: { maxDelayMs: 15, duplicateRate: 0.3, seed: 7 } });
