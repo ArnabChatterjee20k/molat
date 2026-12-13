@@ -259,6 +259,16 @@ const expectedFailures = new Set(["command_not_applicable", "suggestion_unsuppor
 
 const threads = ["t0", "t1", "t2"];
 
+/** How many times each kind of step succeeded, so a property can show it did more than fail. */
+const succeeded = new Map<ActionKind, number>();
+
+/** Runs a property, then checks that every kind of step in its profile succeeded at least once. */
+function assertCovering<Ts>(profile: Profile, property: fc.IProperty<Ts>): void {
+  succeeded.clear();
+  fc.assert(property, { numRuns: propertyRuns() });
+  for (const [kind] of profile) expect(succeeded.get(kind) ?? 0, `${kind} steps that succeeded`).toBeGreaterThan(0);
+}
+
 function act(room: Room, replica: Replica, seed: number, profile: Profile, ledger: Ledger): void {
   const pick = random(seed);
   const editor = replica.editor;
@@ -332,6 +342,7 @@ function act(room: Room, replica: Replica, seed: number, profile: Profile, ledge
     return;
   }
 
+  succeeded.set(kind, (succeeded.get(kind) ?? 0) + 1);
   const after = scan(editor.doc);
   const added = new Set<string>();
   for (const char of before.keys()) if (!after.has(char)) ledger.removed.add(char);
@@ -512,31 +523,19 @@ const timeout = 120_000;
 
 describe("review marks under concurrent edits", () => {
   it("comments and suggestions converge through concurrent typing, deletion, splits, joins and undo", () => {
-    fc.assert(
-      fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(editing, "concurrent", count, steps, finalPicks, idSeed)),
-      { numRuns: propertyRuns() },
-    );
+    assertCovering(editing, fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(editing, "concurrent", count, steps, finalPicks, idSeed)));
   }, timeout);
 
   it("concurrent accept, reject, typing and undo converge without duplicating or bringing back text", () => {
-    fc.assert(
-      fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(resolving, "concurrent", count, steps, finalPicks, idSeed)),
-      { numRuns: propertyRuns() },
-    );
+    assertCovering(resolving, fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(resolving, "concurrent", count, steps, finalPicks, idSeed)));
   }, timeout);
 
   it("taking turns, comments and suggestions stay on their text through typing, splits, joins and undo", () => {
-    fc.assert(
-      fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(editing, "turns", count, steps, finalPicks, idSeed)),
-      { numRuns: propertyRuns() },
-    );
+    assertCovering(editing, fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(editing, "turns", count, steps, finalPicks, idSeed)));
   }, timeout);
 
   it("taking turns, accepted and rejected suggestions stay resolved", () => {
-    fc.assert(
-      fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(resolving, "turns", count, steps, finalPicks, idSeed)),
-      { numRuns: propertyRuns() },
-    );
+    assertCovering(resolving, fc.property(cases, ([count, steps, finalPicks, idSeed]) => runRoom(resolving, "turns", count, steps, finalPicks, idSeed)));
   }, timeout);
 
   // Recorded counterexamples of the concurrent properties. Each converges; what the marks mean
