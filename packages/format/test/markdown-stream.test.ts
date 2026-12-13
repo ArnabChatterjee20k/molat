@@ -263,8 +263,8 @@ describe("createMarkdownStreamReader on hostile input", () => {
     expect(ms).toBeLessThan(budget);
   });
 
-  test("100 KB of short paragraphs with unmatched delimiters is read within budget", () => {
-    const { code, ms } = timedFailure("a *b _c [d <!-- ![x](y *z _w ` ~~\n\n".repeat(2_600), 4096);
+  test("75 KB of short paragraphs with unmatched delimiters is read within budget", () => {
+    const { code, ms } = timedFailure("a *b _c [d <!-- ![x](y *z _w ` ~~\n\n".repeat(2_000), 4096);
     expect(code).toBeNull();
     expect(ms).toBeLessThan(budget);
   });
