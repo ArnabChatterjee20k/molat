@@ -299,3 +299,35 @@ describe("typing over selected cells, rows and columns", () => {
     expect(head(out).blockId).toBe("pef");
   });
 });
+
+describe("typing over a selected table caption", () => {
+  /** grid() with a caption "Q3" as the table's first child. */
+  function captioned(): Doc {
+    const doc = grid();
+    const caption: Block = { id: "cap", type: "table_caption", content: [{ text: "Q3" }] };
+    return { blocks: doc.blocks.map((b) => (b.id === "t" ? { ...b, children: [caption, ...b.children!] } : b)) };
+  }
+
+  // Rule: the caret goes in the first selected block in document order that can hold one; a caption comes before every cell.
+  const selections: [string, readonly string[], string[]][] = [
+    ["a caption", ["cap"], ["ab cd", "ef gh"]],
+    ["a caption and a cell", ["cap", "gh"], ["ab cd", "ef ."]],
+  ];
+
+  for (const [name, blockIds, cells] of selections) {
+    it(`replaceSelectedBlocks over ${name} clears the caption and puts the caret in it`, () => {
+      const out = run(stateOf(captioned(), { kind: "blocks", blockIds }), "replaceSelectedBlocks");
+      expect(findBlock(out.doc, "cap")).toBeDefined();
+      expect(textOf(out.doc, "cap")).toBe("");
+      expect(head(out)).toEqual(at("cap", 0));
+      expect(layout(out.doc)).toEqual(cells);
+    });
+
+    it(`insertText over ${name} types in the caption`, () => {
+      const out = run(stateOf(captioned(), { kind: "blocks", blockIds }), "insertText", { text: "X" });
+      expect(textOf(out.doc, "cap")).toBe("X");
+      expect(textOf(out.doc, "above")).toBe("above");
+      expect(head(out)).toEqual(at("cap", 1));
+    });
+  }
+});
