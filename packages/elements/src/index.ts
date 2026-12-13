@@ -10,4 +10,6 @@ export { MolatPresenter, formatElapsed, type AudienceState } from "./presenter.t
 export { MolatSyncStatus, type SyncStatusSource, type SyncStatusValue, type SyncStatusErrorCode } from "./sync-status.ts";
 export { MolatSlashMenu } from "./slash-menu.ts";
 export { MolatToolbar } from "./toolbar.ts";
+export { MolatTableMenu, tableMenuItems, MIN_COLUMN_WIDTH, type TableMenuItem } from "./table-menu.ts";
+export { MolatTablePicker, PICKER_COLUMNS, PICKER_ROWS, defaultTableSize, sizeAfterKey, type TableSize } from "./table-picker.ts";
 export { slashChoices, listChoices, containerChoices, quoteChoice, textBlockChoices, type BlockChoice } from "./block-choices.ts";

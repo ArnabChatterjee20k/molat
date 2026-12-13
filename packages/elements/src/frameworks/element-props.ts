@@ -6,6 +6,7 @@ import type { MolatBubbleMenu } from "../bubble-menu.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
+import type { MolatTableMenu } from "../table-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
 
 export interface MolatEditorProps {
@@ -44,6 +45,7 @@ export interface MolatElements {
   "molat-bubble-menu": { element: MolatBubbleMenu; props: LinkingChromeProps; events: {} };
   "molat-link-popover": { element: MolatLinkPopover; props: ChromeProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
+  "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
 }
 
 /** Event props as React 19 and Svelte 5 spell them on custom elements: `on` + the event name. */
