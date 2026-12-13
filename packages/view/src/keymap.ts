@@ -61,6 +61,9 @@ export function keyNameOf(event: KeyboardEvent, isApple: boolean): string {
   if (event.altKey && /^Key[A-Z]$/.test(event.code)) key = event.code.slice(3);
   // With Ctrl or Cmd a number-row key is a shortcut by position: the character it gives varies by layout and with Shift.
   else if ((event.ctrlKey || event.metaKey) && /^Digit[0-9]$/.test(event.code)) key = event.code.slice(5);
+  // With Ctrl or Cmd, a letter of another script (Russian и at B) means the Latin letter at that position.
+  // A Latin letter keeps its label, so Dvorak follows the keycaps; punctuation keeps its name.
+  else if ((event.ctrlKey || event.metaKey) && /^Key[A-Z]$/.test(event.code) && /^\p{L}$/u.test(key) && !/^[a-z]$/i.test(key)) key = event.code.slice(3);
   const mods: string[] = [];
   if (event.altKey) mods.push("Alt");
   if (event.ctrlKey) mods.push("Ctrl");
