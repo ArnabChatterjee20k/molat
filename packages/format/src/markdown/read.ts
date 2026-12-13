@@ -9,7 +9,7 @@ import type { Definition, List, PhrasingContent, RootContent, Table } from "mdas
 import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readColumnsComment, readIdComment } from "../ids.ts";
-import { maxTableCells, maxTableColumns, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
+import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark } from "./dense.ts";
 import { withLinearEdits } from "./linear-edits.ts";
 import { mergeData } from "./merge-data.ts";
@@ -66,6 +66,8 @@ class MarkdownReader {
   private readonly schema: SchemaSpec | undefined;
   /** The inline tags escapeDenseMarkdown set aside, by stand-in. */
   private readonly tags: ReadonlyMap<string, string>;
+  /** The grid slots of every table in this read, pipe tables and raw HTML ones alike. */
+  private readonly budget = new TableBudget();
 
   constructor(source: string, definitions: ReadonlyMap<string, Definition>, schema?: SchemaSpec, tags: ReadonlyMap<string, string> = new Map()) {
     this.source = source;
@@ -176,7 +178,7 @@ class MarkdownReader {
         continue;
       }
       if (/^<!--/.test(html)) continue;
-      push(...readHtmlDrafts(html, this.schema));
+      push(...readHtmlDrafts(html, this.schema, this.budget));
     }
     return drafts;
   }
@@ -244,7 +246,7 @@ class MarkdownReader {
       const align = node.align?.[c];
       return align ? { span: 1, align: align as ColumnAlign } : { span: 1 };
     });
-    return tableDraft(rows, columns, undefined) ?? { type: "table", children: [] };
+    return tableDraft(rows, columns, undefined, this.budget) ?? { type: "table", children: [] };
   }
 
   /** A text block from inline content; images in it become image blocks around it. */

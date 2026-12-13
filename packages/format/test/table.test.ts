@@ -96,6 +96,13 @@ const features: Record<string, () => Block> = {
         cellOf("mp", 1, 1, [tableBlock("in", [column("in", 0), row("in", 0, [cell("in", 0, 0, "inner")], true)])]),
       ]),
     ]),
+  "a column after a row": () =>
+    tableBlock("ca", [
+      column("ca", 0),
+      row("ca", 0, [cell("ca", 0, 0, "a"), cell("ca", 0, 1, "b")], true),
+      column("ca", 1, { align: "right" }),
+      row("ca", 1, [cell("ca", 1, 0, "c"), cell("ca", 1, 1, "d")]),
+    ]),
   "every feature at once": kitchenSink,
 };
 
@@ -432,6 +439,36 @@ describe("worst-case tables read within budget", () => {
     const { result, ms } = timed(() => fromHTML(html, spec));
     expect(ms).toBeLessThan(budget);
     expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+
+  test("250 KB of small padded tables is too_large in HTML: the cells of all tables count together", () => {
+    // Each table is 400 bytes and pads to 20 rows of 1000 cells.
+    const table = `<table><tr><td colspan="1000">x</td></tr>${"<tr><td>y</td></tr>".repeat(19)}</table>`;
+    const html = table.repeat(Math.ceil(250_000 / table.length));
+    expect(html.length).toBeGreaterThan(250_000);
+    const { result, ms } = timed(() => fromHTML(html, spec, { maxLength: 1_000_000 }));
+    expect(ms).toBeLessThan(budget);
+    expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+  });
+
+  test("250 KB of small padded tables is too_large in Markdown, as raw HTML tables and as pipe tables", () => {
+    const raw = `<table><tr><td colspan="1000">x</td></tr>${"<tr><td>y</td></tr>".repeat(19)}</table>`;
+    const rawMarkdown = Array.from({ length: Math.ceil(250_000 / raw.length) }, () => raw).join("\n\n");
+    const pipe = `${"|a".repeat(1000)}|\n${"|-".repeat(1000)}|\n${"|b|\n".repeat(19)}`;
+    const pipeMarkdown = Array.from({ length: Math.ceil(250_000 / pipe.length) }, () => pipe).join("\n");
+    for (const markdown of [rawMarkdown, pipeMarkdown]) {
+      expect(markdown.length).toBeGreaterThan(250_000);
+      const { result, ms } = timed(() => fromMarkdown(markdown, spec, { maxLength: 1_000_000 }));
+      expect(ms).toBeLessThan(budget);
+      expect(result).toMatchObject({ ok: false, error: { code: "too_large" } });
+    }
+  });
+
+  test("many small tables under the total limit read", () => {
+    const html = "<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr></table>".repeat(500);
+    const { result, ms } = timed(() => fromHTML(html, spec));
+    expect(ms).toBeLessThan(budget);
+    expect(unwrap(result).blocks).toHaveLength(500);
   });
 
   test("one long row and many short ones is too_large once padded", () => {

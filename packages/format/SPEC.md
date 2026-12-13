@@ -248,7 +248,8 @@ kept; other table markup is ignored. A table with no cells is dropped.
 
 Reading limits (`too_large`): at most 1000 columns and 20,000 cells per table, counting the cells that
 pad a ragged table and the slots spans cover, so a `rowspan` of a billion costs what the table has
-(it is clipped to the table's rows). Tables nested in cells at most 16 deep (`too_deep`).
+(it is clipped to the table's rows). One read has at most 50,000 such cells in all its tables
+together (`too_large`), so many small padded tables cannot add up to more. Tables nested in cells at most 16 deep (`too_deep`).
 
 Whitespace collapses as in a browser unless the HTML came from `toHTML` (it has `data-block-id`), in
 which case it is kept exactly.
@@ -278,7 +279,7 @@ Readers take time linear in their input, return `Result<Doc>`, and never throw. 
 
 | code | when |
 |---|---|
-| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or a table has more than 1000 columns or 20,000 cells (padding and spans counted; §6 Tables) |
+| `too_large` | the input is longer than the `maxLength` read option (default 256 KiB of UTF-16 code units; read larger documents with a larger limit, off the main thread), or a table has more than 1000 columns or 20,000 cells, or one read's tables have more than 50,000 cells together (padding and spans counted; §6 Tables) |
 | `too_deep` | the input nests more than 200 levels (Markdown blocks, fallback blocks, HTML elements), or one Markdown line starts with more than 100 container markers (`- - - …`, `> > > …`; checked on every line, code blocks included), or tables nest more than 16 deep in each other's cells |
 | `create_id_failed` | the `createId` option returned 1000 ids in a row that are already in use |
 | `unreadable` | a bug in the reader; `details.cause` holds the original message |

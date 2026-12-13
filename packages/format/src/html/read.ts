@@ -7,7 +7,7 @@ import { markOfElement, readJsonObject } from "../tags.ts";
 import { isSafeSrc } from "../url.ts";
 import { highlightColor } from "../color.ts";
 import { own } from "../own.ts";
-import { maxTableCells, maxTableColumns, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
+import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
 
 /**
  * Reads HTML into a document valid for `schema`: HTML from `toHTML` exactly, and HTML pasted from
@@ -18,12 +18,12 @@ export function fromHTML(html: string, schema: SchemaSpec, options: ReadOptions 
   return readDoc(html, options, () => finishDrafts(readHtmlDrafts(html, schema), schema, options));
 }
 
-export function readHtmlDrafts(html: string, schema?: SchemaSpec): Draft[] {
+export function readHtmlDrafts(html: string, schema?: SchemaSpec, budget: TableBudget = new TableBudget()): Draft[] {
   const dom = parseShallow(html);
   const holdsBlocks = elementsHoldingBlocks(dom.children);
   // HTML written by toHTML keeps its whitespace exactly; anything else collapses it like a browser.
   const keepsWhitespace = /\sdata-block-id\s*=/.test(html);
-  return new HtmlReader(keepsWhitespace, holdsBlocks, schema).blocks(dom.children, []);
+  return new HtmlReader(keepsWhitespace, holdsBlocks, budget, schema).blocks(dom.children, []);
 }
 
 /**
@@ -100,10 +100,12 @@ class HtmlReader {
   private readonly keepsWhitespace: boolean;
   private readonly holdsBlocks: WeakSet<Element>;
   private readonly schema: SchemaSpec | undefined;
+  private readonly budget: TableBudget;
 
-  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, schema?: SchemaSpec) {
+  constructor(keepsWhitespace: boolean, holdsBlocks: WeakSet<Element>, budget: TableBudget, schema?: SchemaSpec) {
     this.keepsWhitespace = keepsWhitespace;
     this.holdsBlocks = holdsBlocks;
+    this.budget = budget;
     this.schema = schema;
   }
 
@@ -401,7 +403,7 @@ class HtmlReader {
       }
     };
     collect(element.children, false);
-    return tableDraft(rows, columns, caption) ?? { type: "table", children: [] };
+    return tableDraft(rows, columns, caption, this.budget) ?? { type: "table", children: [] };
   }
 
   private sourceCell(element: Element, marks: readonly Mark[]): SourceCell {

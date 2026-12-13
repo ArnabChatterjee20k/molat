@@ -205,12 +205,9 @@ export function finishDrafts(drafts: Draft[], schema: SchemaSpec, options: ReadO
     }
     if (draft.content) block.content = draft.content;
     if (draft.children) {
-      const tableColumns = draft.type === "table" ? [] : columns;
-      block.children = draft.children.map((child) => {
-        const built = build(child, tableColumns);
-        if (draft.type === "table" && built.type === "table_column") tableColumns!.push(built.id);
-        return built;
-      });
+      // A table's columns are known before any child is built, wherever they sit among the children.
+      const tableColumns = draft.type === "table" ? draft.children.filter((child) => child.type === "table_column").map((child) => (child.id ??= freshId())) : columns;
+      block.children = draft.children.map((child) => build(child, tableColumns));
     }
     if (hasAttrs(draft.extra)) block.extra = draft.extra;
     return block;

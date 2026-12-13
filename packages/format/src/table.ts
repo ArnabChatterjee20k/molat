@@ -8,6 +8,19 @@ import { ReadFailure, type Draft } from "./draft.ts";
 export const maxTableColumns = MAX_TABLE_COLUMNS;
 /** Most cells a table read from HTML or Markdown may have, counting the cells that fill gaps. Past it the read fails with `too_large`. */
 export const maxTableCells = 20_000;
+/** The most grid slots all the tables of one read may have together, padded and spanned slots included. */
+export const maxReadTableSlots = 50_000;
+
+/** The grid slots the tables of one read have used so far; one per `fromHTML` or `fromMarkdown` call. */
+export class TableBudget {
+  private used = 0;
+
+  /** Counts `slots` more slots, failing with `too_large` past `maxReadTableSlots` in total. */
+  spend(slots: number): void {
+    this.used += slots;
+    if (this.used > maxReadTableSlots) throw tableTooLarge();
+  }
+}
 
 export type ColumnAlign = "left" | "center" | "right";
 
@@ -36,7 +49,7 @@ export interface SourceColumns {
 export function tableTooLarge(): ReadFailure {
   return new ReadFailure({
     code: "too_large",
-    message: `A table may have at most ${maxTableColumns} columns and ${maxTableCells} cells, counting the cells that fill gaps and spans.`,
+    message: `A table may have at most ${maxTableColumns} columns and ${maxTableCells} cells, and one read at most ${maxReadTableSlots} cells in all its tables, counting the cells that fill gaps and spans.`,
     fix: "Split the table into smaller tables.",
   });
 }
@@ -59,9 +72,10 @@ const emptyParagraph = (): Draft => ({ type: "paragraph", content: [] });
  * reader's final step turns into the column's id.
  *
  * Work is linear in the grid and capped: it fails with `too_large` past `maxTableColumns` columns
- * or `maxTableCells` slots, however large the spans say the table is.
+ * or `maxTableCells` slots, however large the spans say the table is, and the slots of every
+ * table read with the same `budget` count together.
  */
-export function tableDraft(rows: readonly SourceRow[], columns: readonly SourceColumns[], caption: Draft | undefined): Draft | null {
+export function tableDraft(rows: readonly SourceRow[], columns: readonly SourceColumns[], caption: Draft | undefined, budget: TableBudget = new TableBudget()): Draft | null {
   const rowCount = rows.length;
   /** For each column, the first row no cell from above covers any more. */
   const coveredUntil: number[] = [];
@@ -97,6 +111,7 @@ export function tableDraft(rows: readonly SourceRow[], columns: readonly SourceC
   }
   if (rowCount === 0 || width === 0) return null;
   if (rowCount * width > maxTableCells) throw tableTooLarge();
+  budget.spend(rowCount * width);
 
   // A first row of header cells is the header row when nothing says which rows are.
   const isHeaderRow = rows.map((row) => row.isHeader);
