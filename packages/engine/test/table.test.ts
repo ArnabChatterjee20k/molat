@@ -271,3 +271,23 @@ describe("table commands", () => {
     }
   });
 });
+
+describe("anchoring an older table", () => {
+  it("is not part of the command's undo step, so another actor's edits on the anchored table survive the undo", () => {
+    const ann: Actor = { kind: "user", id: "ann" };
+    const bob: Actor = { kind: "user", id: "bob" };
+    let state = stateAt(docWith(positionalTable([["a", "b"], ["c", "d"]])), "pa");
+    const step = (actor: Actor, command: string, args?: Record<string, unknown>) => {
+      const result = runCommand(state, command, args, actor);
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+      state = result.value.state;
+    };
+    step(ann, "insertRowAfter");
+    step(bob, "insertColumnAfter", { cellId: "b" });
+    const undone = undo(state, ann);
+    if (!undone.ok) throw new Error(undone.error.message);
+    const table = findBlock(undone.value.state.doc, "t")!;
+    expectWellFormed(table);
+    expect(layout(undone.value.state.doc)).toEqual(["a b .", "c d ."]);
+  });
+});
