@@ -38,8 +38,9 @@ describe("the same character references as every other package", () => {
     expect(isExportableImageSrc(url)).toBe(isSafeSrc(url));
   });
 
-  it.each(["//host/share", "\\\\host\\share", "&sol;&sol;host/share", "&#47;/host/share", "&bsol;&bsol;host&bsol;share"])("still refuses the network path %j, which the engine's check allows (#239)", (url) => {
-    expect(isSafeHref(url)).toBe(true);
+  it.each(["//host/share", "\\\\host\\share", "&sol;&sol;host/share", "&#47;/host/share", "&bsol;&bsol;host&bsol;share"])("refuses the network path %j, as the engine's check does (#239)", (url) => {
+    expect(isSafeHref(url)).toBe(false);
+    expect(isSafeSrc(url)).toBe(false);
     expect(isExportableHref(url)).toBe(false);
     expect(isExportableImageSrc(url)).toBe(false);
   });
