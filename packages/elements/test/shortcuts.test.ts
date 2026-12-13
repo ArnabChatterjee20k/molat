@@ -8,7 +8,7 @@ import "../src/index.ts";
 import type { MolatEditor, MolatLinkPopover } from "../src/index.ts";
 import { toolbarHints } from "../src/toolbar.ts";
 import { button, cleanup, mount, settle } from "./dom.ts";
-import { createFakeController, paragraph, range } from "./fake-controller.ts";
+import { createTestEditor, paragraph, range } from "./editor.ts";
 
 afterEach(cleanup);
 
@@ -145,7 +145,7 @@ describe("toolbar hints", () => {
   });
 
   test("buttons say their shortcuts with aria-keyshortcuts, every binding included", async () => {
-    const controller = createFakeController({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
+    const controller = createTestEditor({ doc: { blocks: [paragraph("Hello", undefined, "p1")] }, selection: range("p1", 0, 5) });
     const root = await mount(`<molat-toolbar></molat-toolbar>`, controller);
     expect(button(root, "Bold").getAttribute("aria-keyshortcuts")).toBe("Control+B");
     expect(button(root, "Strikethrough").getAttribute("aria-keyshortcuts")).toBe("Control+Shift+X");

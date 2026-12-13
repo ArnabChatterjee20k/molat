@@ -3,7 +3,7 @@ import type { Block, Doc } from "@molat/engine";
 import { afterEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { BlockTree, defaultAtomRenderers, defaultBlockRenderers, defaultMarkRenderers } from "../src/render.ts";
-import { FakeController, paragraphs } from "./fake-controller.ts";
+import { createTestEditor, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;
 afterEach(() => {
@@ -15,8 +15,9 @@ afterEach(() => {
 function mount(doc: Doc, input: "contenteditable" | "editcontext" = "contenteditable") {
   const el = document.createElement("div");
   document.body.append(el);
-  const controller = new FakeController(doc);
+  const controller = createTestEditor(doc);
   view = mountView(el, controller, { input });
+  controller.view = view;
   return { el, controller, view };
 }
 
@@ -78,7 +79,7 @@ describe("rendering", () => {
     const { el, controller } = mount(paragraphs("one", "two", "three"));
     const before = [...el.children];
     const twoText = el.children[1]!.firstChild;
-    controller.selection = { kind: "text", anchor: { blockId: "p1", offset: 3 }, head: { blockId: "p1", offset: 3 } };
+    controller.select({ kind: "text", anchor: { blockId: "p1", offset: 3 }, head: { blockId: "p1", offset: 3 } });
     controller.run("insertText", { text: "!" });
     const after = [...el.children];
     expect(after).toEqual(before);
@@ -89,9 +90,7 @@ describe("rendering", () => {
   it("keeps elements when blocks move, and drops removed ones", () => {
     const { el, controller } = mount(paragraphs("a", "b", "c"));
     const [a, b, c] = [...el.children];
-    const blocks = controller.doc.blocks;
-    controller.doc = { blocks: [blocks[2]!, blocks[0]!] };
-    controller.run("selectAll");
+    controller.apply({ ops: [{ type: "remove_block", blockId: "p2" }, { type: "move_block", blockId: "p3", parentId: null, index: 0 }], actor: controller.actor });
     expect([...el.children]).toEqual([c, a]);
     expect(b!.isConnected).toBe(false);
   });
@@ -99,9 +98,7 @@ describe("rendering", () => {
   it("rebuilds a block whose type or attrs changed", () => {
     const { el, controller } = mount(richDoc);
     const h = el.querySelector('[data-block-id="h"]');
-    const heading = controller.doc.blocks[0] as Block;
-    controller.doc = { blocks: [{ ...heading, attrs: { level: 3 } }, ...controller.doc.blocks.slice(1)] };
-    controller.run("selectAll");
+    controller.apply({ ops: [{ type: "set_block", blockId: "h", attrs: { level: 3 } }], actor: controller.actor });
     const h3 = el.querySelector('[data-block-id="h"]');
     expect(h3?.tagName).toBe("H3");
     expect(h3).not.toBe(h);
@@ -110,7 +107,7 @@ describe("rendering", () => {
   it("updates a nested block without rebuilding its containers", () => {
     const { el, controller } = mount(richDoc);
     const ul = el.querySelector('[data-block-id="ul"]');
-    controller.selection = { kind: "text", anchor: { blockId: "lp", offset: 4 }, head: { blockId: "lp", offset: 4 } };
+    controller.select({ kind: "text", anchor: { blockId: "lp", offset: 4 }, head: { blockId: "lp", offset: 4 } });
     controller.run("insertText", { text: "s" });
     expect(el.querySelector('[data-block-id="ul"]')).toBe(ul);
     expect(el.querySelector('[data-block-id="lp"]')?.textContent).toBe("items");
@@ -158,7 +155,7 @@ describe("rendering", () => {
   it("uses custom renderers", () => {
     const el = document.createElement("div");
     document.body.append(el);
-    view = mountView(el, new FakeController(paragraphs("x")), {
+    view = mountView(el, createTestEditor(paragraphs("x")), {
       input: "contenteditable",
       blocks: { paragraph: (_b, d) => ({ dom: d.createElement("section") }) },
     });
