@@ -7,6 +7,11 @@ on:
     branches: [main]
     paths:
       - "site/**"
+      - "apps/writer/**"
+      # Every package the writer imports, directly or through another package.
+      - "packages/**"
+      - "package.json"
+      - "package-lock.json"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -28,8 +33,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/configure-pages@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Molat Writer is served at /molat/writer/. Its build uses relative asset URLs, so any folder works.
+      - run: npm run build -w @molat/writer
+      - name: Assemble the site
+        run: |
+          mkdir _site
+          cp -R site/. _site/
+          mkdir _site/writer
+          cp -R apps/writer/dist/. _site/writer/
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
+          path: _site
       - id: deployment
         uses: actions/deploy-pages@v4

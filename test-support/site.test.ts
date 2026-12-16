@@ -20,6 +20,11 @@ function resolveReference(from: string, reference: string): { path: string; frag
   return { path, fragment };
 }
 
+/** The one folder the Pages workflow adds to site/: the built Molat Writer, linked as writer/ or ../writer/. */
+function isDeployedWriterPath(path: string): boolean {
+  return path === "writer/index.html" || path === "writer/";
+}
+
 describe("site", () => {
   it("has the landing page, the docs pages, a 404 page and .nojekyll", () => {
     const expected = [
@@ -74,6 +79,8 @@ describe("site", () => {
             if (value === undefined || /^[a-z][a-z0-9+.-]*:/i.test(value) || value.startsWith("//")) continue;
             expect(value.startsWith("/"), `${name}="${value}" in ${path} is root-relative`).toBe(false);
             const target = resolveReference(path, value);
+            // Molat Writer is built by the Pages workflow into writer/ next to the site, so it is not in site/ here.
+            if (target !== null && isDeployedWriterPath(target.path)) continue;
             expect(target, `${name}="${value}" in ${path} leaves the site`).not.toBeNull();
             expect(existsSync(join(siteDir, target!.path)), `${name}="${value}" in ${path}: no ${target!.path}`).toBe(true);
             if (target!.fragment) {
