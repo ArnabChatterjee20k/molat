@@ -175,6 +175,13 @@ a.card:hover { border-color: var(--text-70); }
   .pager { grid-template-columns: minmax(0, 1fr); }
   .pager .pager-next { grid-column: 1; }
   .code-panel pre { padding: 16px; }
+  .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; }
+  .table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .table-wrap tr { padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  .table-wrap tr:last-child { border-bottom: 0; }
+  .table-wrap td { padding: 2px 0; border-bottom: 0; overflow-wrap: anywhere; }
+  .table-wrap td[data-label]:not(:first-child)::before { content: attr(data-label); display: block; font-size: 12px; color: var(--faint); margin-top: 6px; }
+  .table-wrap td:first-child code { white-space: normal; }
   .rule { padding: 16px; }
   .panel-box { padding: 24px; }
 }
