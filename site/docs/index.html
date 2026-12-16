@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: Introduction</title>
+<meta name="description" content="What Molat is: a rich-text editor with its own engine, web components, real-time collaboration, offline sync and APIs for agents.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html" aria-current="page">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html">Bring your own backend</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html">Packages</a>
+<a href="molat-server.html">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">Get started <span aria-hidden="true">/</span> <span>Introduction</span></p>
+<div class="page-head">
+<h1>Introduction</h1>
+<p class="lede">Molat is a rich-text editor for the web. It has its own document engine, a UI made of web components, real-time collaboration and offline sync, and an API built for coding agents as well as people.</p>
+</div>
+<div class="callout" role="note"><span class="dot dot-yellow"></span><span><strong>Early development.</strong> Molat isn't on npm yet, and no license has been chosen, so you run it from a clone of the repository.</span></div>
+<section id="what-it-is" class="prose">
+<h2>What Molat is</h2>
+<ul>
+<li><strong>Its own engine.</strong> <code>@molat/engine</code> holds the document model, operations, transactions, undo history and commands. It has no DOM and no framework, so the same code runs in browsers, Node, Bun and workers.</li>
+<li><strong>Web components.</strong> The editor and its toolbar, menus and popovers are custom elements (<code>&lt;molat-editor&gt;</code>, <code>&lt;molat-toolbar&gt;</code>, <code>&lt;molat-slash-menu&gt;</code>, <code>&lt;molat-bubble-menu&gt;</code> and more), built on ui-sdk. They work in plain HTML and inside any framework, so there are no wrapper packages.</li>
+<li><strong>Built for agents.</strong> Every block has a stable id, every change is a transaction attributed to an actor, and undo is per actor: undoing your own edits leaves what an agent wrote in place. Agents can edit through the engine, as Markdown with block ids, or over MCP on molat-server.</li>
+<li><strong>Collaboration and offline.</strong> Documents sync through Yjs. Edits made offline are kept in IndexedDB and sent when the connection comes back, with one connection shared across tabs.</li>
+<li><strong>Your backend or ours.</strong> The editor states what it needs from a backend as a few small contracts in <code>@molat/backend</code>. Use molat-server (Postgres and any S3-compatible store), or provide them from your own backend.</li>
+</ul>
+</section>
+
+<section id="layers" class="prose">
+<h2>How the pieces fit</h2>
+<p>Each layer depends only on the ones below it, so you can take the engine alone, add the view for a browser editor, or use the elements for the whole UI.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Layer</th><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td>Engine</td><td><code>@molat/engine</code></td><td>Document model, schema, operations, transactions, undo per actor, commands, agent reads and edits. No DOM.</td></tr>
+<tr><td>Formats</td><td><code>@molat/format</code></td><td>Molat Markdown (Markdown with block ids), HTML and JSON, with streaming readers for AI answers.</td></tr>
+<tr><td>View</td><td><code>@molat/view</code></td><td>Renders a document to the DOM, maps the selection and handles typing, paste and IME input (EditContext or contenteditable).</td></tr>
+<tr><td>Elements</td><td><code>@molat/elements</code></td><td><code>&lt;molat-editor&gt;</code>, the toolbar, menus, popovers, comment and suggestion panels, presentation mode.</td></tr>
+<tr><td>Sync</td><td><code>@molat/sync</code>, <code>@molat/offline</code></td><td>Keeps a document and a Yjs document in step, with presence; stores edits offline and syncs them later.</td></tr>
+<tr><td>Backend</td><td><code>@molat/backend</code> and adapters</td><td>Small contracts for documents, realtime updates, presence, comments, assets and link previews, plus molat-server.</td></tr>
+</tbody>
+</table>
+</div>
+<p>The <a href="packages.html">Packages</a> page lists every package in the repository.</p>
+</section>
+
+<section id="status" class="prose">
+<h2>Where it stands</h2>
+<p>Editing, paste, images, tables, comments, suggestion mode, AI streaming, live collaboration, offline sync, agent editing over MCP, presentation mode, charts, and Markdown, HTML, DOCX, PDF and PPTX conversion all work today in the repository. Nothing is published to npm yet: to try Molat, run it from a clone. Work is tracked in <a href="https://github.com/ArnabChatterjee20k/molat/issues">GitHub Issues</a>.</p>
+<p>Every change ships with tests and goes through review. Coding agents that work on the repository read <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/AGENTS.md">AGENTS.md</a> first.</p>
+</section>
+
+<section id="next" class="prose">
+<h2>Where to go next</h2>
+<div class="cards">
+<a class="card" href="quick-start.html"><span class="card-title">Quick start</span><p>Clone, install, open the playground and start molat-server.</p></a>
+<a class="card" href="agents.html"><span class="card-title">Molat for agents</span><p>The prompt to give your agent, and the rules for editing safely.</p></a>
+<a class="card" href="documents-and-blocks.html"><span class="card-title">Documents and blocks</span><p>The document model: blocks, inlines, marks, ids and selections.</p></a>
+<a class="card" href="bring-your-own-backend.html"><span class="card-title">Bring your own backend</span><p>What the editor needs from a backend, and how to provide it.</p></a>
+</div>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+
+<a class="pager-next" href="quick-start.html"><span class="pager-kind">Next</span><span class="pager-title">Quick start</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#what-it-is">What Molat is</a>
+<a href="#layers">How the pieces fit</a>
+<a href="#status">Where it stands</a>
+<a href="#next">Where to go next</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

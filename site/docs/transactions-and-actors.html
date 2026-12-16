@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: Transactions and actors</title>
+<meta name="description" content="Every change to a Molat document is a transaction of operations, attributed to an actor: a person, an agent or the system.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html" aria-current="page">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html">Bring your own backend</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html">Packages</a>
+<a href="molat-server.html">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">Concepts <span aria-hidden="true">/</span> <span>Transactions and actors</span></p>
+<div class="page-head">
+<h1>Transactions and actors</h1>
+<p class="lede">Every change to a document is a transaction: a group of operations applied together, undone together, and attributed to one actor.</p>
+</div>
+
+<section id="operations" class="prose">
+<h2>Operations</h2>
+<p>Operations are the smallest changes. Undo, collaboration and agent dry runs all work on the same data.</p>
+<div class="table-wrap">
+<table>
+<caption>The ten operations. Every one can be inverted.</caption>
+<thead><tr><th scope="col">Operation</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td><code>insert_inline</code></td><td>Insert text or atoms at an offset in a block.</td></tr>
+<tr><td><code>remove_inline</code></td><td>Remove a length of inline content from a block.</td></tr>
+<tr><td><code>add_mark</code></td><td>Add a mark, such as bold or a link, to a range.</td></tr>
+<tr><td><code>remove_mark</code></td><td>Remove a mark from a range.</td></tr>
+<tr><td><code>insert_block</code></td><td>Insert a block under a parent at an index.</td></tr>
+<tr><td><code>remove_block</code></td><td>Remove a block.</td></tr>
+<tr><td><code>move_block</code></td><td>Move a block to a new parent and index.</td></tr>
+<tr><td><code>set_block</code></td><td>Change a block’s type or attributes.</td></tr>
+<tr><td><code>split_block</code></td><td>Split a text block in two at an offset.</td></tr>
+<tr><td><code>merge_block</code></td><td>Merge a block into another block.</td></tr>
+</tbody>
+</table>
+</div>
+<p>Some fields are filled in by apply: <code>remove_inline</code>'s <code>removed</code>, <code>set_block</code>'s <code>previous</code>, and so on. Applying returns each operation with them set, and only that filled-in form can be inverted (<code>invertOperation</code>). History and sync store the filled-in form. The full definitions are in <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/engine/src/operation.ts">packages/engine/src/operation.ts</a>.</p>
+</section>
+
+<section id="actors" class="prose">
+<h2>Actors</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">actor.ts</span><button type="button" class="copy-button" data-copy-target="code-11" data-js-only hidden>Copy</button></div>
+<pre id="code-11">{ kind: &quot;user&quot;, id: &quot;ana&quot; }
+{ kind: &quot;agent&quot;, id: &quot;notes-bot&quot;, model: &quot;claude-opus-5-5&quot;, runId: &quot;r42&quot; }
+{ kind: &quot;system&quot;, id: &quot;sync&quot; }</pre>
+</div>
+<p>An actor is who made a change. The editor uses it for undo per actor, presence and provenance. Agents add the <code>model</code> and the <code>runId</code> that made the change.</p>
+</section>
+
+<section id="transaction" class="prose">
+<h2>A transaction</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Field</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td><code>ops</code></td><td>The operations, applied in order.</td></tr>
+<tr><td><code>actor</code></td><td>Who made the change.</td></tr>
+<tr><td><code>expectedBlocks</code></td><td>Hashes (<code>blockHash</code>) of the blocks the ops were computed against. If any of them changed, applying fails with <code>version_conflict</code>. A container's hash covers its type, attrs and the ordered ids of its children, so index-based ops can be guarded through their parent; <code>$root</code> guards the top-level order.</td></tr>
+<tr><td><code>selectionBefore</code></td><td>The selection before the change.</td></tr>
+<tr><td><code>selectionAfter</code></td><td>The selection after the change.</td></tr>
+<tr><td><code>addToHistory</code></td><td>Whether undo can revert it. Default true; remote changes and normalization set false.</td></tr>
+<tr><td><code>joinPreviousStep</code></td><td>Adds the transaction to the actor's newest undo step, so one undo reverts both, for a change made in several transactions such as a streamed answer. Only when nothing was logged since that step.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="applying" class="prose">
+<h2>Applying changes</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">editor.ts</span><button type="button" class="copy-button" data-copy-target="code-12" data-js-only hidden>Copy</button></div>
+<pre id="code-12">import { createEditor } from &quot;@molat/engine&quot;;
+
+const editor = createEditor({ doc, actor: { kind: &quot;user&quot;, id: &quot;ana&quot; } });
+
+<span class="c">// A named command, as the toolbar runs it. Commands act on the selection.</span>
+editor.command(&quot;selectAll&quot;);
+editor.command(&quot;toggleMark&quot;, { type: &quot;bold&quot; });
+
+<span class="c">// A transaction you built yourself.</span>
+const result = editor.apply({ actor: editor.actor, ops: [{ type: &quot;remove_block&quot;, blockId: &quot;p1&quot; }] });
+
+<span class="c">// Every applied transaction, from anyone.</span>
+const stop = editor.subscribe((change) =&gt; console.log(change.actor, change.transaction.ops, change.docChanged));</pre>
+</div>
+<ul>
+<li><code>editor.run(name, args)</code> runs a command by name, and <code>editor.command</code> is its typed form. <code>editor.can(name, args)</code> says whether it would succeed now, to enable or disable buttons.</li>
+<li><code>editor.apply(transaction)</code> applies a transaction and returns it with every operation's filled-in fields set.</li>
+<li><code>editor.applyRemote(transaction)</code> applies a transaction from another replica, such as the sync binding's, with origin "remote".</li>
+<li><code>editor.subscribe(listener)</code> hears every applied transaction, in commit order: <code>{ transaction, docChanged, selectionChanged, actor }</code>.</li>
+</ul>
+</section>
+
+<section id="results" class="prose">
+<h2>Results and errors</h2>
+<p>Anything that can fail returns a <code>Result</code> instead of throwing: <code>{ ok: true, value }</code> or <code>{ ok: false, error }</code>. An error says what went wrong and how to fix it, so an agent can recover on its own:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Result</span><button type="button" class="copy-button" data-copy-target="code-13" data-js-only hidden>Copy</button></div>
+<pre id="code-13">{ ok: false, error: { code: &quot;version_conflict&quot;, message: &quot;…&quot;, fix: &quot;…&quot;, details: { … } } }</pre>
+</div>
+<p>Codes are stable: <code>block_not_found</code>, <code>version_conflict</code>, <code>schema_violation</code>, <code>offset_out_of_range</code>, <code>command_not_applicable</code>, <code>unknown_command</code>, <code>invalid_arguments</code> and more. <code>createEditor</code> itself throws, with a code and a fix, when the document or selection it is given is invalid.</p>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+<a href="documents-and-blocks.html"><span class="pager-kind">Previous</span><span class="pager-title">Documents and blocks</span></a>
+<a class="pager-next" href="undo-per-author.html"><span class="pager-kind">Next</span><span class="pager-title">Undo per author</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#operations">Operations</a>
+<a href="#actors">Actors</a>
+<a href="#transaction">A transaction</a>
+<a href="#applying">Applying changes</a>
+<a href="#results">Results and errors</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

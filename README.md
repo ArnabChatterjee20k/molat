@@ -10,7 +10,7 @@
 
 Molat is a rich-text editor for the web. It has its own document engine, a UI made of web components, real-time collaboration and offline sync, and an API built for coding agents as well as people.
 
-The name is Bengali: *মলাট* (molat) is the paper cover you wrap around a book to keep it safe.
+The website, with a live demo and the docs, is at **[arnabchatterjee20k.github.io/molat](https://arnabchatterjee20k.github.io/molat/)**. Its pages live in [`site/`](site).
 
 > [!NOTE]
 > Molat is in early development. Nothing is published to npm yet; to try it, run it from this repository.
