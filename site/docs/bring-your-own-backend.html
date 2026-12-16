@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: Bring your own backend</title>
+<meta name="description" content="What the Molat editor needs from a backend, as small optional contracts in @molat/backend, and how to check an adapter with the conformance kit.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html" aria-current="page">Bring your own backend</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html">Packages</a>
+<a href="molat-server.html">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">Guides <span aria-hidden="true">/</span> <span>Bring your own backend</span></p>
+<div class="page-head">
+<h1>Bring your own backend</h1>
+<p class="lede">The editor states what it needs from a backend as a few small contracts in the types-only package @molat/backend. Use molat-server, or provide them from Appwrite, Supabase, a REST API, your own service in any language, or nothing at all.</p>
+</div>
+
+<section id="backend" class="prose">
+<h2>The Backend object</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">backend.ts</span><button type="button" class="copy-button" data-copy-target="code-22" data-js-only hidden>Copy</button></div>
+<pre id="code-22">import type { Backend } from &quot;@molat/backend&quot;;
+
+const backend: Backend = {
+  identity: { actor: { kind: &quot;user&quot;, id: user.id }, name: user.name, token: () =&gt; fetchMolatToken() },
+  documents,                                           <span class="c">// optional: load and save whole documents (JSON)</span>
+  updates: (documentId) =&gt; openUpdates(documentId),    <span class="c">// optional: realtime collaboration</span>
+  presence: (documentId) =&gt; openPresence(documentId),  <span class="c">// optional: who's here, and their cursors</span>
+  <span class="c">// comments, suggestionDetails, assets, unfurl, ai: optional too</span>
+};</pre>
+</div>
+<p>Every contract is optional except <code>identity</code>. The editor turns off what you leave out.</p>
+</section>
+
+<section id="choosing" class="prose">
+<h2>Choosing what to implement</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">You want</th><th scope="col">Provide</th><th scope="col">What your backend does</th></tr></thead>
+<tbody>
+<tr><td>Local only, no server</td><td><code>identity</code></td><td>Nothing. <code>@molat/offline</code> keeps the document in the browser.</td></tr>
+<tr><td>Save and load, no realtime</td><td><code>identity</code>, <code>documents</code></td><td>Stores one JSON document per id, with a version for conflicts. A REST endpoint, a database row or a file is enough.</td></tr>
+<tr><td>Realtime collaboration</td><td><code>identity</code>, <code>updates</code>, <code>presence</code></td><td>Stores and relays opaque bytes, and broadcasts small JSON presence states. No CRDT code on the server: clients merge.</td></tr>
+<tr><td>Comments, suggestion details, uploads, link previews, AI</td><td><code>comments</code>, <code>suggestionDetails</code>, <code>assets</code>, <code>unfurl</code>, <code>ai</code></td><td>Each is its own small contract; add the ones you need.</td></tr>
+</tbody>
+</table>
+</div>
+<p>When <code>updates</code> is present, the editor loads and saves content through it, and <code>documents</code> is not used for content.</p>
+</section>
+
+<section id="adapters" class="prose">
+<h2>Adapters you can start from</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Package</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-molat"><code>@molat/backend-molat</code></a></td><td><code>createMolatBackend({ url, identity })</code>: the update and presence channels over molat-server's WebSocket, one connection per open document, plus an asset store for image uploads.</td></tr>
+<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-git"><code>@molat/backend-git</code></a></td><td>A <code>DocumentStore</code> over a local Git working tree (<code>createGitDocumentStore</code>) or the GitHub REST API (<code>createGitHubStore</code>): one Markdown file per document, one commit per save.</td></tr>
+<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest"><code>examples/backends/rest</code></a></td><td>A <code>DocumentStore</code> over plain REST, with a small Node server on SQLite.</td></tr>
+<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest-sse"><code>examples/backends/rest-sse</code></a></td><td>The update and presence channels over REST and Server-Sent Events, with a small Node server on SQLite.</td></tr>
+<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/appwrite"><code>examples/backends/appwrite</code></a></td><td>Every contract on Appwrite Databases, Realtime and Storage, through Appwrite's public web SDK.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="in-the-editor" class="prose">
+<h2>In the editor today</h2>
+<p><code>&lt;molat-editor&gt;</code> takes a backend's asset store now: set <code>assets</code> and <code>documentId</code>, and the Image popover offers a file, and a pasted image is uploaded and inserted.</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">assets.ts</span><button type="button" class="copy-button" data-copy-target="code-23" data-js-only hidden>Copy</button></div>
+<pre id="code-23">editor.assets = backend.assets;
+editor.documentId = &quot;doc-1&quot;;</pre>
+</div>
+<p>Giving the element a whole <code>backend</code> is still in progress (<a href="https://github.com/ArnabChatterjee20k/molat/issues/104">#104</a>). Until then, connect realtime yourself: bind the editor's controller to a Y.Doc with <code>@molat/sync</code>, and sync the Y.Doc with <code>@molat/offline</code> or a channel of your own.</p>
+</section>
+
+<section id="conformance" class="prose">
+<h2>Check your adapter</h2>
+<p><code>@molat/backend-conformance</code> runs every rule of the contracts as a Vitest test against your adapter, in process. It also ships <code>createMemoryBackend</code>, an in-memory backend that keeps every rule.</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">my-backend.conformance.test.ts</span><button type="button" class="copy-button" data-copy-target="code-24" data-js-only hidden>Copy</button></div>
+<pre id="code-24">import { describeDocumentStore, describePresenceChannel, describeUpdateChannel } from &quot;@molat/backend-conformance&quot;;
+
+describeUpdateChannel(&quot;my backend&quot;, {
+  open: (documentId, role) =&gt; backendFor(role).updates!(documentId),
+  roles: [&quot;reader&quot;, &quot;outsider&quot;, &quot;signed-out&quot;], <span class="c">// the roles your test setup can sign in as</span>
+  maxUpdateBytes: 512 * 1024,                  <span class="c">// the limit your backend enforces, if any</span>
+});
+describePresenceChannel(&quot;my backend&quot;, {
+  open: (documentId, actor, role) =&gt; backendFor(role ?? &quot;editor&quot;, actor).presence!(documentId),
+  roles: [&quot;reader&quot;],
+  isIdentityVerified: true,
+});
+describeDocumentStore(&quot;my backend&quot;, { open: (role) =&gt; backendFor(role).documents! });</pre>
+</div>
+<p>A rule that needs a hook you can't provide, such as crashing a hosted backend for <code>survives-restart</code>, is skipped, never reported as passed. The kit's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-conformance/README.md">README</a> covers roles, hooks, timing and known gaps.</p>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+<a href="offline-sync.html"><span class="pager-kind">Previous</span><span class="pager-title">Offline sync</span></a>
+<a class="pager-next" href="agents-and-markdown.html"><span class="pager-kind">Next</span><span class="pager-title">Agents and Markdown</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#backend">The Backend object</a>
+<a href="#choosing">Choosing what to implement</a>
+<a href="#adapters">Adapters you can start from</a>
+<a href="#in-the-editor">In the editor today</a>
+<a href="#conformance">Check your adapter</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

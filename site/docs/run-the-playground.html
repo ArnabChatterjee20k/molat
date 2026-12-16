@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: Run the playground</title>
+<meta name="description" content="The Molat playground's pages, Molat Writer, and how to connect them to molat-server and run the browser tests.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html" aria-current="page">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html">Bring your own backend</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html">Packages</a>
+<a href="molat-server.html">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">Get started <span aria-hidden="true">/</span> <span>Run the playground</span></p>
+<div class="page-head">
+<h1>Run the playground</h1>
+<p class="lede">The playground is a Vite app with every feature in it, for trying Molat by hand and for the browser tests. Molat Writer is a second app, built on the same parts.</p>
+</div>
+
+<section id="start" class="prose">
+<h2>Start it</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-44" data-js-only hidden>Copy</button></div>
+<pre id="code-44">npm run dev -w @molat/playground</pre>
+</div>
+<p>It serves <code>http://localhost:5199</code>. The pages below are all on that address.</p>
+</section>
+
+<section id="demo" class="prose">
+<h2>The two-editor demo</h2>
+<p>The first page shows two <code>&lt;molat-editor&gt;</code> panes, Ana and Ben, on one document. Each keeps its own Yjs copy, and the copies send each other every change, as two people would through a server.</p>
+<ul>
+<li>Select text for the bubble menu, type <kbd>/</kbd> on an empty line for blocks, and use the toolbar for marks, lists, links and tables.</li>
+<li>Press <kbd>Ctrl/⌘ Alt M</kbd> on a selection to comment. Threads show in the comment panel under each pane.</li>
+<li>Undo with <kbd>Ctrl/⌘ Z</kbd>: each pane undoes only its own edits.</li>
+<li><strong>Go offline</strong> drives the sync status badge (<code>&lt;molat-sync-status&gt;</code>) as an offline provider would: Ana's edits count as waiting until you go back online. The two panes stay in step; <a href="offline-sync.html">Offline sync</a> covers the real provider.</li>
+<li><strong>Stream sample answer</strong> streams a made-up answer into Ana's pane, block by block, after the caret's block. Cancel or Escape removes it, and so does one undo.</li>
+<li>The chart panel edits chart blocks, and the table menu merges and splits cells.</li>
+</ul>
+</section>
+
+<section id="pages" class="prose">
+<h2>Other pages</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Page</th><th scope="col">What it shows</th></tr></thead>
+<tbody>
+<tr><td><code>editing.html</code></td><td>The bare view on the engine, with the document state printed under it. <code>?input=contenteditable</code> or <code>?input=editcontext</code> picks the input mode; the browser tests use this page.</td></tr>
+<tr><td><code>suggestions.html</code></td><td>Suggestion mode. Turn on <em>Suggest changes</em> (<kbd>Ctrl/⌘ Alt S</kbd>) and what you type or delete becomes a suggestion; <kbd>Ctrl/⌘ Alt Enter</kbd> accepts and <kbd>Ctrl/⌘ Alt Backspace</kbd> rejects the one at the caret.</td></tr>
+<tr><td><code>embeds.html</code></td><td>Embeds and link cards. Images load through <code>/image</code> and link cards through <code>/unfurl</code> on molat-server.</td></tr>
+<tr><td><code>present.html</code></td><td>Presentation mode on a demo deck, with a PDF download and a link to the presenter view (<code>presenter.html</code>).</td></tr>
+<tr><td><code>offline.html</code></td><td>A document kept in the browser by <code>@molat/offline</code>. The page itself opens without a network only in a production build, because the service worker is registered there.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="with-server" class="prose">
+<h2>With molat-server</h2>
+<p>The dev server proxies <code>/unfurl</code>, <code>/image</code> and <code>/assets</code> to molat-server at <code>MOLAT_SERVER_URL</code> (default <code>http://127.0.0.1:8080</code>). Start the server as in the <a href="quick-start.html#server">Quick start</a>, then make a token:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-45" data-js-only hidden>Copy</button></div>
+<pre id="code-45">MOLAT_AUTH_SECRET=dev-only-secret-change-me-before-exposing \
+  npm run token -w @molat/server -- ana playground-welcome edit 3600</pre>
+</div>
+<ul>
+<li>On the demo page, add <code>#token=&lt;token&gt;</code> to the address: an image chosen from the Image popover or pasted is uploaded to the server and inserted.</li>
+<li>On <code>embeds.html</code>, a token for <code>doc-1</code> in <code>#token=</code> lets link cards unfurl.</li>
+</ul>
+<p class="note">The token stays in the address fragment, so it never reaches a server log.</p>
+</section>
+
+<section id="writer" class="prose">
+<h2>Molat Writer</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-46" data-js-only hidden>Copy</button></div>
+<pre id="code-46">npm run dev -w @molat/writer</pre>
+</div>
+<p>Molat Writer opens at <code>http://localhost:5198</code>. Write a brief and press <strong>Draft</strong>: an agent drafts into the document as its own collaborator while you keep typing. <strong>Check</strong> reviews the document and leaves suggestions you accept or reject one by one, or all of one kind. Rewrite, Shorten, Expand and Continue work on the selection or the block with the caret, and writing skills (style guides in Markdown) shape the wording.</p>
+<p>Without an API key, a built-in demo model answers: it needs no key, sends nothing anywhere and answers the same way every time. Under <strong>Model</strong> you can give an Anthropic, OpenAI or Gemini key instead; the app keeps it in memory only, never stored.</p>
+</section>
+
+<section id="production-build" class="prose">
+<h2>Production build</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-47" data-js-only hidden>Copy</button></div>
+<pre id="code-47">npm run build -w @molat/playground
+npm run preview -w @molat/playground</pre>
+</div>
+<p>The build writes the pages to <code>apps/playground/dist</code> with an app-shell service worker, so <code>offline.html</code> opens without a network. The preview proxies the same server routes as the dev server.</p>
+</section>
+
+<section id="browser-tests" class="prose">
+<h2>Browser tests</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-48" data-js-only hidden>Copy</button></div>
+<pre id="code-48">npx playwright install chromium
+npm run e2e -w @molat/playground
+npm run e2e -w @molat/writer</pre>
+</div>
+<p>The end-to-end tests run in Chromium with Playwright. Chrome is the browser Molat supports for now. See <a href="https://github.com/ArnabChatterjee20k/molat/tree/main/apps/playground/e2e">apps/playground/e2e</a>.</p>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+<a href="quick-start.html"><span class="pager-kind">Previous</span><span class="pager-title">Quick start</span></a>
+<a class="pager-next" href="agents.html"><span class="pager-kind">Next</span><span class="pager-title">Molat for agents</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#start">Start it</a>
+<a href="#demo">The two-editor demo</a>
+<a href="#pages">Other pages</a>
+<a href="#with-server">With molat-server</a>
+<a href="#writer">Molat Writer</a>
+<a href="#production-build">Production build</a>
+<a href="#browser-tests">Browser tests</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>
