@@ -101,9 +101,9 @@
 <table>
 <thead><tr><th scope="col">Kind</th><th scope="col">Holds</th><th scope="col">Examples</th></tr></thead>
 <tbody>
-<tr><td>Text</td><td><code>content</code>: inline runs and atoms, no children</td><td>paragraph, heading, code_block, table_caption</td></tr>
-<tr><td>Container</td><td><code>children</code>: other blocks</td><td>bullet_list, list_item, task_list, blockquote, table, table_row, table_cell</td></tr>
-<tr><td>Atom</td><td>neither</td><td>image, horizontal_rule, table_column</td></tr>
+<tr><td data-label="Kind">Text</td><td data-label="Holds"><code>content</code>: inline runs and atoms, no children</td><td data-label="Examples">paragraph, heading, code_block, table_caption</td></tr>
+<tr><td data-label="Kind">Container</td><td data-label="Holds"><code>children</code>: other blocks</td><td data-label="Examples">bullet_list, list_item, task_list, blockquote, table, table_row, table_cell</td></tr>
+<tr><td data-label="Kind">Atom</td><td data-label="Holds">neither</td><td data-label="Examples">image, horizontal_rule, table_column</td></tr>
 </tbody>
 </table>
 </div>
@@ -149,14 +149,14 @@
 <table>
 <thead><tr><th scope="col">Function</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><td><code>findBlock(doc, id)</code></td><td>Finds a block anywhere in the tree.</td></tr>
-<tr><td><code>textBlocks(doc)</code></td><td>The text blocks, in document order.</td></tr>
-<tr><td><code>contentText(content)</code></td><td>The plain text of a block's content.</td></tr>
-<tr><td><code>blockHash(block)</code></td><td>A content hash, for guarding edits with <code>expectedBlocks</code>.</td></tr>
-<tr><td><code>topLevelHash(doc)</code></td><td>The hash of the top-level order, for <code>$root</code>.</td></tr>
-<tr><td><code>validateDoc(doc, schema)</code></td><td>Checks a document against a schema, with a code and a fix for each problem.</td></tr>
-<tr><td><code>readDoc(doc, request)</code></td><td>An agent's read: blocks by id or a page of blocks, each with its hash.</td></tr>
-<tr><td><code>searchDoc(doc, request)</code></td><td>Finds plain text, with each hit's block, range and hash.</td></tr>
+<tr><td data-label="Function"><code>findBlock(doc, id)</code></td><td data-label="What it does">Finds a block anywhere in the tree.</td></tr>
+<tr><td data-label="Function"><code>textBlocks(doc)</code></td><td data-label="What it does">The text blocks, in document order.</td></tr>
+<tr><td data-label="Function"><code>contentText(content)</code></td><td data-label="What it does">The plain text of a block's content.</td></tr>
+<tr><td data-label="Function"><code>blockHash(block)</code></td><td data-label="What it does">A content hash, for guarding edits with <code>expectedBlocks</code>.</td></tr>
+<tr><td data-label="Function"><code>topLevelHash(doc)</code></td><td data-label="What it does">The hash of the top-level order, for <code>$root</code>.</td></tr>
+<tr><td data-label="Function"><code>validateDoc(doc, schema)</code></td><td data-label="What it does">Checks a document against a schema, with a code and a fix for each problem.</td></tr>
+<tr><td data-label="Function"><code>readDoc(doc, request)</code></td><td data-label="What it does">An agent's read: blocks by id or a page of blocks, each with its hash.</td></tr>
+<tr><td data-label="Function"><code>searchDoc(doc, request)</code></td><td data-label="What it does">Finds plain text, with each hit's block, range and hash.</td></tr>
 </tbody>
 </table>
 </div>

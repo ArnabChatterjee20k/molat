@@ -144,11 +144,11 @@
 <table>
 <thead><tr><th scope="col">Contract</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><td><code>CommentStore</code></td><td>Comment threads, anchored by a <code>comment</code> mark in the document. Experimental.</td></tr>
-<tr><td><code>SuggestionDetailsStore</code></td><td>A suggestion's reason, alternatives and skill, keyed by suggestion id. Experimental.</td></tr>
-<tr><td><code>AssetStore</code></td><td><code>upload(file, { documentId, name })</code> resolves with an http(s) URL once the file is stored.</td></tr>
-<tr><td><code>UnfurlService</code></td><td><code>unfurl(url)</code> resolves with a link preview, or null.</td></tr>
-<tr><td><code>ai</code></td><td>A <code>ModelProvider</code> from <code>@molat/ai</code>, with the host's own key.</td></tr>
+<tr><td data-label="Contract"><code>CommentStore</code></td><td data-label="What it does">Comment threads, anchored by a <code>comment</code> mark in the document. Experimental.</td></tr>
+<tr><td data-label="Contract"><code>SuggestionDetailsStore</code></td><td data-label="What it does">A suggestion's reason, alternatives and skill, keyed by suggestion id. Experimental.</td></tr>
+<tr><td data-label="Contract"><code>AssetStore</code></td><td data-label="What it does"><code>upload(file, { documentId, name })</code> resolves with an http(s) URL once the file is stored.</td></tr>
+<tr><td data-label="Contract"><code>UnfurlService</code></td><td data-label="What it does"><code>unfurl(url)</code> resolves with a link preview, or null.</td></tr>
+<tr><td data-label="Contract"><code>ai</code></td><td data-label="What it does">A <code>ModelProvider</code> from <code>@molat/ai</code>, with the host's own key.</td></tr>
 </tbody>
 </table>
 </div>
@@ -161,15 +161,15 @@
 <table>
 <thead><tr><th scope="col">Kind</th><th scope="col">Recovery</th><th scope="col">When</th></tr></thead>
 <tbody>
-<tr><td><code>offline</code></td><td><code>reconnect</code></td><td>The backend can't be reached.</td></tr>
-<tr><td><code>unavailable</code></td><td><code>reconnect</code></td><td>Up but can't serve now: HTTP 502, 503, 504.</td></tr>
-<tr><td><code>rate-limited</code></td><td><code>back-off</code></td><td>Too much, too fast: HTTP 429.</td></tr>
-<tr><td><code>unauthorized</code></td><td><code>refresh-token</code></td><td>Credentials missing, expired or revoked: HTTP 401.</td></tr>
-<tr><td><code>forbidden</code></td><td><code>read-only</code></td><td>Valid credentials that may not do this: HTTP 403.</td></tr>
-<tr><td><code>conflict</code></td><td><code>merge</code></td><td>A save based on a version that is no longer current: HTTP 409 or 412.</td></tr>
-<tr><td><code>too-large</code></td><td><code>stop</code></td><td>Over a size limit, including WebSocket close 1009 and HTTP 413.</td></tr>
-<tr><td><code>not-found</code></td><td><code>stop</code></td><td>The document, thread or asset doesn't exist: HTTP 404.</td></tr>
-<tr><td><code>invalid</code></td><td><code>report</code></td><td>The backend refused what was sent as malformed: HTTP 400 or 422.</td></tr>
+<tr><td data-label="Kind"><code>offline</code></td><td data-label="Recovery"><code>reconnect</code></td><td data-label="When">The backend can't be reached.</td></tr>
+<tr><td data-label="Kind"><code>unavailable</code></td><td data-label="Recovery"><code>reconnect</code></td><td data-label="When">Up but can't serve now: HTTP 502, 503, 504.</td></tr>
+<tr><td data-label="Kind"><code>rate-limited</code></td><td data-label="Recovery"><code>back-off</code></td><td data-label="When">Too much, too fast: HTTP 429.</td></tr>
+<tr><td data-label="Kind"><code>unauthorized</code></td><td data-label="Recovery"><code>refresh-token</code></td><td data-label="When">Credentials missing, expired or revoked: HTTP 401.</td></tr>
+<tr><td data-label="Kind"><code>forbidden</code></td><td data-label="Recovery"><code>read-only</code></td><td data-label="When">Valid credentials that may not do this: HTTP 403.</td></tr>
+<tr><td data-label="Kind"><code>conflict</code></td><td data-label="Recovery"><code>merge</code></td><td data-label="When">A save based on a version that is no longer current: HTTP 409 or 412.</td></tr>
+<tr><td data-label="Kind"><code>too-large</code></td><td data-label="Recovery"><code>stop</code></td><td data-label="When">Over a size limit, including WebSocket close 1009 and HTTP 413.</td></tr>
+<tr><td data-label="Kind"><code>not-found</code></td><td data-label="Recovery"><code>stop</code></td><td data-label="When">The document, thread or asset doesn't exist: HTTP 404.</td></tr>
+<tr><td data-label="Kind"><code>invalid</code></td><td data-label="Recovery"><code>report</code></td><td data-label="When">The backend refused what was sent as malformed: HTTP 400 or 422.</td></tr>
 </tbody>
 </table>
 </div>
@@ -181,12 +181,12 @@
 <table>
 <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>defaultTimeoutMs</code></td><td>10000</td><td>A call that takes longer is treated as <code>offline</code>.</td></tr>
-<tr><td><code>presenceTiming.republishMs</code></td><td>15000</td><td>A present peer publishes at least this often.</td></tr>
-<tr><td><code>presenceTiming.staleAfterMs</code></td><td>30000</td><td>A peer not heard from for this long is dropped.</td></tr>
-<tr><td><code>maxPresenceStateBytes</code></td><td>4096</td><td>Largest presence state, as UTF-8 JSON.</td></tr>
-<tr><td><code>defaultMaxUpdateBytes</code></td><td>524288</td><td>The update limit the editor assumes before it has learned the backend's (512 KiB).</td></tr>
-<tr><td><code>replacedUpdateRetentionMs</code></td><td>604800000</td><td>How long a backend should keep updates a compaction replaced (7 days).</td></tr>
+<tr><td data-label="Name"><code>defaultTimeoutMs</code></td><td data-label="Value">10000</td><td data-label="Meaning">A call that takes longer is treated as <code>offline</code>.</td></tr>
+<tr><td data-label="Name"><code>presenceTiming.republishMs</code></td><td data-label="Value">15000</td><td data-label="Meaning">A present peer publishes at least this often.</td></tr>
+<tr><td data-label="Name"><code>presenceTiming.staleAfterMs</code></td><td data-label="Value">30000</td><td data-label="Meaning">A peer not heard from for this long is dropped.</td></tr>
+<tr><td data-label="Name"><code>maxPresenceStateBytes</code></td><td data-label="Value">4096</td><td data-label="Meaning">Largest presence state, as UTF-8 JSON.</td></tr>
+<tr><td data-label="Name"><code>defaultMaxUpdateBytes</code></td><td data-label="Value">524288</td><td data-label="Meaning">The update limit the editor assumes before it has learned the backend's (512 KiB).</td></tr>
+<tr><td data-label="Name"><code>replacedUpdateRetentionMs</code></td><td data-label="Value">604800000</td><td data-label="Meaning">How long a backend should keep updates a compaction replaced (7 days).</td></tr>
 </tbody>
 </table>
 </div>

@@ -65,7 +65,7 @@
       { id: "h1", type: "h1", text: "Q3 launch plan", agentFrom: -1 },
       { id: "p1", type: "p", text: "We ship the editor in three steps.", agentFrom: -1 },
       { id: "h2", type: "h2", text: "Step 1: the core", agentFrom: -1 },
-      { id: "t1", paragraphId: "p2", type: "todo", text: "Typing, undo and paste work in every browser", done: true, agentFrom: -1 },
+      { id: "t1", paragraphId: "p2", type: "todo", text: "Typing, undo and paste work in Chrome", done: true, agentFrom: -1 },
     ],
     nextParagraph: 3,
     history: [],

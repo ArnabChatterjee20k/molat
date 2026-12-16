@@ -106,11 +106,11 @@ provider.onChange(() =&gt; console.log(provider.status, provider.pendingChanges)
 <table>
 <thead><tr><th scope="col">status</th><th scope="col">Meaning</th></tr></thead>
 <tbody>
-<tr><td><code>offline</code></td><td>Not connected. Edits are kept locally and sent on reconnect.</td></tr>
-<tr><td><code>connecting</code></td><td>Opening the connection.</td></tr>
-<tr><td><code>syncing</code></td><td>Connected; some edits are not confirmed by the server yet.</td></tr>
-<tr><td><code>synced</code></td><td>Connected, and the server has applied every edit.</td></tr>
-<tr><td><code>error</code></td><td>See <code>provider.error</code>. Local edits are still kept.</td></tr>
+<tr><td data-label="status"><code>offline</code></td><td data-label="Meaning">Not connected. Edits are kept locally and sent on reconnect.</td></tr>
+<tr><td data-label="status"><code>connecting</code></td><td data-label="Meaning">Opening the connection.</td></tr>
+<tr><td data-label="status"><code>syncing</code></td><td data-label="Meaning">Connected; some edits are not confirmed by the server yet.</td></tr>
+<tr><td data-label="status"><code>synced</code></td><td data-label="Meaning">Connected, and the server has applied every edit.</td></tr>
+<tr><td data-label="status"><code>error</code></td><td data-label="Meaning">See <code>provider.error</code>. Local edits are still kept.</td></tr>
 </tbody>
 </table>
 </div>
