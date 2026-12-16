@@ -101,8 +101,8 @@ Content-Type: application/json</pre>
 <table>
 <thead><tr><th scope="col">Tool</th><th scope="col">Needs access</th></tr></thead>
 <tbody>
-<tr><td><code>read_document</code>, <code>search_document</code>, <code>slides_outline</code>, <code>slides_read</code></td><td><code>read</code> (or any higher level)</td></tr>
-<tr><td><code>insert_blocks</code>, <code>replace_text</code>, <code>slides_update</code>, <code>patch_document</code>, <code>create_chart</code>, <code>update_chart</code>, each block command</td><td><code>edit</code></td></tr>
+<tr><td data-label="Tool"><code>read_document</code>, <code>search_document</code>, <code>slides_outline</code>, <code>slides_read</code></td><td data-label="Needs access"><code>read</code> (or any higher level)</td></tr>
+<tr><td data-label="Tool"><code>insert_blocks</code>, <code>replace_text</code>, <code>slides_update</code>, <code>patch_document</code>, <code>create_chart</code>, <code>update_chart</code>, each block command</td><td data-label="Needs access"><code>edit</code></td></tr>
 </tbody>
 </table>
 </div>
@@ -116,17 +116,17 @@ Content-Type: application/json</pre>
 <table>
 <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><td><code>read_document</code></td><td>Blocks by id, or a page of blocks in document order. Every block comes with a <code>hash</code>; the result’s <code>rootHash</code> stands for the top level.</td></tr>
-<tr><td><code>search_document</code></td><td>Finds plain text, with a block id, an offset range and the block’s hash for each hit.</td></tr>
-<tr><td><code>insert_blocks</code></td><td>Inserts blocks <code>after</code> or <code>before</code> a block, or at an <code>index</code> of a parent.</td></tr>
-<tr><td><code>replace_text</code></td><td>Replaces a range of one text block.</td></tr>
-<tr><td><code>patch_document</code></td><td>Applies a list of engine operations in one step.</td></tr>
-<tr><td><code>slides_outline</code></td><td>The document as a deck: each slide’s index, title, block ids and whether it has speaker notes. A heading at <code>headingLevel</code> (default 1) or a horizontal rule starts a slide.</td></tr>
-<tr><td><code>slides_read</code></td><td>One slide’s blocks, with the <code>expectedBlocks</code> an update needs.</td></tr>
-<tr><td><code>slides_update</code></td><td>Replaces one slide’s <code>title</code> text, its <code>body</code> blocks, or both, in one undoable step.</td></tr>
-<tr><td><code>create_chart</code></td><td>Inserts a chart block from <code>csv</code> (at most 262,144 characters) or from <code>tableId</code>, a table whose first row names the columns. Leave out <code>spec</code> to get the best chart for the data.</td></tr>
-<tr><td><code>update_chart</code></td><td>Changes a chart’s data, its spec, or both, in one undoable step.</td></tr>
-<tr><td><code>block_&lt;command&gt;</code></td><td>One tool for each command of each custom block the server was given (<code>mcp.blocks</code>).</td></tr>
+<tr><td data-label="Tool"><code>read_document</code></td><td data-label="What it does">Blocks by id, or a page of blocks in document order. Every block comes with a <code>hash</code>; the result’s <code>rootHash</code> stands for the top level.</td></tr>
+<tr><td data-label="Tool"><code>search_document</code></td><td data-label="What it does">Finds plain text, with a block id, an offset range and the block’s hash for each hit.</td></tr>
+<tr><td data-label="Tool"><code>insert_blocks</code></td><td data-label="What it does">Inserts blocks <code>after</code> or <code>before</code> a block, or at an <code>index</code> of a parent.</td></tr>
+<tr><td data-label="Tool"><code>replace_text</code></td><td data-label="What it does">Replaces a range of one text block.</td></tr>
+<tr><td data-label="Tool"><code>patch_document</code></td><td data-label="What it does">Applies a list of engine operations in one step.</td></tr>
+<tr><td data-label="Tool"><code>slides_outline</code></td><td data-label="What it does">The document as a deck: each slide’s index, title, block ids and whether it has speaker notes. A heading at <code>headingLevel</code> (default 1) or a horizontal rule starts a slide.</td></tr>
+<tr><td data-label="Tool"><code>slides_read</code></td><td data-label="What it does">One slide’s blocks, with the <code>expectedBlocks</code> an update needs.</td></tr>
+<tr><td data-label="Tool"><code>slides_update</code></td><td data-label="What it does">Replaces one slide’s <code>title</code> text, its <code>body</code> blocks, or both, in one undoable step.</td></tr>
+<tr><td data-label="Tool"><code>create_chart</code></td><td data-label="What it does">Inserts a chart block from <code>csv</code> (at most 262,144 characters) or from <code>tableId</code>, a table whose first row names the columns. Leave out <code>spec</code> to get the best chart for the data.</td></tr>
+<tr><td data-label="Tool"><code>update_chart</code></td><td data-label="What it does">Changes a chart’s data, its spec, or both, in one undoable step.</td></tr>
+<tr><td data-label="Tool"><code>block_&lt;command&gt;</code></td><td data-label="What it does">One tool for each command of each custom block the server was given (<code>mcp.blocks</code>).</td></tr>
 </tbody>
 </table>
 </div>

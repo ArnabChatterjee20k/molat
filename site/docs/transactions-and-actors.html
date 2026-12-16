@@ -79,16 +79,16 @@
 <caption>The ten operations. Every one can be inverted.</caption>
 <thead><tr><th scope="col">Operation</th><th scope="col">What it does</th></tr></thead>
 <tbody>
-<tr><td><code>insert_inline</code></td><td>Insert text or atoms at an offset in a block.</td></tr>
-<tr><td><code>remove_inline</code></td><td>Remove a length of inline content from a block.</td></tr>
-<tr><td><code>add_mark</code></td><td>Add a mark, such as bold or a link, to a range.</td></tr>
-<tr><td><code>remove_mark</code></td><td>Remove a mark from a range.</td></tr>
-<tr><td><code>insert_block</code></td><td>Insert a block under a parent at an index.</td></tr>
-<tr><td><code>remove_block</code></td><td>Remove a block.</td></tr>
-<tr><td><code>move_block</code></td><td>Move a block to a new parent and index.</td></tr>
-<tr><td><code>set_block</code></td><td>Change a block’s type or attributes.</td></tr>
-<tr><td><code>split_block</code></td><td>Split a text block in two at an offset.</td></tr>
-<tr><td><code>merge_block</code></td><td>Merge a block into another block.</td></tr>
+<tr><td data-label="Operation"><code>insert_inline</code></td><td data-label="What it does">Insert text or atoms at an offset in a block.</td></tr>
+<tr><td data-label="Operation"><code>remove_inline</code></td><td data-label="What it does">Remove a length of inline content from a block.</td></tr>
+<tr><td data-label="Operation"><code>add_mark</code></td><td data-label="What it does">Add a mark, such as bold or a link, to a range.</td></tr>
+<tr><td data-label="Operation"><code>remove_mark</code></td><td data-label="What it does">Remove a mark from a range.</td></tr>
+<tr><td data-label="Operation"><code>insert_block</code></td><td data-label="What it does">Insert a block under a parent at an index.</td></tr>
+<tr><td data-label="Operation"><code>remove_block</code></td><td data-label="What it does">Remove a block.</td></tr>
+<tr><td data-label="Operation"><code>move_block</code></td><td data-label="What it does">Move a block to a new parent and index.</td></tr>
+<tr><td data-label="Operation"><code>set_block</code></td><td data-label="What it does">Change a block’s type or attributes.</td></tr>
+<tr><td data-label="Operation"><code>split_block</code></td><td data-label="What it does">Split a text block in two at an offset.</td></tr>
+<tr><td data-label="Operation"><code>merge_block</code></td><td data-label="What it does">Merge a block into another block.</td></tr>
 </tbody>
 </table>
 </div>
@@ -112,13 +112,13 @@
 <table>
 <thead><tr><th scope="col">Field</th><th scope="col">What it is</th></tr></thead>
 <tbody>
-<tr><td><code>ops</code></td><td>The operations, applied in order.</td></tr>
-<tr><td><code>actor</code></td><td>Who made the change.</td></tr>
-<tr><td><code>expectedBlocks</code></td><td>Hashes (<code>blockHash</code>) of the blocks the ops were computed against. If any of them changed, applying fails with <code>version_conflict</code>. A container's hash covers its type, attrs and the ordered ids of its children, so index-based ops can be guarded through their parent; <code>$root</code> guards the top-level order.</td></tr>
-<tr><td><code>selectionBefore</code></td><td>The selection before the change.</td></tr>
-<tr><td><code>selectionAfter</code></td><td>The selection after the change.</td></tr>
-<tr><td><code>addToHistory</code></td><td>Whether undo can revert it. Default true; remote changes and normalization set false.</td></tr>
-<tr><td><code>joinPreviousStep</code></td><td>Adds the transaction to the actor's newest undo step, so one undo reverts both, for a change made in several transactions such as a streamed answer. Only when nothing was logged since that step.</td></tr>
+<tr><td data-label="Field"><code>ops</code></td><td data-label="What it is">The operations, applied in order.</td></tr>
+<tr><td data-label="Field"><code>actor</code></td><td data-label="What it is">Who made the change.</td></tr>
+<tr><td data-label="Field"><code>expectedBlocks</code></td><td data-label="What it is">Hashes (<code>blockHash</code>) of the blocks the ops were computed against. If any of them changed, applying fails with <code>version_conflict</code>. A container's hash covers its type, attrs and the ordered ids of its children, so index-based ops can be guarded through their parent; <code>$root</code> guards the top-level order.</td></tr>
+<tr><td data-label="Field"><code>selectionBefore</code></td><td data-label="What it is">The selection before the change.</td></tr>
+<tr><td data-label="Field"><code>selectionAfter</code></td><td data-label="What it is">The selection after the change.</td></tr>
+<tr><td data-label="Field"><code>addToHistory</code></td><td data-label="What it is">Whether undo can revert it. Default true; remote changes and normalization set false.</td></tr>
+<tr><td data-label="Field"><code>joinPreviousStep</code></td><td data-label="What it is">Adds the transaction to the actor's newest undo step, so one undo reverts both, for a change made in several transactions such as a streamed answer. Only when nothing was logged since that step.</td></tr>
 </tbody>
 </table>
 </div>

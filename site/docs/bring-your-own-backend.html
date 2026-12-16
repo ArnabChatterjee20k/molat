@@ -94,10 +94,10 @@ const backend: Backend = {
 <table>
 <thead><tr><th scope="col">You want</th><th scope="col">Provide</th><th scope="col">What your backend does</th></tr></thead>
 <tbody>
-<tr><td>Local only, no server</td><td><code>identity</code></td><td>Nothing. <code>@molat/offline</code> keeps the document in the browser.</td></tr>
-<tr><td>Save and load, no realtime</td><td><code>identity</code>, <code>documents</code></td><td>Stores one JSON document per id, with a version for conflicts. A REST endpoint, a database row or a file is enough.</td></tr>
-<tr><td>Realtime collaboration</td><td><code>identity</code>, <code>updates</code>, <code>presence</code></td><td>Stores and relays opaque bytes, and broadcasts small JSON presence states. No CRDT code on the server: clients merge.</td></tr>
-<tr><td>Comments, suggestion details, uploads, link previews, AI</td><td><code>comments</code>, <code>suggestionDetails</code>, <code>assets</code>, <code>unfurl</code>, <code>ai</code></td><td>Each is its own small contract; add the ones you need.</td></tr>
+<tr><td data-label="You want">Local only, no server</td><td data-label="Provide"><code>identity</code></td><td data-label="What your backend does">Nothing. <code>@molat/offline</code> keeps the document in the browser.</td></tr>
+<tr><td data-label="You want">Save and load, no realtime</td><td data-label="Provide"><code>identity</code>, <code>documents</code></td><td data-label="What your backend does">Stores one JSON document per id, with a version for conflicts. A REST endpoint, a database row or a file is enough.</td></tr>
+<tr><td data-label="You want">Realtime collaboration</td><td data-label="Provide"><code>identity</code>, <code>updates</code>, <code>presence</code></td><td data-label="What your backend does">Stores and relays opaque bytes, and broadcasts small JSON presence states. No CRDT code on the server: clients merge.</td></tr>
+<tr><td data-label="You want">Comments, suggestion details, uploads, link previews, AI</td><td data-label="Provide"><code>comments</code>, <code>suggestionDetails</code>, <code>assets</code>, <code>unfurl</code>, <code>ai</code></td><td data-label="What your backend does">Each is its own small contract; add the ones you need.</td></tr>
 </tbody>
 </table>
 </div>
@@ -110,11 +110,11 @@ const backend: Backend = {
 <table>
 <thead><tr><th scope="col">Package</th><th scope="col">What it is</th></tr></thead>
 <tbody>
-<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-molat"><code>@molat/backend-molat</code></a></td><td><code>createMolatBackend({ url, identity })</code>: the update and presence channels over molat-server's WebSocket, one connection per open document, plus an asset store for image uploads.</td></tr>
-<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-git"><code>@molat/backend-git</code></a></td><td>A <code>DocumentStore</code> over a local Git working tree (<code>createGitDocumentStore</code>) or the GitHub REST API (<code>createGitHubStore</code>): one Markdown file per document, one commit per save.</td></tr>
-<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest"><code>examples/backends/rest</code></a></td><td>A <code>DocumentStore</code> over plain REST, with a small Node server on SQLite.</td></tr>
-<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest-sse"><code>examples/backends/rest-sse</code></a></td><td>The update and presence channels over REST and Server-Sent Events, with a small Node server on SQLite.</td></tr>
-<tr><td><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/appwrite"><code>examples/backends/appwrite</code></a></td><td>Every contract on Appwrite Databases, Realtime and Storage, through Appwrite's public web SDK.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-molat"><code>@molat/backend-molat</code></a></td><td data-label="What it is"><code>createMolatBackend({ url, identity })</code>: the update and presence channels over molat-server's WebSocket, one connection per open document, plus an asset store for image uploads.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-git"><code>@molat/backend-git</code></a></td><td data-label="What it is">A <code>DocumentStore</code> over a local Git working tree (<code>createGitDocumentStore</code>) or the GitHub REST API (<code>createGitHubStore</code>): one Markdown file per document, one commit per save.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest"><code>examples/backends/rest</code></a></td><td data-label="What it is">A <code>DocumentStore</code> over plain REST, with a small Node server on SQLite.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest-sse"><code>examples/backends/rest-sse</code></a></td><td data-label="What it is">The update and presence channels over REST and Server-Sent Events, with a small Node server on SQLite.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/appwrite"><code>examples/backends/appwrite</code></a></td><td data-label="What it is">Every contract on Appwrite Databases, Realtime and Storage, through Appwrite's public web SDK.</td></tr>
 </tbody>
 </table>
 </div>

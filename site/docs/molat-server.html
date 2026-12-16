@@ -97,15 +97,15 @@ MOLAT_AUTH_SECRET=&lt;at least 32 characters&gt; \
 <table>
 <thead><tr><th scope="col">Route</th><th scope="col">What it is</th></tr></thead>
 <tbody>
-<tr><td><code>/collab/&lt;documentId&gt;</code></td><td>The document's room, over WebSocket. The token goes in the <code>molat.token.&lt;token&gt;</code> subprotocol, next to <code>molat</code>.</td></tr>
-<tr><td><code>POST /mcp/&lt;documentId&gt;</code></td><td>The MCP endpoint for agents. <code>MOLAT_MCP=off</code> removes it. See <a href="connect-an-agent.html">Connect an agent over MCP</a>.</td></tr>
-<tr><td><code>POST /assets/&lt;documentId&gt;</code></td><td>Image uploads (PNG, JPEG, GIF, WebP, AVIF, checked by their first bytes), stored in the bucket. Needs <code>edit</code> access. <code>MOLAT_ASSETS=off</code> removes it.</td></tr>
-<tr><td><code>GET /assets/&lt;documentId&gt;/&lt;name&gt;</code></td><td>Serves an uploaded image. The random name is what grants reading, so treat the address as a secret link.</td></tr>
-<tr><td><code>GET /unfurl</code></td><td>Link previews for signed-in clients, fetched from public addresses only. <code>MOLAT_UNFURL=off</code> removes it.</td></tr>
-<tr><td><code>GET /image</code></td><td>Serves provider and unfurled images from the server's own origin. <code>MOLAT_IMAGES=off</code> removes it.</td></tr>
-<tr><td><code>GET /healthz, /readyz</code></td><td>Liveness, and readiness: <code>/readyz</code> answers 503 while the store is not ready or the server is shutting down.</td></tr>
-<tr><td><code>GET /metrics</code></td><td>Metrics in the Prometheus text format; behind <code>MOLAT_METRICS_TOKEN</code> as a bearer token when it is set.</td></tr>
-<tr><td><code>/admin/…</code></td><td><code>POST /admin/reauthorize</code>, and <code>GET /admin/documents/&lt;id&gt;/restore-points</code> and <code>POST /admin/documents/&lt;id&gt;/restore</code>, served only when <code>MOLAT_ADMIN_TOKEN</code> is set.</td></tr>
+<tr><td data-label="Route"><code>/collab/&lt;documentId&gt;</code></td><td data-label="What it is">The document's room, over WebSocket. The token goes in the <code>molat.token.&lt;token&gt;</code> subprotocol, next to <code>molat</code>.</td></tr>
+<tr><td data-label="Route"><code>POST /mcp/&lt;documentId&gt;</code></td><td data-label="What it is">The MCP endpoint for agents. <code>MOLAT_MCP=off</code> removes it. See <a href="connect-an-agent.html">Connect an agent over MCP</a>.</td></tr>
+<tr><td data-label="Route"><code>POST /assets/&lt;documentId&gt;</code></td><td data-label="What it is">Image uploads (PNG, JPEG, GIF, WebP, AVIF, checked by their first bytes), stored in the bucket. Needs <code>edit</code> access. <code>MOLAT_ASSETS=off</code> removes it.</td></tr>
+<tr><td data-label="Route"><code>GET /assets/&lt;documentId&gt;/&lt;name&gt;</code></td><td data-label="What it is">Serves an uploaded image. The random name is what grants reading, so treat the address as a secret link.</td></tr>
+<tr><td data-label="Route"><code>GET /unfurl</code></td><td data-label="What it is">Link previews for signed-in clients, fetched from public addresses only. <code>MOLAT_UNFURL=off</code> removes it.</td></tr>
+<tr><td data-label="Route"><code>GET /image</code></td><td data-label="What it is">Serves provider and unfurled images from the server's own origin. <code>MOLAT_IMAGES=off</code> removes it.</td></tr>
+<tr><td data-label="Route"><code>GET /healthz, /readyz</code></td><td data-label="What it is">Liveness, and readiness: <code>/readyz</code> answers 503 while the store is not ready or the server is shutting down.</td></tr>
+<tr><td data-label="Route"><code>GET /metrics</code></td><td data-label="What it is">Metrics in the Prometheus text format; behind <code>MOLAT_METRICS_TOKEN</code> as a bearer token when it is set.</td></tr>
+<tr><td data-label="Route"><code>/admin/…</code></td><td data-label="What it is"><code>POST /admin/reauthorize</code>, and <code>GET /admin/documents/&lt;id&gt;/restore-points</code> and <code>POST /admin/documents/&lt;id&gt;/restore</code>, served only when <code>MOLAT_ADMIN_TOKEN</code> is set.</td></tr>
 </tbody>
 </table>
 </div>
@@ -133,23 +133,23 @@ MOLAT_AUTH_SECRET=&lt;the server's secret&gt; npm run token -w @molat/server -- 
 <table>
 <thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">What it sets</th></tr></thead>
 <tbody>
-<tr><td><code>MOLAT_DATABASE_URL</code></td><td>required</td><td>The Postgres connection string.</td></tr>
-<tr><td><code>MOLAT_S3_BUCKET</code></td><td>required</td><td>The bucket for snapshots, restore points and uploaded images.</td></tr>
-<tr><td><code>MOLAT_AUTH_SECRET</code></td><td>required</td><td>The secret tokens are signed with. At least 32 characters.</td></tr>
-<tr><td><code>MOLAT_S3_ENDPOINT</code></td><td>AWS</td><td>An S3-compatible endpoint, such as MinIO. Path-style addressing is on when it is set (<code>MOLAT_S3_FORCE_PATH_STYLE</code>).</td></tr>
-<tr><td><code>MOLAT_S3_REGION</code></td><td><code>us-east-1</code></td><td>The bucket's region.</td></tr>
-<tr><td><code>MOLAT_S3_ACCESS_KEY_ID, MOLAT_S3_SECRET_ACCESS_KEY</code></td><td>unset</td><td>Credentials, set together. Unset, the AWS SDK's own credential chain is used.</td></tr>
-<tr><td><code>MOLAT_HOST, MOLAT_PORT</code></td><td><code>0.0.0.0</code>, <code>8080</code></td><td>Where the server listens.</td></tr>
-<tr><td><code>MOLAT_MAX_MESSAGE_BYTES</code></td><td>1 MiB</td><td>The largest WebSocket message.</td></tr>
-<tr><td><code>MOLAT_MAX_DOCUMENT_BYTES</code></td><td>8 MiB</td><td>The largest document, encoded. A heavily edited document can use about 45 times its encoded size in memory.</td></tr>
-<tr><td><code>MOLAT_MCP, MOLAT_ASSETS, MOLAT_UNFURL, MOLAT_IMAGES</code></td><td><code>on</code></td><td><code>off</code> removes the route.</td></tr>
-<tr><td><code>MOLAT_ASSETS_MAX_BYTES</code></td><td>10 MiB</td><td>The largest uploaded image.</td></tr>
-<tr><td><code>MOLAT_METRICS_TOKEN</code></td><td>unset</td><td>When set (at least 16 characters), <code>/metrics</code> asks for it.</td></tr>
-<tr><td><code>MOLAT_ADMIN_TOKEN</code></td><td>unset</td><td>When set (at least 32 characters), serves the admin and restore routes.</td></tr>
-<tr><td><code>MOLAT_RESTORE_POINT_INTERVAL_MS</code></td><td>1 hour</td><td>How far apart restore points of an edited document are written.</td></tr>
-<tr><td><code>MOLAT_RESTORE_POINT_DAYS</code></td><td>30</td><td>How long restore points are kept.</td></tr>
-<tr><td><code>MOLAT_TRUSTED_PROXIES</code></td><td>0</td><td>How many proxies in front of the server append to <code>X-Forwarded-For</code>.</td></tr>
-<tr><td><code>MOLAT_ACCEPT_QUERY_TOKEN</code></td><td><code>true</code></td><td>Accept the deprecated <code>?token=</code> query parameter. Set <code>false</code> to require the subprotocol.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_DATABASE_URL</code></td><td data-label="Default">required</td><td data-label="What it sets">The Postgres connection string.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_BUCKET</code></td><td data-label="Default">required</td><td data-label="What it sets">The bucket for snapshots, restore points and uploaded images.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_AUTH_SECRET</code></td><td data-label="Default">required</td><td data-label="What it sets">The secret tokens are signed with. At least 32 characters.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_ENDPOINT</code></td><td data-label="Default">AWS</td><td data-label="What it sets">An S3-compatible endpoint, such as MinIO. Path-style addressing is on when it is set (<code>MOLAT_S3_FORCE_PATH_STYLE</code>).</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_REGION</code></td><td data-label="Default"><code>us-east-1</code></td><td data-label="What it sets">The bucket's region.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_ACCESS_KEY_ID, MOLAT_S3_SECRET_ACCESS_KEY</code></td><td data-label="Default">unset</td><td data-label="What it sets">Credentials, set together. Unset, the AWS SDK's own credential chain is used.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_HOST, MOLAT_PORT</code></td><td data-label="Default"><code>0.0.0.0</code>, <code>8080</code></td><td data-label="What it sets">Where the server listens.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_MAX_MESSAGE_BYTES</code></td><td data-label="Default">1 MiB</td><td data-label="What it sets">The largest WebSocket message.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_MAX_DOCUMENT_BYTES</code></td><td data-label="Default">8 MiB</td><td data-label="What it sets">The largest document, encoded. A heavily edited document can use about 45 times its encoded size in memory.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_MCP, MOLAT_ASSETS, MOLAT_UNFURL, MOLAT_IMAGES</code></td><td data-label="Default"><code>on</code></td><td data-label="What it sets"><code>off</code> removes the route.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_ASSETS_MAX_BYTES</code></td><td data-label="Default">10 MiB</td><td data-label="What it sets">The largest uploaded image.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_METRICS_TOKEN</code></td><td data-label="Default">unset</td><td data-label="What it sets">When set (at least 16 characters), <code>/metrics</code> asks for it.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_ADMIN_TOKEN</code></td><td data-label="Default">unset</td><td data-label="What it sets">When set (at least 32 characters), serves the admin and restore routes.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_RESTORE_POINT_INTERVAL_MS</code></td><td data-label="Default">1 hour</td><td data-label="What it sets">How far apart restore points of an edited document are written.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_RESTORE_POINT_DAYS</code></td><td data-label="Default">30</td><td data-label="What it sets">How long restore points are kept.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_TRUSTED_PROXIES</code></td><td data-label="Default">0</td><td data-label="What it sets">How many proxies in front of the server append to <code>X-Forwarded-For</code>.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_ACCEPT_QUERY_TOKEN</code></td><td data-label="Default"><code>true</code></td><td data-label="What it sets">Accept the deprecated <code>?token=</code> query parameter. Set <code>false</code> to require the subprotocol.</td></tr>
 </tbody>
 </table>
 </div>
@@ -166,6 +166,9 @@ MOLAT_AUTH_SECRET=&lt;the server's secret&gt; npm run token -w @molat/server -- 
 const server = createCollabServer({
   store,                                   <span class="c">// where documents are kept</span>
   authorize: async (token, documentId) =&gt; checkSession(token, documentId),
+  maxMessageBytes: 1024 * 1024,            <span class="c">// largest WebSocket message a client may send</span>
+  flushIntervalMs: 200,                    <span class="c">// how long updates are batched before one write</span>
+  compactAfterUpdates: 500,                <span class="c">// write a snapshot after this many updates</span>
   mcp: {},                                 <span class="c">// off until you pass it</span>
 });
 await server.listen(8080, &quot;127.0.0.1&quot;);</pre>
