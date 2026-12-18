@@ -477,37 +477,67 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
     removeEmptyAncestors(d, parentId);
     return { blockId: targetId, offset: joinOffset };
   }
+  const emptiedItem = itemStartingWith(d, sourceId);
   const joinOffset = mergeText(d, sourceId, targetId);
-  moveSubListsIntoTargetItem(d, parentId, targetId);
   removeEmptyAncestors(d, parentId);
+  if (emptiedItem !== null && blockOf(view(d), emptiedItem)) placeSubListsOfEmptiedItem(d, emptiedItem, targetId);
   return { blockId: targetId, offset: joinOffset };
 }
 
-/** After a join, a list item left with only a sub-list gives it to the item the text joined into, so no item is left without text. */
-function moveSubListsIntoTargetItem(d: Draft, emptiedParentId: BlockId | null, targetId: BlockId): void {
-  const targetItemId = parentOf(d, targetId);
-  if (emptiedParentId === null || targetItemId === null || targetItemId === emptiedParentId) return;
-  if (!isItem(d, emptiedParentId) || !isItem(d, targetItemId)) return;
-  const remaining = block(d, emptiedParentId).children!;
-  if (remaining.length === 0 || !specOf(d, remaining[0]!.type)?.list) return;
-  const emptiedPlace = placeOf(view(d), emptiedParentId)!;
-  const targetPlace = placeOf(view(d), targetItemId)!;
-  if (emptiedPlace.parentId === targetPlace.parentId && emptiedPlace.index === targetPlace.index + 1) {
-    // The emptied item was the next one: its sub-list follows the joined text.
-    let index = block(d, targetItemId).children!.length;
-    for (const child of remaining.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId: targetItemId, index: index++ });
-    return;
+/** The list item whose first block holds `id` at its start (each block on the way up is its parent's first child), or null. */
+function itemStartingWith(d: Draft, id: BlockId): BlockId | null {
+  for (let current = id; ; ) {
+    const place = placeOf(view(d), current)!;
+    if (place.parentId === null || place.index !== 0 || isTextRegion(block(d, place.parentId).type)) return null;
+    if (isItem(d, place.parentId)) return place.parentId;
+    current = place.parentId;
   }
-  // Otherwise the sub-list's items take the emptied item's place in its own list, so nothing after it passes them.
-  const listId = emptiedPlace.parentId!;
+}
+
+/**
+ * After a join took a list item's text, the sub-lists left at the start of that item keep their
+ * depth, so no item is left without text: their items follow the joined text one level below the
+ * emptied item (in the item before it, after the item at that level that holds the text), or, when
+ * the text joined into something outside the item before it, take the emptied item's place.
+ */
+function placeSubListsOfEmptiedItem(d: Draft, itemId: BlockId, targetId: BlockId): void {
+  const subLists: BlockId[] = [];
+  for (const child of block(d, itemId).children!) {
+    if (!specOf(d, child.type)?.list) break;
+    subLists.push(child.id);
+  }
+  if (subLists.length === 0) return;
+  const place = placeOf(view(d), itemId)!;
+  const listId = place.parentId!;
+  const previous = place.index > 0 ? block(d, listId).children![place.index - 1]! : undefined;
+  if (previous && isWithin(view(d), targetId, previous.id)) {
+    const holding = childUnder(d, targetId, previous.id);
+    if (specOf(d, block(d, holding).type)?.list) {
+      // The text is in a deeper item: the sub-items go after the item at their own level that holds it.
+      const holder = childUnder(d, targetId, holding);
+      moveSubListItems(d, subLists, holding, placeOf(view(d), holder)!.index + 1);
+    } else {
+      // The text is the item before's own: the sub-lists follow it there.
+      let index = block(d, previous.id).children!.length;
+      for (const id of subLists) step(d, { type: "move_block", blockId: id, parentId: previous.id, index: index++ });
+    }
+  } else {
+    // Nothing before the emptied item in its list holds the text: the sub-items take its place.
+    moveSubListItems(d, subLists, listId, place.index);
+  }
+  removeEmptyAncestors(d, itemId);
+}
+
+/** Moves the items of `subLists` into `listId` from `index`, as that list's item type, and removes the emptied sub-lists. */
+function moveSubListItems(d: Draft, subLists: readonly BlockId[], listId: BlockId, index: number): void {
   const itemType = d.state.schema.listItems.get(block(d, listId).type);
-  let at = emptiedPlace.index;
-  for (const subList of remaining.filter((found) => specOf(d, found.type)?.list)) {
-    for (const item of subList.children ?? []) {
+  let at = index;
+  for (const subList of subLists) {
+    for (const item of block(d, subList).children!) {
       step(d, { type: "move_block", blockId: item.id, parentId: listId, index: at++ });
       if (itemType && item.type !== itemType) step(d, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
     }
-    step(d, { type: "remove_block", blockId: subList.id });
+    step(d, { type: "remove_block", blockId: subList });
   }
 }
 
@@ -869,12 +899,18 @@ function deleteSelectionCommand(d: Draft, side: "after" | "before" = "before", i
 
 /**
  * Before a command puts new content in place of the selection (typing, Enter, a hard break, an
- * atom). Selected blocks that hold content the schema doesn't know are never replaced that way:
- * the user can't see what they hold, so only an explicit Backspace or Delete removes them.
+ * atom, a paste, a table): selected blocks are replaced by one empty block where they were, so the
+ * content never lands in a neighbouring block's structure; a text range is deleted. Selected blocks
+ * that hold content the schema doesn't know are never replaced that way (see replaceSelectedBlocks).
+ * Returns true when selected blocks were replaced.
  */
-function deleteSelectionIfAny(d: Draft): void {
-  if (d.selection?.kind === "blocks") refuseUnknownSelected(d, d.selection.blockIds);
+function replaceSelectionWithCaret(d: Draft): boolean {
+  if (d.selection?.kind === "blocks") {
+    replaceSelectedBlocks(d, d.selection.blockIds);
+    return true;
+  }
   if (d.selection && !caretOf(d)) deleteSelectionCommand(d, "before", false);
+  return false;
 }
 
 function refuseUnknownSelected(d: Draft, ids: readonly BlockId[]): void {
@@ -910,48 +946,104 @@ function freshListAttrs(d: Draft, list: Block): Attrs | undefined {
 
 /** Moves an item out of its list: one level up when nested, otherwise out of the list as plain blocks. */
 function liftItem(d: Draft, itemId: BlockId): void {
-  const listId = parentOf(d, itemId)!;
-  const listParent = parentOf(d, listId);
-  if (isItem(d, listParent)) return outdentItem(d, itemId);
-  const list = block(d, listId);
-  const index = placeOf(view(d), itemId)!.index;
-  const items = list.children!;
-  // Items after this one go to a new list of the same kind.
-  if (index < items.length - 1) {
-    const tailId = newBlockId(d);
-    const listPlace = placeOf(view(d), listId)!;
-    const tailAttrs = tailListAttrs(d, list, index);
-    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(tailAttrs ? { attrs: tailAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
-    items.slice(index + 1).forEach((item, i) => step(d, { type: "move_block", blockId: item.id, parentId: tailId, index: i }));
-  }
-  const children = block(d, itemId).children!.map((child) => child.id);
-  const at = placeOf(view(d), listId)!.index + 1;
-  children.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: listParent, index: at + i }));
-  step(d, { type: "remove_block", blockId: itemId });
-  removeEmptyAncestors(d, listId);
+  liftItems(d, [itemId]);
 }
 
-/** Moves a nested item one level up, after its parent item; the items after it become its sub-list. */
-function outdentItem(d: Draft, itemId: BlockId): void {
-  const listId = parentOf(d, itemId)!;
-  const parentItemId = parentOf(d, listId);
-  if (parentItemId === null || !isItem(d, parentItemId)) return liftItem(d, itemId);
-  const list = block(d, listId);
-  const index = placeOf(view(d), itemId)!.index;
-  const following = list.children!.slice(index + 1).map((item) => item.id);
-  if (following.length > 0) {
-    const nestedId = newBlockId(d);
-    const item = block(d, itemId);
-    const nestedAttrs = freshListAttrs(d, list);
-    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(nestedAttrs ? { attrs: nestedAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
-    following.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
+/**
+ * Lifts items in order, with the result of lifting them one at a time. Consecutive items of one list
+ * move together, so the list is split once, not once per item (which moved the rest of the list
+ * again for every item).
+ */
+function liftItems(d: Draft, itemIds: readonly BlockId[]): void {
+  for (let i = 0; i < itemIds.length; ) {
+    const first = placeOf(view(d), itemIds[i]!);
+    if (!first) {
+      i++;
+      continue;
+    }
+    const listId = first.parentId!;
+    let end = first.index;
+    for (i++; i < itemIds.length; i++) {
+      const place = placeOf(view(d), itemIds[i]!);
+      if (!place || place.parentId !== listId || place.index !== end + 1) break;
+      end++;
+    }
+    if (isItem(d, parentOf(d, listId))) outdentItems(d, listId, first.index, end);
+    else moveItemsOutOfList(d, listId, first.index, end);
   }
+}
+
+/**
+ * Moves the blocks of items `start`..`end` of a list out to the list's parent, where the items were.
+ * The items after them stay a list of the same kind, and a numbered one goes on counting.
+ */
+function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: number): void {
+  const list = block(d, listId);
+  const parentId = parentOf(d, listId);
+  const items = list.children!.map((item) => item.id);
+  const tail = items.slice(end + 1);
+  const listIndex = placeOf(view(d), listId)!.index;
+  const extra = list.extra ? { extra: list.extra } : {};
+  let at = listIndex + 1;
+  if (tail.length > 0 && start === 0) {
+    // Nothing stays before the items: the list keeps the ones after them, and its own attrs.
+    at = listIndex;
+  } else if (tail.length > 0 && start <= tail.length) {
+    // The items before move to a new list ahead of this one, which keeps the items after: there are at least as many of those.
+    const headId = newBlockId(d);
+    step(d, { type: "insert_block", parentId, index: listIndex, block: { id: headId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...extra, children: [] } });
+    items.slice(0, start).forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: headId, index: i }));
+    const tailAttrs = tailListAttrs(d, list, start);
+    if (!attrsEqual(tailAttrs, list.attrs)) step(d, { type: "set_block", blockId: listId, attrs: tailAttrs ?? {} });
+  } else if (tail.length > 0) {
+    const tailId = newBlockId(d);
+    const tailAttrs = tailListAttrs(d, list, start);
+    step(d, { type: "insert_block", parentId, index: listIndex + 1, block: { id: tailId, type: list.type, ...(tailAttrs ? { attrs: tailAttrs } : {}), ...extra, children: [] } });
+    tail.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: tailId, index: i }));
+  }
+  for (const itemId of items.slice(start, end + 1)) {
+    for (const child of block(d, itemId).children!.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId, index: at++ });
+  }
+  if (block(d, listId).children!.length === end - start + 1) {
+    // Only the emptied items are left: the list goes with them.
+    step(d, { type: "remove_block", blockId: listId });
+    removeEmptyAncestors(d, parentId);
+    return;
+  }
+  for (const itemId of items.slice(start, end + 1)) step(d, { type: "remove_block", blockId: itemId });
+}
+
+/**
+ * Moves items `start`..`end` of a nested list one level up, after the item that holds the list.
+ * The items after them become the last one's sub-list.
+ */
+function outdentItems(d: Draft, listId: BlockId, start: number, end: number): void {
+  const list = block(d, listId);
+  const items = list.children!.map((item) => item.id);
+  const moving = items.slice(start, end + 1);
+  const tail = items.slice(end + 1);
+  const last = moving[moving.length - 1]!;
+  const parentItemId = parentOf(d, listId)!;
   const outerList = parentOf(d, parentItemId)!;
-  const parentIndex = placeOf(view(d), parentItemId)!.index;
-  step(d, { type: "move_block", blockId: itemId, parentId: outerList, index: parentIndex + 1 });
-  removeEmptyAncestors(d, listId);
+  const nestedAttrs = freshListAttrs(d, list);
+  if (tail.length > 0 && start > 0) {
+    const nestedId = newBlockId(d);
+    step(d, { type: "insert_block", parentId: last, index: block(d, last).children!.length, block: { id: nestedId, type: list.type, ...(nestedAttrs ? { attrs: nestedAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
+    tail.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
+  }
   const itemType = d.state.schema.listItems.get(block(d, outerList).type);
-  if (itemType && block(d, itemId).type !== itemType) step(d, { type: "set_block", blockId: itemId, blockType: itemType, attrs: {} });
+  let at = placeOf(view(d), parentItemId)!.index + 1;
+  for (const id of moving) {
+    step(d, { type: "move_block", blockId: id, parentId: outerList, index: at++ });
+    if (itemType && block(d, id).type !== itemType) step(d, { type: "set_block", blockId: id, blockType: itemType, attrs: {} });
+  }
+  if (tail.length > 0 && start === 0) {
+    // Only the items after are left in the list: it becomes the last moved item's sub-list.
+    step(d, { type: "move_block", blockId: listId, parentId: last, index: block(d, last).children!.length });
+    if (!attrsEqual(nestedAttrs, list.attrs)) step(d, { type: "set_block", blockId: listId, attrs: nestedAttrs ?? {} });
+    return;
+  }
+  removeEmptyAncestors(d, listId);
 }
 
 /** The start of the selection as a point in a text block. */
@@ -970,8 +1062,7 @@ function focusPoint(d: Draft): Point {
 function insertTextCommand(d: Draft, args: Record<string, unknown>): void {
   const text = args.text;
   if (typeof text !== "string" || text.length === 0) return badArgs("insertText", "text must be a non-empty string.", 'Pass { text: "..." }.');
-  if (d.selection?.kind === "blocks") replaceSelectedBlocks(d, d.selection.blockIds);
-  else deleteSelectionIfAny(d);
+  replaceSelectionWithCaret(d);
   let point = requireCaret(d);
   const target = block(d, point.blockId);
   if (!target.content) return notApplicable("The caret is not in a text block.");
@@ -1119,7 +1210,8 @@ function joinForwardCommand(d: Draft): void {
 
 /** Enter. With `exitsEmptyItem` false (line breaks in inserted text), an empty list item is split like any other. */
 function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
-  deleteSelectionIfAny(d);
+  // Enter over selected blocks splits the empty block that replaced them, as typing a line break would.
+  if (replaceSelectionWithCaret(d)) exitsEmptyItem = false;
   const point = requireCaret(d);
   const target = block(d, point.blockId);
   if (target.type === "table_caption") return notApplicable("A caption is one line.");
@@ -1211,15 +1303,11 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
   if (ids.length === 0) return notApplicable("No text block is selected.");
   const owners = ids.map((id) => itemOf(d, id));
   if (owners.every((owner) => owner && owner.list.type === type)) {
-    const items: BlockId[] = [];
-    for (const owner of owners) if (!items.includes(owner!.item.id)) items.push(owner!.item.id);
-    for (const id of items) if (blockOf(view(d), id)) liftItem(d, id);
+    liftItems(d, [...new Set(owners.map((owner) => owner!.item.id))]);
     return;
   }
   if (owners.every((owner) => owner !== null)) {
-    const lists: BlockId[] = [];
-    for (const owner of owners) if (!lists.includes(owner!.list.id)) lists.push(owner!.list.id);
-    for (const id of lists) {
+    for (const id of new Set(owners.map((owner) => owner!.list.id))) {
       step(d, { type: "set_block", blockId: id, blockType: type, attrs: {} });
       for (const item of block(d, id).children!) {
         if (item.type !== itemType) step(d, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
@@ -1231,7 +1319,9 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
   const groups = new Map<BlockId | null, BlockId[]>();
   for (const id of ids) {
     const region = regionOf(d, id);
-    groups.set(region, [...(groups.get(region) ?? []), id]);
+    const group = groups.get(region);
+    if (group) group.push(id);
+    else groups.set(region, [id]);
   }
   for (const group of groups.values()) wrapInList(d, group, type, itemType);
 }
@@ -1455,11 +1545,11 @@ function outdentCommand(d: Draft): void {
   const items = selectedItems(d);
   if (!items) return notApplicable("The caret is not in a list item.");
   // In list order: an item's later siblings, selected or not, follow it out, and a numbered list goes on counting after each.
-  for (const id of items) outdentItem(d, id);
+  liftItems(d, items);
 }
 
 function insertHardBreakCommand(d: Draft): void {
-  deleteSelectionIfAny(d);
+  replaceSelectionWithCaret(d);
   const point = requireCaret(d);
   const target = block(d, point.blockId);
   const spec = specOf(d, target.type);
@@ -1486,7 +1576,7 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
     return badArgs("insertAtom", `${JSON.stringify(type)} is not an atom type.`, `Use one of: ${names.join(", ")}.`);
   }
   const attrsField = attrs && Object.keys(attrs).length ? { attrs } : {};
-  deleteSelectionIfAny(d);
+  replaceSelectionWithCaret(d);
   const point = requireCaret(d);
   if (isInlineAtom) {
     const offset = snapOffset(textOf(d, point.blockId), point.offset);
@@ -1498,10 +1588,19 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   // A block atom (image, horizontal rule) goes after the caret's block, replacing that block when it is empty.
   const target = block(d, point.blockId);
   if (target.type === "table_caption") return notApplicable("A caption holds only text and inline atoms.");
+  const isEmpty = contentLength(target.content!) === 0;
+  const itemId = parentOf(d, target.id);
+  if (isEmpty && !d.suggest && itemId !== null && isItem(d, itemId) && block(d, itemId).children!.length === 1) {
+    // An empty list item becomes the atom: the item leaves its list (splitting it), so no item starts with an atom.
+    // Suggestion mode can't suggest the move, so there the atom stays in the item, as before.
+    const itemPlace = placeOf(view(d), itemId)!;
+    const listParent = parentOf(d, itemPlace.parentId!);
+    if (canHold(d, listParent, type) && canHold(d, listParent, target.type)) moveItemsOutOfList(d, itemPlace.parentId!, itemPlace.index, itemPlace.index);
+  }
   const place = placeOf(view(d), target.id)!;
   const atomId = newBlockId(d);
   step(d, { type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: atomId, type, ...attrsField } });
-  if (contentLength(target.content!) === 0) step(d, { type: "remove_block", blockId: target.id });
+  if (isEmpty) step(d, { type: "remove_block", blockId: target.id });
   const atomPlace = placeOf(view(d), atomId)!;
   const following = siblingsOf(view(d), atomPlace.parentId)[atomPlace.index + 1];
   if (following?.content) {
@@ -1516,8 +1615,7 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
 function insertContentCommand(d: Draft, args: Record<string, unknown>): void {
   const slice = readSlice(args);
   if (slice.blocks.length === 0) return;
-  if (d.selection?.kind === "blocks") replaceSelectedBlocks(d, d.selection.blockIds);
-  else deleteSelectionIfAny(d);
+  replaceSelectionWithCaret(d);
   const point = requireCaret(d);
   insertContentAt(d, slice, { blockId: point.blockId, offset: snapOffset(textOf(d, point.blockId), point.offset) });
 }
@@ -1741,7 +1839,7 @@ const bodies: Record<Exclude<CommandName, "undo" | "redo" | "setSuggesting">, Co
   insertContent: insertContentCommand,
   selectAll: selectAllCommand,
   insertTable: (d, args) => {
-    deleteSelectionIfAny(d);
+    replaceSelectionWithCaret(d);
     insertTableCommand(d, args, requireCaret(d));
   },
   acceptSuggestion: (d, args) => resolveSuggestions(d, [reviewIdArg("acceptSuggestion", args, "suggestion")], true),
