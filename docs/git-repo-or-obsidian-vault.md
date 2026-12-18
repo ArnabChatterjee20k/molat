@@ -1,0 +1,105 @@
+# Use a Git repo or an Obsidian vault
+
+`@molat/backend-git` keeps Molat documents as Markdown files in a Git repository: one file per document, one commit per save. Point it at a working tree on disk (a project's `docs/` folder, an Obsidian vault that is also a Git repo) or, without a clone, at a GitHub repository through the GitHub REST API. Either way it is a `DocumentStore` (see [docs/backend/document-store.md](backend/document-store.md)), so the editor loads and saves through it like any other backend.
+
+## On disk
+
+```ts
+import { createGitDocumentStore } from "@molat/backend-git";
+
+const documents = createGitDocumentStore({
+  root: "/home/ann/vault",           // a Git working tree, or a folder inside one
+  actor: { kind: "user", id: "ann" }, // the commit author; one store per actor
+});
+
+const opened = await documents.load("projects/launch"); // projects/launch.md, or null
+const { version } = await documents.save("projects/launch", doc, opened!.version);
+```
+
+- **Document ids are paths without `.md`.** `projects/launch` is `projects/launch.md` below `root`. An id can't leave the folder, pass a symbolic link or name `.git` in any spelling.
+- **Every save is one commit** on the current branch, made with Git's plumbing: no hooks, filters or editor run, and the user's own staged work is never part of it. The commit's trailers (`Molat-Actor`, and `Model` and `Run-Id` for an agent) say who made the change.
+- **The version is the SHA-256 of the file.** A file edited outside the editor (in Obsidian, by a pull) has a new version, so the next save on the old one is a `conflict` unless merging is on (below).
+- **History.** `listHistory(id)` lists the commits that touched the file, `loadAt(id, commit)` reads it at one of them, and `restore(id, commit, version)` saves that old text as a new commit.
+
+The git program must be on `PATH` (or pass `gitPath`). Files are capped at 256 KiB, and the workspace at 10,000 files and 256 MiB (`limits`).
+
+## An Obsidian vault
+
+An Obsidian vault is a folder of Markdown files, so the store reads it as it is:
+
+- **Front matter is kept** exactly as written. Molat reads and writes only the Markdown after it.
+- **Block ids are added on the first save.** A file Molat hasn't saved yet has no ids; it opens normally, and its first save adds an id comment (`<!-- b:… -->`) to each block, as one commit named "Add block ids to …". Later saves change only the lines of the blocks that changed.
+- **Syntax Molat Markdown doesn't have** (wiki links, callouts, embeds) is read as plain Markdown, which can change how it is written back. Try the store on a copy of the vault first.
+- **Review marks are dropped by default.** Comment anchors and suggestions in a file are untrusted input, so they are read as plain text unless you pass `keepReviewMarks: true`.
+
+The vault must be inside a Git working tree. Run `git init` in it once if it isn't.
+
+## Edits made outside the editor
+
+By default a save on a version that is no longer the file's is a `conflict`, as every `DocumentStore` must do, and the editor lets the user choose.
+
+With `mergeOutsideEdits: true` the store merges instead, block by block, by block id:
+
+```ts
+const documents = createGitDocumentStore({ root, actor, mergeOutsideEdits: true });
+
+const result = await documents.save(id, doc, baseVersion);
+if (result.merge) {
+  editorDoc = result.merge.doc; // REQUIRED: continue from the merged document
+}
+version = result.version;
+```
+
+- A block only one side changed takes that side; blocks added or deleted on one side are added or deleted.
+- A block both sides changed (or one changed and the other deleted) is a `conflict` and nothing is written. With `blockConflicts: "keep-both"` the save goes through: their block stays and yours follows it as a copy with a new id, and `result.merge.conflicts` lists each one.
+- The save writes a different document than the one it was given, so the caller must replace its document with `result.merge.doc`. A caller that keeps its own document would revert the outside changes with its next save. That is why merging is off by default.
+- The merge needs the text the editor loaded. The store keeps its last 32 loaded or saved files, and otherwise looks for that version in the file's latest commits. If it can't be found, or the file had no block ids, the save is a `conflict`.
+- `restore` never merges.
+
+## A GitHub repository, without a clone
+
+`createGitHubStore` is the same store over the GitHub REST API, for a server, a worker or a browser that has no clone. It uses `fetch` and has no other dependency.
+
+```ts
+import { createGitHubStore } from "@molat/backend-git";
+
+const documents = createGitHubStore({
+  owner: "acme",
+  repo: "handbook",
+  branch: "main",
+  folder: "docs",                    // optional: documents live below this folder
+  token: () => installationToken(),  // or a fixed token string
+  actor: { kind: "user", id: "ann" },
+  mergeOutsideEdits: true,           // optional, as on disk
+});
+```
+
+- **The token** is a fine-grained personal access token or a GitHub App installation token with Contents read and write on that one repository. Pass a function to hand the store a fresh token as the old one expires: it is called before every request. The token goes only in the `Authorization` header, only to the API's own origin, and never into an error message.
+- **The version is the file's Git blob id.** A save sends it back with the write, so GitHub itself refuses the save when the file changed since: the check and the commit are one step, across processes too.
+- **Merging** works as on disk. The text the editor loaded is the blob its version names, read with `GET /repos/{owner}/{repo}/git/blobs/{version}` when the store doesn't have it in memory.
+- **History.** `listHistory` reads the commits API (at most 100 entries), `loadAt` and `restore` work as on disk, and `listDocuments()` lists the Markdown files in `folder`.
+- **Commits** have the actor as author and the token's owner as committer, so an App's commits are signed by GitHub.
+
+### Errors and rate limits
+
+Every failure is a `BackendError`:
+
+| GitHub answers | Kind | What to do |
+|---|---|---|
+| 401 | `unauthorized` | Get a new token. |
+| 403 | `forbidden` | The token can't write to this repository. |
+| 429, or 403 with a rate limit | `rate-limited` | Wait `retryAfterMs` (from `retry-after` or `x-ratelimit-reset`, at most an hour; 60 s with no hint). |
+| 404 | `not-found`, or `null` from `load` | The repository, branch or file isn't there, or the token can't see it. |
+| 409, or 422 for an existing file | `conflict` | The file changed since it was loaded (or merging found blocks changed on both sides). |
+| 409 while the file is unchanged | `unavailable`, `retryAfterMs` 500 | Only the branch moved; save again. |
+| 413 | `too-large` | |
+| 5xx | `unavailable` | Try again later. |
+| no answer in time | `offline` | |
+
+Answers are untrusted: each is size-capped, JSON depth is capped before parsing, and file content must match the size and blob id GitHub reports.
+
+## Not here yet
+
+A history panel and branch and pull request controls in `<molat-editor>`, a store for the browser's own storage, and `isReadOnly` for a GitHub token that can only read (its saves are `forbidden`). See [#476](https://github.com/ArnabChatterjee20k/molat/issues/476).
+
+The package's [README](../packages/backend-git/README.md) has every detail: limits, what happens with several processes, and the full error rules.

@@ -54,6 +54,7 @@
 <a href="collaboration.html">Collaboration</a>
 <a href="offline-sync.html">Offline sync</a>
 <a href="bring-your-own-backend.html" aria-current="page">Bring your own backend</a>
+<a href="git-repo-or-obsidian-vault.html">Git repo or Obsidian vault</a>
 <a href="agents-and-markdown.html">Agents and Markdown</a>
 <a href="presentation-mode.html">Presentation mode</a>
 </div>
@@ -111,7 +112,7 @@ const backend: Backend = {
 <thead><tr><th scope="col">Package</th><th scope="col">What it is</th></tr></thead>
 <tbody>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-molat"><code>@molat/backend-molat</code></a></td><td data-label="What it is"><code>createMolatBackend({ url, identity })</code>: the update and presence channels over molat-server's WebSocket, one connection per open document, plus an asset store for image uploads.</td></tr>
-<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-git"><code>@molat/backend-git</code></a></td><td data-label="What it is">A <code>DocumentStore</code> over a local Git working tree (<code>createGitDocumentStore</code>) or the GitHub REST API (<code>createGitHubStore</code>): one Markdown file per document, one commit per save.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-git"><code>@molat/backend-git</code></a></td><td data-label="What it is">A <code>DocumentStore</code> over a local Git working tree (<code>createGitDocumentStore</code>) or the GitHub REST API (<code>createGitHubStore</code>): one Markdown file per document, one commit per save. See <a href="git-repo-or-obsidian-vault.html">Git repo or Obsidian vault</a>.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest"><code>examples/backends/rest</code></a></td><td data-label="What it is">A <code>DocumentStore</code> over plain REST, with a small Node server on SQLite.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest-sse"><code>examples/backends/rest-sse</code></a></td><td data-label="What it is">The update and presence channels over REST and Server-Sent Events, with a small Node server on SQLite.</td></tr>
 <tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/appwrite"><code>examples/backends/appwrite</code></a></td><td data-label="What it is">Every contract on Appwrite Databases, Realtime and Storage, through Appwrite's public web SDK.</td></tr>
@@ -155,7 +156,7 @@ describeDocumentStore(&quot;my backend&quot;, { open: (role) =&gt; backendFor(ro
 
 <nav class="pager" aria-label="Previous and next">
 <a href="offline-sync.html"><span class="pager-kind">Previous</span><span class="pager-title">Offline sync</span></a>
-<a class="pager-next" href="agents-and-markdown.html"><span class="pager-kind">Next</span><span class="pager-title">Agents and Markdown</span></a>
+<a class="pager-next" href="git-repo-or-obsidian-vault.html"><span class="pager-kind">Next</span><span class="pager-title">Git repo or Obsidian vault</span></a>
 </nav>
 </main>
 <aside class="docs-rail" aria-label="On this page">

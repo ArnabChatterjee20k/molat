@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "The @molat/backend DocumentStore over a local Git working tree: one Markdown file per document, one commit per save.",
+  "description": "The @molat/backend DocumentStore over a local Git working tree or the GitHub REST API: one Markdown file per document, one commit per save.",
   "exports": {
     ".": "./src/index.ts"
   },
