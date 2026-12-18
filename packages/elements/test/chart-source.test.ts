@@ -4,6 +4,7 @@ import { createEditor } from "@molat/engine";
 import type { Block, Editor } from "@molat/engine";
 import { mountView, type EditorView } from "@molat/view";
 import { afterEach, describe, expect, it } from "vitest";
+import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 import { type ChartSourceFollower, followChartSources } from "../src/chart-sources.ts";
 import { MolatChart } from "../src/index.ts";
 
@@ -108,6 +109,17 @@ describe("a chart that follows a table", () => {
     }
   });
 
+  it("writes the data down for a removal by a system actor other than sync, such as a stream or the table repair", () => {
+    for (const id of ["stream-s1", "table-repair"]) {
+      const { editor } = mount();
+      editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: { kind: "system", id }, addToHistory: false });
+      expect(editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv, id).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+      follower?.stop();
+      view?.destroy();
+      document.body.replaceChildren();
+    }
+  });
+
   it("does not take away the redo stack: undoing the insert of a followed table writes the data outside the history", () => {
     const editor = createEditor({ blocks: [chartBlock], doc: { blocks: [paragraph("p", "x"), chart] }, actor: user });
     const el = document.createElement("div");
@@ -122,6 +134,52 @@ describe("a chart that follows a table", () => {
     expect(editor.can("redo")).toBe(true);
     expect(editor.run("redo").ok).toBe(true);
     expect(editor.doc.blocks.some((block) => block.id === "t")).toBe(true);
+  });
+
+  it("writes the data as its own actor, so suggestion mode does not turn it into a suggestion", () => {
+    const editor = createEditor({ blocks: [chartBlock], doc: { blocks: [paragraph("p", "x"), chart] }, actor: user });
+    const el = document.createElement("div");
+    document.body.append(el);
+    view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [chartBlock] });
+    follower = followChartSources(el, editor);
+    const actors: string[] = [];
+    editor.subscribe((change) => {
+      actors.push(change.actor.id);
+      if (change.docChanged) follower?.update(change);
+    });
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: sales }], actor: user });
+    expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    // An undo is not rewritten as a suggestion; it removes the table, and the data is written next to it.
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc.blocks.some((block) => block.id === "t")).toBe(false);
+    expect(editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+    expect(actors.at(-1)).toBe("chart-source");
+  });
+
+  it("reads a large table once for thousands of charts that choose other columns, within the time budget", () => {
+    const names = Array.from({ length: 8 }, (_, c) => `c${c}`);
+    const rows = [names, ...Array.from({ length: 1_000 }, (_, r) => names.map((_, c) => (`${r}`.padStart(4, "0") + "x".repeat(26) + (c % 10)).slice(0, 30)))];
+    const big = { ...sales, id: "big", children: [...names.map((_, c): Block => ({ id: `bigc${c}`, type: "table_column" })), ...rows.map((row, r): Block => ({ id: `bigr${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`bigr${r}c${c}`, text, `bigc${c}`, r === 0 ? "table_header" : "table_cell")) })) ] };
+    const lists: string[][] = [];
+    for (const a of names) for (const b of names) for (const c of names) for (const d of names) if (new Set([a, b, c, d]).size === 4 && lists.length < 3_000) lists.push([a, b, c, d]);
+    const charts = lists.map((columns, i): Block => ({ id: `k${i}`, type: "chart", attrs: { spec: { version: 1, type: "table" }, csv: "a,b\n1,2\n", source: { tableId: "big", columns } } }));
+    const deleteBig = (): number => {
+      const editor = createEditor({ blocks: [chartBlock], doc: { blocks: [big, ...charts] }, actor: user });
+      const surface = document.createElement("div");
+      document.body.append(surface);
+      const own = followChartSources(surface, editor);
+      editor.subscribe((change) => change.docChanged && own.update(change));
+      const start = performance.now();
+      editor.apply({ ops: [{ type: "remove_block", blockId: "big" }], actor: user });
+      const ms = performance.now() - start;
+      const written = editor.doc.blocks.filter((block) => block.type === "chart" && block.attrs?.csv !== "a,b\n1,2\n").length;
+      own.stop();
+      expect(written).toBeGreaterThan(0);
+      expect(written).toBeLessThan(charts.length);
+      return ms;
+    };
+    deleteBig(); // warm-up
+    expect(Math.min(deleteBig(), deleteBig())).toBeLessThan(timeBudgetMs());
   });
 
   it("finds the charts in the document, so a chart that is not drawn gets the data too", () => {
