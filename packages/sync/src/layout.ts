@@ -98,15 +98,15 @@ export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefin
 }
 
 /**
- * Stores a block's suggestion as every reader reads it (see `readPeerSuggestion`); none (also
- * when it isn't valid) deletes the key. Written on its own key, apart from type and attrs, so
- * setting or clearing it never undoes a peer's concurrent type change, and a type change never
- * brings back a suggestion a peer cleared at the same time.
+ * Stores a block's suggestion, in an entry that is in the document, as every reader reads it (see
+ * `readPeerSuggestion`). None (also one that isn't valid) is stored as `null`, never by deleting the
+ * key: a missing key then only ever means a value not seen yet (an update that waits for an earlier
+ * one), and readers that keep the last value seen don't take it for a cleared suggestion. Written on
+ * its own key, apart from type and attrs, so setting or clearing it never undoes a peer's concurrent
+ * type change, and a type change never brings back a suggestion a peer cleared at the same time.
  */
 export function writeSuggestion(entry: Y.Map<unknown>, suggestion: BlockSuggestion | null | undefined): void {
-  const stored = readPeerSuggestion(suggestion);
-  if (stored !== undefined) entry.set(field.suggestion, stored);
-  else if (entry.has(field.suggestion)) entry.delete(field.suggestion);
+  entry.set(field.suggestion, readPeerSuggestion(suggestion) ?? null);
 }
 
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
@@ -160,7 +160,9 @@ export function createEntry(block: Block, parent: BlockId | null, order: string,
   if (storesType) writeTypeAndAttrs(entry, block.type, block.attrs);
   const extra = readPeerAttrs(block.extra);
   if (extra !== undefined) entry.set(field.extra, toStoredFields(extra));
-  writeSuggestion(entry, block.suggestion);
+  // Only set, never read: the entry is not in a document yet (Yjs warns on a read), and it has no key yet.
+  const suggestion = readPeerSuggestion(block.suggestion);
+  if (suggestion !== undefined) entry.set(field.suggestion, suggestion);
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);

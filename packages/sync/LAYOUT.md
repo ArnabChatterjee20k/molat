@@ -12,7 +12,7 @@ Y.Doc
 │       ├── type:     string                    block type, e.g. "paragraph"
 │       ├── attrs:    JSON object               all attrs ({} when none)
 │       ├── extra:    JSON object               `Block.extra`, only when the block has any (see "Extra fields")
-│       ├── suggestion: JSON object             `Block.suggestion`, only while the block has one (see "Block suggestions")
+│       ├── suggestion: JSON object | null      `Block.suggestion`; null once cleared, absent on a new block without one (see "Block suggestions")
 │       ├── kind:     "text" | "container" | "atom"   written once, never changes
 │       ├── parent:   BlockId | null            null = top level
 │       ├── order:    string                    fractional order key among siblings
@@ -142,9 +142,12 @@ getArray("reviewMarks"): one record per element
 
 `Block.suggestion` (a pending suggested split, join, type change or inserted block, #352) is stored
 as its JSON under the entry's `suggestion` key, so peers and a reload see it as pending, not as
-accepted (#540). No key means none.
+accepted (#540). `null` means none; so does no key on a block that never had one.
 
-- **Its own key.** `set_block` with `suggestion` writes it, and with `null` deletes the key;
+- **Its own key.** `set_block` with `suggestion` writes it, and with `null` writes `null` (the key
+  is never deleted, see "Out-of-order updates" below). A new entry (`insert_block`) gets the key
+  only when its block has a suggestion; the key is set, never read, before the entry is in the
+  document (Yjs warns on every read of a type outside a document);
   `set_block` without it leaves it alone, also when it changes the type. It is never written with
   `type` and `attrs`, so setting or clearing a suggestion never undoes a peer's concurrent type
   change, and a type change never brings back a suggestion a peer cleared at the same time.
@@ -164,16 +167,21 @@ accepted (#540). No key means none.
   reads as none, in the binding and in `readDoc`. Keys whose value is `undefined` count as absent
   (in the suggestion, its author, its `previous` and the attrs there), as they do in attrs.
   `isSafePeerUpdate` lets every value this budget accepts through (block entry values: one budget).
-- **Local values are stored the same way.** One that is not valid is stored as none (the key is
-  deleted); one that normalizes differently is stored normalized. Either way, after the batch the
+- **Local values are stored the same way.** One that is not valid is stored as none (`null`,
+  or no key on a new entry); one that normalizes differently is stored normalized. Either way, after the batch the
   writer's editor gets a `set_block` with the stored suggestion (or `null`), as it gets the stored
   attrs (#184). The attrs correction carries no `suggestion` field, so it never touches the
   suggestion; the suggestion's correction comes after it.
 - **Remote changes** come out as a `set_block` with only `suggestion` (and `previous`), after any
   type change of the same block; a block that appears carries its suggestion in its `insert_block`.
-- **Out-of-order updates:** the key is read as it is, not kept from before (see "Operations in,
-  operations out"), since a missing key also means a cleared suggestion. An update whose new
-  suggestion waits for an earlier update can show the block without one until it lands.
+- **Out-of-order updates:** as for `type` and `attrs` (see "Operations in, operations out"), the
+  binding keeps the last value it saw while the key is missing on an entry it has already read: a
+  peer's update that replaces or clears a suggestion can delete the old value at once while its new
+  one waits for an earlier update. Shown as none in that gap, the block would read as accepted, and
+  a suggestion-mode type change made then would record the suggested type as `previous`, so
+  rejecting it could no longer bring back the original (#614). Clearing writes `null` so that a
+  missing key never means cleared. A new entry (a re-inserted id) is always read as it is.
+  `readDoc` reads the key as it is.
 
 ## Extra fields and content the schema does not know
 

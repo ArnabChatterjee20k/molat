@@ -4,7 +4,7 @@
 // split_block, values that aren't valid suggestions (local and from peers), and two properties:
 // suggestions survive concurrent edits, and concurrent accept and reject converge.
 import { isDeepStrictEqual } from "node:util";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
 import { isBlockSuggestion, type Block, type BlockId, type BlockSuggestion, type Doc, type Operation } from "@molat/engine";
@@ -66,7 +66,7 @@ describe("block suggestions in the Y.Doc", () => {
     expectInStep(a, b);
   });
 
-  it("set_block with a suggestion sets it, and with null clears it (the key goes)", () => {
+  it("set_block with a suggestion sets it, and with null clears it (the key holds null)", () => {
     const { net, a, b } = pair([p("x", "hi")]);
     a.edit([{ type: "set_block", blockId: "x", suggestion: typeChange("s1") }]);
     net.settle();
@@ -76,7 +76,7 @@ describe("block suggestions in the Y.Doc", () => {
 
     b.edit([{ type: "set_block", blockId: "x", suggestion: null }]);
     net.settle();
-    expect(blocksOf(a.ydoc).get("x")!.has(field.suggestion)).toBe(false);
+    expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toBeNull();
     expect(a.received.at(-1)!.ops).toEqual([{ type: "set_block", blockId: "x", suggestion: null, previous: { blockType: "paragraph", suggestion: typeChange("s1") } }]);
     expect(suggestionOf(a.doc, "x")).toBeUndefined();
     expectInStep(a, b);
@@ -126,6 +126,80 @@ describe("block suggestions in the Y.Doc", () => {
   });
 });
 
+describe("writing and reading the key (#614)", () => {
+  it("inserting blocks without a suggestion reads nothing from a Yjs type before it is in the document", () => {
+    const { a } = pair([]);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      a.edit([
+        { type: "insert_block", parentId: null, index: 0, block: p("x", "plain") },
+        { type: "insert_block", parentId: null, index: 1, block: { id: "q", type: "quote", children: [p("c", "in")] } },
+        { type: "insert_block", parentId: null, index: 2, block: p("y", "suggested", inserted("s1")) },
+      ]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+    // A new entry has the key only when the block has a suggestion.
+    expect(blocksOf(a.ydoc).get("x")!.has(field.suggestion)).toBe(false);
+    expect(blocksOf(a.ydoc).get("y")!.get(field.suggestion)).toEqual(inserted("s1"));
+  });
+
+  it("clearing writes null, which reads as none", () => {
+    const { net, a, b } = pair([p("x", "hi", joined("s1"))]);
+    a.edit([{ type: "set_block", blockId: "x", suggestion: null }]);
+    expect(blocksOf(a.ydoc).get("x")!.has(field.suggestion)).toBe(true);
+    expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toBeNull();
+    net.settle();
+    expect(suggestionOf(readDoc(b.ydoc, testSchema), "x")).toBeUndefined();
+    expect(suggestionOf(b.doc, "x")).toBeUndefined();
+    expectInStep(a, b);
+  });
+
+  it("while a peer's new suggestion waits for an earlier update, the block keeps the one it had", () => {
+    const { net, a, b } = pair([p("x", "hi", typeChange("s0"))]);
+    // b types (u1), then replaces the suggestion (u2). u2 arrives first: Yjs deletes s0 at once but holds s1 back.
+    b.edit([{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "!" }] }]);
+    b.edit([{ type: "set_block", blockId: "x", suggestion: joined("s1") }]);
+    const [typed, replaced] = net.inFlight.splice(0, 2);
+    Y.applyUpdate(a.ydoc, replaced!.update);
+    expect(isHoldingPeerUpdates(a)).toBe(true);
+    expect(blocksOf(a.ydoc).get("x")!.has(field.suggestion)).toBe(false);
+    // Not shown as accepted: a suggestion-mode edit here would take the suggested type as the original.
+    expect(suggestionOf(a.doc, "x")).toEqual(typeChange("s0"));
+    Y.applyUpdate(a.ydoc, typed!.update);
+    expect(isHoldingPeerUpdates(a)).toBe(false);
+    expect(suggestionOf(a.doc, "x")).toEqual(joined("s1"));
+    net.settle();
+    expectInStep(a, b);
+  });
+
+  it("while a peer's clearing waits for an earlier update, the block keeps its suggestion, then loses it", () => {
+    const { net, a, b } = pair([p("x", "hi", typeChange("s0"))]);
+    b.edit([{ type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "!" }] }]);
+    b.edit([{ type: "set_block", blockId: "x", suggestion: null }]);
+    const [typed, cleared] = net.inFlight.splice(0, 2);
+    Y.applyUpdate(a.ydoc, cleared!.update);
+    expect(suggestionOf(a.doc, "x")).toEqual(typeChange("s0"));
+    Y.applyUpdate(a.ydoc, typed!.update);
+    expect(suggestionOf(a.doc, "x")).toBeUndefined();
+    net.settle();
+    expectInStep(a, b);
+  });
+
+  it("an entry replaced by a peer's re-insert of the same id shows the new entry's suggestion, not the old one's", () => {
+    const { net, a, b } = pair([p("x", "ab"), p("y", "cd", inserted("s1"))]);
+    // Both remove y, then both re-insert it: one without a suggestion, one with another.
+    a.edit([{ type: "remove_block", blockId: "y" }]);
+    b.edit([{ type: "remove_block", blockId: "y" }]);
+    net.settle();
+    a.edit([{ type: "insert_block", parentId: null, index: 1, block: p("y", "cd") }]);
+    b.edit([{ type: "insert_block", parentId: null, index: 1, block: p("y", "cd", joined("s2")) }]);
+    net.settle();
+    expectInStep(a, b);
+  });
+});
+
 describe("a suggestion that isn't valid, or is stored otherwise", () => {
   const bad: unknown[] = [
     { kind: "move", suggestion: "s1", author: ann },
@@ -142,7 +216,7 @@ describe("a suggestion that isn't valid, or is stored otherwise", () => {
   it.each(bad.map((value) => [JSON.stringify(value), value]))("a local %s is stored as none, and the editor gets none back", (_, value) => {
     const { net, a, b } = pair([p("x", "hi", inserted("s0"))]);
     a.edit([{ type: "set_block", blockId: "x", suggestion: value as BlockSuggestion }]);
-    expect(blocksOf(a.ydoc).get("x")!.has(field.suggestion)).toBe(false);
+    expect(blocksOf(a.ydoc).get("x")!.get(field.suggestion)).toBeNull();
     expect(suggestionOf(a.doc, "x")).toBeUndefined();
     net.settle();
     expectInStep(a, b);
@@ -475,14 +549,19 @@ describe("block suggestion properties", () => {
   it.each([
     [1, 2],
     [2, 1],
-  ])("one replica accepts and another rejects the same suggestion at once: they converge (client ids %i and %i)", (first, second) => {
-    const kinds: Block[] = [
-      { id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "abc" }], suggestion: typeChange("s1") },
-      p("x", "abc", splitFrom("s1", "w")),
-      p("x", "abc", joined("s1")),
-      p("x", "abc", inserted("s1")),
+  ])("one replica accepts and another rejects the same suggestion at once: each kind ends as LAYOUT.md says (client ids %i and %i)", (first, second) => {
+    // Each kind, and the blocks both replicas end with (LAYOUT.md, "Block suggestions").
+    const kinds: [Block, Block[]][] = [
+      // set: the previous type, no suggestion.
+      [{ id: "x", type: "heading", attrs: { level: 2 }, content: [{ text: "abc" }], suggestion: typeChange("s1") }, [p("w", "before"), p("x", "abc")]],
+      // split: rejecting joins it back.
+      [p("x", "abc", splitFrom("s1", "w")), [p("w", "beforeabc")]],
+      // join: accepting merges.
+      [p("x", "abc", joined("s1")), [p("w", "beforeabc")]],
+      // insert: rejecting removes it.
+      [p("x", "abc", inserted("s1")), [p("w", "before")]],
     ];
-    for (const block of kinds) {
+    for (const [block, outcome] of kinds) {
       const net = new Network();
       const a = net.add("a", first);
       const b = net.add("b", second);
@@ -497,7 +576,7 @@ describe("block suggestion properties", () => {
       net.settle();
       expectInStep(a, b);
       expect(schemaProblems(storedDoc(a))).toEqual([]);
-      expect(suggested(a.doc), `${block.suggestion!.kind}: accepted on one side, rejected on the other, it is resolved`).toEqual([]);
+      expect(storedDoc(a).blocks, `${block.suggestion!.kind}: accepted on one side, rejected on the other`).toEqual(outcome);
     }
   });
 });
