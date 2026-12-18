@@ -419,13 +419,14 @@ function suggestOperation(doc: Doc, pick: (n: number) => number, ledger: Ledger)
  * - set: accept clears it; reject sets `previous` back and clears it. Only text types are
  *   suggested, on text blocks, so going back always fits the schema.
  */
-function resolution(doc: Doc, block: Block, before: Block | undefined, accepts: boolean): Operation {
+function resolution(doc: Doc, block: Block, before: Block | undefined, accepts: boolean, isOnlyChild = false): Operation {
   const suggestion = block.suggestion!;
   const clear: Operation = { type: "set_block", blockId: block.id, suggestion: null };
   const join: Operation = before?.content !== undefined && block.content !== undefined ? { type: "merge_block", blockId: block.id, intoBlockId: before.id } : clear;
   switch (suggestion.kind) {
     case "insert":
-      return accepts || all(doc.blocks).length <= 1 ? clear : { type: "remove_block", blockId: block.id };
+      // Rejecting removes the block; the engine refuses that when it would leave a container with no children.
+      return accepts || all(doc.blocks).length <= 1 || isOnlyChild ? clear : { type: "remove_block", blockId: block.id };
     case "split":
       return accepts ? clear : join;
     case "join":
@@ -437,14 +438,14 @@ function resolution(doc: Doc, block: Block, before: Block | undefined, accepts: 
   }
 }
 
-/** Every block with a suggestion, with its previous sibling. */
-function suggested(doc: Doc): { block: Block; before: Block | undefined }[] {
-  const found: { block: Block; before: Block | undefined }[] = [];
+/** Every block with a suggestion, with its previous sibling and whether it is a container's only child. */
+function suggested(doc: Doc): { block: Block; before: Block | undefined; isOnlyChild: boolean }[] {
+  const found: { block: Block; before: Block | undefined; isOnlyChild: boolean }[] = [];
   const stack: (readonly Block[])[] = [doc.blocks];
   while (stack.length > 0) {
     const blocks = stack.pop()!;
     blocks.forEach((block, index) => {
-      if (block.suggestion) found.push({ block, before: blocks[index - 1] });
+      if (block.suggestion) found.push({ block, before: blocks[index - 1], isOnlyChild: blocks !== doc.blocks && blocks.length === 1 });
       if (block.children) stack.push(block.children);
     });
   }
@@ -455,8 +456,8 @@ function suggested(doc: Doc): { block: Block; before: Block | undefined }[] {
 function resolveOperation(doc: Doc, pick: (n: number) => number): Operation | undefined {
   const candidates = suggested(doc);
   if (candidates.length === 0) return undefined;
-  const { block, before } = candidates[pick(candidates.length)]!;
-  return resolution(doc, block, before, pick(2) === 0);
+  const { block, before, isOnlyChild } = candidates[pick(candidates.length)]!;
+  return resolution(doc, block, before, pick(2) === 0, isOnlyChild);
 }
 
 type Step = { kind: "edit" | "suggest" | "resolve"; replica: number; seed: number } | { kind: "deliver"; pick: number };
@@ -543,6 +544,18 @@ describe("block suggestion properties", () => {
         runReplicas(count, steps, finalPicks);
       }),
       { numRuns: propertyRuns() },
+    );
+  });
+
+  // Recorded from the property above (#646): a reject that would have removed a quote's only child.
+  it("rejecting the insert of a container's only child clears the suggestion instead, as the engine would allow", () => {
+    runReplicas(
+      2,
+      [
+        { kind: "edit", replica: 0, seed: 1154624087 },
+        { kind: "resolve", replica: 0, seed: 1106794048 },
+      ],
+      [],
     );
   });
 
