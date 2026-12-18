@@ -214,6 +214,7 @@ describe("undo per actor (property)", () => {
     [-1906948128, 18], // user text left behind after redone block splits
     [1618573278, 19],
     [-1876227501, 11], // the user's redo of deleting a letter the agent has since undone: target_gone
+    [605236693, 19], // invalid_operation: the agent's undo moved its split-off block past the end (#568)
   ])("seed %i, %i steps, the agent undoes and redoes after the user edited around its text (#512)", (seed, steps) => checkUndoPerActor(seed, steps));
 });
 
@@ -273,6 +274,7 @@ describe("history performance", () => {
           [-2142416010, 20],
           [-118475777, 16],
           [-1061194006, 15],
+          [0, 29], // a move's target mapped past its own block's merge and split (#568)
         ],
       },
     );
