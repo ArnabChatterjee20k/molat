@@ -1,9 +1,9 @@
 // Keeps the charts of an editor drawn from the tables they follow: when a document change touches a
 // chart's source table, the chart gets the table as it is now.
 
-import { type ChartSource, type ChartSourceState, findTableBlock, isChartSource, MAX_INLINE_CSV_LENGTH, MAX_RESOLVED_CSV_LENGTH, parseChartSource, readChartSource, writeCsv } from "@molat/charts";
+import { type ChartSource, type ChartSourceState, createLinkedCsvReader, findTableBlock, isChartSource, parseChartSource, readChartSource } from "@molat/charts";
 import { findBlock } from "@molat/engine";
-import type { Block, Doc, EditorChange, EditorController, JsonValue, Operation } from "@molat/engine";
+import type { Actor, Block, Doc, EditorChange, EditorController, JsonValue, Operation } from "@molat/engine";
 import type { MolatChart } from "./chart.ts";
 
 /** What a chart's source was last read from: the same source attr and the same table block mean the same state. */
@@ -25,8 +25,11 @@ export interface ChartSourceFollower {
   stop(): void;
 }
 
-/** The kind of actor the sync binding applies remote changes as. */
-const SYNC_ACTOR_KIND = "system";
+/** The actor the sync binding applies changes from other replicas as. Those are written by the editor that made them. */
+const isSyncActor = (actor: Actor): boolean => actor.kind === "system" && actor.id === "sync";
+
+/** The actor the follower writes kept data as: not a person, so a suggestion mode or another author's pending suggestion cannot turn it into a suggestion or refuse it. */
+const CHART_SOURCE_ACTOR: Actor = { kind: "system", id: "chart-source" };
 
 /** The linked charts of a document and the tables they name, from one walk with an explicit stack. */
 function linkedCharts(doc: Doc): { block: Block; source: ChartSource }[] {
@@ -44,20 +47,11 @@ function linkedCharts(doc: Doc): { block: Block; source: ChartSource }[] {
 /** Operations that give the charts of `now` that followed a table `before` held and `now` no longer has that table's last data. */
 function keptDataOps(before: Doc, now: Doc): Operation[] {
   const ops: Operation[] = [];
-  const written = new Map<string, string | null>();
-  let remaining = MAX_RESOLVED_CSV_LENGTH;
+  const read = createLinkedCsvReader((id) => findTableBlock(before, id));
   for (const { block, source } of linkedCharts(now)) {
-    if (remaining <= 0) break;
     if (findTableBlock(now, source.tableId)) continue;
-    const key = JSON.stringify([source.tableId, source.columns ?? null]);
-    let csv = written.get(key);
-    if (csv === undefined) {
-      const state = readChartSource(before, source);
-      csv = state.status === "ok" ? writeCsv(state.table, { newline: "\n" }) : null;
-      written.set(key, csv);
-    }
-    if (csv === null || csv.length > MAX_INLINE_CSV_LENGTH || csv === block.attrs?.csv) continue;
-    remaining -= csv.length;
+    const csv = read(source);
+    if (csv === null || csv === block.attrs?.csv) continue;
     ops.push({ type: "set_block", blockId: block.id, attrs: { ...block.attrs, csv } });
   }
   return ops;
@@ -92,10 +86,10 @@ export function followChartSources(surface: HTMLElement, controller: EditorContr
       readings.set(element, { sourceAttr, table, state });
       element.sourceState = state;
     }
-    // Only a change made through this editor writes the data down; one from sync is written by the editor that made it.
-    if (change?.docChanged && change.actor.kind !== SYNC_ACTOR_KIND && change.transaction.ops.some((op) => op.type === "remove_block")) {
+    // Any change applied by this editor writes the data down (a person, an agent, a stream or the table repair); one from sync is written by the editor that made it.
+    if (change?.docChanged && !isSyncActor(change.actor) && change.transaction.ops.some((op) => op.type === "remove_block")) {
       const ops = keptDataOps(before, doc);
-      if (ops.length > 0) controller.apply({ ops, actor: change.actor, addToHistory: false });
+      if (ops.length > 0) controller.apply({ ops, actor: CHART_SOURCE_ACTOR, addToHistory: false });
     }
   }
 
