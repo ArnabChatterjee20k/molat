@@ -763,3 +763,64 @@ describe("text put back at a merge's join point (#594)", () => {
     expect(render(state.doc)).toBe("<p>ab</p><p>xy</p>");
   });
 });
+
+// A removal inside the user's text splits the range her undo removes. When later removals bring
+// the first piece's start up to that removed text and someone puts the text back, it lands after
+// the start, inside her range, so her undo removes it too (#230).
+describe("text put back where removals collapsed the first piece of a split range (#230)", () => {
+  const remover = (id: string): Actor => ({ kind: "agent", id, model: "m", runId: "r1" });
+  type Event = "removeA" | "removeC" | "removeB" | "undoA" | "undoC" | "typeX";
+  const textOf = (state: EditorState) => render(state.doc).replace(/<\/?p>/g, "");
+
+  /** ann types "abcd", then each event runs in order; returns the doc after ann's undo. */
+  function annUndoesAfter(events: readonly Event[], path: "auto" | "mapped"): string {
+    let state = stateOf("<p>|</p>");
+    state = type(state, "abcd", 0);
+    let time = 5000;
+    const remove = (letter: string, who: string) => {
+      const offset = textOf(state).indexOf(letter);
+      state = must(applyTransaction(state, { ops: [{ type: "remove_inline", blockId: "b1", offset, length: 1 }], actor: remover(who) }, { time: (time += 1000) })).state;
+    };
+    for (const event of events) {
+      if (event === "removeA") remove("a", "a1");
+      else if (event === "removeC") remove("c", "a2");
+      else if (event === "removeB") remove("b", "a3");
+      else if (event === "undoA") state = must(replay(state, remover("a1"), "undo", { time: (time += 1000) }, path)).state;
+      else if (event === "undoC") state = must(replay(state, remover("a2"), "undo", { time: (time += 1000) }, path)).state;
+      else state = must(applyTransaction(state, { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "X" }] }], actor: remover("a4") }, { time: (time += 1000) })).state;
+    }
+    return textOf(must(replay(state, ann, "undo", { time: (time += 1000) }, path)).state);
+  }
+
+  it.each(["auto", "mapped"] as const)("undoes the text another actor put back at the collapsed start (%s)", (path) => {
+    expect(annUndoesAfter(["removeA", "removeC", "removeB", "undoC"], path)).toBe("");
+  });
+
+  /** Every order of these events where each removal comes in order and each undo after its removal. */
+  function orders(events: readonly Event[]): Event[][] {
+    const all = (rest: readonly Event[]): Event[][] => (rest.length <= 1 ? [[...rest]] : rest.flatMap((event, i) => all([...rest.slice(0, i), ...rest.slice(i + 1)]).map((tail) => [event, ...tail])));
+    return all(events).filter((order) => {
+      const at = (event: Event) => order.indexOf(event);
+      return at("removeA") < at("removeC") && at("removeC") < at("removeB") && at("undoC") > at("removeC") && (!order.includes("undoA") || at("undoA") > at("removeA"));
+    });
+  }
+
+  // a1's undo, then a2's, both after the last removal, puts "c" back before "a" and ann's undo
+  // then conflicts: a separate bug, #682.
+  const isRestoreOrderBug = (order: readonly Event[]) => {
+    const at = (event: Event) => order.indexOf(event);
+    return order.includes("undoA") && at("removeB") < at("undoA") && at("undoA") < at("undoC") && !(at("typeX") > at("removeB") && at("typeX") < at("undoA"));
+  };
+
+  it.each(["auto", "mapped"] as const)("undoes all of ann's text in every order of the removals, undos and another actor's typing at the start (%s)", (path) => {
+    const wrong: string[] = [];
+    for (const events of [["removeA", "removeC", "removeB", "undoC", "typeX"], ["removeA", "removeC", "removeB", "undoC", "undoA"], ["removeA", "removeC", "removeB", "undoC", "undoA", "typeX"]] as Event[][]) {
+      for (const order of orders(events)) {
+        if (isRestoreOrderBug(order)) continue;
+        const left = annUndoesAfter(order, path);
+        if (left !== (order.includes("typeX") ? "X" : "")) wrong.push(`${order.join(",")} -> ${left}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+  });
+});
