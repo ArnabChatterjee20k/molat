@@ -374,6 +374,23 @@ describe("accepting and rejecting from the keyboard", () => {
     expect(surface.contains(document.activeElement)).toBe(true);
   });
 
+  test("the caret the page shows counts, even before the model has caught up with a click", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    document.body.append(element);
+    const controller = setup(2);
+    element.controller = controller;
+    await settle();
+    const surface = element.view!.dom;
+    // A click put the caret inside "planet"; selectionchange hasn't arrived yet.
+    const planet = surface.querySelector('ins[data-suggestion="s1"]')!.firstChild!;
+    document.getSelection()!.collapse(planet, 2);
+    const event = new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
+    surface.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(controller.runs.at(-1)).toEqual({ command: "acceptSuggestion", args: { suggestion: "s1" } });
+    expect(textOf(controller, "p1")).toBe("Hello planet!");
+  });
+
   test("with the caret in no suggestion, the keys do nothing: no split, no deletion, nothing run", async () => {
     const { controller, press } = await inTextBox(2);
     const before = controller.doc;

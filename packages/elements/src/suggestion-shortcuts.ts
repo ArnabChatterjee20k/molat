@@ -1,5 +1,5 @@
 // Mod+Alt+S turns suggestion mode on or off; Mod+Alt+Enter accepts and Mod+Alt+Backspace rejects the suggestion at the caret.
-import type { EditorController } from "@molat/engine";
+import type { EditorController, Selection } from "@molat/engine";
 import { suggestionAtCaret } from "./suggestion-reading.ts";
 
 /** The suggestion shortcuts, for tooltips: the keys `listenForSuggestionShortcuts` takes. */
@@ -24,7 +24,7 @@ function wantedAction(event: KeyboardEvent): "toggle" | "accept" | "reject" | nu
 }
 
 /** Runs the suggestion shortcuts in `surface`. With the caret in no suggestion, accept and reject do nothing: the keys never reach the browser or the text. */
-export function listenForSuggestionShortcuts(surface: HTMLElement, controller: EditorController): void {
+export function listenForSuggestionShortcuts(surface: HTMLElement, controller: EditorController, view: { selectionFromDOM(): Selection | null } | null = null): void {
   surface.addEventListener("keydown", (event) => {
     // Only from the text itself: a field inside a custom block keeps its own keys.
     if (event.target !== surface || event.isComposing) return;
@@ -37,7 +37,8 @@ export function listenForSuggestionShortcuts(surface: HTMLElement, controller: E
       return;
     }
     event.preventDefault();
-    const suggestion = suggestionAtCaret(controller.doc, controller.selection);
+    // The caret as the page shows it: a click just before the key may not have reached the model yet.
+    const suggestion = suggestionAtCaret(controller.doc, view?.selectionFromDOM() ?? controller.selection);
     if (!suggestion) return;
     controller.run(action === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: suggestion.id });
   });

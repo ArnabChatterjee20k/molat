@@ -479,7 +479,7 @@ export class MolatEditor extends ElementBase {
     this.#announce = formattingAnnouncer(controller, surface, announcements);
     listenForLinkShortcut(this, surface, controller);
     listenForCommentShortcut(this, surface, controller);
-    listenForSuggestionShortcuts(surface, controller);
+    listenForSuggestionShortcuts(surface, controller, this.#view);
     listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
     this.#chartSources = followChartSources(surface, controller);

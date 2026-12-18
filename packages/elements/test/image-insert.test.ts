@@ -190,6 +190,23 @@ describe("image popover on a <molat-editor>", () => {
     return event;
   };
 
+  test("with the menu pointed at the <molat-editor> itself, an image pasted into its contenteditable text box is uploaded", async () => {
+    decodesAs(30, 20);
+    const upload = vi.fn(async () => ({ url: "https://cdn.example.com/e.png" }));
+    const { element, editor, menu } = await mountEditor({ assets: { upload } });
+    menu.surface = element;
+    await settle();
+    const textBox = element.querySelector<HTMLElement>(".molat-editor-surface")!;
+    expect((element as HTMLElement & { view: { inputMode: string } }).view.inputMode).toBe("contenteditable");
+    expect(textBox.getAttribute("contenteditable")).toBe("true");
+    const event = pasteOf(textBox, { files: [png("e.png")] });
+    await settle();
+    await settle();
+    expect(event.defaultPrevented).toBe(true);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(editor.doc.blocks.find((block) => block.type === "image")?.attrs).toMatchObject({ src: "https://cdn.example.com/e.png", width: 30, height: 20 });
+  });
+
   test("an image pasted into a schema without an image block is not uploaded", async () => {
     decodesAs(8, 8);
     const upload = vi.fn(async () => ({ url: "https://cdn.example.com/p.png" }));
