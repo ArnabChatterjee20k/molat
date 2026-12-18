@@ -527,6 +527,30 @@ describe("undo per actor", () => {
     });
   });
 
+  describe("a block the agent split off, after undo and redo moved it in place (#568)", () => {
+    it.each(["auto", "mapped"] as const)("undoes the split after the user split a block off after it and merged the next one in (%s)", (path) => {
+      // The agent writes "J" and splits the paragraph before it; the user merges the next paragraph
+      // into the new block. Each agent undo and redo of the split re-records a move of the block to
+      // where it already is. The user then undoes the merge (splitting "cd" off after the agent's
+      // block) and merges the last paragraph into "cd". The agent's undo moves its block back past
+      // all that: the place of each move counts the siblings without the block, so it stays in range.
+      let state = must(applyTransaction(stateOf("<p>ab</p><p>cd</p><p>ef</p>"), { ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "J" }] }, { type: "split_block", blockId: "b1", offset: 1, newBlockId: "s" }], actor: agent }, { time: 0 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "merge_block", blockId: "b2", intoBlockId: "s" }], actor: ann }, { time: 1000 })).state;
+      for (const time of [2000, 3000]) {
+        state = must(undo(state, agent, { time })).state;
+        state = must(redo(state, agent, { time: time + 500 })).state;
+      }
+      expect(render(state.doc)).toBe("<p>a</p><p>Jbcd</p><p>ef</p>");
+      state = must(undo(state, ann, { time: 4000 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "merge_block", blockId: "b3", intoBlockId: "b2" }], actor: ann }, { time: 5000 })).state;
+      expect(render(state.doc)).toBe("<p>a</p><p>Jb</p><p>cdef</p>");
+      state = must(replay(state, agent, "undo", { time: 6000 }, path)).state;
+      expect(render(state.doc)).toBe("<p>ab</p><p>cdef</p>");
+      state = must(undo(state, ann, { time: 7000 })).state;
+      expect(render(state.doc)).toBe("<p>ab</p><p>cd</p><p>ef</p>");
+    });
+  });
+
   it("drops the user's step when the agent removed its block", () => {
     let state = stateOf("<p>ab|</p><p>cd</p>");
     state = type(state, "Z", 0);
