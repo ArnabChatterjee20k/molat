@@ -181,6 +181,16 @@ describe("repairTables", () => {
     expect(layout(state.doc)).toEqual(["x y q z .", "v u _ z w"]);
   });
 
+  it("keeps an orphan holding text in each of 100 rows, all in one new column (#678)", () => {
+    const rows = Array.from({ length: 100 }, (_, r) => [`a${r}`, `b${r}`]);
+    const table = edit(anchoredTable(rows), (block) => (block.type === "table_row" ? { ...block, children: [...block.children!, cell(`o${block.id.slice(2)}`, "gone")] } : block));
+    const state = repaired(docWith(table));
+    const repairedTable = findBlock(state.doc, "t")!;
+    expectWellFormed(repairedTable);
+    expect(repairedTable.children!.filter((child) => child.type === "table_column").map((column) => column.id)).toEqual(["c0", "c1", "o0.column"]);
+    expect(layout(state.doc)).toEqual(rows.map(([a, b], r) => `${a} ${b} o${r}`));
+  });
+
   it("anchors a table written without columns, and leaves well-formed tables alone", () => {
     const state = repaired(docWith(positionalTable([["a/r2", "b"], ["c"]])));
     expectWellFormed(findBlock(state.doc, "t")!);
