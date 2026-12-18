@@ -14,17 +14,17 @@ export function fixture(name: string): string {
 }
 
 /**
- * A fetch that never touches the network: it records the request and serves `text` as the
- * response body, `chunkSize` bytes per read, so events and UTF-8 characters split across reads.
+ * A fetch that never touches the network: it records the request and serves `text` (or raw
+ * bytes) as the response body, `chunkSize` bytes per read, so events and UTF-8 characters split across reads.
  */
 export function fakeFetch(
-  text: string,
+  text: string | Uint8Array,
   options: { status?: number; chunkSize?: number; crlf?: boolean; maxOutputLimit?: number } = {},
 ): FakeFetch {
   const calls: RecordedCall[] = [];
   let bodyCancelled = false;
-  const source = options.crlf ? text.replace(/\n/g, "\r\n") : text;
-  const bytes = new TextEncoder().encode(source);
+  const bytes =
+    typeof text === "string" ? new TextEncoder().encode(options.crlf ? text.replace(/\n/g, "\r\n") : text) : text;
   const chunkSize = options.chunkSize ?? 7;
 
   const fetchImpl = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
