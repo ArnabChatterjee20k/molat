@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { crc32, maxEventStreamMessageBytes, ModelProviderError, readEventStream } from "../src/index.ts";
+import { crc32, maxEventStreamMessageBytes, readEventStream } from "../src/event-stream.ts";
+import { ModelProviderError } from "../src/index.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 import { bodyOf, concat, converseEvent, frameFrom, message, referenceCrc32, stringHeader } from "./event-frames.ts";
 import { collect } from "./fake-fetch.ts";

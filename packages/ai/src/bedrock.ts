@@ -84,7 +84,7 @@ function parseCredentials(secret: string): BedrockCredentials {
 export function createBedrockProvider(options: BedrockOptions): ModelProvider {
   const credentials = parseCredentials(options.apiKey);
   const secrets = [credentials.secretAccessKey, credentials.accessKeyId, credentials.sessionToken, options.apiKey];
-  const scrub = (text: string) => secrets.reduce((acc, secret) => redact(acc, secret), text);
+  const scrub = (text: string) => secrets.reduce<string>((acc, secret) => redact(acc, secret), text);
   const baseUrl = (options.baseUrl ?? `https://bedrock-runtime.${credentials.region}.amazonaws.com`).replace(/\/+$/, "");
   const defaultModel = options.defaultModel ?? bedrockDefaultModel;
   const defaultOutputLimit = options.defaultOutputLimit ?? bedrockDefaultOutputLimit;
