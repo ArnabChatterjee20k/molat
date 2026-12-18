@@ -8,7 +8,7 @@ import { readEventStream, type EventStreamMessage } from "./event-stream.ts";
 import type { Message, ModelEvent, ModelProvider, ModelRequest, ProviderOptions, StopReason } from "./model.ts";
 import { partsOf } from "./model.ts";
 import { signRequest } from "./sigv4.ts";
-import { guardAbort, parseJson, redact } from "./sse.ts";
+import { guardAbort, maxErrorTextChars, parseJson, redact } from "./sse.ts";
 
 export const bedrockDefaultModel = "anthropic.claude-opus-5-5-v1:0";
 /** Sent as the budget's output limit when the request sets none. */
@@ -16,8 +16,8 @@ const bedrockDefaultOutputLimit = 8192;
 const name = "bedrock";
 /** The most error-body text read from a failed response. */
 const maxErrorBodyBytes = 8 * 1024;
-/** The most input JSON one streamed tool call may collect. */
-const maxToolInputChars = 1024 * 1024;
+/** The most text one streamed block (tool input, reasoning text or signature) may collect. */
+const maxBlockChars = 1024 * 1024;
 /** The most content blocks open at once. Models open one or two. */
 const maxOpenBlocks = 64;
 
@@ -84,7 +84,7 @@ function parseCredentials(secret: string): BedrockCredentials {
 export function createBedrockProvider(options: BedrockOptions): ModelProvider {
   const credentials = parseCredentials(options.apiKey);
   const secrets = [credentials.secretAccessKey, credentials.accessKeyId, credentials.sessionToken, options.apiKey];
-  const scrub = (text: string) => secrets.reduce<string>((acc, secret) => redact(acc, secret), text);
+  const scrub = (text: string) => redact(text, secrets);
   const baseUrl = (options.baseUrl ?? `https://bedrock-runtime.${credentials.region}.amazonaws.com`).replace(/\/+$/, "");
   const defaultModel = options.defaultModel ?? bedrockDefaultModel;
   const defaultOutputLimit = options.defaultOutputLimit ?? bedrockDefaultOutputLimit;
@@ -109,7 +109,7 @@ export function createBedrockProvider(options: BedrockOptions): ModelProvider {
         now: now(),
       });
       const stream = await post({ url, headers, body, signal: request.signal, fetch: options.fetch, scrub });
-      yield* guardAbort(translate(readEventStream(stream, name), scrub), request.signal, name, credentials.secretAccessKey);
+      yield* guardAbort(translate(readEventStream(stream, name), scrub), request.signal, name, secrets);
     },
   };
 }
@@ -141,7 +141,7 @@ async function post(options: {
       code: codeForStatus(response.status),
       provider: name,
       status: response.status,
-      message: options.scrub(`HTTP ${response.status}: ${errorMessage(text)}`),
+      message: `HTTP ${response.status}: ${options.scrub(errorMessage(text)).slice(0, maxErrorTextChars)}`,
     });
   }
   if (!response.body) throw new ModelProviderError({ code: "stream_interrupted", provider: name, message: "empty response body" });
@@ -175,15 +175,15 @@ async function readCapped(response: Response, limit: number): Promise<string> {
   return new TextDecoder().decode(bytes);
 }
 
-/** Bedrock errors are `{"message": "..."}`; anything else shows a short prefix. */
+/** Bedrock errors are `{"message": "..."}`; anything else is shown as it is. Not cut: mask first, then cut. */
 function errorMessage(text: string): string {
   try {
     const message = (JSON.parse(text) as { message?: unknown } | null)?.message;
-    if (typeof message === "string") return message.slice(0, 500);
+    if (typeof message === "string") return message;
   } catch {
     // Not JSON.
   }
-  return text.slice(0, 500) || "no error body";
+  return text || "no error body";
 }
 
 function requestBody(request: ModelRequest): Record<string, unknown> {
@@ -276,12 +276,12 @@ async function* translate(messages: AsyncIterable<EventStreamMessage>, scrub: (t
     }
 
     if (messageType === "exception" || messageType === "error") {
-      const kind = String(message.headers.get(":exception-type") ?? message.headers.get(":error-code") ?? "error").slice(0, 100);
-      const detail = typeof payload.message === "string" ? payload.message.slice(0, 500) : "unknown error";
+      const kind = (message.headers.get(":exception-type") ?? message.headers.get(":error-code") ?? "error").slice(0, 100);
+      const detail = typeof payload.message === "string" ? scrub(payload.message).slice(0, maxErrorTextChars) : "unknown error";
       throw new ModelProviderError({
         code: exceptionCodes.get(kind) ?? "stream_error",
         provider: name,
-        message: scrub(`${kind}: ${detail}`),
+        message: `${scrub(kind)}: ${detail}`,
       });
     }
     if (messageType !== "event") continue;
@@ -291,7 +291,10 @@ async function* translate(messages: AsyncIterable<EventStreamMessage>, scrub: (t
       case "contentBlockStart": {
         const tool = payload.start?.toolUse;
         if (tool) {
-          openBlock(blocks, index, { kind: "tool", id: String(tool.toolUseId ?? ""), name: String(tool.name ?? ""), json: "" });
+          if (typeof tool.toolUseId !== "string" || typeof tool.name !== "string") {
+            throw new ModelProviderError({ code: "stream_error", provider: name, message: "tool call id or name is not text" });
+          }
+          openBlock(blocks, index, { kind: "tool", id: tool.toolUseId, name: tool.name, json: "" });
         }
         break;
       }
@@ -302,7 +305,7 @@ async function* translate(messages: AsyncIterable<EventStreamMessage>, scrub: (t
           const block = blocks.get(index);
           if (block?.kind === "tool") {
             block.json += delta.toolUse.input;
-            if (block.json.length > maxToolInputChars) {
+            if (block.json.length > maxBlockChars) {
               throw new ModelProviderError({ code: "stream_error", provider: name, message: "tool call input is larger than the allowed size" });
             }
           }
@@ -321,6 +324,9 @@ async function* translate(messages: AsyncIterable<EventStreamMessage>, scrub: (t
             if (block.kind === "reasoning") {
               if (typeof reasoning.text === "string") block.text += reasoning.text;
               if (typeof reasoning.signature === "string") block.signature += reasoning.signature;
+              if (block.text.length > maxBlockChars || block.signature.length > maxBlockChars) {
+                throw new ModelProviderError({ code: "stream_error", provider: name, message: "reasoning block is larger than the allowed size" });
+              }
             }
           }
         }
