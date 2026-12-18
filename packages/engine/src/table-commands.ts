@@ -651,7 +651,8 @@ function replaceTable(d: Draft, tableId: BlockId, movedOut: number): void {
  * Repairs one table. Every hidden cell goes; its content moves into a shown cell of its row, the
  * one covering where it would start (for an orphan, whose column is gone: the shown cell before it
  * in the row, else after it), else any shown cell of the table, else out of the table. Extra
- * captions join the first. Text is never dropped. Work is linear in the table and capped by MAX_REPAIRED_BLOCKS.
+ * captions join the first. Text is never dropped. Work is linear in the table and capped by
+ * MAX_REPAIRED_BLOCKS.
  */
 function repairTable(d: Draft, tableId: BlockId): void {
   const first = gridOf(d, tableId);
@@ -728,8 +729,8 @@ const repairActor: Actor = { kind: "system", id: "table-repair" };
 
 /**
  * Repairs every table in the doc that has orphans, overlaps, cells past the last column or a few
- * captions (folded into the first), and anchors tables written without columns. Run it after remote transactions: the result is not
- * added to undo history. Hidden cells are removed and their content moves into a shown cell, so no
+ * captions (folded into the first), and anchors tables written without columns. Run it after
+ * remote transactions: the result is not added to undo history. Hidden cells are removed and their content moves into a shown cell, so no
  * text is lost; gaps are left as they are. A table needing more than MAX_REPAIRED_BLOCKS changes is
  * left alone. Repairing a repaired doc changes nothing.
  */
