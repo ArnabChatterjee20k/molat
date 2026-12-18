@@ -620,17 +620,17 @@ function derivedId(d: Draft, base: string): BlockId {
 }
 
 /** How many blocks repairing the table would touch, or Infinity past MAX_REPAIRED_BLOCKS. */
-function repairSize(table: Block, grid: TableGrid, cellsById: ReadonlyMap<BlockId, Block>): number {
+function repairSize(table: Block, grid: TableGrid, kept: number, newColumns: number): number {
   // Captions move out when the table is replaced.
   let size = table.children!.filter((child) => child.type === "table_caption").length;
   if (!grid.isAnchored) size += grid.columnCount + grid.cells.length;
-  for (const problem of grid.problems) {
-    if (problem.kind === "gap") continue;
-    const cell = cellsById.get(problem.cellId);
-    // An empty hidden cell is removed; one holding content is kept: re-anchored and moved to its row's end, at worst in a column of its own that every other row gets an empty cell in.
-    size += cell && !isEmptyCell(cell) ? 2 + grid.rows.length : 1;
-    if (size > MAX_REPAIRED_BLOCKS) return Infinity;
-  }
+  // An empty hidden cell is removed; one holding content is re-anchored and moved to its row's end.
+  for (const problem of grid.problems) if (problem.kind !== "gap") size += 1;
+  size += kept;
+  // Each new column: a column block, and an empty cell (or the kept cell) in every row.
+  size += newColumns * (1 + grid.rows.length);
+  // Cells whose stored colspan reaches past the last column are clamped once columns are added.
+  if (newColumns > 0) for (const cell of grid.cells) if (spanOf(ownValue(cell.block.attrs, "colspan")) > cell.colspan) size++;
   return size > MAX_REPAIRED_BLOCKS ? Infinity : size;
 }
 
@@ -665,15 +665,32 @@ interface KeptCell {
  * so no row is short. Kept cells and padding go to the end of their rows, in column order. Ids come
  * from the cells' and rows' own, so replicas repairing the same table at once write the same blocks.
  */
+/**
+ * Which new column each kept cell goes in (by index), and how many there are: the first new column
+ * whose rows the cell would cover are free. Cells in different rows share one.
+ */
+function lanesFor(kept: readonly KeptCell[], rowCount: number): { readonly laneOf: number[]; readonly count: number } {
+  const taken: boolean[][] = [];
+  const laneOf = kept.map((cell) => {
+    let lane = taken.findIndex((rows) => rows.slice(cell.row, cell.row + cell.rowspan).every((isTaken) => !isTaken));
+    if (lane < 0) lane = taken.push(new Array<boolean>(rowCount).fill(false)) - 1;
+    for (let r = cell.row; r < cell.row + cell.rowspan; r++) taken[lane]![r] = true;
+    return lane;
+  });
+  return { laneOf, count: taken.length };
+}
+
 function showKeptCells(d: Draft, tableId: BlockId, rows: readonly Block[], kept: readonly KeptCell[]): void {
   const lanes: { readonly id: BlockId; readonly cellAt: (BlockId | undefined)[] }[] = [];
-  for (const cell of kept) {
-    let lane = lanes.find((other) => other.cellAt.slice(cell.row, cell.row + cell.rowspan).every((taken) => taken === undefined));
+  const { laneOf } = lanesFor(kept, rows.length);
+  for (const [k, cell] of kept.entries()) {
+    // lanesFor numbers new columns in the order they are first needed, so this one is the next to make or made already.
+    let lane = lanes[laneOf[k]!];
     if (!lane) {
       lane = { id: derivedId(d, `${cell.id}.column`), cellAt: new Array<BlockId | undefined>(rows.length) };
       const children = block(d, tableId).children!;
       let index = 0;
-      for (let i = 0; i < children.length; i++) if (children[i]!.type === "table_column" || children[i]!.type === "table_caption") index = i + 1;
+      for (let c = 0; c < children.length; c++) if (children[c]!.type === "table_column" || children[c]!.type === "table_caption") index = c + 1;
       step(d, { type: "insert_block", parentId: tableId, index, block: { id: lane.id, type: "table_column" } });
       lanes.push(lane);
     }
@@ -711,13 +728,19 @@ function repairTable(d: Draft, tableId: BlockId): void {
   const captions = leadingCaptions(block(d, tableId));
   const foldsCaptions = captions.length > 1 && captions.length <= MAX_FOLDED_CAPTIONS;
   if (first.isAnchored && !foldsCaptions && !first.problems.some((problem) => problem.kind !== "gap")) return;
-  const original = new Map<BlockId, Block>();
-  for (const row of first.rows) for (const child of row.children!) original.set(child.id, child);
-  if (repairSize(block(d, tableId), first, original) === Infinity) return;
-  // Each kept cell may need a column of its own: a table that would pass the limits is left as it is.
-  let keeps = 0;
-  for (const problem of first.problems) if (problem.kind !== "gap" && !isEmptyCell(original.get(problem.cellId)!)) keeps++;
-  if (first.columnCount + keeps > MAX_TABLE_COLUMNS || first.rows.length * (first.columnCount + keeps) > MAX_TABLE_SLOTS) return;
+  // The hidden cells that hold content, and the new columns they will need, before anything is written.
+  const hiddenIds = new Set<BlockId>();
+  for (const problem of first.problems) if (problem.kind !== "gap") hiddenIds.add(problem.cellId);
+  const keeping: KeptCell[] = [];
+  first.rows.forEach((row, r) => {
+    for (const child of row.children!) {
+      if (hiddenIds.has(child.id) && !isEmptyCell(child)) keeping.push({ id: child.id, row: r, rowspan: Math.min(spanOf(ownValue(child.attrs, "rowspan")), first.rows.length - r) });
+    }
+  });
+  const newColumns = lanesFor(keeping, first.rows.length).count;
+  if (repairSize(block(d, tableId), first, keeping.length, newColumns) === Infinity) return;
+  // A table that would pass the limits with its new columns is left as it is.
+  if (first.columnCount + newColumns > MAX_TABLE_COLUMNS || first.rows.length * (first.columnCount + newColumns) > MAX_TABLE_SLOTS) return;
   // Two people adding a caption at once leave two: the later ones' text joins the first, in order.
   if (foldsCaptions && first.columnCount > 0) for (const extra of captions.slice(1)) step(d, { type: "merge_block", blockId: extra.id, intoBlockId: captions[0]!.id });
   const grid = first.columnCount > 0 && !first.isAnchored ? anchoredGrid(d, tableId) : first;
