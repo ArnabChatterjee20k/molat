@@ -42,6 +42,13 @@ function typesIn(blocks: readonly Block[]): string[] {
 }
 
 describe("DOCX export of a chart block", () => {
+  it("draws stored data whose header is only years with its header as the names", async () => {
+    const years = "2020,2021\n1,2\n3,5\n";
+    const spec = { type: "scatter", alt: "Years chart", x: "2020", y: ["2021"] };
+    const files = unzipSync(await exportDocx(doc(chart(spec, years))));
+    expect(strFromU8(files["word/media/image2.svg"]!)).toBe(renderChart(readCsv(years, { header: true }), { version: 1, ...spec }).svg);
+  });
+
   it.each(Object.entries(specs))("embeds a %s chart as an SVG picture with a PNG stand-in, and its data as a table", async (type, spec) => {
     const input = chart({ type, title: `A ${type} chart`, alt: `Alt of the ${type} chart`, ...spec });
     const file = await exportDocx(doc(p(text("Before")), input, p(text("After"))));

@@ -110,12 +110,16 @@ describe("the hover model every chart returns", () => {
     expect(hovers[0]!.columns.length).toBeGreaterThan(1_000);
   });
 
-  it("thins the marks of a heatmap past the cap evenly, so the last rows can still be hovered", () => {
+  it("thins the marks of a heatmap past the cap across both axes: every column and every row keeps marks, and the budget is used", () => {
     const rows: string[] = ["x,s,v"];
     for (let r = 0; r < 50; r++) for (let c = 0; c < 50; c++) rows.push(`c${c},r${r},${r + c}`);
     const { hover } = renderChart(readCsv(rows.join("\n")), { version: v, type: "heatmap", x: "x", series: "s", y: ["v"] });
-    expect(hover.marks.length).toBeGreaterThan(1_000);
-    expect(hover.marks.length).toBeLessThanOrEqual(MAX_HOVER_ITEMS);
+    expect(hover.marks).toHaveLength(MAX_HOVER_ITEMS);
     expect(new Set(hover.marks.map((mark) => mark.y)).size).toBe(50);
+    expect(new Set(hover.marks.map((mark) => mark.x)).size).toBe(50);
+    // Each column keeps most of its cells, not none or half.
+    const perColumn = new Map<number, number>();
+    for (const mark of hover.marks) perColumn.set(mark.x, (perColumn.get(mark.x) ?? 0) + 1);
+    expect(Math.min(...perColumn.values())).toBeGreaterThan(30);
   });
 });
