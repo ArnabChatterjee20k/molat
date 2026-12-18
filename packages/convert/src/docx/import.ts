@@ -601,8 +601,8 @@ function withRevision(element: XmlElement, type: typeof INSERTION_MARK | typeof 
   }
 }
 
-/** Plain text was read: the next tracked change starts a new suggestion. */
-function plainTextRead(review: ReviewReading): void {
+/** Text outside any tracked change was read: the next tracked change starts a new suggestion. */
+function afterUntrackedText(review: ReviewReading): void {
   if (review.revisions.length === 0) review.lastRevision = null;
 }
 
@@ -1120,7 +1120,7 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
   const pushText = (text: string) => {
     if (!text || isInstruction()) return;
     sink.push(marks.length > 0 ? { text, marks } : { text });
-    plainTextRead(ctx.review);
+    afterUntrackedText(ctx.review);
   };
   for (const child of run.children) {
     if (typeof child === "string") continue;
@@ -1146,7 +1146,7 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
         const type = child.attrs["w:type"];
         if ((type === undefined || type === "textWrapping") && !isInstruction()) {
           sink.push(review.length > 0 ? { type: "hard_break", marks: review } : { type: "hard_break" });
-          plainTextRead(ctx.review);
+          afterUntrackedText(ctx.review);
         }
         break;
       }
@@ -1208,8 +1208,13 @@ function marksOf(look: RunLook, href: string | undefined): Mark[] {
   return marks.sort((a, b) => markOrder.indexOf(a.type) - markOrder.indexOf(b.type));
 }
 
+/** Mark by mark; review marks of neighbouring runs are usually the same objects, so most compare by reference. */
 function sameMarks(a: readonly Mark[] | undefined, b: readonly Mark[] | undefined): boolean {
-  return a === b || JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+  if (a === b) return true;
+  const left = a ?? [];
+  const right = b ?? [];
+  if (left.length !== right.length) return false;
+  return left.every((mark, index) => mark === right[index] || JSON.stringify(mark) === JSON.stringify(right[index]));
 }
 
 /** Merges neighbouring runs with the same marks and drops empty ones. */

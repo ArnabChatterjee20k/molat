@@ -152,13 +152,13 @@ export function paraIdOf(index: number): string {
   return (index + 1).toString(16).toUpperCase().padStart(8, "0");
 }
 
-export function commentsXml(comments: readonly WrittenComment[], paragraphText: (text: string) => string): string {
+export function commentsXml(comments: readonly WrittenComment[], lineRuns: (line: string) => string): string {
   const items = comments.map((written) => {
     const lines = written.comment.body.split(/\r\n|\n|\r/);
     const paragraphs = lines.map((line, index) => {
       const isLast = index === lines.length - 1;
       const reference = index === 0 ? el("w:r", undefined, el("w:annotationRef")) : "";
-      return el("w:p", isLast ? { "w14:paraId": written.paraId, "w14:textId": "77777777" } : undefined, reference + paragraphText(line));
+      return el("w:p", isLast ? { "w14:paraId": written.paraId, "w14:textId": "77777777" } : undefined, reference + lineRuns(line));
     });
     return el(
       "w:comment",

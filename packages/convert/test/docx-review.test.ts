@@ -225,12 +225,16 @@ describe("DOCX comments and tracked changes: hostile files", () => {
     const markers =
       Array.from({ length: 5_000 }, (_, i) => `<w:commentRangeStart w:id="${i}"/>`).join("") +
       Array.from({ length: 5_000 }, (_, i) => `<w:commentRangeStart w:id="u${i}"/><w:commentRangeEnd w:id="v${i}"/>`).join("");
-    const body = `<w:p>${markers}${'<w:r><w:t>x</w:t></w:r>'.repeat(20_000)}</w:p>`;
+    const body = `<w:p>${markers}${'<w:r><w:t>x</w:t></w:r>'.repeat(20_000)}</w:p><w:p>${'<w:r><w:rPr><w:b/></w:rPr><w:t>b</w:t></w:r><w:r><w:t>p</w:t></w:r>'.repeat(10_000)}</w:p>`;
     const file = reviewDocx(body, comments);
     const result = await importDocxWithReview(file);
     const content = result.doc.blocks[0]!.content!;
     expect(content).toHaveLength(1);
     expect(content[0]!.marks).toHaveLength(50);
+    // Runs that differ only in formatting stay apart, each with the open ranges' marks.
+    const mixed = result.doc.blocks[1]!.content!;
+    expect(mixed).toHaveLength(20_000);
+    expect(mixed[0]!.marks).toHaveLength(51);
     await timed(file);
   });
 
