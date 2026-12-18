@@ -259,7 +259,7 @@ string, `""` included, and so are mark (`data-mark`) and atom (`data-atom`) type
 readers see a rendering. `fromHTML` ignores the inside of an element with `data-rendition` (when the
 schema has the type as an atom or doesn't know it) and reads the block from its attributes, so no
 option is needed to read. The writer keeps a rendition only when it is at most 65,536 characters
-of well-formed HTML: tags from a short list (`a`, `p`, `div`, `span`, `img`, `code`, headings, lists,
+of well-formed HTML nested at most 32 deep: tags from a short list (`a`, `p`, `div`, `span`, `img`, `code`, headings, lists,
 …), double-quoted attributes, every tag closed in order, no `style`, `srcset` or `on…` attribute, and
 `href` and `src` passing the URL checks of §7. Otherwise, or if `toHTML` throws, the block is written
 without it.

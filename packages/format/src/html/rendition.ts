@@ -7,6 +7,9 @@ import { isSafeHref, isSafeSrc } from "../url.ts";
 /** The longest rendition kept, in characters. */
 export const maxRenditionLength = 65_536;
 
+/** The most tags a rendition may have open at once, so a document with renditions stays within the reader's nesting limit. */
+export const maxRenditionDepth = 32;
+
 const voidTags: ReadonlySet<string> = new Set(["br", "hr", "img"]);
 const allowedTags: ReadonlySet<string> = new Set([
   ...voidTags, "a", "abbr", "b", "blockquote", "cite", "code", "div", "em", "figcaption", "figure", "h1", "h2", "h3", "h4", "h5", "h6", "i", "li", "mark", "ol", "p", "pre", "s", "small", "span", "strong", "sub", "sup", "u", "ul",
@@ -33,7 +36,9 @@ export function checkedRendition(html: unknown): string | null {
       if (attributes !== "" || selfClosing || open.pop() !== name) return null;
     } else {
       if (!areSafeAttributes(attributes)) return null;
-      if (!voidTags.has(name) && !selfClosing) open.push(name);
+      if (!voidTags.has(name) && !selfClosing) {
+        if (open.push(name) > maxRenditionDepth) return null;
+      }
       // `<div/>` is an open tag to a browser, so only void elements may self-close.
       else if (selfClosing && !voidTags.has(name)) return null;
     }

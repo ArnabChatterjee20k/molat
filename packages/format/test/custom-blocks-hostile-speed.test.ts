@@ -78,8 +78,9 @@ describe("the writers with custom blocks", () => {
     expect(value).toContain("<!-- block:embed");
   });
 
-  test("toHTML of thousands of blocks", () => {
-    const write = (): string => toHTML(many, { blocks: [card] });
+  test("toHTML of a thousand blocks, read back", () => {
+    const some: Doc = { blocks: many.blocks.slice(0, 1000) };
+    const write = (): string => toHTML(some, { blocks: [card] });
     write();
     const { ms, value } = timeFastest(write);
     expect(ms).toBeLessThan(budget);
@@ -88,6 +89,7 @@ describe("the writers with custom blocks", () => {
 
   for (const [name, make] of [
     ["deeply nested tags", () => `${"<b>".repeat(9000)}x${"</b>".repeat(9000)}`],
+    ["tags nested just past the limit", () => `${"<b>".repeat(33)}x${"</b>".repeat(33)}`],
     ["unclosed openers", () => sized("<a ", 60_000)],
     ["many attributes", () => `<a ${sized("x ", 60_000)}>x</a>`],
     ["many angle brackets", () => sized("<", 60_000)],

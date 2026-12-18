@@ -35,7 +35,7 @@ const poll = defineBlock({
 const blocks = [linkCard, poll];
 const customSchema: SchemaSpec = {
   ...baseSchema,
-  blocks: { ...baseSchema.blocks, embed: linkCard.spec, poll: poll.spec, blockquote: { ...baseSchema.blocks.blockquote!, children: [...baseSchema.blocks.blockquote!.children!, "poll"] } },
+  blocks: { ...baseSchema.blocks, list_item: { ...baseSchema.blocks.list_item!, children: [...baseSchema.blocks.list_item!.children!, "embed"] }, embed: linkCard.spec, poll: poll.spec, blockquote: { ...baseSchema.blocks.blockquote!, children: [...baseSchema.blocks.blockquote!.children!, "poll"] } },
   topLevel: [...baseSchema.topLevel, "poll"],
 };
 
@@ -176,6 +176,7 @@ describe("custom blocks in HTML", () => {
       "<div/>",
       "text > more",
       "<p>x</p></p>",
+      `${"<b>".repeat(33)}x${"</b>".repeat(33)}`,
       "",
     ];
     for (const rendition of renditions) {
