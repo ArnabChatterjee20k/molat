@@ -40,6 +40,7 @@ import { isHighSurrogate, isLowSurrogate, readPeerAttrs, wellFormed, wellFormedO
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, createPlacer, textSortKeys, type Placement, type Placer, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
+import { ReviewIndex, cellsOf, effectiveDelta, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
@@ -118,6 +119,9 @@ interface Located {
 /** See `BindingOptions.textCapacity`. Splits in the middle of a block must stay in its text, so they can grow it past this. */
 const defaultTextCapacity = 128;
 
+/** Character lookups for one remote change of review mark records before every shared text is read again instead. */
+const reviewLookupLimit = 4096;
+
 /** Whether a text change added or removed a block boundary (rather than only changing content). */
 function boundariesChanged(change: TextChange): boolean {
   const tokens = new Set<string>();
@@ -145,6 +149,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const remoteActor = options.remoteActor ?? defaultRemoteActor;
   const textCapacity = options.textCapacity ?? defaultTextCapacity;
   const ownTransactions = new WeakSet<Y.Transaction>();
+  // Review marks are records by character id (review-records.ts); the index is rebuilt after they change.
+  const reviewRecords = reviewMarksOf(ydoc);
+  let reviewIndex: ReviewIndex | null = null;
+  const currentReviewIndex = (): ReviewIndex => (reviewIndex ??= ReviewIndex.build(reviewRecords));
+  // For each client, the clock past the last of its ids a record names. Only a broken or hostile
+  // peer names ids that don't exist yet; text this client writes there is cleared of them.
+  const reviewReach = new Map<number, number>();
+  const noteReach = (value: unknown): ReviewRecord | undefined => {
+    const record = readRecord(value);
+    for (let i = 0; record !== undefined && i < record.runs.length; i += 3) {
+      const client = record.runs[i]!;
+      reviewReach.set(client, Math.max(reviewReach.get(client) ?? 0, record.runs[i + 1]! + record.runs[i + 2]!));
+    }
+    return record;
+  };
+  for (const value of reviewRecords) noteReach(value);
 
   // Every stored block, shown or not.
   const positions = new Map<BlockId, StoredPosition>();
@@ -168,7 +188,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
   for (const [key, text] of textsMap) {
     // A peer can put anything in the map; only Y.Texts hold content.
-    if (text instanceof Y.Text) register(key, text, SegmentedText.from(text.toDelta() as DeltaOp[]));
+    if (text instanceof Y.Text) register(key, text, SegmentedText.from(readContent(text, currentReviewIndex())));
   }
   const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id);
   /** A placer over the stored state as it is now (make a new one after any change to it). */
@@ -504,10 +524,37 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return entry;
   };
 
-  /** Applies a delta to a shared text and to its segments, which then match again. */
+  /**
+   * Records review marks on content just written to a shared text (see review-records.ts).
+   * `clockBefore` is this client's clock before the write: if a record already names ids from
+   * there on, the marks it gives are cleared first, so the content has exactly the marks written.
+   */
+  const writeReviewMarks = (text: Y.Text, writes: readonly ReviewWrite[], clockBefore: number): void => {
+    const records: ReviewRecord[] = [];
+    const own = ydoc.clientID;
+    const clockAfter = Y.getState(ydoc.store, own);
+    if (clockAfter > clockBefore && (reviewReach.get(own) ?? 0) > clockBefore) {
+      const keys = new Set<string>();
+      for (const piece of currentReviewIndex().pieces(own, clockBefore, clockAfter - clockBefore, {}, { work: reviewLimits.work })) {
+        for (const key of Object.keys(piece.attributes)) keys.add(key);
+      }
+      for (const key of keys) records.push({ key, value: null, runs: [own, clockBefore, clockAfter - clockBefore] });
+    }
+    records.push(...recordsFor(text, writes));
+    if (records.length === 0) return;
+    reviewRecords.push(records as unknown[]);
+    reviewIndex = null;
+  };
+
+  /**
+   * Applies a delta to a shared text and to its segments, which then match again. Review marks
+   * in its attributes are written as records on the content's ids, the rest as formatting.
+   */
   const edit = ({ text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
+    const { formatting, writes } = splitReviewMarks(delta);
+    const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
     let at = 0;
-    for (const op of delta) {
+    for (const op of formatting) {
       if ("insert" in op) {
         // Explicit attributes: inserted content never picks up formatting from its neighbours.
         const attributes = { ...(op.attributes ?? {}) };
@@ -525,6 +572,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         at += op.retain;
       }
     }
+    writeReviewMarks(text, writes, clockBefore);
     return segments.apply(delta);
   };
 
@@ -1101,7 +1149,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Where each lone half is in the shared text, and the formatting it has there.
       const fixes: Array<{ at: number; attributes: Attributes }> = [];
       const attributes = new Map<string, unknown>();
-      let index = 0;
+      const index = currentReviewIndex();
+      const budget = { work: reviewLimits.work };
+      let position = 0;
       for (let item = shared.text._start; item !== null; item = item.right) {
         if (item.deleted) continue;
         if (item.content instanceof Y.ContentFormat) {
@@ -1109,8 +1159,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           else attributes.set(item.content.key, item.content.value);
           continue;
         }
-        for (const offset of items.get(item) ?? []) fixes.push({ at: index + offset, attributes: Object.fromEntries(attributes) });
-        if (item.countable) index += item.length;
+        // The replacement keeps the half's marks, review marks included (they are records on its id).
+        for (const offset of items.get(item) ?? []) {
+          const [piece] = index.pieces(item.id.client, item.id.clock + offset, 1, Object.fromEntries(attributes), budget);
+          fixes.push({ at: position + offset, attributes: piece!.attributes });
+        }
+        if (item.countable) position += item.length;
       }
       if (fixes.length === 0) continue;
       // One edit for all of them: each replaces one code unit with one, so the offsets stay valid.
@@ -1123,14 +1177,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
       // `applyDelta` walks the text once; `edit` would find each position from the start, since
       // Yjs does not use its position cache for an insert with attributes.
-      shared.text.applyDelta(delta);
+      const { formatting, writes } = splitReviewMarks(delta);
+      const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
+      shared.text.applyDelta(formatting);
+      writeReviewMarks(shared.text, writes, clockBefore);
       shared.segments.apply(delta);
     }
   };
 
   // ---- Y.Doc events → operations ------------------------------------------------------------
 
-  const operationsFromYEvents = (events: readonly Y.YEvent<any>[], textEvents: readonly Y.YEvent<any>[]): Operation[] => {
+  const operationsFromYEvents = (events: readonly Y.YEvent<any>[], textEvents: readonly Y.YEvent<any>[], reviewTexts: ReadonlySet<SharedText> | "all"): Operation[] => {
     const ops: Operation[] = [];
     const structural = new Set<BlockId>();
     const retyped = new Set<BlockId>();
@@ -1177,14 +1234,29 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           byYText.delete(known.text);
           record(key, { consumed: new Set(known.segments.all()), rebuilt: new Map(), before: known.segments.segmentsByToken() });
         }
-        if (value instanceof Y.Text) record(key, register(key, value, new SegmentedText()).segments.apply(value.toDelta() as DeltaOp[]));
+        if (value instanceof Y.Text) record(key, register(key, value, new SegmentedText()).segments.apply(readContent(value, currentReviewIndex())));
       }
     }
+    // The attributes come from reading the text again: review marks are records, which can change
+    // what text shows without a text event (a peer's accept), or arrive in another update than it.
+    const reread = new Set<SharedText>();
     for (const event of textEvents) {
       const key = event.path[0];
       if (!(event instanceof Y.YTextEvent) || typeof key !== "string" || created.has(key)) continue;
       const shared = sharedTexts.get(key);
-      if (shared !== undefined && shared.text === event.target) record(key, shared.segments.apply(event.delta as DeltaOp[]));
+      if (shared === undefined || shared.text !== event.target || reread.has(shared)) continue;
+      reread.add(shared);
+      // Without records (and none just removed from it), the text shows its formatting: Yjs's delta is already what it shows.
+      const hasNoRecords = reviewRecords.length === 0 && reviewTexts !== "all" && !reviewTexts.has(shared);
+      const delta = hasNoRecords ? (event.delta as DeltaOp[]) : effectiveDelta(event.delta as DeltaOp[], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
+      record(key, shared.segments.apply(delta));
+    }
+    const marked = reviewTexts === "all" ? sharedTexts.values() : reviewTexts;
+    for (const shared of marked) {
+      if (reread.has(shared) || created.has(shared.key) || sharedTexts.get(shared.key) !== shared) continue;
+      reread.add(shared);
+      const delta = effectiveDelta([], cellsOf(shared.segments.all()), readContent(shared.text, currentReviewIndex()));
+      if (delta.length > 0) record(shared.key, shared.segments.apply(delta));
     }
     const rebuilt = new Map<Segment, readonly Piece[]>();
     for (const change of changes) {
@@ -1481,17 +1553,52 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   };
   const entriesObserver = (events: Y.YEvent<any>[], transaction: Y.Transaction): void => collect(pendingEntryEvents)(events, transaction);
   const textsObserver = (events: Y.YEvent<any>[], transaction: Y.Transaction): void => collect(pendingTextEvents)(events, transaction);
+  // Shared texts holding characters that review mark records added or removed by peers name.
+  let pendingReviewTexts: Set<SharedText> | "all" = new Set();
+  const reviewObserver = (event: Y.YArrayEvent<unknown>, transaction: Y.Transaction): void => {
+    reviewIndex = null;
+    if (ownTransactions.has(transaction)) return;
+    for (const item of event.changes.added) for (const value of item.content.getContent()) noteReach(value);
+    if (pendingReviewTexts === "all") return;
+    let lookups = 0;
+    for (const item of [...event.changes.added, ...event.changes.deleted]) {
+      for (const value of item.content.getContent()) {
+        const record = readRecord(value);
+        for (let i = 0; record !== undefined && i < record.runs.length; i += 3) {
+          const client = record.runs[i]!;
+          // Characters not here yet are read when their text arrives.
+          const end = Math.min(record.runs[i + 1]! + record.runs[i + 2]!, Y.getState(ydoc.store, client));
+          // Every item the run reaches: its ids can go on into items of another shared text.
+          for (let clock = record.runs[i + 1]!; clock < end; ) {
+            // Past a few thousand lookups, reading every text is cheaper.
+            if (++lookups > reviewLookupLimit) {
+              pendingReviewTexts = "all";
+              return;
+            }
+            const struct = Y.getItem(ydoc.store, Y.createID(client, clock));
+            const shared = struct instanceof Y.Item && struct.parent instanceof Y.Text ? byYText.get(struct.parent) : undefined;
+            if (shared !== undefined) pendingReviewTexts.add(shared);
+            clock = struct.id.clock + struct.length;
+          }
+        }
+      }
+    }
+  };
   const afterTransaction = (transaction: Y.Transaction): void => {
-    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0)) return;
+    const hasReviewChanges = pendingReviewTexts === "all" || pendingReviewTexts.size > 0;
+    if (ownTransactions.has(transaction) || (pendingEntryEvents.length === 0 && pendingTextEvents.length === 0 && !hasReviewChanges)) return;
     const events = pendingEntryEvents;
     const textEvents = pendingTextEvents;
+    const reviewTexts = pendingReviewTexts;
     pendingEntryEvents = [];
     pendingTextEvents = [];
-    const ops = operationsFromYEvents(events, textEvents);
+    pendingReviewTexts = new Set();
+    const ops = operationsFromYEvents(events, textEvents, reviewTexts);
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, transaction.origin);
   };
   entries.observeDeep(entriesObserver);
   textsMap.observeDeep(textsObserver);
+  reviewRecords.observe(reviewObserver);
   ydoc.on("afterTransaction", afterTransaction);
 
   // ---- Anchors for presence -----------------------------------------------------------------
@@ -1545,6 +1652,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     destroy: () => {
       entries.unobserveDeep(entriesObserver);
       textsMap.unobserveDeep(textsObserver);
+      reviewRecords.unobserve(reviewObserver);
       ydoc.off("afterTransaction", afterTransaction);
     },
   };

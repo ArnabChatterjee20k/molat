@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { restoreReviewMarks } from "@molat/sync";
 
 type RootKind = "map" | "text" | "array" | "xml";
 
@@ -19,6 +20,8 @@ export function restoreContent(live: Y.Doc, target: Y.Doc, origin: unknown): voi
       else if (liveRoot instanceof Y.Array) restoreList(liveRoot, targetRoot instanceof Y.Array ? targetRoot.toArray() : []);
       else if (liveRoot instanceof Y.XmlFragment) restoreList(liveRoot, targetRoot instanceof Y.XmlFragment ? targetRoot.toArray() : []);
     }
+    // Comment and suggestion marks name characters by id; text put back above has new ids.
+    restoreReviewMarks(live, target);
   }, origin);
 }
 
