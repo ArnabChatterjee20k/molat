@@ -74,6 +74,20 @@ describe("Appwrite adapters", () => {
     reader.close();
   });
 
+  it("delivers a row that landed after the channel's loadSince and before its first poll", async () => {
+    const writer = createAppwriteUpdateChannel(projectFor(appwrite, "editor"), "window");
+    const reader = createAppwriteUpdateChannel({ ...projectFor(appwrite, "editor"), pollMs: 200 }, "window");
+    await reader.loadSince(null);
+    // The row lands now. Realtime's event comes while nobody listens, and the poll hasn't started.
+    await writer.send(new Uint8Array([5, 5, 5]));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const received: Uint8Array[] = [];
+    reader.subscribe((updates) => received.push(...updates));
+    await expect.poll(() => received.map((update) => [...update].join(",")), { timeout: 3000 }).toContain("5,5,5");
+    writer.close();
+    reader.close();
+  });
+
   it("reports a malformed update row as invalid", async () => {
     const project = projectFor(appwrite, "editor");
     const channel = createAppwriteUpdateChannel(project, "malformed");

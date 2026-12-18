@@ -5,7 +5,7 @@
 //   POST /documents       -> 201 { documentId, version }
 //
 // Every request needs `Authorization: Bearer <token>`. Refusals: 401 (no or unknown token), 403 (no access, or
-// read-only), 413 (document over the cap), 400 (malformed, or not valid UTF-8).
+// read-only), 413 (document over the cap), 400 (malformed, a request target that isn't a URL, or not valid UTF-8).
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -89,7 +89,12 @@ export function createRestServer(options: RestServerOptions): Server {
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    let url: URL;
+    try {
+      url = new URL(request.url ?? "/", "http://localhost");
+    } catch {
+      throw new Refusal(400, "malformed request target");
+    }
     const parts = url.pathname.split("/").filter((part) => part !== "");
     if (parts[0] !== "documents" || parts.length > 2) throw new Refusal(404, "no such route");
     const userId = userOf(request);

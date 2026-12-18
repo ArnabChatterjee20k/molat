@@ -18,7 +18,7 @@ if (response.status === 429) throw new BackendError("rate-limited", "slow down",
 | Kind | Recovery | When to use it | What the editor does |
 |---|---|---|---|
 | `offline` | `reconnect` | The backend can't be reached (network down, DNS, connection dropped, timeout). Never for a message that was too big: that is `too-large`. | Keeps edits locally and reconnects with jittered, growing backoff. |
-| `unavailable` | `reconnect` | The backend is up but can't serve now (restarting, overloaded, its storage is down). HTTP 502, 503, 504. | Same as `offline`; waits at least `retryAfterMs` when given. |
+| `unavailable` | `reconnect` | The backend is up but can't serve now (restarting, overloaded, its storage is down). Any HTTP 5xx, typically 502, 503 or 504; 500 and 501 have no closer kind, so they map here too, and the editor's backoff is the right response. | Same as `offline`; waits at least `retryAfterMs` when given. |
 | `rate-limited` | `back-off` | Too much, too fast. HTTP 429. | Waits at least `retryAfterMs`, then retries with growing backoff. |
 | `unauthorized` | `refresh-token` | Credentials missing, expired or revoked. HTTP 401. | Calls `identity.token()` and retries once. A second `unauthorized` stops and asks the host to sign in again. |
 | `forbidden` | `read-only` | Valid credentials that may not do this, such as editing with read access. HTTP 403. | Stops sending changes and shows the document as read-only. |

@@ -1,11 +1,11 @@
 // The server against hostile requests: they are refused with their status, within the time budget.
 import { mkdtempSync, rmSync } from "node:fs";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { timeBudgetMs } from "../../../../test-support/time-budget.ts";
-import { isNestingWithin } from "../src/json.ts";
+import { isDocShaped, isNestingWithin, parseJson } from "../src/json.ts";
 import { createRestServer } from "../src/server.ts";
 import { accessFor, tokens, userFor } from "./accounts.ts";
 
@@ -79,5 +79,64 @@ describe("REST example server", () => {
     expect(isNestingWithin("[".repeat(400_000), 128)).toBe(false);
     expect(isNestingWithin(text, 128)).toBe(true);
     expect(performance.now() - started).toBeLessThan(timeBudgetMs());
+  });
+});
+
+/** Sends a GET for `target` exactly as given (no client normalising it) and returns the status line. */
+function rawRequest(target: string): Promise<string> {
+  const port = (server.address() as AddressInfo).port;
+  return new Promise((resolve, reject) => {
+    const socket = connect(port, "127.0.0.1", () => socket.write(`GET ${target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`));
+    let answer = "";
+    socket.on("data", (chunk) => (answer += chunk.toString()));
+    socket.on("end", () => resolve(answer.split("\r\n")[0]!));
+    socket.on("error", reject);
+  });
+}
+
+describe("REST example server, request targets", () => {
+  it("answers 400 without logging an error for a target that isn't a URL, before the auth check", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      // "//" is a URL with an empty host once resolved against the server's base, which the URL parser refuses.
+      expect(await rawRequest("//")).toBe("HTTP/1.1 400 Bad Request");
+      expect(logged).not.toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
+  });
+});
+
+describe("REST example JSON reader", () => {
+  function timed(read: () => unknown): { value: unknown; ms: number } {
+    read(); // warm-up
+    const start = performance.now();
+    const value = read();
+    return { value, ms: performance.now() - start };
+  }
+
+  it.each([
+    ["400 KB of openers with no closers", "[".repeat(400_000)],
+    ["400 KB of alternating object and array openers", '{"a":['.repeat(66_000)],
+    ["400 KB of escaped backslashes in an unclosed string", `{"blocks":["${"\\\\".repeat(200_000)}`],
+    ["400 KB of escaped quotes in an unclosed string", `"${'\\"'.repeat(200_000)}`],
+    ["400 KB of unmatched closers", "]}".repeat(200_000)],
+  ])("parseJson refuses %s within the time budget", (_name, text) => {
+    const { value, ms } = timed(() => parseJson(text));
+    expect(value).toBeUndefined();
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("parses a few hundred KB of long strings and many keys within the time budget", () => {
+    const wide = JSON.stringify({ blocks: ["x".repeat(300_000)], ...Object.fromEntries(Array.from({ length: 10_000 }, (_, index) => [`key${index}`, index])) });
+    const { value, ms } = timed(() => parseJson(wide));
+    expect(isDocShaped(value)).toBe(true);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("answers not-a-document for deep nesting just under the cap, and for a lone value", () => {
+    expect(isDocShaped(parseJson(`{"blocks":${"[".repeat(120)}${"]".repeat(120)}}`))).toBe(true);
+    expect(isDocShaped(parseJson(`{"blocks":${"[".repeat(130)}${"]".repeat(130)}}`))).toBe(false);
+    expect(isDocShaped(parseJson("[]"))).toBe(false);
   });
 });
