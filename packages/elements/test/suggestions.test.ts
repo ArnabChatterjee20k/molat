@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The suggest-mode toggle, the suggestion card and the suggestions panel, on the real engine.
 import { findSuggestions, isTextRun, type Actor, type Block, type Doc, type Mark } from "@molat/engine";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import "../src/index.ts";
 import type { MolatEditor, MolatSuggestionCard } from "../src/index.ts";
 import { suggestionAtCaret } from "../src/suggestion-reading.ts";
@@ -189,6 +189,63 @@ describe("<molat-suggestion-card>", () => {
     expect(cardButton("accept")).toBeTruthy();
   });
 
+  test("a failed lookup is asked again after a while, not on every change and not never", async () => {
+    const controller = setup(8);
+    const root = await mount(`<molat-suggestion-card></molat-suggestion-card>`, controller);
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      let asked = 0;
+      (root.querySelector("molat-suggestion-card") as MolatSuggestionCard).details = async () => {
+        asked++;
+        if (asked === 1) throw new Error("offline");
+        return { reason: "Back online." };
+      };
+      await lookupDone();
+      expect(asked).toBe(1);
+      expect(card().querySelector(".molat-suggestion-reason")).toBeNull();
+
+      // The caret moves within the suggestion: too soon to ask again.
+      controller.apply({ ops: [], actor: controller.actor, selectionAfter: caret("p1", 9), addToHistory: false });
+      await lookupDone();
+      expect(asked).toBe(1);
+
+      now += 60_000;
+      controller.apply({ ops: [], actor: controller.actor, selectionAfter: caret("p1", 10), addToHistory: false });
+      await lookupDone();
+      expect(asked).toBe(2);
+      expect(card().querySelector(".molat-suggestion-reason")!.textContent).toBe("Back online.");
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  test("shows only the parts of a lookup's answer that have the right shape", async () => {
+    const controller = setup(8);
+    const root = await mount(`<molat-suggestion-card></molat-suggestion-card>`, controller);
+    (root.querySelector("molat-suggestion-card") as MolatSuggestionCard).details = async () =>
+      ({ reason: 42, skill: ["tighten"], alternatives: ["globe", 7, { text: "x" }, "earth"] }) as never;
+    await lookupDone();
+    expect(card().querySelector(".molat-suggestion-reason")).toBeNull();
+    expect(card().querySelector(".molat-suggestion-author")!.textContent).toBe("Suggested by ada");
+    expect([...card().querySelectorAll("[data-alternative]")].map((alternative) => [alternative.getAttribute("data-alternative"), alternative.textContent])).toEqual([
+      ["0", "globe"],
+      ["3", "earth"],
+    ]);
+    card().querySelector<HTMLButtonElement>('[data-alternative="3"]')!.click();
+    await settle();
+    expect(textOf(controller, "p1")).toBe("Hello earth!");
+  });
+
+  test("an answer that isn't an object shows as no details", async () => {
+    const controller = setup(8);
+    const root = await mount(`<molat-suggestion-card></molat-suggestion-card>`, controller);
+    (root.querySelector("molat-suggestion-card") as MolatSuggestionCard).details = async () => "not details" as never;
+    await lookupDone();
+    expect(card().querySelector(".molat-suggestion-reason")).toBeNull();
+    expect(cardButton("accept")).toBeTruthy();
+  });
+
   test("Accept keeps the suggested text and Reject keeps the original", async () => {
     const controller = setup(8);
     await mount(`<molat-suggestion-card></molat-suggestion-card>`, controller);
@@ -219,6 +276,23 @@ describe("<molat-suggestion-card>", () => {
     await settle();
     expect(textOf(controller, "p1")).toBe("Hello earth!");
     expect(findSuggestions(controller.doc).map((suggestion) => suggestion.id)).toEqual(["s2", "s3"]);
+
+    expect(controller.run("undo").ok).toBe(true);
+    expect(textOf(controller, "p1")).toBe("Hello worldplanet!");
+    expect(findSuggestions(controller.doc).map((suggestion) => suggestion.id)).toEqual(["s1", "s2", "s3"]);
+  });
+
+  test("picking an alternative with suggestion mode on swaps the wording and accepts, not a new suggestion", async () => {
+    const controller = setup(8);
+    expect(controller.run("setSuggesting", { on: true }).ok).toBe(true);
+    const root = await mount(`<molat-suggestion-card></molat-suggestion-card>`, controller);
+    (root.querySelector("molat-suggestion-card") as MolatSuggestionCard).details = async () => ({ alternatives: ["globe", "earth"] });
+    await lookupDone();
+    card().querySelector<HTMLButtonElement>('[data-alternative="0"]')!.click();
+    await settle();
+    expect(textOf(controller, "p1")).toBe("Hello globe!");
+    expect(findSuggestions(controller.doc).map((suggestion) => suggestion.id)).toEqual(["s2", "s3"]);
+    expect(controller.isActive("suggesting")).toBe(true);
 
     expect(controller.run("undo").ok).toBe(true);
     expect(textOf(controller, "p1")).toBe("Hello worldplanet!");
@@ -300,11 +374,14 @@ describe("accepting and rejecting from the keyboard", () => {
     expect(surface.contains(document.activeElement)).toBe(true);
   });
 
-  test("with the caret in no suggestion, the keys are left alone", async () => {
+  test("with the caret in no suggestion, the keys do nothing: no split, no deletion, nothing run", async () => {
     const { controller, press } = await inTextBox(2);
-    expect(press("Enter", "Enter").defaultPrevented).toBe(false);
-    expect(press("Backspace", "Backspace").defaultPrevented).toBe(false);
-    expect(findSuggestions(controller.doc)).toHaveLength(3);
+    const before = controller.doc;
+    const ran = controller.runs.length;
+    expect(press("Enter", "Enter").defaultPrevented).toBe(true);
+    expect(press("Backspace", "Backspace").defaultPrevented).toBe(true);
+    expect(controller.runs.slice(ran)).toEqual([]);
+    expect(controller.doc).toBe(before);
   });
 });
 
@@ -331,6 +408,27 @@ describe("<molat-suggestions-panel>", () => {
     expect(root.querySelector(".molat-suggestions-title")!.textContent).toBe("Suggestions (0)");
     expect(root.querySelector(".molat-suggestions-empty")).not.toBeNull();
     expect(root.querySelector('[data-action="accept-all"]')).toBeNull();
+  });
+
+  test("an edit someone else makes keeps the keyboard's focus on the same button, and an edit that changes nothing shown leaves the rows alone", async () => {
+    const controller = setup();
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const acceptS3 = () => root.querySelector<HTMLButtonElement>('[data-suggestion="s3"] button[data-action="accept"]')!;
+    acceptS3().focus();
+    expect(document.activeElement).toBe(acceptS3());
+
+    // Text typed in the first block changes its heading: the list is drawn again, and focus follows.
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "p1", offset: 0, inlines: [{ text: "Oh! " }] }], actor: { kind: "user", id: "ben" }, addToHistory: false });
+    await settle();
+    expect(root.querySelector('[data-block="p1"] .molat-suggestions-block-heading')!.textContent).toContain("Oh! Hello");
+    expect(document.activeElement).toBe(acceptS3());
+
+    // A new document with nothing the panel shows changed (the block became a heading): the same elements stay.
+    const row = root.querySelector('[data-suggestion="s1"]');
+    expect(controller.apply({ ops: [{ type: "set_block", blockId: "p2", blockType: "heading", attrs: { level: 2 } }], actor: { kind: "user", id: "ben" }, addToHistory: false }).ok).toBe(true);
+    await settle();
+    expect(root.querySelector('[data-suggestion="s1"]')).toBe(row);
+    expect(document.activeElement).toBe(acceptS3());
   });
 
   test("Accept all and Reject all resolve every suggestion in one undo step", async () => {
@@ -418,6 +516,26 @@ describe("review round: shortcuts, pressing, seams, alternatives, focus", () => 
     expect(controller.run("undo").ok).toBe(true);
     expect(controller.doc.blocks).toHaveLength(2);
     expect(findSuggestions(controller.doc)).toHaveLength(3);
+  });
+
+  test("with the caret in no suggestion and the view on EditContext, Mod+Alt+Enter and Mod+Alt+Backspace do nothing", async () => {
+    (window as unknown as { EditContext?: unknown }).EditContext = FakeEditContext;
+    const element = document.createElement("molat-editor") as MolatEditor;
+    element.viewOptions = { input: "editcontext" };
+    document.body.append(element);
+    const controller = setup(2);
+    element.controller = controller;
+    await settle();
+    expect(element.view!.inputMode).toBe("editcontext");
+    const before = controller.doc;
+    const ran = controller.runs.length;
+    for (const [key, code] of [["Enter", "Enter"], ["Backspace", "Backspace"]]) {
+      const event = new KeyboardEvent("keydown", { key, code, ctrlKey: true, altKey: true, bubbles: true, cancelable: true });
+      element.view!.dom.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+    expect(controller.runs.slice(ran)).toEqual([]);
+    expect(controller.doc).toBe(before);
   });
 
   test("pressing in the text over a suggestion keeps its card open", async () => {

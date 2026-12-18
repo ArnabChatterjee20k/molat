@@ -2,12 +2,13 @@
 // Every input path of the view while the editor is in suggestion mode: inserted text goes after the
 // struck text, and the caret ends where the next key continues.
 import { findSuggestions, type Doc, type Selection } from "@molat/engine";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { createTestEditor, docText, paragraphs } from "./editor.ts";
 
 let view: EditorView | undefined;
 afterEach(() => {
+  vi.useRealTimers();
   view?.destroy();
   view = undefined;
   document.body.replaceChildren();
@@ -165,6 +166,23 @@ describe("pasting in suggestion mode", () => {
     paste(el, { "text/plain": "XY" });
     expect(docText(controller.doc)).toBe("aXYb");
     expect(textOf(el, "ins")).toBe("XY");
+    expect(controller.selection).toEqual(at("p1", 3));
+  });
+});
+
+describe("composing in suggestion mode (contenteditable)", () => {
+  it("the composed text is one insertion, with the caret after it", () => {
+    vi.useFakeTimers();
+    const { el, controller } = suggesting(paragraphs("ab"), at("p1", 1));
+    const p = el.firstElementChild!;
+    el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    (p.firstChild as Text).data = "a日本b";
+    document.getSelection()!.collapse(p.firstChild!, 3);
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "日本", bubbles: true }));
+    vi.runAllTimers();
+    expect(docText(controller.doc)).toBe("a日本b");
+    expect(textOf(el, "ins")).toBe("日本");
+    expect(findSuggestions(controller.doc)).toHaveLength(1);
     expect(controller.selection).toEqual(at("p1", 3));
   });
 });

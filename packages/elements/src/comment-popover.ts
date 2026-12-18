@@ -1,9 +1,9 @@
 import type { CommentAnchor, CommentStore, CommentThread } from "@molat/backend";
-import { mapSelection, type EditorChange, type EditorController, type Selection } from "@molat/engine";
+import { mapPoint, textBlocks, type Doc, type EditorChange, type EditorController, type Operation, type Point, type Selection } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { authorLabel, textElement, timeElement } from "./comment-view.ts";
 import { commentThreadsAt, quoteSelection, threadSelection } from "./comment-text.ts";
-import { describeStoreError, documentThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
+import { describeStoreError, documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
 import { isRangeSelection } from "./doc-reading.ts";
 import { COMMENTS_CHANGE_EVENT, define, EditorElement, setMarkup } from "./editor-element.ts";
 import { isPointerDown, markInstant } from "./input-modality.ts";
@@ -29,6 +29,8 @@ interface Composing {
   readonly kind: "compose";
   selection: Selection | null;
   readonly anchor: CommentAnchor;
+  /** The selection runs from its head back to its anchor. */
+  readonly isBackward: boolean;
 }
 
 /** A new thread being written. It outlives the popover closing, so words typed are never lost; `created` is set once the store has the thread. */
@@ -178,7 +180,7 @@ export class MolatCommentPopover extends EditorElement {
       composeInput.value = "";
     }
     this.#showError(composeError, null);
-    const composing: Composing = { kind: "compose", selection, anchor };
+    const composing: Composing = { kind: "compose", selection, anchor, isBackward: isBackwardSelection(controller.doc, selection) };
     this.#shown = composing;
     this.#composing = composing;
     this.#target = selection;
@@ -264,7 +266,7 @@ export class MolatCommentPopover extends EditorElement {
     if (!composing?.selection) return;
     let selection: Selection | null = composing.selection;
     for (const op of change.transaction.ops) {
-      selection = mapSelection(selection, { op });
+      selection = mapWords(selection, composing.isBackward, op);
       if (!selection) break;
     }
     if (selection === composing.selection) return;
@@ -301,6 +303,7 @@ export class MolatCommentPopover extends EditorElement {
   }
 
   #detachSource(): void {
+    if (this.#source) stopStylingResolvedThreads(this, this.#source.list);
     this.#source?.stop();
     this.#source = null;
   }
@@ -632,4 +635,30 @@ declare global {
   interface HTMLElementTagNameMap {
     "molat-comment-popover": MolatCommentPopover;
   }
+}
+
+/** Whether a text selection's head comes before its anchor in the document. */
+function isBackwardSelection(doc: Doc, selection: Selection): boolean {
+  if (selection.kind !== "text") return false;
+  const { anchor, head } = selection;
+  if (anchor.blockId === head.blockId) return head.offset < anchor.offset;
+  for (const block of textBlocks(doc)) {
+    if (block.id === head.blockId) return true;
+    if (block.id === anchor.blockId) return false;
+  }
+  return false;
+}
+
+/** Maps the words a comment is for through one edit. Text typed right before or right after the words stays outside them. */
+function mapWords(selection: Selection, isBackward: boolean, op: Operation): Selection | null {
+  if (selection.kind !== "text") return null;
+  const [from, to] = isBackward ? [selection.head, selection.anchor] : [selection.anchor, selection.head];
+  const start = mapPoint(from, { op }, 1);
+  let end = mapPoint(to, { op }, -1);
+  if (!start || !end) return null;
+  if (start === from && end === to) return selection;
+  // Words removed and something typed in their place: nothing is left between the ends.
+  if (end.blockId === start.blockId && end.offset < start.offset) end = start;
+  const [anchor, head]: [Point, Point] = isBackward ? [end, start] : [start, end];
+  return { kind: "text", anchor, head };
 }

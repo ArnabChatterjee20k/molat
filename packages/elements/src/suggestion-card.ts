@@ -27,6 +27,9 @@ const HOVER_LEAVE_DELAY = 250;
 /** The most alternative wordings a card lists (a backend keeps at most this many). */
 const MAX_ALTERNATIVES = 8;
 
+/** How long after a failed details lookup the card asks again. */
+const DETAILS_RETRY_DELAY = 30_000;
+
 /** Where the card sits: the suggestion's own element when the pointer is over one, else the suggestion's text. */
 interface CardTarget {
   readonly id: string;
@@ -44,8 +47,10 @@ export class MolatSuggestionCard extends EditorElement {
   protected static override readonly earlyProperties: readonly string[] = ["controller", "details"];
 
   #details: SuggestionDetailsLookup | null = null;
-  /** Details already found, by suggestion id; `null` when there were none. Forgotten when the document changes the suggestion's text. */
+  /** Details already found, by suggestion id; `null` when there were none. Kept until `details` is set again. */
   readonly #found = new Map<string, SuggestionDetailsView | null>();
+  /** When a lookup last failed, by suggestion id: asked again once DETAILS_RETRY_DELAY has passed. */
+  readonly #failedAt = new Map<string, number>();
   #hovered: CardTarget | null = null;
   #leaveTimer: ReturnType<typeof setTimeout> | undefined;
   /** What the card was dismissed over, so it stays closed until the caret or pointer moves to another suggestion. */
@@ -70,6 +75,7 @@ export class MolatSuggestionCard extends EditorElement {
   set details(lookup: SuggestionDetailsLookup | null) {
     this.#details = lookup;
     this.#found.clear();
+    this.#failedAt.clear();
     if (this.controller && this.isConnected) this.update(this.controller);
   }
 
@@ -204,9 +210,7 @@ export class MolatSuggestionCard extends EditorElement {
       popover.api.close();
     };
     if (!target || this.#dismissedOver !== null || (this.#hovered === null && isRangeSelection(controller.selection))) return close();
-    const anchor = target.element
-      ? { getBoundingClientRect: () => target.element!.getBoundingClientRect() }
-      : this.#anchorAtText(controller, target.suggestion);
+    const anchor = target.element ? this.#anchorAtHovered(controller, target.suggestion, target.element) : this.#anchorAtText(controller, target.suggestion);
     if (!target.element && !anchor) return close();
     this.#shown = { id: target.suggestion.id, element: target.element };
     this.#render(controller, target.suggestion);
@@ -214,6 +218,30 @@ export class MolatSuggestionCard extends EditorElement {
     markInstant(this.#content, target.element ? false : undefined);
     void popover.api.open({ anchor });
     void this.#loadDetails(controller, target.suggestion);
+  }
+
+  /**
+   * The hovered element of the suggestion. When the view draws the block again the element is replaced:
+   * the card then moves to the suggestion's new element, or to its text.
+   */
+  #anchorAtHovered(controller: EditorController, suggestion: Suggestion, hovered: Element): { getBoundingClientRect(): DOMRect } {
+    const root = hovered.getRootNode() as ParentNode;
+    let element = hovered;
+    let atText: { getBoundingClientRect(): DOMRect } | null | undefined;
+    return {
+      getBoundingClientRect: () => {
+        if (!element.isConnected) {
+          const again = [...root.querySelectorAll("ins[data-suggestion], del[data-suggestion]")].find((candidate) => candidate.getAttribute("data-suggestion") === suggestion.id);
+          if (again) {
+            element = again;
+            if (this.#hovered?.id === suggestion.id) this.#hovered = { id: suggestion.id, element: again };
+          }
+        }
+        if (element.isConnected) return element.getBoundingClientRect();
+        atText ??= this.#anchorAtText(controller, suggestion);
+        return atText?.getBoundingClientRect() ?? element.getBoundingClientRect();
+      },
+    };
   }
 
   /** Something the popover can sit beside: the suggestion's text, as the view measures it. Null while it's off screen. */
@@ -235,19 +263,27 @@ export class MolatSuggestionCard extends EditorElement {
     };
   }
 
-  /** Looks the details up once per suggestion, then draws them if the card still shows it. */
+  /** Looks the details up once per suggestion (again a while after a failure), then draws them if the card still shows it. */
   async #loadDetails(controller: EditorController, suggestion: Suggestion): Promise<void> {
     const lookup = this.#details;
     if (!lookup || this.#found.has(suggestion.id) || this.#pending.has(suggestion.id)) return;
+    const failedAt = this.#failedAt.get(suggestion.id);
+    if (failedAt !== undefined && Date.now() - failedAt < DETAILS_RETRY_DELAY) return;
     this.#pending.add(suggestion.id);
     let details: SuggestionDetailsView | null = null;
+    let isFailed = false;
     try {
-      details = (await lookup(suggestion.id)) ?? null;
+      details = readDetails(await lookup(suggestion.id));
     } catch {
-      details = null; // the card works without them
+      isFailed = true; // the card works without them, and asks again later
     }
     this.#pending.delete(suggestion.id);
     if (this.#details !== lookup) return; // a new lookup was set meanwhile
+    if (isFailed) {
+      this.#failedAt.set(suggestion.id, Date.now());
+      return;
+    }
+    this.#failedAt.delete(suggestion.id);
     this.#found.set(suggestion.id, details);
     const current = this.controller;
     if (current === controller && this.#shown?.id === suggestion.id && this.#popover().open) {
@@ -339,6 +375,20 @@ export class MolatSuggestionCard extends EditorElement {
     if (!ops) return;
     controller.run("acceptSuggestion", { suggestion: id }, { before: { ops } });
   }
+}
+
+/**
+ * The parts of a lookup's answer the card can show: a string reason and skill, and string alternatives (at most
+ * MAX_ALTERNATIVES, each kept in its place). Anything else in it is left out; an answer that isn't an object is none.
+ */
+function readDetails(found: unknown): SuggestionDetailsView | null {
+  if (typeof found !== "object" || found === null) return null;
+  const { reason, skill, alternatives } = found as Record<string, unknown>;
+  return {
+    ...(typeof reason === "string" ? { reason } : {}),
+    ...(typeof skill === "string" ? { skill } : {}),
+    ...(Array.isArray(alternatives) ? { alternatives: alternatives.slice(0, MAX_ALTERNATIVES).map((wording) => (typeof wording === "string" ? wording : "")) } : {}),
+  };
 }
 
 define("molat-suggestion-card", MolatSuggestionCard);

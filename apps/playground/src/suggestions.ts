@@ -4,7 +4,7 @@ import "@molat/elements/styles.css";
 import type { MolatEditor, MolatSuggestionCard, MolatSuggestionsPanel, MolatToolbar } from "@molat/elements";
 import { createEditor, type Actor, type Block, type Doc, type Editor, type Mark } from "@molat/engine";
 import type { InputMode } from "@molat/view";
-import { createMemoryBackend } from "../../../packages/backend-conformance/src/memory-backend.ts";
+import { createMemoryBackend } from "@molat/backend-conformance/memory";
 
 declare global {
   interface Window {

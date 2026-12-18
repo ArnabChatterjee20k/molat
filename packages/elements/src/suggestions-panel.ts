@@ -1,5 +1,5 @@
-import type { EditorController, Suggestion } from "@molat/engine";
-import { blockText, findBlock } from "./doc-reading.ts";
+import { findBlock, type EditorController, type Suggestion } from "@molat/engine";
+import { blockText } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { focusText } from "./shown-views.ts";
@@ -17,6 +17,8 @@ const BLOCK_HEADING_LENGTH = 48;
 export class MolatSuggestionsPanel extends EditorElement {
   /** The document the list was last drawn from. */
   #drawnFrom: unknown = null;
+  /** The markup the list was last drawn with. */
+  #drawnHtml = "";
   #list!: HTMLElement;
 
   protected build(): void {
@@ -42,6 +44,7 @@ export class MolatSuggestionsPanel extends EditorElement {
 
   protected override release(): void {
     this.#drawnFrom = null;
+    this.#drawnHtml = "";
     this.#list?.replaceChildren();
   }
 
@@ -66,7 +69,7 @@ export class MolatSuggestionsPanel extends EditorElement {
     const header = make("div", "molat-suggestions-header");
     header.append(make("h2", "molat-suggestions-title", `Suggestions (${suggestions.length})`));
     if (suggestions.length === 0) {
-      this.#list.replaceChildren(header, make("p", "molat-suggestions-empty", "No suggestions."));
+      this.#show([header, make("p", "molat-suggestions-empty", "No suggestions.")]);
       return;
     }
     const everyone = make("div", "molat-suggestions-bulk");
@@ -111,7 +114,22 @@ export class MolatSuggestionsPanel extends EditorElement {
       item.append(heading, rows);
       blocks.append(item);
     }
-    this.#list.replaceChildren(header, byAuthor, blocks);
+    this.#show([header, byAuthor, blocks]);
+  }
+
+  /**
+   * Puts a freshly drawn list in place. An unchanged list is left as it is, and a button that had the
+   * keyboard's focus keeps it (the same button in its new row) when an edit elsewhere redraws the list.
+   */
+  #show(parts: readonly HTMLElement[]): void {
+    const list = this.#list;
+    const html = parts.map((part) => part.outerHTML).join("");
+    if (html === this.#drawnHtml) return;
+    this.#drawnHtml = html;
+    const active = this.ownerDocument.activeElement;
+    const focused = active instanceof HTMLElement && list.contains(active) && active.matches("button[data-action]") ? active : null;
+    list.replaceChildren(...parts);
+    if (focused) sameButtonIn(list, focused)?.focus();
   }
 
   #onClick(event: Event): void {
@@ -141,6 +159,17 @@ export class MolatSuggestionsPanel extends EditorElement {
     if (ids.length === 0) return;
     controller.run(action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
   }
+}
+
+/** The same button in a redrawn list: same action, in the row of the same suggestion or author. */
+function sameButtonIn(list: HTMLElement, button: HTMLElement): HTMLElement | null {
+  const rowOf = (element: Element) => element.closest("[data-suggestion], [data-author]");
+  const keyOf = (element: Element) => {
+    const row = rowOf(element);
+    return `${element.getAttribute("data-action")}|${row?.getAttribute("data-suggestion") ?? ""}|${row?.getAttribute("data-author") ?? ""}`;
+  };
+  const key = keyOf(button);
+  return [...list.querySelectorAll<HTMLElement>("button[data-action]")].find((candidate) => keyOf(candidate) === key) ?? null;
 }
 
 define("molat-suggestions-panel", MolatSuggestionsPanel);

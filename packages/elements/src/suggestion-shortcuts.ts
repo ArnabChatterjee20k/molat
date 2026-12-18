@@ -23,7 +23,7 @@ function wantedAction(event: KeyboardEvent): "toggle" | "accept" | "reject" | nu
   return null;
 }
 
-/** Runs the suggestion shortcuts in `surface`. Accept and reject leave the key to the browser when the caret is in no suggestion. */
+/** Runs the suggestion shortcuts in `surface`. With the caret in no suggestion, accept and reject do nothing: the keys never reach the browser or the text. */
 export function listenForSuggestionShortcuts(surface: HTMLElement, controller: EditorController): void {
   surface.addEventListener("keydown", (event) => {
     // Only from the text itself: a field inside a custom block keeps its own keys.
@@ -36,9 +36,9 @@ export function listenForSuggestionShortcuts(surface: HTMLElement, controller: E
       if (controller.can("setSuggesting", { on: next })) controller.run("setSuggesting", { on: next });
       return;
     }
+    event.preventDefault();
     const suggestion = suggestionAtCaret(controller.doc, controller.selection);
     if (!suggestion) return;
-    event.preventDefault();
     controller.run(action === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: suggestion.id });
   });
 }
