@@ -317,18 +317,25 @@ class InlineParser {
   private collect(first: Piece | null, stop: Piece | null): PhrasingNode[] {
     const nodes: PhrasingNode[] = [];
     let text: TextNode | null = null;
+    // The values of a run of text pieces, joined once: adding each to the last would leave a
+    // string made of one part per piece, which the result then keeps.
+    const values: string[] = [];
     let rawStart = 0;
     let rawEnd = 0;
     const endText = (): void => {
-      if (text) text.raw = this.text.slice(rawStart, rawEnd);
+      if (text) {
+        if (values.length > 1) text.value = values.join("");
+        text.raw = this.text.slice(rawStart, rawEnd);
+      }
       text = null;
+      values.length = 0;
     };
     for (let piece = first; piece && piece !== stop; piece = piece.next) {
       const node = piece.node;
       if (node.type === "pendingText") {
         if (node.value === "" && node.rawStart === node.rawEnd) continue;
+        values.push(node.value);
         if (text) {
-          (text as TextNode).value += node.value;
           rawEnd = node.rawEnd;
         } else {
           text = { type: "text", value: node.value, raw: "" };

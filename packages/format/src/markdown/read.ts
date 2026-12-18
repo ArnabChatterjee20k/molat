@@ -343,7 +343,7 @@ class MarkdownReader {
       let value = node.value;
       if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - (/[ \t]*$/.exec(source)?.[0].length ?? 0));
       if (isSeparated(nodes[i - 1], withTags)) value = value.slice(/^[ \t]*/.exec(source)?.[0].length ?? 0);
-      return { ...node, value };
+      return value === node.value ? node : { ...node, value };
     });
   }
 
@@ -373,13 +373,26 @@ class MarkdownReader {
       if (lastRun?.marksKey !== marksKey || lastRun.tagMarks !== open) lastRun = { marksKey, tagMarks: open, all: [...marks, ...open] };
       return lastRun.all;
     };
+    // The texts of the last entry of `content` when runs joined it, joined into it by `endRun`
+    // before anything else is added: adding each run to the last would leave a string made of one
+    // part per run, which the document then keeps.
+    let runTexts: string[] | null = null;
+    const endRun = (): void => {
+      if (!runTexts) return;
+      const last = content[content.length - 1] as Inline & { text: string };
+      content[content.length - 1] = withMarks({ text: runTexts.join("") }, last.marks);
+      runTexts = null;
+    };
     const pushText = (text: string, marks: readonly Mark[]): void => {
       if (atomDepth === 0 && text) {
         const runs = runMarks(marks);
         const last = content[content.length - 1];
         // A run under the same marks array as the one before joins it.
-        if (last && "text" in last && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) content[content.length - 1] = withMarks({ text: last.text + text }, last.marks);
-        else content.push(withMarks({ text }, runs));
+        if (last && "text" in last && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) (runTexts ??= [last.text]).push(text);
+        else {
+          endRun();
+          content.push(withMarks({ text }, runs));
+        }
       }
     };
     const pushImage = (src: string, alt: string | null | undefined, title: string | null | undefined, extra?: Record<string, JsonValue>): void => {
@@ -436,6 +449,7 @@ class MarkdownReader {
       }
       const { name, attribs } = tag;
       if (name === "br") {
+        endRun();
         content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
       } else if (name === "img") {
         const extra = readJsonObject(attribs["data-attrs"]) ?? {};
@@ -447,6 +461,7 @@ class MarkdownReader {
       } else if (name === "span" && attribs["data-atom"]) {
         const attrs = readJsonObject(attribs["data-attrs"]);
         const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
+        endRun();
         content.push(withMarks(atom, [...marks, ...tagMarks()]));
         if (!/\/>$/.test(value.trim())) atomDepth = 1;
       } else if (!voidElements.has(name) && !/\/>$/.test(value.trim()) && tagStack.length < maxDepth) {
@@ -483,7 +498,10 @@ class MarkdownReader {
         case "delete":
           return node.children.forEach((child) => walk(child, [...marks, mark("strike")]));
         case "break":
-          if (atomDepth === 0) content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+          if (atomDepth === 0) {
+            endRun();
+            content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+          }
           return;
         case "link":
           return node.children.forEach((child) => walk(child, [...marks, ...linkMarks(this.withTags(node.url), this.withTags(node.title))]));
@@ -496,6 +514,7 @@ class MarkdownReader {
       }
     };
     this.withoutSeparators(nodes).forEach((node) => walk(node, []));
+    endRun();
     return idPath ? { content: normalizeInlines(content), images, idPath } : { content: normalizeInlines(content), images };
   }
 }
@@ -508,7 +527,12 @@ const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img",
 function isSeparated(node: PhrasingNode | undefined, withTags: (url: string) => string): boolean {
   if (!node) return false;
   if (node.type === "image") return isSafeSrc(withTags(node.url));
-  return node.type === "html" && (readIdComment(node.value) !== null || readTag(node.value)?.name === "img");
+  if (node.type !== "html") return false;
+  // Only comments can be id comments and only tags that open with `<img` can be images, so other
+  // tags skip the full parse: a paragraph can hold tens of thousands of them.
+  const value = node.value.trimStart();
+  if (value.startsWith("<!--")) return readIdComment(node.value) !== null;
+  return /^<img/i.test(value) && readTag(node.value)?.name === "img";
 }
 
 function linkMarks(url: string, title: string | null | undefined): Mark[] {
@@ -543,12 +567,20 @@ function matchFallbackCloses(nodes: readonly FlowNode[]): Map<number, number> {
 /** How many levels deep a parsed tree goes, counted without recursion. */
 function treeDepth(root: { children?: unknown[] }): number {
   let deepest = 0;
-  const stack: { node: { children?: unknown[] }; depth: number }[] = [{ node: root, depth: 0 }];
-  while (stack.length) {
-    const { node, depth } = stack.pop()!;
-    deepest = Math.max(deepest, depth);
+  // Two parallel stacks, so a node costs no allocation: a paragraph can hold a node per character.
+  const nodes: { children?: unknown[] }[] = [root];
+  const depths: number[] = [0];
+  while (nodes.length) {
+    const node = nodes.pop()!;
+    const depth = depths.pop()!;
+    if (depth > deepest) deepest = depth;
     if (deepest > maxDepth) return deepest;
-    for (const child of node.children ?? []) stack.push({ node: child as { children?: unknown[] }, depth: depth + 1 });
+    const children = node.children;
+    if (!children) continue;
+    for (const child of children) {
+      nodes.push(child as { children?: unknown[] });
+      depths.push(depth + 1);
+    }
   }
   return deepest;
 }
