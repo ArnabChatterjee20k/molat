@@ -130,6 +130,19 @@ describe("<molat-history-panel>", () => {
     expect(rows(panel).map((row) => textOf(row, ".molat-history-subject"))).toEqual(["second document"]);
   });
 
+  test("versions of the previous document leave the page as soon as the document changes", async () => {
+    const history = new FakeHistory();
+    const panel = await mountPanel(history);
+    let answer!: (entries: readonly HistoryEntry[]) => void;
+    history.listHistory = () => new Promise<readonly HistoryEntry[]>((resolve) => (answer = resolve));
+    panel.documentId = "other";
+    expect(rows(panel)).toEqual([]);
+    expect(status(panel)).toBe("Loading versions…");
+    answer([entry(5, "Other document")]);
+    await settled();
+    expect(rows(panel).map((row) => textOf(row, ".molat-history-subject"))).toEqual(["Other document"]);
+  });
+
   test("Restore asks first; confirming saves the version on top of the loaded one, reports it and lists the new version", async () => {
     const history = new FakeHistory();
     const panel = await mountPanel(history);

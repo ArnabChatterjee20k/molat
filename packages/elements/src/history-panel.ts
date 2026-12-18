@@ -134,6 +134,7 @@ export class MolatHistoryPanel extends ElementBase {
   set history(history: DocumentHistory | null) {
     if (history === this.#history) return;
     this.#history = history;
+    this.#forgetVersions();
     void this.refresh();
   }
 
@@ -144,6 +145,7 @@ export class MolatHistoryPanel extends ElementBase {
   set documentId(documentId: string | null) {
     if (documentId === this.#documentId) return;
     this.#documentId = documentId;
+    this.#forgetVersions();
     void this.refresh();
   }
 
@@ -193,6 +195,11 @@ export class MolatHistoryPanel extends ElementBase {
       if (entry && !entries.some((known) => known.commit === entry.commit)) entries.push(entry);
     }
     this.#show(entries, entries.length === 0 ? "No saved versions yet." : "");
+  }
+
+  /** Takes the versions of another document or store out of the page at once, so none of them can be restored into this one. */
+  #forgetVersions(): void {
+    if (this.#parts) this.#show([], "");
   }
 
   #show(entries: readonly HistoryEntry[], status: string): void {
@@ -303,7 +310,7 @@ export class MolatHistoryPanel extends ElementBase {
     const history = this.#history;
     const documentId = this.#documentId;
     parts.error.textContent = "";
-    if (!entry || !history || !documentId) {
+    if (!entry || !history || !documentId || !this.#versions.some((shown) => shown.commit === entry.commit)) {
       parts.error.textContent = "There is no version to restore.";
       throw new Error("no version to restore");
     }
