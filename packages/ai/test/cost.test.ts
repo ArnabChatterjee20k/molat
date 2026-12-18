@@ -183,6 +183,13 @@ describe("meterCost", () => {
     expect(await ledger.hold("a", 10_000, 10_000)).toBe(8990);
   });
 
+  it("refuses when the prompt estimate is not a number", async () => {
+    const provider = stubProvider();
+    const metered = meterCost(provider, { scopeId: "a", ledger: new MemoryCostLedger(), prices, budget: { maxCostUsd: 1 }, estimatePromptTokens: () => Number.NaN });
+    expect(await collect(metered.stream(request))).toEqual([{ type: "stop", reason: "budget_exceeded" }]);
+    expect(provider.seen).toHaveLength(0);
+  });
+
   it("refuses a model with no price rather than treating it as free", async () => {
     const provider = stubProvider();
     const metered = meterCost(provider, { scopeId: "a", ledger: new MemoryCostLedger(), prices, budget: { maxCostUsd: 1 } });

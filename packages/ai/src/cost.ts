@@ -180,7 +180,10 @@ export function meterCost(provider: ModelProvider, options: CostMeteredProviderO
 
       const modelLimit = modelOutputLimit(provider, model, outputLimits);
       const wantedOutput = Math.min(request.maxOutputTokens ?? modelLimit, modelLimit);
-      const promptCost = costMicroUsd({ inputTokens: Math.max(0, estimate(request)), outputTokens: 0 }, price);
+      // An estimate that is not a number cannot be held against the budget, so it is treated as too large.
+      const estimated = estimate(request);
+      const promptTokens = Number.isFinite(estimated) ? Math.max(0, estimated) : Number.MAX_SAFE_INTEGER;
+      const promptCost = costMicroUsd({ inputTokens: promptTokens, outputTokens: 0 }, price);
       const wantedHold = promptCost + costMicroUsd({ inputTokens: 0, outputTokens: wantedOutput }, price);
       const granted = await ledger.hold(scopeId, wantedHold, maxMicroUsd);
       let held = granted;
