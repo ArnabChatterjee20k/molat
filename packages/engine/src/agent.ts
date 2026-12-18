@@ -200,9 +200,24 @@ function agentBlockOf(doc: Doc, id: BlockId): AgentBlock | undefined {
   return block && place ? viewOfBlock(block, place.parentId, place.index) : undefined;
 }
 
-/** Every block in document order (a parent before its children), with its place. Iterative. */
-function* blocksInOrder(doc: Doc): Generator<{ block: Block; parentId: BlockId | null; index: number }> {
+/**
+ * Every block in document order (a parent before its children), with its place. Iterative. With `after`,
+ * starts at the block that follows it, found by walking up from it, so the work before the first block
+ * yielded is the nesting depth, not the number of blocks before it.
+ */
+function* blocksInOrder(doc: Doc, after?: BlockId): Generator<{ block: Block; parentId: BlockId | null; index: number }> {
   const stack: { blocks: readonly Block[]; parentId: BlockId | null; next: number }[] = [{ blocks: doc.blocks, parentId: null, next: 0 }];
+  if (after !== undefined) {
+    const ancestors: { blocks: readonly Block[]; parentId: BlockId | null; next: number }[] = [];
+    const afterBlock = findBlock(doc, after);
+    for (let place = findPlace(doc, after); place; place = place.parentId === null ? undefined : findPlace(doc, place.parentId)) {
+      const siblings = place.parentId === null ? doc.blocks : findBlock(doc, place.parentId)!.children!;
+      ancestors.push({ blocks: siblings, parentId: place.parentId, next: place.index + 1 });
+    }
+    stack.length = 0;
+    for (let i = ancestors.length - 1; i >= 0; i--) stack.push(ancestors[i]!);
+    if (afterBlock?.children && afterBlock.children.length > 0) stack.push({ blocks: afterBlock.children, parentId: after, next: 0 });
+  }
   while (stack.length > 0) {
     const top = stack[stack.length - 1]!;
     if (top.next >= top.blocks.length) {
@@ -242,13 +257,8 @@ export function readDoc(doc: Doc, request: AgentRead | Readonly<Record<string, u
   if (after !== undefined && !findBlock(doc, after)) return fail("block_not_found", `No block with id ${quotedId(after)}.`, "Start again from the first page (leave out after).", { blockId: after });
   const pageSize = limit ?? max;
   const blocks: AgentBlock[] = [];
-  let isStarted = after === undefined;
   let next: BlockId | undefined;
-  for (const { block, parentId, index } of blocksInOrder(doc)) {
-    if (!isStarted) {
-      isStarted = block.id === after;
-      continue;
-    }
+  for (const { block, parentId, index } of blocksInOrder(doc, after)) {
     if (blocks.length === pageSize) {
       next = blocks[blocks.length - 1]!.id;
       break;
@@ -258,13 +268,15 @@ export function readDoc(doc: Doc, request: AgentRead | Readonly<Record<string, u
   return ok({ blocks, rootHash: topLevelHash(doc), ...(next !== undefined ? { next } : {}) });
 }
 
-/** Lower-cases each UTF-16 unit on its own, keeping the length, so offsets in the result match the input. */
+/**
+ * Lower-cases each code point on its own, keeping the length in UTF-16 units, so offsets in the result
+ * match the input. A letter whose lower case has another length stays as it is.
+ */
 function foldCase(text: string): string {
   let out = "";
-  for (let i = 0; i < text.length; i++) {
-    const unit = text[i]!;
-    const lower = unit.toLowerCase();
-    out += lower.length === 1 ? lower : unit;
+  for (const codePoint of text) {
+    const lower = codePoint.toLowerCase();
+    out += lower.length === codePoint.length ? lower : codePoint;
   }
   return out;
 }

@@ -36,10 +36,10 @@ import {
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { isHighSurrogate, isLowSurrogate, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
+import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, createPlacer, textSortKeys, type Placement, type Placer, type StoredPosition, type TextBlockPosition } from "./placement.ts";
-import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
+import { SegmentedText, boundaryEmbed, endEmbed, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 
 export interface BindingOptions {
@@ -259,6 +259,21 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
 
   /**
+   * Blocks a local operation of the current batch gave attrs that are stored otherwise (see
+   * `readPeerAttrs`), with the type and attrs the editor's Doc has for them. After the batch the
+   * editor gets the stored ones, so it reads what its peers read (#184).
+   */
+  const editorTypesAndAttrs = new Map<BlockId, TypeAndAttrs>();
+
+  /** Records the type and attrs a local operation gave a block; its attrs are kept as stored. */
+  const storeTypeAndAttrs = (id: BlockId, type: string, attrs: Attrs | undefined): void => {
+    const stored = readPeerAttrs(attrs);
+    typesAndAttrs.set(id, { type, attrs: stored });
+    if (isSameJson(attrs ?? {}, stored ?? {})) editorTypesAndAttrs.delete(id);
+    else editorTypesAndAttrs.set(id, { type, attrs });
+  };
+
+  /**
    * Whether a shown block's entry has no stored type and the editor shows it with none: the
    * binding never saw its type, because a peer's type for it is still waiting for an earlier update.
    */
@@ -313,7 +328,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       let nextAttrs: Attrs | undefined;
       if (from !== undefined && allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, readType(from))) {
         type = readType(from);
-        nextAttrs = attrs !== undefined ? attrs : readAttrs(from);
+        nextAttrs = attrs !== undefined ? readPeerAttrs(attrs) : readAttrs(from);
       } else {
         const fallback = fallbackTypeFor(parent === null ? null : typeAndAttrsOf(parent).type);
         if (fallback === undefined) continue;
@@ -553,23 +568,23 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const edit = ({ text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
     const { formatting, writes } = splitReviewMarks(delta);
     const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
-    let at = 0;
-    for (const op of formatting) {
-      if ("insert" in op) {
-        // Explicit attributes: inserted content never picks up formatting from its neighbours.
-        const attributes = { ...(op.attributes ?? {}) };
-        if (typeof op.insert === "string") {
-          if (op.insert.length > 0) text.insert(at, op.insert, attributes);
-          at += op.insert.length;
-        } else {
-          text.insertEmbed(at, op.insert, attributes);
-          at += 1;
-        }
-      } else if ("delete" in op) {
-        if (op.delete > 0) text.delete(at, op.delete);
-      } else {
-        if (op.attributes !== undefined && op.retain > 0) text.format(at, op.retain, { ...op.attributes });
-        at += op.retain;
+    // A trailing plain retain changes nothing, and a walk over it would only split Yjs items.
+    let end = formatting.length;
+    while (end > 0 && isPlainRetain(formatting[end - 1]!)) end--;
+    const changes = formatting.slice(0, end).filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0));
+    if (changes.some((op) => "insert" in op || ("retain" in op && op.attributes !== undefined))) {
+      // One walk of the text for the whole delta: Yjs finds the place of each insert or format
+      // from the start of the text (it uses its position cache only for plain deletes), so an
+      // edit per op is quadratic in the number of inserts (#228). Every insert carries explicit
+      // attributes (see splitReviewMarks), so it never picks up formatting from its neighbours.
+      text.applyDelta(changes);
+    } else {
+      // Only deletes: each finds its place through Yjs's position cache.
+      let at = 0;
+      for (const op of changes) {
+        if ("delete" in op) {
+          if (op.delete > 0) text.delete(at, op.delete);
+        } else if ("retain" in op) at += op.retain;
       }
     }
     writeReviewMarks(text, writes, clockBefore);
@@ -711,7 +726,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     entries.set(block.id, createEntry(block, parent, order, textPlace, storesType));
     setStored(block.id, { parent, order });
-    typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
+    if (storesType) storeTypeAndAttrs(block.id, block.type, block.attrs);
+    else typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
     if (textPlace !== undefined) {
       places.set(block.id, textPlace);
       // Blocks after it in that text may take their key from it.
@@ -906,14 +922,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         // attrs as they are here would outrank a peer's concurrent type change.
         if (op.blockType === undefined && op.attrs === undefined) return;
         const entry = entryOf(op.blockId);
-        const current = typeAndAttrsOf(op.blockId);
+        const current = editorTypesAndAttrs.get(op.blockId) ?? typeAndAttrsOf(op.blockId);
         const type = op.blockType ?? current.type;
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
         // The type shown for it was never stored (see isTypeUnseen): writing it would
         // outrank the peer's type that is still on its way.
         if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
         else writeTypeAndAttrs(entry, type, attrs);
-        typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
+        storeTypeAndAttrs(op.blockId, type, attrs);
         return;
       }
       case "split_block": {
@@ -946,7 +962,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           textPlace = { text: fresh.key, token };
           order = keyAt(parent, indexOfShown(op.blockId) + 1);
         }
-        const current = typeAndAttrsOf(op.blockId);
+        // As the editor's Doc has them: the split-off block gets the same.
+        const current = editorTypesAndAttrs.get(op.blockId) ?? typeAndAttrsOf(op.blockId);
         const newBlock: Block = {
           id: op.newBlockId,
           type: op.newBlockType ?? current.type,
@@ -1074,6 +1091,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (ops.length === 0) return;
     restacked = new Set();
     placedLocally = [];
+    editorTypesAndAttrs.clear();
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
@@ -1086,7 +1104,20 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }, origin ?? null);
     const moved = placedLocally;
     placedLocally = [];
+    giveStoredAttrs(origin ?? null);
     revealBelow(moved, origin ?? null);
+  };
+
+  /** Gives the editor the stored type and attrs of each block the batch gave attrs stored otherwise. */
+  const giveStoredAttrs = (origin: unknown): void => {
+    const ops: Operation[] = [];
+    for (const [id, editor] of editorTypesAndAttrs) {
+      const stored = typesAndAttrs.get(id);
+      if (!shownParent.has(id) || stored === undefined) continue;
+      ops.push({ type: "set_block", blockId: id, blockType: stored.type, attrs: stored.attrs ?? {}, previous: { blockType: editor.type, ...attrsField(editor.attrs) } });
+    }
+    editorTypesAndAttrs.clear();
+    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
   };
 
   /**
@@ -1175,13 +1206,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         delta.push({ delete: 1 }, { insert: "\uFFFD", attributes: formatting });
         done = at + 1;
       }
-      // `applyDelta` walks the text once; `edit` would find each position from the start, since
-      // Yjs does not use its position cache for an insert with attributes.
-      const { formatting, writes } = splitReviewMarks(delta);
-      const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
-      shared.text.applyDelta(formatting);
-      writeReviewMarks(shared.text, writes, clockBefore);
-      shared.segments.apply(delta);
+      edit(shared, delta);
     }
   };
 

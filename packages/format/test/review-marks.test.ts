@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { markKey, normalizeInlines } from "../src/inline.ts";
+import { maxMetaLength } from "../src/markdown/review-markup.ts";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 import { block, doc, li, link, p, t, table, ul, unwrap } from "./docs.ts";
 import { randomDoc, seeded } from "./random.ts";
@@ -337,7 +338,8 @@ describe("worst-case input stays within the time budget", () => {
     ["openers and closers of other kinds", `{++x--}${suffix}`.repeat(2500)],
     ["alternating kinds that overlap", `{++a{--b{==c++}${suffix}d--}${suffix}e==}{>>t:t1<<}`.repeat(1200)],
     ["deep nesting past the cap", "{++".repeat(5000) + "x" + `++}${suffix}`.repeat(5000)],
-    ["suffixes too long to read", `{++x++}{>>${"y".repeat(3000)}<<}`.repeat(60)],
+    // Each suffix is one character past what the reader reads; the rest of the length is plain text.
+    ["suffixes too long to read", `{++x++}{>>${"y".repeat(maxMetaLength + 1)}<<}`.repeat(40)],
     ["suffixes that hold another start", "{++a++}{>>{>>".repeat(14_000)],
     ["authors that are not JSON", `{++x++}{>>s:s1 a:{${"x".repeat(1900)}<<}`.repeat(95)],
     ["spans in a table row", `| ${`{++x++}${suffix} `.repeat(6000)} |\n| --- |\n`],

@@ -401,13 +401,26 @@ function fitInlines(inlines: readonly Inline[], spec: BlockSpec, schema: SchemaS
   return normalizeInlines(fitted);
 }
 
+/** Each schema's mark types by their place in it, built once per schema rather than once per inline. */
+const markOrders = new WeakMap<SchemaSpec, ReadonlyMap<string, number>>();
+
+function markOrderOf(schema: SchemaSpec): ReadonlyMap<string, number> {
+  let order = markOrders.get(schema);
+  if (!order) {
+    order = new Map(Object.keys(schema.marks).map((type, i) => [type, i]));
+    markOrders.set(schema, order);
+  }
+  return order;
+}
+
 /**
  * Marks that fit, known types in schema order, then types the schema doesn't know (kept, as many as
  * there are). Of two known marks of one type, the inner (later) one wins unless the type allows
  * overlap; a mark excluded by one already kept is dropped, and so is one the block doesn't allow.
  */
 function fitMarks(marks: readonly Mark[], spec: BlockSpec, schema: SchemaSpec): Mark[] {
-  const order = new Map(Object.keys(schema.marks).map((type, i) => [type, i]));
+  if (marks.length === 0) return [];
+  const order = markOrderOf(schema);
   const byType = new Map<string, Mark[]>();
   for (const m of marks) {
     const markSpec = own(schema.marks, m.type);

@@ -4,6 +4,7 @@
 // which is what turns one shared-text change into per-block Molat operations.
 import type { BlockId } from "@molat/engine";
 import { canonicalJson } from "./layout.ts";
+import { isHighSurrogate, isLowSurrogate } from "./peer-json.ts";
 
 export type Attributes = Readonly<Record<string, unknown>>;
 
@@ -148,13 +149,19 @@ function buildSegment(boundary: Boundary | null, items: readonly Item[]): Segmen
   return { boundary, units, length, size: (boundary === null ? 0 : 1) + length + markers };
 }
 
-/** Splits an item after `size` Y.Text units. Only text runs are ever split. */
-function splitItem(item: Item, size: number): [Item, Item] {
+/**
+ * Splits an item after `size` Y.Text units, into parts whose sizes up to the cut add up to `size`.
+ * Only text runs are ever split. A cut between the halves of a surrogate pair replaces each half
+ * with U+FFFD, as Yjs does when it splits a stored string there (`ContentString.splice`); the
+ * replacements are new content, so whoever reads the change sees the text change.
+ */
+function splitItem(item: Item, size: number): Piece[] {
   if (item.kind !== "text") throw new Error("sync: cannot split a non-text item");
-  const head: Piece = { ...item, text: item.text.slice(0, size) };
-  const origin = item.origin === null ? null : { ...item.origin, offset: item.origin.offset + size };
-  const tail: Piece = { ...item, text: item.text.slice(size), origin };
-  return [head, tail];
+  const { text, origin } = item;
+  const part = (from: number, to: number): Piece => ({ ...item, text: text.slice(from, to), origin: origin === null || from === 0 ? origin : { ...origin, offset: origin.offset + from } });
+  if (!isHighSurrogate(text.charCodeAt(size - 1)) || !isLowSurrogate(text.charCodeAt(size))) return [part(0, size), part(size, text.length)];
+  const replacement = (): Piece => ({ kind: "text", text: "\uFFFD", attributes: item.attributes, origin: null });
+  return [part(0, size - 1), replacement(), replacement(), part(size + 1, text.length)].filter((piece) => piece.kind !== "text" || piece.text.length > 0);
 }
 
 /** A segment's content as pieces that came from nowhere: all of it is new to whoever reads them. */
@@ -301,7 +308,7 @@ export class SegmentedText {
       queue = itemsOf(segment);
     };
 
-    for (const op of delta) {
+    for (const op of joinedRetains(delta)) {
       if ("insert" in op) {
         emit(newItem(op.insert, op.attributes));
         continue;
@@ -325,9 +332,9 @@ export class SegmentedText {
         }
         let item = queue.shift()!;
         if (sizeOf(item) > remaining) {
-          const [head, tail] = splitItem(item, remaining);
-          item = head;
-          queue.unshift(tail);
+          const [head, ...rest] = splitItem(item, remaining);
+          item = head!;
+          queue.unshift(...rest);
         }
         remaining -= sizeOf(item);
         if (isDelete) continue;
@@ -356,6 +363,26 @@ export class SegmentedText {
     for (const [segment, items] of built) rebuilt.set(segment, items.filter((item): item is Piece => item.kind === "text" || item.kind === "atom"));
     return { rebuilt, consumed, before };
   }
+}
+
+/**
+ * `delta` with plain retains next to each other joined, and a trailing one left out (it changes
+ * nothing). Every place a retain then ends is one the change cuts in the Y.Text too (see `splitItem`).
+ */
+function joinedRetains(delta: readonly DeltaOp[]): DeltaOp[] {
+  const ops: DeltaOp[] = [];
+  for (const op of delta) {
+    const last = ops[ops.length - 1];
+    if (isPlainRetain(op) && last !== undefined && isPlainRetain(last)) ops[ops.length - 1] = { retain: last.retain + op.retain };
+    else ops.push(op);
+  }
+  while (ops.length > 0 && isPlainRetain(ops[ops.length - 1]!)) ops.pop();
+  return ops;
+}
+
+/** Whether an op only moves past content, changing nothing. */
+export function isPlainRetain(op: DeltaOp): op is Extract<DeltaOp, { readonly retain: number }> {
+  return "retain" in op && op.attributes === undefined;
 }
 
 function newItem(insert: string | object, attributes: Attributes | undefined): Item {

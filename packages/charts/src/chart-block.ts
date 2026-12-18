@@ -1,10 +1,12 @@
 // The chart block: a CSV and a chart spec stored in the document, drawn by <molat-chart>.
 
 import { defineBlock, fail, findBlock, findPlace, ok } from "@molat/engine";
-import type { AttrSpec, Block, JsonValue } from "@molat/engine";
+import type { AttrSpec, Block, Doc, JsonValue } from "@molat/engine";
 import { ChartError } from "./error.ts";
 import { readCsv, writeCsv } from "./csv.ts";
 import { renderChart } from "./render.ts";
+import { chartSourceAttr, isChartSource, parseChartSource, readChartSource } from "./source.ts";
+import type { ChartSource } from "./source.ts";
 import { parseChartSpec } from "./spec.ts";
 import { suggestChart } from "./suggest.ts";
 
@@ -34,13 +36,13 @@ function isChartSpec(value: JsonValue): boolean {
  * comes back in writeCsv's normal form (line feeds, a closing line feed), the form the Markdown
  * fence writes, so a chart saved as Markdown and read again keeps the same attrs.
  */
-function readChartInput(command: string, csv: unknown, given: unknown): { csv: string; spec: JsonValue } | ReturnType<typeof fail> {
+function readChartInput(command: string, csv: unknown, given: unknown, hasHeader: boolean | "auto" = "auto"): { csv: string; spec: JsonValue } | ReturnType<typeof fail> {
   if (typeof csv !== "string") return fail("invalid_arguments", `${command}: csv must be text.`, "Pass { csv: \"a,b\\n1,2\" }.");
   if (csv.length > MAX_INLINE_CSV_LENGTH) {
     return fail("invalid_arguments", `${command}: the CSV is ${csv.length} characters; a chart block keeps at most ${MAX_INLINE_CSV_LENGTH}.`, "Pass a smaller CSV.");
   }
   try {
-    const table = readCsv(csv);
+    const table = readCsv(csv, { header: hasHeader });
     const chosen = given === undefined ? suggestChart(table, { limit: 1 })[0]!.spec : parseChartSpec(given);
     renderChart(table, chosen);
     const normal = writeCsv(table, { newline: "\n" });
@@ -57,7 +59,27 @@ function readChartInput(command: string, csv: unknown, given: unknown): { csv: s
 const chartAttrSpecs: Readonly<Record<string, AttrSpec>> = {
   spec: { validate: isChartSpec },
   csv: { validate: (value) => typeof value === "string" && value.length <= MAX_INLINE_CSV_LENGTH },
+  // Optional: a table block of the document the chart is drawn from. `csv` then holds the data as of the last edit of the chart.
+  source: { default: null, validate: (value) => value === null || isChartSource(value) },
 };
+
+/**
+ * The CSV a chart's source gives now, for the block's stored data, or the failure of the command
+ * that asked for it. A source that names no table or one that cannot be drawn from is refused.
+ */
+function readSourceInput(command: string, doc: Doc, given: unknown): { source: ChartSource; csv: string } | ReturnType<typeof fail> {
+  let source: ChartSource;
+  try {
+    source = parseChartSource(given);
+  } catch (error) {
+    if (error instanceof ChartError) return fail("invalid_arguments", `${command}: ${error.message}`, "Pass source: { tableId: the id of a table block, columns?: header names }.");
+    throw error;
+  }
+  const state = readChartSource(doc, source);
+  if (state.status === "missing") return fail("block_not_found", `${command}: no table block "${source.tableId.slice(0, 100)}".`, "Pass source.tableId: the id of a table block.");
+  if (state.status === "invalid") return fail("invalid_arguments", `${command}: ${state.message}`, "Pass a table whose first row names its columns, and columns that are in that row.");
+  return { source, csv: writeCsv(state.table, { newline: "\n" }) };
+}
 
 const escapeHtml = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 
@@ -68,7 +90,7 @@ function titleOf(block: Block): string {
 
 /**
  * The chart block, for `createEditor({ blocks })`, `mountView(..., { customBlocks })` and the
- * writers. Stored as `{ type: "chart", attrs: { spec, csv } }` and shown by `<molat-chart>`
+ * writers. Stored as `{ type: "chart", attrs: { spec, csv, source? } }` and shown by `<molat-chart>`
  * (it registers itself when @molat/elements is imported). In HTML it is the chart's data table;
  * in text formats, its title.
  */
@@ -92,11 +114,20 @@ export const chartBlock = defineBlock({
      * Inserts a chart after the block holding the selection (or after `after`, a block id).
      * Pass `csv` (at most MAX_INLINE_CSV_LENGTH characters) and optionally `spec`; without a
      * spec the best suggestion for the data is used. `sample: true` uses SAMPLE_CSV. The spec
-     * must fit the data: a column it names must exist, and so on.
+     * must fit the data: a column it names must exist, and so on. Pass `source`
+     * ({ tableId, columns? }) instead of `csv` to draw from a table block of the document; the
+     * chart then follows that table (see readChartSource).
      */
     insertChart: (context, args) => {
-      const csv = args.sample === true && args.csv === undefined ? SAMPLE_CSV : args.csv;
-      const checked = readChartInput("insertChart", csv, args.spec);
+      let csv = args.sample === true && args.csv === undefined ? SAMPLE_CSV : args.csv;
+      let source: ChartSource | undefined;
+      if (args.source !== undefined) {
+        if (args.csv !== undefined) return fail("invalid_arguments", "insertChart: pass csv or source, not both.", "Leave out csv to draw from the source table.");
+        const read = readSourceInput("insertChart", context.doc, args.source);
+        if ("error" in read) return read;
+        ({ source, csv } = read);
+      }
+      const checked = readChartInput("insertChart", csv, args.spec, source ? true : "auto");
       if ("error" in checked) return checked;
       const { spec } = checked;
       const selection = context.selection;
@@ -105,26 +136,50 @@ export const chartBlock = defineBlock({
       const place = findPlace(context.doc, anchor)!;
       const id = context.createBlockId();
       return ok({
-        ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id, type: "chart", attrs: { spec, csv: checked.csv } } }],
+        ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id, type: "chart", attrs: { spec, csv: checked.csv, ...(source ? { source: chartSourceAttr(source) } : {}) } } }],
         selectionAfter: { kind: "blocks", blockIds: [id] },
       });
     },
     /**
      * Changes a chart's data and spec in one step (one undo). `blockId` is the chart (the selected
-     * one when left out); `csv` and `spec` each keep the block's current value when left out. The
-     * spec must fit the data, as for insertChart.
+     * one when left out); `csv`, `spec` and `source` each keep the block's current value when left
+     * out. The spec must fit the data, as for insertChart. `source` ({ tableId, columns? }) links the
+     * chart to a table block and stores that table's data now; `source: null` unlinks it and keeps
+     * the data. Giving `csv` also unlinks the chart. A chart that stays linked takes the table's
+     * current data when the table can be read, else keeps the data it has.
      */
     updateChart: (context, args) => {
       const selection = context.selection;
       const id = typeof args.blockId === "string" ? args.blockId : selection.kind === "blocks" && selection.blockIds.length === 1 ? selection.blockIds[0] : undefined;
       const block = id === undefined ? undefined : findBlock(context.doc, id);
       if (!block || block.type !== "chart") return fail("block_not_found", `updateChart: no chart block "${String(id)}".`, "Pass blockId: the id of a chart block, or select one.");
-      const current = block.attrs as { spec?: JsonValue; csv?: string } | undefined;
-      const checked = readChartInput("updateChart", args.csv === undefined ? current?.csv : args.csv, args.spec === undefined ? current?.spec : args.spec);
+      const current = block.attrs as { spec?: JsonValue; csv?: string; source?: JsonValue } | undefined;
+      if (args.source !== undefined && args.source !== null && args.csv !== undefined) return fail("invalid_arguments", "updateChart: pass csv or source, not both.", "Leave out csv to draw from the source table.");
+      let source: ChartSource | undefined;
+      let data: unknown = args.csv === undefined ? current?.csv : args.csv;
+      let isStoredAsIs = args.csv === undefined;
+      if (args.source !== undefined && args.source !== null) {
+        const read = readSourceInput("updateChart", context.doc, args.source);
+        if ("error" in read) return read;
+        ({ source, csv: data } = read);
+        isStoredAsIs = false;
+      } else if (args.source === undefined && args.csv === undefined && current?.source !== undefined && isChartSource(current.source)) {
+        // A chart that stays linked takes what its table says now, when the table can be read.
+        source = parseChartSource(current.source);
+        const state = readChartSource(context.doc, source);
+        if (state.status === "ok") {
+          data = writeCsv(state.table, { newline: "\n" });
+          isStoredAsIs = false;
+        }
+      }
+      const checked = readChartInput("updateChart", data, args.spec === undefined ? current?.spec : args.spec, source ? true : "auto");
       if ("error" in checked) return checked;
       // Data the call didn't change is kept as stored, so changing only the spec doesn't rewrite the CSV.
-      const csv = args.csv === undefined && typeof current?.csv === "string" ? current.csv : checked.csv;
-      return ok({ ops: [{ type: "set_block", blockId: block.id, attrs: { ...block.attrs, spec: checked.spec, csv } }] });
+      const csv = isStoredAsIs && typeof current?.csv === "string" ? current.csv : checked.csv;
+      const attrs: Record<string, JsonValue> = { ...block.attrs, spec: checked.spec, csv };
+      if (source) attrs.source = chartSourceAttr(source);
+      else delete attrs.source;
+      return ok({ ops: [{ type: "set_block", blockId: block.id, attrs }] });
     },
   },
 });

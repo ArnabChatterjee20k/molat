@@ -551,6 +551,23 @@ describe("undo per actor", () => {
     });
   });
 
+  describe("a list item the agent indented, after the user removed and restored the item holding it (#588)", () => {
+    it.each(["auto", "mapped"] as const)("puts the item back right after the restored one (%s)", (path) => {
+      // The agent indents "b" under "a". The user removes "a" (and "b" with it), another user adds
+      // "n" at the end, and the user undoes the removal. The agent's undo moves "b" back to just
+      // after "a": the removal and the restore of "a" map the place, though "b" was inside "a".
+      const bob: Actor = { kind: "user", id: "bob" };
+      let state = must(runCommand(stateOf("<ul><li><p>a</p></li><li><p>b|</p></li><li><p>c</p></li></ul>"), "indent", undefined, agent, { time: 0 })).state;
+      expect(render(state.doc)).toBe("<ul><li><p>a</p><ul><li><p>b</p></li></ul></li><li><p>c</p></li></ul>");
+      state = must(applyTransaction(state, { ops: [{ type: "remove_block", blockId: "b2" }], actor: ann }, { time: 1000 })).state;
+      state = must(applyTransaction(state, { ops: [{ type: "insert_block", parentId: "b1", index: 1, block: { id: "n", type: "list_item", children: [{ id: "np", type: "paragraph", content: [{ text: "n" }] }] } }], actor: bob }, { time: 2000 })).state;
+      state = must(undo(state, ann, { time: 3000 })).state;
+      expect(render(state.doc)).toBe("<ul><li><p>a</p><ul><li><p>b</p></li></ul></li><li><p>c</p></li><li><p>n</p></li></ul>");
+      state = must(replay(state, agent, "undo", { time: 4000 }, path)).state;
+      expect(render(state.doc)).toBe("<ul><li><p>a</p></li><li><p>b</p></li><li><p>c</p></li><li><p>n</p></li></ul>");
+    });
+  });
+
   it("drops the user's step when the agent removed its block", () => {
     let state = stateOf("<p>ab|</p><p>cd</p>");
     state = type(state, "Z", 0);
