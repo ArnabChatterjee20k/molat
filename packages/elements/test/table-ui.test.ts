@@ -248,6 +248,38 @@ describe("<molat-table-menu>", () => {
     expect(tools.hidden).toBe(true);
   });
 
+  test("shows once the table can be measured, when the first layout can't (#471)", async () => {
+    const controller = tableEditor();
+    placeTable(controller);
+    const measure = controller.rectOf;
+    let isDrawn = false;
+    controller.rectOf = (target) => {
+      if (target === "t" && !isDrawn) {
+        isDrawn = true;
+        return null;
+      }
+      return measure(target);
+    };
+    const root = await mount(`<molat-table-menu></molat-table-menu>`, controller);
+    expect(isDrawn).toBe(true);
+    expect(root.querySelector<HTMLElement>(".molat-table-tools")!.hidden).toBe(false);
+    expect(document.querySelectorAll(".molat-column-handle")).toHaveLength(3);
+  });
+
+  test("lays out once per change, measuring the table once (#471)", async () => {
+    const controller = tableEditor();
+    await mountMenu(controller);
+    const measure = controller.rectOf;
+    const measured: string[] = [];
+    controller.rectOf = (target) => {
+      if (typeof target === "string") measured.push(target);
+      return measure(target);
+    };
+    controller.select(caret("p12", 0));
+    await settle();
+    expect(measured.filter((id) => id === "t")).toEqual(["t"]);
+  });
+
   test("lists every table action, in groups", async () => {
     const controller = tableEditor();
     const { items } = await mountMenu(controller);
@@ -396,6 +428,42 @@ describe("<molat-table-menu>", () => {
       await settle();
       expect(widthRuns(controller)).toEqual([]);
       expect(first.hasAttribute("data-dragging")).toBe(false);
+    });
+
+    test("Escape that cancels a drag doesn't reach the editor; without a drag it does (#471)", async () => {
+      const controller = tableEditor();
+      const { surface } = await mountMenu(controller);
+      const heard: string[] = [];
+      surface.addEventListener("keydown", (event) => heard.push(event.key));
+      const first = handles()[0]!;
+      first.dispatchEvent(pointer("pointerdown", 100));
+      first.dispatchEvent(pointer("pointermove", 180));
+      const during = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      surface.dispatchEvent(during);
+      expect(during.defaultPrevented).toBe(true);
+      expect(heard).toEqual([]);
+      expect(first.hasAttribute("data-dragging")).toBe(false);
+      expect(controller.selection).toEqual(caret("p11", 0));
+
+      const after = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+      surface.dispatchEvent(after);
+      expect(heard).toEqual(["Escape"]);
+      expect(after.defaultPrevented).toBe(false);
+    });
+
+    test("columns whose edge is scrolled out of the table's box get no handle (#471)", async () => {
+      const controller = tableEditor();
+      await mountMenu(controller);
+      // The table's box shows x 50..200 of the 300-pixel-wide table, scrolled.
+      const measure = controller.rectOf;
+      controller.rectOf = (target) => (target === "t" ? { x: 50, y: 100, width: 150, height: 90 } : measure(target));
+      window.dispatchEvent(new Event("resize"));
+      await settle();
+      expect(handles().map((handle) => handle.dataset.cellId)).toEqual(["x00", "x01"]);
+      controller.rectOf = (target) => (target === "t" ? { x: 150, y: 100, width: 150, height: 90 } : measure(target));
+      window.dispatchEvent(new Event("resize"));
+      await settle();
+      expect(handles().map((handle) => handle.dataset.cellId)).toEqual(["x01", "x02"]);
     });
 
     test("a click without moving sets nothing", async () => {

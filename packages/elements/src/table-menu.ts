@@ -36,6 +36,10 @@ export const MIN_COLUMN_WIDTH = 24;
 const MAX_HANDLES = 64;
 const HANDLE_WIDTH = 9;
 const BUTTON_SIZE = 28;
+/** How far, in pixels, a column edge may sit past the table's box and still get a handle (rounding at the last edge). */
+const EDGE_SLACK = 1;
+/** Frames the menu waits for a table it can't measure before it stays hidden until the next change. */
+const MAX_UNMEASURED_FRAMES = 3;
 
 type MenuElement = HTMLElement & {
   open: boolean;
@@ -72,6 +76,8 @@ export class MolatTableMenu extends EditorElement {
   #current: TableAtSelection | null = null;
   #drag: Drag | null = null;
   #frame = 0;
+  /** Frames in a row the table couldn't be measured since the last change. */
+  #unmeasuredFrames = 0;
   #listening: AbortController | null = null;
 
   protected build(): void {
@@ -137,15 +143,16 @@ export class MolatTableMenu extends EditorElement {
       window.addEventListener("resize", relayout, { signal: events.signal });
     }
     this.#current = tableAtSelection(controller.doc, controller.selection);
-    this.#tools.hidden = this.#current === null;
     if (!this.#current) {
+      this.#tools.hidden = true;
       this.#cancelDrag();
       if (this.#menu().open) this.#menu().api.close();
       this.#handles.replaceChildren();
       return;
     }
     if (this.#menu().open) this.#syncItems(controller);
-    this.#layout(controller, this.#current);
+    // Laid out once the view has drawn the change; the tools show when the table can be measured.
+    this.#unmeasuredFrames = 0;
     this.#scheduleLayout();
   }
 
@@ -178,28 +185,32 @@ export class MolatTableMenu extends EditorElement {
 
   /** Lays out again after the view has drawn the change: the controller tells its listeners first. */
   #scheduleLayout(): void {
-    if (this.#frame || typeof requestAnimationFrame === "undefined") return;
-    this.#frame = requestAnimationFrame(() => {
+    const layout = () => {
       this.#frame = 0;
       const controller = this.controller;
       if (controller && this.#current && !this.#drag) this.#layout(controller, this.#current);
-    });
+    };
+    if (this.#frame) return;
+    if (typeof requestAnimationFrame === "undefined") return layout();
+    this.#frame = requestAnimationFrame(layout);
   }
 
-  /** Puts the menu button above the table and a handle on each column's right edge. */
+  /**
+   * Puts the menu button above the table and a handle on each column's right edge that is inside
+   * the table's box (a wide table scrolls; edges scrolled out of view get no handle). Reads every
+   * rect first, then writes styles, so the page lays out once.
+   */
   #layout(controller: EditorController, at: TableAtSelection): void {
     const rect = screenRectOf(controller, at.table.id);
     if (!rect) {
+      // Not drawn yet (the view may hear of the change after this element): try again next frame, a few times.
       this.#tools.hidden = true;
+      if (this.#unmeasuredFrames++ < MAX_UNMEASURED_FRAMES) this.#scheduleLayout();
       return;
     }
-    const right = Math.min(rect.x + rect.width, window.innerWidth);
-    this.#anchorBox.style.left = `${Math.max(0, right - BUTTON_SIZE)}px`;
-    this.#anchorBox.style.top = `${Math.max(4, rect.y - BUTTON_SIZE - 2)}px`;
-    if (this.#drag) return;
-
-    const grid = tableGrid(at.table);
+    this.#unmeasuredFrames = 0;
     const wanted: { cellId: string; x: number; width: number }[] = [];
+    const grid = tableGrid(at.table);
     if (grid.ok) {
       const done = new Set<number>();
       for (const cell of grid.value.cells) {
@@ -207,9 +218,17 @@ export class MolatTableMenu extends EditorElement {
         const cellRect = screenRectOf(controller, cell.block.id);
         if (!cellRect) continue;
         done.add(cell.column);
-        wanted.push({ cellId: cell.block.id, x: cellRect.x + cellRect.width, width: cellRect.width });
+        const edge = cellRect.x + cellRect.width;
+        if (edge < rect.x - EDGE_SLACK || edge > rect.x + rect.width + EDGE_SLACK) continue;
+        wanted.push({ cellId: cell.block.id, x: edge, width: cellRect.width });
       }
     }
+    const viewportWidth = window.innerWidth;
+
+    this.#tools.hidden = false;
+    const right = Math.min(rect.x + rect.width, viewportWidth);
+    this.#anchorBox.style.left = `${Math.max(0, right - BUTTON_SIZE)}px`;
+    this.#anchorBox.style.top = `${Math.max(4, rect.y - BUTTON_SIZE - 2)}px`;
     const handles = [...this.#handles.children] as HTMLElement[];
     while (handles.length > wanted.length) handles.pop()!.remove();
     wanted.forEach((column, index) => {
@@ -259,11 +278,15 @@ export class MolatTableMenu extends EditorElement {
     handle.addEventListener("pointermove", (move) => this.#moveDrag(drag, move as PointerEvent), { signal });
     handle.addEventListener("pointerup", () => this.#endDrag(drag), { signal });
     handle.addEventListener("pointercancel", () => this.#cancelDrag(), { signal });
-    // The pointer has focus' attention, not the handle: Escape is heard on the page.
+    // The pointer has focus' attention, not the handle: Escape is heard on the page. It only
+    // cancels the drag; the editor doesn't also get it (there, Escape selects the cell).
     this.ownerDocument.addEventListener(
       "keydown",
       (key) => {
-        if (key.key === "Escape") this.#cancelDrag();
+        if (key.key !== "Escape") return;
+        key.preventDefault();
+        key.stopPropagation();
+        this.#cancelDrag();
       },
       { signal, capture: true },
     );
