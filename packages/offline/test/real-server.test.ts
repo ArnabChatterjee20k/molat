@@ -169,6 +169,41 @@ describe("against the real molat-server", () => {
     expect(viewer.status).toBe("synced");
   });
 
+  it("does not confirm an edit until the server has stored it", async () => {
+    const setup = newSetup();
+    const port = await unusedPort();
+    const inner = memoryStore();
+    let writesStarted = 0;
+    let isHeld = false;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const store: DocumentStore = {
+      ...inner,
+      async appendUpdate(documentId, update) {
+        writesStarted += 1;
+        if (isHeld) await gate;
+        await inner.appendUpdate(documentId, update);
+      },
+    };
+    await startServer(store, port);
+    const provider = open({ ...setup, url: `ws://127.0.0.1:${port}` });
+    await waitFor(() => provider.status === "synced", "synced");
+
+    isHeld = true;
+    const before = writesStarted;
+    type(provider, "held write");
+    await waitFor(() => writesStarted > before, "the server to start storing the edit");
+    // Longer than the confirm delay: a confirmation sent before the write finished would have arrived by now.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(provider.pendingChanges).toBeGreaterThan(0);
+
+    release();
+    await waitFor(() => provider.pendingChanges === 0, "the edit to be confirmed once stored");
+    expect(inner.text(setup.documentId)).toBe("held write");
+  });
+
   it("resyncs after the server restarts, with edits made while it was down", async () => {
     const setup = newSetup();
     const port = await unusedPort();
