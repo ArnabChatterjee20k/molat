@@ -4,6 +4,7 @@
 // (CC-BY-SA 4.0, see fixtures/commonmark/NOTICE.md).
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, test } from "vitest";
+import { LINEAR_LIMIT, measureGrowth } from "../../../test-support/growth.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { fromMarkdown, toMarkdown } from "../src/index.ts";
@@ -86,8 +87,8 @@ describe("hostile Markdown at 1 MB reads within budget", () => {
   // Repeated openers and unmatched delimiters, one paragraph each; the shapes PR #10's reviews found
   // quadratic in micromark or in the reader around it, and the constructs that scan ahead.
   test.each([
-    "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a  \n", "a\\\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
-    "<a b=c ", "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "[a](<", '[a](b "', "[](", "](", "[", "a]", "![", "![[[a]", "[![a](b)", "[x]: <", "``a`", "`\n", "&#", "&amp;",
+    "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
+    "<a b=c ", "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "[a](<", '[a](b "', "](", "[", "a]", "![", "![[[a]", "[![a](b)", "[x]: <", "``a`", "&#", "&amp;",
   ])("one paragraph of %j", (unit) => {
     const markdown = megabyte(unit);
     const read = () => parseMarkdown(markdown, { maxDelimiters });
@@ -125,25 +126,15 @@ describe("hostile Markdown at 1 MB reads within budget", () => {
       (unit): [string, (size: number) => string] => [`a document of ${JSON.stringify(unit)}`, (size) => sized(unit, size)],
     ),
     ["table rows of `*_`", (size) => "|a|\n|-|\n" + sized(`|${"*_".repeat(20)}|\n`, size)],
+    // One paragraph each, of a node or a line every few characters; on a slow runner they took
+    // 530-600 ms a read at 1 MB (#687).
+    ...["a  \n", "a\\\n", "[](", "`\n"].map((unit): [string, (size: number) => string] => [`one paragraph of ${JSON.stringify(unit)}`, (size) => sized(unit, size)]),
   ];
   test.each(blockShapes)("%s grows linearly from 128 KB to 1 MB", (_name, shape) => {
-    // Each read keeps nothing, so the last tree isn't traced during the next read.
-    const readMs = (markdown: string): number => timeFastest(() => void parseMarkdown(markdown, { maxDelimiters })).ms;
     const small = shape(131_072);
     const large = shape(1_048_576);
-    readMs(small);
-    const start = performance.now();
-    let smallMs = Infinity;
-    let largeMs = Infinity;
-    let ratio = Infinity;
-    // A loaded runner can slow every read of one size in a round; a rescan is slow in every round.
-    for (let round = 0; round < 3 && ratio >= 16; round++) {
-      if (round > 0 && performance.now() - start > 6_000) break;
-      smallMs = Math.min(smallMs, readMs(small));
-      largeMs = Math.min(largeMs, readMs(large));
-      ratio = largeMs / Math.max(smallMs, 1);
-    }
-    expect(ratio).toBeLessThan(16);
+    const growth = measureGrowth(() => parseMarkdown(small, { maxDelimiters }), () => parseMarkdown(large, { maxDelimiters }));
+    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
   });
 
   // A closer that finds no opener remembers where its search stopped, by position, so the next
