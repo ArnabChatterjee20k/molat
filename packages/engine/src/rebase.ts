@@ -252,10 +252,11 @@ interface MovedPlace {
   isGone: boolean;
 }
 
-/** The place of a block inside an inserted subtree, or null when it is not in it. */
+/** The place of a block inside an inserted subtree, or null when it is not in it. Each block visited costs one unit of work. */
 function placeInside(root: Block, rootPlace: BlockPlace, id: BlockId): BlockPlace | null {
   const stack: { block: Block; place: BlockPlace }[] = [{ block: root, place: rootPlace }];
   for (let next = stack.pop(); next; next = stack.pop()) {
+    if (--workLeft < 0) throw new WorkExhausted();
     const { block, place } = next;
     if (block.id === id) return place;
     block.children?.forEach((child, index) => stack.push({ block: child, place: { parentId: block.id, index } }));
@@ -265,9 +266,11 @@ function placeInside(root: Block, rootPlace: BlockPlace, id: BlockId): BlockPlac
 
 /**
  * Maps the place a block moves to. The index counts the parent's children with the moved block
- * taken out, so the place never moves past the block itself: ops that move, remove or put back
- * the block leave it alone (they only change where the block sits), and every other op's place
- * is first counted without the block. Mapped as a gap among all the children instead, a no-op
+ * taken out, so the place never moves past the block itself: ops on the block itself (moving,
+ * removing or putting it back) leave it alone (they only change where the block sits), and every
+ * other op's place is first counted without the block. An op on a block that contains the moved
+ * one is an op on a sibling like any other: it maps the place, and also takes the moved block out
+ * or puts it back (#588). Mapped as a gap among all the children instead, a no-op
  * move of the block (as undoing a merge records) pushed the place past it, and the index ran off
  * the end (#568).
  */
@@ -290,15 +293,17 @@ function mapMoveTarget(pos: PlacePos, moved: MovedPlace, blockId: BlockId, link:
   };
   switch (op.type) {
     case "insert_block": {
-      const place = placeInside(op.block, op, blockId);
-      if (place) return putBack(place);
+      // Only a removed block can come back, so the subtree is searched only while it is out.
+      const place = moved.isGone ? placeInside(op.block, op, blockId) : null;
+      if (op.block.id === blockId && place) return putBack(place);
       afterInsertion(pos, without(op), parentId, link);
       inserted(op);
+      if (place) putBack(place);
       return;
     }
     case "remove_block":
     case "merge_block":
-      if (link.applied.removedIds?.has(blockId) || op.blockId === blockId) {
+      if (op.blockId === blockId) {
         moved.isGone = true;
         return;
       }
@@ -306,6 +311,8 @@ function mapMoveTarget(pos: PlacePos, moved: MovedPlace, blockId: BlockId, link:
         afterRemoval(pos, without(op.removed), parentId, link);
         removed(op.removed);
       }
+      // A block that contains the moved one: it goes too.
+      if (link.applied.removedIds?.has(blockId)) moved.isGone = true;
       return;
     case "move_block":
       if (op.blockId === blockId) return putBack(op);
