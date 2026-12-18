@@ -146,11 +146,14 @@ ydocA.on("update", (_update: Uint8Array, origin: unknown) => {
   if (origin === fromPeer) return;
   if (syncSource.status === "offline") syncSource.update({ pendingChanges: syncSource.pendingChanges + 1 });
 });
+let syncedTimer: ReturnType<typeof setTimeout> | undefined;
 syncToggle.addEventListener("click", () => {
+  // A click that comes before the last "synced" has fired cancels it.
+  clearTimeout(syncedTimer);
   if (syncSource.status === "offline") {
     syncToggle.textContent = "Go offline";
     syncSource.update({ status: "syncing" });
-    setTimeout(() => syncSource.update({ status: "synced", pendingChanges: 0, lastSyncedAt: Date.now() }), 800);
+    syncedTimer = setTimeout(() => syncSource.update({ status: "synced", pendingChanges: 0, lastSyncedAt: Date.now() }), 800);
   } else {
     syncToggle.textContent = "Go online";
     syncSource.update({ status: "offline" });

@@ -15,11 +15,12 @@ const CEILING_MS = Number(process.env.MOLAT_BENCH_CEILING_MS ?? TARGET_MS * 3);
 const WORDS = 200_000;
 const WARM_UP = 5;
 const MOUNT_RUNS = 3;
-// First render of a document of one-word paragraphs (#181). Measured on CI: create editor + mount view about 0.8 s and
-// first paint about 1.7 s after navigation start. The ceilings are about 2x those.
+// First render of a document of one-word paragraphs (#181). Before #515 drew only the blocks near the viewport first,
+// CI measured create editor + mount view at about 0.8 s and first paint at about 1.7 s after navigation start.
+// The first-paint target is now under 1 s (#515); the ceilings leave room for runner noise.
 const MANY_BLOCKS = 100_000;
 const FIRST_RENDER_CEILING_MS = Number(process.env.MOLAT_BENCH_FIRST_RENDER_CEILING_MS ?? 1600);
-const FIRST_PAINT_CEILING_MS = Number(process.env.MOLAT_BENCH_FIRST_PAINT_CEILING_MS ?? 3500);
+const FIRST_PAINT_CEILING_MS = Number(process.env.MOLAT_BENCH_FIRST_PAINT_CEILING_MS ?? 1000);
 const firstRenders: { inputMode: string; blocks: number; domElements: number; mounts: Mount[] }[] = [];
 
 interface Mount {
@@ -27,6 +28,7 @@ interface Mount {
   readonly createEditor: number;
   readonly mountView: number;
   readonly paintedAt: number;
+  readonly blocksDrawnAtPaint: number;
 }
 interface Scenario {
   readonly name: string;
@@ -135,7 +137,12 @@ for (const inputMode of ["editcontext", "contenteditable"] as const) {
       await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0, undefined, { timeout: 120_000 });
       mounts.push(await page.evaluate(() => ({ ...window.bench.mount })));
     }
-    const facts = await page.evaluate(() => ({ blocks: window.bench.blockCount, domElements: document.getElementById("editor")!.getElementsByTagName("*").length }));
+    const facts = await page.evaluate(() => ({
+      mode: window.bench.view.inputMode,
+      blocks: window.bench.blockCount,
+      domElements: document.getElementById("editor")!.getElementsByTagName("*").length,
+    }));
+    expect(facts.mode).toBe(inputMode);
     expect(facts.blocks).toBe(MANY_BLOCKS);
     firstRenders.push({ inputMode, blocks: facts.blocks, domElements: facts.domElements, mounts });
     const worst = Math.max(...mounts.map((m) => m.createEditor + m.mountView));
@@ -168,7 +175,7 @@ test.afterAll(() => {
   lines.push(`## First render of ${MANY_BLOCKS.toLocaleString("en")} one-word blocks (Chromium)`, "", `CI fails if, in any load, create editor + mount view is at or above ${FIRST_RENDER_CEILING_MS} ms or first paint is at or above ${FIRST_PAINT_CEILING_MS} ms.`, "");
   for (const r of firstRenders) {
     lines.push(
-      `- ${r.inputMode}: ${r.blocks.toLocaleString("en")} blocks, ${r.domElements.toLocaleString("en")} DOM elements; median of ${r.mounts.length} loads: build document ${mid(r.mounts.map((m) => m.buildDoc))} ms, create editor ${mid(r.mounts.map((m) => m.createEditor))} ms, mount view ${mid(r.mounts.map((m) => m.mountView))} ms, first paint ${mid(r.mounts.map((m) => m.paintedAt))} ms after navigation start.`,
+      `- ${r.inputMode}: ${r.blocks.toLocaleString("en")} blocks, ${r.domElements.toLocaleString("en")} DOM elements; median of ${r.mounts.length} loads: build document ${mid(r.mounts.map((m) => m.buildDoc))} ms, create editor ${mid(r.mounts.map((m) => m.createEditor))} ms, mount view ${mid(r.mounts.map((m) => m.mountView))} ms, first paint ${mid(r.mounts.map((m) => m.paintedAt))} ms after navigation start with ${mid(r.mounts.map((m) => m.blocksDrawnAtPaint)).toLocaleString("en")} blocks drawn.`,
     );
   }
   lines.push("");

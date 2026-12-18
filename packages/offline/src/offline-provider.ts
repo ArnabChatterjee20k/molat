@@ -571,6 +571,8 @@ export class OfflineProvider {
     };
     if (isConfirmed()) return;
     if (this.isLeading) this.connection?.confirmNow();
+    // `confirmNow` can confirm at once (the server's count already covers the edits), before a waiter exists to wake.
+    if (isConfirmed()) return;
     await new Promise<void>((resolve) => {
       const done = () => {
         clearTimeout(timer);

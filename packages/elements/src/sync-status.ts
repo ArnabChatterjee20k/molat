@@ -70,6 +70,20 @@ function changeCount(count: number): string {
   return count === 1 ? "1 change" : `${count} changes`;
 }
 
+/** The most characters of a provider's own error message the tooltip shows. */
+const MAX_MESSAGE_LENGTH = 200;
+
+/** A message from outside, trimmed and cut to `MAX_MESSAGE_LENGTH` (ellipsis included) without splitting a surrogate pair. */
+function shortMessage(message: string): string {
+  const trimmed = typeof message === "string" ? message.trim() : "";
+  if (trimmed === "") return "Sync error";
+  if (trimmed.length <= MAX_MESSAGE_LENGTH) return trimmed;
+  let end = MAX_MESSAGE_LENGTH - 1;
+  const last = trimmed.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${trimmed.slice(0, end).trimEnd()}…`;
+}
+
 /** "just now", "2 min ago", "3 h ago", "4 d ago". */
 export function ago(elapsedMs: number): string {
   const minutes = Math.floor(Math.max(0, elapsedMs) / 60_000);
@@ -89,11 +103,11 @@ export function syncDetail(source: SyncStatusSource, now: number): string {
     case "connecting":
       return "Connecting";
     case "syncing":
-      return `Syncing, ${changeCount(pendingChanges)} left to send`;
+      return pendingChanges > 0 ? `Syncing, ${changeCount(pendingChanges)} left to send` : "Syncing";
     case "synced":
       return lastSyncedAt === null ? "Synced" : lastSyncedAt > now ? "Synced just now" : `Synced ${ago(now - lastSyncedAt)}`;
     case "error":
-      return error ? (errorDetails.get(error.code) ?? error.message) : "Sync error";
+      return error ? (errorDetails.get(error.code) ?? shortMessage(error.message)) : "Sync error";
   }
 }
 

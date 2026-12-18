@@ -55,6 +55,7 @@ describe("<molat-sync-status>", () => {
     ["connecting", 2, "Syncing", "Connecting"],
     ["syncing", 1, "Syncing", "Syncing, 1 change left to send"],
     ["syncing", 4, "Syncing", "Syncing, 4 changes left to send"],
+    ["syncing", 0, "Syncing", "Syncing"],
     ["synced", 0, "Synced", "Synced"],
   ])("%s with %i pending shows %s and its detail", async (status, pendingChanges, shownLabel, shownDetail) => {
     const provider = new FakeProvider();
@@ -84,6 +85,34 @@ describe("<molat-sync-status>", () => {
     expect(label(element)).toBe("Error");
     expect(detail(element)).toBe(shownDetail);
     expect(element.querySelector(".molat-sync-badge")!.getAttribute("data-code")).toBe(code);
+  });
+
+  async function detailOfMessage(message: string): Promise<string> {
+    const provider = new FakeProvider();
+    provider.status = "error";
+    provider.error = { code: "constructor", message };
+    return detail(await mountBadge(provider));
+  }
+
+  test("an unknown error's message is trimmed, and an empty one falls back to Sync error", async () => {
+    expect(await detailOfMessage("  spaced out \n")).toBe("spaced out");
+    expect(await detailOfMessage("")).toBe("Sync error");
+    expect(await detailOfMessage("  \t\n ")).toBe("Sync error");
+  });
+
+  test("a long unknown error message is cut to 200 characters with an ellipsis", async () => {
+    const shown = await detailOfMessage("x".repeat(5000));
+    expect(shown).toBe(`${"x".repeat(199)}…`);
+    expect(shown.length).toBe(200);
+    expect(await detailOfMessage("y".repeat(200))).toBe("y".repeat(200));
+  });
+
+  test("the cut never splits a surrogate pair", async () => {
+    // A pair would straddle the cut: 198 letters, then pairs.
+    const shown = await detailOfMessage(`${"a".repeat(198)}${"😀".repeat(50)}`);
+    expect(shown).toBe(`${"a".repeat(198)}…`);
+    expect(shown.length).toBeLessThanOrEqual(200);
+    expect(/[\ud800-\udbff](?![\udc00-\udfff])/.test(shown)).toBe(false);
   });
 
   test("an error code it doesn't know shows the provider's message", async () => {

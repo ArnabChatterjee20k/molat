@@ -235,7 +235,7 @@ describe("splitUnderLimit", () => {
     const pieces = splitUnderLimit(whole, limit);
     expect(pieces.length).toBeGreaterThan(5);
     for (const piece of pieces) expect(piece.byteLength).toBeLessThanOrEqual(limit);
-    // Some pieces carry only part of the delete set.
+    // Some pieces carry only deletions.
     expect(pieces.some((piece) => Y.decodeUpdate(piece).structs.length === 0)).toBe(true);
     expectSameDocument(rebuild(pieces), original);
   });
@@ -275,7 +275,11 @@ describe("splitUnderLimit", () => {
     doc.getText("body").insert(0, "x".repeat(5_000));
     doc.getText("body").insert(0, "before ");
     const pieces = splitUnderLimit(Y.encodeStateAsUpdate(doc), 1_000);
-    expect(pieces.filter((piece) => piece.byteLength > 1_000)).toHaveLength(1);
+    // Two structs, so an unsplit update (one piece) fails here: the small struct is apart from the oversized one.
+    expect(pieces).toHaveLength(2);
+    const oversize = pieces.filter((piece) => piece.byteLength > 1_000);
+    expect(oversize).toHaveLength(1);
+    expect(Y.decodeUpdate(oversize[0]!).structs).toHaveLength(1);
     expect(rebuild(pieces).getText("body").toString()).toBe(doc.getText("body").toString());
   });
 
