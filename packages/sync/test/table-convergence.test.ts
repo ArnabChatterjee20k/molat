@@ -300,4 +300,32 @@ describe("captions added at once (#361)", () => {
       expect(replica.state.doc).toEqual(replicas[0]!.state.doc);
     }
   });
+
+  it("a caption after the rows is left as it is while the captions at the start fold, and a peer's typing in it stays (#636)", () => {
+    seedIds(10);
+    const start = startingDoc();
+    const table = start.blocks[1]!;
+    const net = new Network({ blocks: [start.blocks[0]!, { ...table, children: [...table.children!, { id: "capZ", type: "table_caption", content: [{ text: "Z" }] }] }, start.blocks[2]!] });
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    const insertCaption = (replica: Replica, id: string, text: string): void => {
+      expect(commit(replica, applyTransaction(replica.state, { ops: [{ type: "insert_block", parentId: "t", index: 0, block: { id, type: "table_caption", content: [{ text }] } }], actor: replica.actor }))).toBe(true);
+    };
+    insertCaption(a, "capA", "A");
+    insertCaption(b, "capB", "B");
+    net.settle();
+    // a folds the two captions at the start while b types into the caption after the rows.
+    expect(repair(a)).toBe(true);
+    expect(commit(b, applyTransaction(b.state, { ops: [{ type: "insert_inline", blockId: "capZ", offset: 1, inlines: [{ text: " typed" }] }], actor: b.actor }))).toBe(true);
+    net.settle();
+    for (let round = 0; [a, b].map(repair).some(Boolean); round++) {
+      net.settle();
+      if (round >= 5) throw new Error("repair keeps changing the doc");
+    }
+    net.settle();
+    for (const replica of [a, b]) {
+      expect(replica.state.doc, replica.name).toEqual(readDoc(a.ydoc));
+      const captions = captionsOf(replica);
+      expect([["AB", "Z typed"], ["BA", "Z typed"]]).toContainEqual(captions);
+    }
+  });
 });

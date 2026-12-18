@@ -839,7 +839,8 @@ function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" |
   const before = ordered.length > 0 ? editableTextNear(d, ordered[0]!, "before") : undefined;
   // Blocks removed from inside a cell or caption leave the caret in it: it is never carried across the cell's edge.
   // Selected rows are cleared, not removed: the caret stays in the first cell of the first (Backspace) or the last cell of the last (Delete).
-  const region = ordered.length > 0 ? (regionOf(d, ordered[0]!) ?? clearedRowCell(d, side === "after" ? ordered[0]! : ordered[ordered.length - 1]!, side)) : null;
+  // Rows come first: a row of a table nested in a cell also lies in that outer cell's region.
+  const region = ordered.length > 0 ? (clearedRowCell(d, side === "after" ? ordered[0]! : ordered[ordered.length - 1]!, side) ?? regionOf(d, ordered[0]!)) : null;
   removeBlocks(d, existing);
   const isAllowed = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id) && (region === null || regionOf(d, text.id) === region);
   const startOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: 0 } : null);
