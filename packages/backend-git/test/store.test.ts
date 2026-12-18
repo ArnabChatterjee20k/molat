@@ -493,6 +493,13 @@ describe("limits", () => {
     expect((await rejection(store.load("dense"))).kind).toBe("too-large");
   });
 
+  test("a file nested too deeply is refused on load as too-large, the same as a save of it", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    writeFileSync(join(repo.root, "deep.md"), `${">".repeat(2_000)} x\n`);
+    expect((await rejection(store.load("deep"))).kind).toBe("too-large");
+  });
+
   test("a workspace at its file count can change its documents but not add one", async () => {
     const repo = newRepo();
     const store = storeFor(repo, editor, { maxFiles: 2 });
