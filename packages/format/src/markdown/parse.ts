@@ -143,11 +143,13 @@ class TreeBuilder {
   /**
    * Whether `paragraph` makes its item a task item: it is the item's first block and opens with
    * `[ ]` or `[x]`, then a space, tab or line ending, then more text. The checkbox leaves the
-   * paragraph, and the item gets its state.
+   * paragraph, and the item gets its state. A paragraph that opens with link reference
+   * definitions is not one, even when a checkbox follows them.
    */
   private isTaskParagraph(paragraph: Block): boolean {
     const item = paragraph.parent;
     if (item?.kind !== "item" || item.childCount !== 1 || item.nodes.length !== 0) return false;
+    if ((paragraph.definitions?.end ?? 0) > 0) return false;
     const task = /^\[([ \txX])\][ \t\n]/.exec(paragraph.text);
     if (!task || !/[^ \t\n]/.test(paragraph.text.slice(3))) return false;
     item.checked = task[1] === "x" || task[1] === "X";

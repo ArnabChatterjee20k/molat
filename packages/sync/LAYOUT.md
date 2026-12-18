@@ -256,9 +256,11 @@ stored state into the same tree on every replica:
 | Stored state | Shown as | Why |
 |---|---|---|
 | Parent chain reaches a block that no longer exists | Not shown | A delete of a container wins over a concurrent insert or move into it. |
+| Block first seen without its `parent` key | Not shown until the key lands | An update that arrives before one it depends on can delete the old value while the new one waits. A block is always stored with a parent (`null` at the top), so a missing key is a value on its way, not the top level (where, for example, a table cell would be refused). A block already placed keeps its last position meanwhile. |
 | Parent pointers form a cycle (A moved into B while B moved into A) | The cycle's smallest id is shown at the top level; the rest hang below it | No block is lost, and every replica breaks the cycle at the same block. The next local edit writes `parent: null` for that block so storage matches what is shown. |
 | Deeper than `MAX_BLOCK_DEPTH` (the engine's limit; level 1 is the top) | Not shown | A block the local editor accepts shows on every replica, and a peer can store chains of any length without making the shown tree deeper. |
 | A block with stored children, none of them shown | Not shown | See below. |
+| A container of a type the schema knows, with no stored child (peers removed its last children at once) | Not shown | See below. |
 | Anything else | Under its stored parent | |
 
 **Containers left empty.** A container at level `MAX_BLOCK_DEPTH` whose children all sit past the
@@ -269,8 +271,15 @@ decided from the stored state alone, so `readDoc`, every live replica and a repl
 agree, and the editor never gets a container the schema would refuse for this reason. The blocks
 stay stored; as soon as a child shows (a move brings them within the limit, or a shown child is
 added) the container and its subtree are inserted again, like any block that placement reveals.
-A block with no stored child is not affected, and neither is the smallest block of a
-parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).
+A container of a type the schema knows that has no stored child left (peers removed its last
+children at once, such as the cells of a table row deleted by two column deletes) is not shown
+either, and the same goes for the blocks above it; it shows again once a child is stored in it.
+The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
+engine's default schema does (the one an editor created without a schema uses). This differs
+from the binding's other uses of the schema, where "no schema" means every type is allowed
+anywhere. Other blocks with no stored child (atoms, text blocks, containers of types the schema
+doesn't know, which the editor accepts empty) are not affected, and neither is the smallest block
+of a parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).
 The engine refuses a local change that would leave a shown container with no children, so a local
 edit never needs the binding to hide a container; only a peer's change can. Placement stays linear: each block is worked out once from its parent's
 level and its children's results (`createPlacer`), and the recursion goes only through blocks
