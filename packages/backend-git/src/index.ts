@@ -6,7 +6,10 @@ export {
   type GitDocumentStoreOptions,
   type GitHistoryEntry,
   type GitLimits,
+  type GitSaveResult,
+  type SaveMerge,
 } from "./store.ts";
+export { mergeByBlock, type BlockConflict, type BlockConflictKind, type BlockMerge } from "./merge-blocks.ts";
 // The same store over the GitHub REST API.
 export {
   createGitHubStore,
