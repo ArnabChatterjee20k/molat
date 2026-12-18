@@ -1,6 +1,6 @@
 # Molat in React, Vue, Svelte, Angular and plain HTML
 
-Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-table-menu>`). They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
+Molat's editor and its toolbar, menus and popover are custom elements (`<molat-editor>`, `<molat-toolbar>`, `<molat-bubble-menu>`, `<molat-slash-menu>`, `<molat-link-popover>`, `<molat-table-menu>`), and so is the slide show, `<molat-presentation>`. They work in every framework as they are, so there are no wrapper packages. This page shows the few lines each framework needs.
 
 Every React, Vue and Svelte example below is copied from a test fixture in `packages/elements/test/frameworks/fixtures/`. A test fails if this page and the fixture drift apart.
 
@@ -55,6 +55,14 @@ import type {} from "@molat/elements/svelte"; // Svelte markup: SvelteHTMLElemen
 ```
 
 Props are typed as properties (`doc={doc}`), and events as `on` plus the event name (`onmolat-doc-change`, which React 19 and Svelte 5 both map to the `molat-doc-change` event).
+
+`<molat-presentation>` is typed the same way: `controller` as a property, its attributes (`heading-level`, `notes-type`, `theme`, `presenter-channel`, `deep-link`, `fullscreen`), and its two events, `slidechange` (`detail` is `{ index, slide, via }`) and `presentationclose`. In React 19 and Svelte 5 that is `onslidechange` and `onpresentationclose`; in Vue, `@slidechange` and `@presentationclose`:
+
+```tsx
+<molat-presentation controller={editor} heading-level={2} onslidechange={(event) => setSlide(event.detail.index)} />
+```
+
+Call `open()` on the element (from a ref) to start the show.
 
 ## React 19
 

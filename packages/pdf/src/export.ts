@@ -83,7 +83,7 @@ export const lineCost = 20;
 
 /** Writes a Molat document as a PDF file. Runs in Node, Bun, browsers and workers. */
 export async function exportPdf(doc: Doc, options: PdfExportOptions = {}): Promise<Uint8Array> {
-  checkSize(doc);
+  checkExportSize(doc);
   const page = pageSizeOf(options.pageSize);
   const margins = marginsOf(options.margins, page);
   const fontSize = options.fontSize ?? 11;
@@ -165,8 +165,12 @@ export function pageText(text: string, middle: number, column: { x: number; widt
   return { fragment, top: middle - line.height / 2, space: 0 };
 }
 
-/** Walks the tree with an explicit stack, so a hostile document can't overflow the call stack before it is refused. */
-export function checkSize(doc: Doc): void {
+/**
+ * Throws `PdfExportError` (`too_deep` or `too_large`) for a document larger than the PDF exports take
+ * (`maxBlockDepth`, `maxTextLength`). Other exports of untrusted documents can apply the same caps.
+ * Walks the tree with an explicit stack, so a hostile document can't overflow the call stack before it is refused.
+ */
+export function checkExportSize(doc: Doc): void {
   const stack: { blocks: readonly Block[]; depth: number }[] = [{ blocks: doc.blocks, depth: 1 }];
   let length = 0;
   while (stack.length > 0) {

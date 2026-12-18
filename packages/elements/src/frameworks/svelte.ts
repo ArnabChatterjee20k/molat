@@ -18,6 +18,7 @@ declare module "svelte/elements" {
     "molat-comment-panel": ElementProps<"molat-comment-panel">;
     "molat-slash-menu": ElementProps<"molat-slash-menu">;
     "molat-table-menu": ElementProps<"molat-table-menu">;
+    "molat-presentation": ElementProps<"molat-presentation">;
   }
 }
 

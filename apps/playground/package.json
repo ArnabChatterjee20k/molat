@@ -15,6 +15,7 @@
     "@molat/backend-conformance": "*",
     "@molat/backend-molat": "*",
     "@molat/charts": "*",
+    "@molat/convert": "*",
     "@molat/elements": "*",
     "@molat/embeds": "*",
     "@molat/engine": "*",

@@ -37,6 +37,8 @@ export interface SlideOutlineEntry {
   /** Every top-level block of the slide, in document order, including notes and rules. */
   readonly blockIds: readonly BlockId[];
   readonly hasNotes: boolean;
+  /** True when `blockIds` and `bodyBlockIds` were cut at `maxSlideIds`; read the slide's blocks with `readDoc` pages. Absent otherwise. */
+  readonly idsTruncated?: true;
 }
 
 export interface SlideOutline {
@@ -61,6 +63,8 @@ export interface SlideRead {
 }
 
 const outlinePageSize = 500;
+/** The most top-level block ids one outline page, or one slide read, lists in `blockIds` (the same as a `readDoc` page). */
+export const maxSlideIds = agentLimits.readBlocks;
 
 /** Reads the deck options from a request, or says what is wrong with them. */
 function readOptions(request: Readonly<Record<string, unknown>>): Result<Required<SlideOptions>> {
@@ -75,15 +79,25 @@ function readOptions(request: Readonly<Record<string, unknown>>): Result<Require
   return ok({ headingLevel, splitOnRule, notesType });
 }
 
+/** The slide as the outline lists it, with at most `maxSlideIds` ids in `blockIds` (and so in `bodyBlockIds`). */
 function entryOf(slide: Slide, notesType: string): SlideOutlineEntry {
+  const isCut = slide.blockIds.length > maxSlideIds;
+  const blockIds = isCut ? slide.blockIds.slice(0, maxSlideIds) : slide.blockIds;
+  const listed = isCut ? new Set(blockIds) : null;
+  const bodyBlockIds: BlockId[] = [];
+  for (const block of slide.body) {
+    if (listed && !listed.has(block.id)) break;
+    bodyBlockIds.push(block.id);
+  }
   return {
     index: slide.index,
     id: slide.id,
     title: slideTitleText(slide),
     titleBlockId: slide.title?.id ?? null,
-    bodyBlockIds: slide.body.map((block) => block.id),
-    blockIds: slide.blockIds,
+    bodyBlockIds,
+    blockIds,
     hasNotes: slide.notes.some((block) => block.type === notesType),
+    ...(isCut ? { idsTruncated: true as const } : {}),
   };
 }
 
@@ -94,7 +108,8 @@ function isRequest(value: unknown): value is Readonly<Record<string, unknown>> {
 /**
  * The deck's slides: index, id, title, block ids and whether there are speaker notes. Takes
  * `headingLevel`, `splitOnRule` and `notesType` as `toSlides` does, and pages with `from` (a slide
- * index) and `limit` (1 to 500, the default).
+ * index) and `limit` (1 to 500, the default). A page also ends before its `blockIds` would pass
+ * `maxSlideIds` in all; a first slide with more has its ids cut (`idsTruncated`).
  */
 export function slidesOutline(doc: Doc, request: Readonly<Record<string, unknown>> = {}): Result<SlideOutline> {
   if (!isRequest(request)) return fail("invalid_request", "A slides outline request must be a JSON object.", "Pass an object, or nothing.");
@@ -106,8 +121,16 @@ export function slidesOutline(doc: Doc, request: Readonly<Record<string, unknown
     return fail("invalid_request", `limit must be an integer from 1 to ${outlinePageSize}.`, `Pass a limit from 1 to ${outlinePageSize}, or leave it out.`);
   }
   const slides = toSlides(doc, options.value);
-  const page = slides.slice(from, from + limit).map((slide) => entryOf(slide, options.value.notesType));
-  const next = from + limit < slides.length ? from + limit : undefined;
+  const page: SlideOutlineEntry[] = [];
+  let idsLeft = maxSlideIds;
+  for (let at = from; at < Math.min(from + limit, slides.length); at++) {
+    const slide = slides[at]!;
+    if (page.length > 0 && slide.blockIds.length > idsLeft) break;
+    const entry = entryOf(slide, options.value.notesType);
+    idsLeft -= entry.blockIds.length;
+    page.push(entry);
+  }
+  const next = from + page.length < slides.length ? from + page.length : undefined;
   return ok({ slides: page, total: slides.length, ...(next !== undefined ? { next } : {}), rootHash: topLevelHash(doc) });
 }
 
@@ -122,16 +145,28 @@ function slideAt(doc: Doc, request: Readonly<Record<string, unknown>>): Result<{
   return ok({ slide, slides, options: options.value });
 }
 
-/** Hashes of the blocks and of everything nested in them, up to what one edit may be checked against. */
-function hashesOf(blocks: readonly Block[], into: Record<string, string>): void {
+/** Hashes of the blocks and of everything nested in them, in document order, up to `max` of them. */
+function hashesOf(blocks: readonly Block[], into: Record<string, string>, max: number): void {
   const stack: Block[] = [...blocks].reverse();
   let count = 0;
-  while (stack.length > 0 && count < agentLimits.expectedBlocks) {
+  while (stack.length > 0 && count < max) {
     const block = stack.pop()!;
     into[block.id] = blockHash(block);
     count++;
     if (block.children) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
   }
+}
+
+/** Whether the blocks, with everything nested in them, are more than `max`. Stops as soon as they are. */
+function countsMoreThan(blocks: readonly Block[], max: number): boolean {
+  const stack: Block[] = [...blocks];
+  let count = 0;
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (++count > max) return true;
+    if (block.children) for (const child of block.children) stack.push(child);
+  }
+  return false;
 }
 
 /** Reads one slide by index, with the hashes an update needs. */
@@ -146,7 +181,8 @@ export function readSlide(doc: Doc, request: Readonly<Record<string, unknown>>):
   const views = new Map(read.value.blocks.map((view) => [view.id, view]));
   const viewsOf = (blocks: readonly Block[]) => blocks.flatMap((block) => views.get(block.id) ?? []);
   const expectedBlocks: Record<string, string> = { $root: topLevelHash(doc) };
-  hashesOf([...(slide.title ? [slide.title] : []), ...slide.body], expectedBlocks);
+  // The title comes first, so a title update always has its hash; `$root` takes one of the entries an edit may give.
+  hashesOf([...(slide.title ? [slide.title] : []), ...slide.body], expectedBlocks, agentLimits.expectedBlocks - 1);
   return ok({
     slide: entryOf(slide, options.notesType),
     title: slide.title ? (views.get(slide.title.id) ?? null) : null,
@@ -204,6 +240,20 @@ export function planSlideUpdate(doc: Doc, request: Readonly<Record<string, unkno
   if (body !== undefined) {
     if (!Array.isArray(body)) return fail("invalid_request", "body must be a list of blocks.", "Pass an array of blocks, empty to clear the body.");
     if (body.length > agentLimits.patchOps) return fail("too_large", `"body" holds more than ${agentLimits.patchOps} items.`, "Update the slide in parts.", { field: "body", max: agentLimits.patchOps });
+    if (body.length === 0 && !slide.title && title === undefined) {
+      return fail("invalid_request", "Clearing the body of a slide without a title would remove the slide: what is left joins a slide next to it.", "Give a title as well, or keep at least one body block.");
+    }
+    // Every old body block and everything in it needs a hash, beside `$root` and the title's; each old and new body block is one op, beside up to two for the title.
+    const hashesLeft = agentLimits.expectedBlocks - 1 - (slide.title ? 1 : 0);
+    const opsLeft = agentLimits.patchOps - (title !== undefined ? 2 : 0);
+    if (countsMoreThan(slide.body, hashesLeft) || slide.body.length + body.length > opsLeft) {
+      return fail(
+        "too_large",
+        "The slide's body is too large to replace in one update.",
+        `Change the title alone, or edit the body's blocks in parts: one update replaces at most ${hashesLeft} blocks, counting what they hold, and writes at most ${opsLeft} blocks old and new.`,
+        { field: "body", max: Math.min(hashesLeft, opsLeft) },
+      );
+    }
     const problem = nestingProblem(body, MAX_NESTING);
     if (problem) return fail(problem === "too_deep" ? "too_deep" : "invalid_request", problem === "too_deep" ? "The body nests too deeply." : "The body has a list with a hole.", "Send flatter blocks.");
     const taken = new Set<string>();

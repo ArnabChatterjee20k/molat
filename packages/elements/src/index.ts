@@ -8,7 +8,7 @@ export { MolatCommentPopover } from "./comment-popover.ts";
 export { EditorElement } from "./editor-element.ts";
 export { editorTextAdapter } from "./editor-text-adapter.ts";
 export { MolatLinkPopover, normalizeHref } from "./link-popover.ts";
-export { MolatPresentation, type SlideChangeDetail, type SlideNavigation } from "./presentation.ts";
+export { MolatPresentation, type MolatPresentationEventMap, type SlideChangeDetail, type SlideNavigation } from "./presentation.ts";
 export { MolatPresenter, formatElapsed, type AudienceState } from "./presenter.ts";
 export { MolatSyncStatus, type SyncStatusSource, type SyncStatusValue, type SyncStatusErrorCode } from "./sync-status.ts";
 export { MolatSlashMenu } from "./slash-menu.ts";

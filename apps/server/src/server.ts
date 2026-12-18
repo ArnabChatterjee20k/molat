@@ -14,6 +14,7 @@ import { closeCode, Room, savedSubprotocol, type Peer, type RoomOptions } from "
 import { assetPath, createAssetRoute, type AssetOptions } from "./assets.ts";
 import { createImageRoute, renderImageMetrics, type ImageRouteOptions } from "./image.ts";
 import { clientAddress, createUnfurlRoute, renderUnfurlMetrics, type UnfurlRouteOptions } from "./unfurl.ts";
+import { createSlidesExportRoute, slidesExportPath, type SlidesExportOptions } from "./slides-export.ts";
 
 /** Document ids are used in object keys and URLs, so they are kept to a safe alphabet. */
 export const documentIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -63,6 +64,11 @@ export interface CollabServerOptions extends RoomOptions {
    * `GET /assets/<documentId>/<name>` (the stored image) when set. See docs/backend/optional-stores.md.
    */
   assets?: AssetOptions;
+  /**
+   * Serves `GET /export/<documentId>/slides.pptx` when set: the live document as a PowerPoint deck, for callers with
+   * read access. Optional `headingLevel` (1 to 6) and `notesType` query parameters split it as the presentation element does.
+   */
+  slidesExport?: SlidesExportOptions;
   /** How many proxies in front of the server append to X-Forwarded-For. 0 (the default) trusts none. */
   trustedProxies?: number;
   /** Accept the deprecated `?token=` query parameter. Default true, until clients send the token as a subprotocol. */
@@ -142,8 +148,8 @@ const maxBufferedBytes = 64 * 1024 * 1024;
 
 /**
  * The collaboration server: WebSocket rooms at /collab/<documentId>, plus /healthz, /readyz and /metrics,
- * GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set, GET /image?url=<image> when `images` is set, and
- * POST /mcp/<documentId> when `mcp` is set.
+ * GET /unfurl?doc=<documentId>&url=<page> when `unfurl` is set, GET /image?url=<image> when `images` is set,
+ * POST /mcp/<documentId> when `mcp` is set, and GET /export/<documentId>/slides.pptx when `slidesExport` is set.
  * Clients authenticate with `Authorization: Bearer <token>` or `?token=<token>`.
  */
 export function createCollabServer(options: CollabServerOptions): CollabServer {
@@ -228,6 +234,20 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
           isDocumentId: (id) => documentIdPattern.test(id),
           onRateLimited: () => countLimitHit(metrics, "asset-uploads"),
         });
+  const slidesExport =
+    options.slidesExport === undefined
+      ? null
+      : createSlidesExportRoute({
+          ...options.slidesExport,
+          authorize,
+          isDocumentId: (id) => documentIdPattern.test(id),
+          openRoom: (documentId) => {
+            if (isShuttingDown) return null;
+            const entry = enterRoom(documentId);
+            return { room: entry.room, release: () => releaseRoom(entry) };
+          },
+          onRateLimited: () => countLimitHit(metrics, "slide-exports"),
+        });
   const trustedProxies = options.trustedProxies ?? 0;
 
   const wss = new WebSocketServer({
@@ -257,6 +277,11 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
       const [, documentId, name] = assetPath.exec(path)!;
       void assets.handle(request, response, documentId!, name).catch((error: unknown) => {
         logEvent("error", "assets.failed", { error });
+        if (!response.headersSent) response.writeHead(500).end();
+      });
+    } else if (slidesExport !== null && slidesExportPath.test(path)) {
+      void slidesExport.handle(request, response, slidesExportPath.exec(path)![1]!).catch((error: unknown) => {
+        logEvent("error", "slides_export.failed", { error });
         if (!response.headersSent) response.writeHead(500).end();
       });
     } else if (path === "/unfurl" && unfurl !== null) {

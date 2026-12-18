@@ -307,6 +307,31 @@ describe("<molat-presenter>", () => {
     expect(presenter.audience).toBe("closed");
   });
 
+  test("the audience window coming back from the back/forward cache tells the presenter where the deck is", async () => {
+    const { element: presentation } = await mountElement<MolatPresentation>('<molat-presentation presenter-channel="talk"></molat-presentation>');
+    const { element: presenter } = await mountElement<MolatPresenter>('<molat-presenter channel="talk"></molat-presenter>');
+    presentation.open(1);
+    await settle();
+    window.dispatchEvent(new Event("pagehide"));
+    await settle();
+    expect(presenter.audience).toBe("closed");
+    // What the deck posts; the presenter's own messages are left out.
+    const heard: unknown[] = [];
+    const listener = new StubChannel(CHANNEL);
+    listener.onmessage = (event) => {
+      const message = readPresenterMessage(event.data);
+      if (message?.type === "slide") heard.push(message);
+    };
+    // A first load is not a restore: nothing is posted.
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
+    await settle();
+    expect(heard).toEqual([]);
+    window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+    await settle();
+    expect(heard).toEqual([{ type: "slide", id: "plan", index: 1, isOpen: true }]);
+    expect(presenter.audience).toBe("showing");
+  });
+
   test("a go the deck can't follow is answered with where the deck is", async () => {
     const { element: presentation } = await mountElement<MolatPresentation>('<molat-presentation presenter-channel="talk"></molat-presentation>');
     const heard: unknown[] = [];

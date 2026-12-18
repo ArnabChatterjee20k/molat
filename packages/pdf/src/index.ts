@@ -1,5 +1,6 @@
 // @molat/pdf: PDF export. Runs in Node, Bun, browsers and workers; no file system, no DOM.
 export {
+  checkExportSize,
   exportPdf,
   lineCost,
   maxBlockDepth,

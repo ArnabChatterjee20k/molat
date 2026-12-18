@@ -13,6 +13,9 @@ export const accepted = [
   <molat-editor ref={(editor) => void editor?.view?.focus()} />,
   <molat-editor doc={doc} onmolat-error={(event) => event.detail.code} />,
   <molat-editor value="" />,
+  <molat-presentation controller={controller} heading-level={2} notes-type="notes" presenter-channel="talk" deep-link theme="dark" />,
+  <molat-presentation onslidechange={(event) => event.detail.slide.id + event.detail.index + event.detail.via} onpresentationclose={(event) => event.type} />,
+  <molat-presentation ref={(presentation) => presentation?.open(0)} />,
 ];
 
 export const rejected = [
@@ -28,4 +31,8 @@ export const rejected = [
   <molat-editor value={doc} />,
   // @ts-expect-error molat-error carries { code, message }
   <molat-editor onmolat-error={(event) => event.detail.nope} />,
+  // @ts-expect-error slidechange carries { index, slide, via }
+  <molat-presentation onslidechange={(event) => event.detail.nope} />,
+  // @ts-expect-error a presentation's controller is an EditorController, not a string
+  <molat-presentation controller="nope" />,
 ];

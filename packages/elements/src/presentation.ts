@@ -23,6 +23,13 @@ export interface SlideChangeDetail {
   readonly via: SlideNavigation;
 }
 
+export interface MolatPresentationEventMap {
+  /** While open: the slide on screen changed, by a key, a click, a call or a collaborator's edit. */
+  slidechange: CustomEvent<SlideChangeDetail>;
+  /** The presentation closed. */
+  presentationclose: CustomEvent<null>;
+}
+
 const SWIPE_DISTANCE = 40;
 const HASH_PREFIX = "#slide=";
 const INTERACTIVE = "a[href], button, input, select, textarea, [contenteditable]:not([contenteditable=false])";
@@ -34,7 +41,8 @@ const INTERACTIVE = "a[href], button, input, select, textarea, [contenteditable]
  * the overview, Escape to leave. With `deep-link`, the URL names the slide (`#slide=<slide id>`).
  * With `presenter-channel="name"`, a `<molat-presenter channel="name">` in another window of the
  * same origin follows the deck and drives it. `notes-type` names the top-level block that holds
- * speaker notes (default "notes"), which the deck never shows. Fires `slidechange` with `{ index, slide, via }` while open.
+ * speaker notes (default "notes"), which the deck never shows. Fires `slidechange` with `{ index, slide, via }` while open,
+ * and `presentationclose` when it closes.
  */
 export class MolatPresentation extends EditorElement {
   static observedAttributes = ["heading-level", "notes-type", "theme", "presenter-channel"];
@@ -269,6 +277,7 @@ export class MolatPresentation extends EditorElement {
     this.ownerDocument.addEventListener("fullscreenchange", this.#onFullscreenChange);
     this.ownerDocument.defaultView?.addEventListener("hashchange", this.#onHashChange);
     this.ownerDocument.defaultView?.addEventListener("pagehide", this.#onPageHide);
+    this.ownerDocument.defaultView?.addEventListener("pageshow", this.#onPageShow);
     if (this.#parts) {
       this.#resize?.observe(this.#parts.slide);
       // Content that grows after it renders, such as an image that loads late, is fitted again.
@@ -282,6 +291,7 @@ export class MolatPresentation extends EditorElement {
     this.ownerDocument.removeEventListener("fullscreenchange", this.#onFullscreenChange);
     this.ownerDocument.defaultView?.removeEventListener("hashchange", this.#onHashChange);
     this.ownerDocument.defaultView?.removeEventListener("pagehide", this.#onPageHide);
+    this.ownerDocument.defaultView?.removeEventListener("pageshow", this.#onPageShow);
     this.#resize?.disconnect();
     this.#disconnectPresenter();
   }
@@ -295,6 +305,11 @@ export class MolatPresentation extends EditorElement {
 
   // The audience window is closing or navigating away: it can't answer any more.
   readonly #onPageHide = () => this.#presenter?.post({ type: "slide", id: null, index: 0, isOpen: false });
+
+  // Back from the back/forward cache: presenter windows last heard "not presenting", so tell them where the deck is.
+  readonly #onPageShow = (event: Event) => {
+    if ((event as PageTransitionEvent).persisted) this.#postPosition();
+  };
 
   #connectPresenter(): void {
     this.#disconnectPresenter();
@@ -500,6 +515,15 @@ export class MolatPresentation extends EditorElement {
     if (this.isOpen) this.goTo(index, "api");
     else this.open(index);
   }
+}
+
+export interface MolatPresentation {
+  addEventListener<K extends keyof MolatPresentationEventMap>(type: K, listener: (this: MolatPresentation, event: MolatPresentationEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
+  addEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: MolatPresentation, event: HTMLElementEventMap[K]) => unknown, options?: boolean | AddEventListenerOptions): void;
+  addEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions): void;
+  removeEventListener<K extends keyof MolatPresentationEventMap>(type: K, listener: (this: MolatPresentation, event: MolatPresentationEventMap[K]) => unknown, options?: boolean | EventListenerOptions): void;
+  removeEventListener<K extends keyof HTMLElementEventMap>(type: K, listener: (this: MolatPresentation, event: HTMLElementEventMap[K]) => unknown, options?: boolean | EventListenerOptions): void;
+  removeEventListener(type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions): void;
 }
 
 define("molat-presentation", MolatPresentation);

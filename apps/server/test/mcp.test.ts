@@ -274,6 +274,25 @@ describe("MCP slide tools", () => {
     expect(refused.value.error.code).toBe("forbidden");
     expect((await tool(base, "d1", "slides_outline", {}, token("d1", "read", "reader-bot"))).isError).toBe(false);
   });
+
+  it("finds no slide to update in a document nobody has opened, as slides_read says", async () => {
+    const { base } = await start();
+    const read = await tool(base, "fresh", "slides_read", { index: 0 });
+    expect(read.value.error.code).toBe("slide_not_found");
+    const update = await tool(base, "fresh", "slides_update", { index: 0, title: "x", expectedBlocks: {} });
+    expect(update.value.error.code).toBe("slide_not_found");
+    expect((await tool(base, "fresh", "read_document", {})).value.blocks).toEqual([]);
+  });
+
+  it("gives notesType the same limits in each slide tool's schema as the tools check", async () => {
+    const { base } = await start();
+    const list = await rpc(base, "d1", "tools/list");
+    const slideTools = list.json.result.tools.filter((listed: { name: string }) => listed.name.startsWith("slides_"));
+    expect(slideTools).toHaveLength(3);
+    for (const listed of slideTools) expect(listed.inputSchema.properties.notesType).toMatchObject({ type: "string", minLength: 1, maxLength: 100 });
+    const tooLong = await tool(base, "d1", "slides_outline", { notesType: "n".repeat(101) });
+    expect(tooLong.value.error.code).toBe("invalid_request");
+  });
 });
 
 describe("MCP tools", () => {

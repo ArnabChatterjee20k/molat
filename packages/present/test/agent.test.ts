@@ -1,7 +1,7 @@
 import { createSchema, createState, runAgentEdit, undo, type Actor, type Block, type Doc, type EditorState, type Result } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { planSlideUpdate, readSlide, slidesOutline, withSpeakerNotes } from "../src/index.ts";
+import { maxSlideIds, planSlideUpdate, readSlide, slidesOutline, withSpeakerNotes } from "../src/index.ts";
 
 const agent: Actor = { kind: "agent", id: "deck-bot" };
 const schema = createSchema(withSpeakerNotes());
@@ -63,6 +63,24 @@ describe("slidesOutline", () => {
     for (const bad of [{ from: -1 }, { limit: 0 }, { limit: 501 }, { headingLevel: 7 }, { splitOnRule: "yes" }, { notesType: "" }, [] as unknown as object]) {
       expect(errorCode(slidesOutline(doc, bad as Record<string, unknown>)), JSON.stringify(bad)).toBe("invalid_request");
     }
+  });
+
+  it("ends a page before its block ids pass the limit, and cuts a slide with more", () => {
+    const slide = (name: string, size: number) => [h(name, 1), ...Array.from({ length: size - 1 }, (_, i) => p(`${name}${i}`))];
+    const { doc } = stateOf(...slide("a", 300), ...slide("b", 300), ...slide("c", maxSlideIds + 100));
+    const first = value(slidesOutline(doc));
+    expect(first.slides.map((entry) => entry.id)).toEqual(["a"]);
+    expect(first.next).toBe(1);
+    expect(first.slides[0]!.idsTruncated).toBeUndefined();
+    const second = value(slidesOutline(doc, { from: 1 }));
+    expect(second.slides.map((entry) => entry.id)).toEqual(["b"]);
+    const last = value(slidesOutline(doc, { from: 2 }));
+    expect(last.next).toBeUndefined();
+    const [big] = last.slides;
+    expect(big).toMatchObject({ id: "c", idsTruncated: true });
+    expect(big!.blockIds).toHaveLength(maxSlideIds);
+    // The body lists the same blocks as blockIds after the title, and nothing past the cut.
+    expect(big!.bodyBlockIds).toEqual(big!.blockIds.slice(1));
   });
 
   it("outlines a notes-only document as one slide", () => {
@@ -185,6 +203,15 @@ describe("planSlideUpdate", () => {
     expect(before.doc.blocks[0]).toMatchObject({ content: [{ text: "a" }] });
   });
 
+  it("refuses to clear the body of an untitled slide, which would merge it into the slide before", () => {
+    const before = stateOf(h("a", 1), p("a1"), hr("r"), p("b1"));
+    const { expectedBlocks } = value(readSlide(before.doc, { index: 1 }));
+    expect(errorCode(planSlideUpdate(before.doc, { index: 1, body: [], expectedBlocks }))).toBe("invalid_request");
+    // With a title the slide stays.
+    const titled = update(before, 1, { title: "Second", body: [] });
+    expect(value(slidesOutline(titled.doc)).slides.map((slide) => slide.title)).toEqual(["a", "Second"]);
+  });
+
   it("refuses a request that changes nothing, a bad title or body, and a missing slide", () => {
     const { doc } = stateOf(h("a", 1), p("a1"));
     expect(errorCode(planSlideUpdate(doc, { index: 0, expectedBlocks: {} }))).toBe("invalid_request");
@@ -193,6 +220,50 @@ describe("planSlideUpdate", () => {
     expect(errorCode(planSlideUpdate(doc, { index: 0, body: "text" }))).toBe("invalid_request");
     expect(errorCode(planSlideUpdate(doc, { index: 0, body: [5] }))).toBe("invalid_request");
     expect(errorCode(planSlideUpdate(doc, { index: 3, title: "x" }))).toBe("slide_not_found");
+  });
+});
+
+describe("large slides", () => {
+  /** A slide whose body is one list of `items` items, each an item and its paragraph: 1 + 2 × items blocks. */
+  const bigSlide = (items: number) => stateOf(h("a", 1, "Big"), { id: "l", type: "bullet_list", children: Array.from({ length: items }, (_, i) => ({ id: `i${i}`, type: "list_item", children: [p(`ip${i}`)] })) }, h("b", 1));
+
+  it("updates the title of a slide holding more than 1,000 blocks", () => {
+    const before = bigSlide(600);
+    const read = value(readSlide(before.doc, { index: 0 }));
+    expect(Object.keys(read.expectedBlocks)).toHaveLength(1000);
+    expect(read.expectedBlocks.a).toBeDefined();
+    const after = update(before, 0, { title: "Renamed" });
+    expect(value(slidesOutline(after.doc)).slides.map((slide) => slide.title)).toEqual(["Renamed", "b"]);
+    expect(value(undo(after, agent)).state.doc).toEqual(before.doc);
+  });
+
+  it("refuses to replace a body too large for one update with field body", () => {
+    const before = bigSlide(600);
+    const read = value(readSlide(before.doc, { index: 0 }));
+    const refused = planSlideUpdate(before.doc, { index: 0, body: [{ type: "paragraph", content: [] }], expectedBlocks: read.expectedBlocks });
+    expect(refused.ok ? null : refused.error).toMatchObject({ code: "too_large", details: { field: "body" } });
+  });
+
+  it("replaces the largest body one update holds, and refuses one block more", () => {
+    const slideOf = (count: number) => stateOf(h("a", 1), ...Array.from({ length: count }, (_, i) => p(`p${i}`)), h("b", 1));
+    // $root, the title and 998 body blocks fill the 1,000 hashes an edit may give.
+    const after = update(slideOf(998), 0, { body: [{ type: "paragraph", content: [{ text: "one" }] }] });
+    expect(after.doc.blocks.map((block) => block.type)).toEqual(["heading", "paragraph", "heading"]);
+    const over = slideOf(999);
+    const read = value(readSlide(over.doc, { index: 0 }));
+    const refused = planSlideUpdate(over.doc, { index: 0, body: [], expectedBlocks: read.expectedBlocks });
+    expect(refused.ok ? null : refused.error).toMatchObject({ code: "too_large", details: { field: "body" } });
+  });
+
+  it("refuses a body whose old and new blocks pass the op limit with field body", () => {
+    const before = stateOf(h("a", 1), ...Array.from({ length: 500 }, (_, i) => p(`p${i}`)));
+    const read = value(readSlide(before.doc, { index: 0 }));
+    const body = Array.from({ length: 501 }, () => ({ type: "paragraph", content: [] }));
+    const refused = planSlideUpdate(before.doc, { index: 0, body, expectedBlocks: read.expectedBlocks });
+    expect(refused.ok ? null : refused.error).toMatchObject({ code: "too_large", details: { field: "body" } });
+    // 500 old and 500 new fit.
+    const fits = update(before, 0, { body: body.slice(1) });
+    expect(fits.doc.blocks).toHaveLength(501);
   });
 });
 
@@ -223,6 +294,9 @@ describe("worst-case input", () => {
     const { ms, result } = timed(() => value(readSlide({ blocks }, { index: 0 })));
     expect(result.isTruncated).toBe(true);
     expect(result.body.length + 1).toBe(500);
+    expect(result.slide.blockIds).toHaveLength(maxSlideIds);
+    expect(result.slide.idsTruncated).toBe(true);
+    expect(Object.keys(result.expectedBlocks)).toHaveLength(1000);
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 

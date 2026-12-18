@@ -5,6 +5,7 @@ import type { SvelteHTMLElements } from "svelte/elements";
 import type { Doc, EditorController } from "@molat/engine";
 
 type EditorProps = SvelteHTMLElements["molat-editor"];
+type PresentationProps = SvelteHTMLElements["molat-presentation"];
 declare const controller: EditorController;
 declare const doc: Doc;
 
@@ -31,3 +32,17 @@ export const wrongErrorDetail: EditorProps = {
   // @ts-expect-error molat-error's detail is { code, message }
   "onmolat-error": (event) => event.detail.nope,
 };
+
+export const acceptedPresentation: PresentationProps = {
+  controller,
+  "heading-level": 2,
+  "presenter-channel": "talk",
+  onslidechange: (event) => event.detail.slide.id,
+  onpresentationclose: (event) => event.type,
+};
+export const wrongSlideDetail: PresentationProps = {
+  // @ts-expect-error slidechange's detail is { index, slide, via }
+  onslidechange: (event) => event.detail.nope,
+};
+// @ts-expect-error a presentation's controller is an EditorController, not a string
+export const wrongPresentationController: PresentationProps = { controller: "nope" };

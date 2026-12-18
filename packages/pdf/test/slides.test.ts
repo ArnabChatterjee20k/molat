@@ -89,9 +89,36 @@ describe("exportSlidesPdf", () => {
     expect(cut.pageTexts[0]).not.toContain("Line number 199 ");
   });
 
-  it("refuses bad sizes and options with RangeError", async () => {
-    await expect(exportSlidesPdf(deck(), { fontSize: 2 })).rejects.toBeInstanceOf(RangeError);
+  it("reads a fontSize or headingLevel out of range as the default, as it does a missing one", async () => {
+    const plain = await readPdf(await exportSlidesPdf(deck()));
+    for (const options of [{ fontSize: 2 }, { fontSize: 100 }, { fontSize: Number.NaN }, { headingLevel: 9 }, { headingLevel: 1.5 }]) {
+      const read = await readPdf(await exportSlidesPdf(deck(), options));
+      expect(read.pageCount, JSON.stringify(options)).toBe(3);
+      expect(read.pageTexts, JSON.stringify(options)).toEqual(plain.pageTexts);
+    }
+  });
+
+  it("refuses margins that leave no room with RangeError", async () => {
     await expect(exportSlidesPdf(deck(), { margins: 400 })).rejects.toBeInstanceOf(RangeError);
+  });
+
+  it("adds a notes page after each slide with speaker notes when asked", async () => {
+    const read = await readPdf(await exportSlidesPdf(deck(), { notesPages: true, footer: "{page}/{pages}" }));
+    // Welcome, its notes, Plan, the untitled slide.
+    expect(read.pageCount).toBe(4);
+    expect(read.pageTexts[0]).toContain("Opening line");
+    expect(read.pageTexts[0]).not.toContain("Secret speaker words");
+    expect(read.pageTexts[1]).toContain("Secret speaker words");
+    expect(read.pageTexts[1]).toContain("2/4");
+    expect(read.pageTexts[2]).toContain("Plan");
+    expect(read.outline.map((item) => [item.title, item.page])).toEqual([
+      ["Welcome", 1],
+      ["Plan", 3],
+    ]);
+    // Notes of another type, and no notes pages unless asked.
+    const custom = doc(h(1, text("Only")), { id: "c", type: "aside", children: [p(text("Aside words"))] });
+    expect((await readPdf(await exportSlidesPdf(custom, { notesType: "aside", notesPages: true }))).pageTexts[1]).toContain("Aside words");
+    expect((await readPdf(await exportSlidesPdf(custom, { notesType: "aside" }))).pageCount).toBe(1);
   });
 });
 
