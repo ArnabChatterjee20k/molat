@@ -9,6 +9,7 @@ import type { MolatCommentPanel } from "../comment-panel.ts";
 import type { MolatCommentPopover } from "../comment-popover.ts";
 import type { MolatEditor, MolatEditorEventMap } from "../editor.ts";
 import type { MolatLinkPopover } from "../link-popover.ts";
+import type { MolatPresentation, MolatPresentationEventMap } from "../presentation.ts";
 import type { MolatSlashMenu } from "../slash-menu.ts";
 import type { MolatTableMenu } from "../table-menu.ts";
 import type { MolatToolbar } from "../toolbar.ts";
@@ -59,6 +60,22 @@ export interface SlashMenuProps extends ChromeProps {
   documentId?: string | null;
 }
 
+/** The presentation: its editor, and the attributes that split and show the deck. */
+export interface PresentationProps extends ChromeProps {
+  /** Headings at this level or above start a slide: 1 to 6, default 1. */
+  "heading-level"?: number | string;
+  /** The top-level block type that holds speaker notes. Default "notes". */
+  "notes-type"?: string;
+  /** "light" (the default) or "dark". */
+  theme?: string;
+  /** A `<molat-presenter>` with the same `channel`, in another window of the same origin, follows and drives the deck. */
+  "presenter-channel"?: string;
+  /** The URL names the slide on screen (`#slide=<slide id>`). */
+  "deep-link"?: boolean;
+  /** Opening it also enters full screen. */
+  fullscreen?: boolean;
+}
+
 /** Each tag with its element class, properties and events. */
 export interface MolatElements {
   "molat-editor": { element: MolatEditor; props: MolatEditorProps; events: MolatEditorEventMap };
@@ -69,6 +86,7 @@ export interface MolatElements {
   "molat-comment-panel": { element: MolatCommentPanel; props: CommentsProps; events: {} };
   "molat-slash-menu": { element: MolatSlashMenu; props: SlashMenuProps; events: {} };
   "molat-table-menu": { element: MolatTableMenu; props: ChromeProps; events: {} };
+  "molat-presentation": { element: MolatPresentation; props: PresentationProps; events: MolatPresentationEventMap };
 }
 
 /** Event props as React 19 and Svelte 5 spell them on custom elements: `on` + the event name. */

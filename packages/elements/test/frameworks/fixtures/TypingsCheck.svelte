@@ -11,3 +11,4 @@
 <molat-editor {doc} value="" onmolat-error={(event) => event.detail.code}></molat-editor>
 <molat-toolbar {controller} link-popover="links"></molat-toolbar>
 <molat-slash-menu {controller} surface="notes"></molat-slash-menu>
+<molat-presentation {controller} heading-level={2} presenter-channel="talk" onslidechange={(event) => event.detail.slide.id} onpresentationclose={(event) => event.type}></molat-presentation>

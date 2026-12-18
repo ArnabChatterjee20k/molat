@@ -11,6 +11,7 @@ defineProps<{ controller: EditorController; doc: Doc }>();
   <molat-editor @molat-doc-change="(event) => event.detail.doc.blocks" class="doc" />
   <molat-editor :doc.prop="doc" value="" @molat-error="(event) => event.detail.code" />
   <molat-toolbar :controller.prop="controller" link-popover="links" />
+  <molat-presentation :controller.prop="controller" heading-level="2" presenter-channel="talk" @slidechange="(event) => event.detail.slide.id" @presentationclose="(event) => event.type" />
   <!-- @vue-expect-error a controller is an EditorController, not a string -->
   <molat-editor controller="nope" />
   <!-- @vue-expect-error molat-change carries an EditorChange, which has no `nope` -->
@@ -19,4 +20,6 @@ defineProps<{ controller: EditorController; doc: Doc }>();
   <molat-editor doc="nope" />
   <!-- @vue-expect-error molat-error carries { code, message } -->
   <molat-editor @molat-error="(event) => event.detail.nope" />
+  <!-- @vue-expect-error slidechange carries { index, slide, via } -->
+  <molat-presentation @slidechange="(event) => event.detail.nope" />
 </template>
