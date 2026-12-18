@@ -132,6 +132,10 @@ describe("lists and quotes: key behaviour", () => {
     ["a paragraph before a list takes the first item's text, and its sub-list takes the item's place", "<p>a|</p><ul><li><p>b</p><ul><li><p>c</p></li></ul></li></ul>", "<p>a|b</p><ul><li><p>c</p></li></ul>"],
     ["text in a quote in an item takes the next item's text, and its sub-list follows", "<ul><li><bq><p>a|</p></bq></li><li><p>b</p><ul><li><p>c</p></li></ul></li></ul>", "<ul><li><bq><p>a|b</p></bq><ul><li><p>c</p></li></ul></li></ul>"],
     ["a paragraph takes text from a quote that starts an item, and the item's sub-list takes its place", "<p>a|</p><ul><li><bq><p>b</p></bq><ul><li><p>c</p></li></ul></li></ul>", "<p>a|b</p><ul><li><p>c</p></li></ul>"],
+    // Into the list right after (#653): the first item's sub-list keeps its depth, as within one list.
+    ["the first item of the next list: its sub-list follows the joined text", "<ul><li><p>a</p></li><li><p>b|</p></li></ul><ol><li><p>c</p><ul><li><p>x</p></li></ul></li></ol>", "<ul><li><p>a</p></li><li><p>b|c</p><ul><li><p>x</p></li></ul></li></ul>"],
+    ["the first item of the next list, joined into a nested item: its sub-items follow at their own level", "<ul><li><p>a</p><ul><li><p>b|</p></li></ul></li></ul><ol><li><p>c</p><ul><li><p>x</p></li></ul></li></ol>", "<ul><li><p>a</p><ul><li><p>b|c</p></li><li><p>x</p></li></ul></li></ul>"],
+    ["the first item of the next list leaves the rest of that list", "<ul><li><p>b|</p></li></ul><ul><li><p>c</p><ul><li><p>x</p></li></ul></li><li><p>d</p></li></ul>", "<ul><li><p>b|c</p><ul><li><p>x</p></li></ul></li></ul><ul><li><p>d</p></li></ul>"],
     ["the end of the document does nothing", "<ul><li><p>a|</p></li></ul>", null],
     ["a paragraph before a list takes the first item's text", "<p>a|</p><ul><li><p>b</p></li><li><p>c</p></li></ul>", "<p>a|b</p><ul><li><p>c</p></li></ul>"],
 

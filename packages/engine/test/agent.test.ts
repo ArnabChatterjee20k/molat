@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { agentLimits, blockHash, createEditor, createState, findBlock, findSuggestions, planAgentEdit, readDoc, runAgentEdit, runCommand, searchDoc, topLevelHash, undo } from "../src/index.ts";
-import type { Block, Doc, EditorState, Inline, Mark, MolatError, Result } from "../src/index.ts";
+import type { Block, BlockSuggestion, Doc, EditorState, Inline, Mark, MolatError, Result } from "../src/index.ts";
 
 const agent = { kind: "agent", id: "writer", model: "test-model", runId: "run-1" } as const;
 
@@ -105,6 +105,25 @@ describe("readDoc", () => {
     const read = valueOf(readDoc(sampleDoc(), { blockIds: ["p2", "gone", "constructor", "__proto__"] }));
     expect(read.blocks.map((block) => block.id)).toEqual(["p2"]);
     expect(read.missing).toEqual(["gone", "constructor", "__proto__"]);
+  });
+
+  it("shows each block's pending block suggestion, so an agent sees a suggested join, split, type change or new block (#562)", () => {
+    const author = { kind: "user", id: "u1" } as const;
+    const join: BlockSuggestion = { kind: "join", suggestion: "s1", author };
+    const split: BlockSuggestion = { kind: "split", suggestion: "s2", author, from: "p1" };
+    const set: BlockSuggestion = { kind: "set", suggestion: "s3", author, previous: { blockType: "heading", attrs: { level: 2 } } };
+    const doc: Doc = {
+      blocks: [
+        { id: "p1", type: "paragraph", content: [{ text: "a" }] },
+        { id: "p2", type: "paragraph", content: [{ text: "b" }], suggestion: join },
+        { id: "p3", type: "paragraph", content: [{ text: "c" }], suggestion: split },
+        { id: "p4", type: "paragraph", content: [{ text: "d" }], suggestion: set },
+      ],
+    };
+    const read = valueOf(readDoc(doc));
+    expect(read.blocks.map((block) => block.suggestion)).toEqual([undefined, join, split, set]);
+    expect(read.blocks[0]).not.toHaveProperty("suggestion");
+    expect(valueOf(readDoc(doc, { blockIds: ["p3"] })).blocks[0]!.suggestion).toEqual(split);
   });
 
   it("refuses malformed reads with invalid_request, too_large or block_not_found", () => {

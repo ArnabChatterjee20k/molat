@@ -389,6 +389,8 @@ describe("accepting and rejecting from the keyboard", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(controller.runs.at(-1)).toEqual({ command: "acceptSuggestion", args: { suggestion: "s1" } });
     expect(textOf(controller, "p1")).toBe("Hello planet!");
+    // The caret stays where the click put it ("pl|anet", offset 13 before "world" went), not where it was before the click (#649).
+    expect(controller.selection).toEqual(caret("p1", 8));
   });
 
   test("with the caret in no suggestion, the keys do nothing: no split, no deletion, nothing run", async () => {

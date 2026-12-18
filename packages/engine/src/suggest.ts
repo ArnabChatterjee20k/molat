@@ -10,6 +10,9 @@
 //                     (one that sets or clears `suggestion` itself is refused)
 //   insert_block   -> the block, with an "insert" block suggestion
 //   remove_block, move_block -> refused: `suggestion_unsupported`
+//   add_mark, remove_mark -> formatting stays a direct edit (bold is applied, not suggested, until
+//                     format suggestions come with #352); of the review marks themselves it is
+//                     refused, since only suggestion mode and the review commands write those
 // Everything in the actor's own pending inserted block is new, so edits inside it stay direct; so is
 // undoing an own pending split by joining it back. All block suggestions of one transaction share one id.
 //
@@ -40,6 +43,46 @@ export const directCommands: ReadonlySet<string> = new Set(["undo", "redo", "acc
 /** A suggestion mode for one transaction by `actor`, carrying on from the typing run of the previous one. */
 export function createSuggestionMode(actor: Actor, run: SuggestionRun | null): SuggestionMode {
   return { actor, run, removedCount: 0, rewrite: rewriteOperation };
+}
+
+/** Whether an inline (as given, unchecked) is inserted text of one of `ids`, with no review mark of any other suggestion. */
+function isInsertedBy(inline: unknown, ids: ReadonlySet<string>): boolean {
+  if (!isPlainObject(inline) || !Array.isArray(inline.marks)) return false;
+  const reviewIds = inline.marks.map((mark: unknown) => (isPlainObject(mark) && (mark.type === INSERTION_MARK || mark.type === DELETION_MARK) ? (isPlainObject(mark.attrs) ? mark.attrs.suggestion : undefined) : null));
+  const isInserted = inline.marks.some((mark: unknown) => isPlainObject(mark) && mark.type === INSERTION_MARK);
+  return isInserted && reviewIds.every((id: unknown) => id === null || (typeof id === "string" && ids.has(id)));
+}
+
+/**
+ * While suggesting, the ops run before accepting or rejecting suggestions (`ids`) stay direct, like
+ * the command, so they may only swap the suggested new text it resolves: remove text inserted by one
+ * of `ids`, or insert text marked as inserted by one of them (such as another wording, picked in the
+ * suggestion card). Anything else would be a direct edit made in suggestion mode.
+ */
+export function checkReviewedTextEdit(d: Draft, op: Operation, ids: ReadonlySet<string>): Result {
+  const value: unknown = op;
+  const refused = fail(
+    "suggestion_unsupported",
+    "In suggestion mode, the ops run before accepting or rejecting a suggestion may only change the suggested new text it resolves.",
+    "Apply other edits on their own, so they become suggestions, or turn suggestion mode off.",
+    { op: isPlainObject(value) && typeof value.type === "string" ? value.type.slice(0, 64) : null },
+  );
+  if (!isPlainObject(value)) return refused;
+  if (value.type === "insert_inline") return Array.isArray(value.inlines) && value.inlines.length > 0 && value.inlines.every((inline: unknown) => isInsertedBy(inline, ids)) ? ok() : refused;
+  if (value.type !== "remove_inline") return refused;
+  const content = typeof value.blockId === "string" ? blockOf(d.run.view, value.blockId)?.content : undefined;
+  const { offset, length } = value;
+  if (!content || typeof offset !== "number" || typeof length !== "number" || !Number.isInteger(offset) || !Number.isInteger(length) || length <= 0) return refused;
+  let pos = 0;
+  for (const inline of content) {
+    const start = pos;
+    pos += inlineLength(inline);
+    if (pos <= offset) continue;
+    if (start >= offset + length) break;
+    if (!isInsertedBy(inline, ids)) return refused;
+  }
+  // A range past the end is reported by the apply.
+  return ok();
 }
 
 /** The error for an edit that suggestion mode can't turn into a suggestion yet. */
@@ -78,6 +121,22 @@ function newSuggestionId(): string {
   return "s" + createBlockId();
 }
 
+/**
+ * Starts one deletion of a range across blocks: every removal until `endRangeDeletion` is marked
+ * under one id, the one this transaction's block suggestions share, so the range, its join and the
+ * text typed in its place are one suggestion. Returns that id.
+ */
+export function startRangeDeletion(mode: SuggestionMode): string {
+  mode.blockSuggestion ??= newSuggestionId();
+  mode.rangeDeletion = mode.blockSuggestion;
+  return mode.rangeDeletion;
+}
+
+/** Ends the range deletion `startRangeDeletion` began: later removals get ids of their own again. */
+export function endRangeDeletion(mode: SuggestionMode): void {
+  delete mode.rangeDeletion;
+}
+
 /** Applies an op as it is. */
 function plain(d: Draft, op: Operation): Result {
   const result = addOperation(d, op);
@@ -96,10 +155,16 @@ function rewriteOperation(d: Draft, op: Operation): Result {
       return op.type === "insert_inline" ? suggestInsertion(d, mode, op) : suggestRemoval(d, mode, op);
     }
     case "add_mark":
-    case "remove_mark":
+    case "remove_mark": {
+      // A raw review mark would add or drop a suggestion, or claim another author, without accept or reject.
+      const markType: unknown = op.type === "add_mark" ? (isPlainObject(op.mark) ? op.mark.type : undefined) : op.markType;
+      if (markType === INSERTION_MARK || markType === DELETION_MARK) {
+        return fail("suggestion_unsupported", `An edit can't ${op.type === "add_mark" ? "add" : "remove"} a ${markType} mark in suggestion mode.`, "Accept or reject suggestions with acceptSuggestion or rejectSuggestion; typing and deleting make the marks.", { markType });
+      }
       // Formatting stays a direct edit; it ends a run of typing.
       mode.run = null;
       return plain(d, op);
+    }
     case "split_block":
       mode.run = null;
       return suggestSplit(d, mode, op);
@@ -372,19 +437,26 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
 /** Most separate stretches (own insertions, struck text, plain text) one removal handles: each is its own edit. */
 export const MAX_REMOVAL_PIECES = 1000;
 
+/**
+ * Most inline visits one removal may cost: each stretch it marks or removes is an edit that rewrites
+ * the whole block, so a long block allows fewer stretches.
+ */
+export const MAX_REMOVAL_WORK = 500_000;
+
 function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "remove_inline" }>): Result {
   const target = typeof op.blockId === "string" ? blockOf(d.run.view, op.blockId) : undefined;
   const content = target?.content;
   mode.removedCount = 0;
   if (!content || !Number.isInteger(op.offset) || !Number.isInteger(op.length) || op.offset < 0 || op.length <= 0 || op.offset + op.length > contentLength(content)) return plain(d, op);
   const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor, (type) => d.state.schema.atoms.has(type), ownInsertedAround(d.run.view, op.blockId, mode.actor) !== undefined);
-  if (pieces.length > MAX_REMOVAL_PIECES) {
-    return fail("suggestion_unsupported", `The range holds more than ${MAX_REMOVAL_PIECES} separate stretches of suggested and plain text, too many to suggest removing at once.`, "Delete a smaller range, or resolve some suggestions first.", { pieces: pieces.length });
+  const edits = pieces.filter((piece) => piece.kind !== "skip").length;
+  if (pieces.length > MAX_REMOVAL_PIECES || edits * content.length > MAX_REMOVAL_WORK) {
+    return fail("suggestion_unsupported", "The range holds too many separate stretches of suggested and plain text for a block this long to suggest removing at once.", "Delete a smaller range, or resolve some suggestions first.", { pieces: pieces.length, inlines: content.length });
   }
   let deletion: string | undefined;
   for (const piece of pieces) {
     if (piece.kind !== "mark") continue;
-    if (deletion === undefined) deletion = newSuggestionId();
+    if (deletion === undefined) deletion = mode.rangeDeletion ?? newSuggestionId();
     const marked = plain(d, { type: "add_mark", blockId: op.blockId, from: piece.from, to: piece.to, mark: { type: DELETION_MARK, attrs: { suggestion: deletion, author: authorOf(mode.actor) } } });
     if (!marked.ok) return marked;
   }
