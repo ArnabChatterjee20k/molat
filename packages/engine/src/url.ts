@@ -72,7 +72,8 @@ export function isSafeSrc(src: string): boolean {
 }
 
 /**
- * Numeric and the named character references that can spell a scheme or a separator, decoded the way
+ * Numeric and the named character references for ASCII punctuation (every one that can appear in a
+ * URL: scheme and path separators, `@`, `?`, `#`, brackets, and so on), decoded the way
  * a browser does in an attribute: any letter case, any number of digits (so leading zeros cannot hide
  * one), and zero, surrogate or out-of-range code points as U+FFFD. `;` is optional for numeric
  * references and for `amp`, the only one of these names on HTML's legacy list; every other name needs
@@ -80,7 +81,7 @@ export function isSafeSrc(src: string): boolean {
  */
 export function decodeCharacterReferences(text: string): string {
   if (!text.includes("&")) return text;
-  return text.replace(/&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|(colon|sol|bsol|tab|newline|plus|period|num|quest|percnt);|(amp);?)/gi, (whole, hex?: string, decimal?: string, named?: string, legacy?: string) => {
+  return text.replace(referencePattern, (whole, hex?: string, decimal?: string, named?: string, legacy?: string) => {
     const name = named ?? legacy;
     if (name) return namedReferences.get(name.toLowerCase()) ?? whole;
     const code = codePointOf(hex ?? decimal!, hex ? 16 : 10);
@@ -97,4 +98,11 @@ function codePointOf(digits: string, radix: 16 | 10): number {
 const namedReferences = new Map([
   ["colon", ":"], ["sol", "/"], ["bsol", "\\"], ["tab", "\t"], ["newline", "\n"], ["amp", "&"],
   ["plus", "+"], ["period", "."], ["num", "#"], ["quest", "?"], ["percnt", "%"],
+  ["commat", "@"], ["excl", "!"], ["quot", '"'], ["dollar", "$"], ["apos", "'"], ["lpar", "("], ["rpar", ")"],
+  ["ast", "*"], ["comma", ","], ["semi", ";"], ["lt", "<"], ["equals", "="], ["gt", ">"],
+  ["lsqb", "["], ["lbrack", "["], ["rsqb", "]"], ["rbrack", "]"], ["hat", "^"], ["lowbar", "_"],
+  ["grave", "`"], ["lcub", "{"], ["lbrace", "{"], ["rcub", "}"], ["rbrace", "}"], ["verbar", "|"], ["vert", "|"],
 ]);
+
+// Every name above needs its `;`, except `amp`, which a browser also reads without one.
+const referencePattern = new RegExp(`&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|(${[...namedReferences.keys()].filter((name) => name !== "amp").join("|")});|(amp);?)`, "gi");

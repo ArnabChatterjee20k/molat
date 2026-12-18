@@ -478,8 +478,20 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
     return { blockId: targetId, offset: joinOffset };
   }
   const joinOffset = mergeText(d, sourceId, targetId);
+  moveSubListsIntoTargetItem(d, parentId, targetId);
   removeEmptyAncestors(d, parentId);
   return { blockId: targetId, offset: joinOffset };
+}
+
+/** After a join, a list item left with only a sub-list gives it to the item the text joined into, so no item is left without text. */
+function moveSubListsIntoTargetItem(d: Draft, emptiedParentId: BlockId | null, targetId: BlockId): void {
+  const targetItemId = parentOf(d, targetId);
+  if (emptiedParentId === null || targetItemId === null || targetItemId === emptiedParentId) return;
+  if (!isItem(d, emptiedParentId) || !isItem(d, targetItemId)) return;
+  const remaining = block(d, emptiedParentId).children!;
+  if (remaining.length === 0 || !specOf(d, remaining[0]!.type)?.list) return;
+  let index = block(d, targetItemId).children!.length;
+  for (const child of remaining.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId: targetItemId, index: index++ });
 }
 
 /** The split suggestions made off each block: `from` -> the split blocks. */
@@ -855,6 +867,13 @@ function textOf(d: Draft, id: BlockId): string {
 
 // List structure.
 
+/** The attrs of the list that takes the items after the first `itemsBefore` of `list`: a numbered list goes on counting where it left off. */
+function tailListAttrs(d: Draft, list: Block, itemsBefore: number): Attrs | undefined {
+  if (!specOf(d, list.type)?.attrs?.start) return list.attrs;
+  const first = typeof list.attrs?.start === "number" ? list.attrs.start : 1;
+  return first + itemsBefore === 1 ? list.attrs : { ...list.attrs, start: first + itemsBefore };
+}
+
 /** Moves an item out of its list: one level up when nested, otherwise out of the list as plain blocks. */
 function liftItem(d: Draft, itemId: BlockId): void {
   const listId = parentOf(d, itemId)!;
@@ -867,7 +886,8 @@ function liftItem(d: Draft, itemId: BlockId): void {
   if (index < items.length - 1) {
     const tailId = newBlockId(d);
     const listPlace = placeOf(view(d), listId)!;
-    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
+    const tailAttrs = tailListAttrs(d, list, index);
+    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(tailAttrs ? { attrs: tailAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     items.slice(index + 1).forEach((item, i) => step(d, { type: "move_block", blockId: item.id, parentId: tailId, index: i }));
   }
   const children = block(d, itemId).children!.map((child) => child.id);
@@ -1101,6 +1121,17 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
+  }
+  if (exitsEmptyItem && text.length === 0 && place.parentId !== null) {
+    // Enter in the empty last block of a quote leaves it, as in an empty list item.
+    const parent = block(d, place.parentId);
+    const parentPlace = placeOf(view(d), parent.id)!;
+    if (parent.children![parent.children!.length - 1]!.id === target.id && wrapperTypes(d).includes(parent.type) && canHold(d, parentPlace.parentId, target.type)) {
+      step(d, { type: "move_block", blockId: target.id, parentId: parentPlace.parentId, index: parentPlace.index + 1 });
+      removeEmptyAncestors(d, parent.id);
+      setCaret(d, { blockId: target.id, offset: 0 });
+      return;
+    }
   }
   if (offset === 0 && text.length > 0) {
     // Enter at the start keeps the block (and its id) and opens an empty one above it.
