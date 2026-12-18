@@ -8,7 +8,7 @@ import type { Table } from "../table.ts";
 import { inkOn } from "../theme.ts";
 import { AXIS_SIZE, bandLabels } from "./axes.ts";
 import { groupedTable, omittedNote } from "./bars.ts";
-import { addHoverMark, type ChartContext, type ChartPlan, emptyPlot, type LegendItem } from "./frame.ts";
+import { addHoverMarks, type ChartContext, type HoverMark, type ChartPlan, emptyPlot, type LegendItem } from "./frame.ts";
 
 const MAX_SIDE = 50;
 
@@ -53,6 +53,7 @@ export function heatmapPlan(table: Table, spec: ChartSpec, context: ChartContext
       const cellHeight = plot.height / data.series.length;
       const cells: string[] = [];
       const labels: string[] = [];
+      const hoverMarks: HoverMark[] = [];
       const xLabels = data.categories.map((category) => context.formatX(category.value, data.xKind));
       data.series.forEach((series, row) => {
         series.values.forEach((value, column) => {
@@ -63,7 +64,7 @@ export function heatmapPlan(table: Table, spec: ChartSpec, context: ChartContext
           cells.push(
             el("rect", { x: x + 1, y: y + 1, width: Math.max(0.5, cellWidth - 2), height: Math.max(0.5, cellHeight - 2), rx: 2, fill }, tooltip(`${xLabels[column]}, ${series.name}: ${context.formatValue(value, data.valueKind)}`)),
           );
-          addHoverMark(context, { x: x + 1, y: y + 1, width: Math.max(0.5, cellWidth - 2), height: Math.max(0.5, cellHeight - 2), heading: `${xLabels[column]}, ${series.name}`, lines: [{ text: context.formatValue(value, data.valueKind), color: fill }] });
+          hoverMarks.push({ x: x + 1, y: y + 1, width: Math.max(0.5, cellWidth - 2), height: Math.max(0.5, cellHeight - 2), heading: `${xLabels[column]}, ${series.name}`, lines: [{ text: context.formatValue(value, data.valueKind), color: fill }] });
           if (spec.labels === true) {
             const text = context.formatValue(value, data.valueKind, { compact: true });
             if (textWidth(text, AXIS_SIZE) + 6 <= cellWidth && cellHeight >= AXIS_SIZE + 4) {
@@ -72,6 +73,7 @@ export function heatmapPlan(table: Table, spec: ChartSpec, context: ChartContext
           }
         });
       });
+      addHoverMarks(context, hoverMarks);
       const rowText = rowLabels.map((label, row) =>
         cellHeight >= AXIS_SIZE || row % Math.ceil(AXIS_SIZE / cellHeight) === 0
           ? textEl(fitText(label, labelRoom, AXIS_SIZE), { x: plot.x - 8, y: plot.y + (row + 0.5) * cellHeight + 4, "text-anchor": "end", "font-size": AXIS_SIZE, fill: theme.textSecondary })

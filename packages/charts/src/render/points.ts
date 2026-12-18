@@ -10,7 +10,7 @@ import type { ChartSpec } from "../spec.ts";
 import { el, isolate } from "../svg.ts";
 import type { Table } from "../table.ts";
 import { axisTitles, dot, horizontalGrid, scaleFor, valueTicks, verticalGrid } from "./axes.ts";
-import { addHoverMark, type Box, type ChartContext, type ChartPlan, emptyPlot, type HoverMark, type LegendItem, MAX_HOVER_ITEMS, MAX_TABLE_ROWS } from "./frame.ts";
+import { addHoverMarks, type Box, type ChartContext, type ChartPlan, emptyPlot, type HoverMark, type LegendItem, MAX_TABLE_ROWS } from "./frame.ts";
 
 const MAX_NAMED_SERIES = 3;
 const DENSE = 2_000;
@@ -102,16 +102,14 @@ export function pointPlan(table: Table, spec: ChartSpec, context: ChartContext, 
           const py = yScale.map(point.y);
           const r = radius(point.size);
           marks.push(dot(px, py, r, color, context, describe(point, series.name)));
-          if (hoverMarks.length < MAX_HOVER_ITEMS) {
-            const lines = [{ text: `${data.x.name}: ${context.formatX(point.x, xKind)}`, color }, { text: `${data.y.name}: ${context.formatValue(point.y, yKind)}`, color }];
-            if (point.size !== undefined && sizeKind) lines.push({ text: `${data.size!.name}: ${context.formatValue(point.size, sizeKind)}`, color });
-            hoverMarks.push({ x: px - r, y: py - r, width: r * 2, height: r * 2, ...(count > 1 ? { heading: series.name } : {}), lines });
-          }
+          const lines = [{ text: `${data.x.name}: ${context.formatX(point.x, xKind)}`, color }, { text: `${data.y.name}: ${context.formatValue(point.y, yKind)}`, color }];
+          if (point.size !== undefined && sizeKind) lines.push({ text: `${data.size!.name}: ${context.formatValue(point.size, sizeKind)}`, color });
+          hoverMarks.push({ x: px - r, y: py - r, width: r * 2, height: r * 2, ...(count > 1 ? { heading: series.name } : {}), lines });
         }
       });
       // Left to right, top to bottom.
       hoverMarks.sort((a, b) => a.x + a.width / 2 - (b.x + b.width / 2) || a.y - b.y);
-      for (const mark of hoverMarks) addHoverMark(context, mark);
+      addHoverMarks(context, hoverMarks);
       parts.push(el("g", {}, ...marks));
       parts.push(axisTitles(plot, box, context, xTitle, yTitle));
       return parts.join("");

@@ -282,6 +282,14 @@ describe("the hover layer", () => {
 });
 
 describe("Edit chart", () => {
+  it("takes no taps while it is hidden, and takes them whenever it is shown", () => {
+    const css = chartElement({ spec, csv }).shadowRoot!.querySelector("style")!.textContent!;
+    expect(css).toMatch(/:host\(\[data-editable\]\) \.edit \{[^}]*opacity: 0; pointer-events: none;/);
+    const shown = css.split("\n").filter((line) => /\.edit[^{]*\{[^}]*opacity: 1/.test(line));
+    expect(shown.length).toBeGreaterThanOrEqual(2);
+    for (const line of shown) expect(line).toContain("pointer-events: auto");
+  });
+
   it("is offered only inside an editor's text box, and asks the editor's panel to open", () => {
     const element = chartElement({ spec, csv });
     element.setAttribute("data-block-id", "c");

@@ -693,7 +693,7 @@ function chartFromKept(doc: Doc, csv: unknown, keptSource: unknown, spec: unknow
       if (live.ok) return live;
     }
     if (typeof csv !== "string") return { ok: false, error: { code: "invalid_request", message: "The chart has no data to check the spec against.", fix: "Pass csv, tableId or source." } };
-    const kept = chartAttrs(csv, spec, source ? true : "auto");
+    const kept = chartAttrs(csv, spec, true);
     return { ok: true, value: source ? { ...kept, source: keptSource as JsonValue } : kept };
   } catch (error) {
     if (error instanceof ChartError) return { ok: false, error: { code: error.code, message: error.message, fix: "Pass a CSV with a header row and a spec that follows the chart spec and names columns of the CSV." } };

@@ -86,6 +86,14 @@ describe("a chart block in Markdown", () => {
     }
   });
 
+  test("a header of only years stays the header in the fence", () => {
+    const d = doc(chart("y", { type: "scatter", x: "2020", y: ["2021"] }, "2020,2021\n1,2\n3,5\n"));
+    const markdown = toMarkdown(d, { ids: true });
+    expect(markdown).toContain("\n2020,2021\n1,2\n3,5\n");
+    expect(markdown).not.toContain("Column 1");
+    expect(read(markdown)).toEqual(d);
+  });
+
   test("a chart inside a quote and next to code is read back as written", () => {
     const d = doc(block("blockquote", [chart("q", { type: "column", x: "Region", y: ["Sales"] }, salesCsv)]), code("x = 1", "chart-ish"));
     expect(read(toMarkdown(d, { ids: true }))).toEqual(d);

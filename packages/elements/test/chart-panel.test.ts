@@ -234,6 +234,47 @@ describe("<molat-chart-panel>", () => {
     expect(applyButton().disabled).toBe(false);
   });
 
+  it("keeps a collaborator's change to the data when only the title is edited, and the other way round", async () => {
+    const { panel, editor } = await setup();
+    await open(panel);
+    expect(editor.run("updateChart", { blockId: "c", csv: "Region,Sales,Costs\nWest,1,1" }).ok).toBe(true);
+    typeInto("title", "Mine");
+    submit();
+    await settle();
+    expect(attrsOf(editor)).toEqual({ spec: { ...spec, title: "Mine" }, csv: "Region,Sales,Costs\nWest,1,1\n" });
+
+    await open(panel);
+    expect(editor.run("updateChart", { blockId: "c", spec: { ...spec, title: "Theirs" } }).ok).toBe(true);
+    typeCsv("Region,Sales,Costs\nEast,2,2");
+    submit();
+    await settle();
+    expect(attrsOf(editor)).toEqual({ spec: { ...spec, title: "Theirs" }, csv: "Region,Sales,Costs\nEast,2,2\n" });
+  });
+
+  it("gives the text box focus back after Apply, Cancel and Escape", async () => {
+    const { panel, editor } = await setup();
+    let focused = 0;
+    editor.focus = () => {
+      focused++;
+    };
+    await open(panel);
+    typeInto("title", "Applied");
+    submit();
+    await settle();
+    expect(focused).toBe(1);
+
+    await open(panel);
+    content().querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click();
+    await settle();
+    expect(focused).toBe(2);
+
+    await open(panel);
+    (document.querySelector("ui-popover") as HTMLElement & { api: { setOpen(open: boolean, options: { reason: string }): boolean } }).api.setOpen(false, { reason: "escape-key" });
+    await settle();
+    expect(panel.isEditing).toBe(false);
+    expect(focused).toBe(3);
+  });
+
   it("opens from Enter on a selected chart, and not on anything else", async () => {
     const { panel, editor, surface } = await setup();
     const enter = () => {
@@ -287,6 +328,22 @@ describe("<molat-chart-panel>", () => {
     run(); // warm-up
     expect(timeFastest(run).ms).toBeLessThan(timeBudgetMs());
     expect(errorLine().hidden).toBe(true);
+  });
+
+  it("redraws a wide table and a long narrow one, each under the live limit, within the time budget", async () => {
+    const { panel } = await setup();
+    await open(panel);
+    // 400 columns: happy-dom reads a select's options again for each one added, so 1,000 measures its DOM, not the panel.
+    const wide = [["Name", ...Array.from({ length: 399 }, (_, i) => `m${i}`)].join(","), ...Array.from({ length: 6 }, (_, r) => [`r${r}`, ...Array.from({ length: 399 }, () => "1")].join(","))].join("\n");
+    const narrow = ["n,v", ...Array.from({ length: 2_500 }, (_, i) => `${i},${(i * 7) % 101}`)].join("\n");
+    for (const text of [wide, narrow]) {
+      expect(text.length).toBeLessThanOrEqual(20_000);
+      typeCsv(text); // warm-up
+      expect(errorLine().hidden).toBe(true);
+      expect(timeFastest(() => typeCsv(text)).ms).toBeLessThan(timeBudgetMs());
+      expect(errorLine().hidden).toBe(true);
+    }
+
   });
 
   it("checks large data after a short pause, with Apply off meanwhile, and refuses data over the cap", async () => {
