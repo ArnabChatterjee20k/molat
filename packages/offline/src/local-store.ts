@@ -37,6 +37,7 @@ interface DocumentRecord extends SyncProgress {
   maxUpdateBytes?: number;
   /** True once sending stopped for good because an update is over the limit; only discarding the copy ends it. */
   isSendingStopped?: boolean;
+  isSendingRefused?: boolean;
 }
 
 interface UpdateRecord extends StoredBytes {
@@ -57,6 +58,8 @@ export interface CopyState {
   /** The last backend limit learned, or null. */
   maxUpdateBytes: number | null;
   isSendingStopped: boolean;
+  /** The backend refused an update with `too-large`: nothing is sent again, whatever the local limit says. */
+  isSendingRefused: boolean;
 }
 
 /** `cleared`: the local copy was deleted (sign-out) while this store had it open; nothing more is written. */
@@ -356,6 +359,7 @@ export class LocalStore {
     return {
       maxUpdateBytes: typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : null,
       isSendingStopped: stored?.isSendingStopped === true,
+      isSendingRefused: stored?.isSendingRefused === true,
     };
   }
 
@@ -365,6 +369,7 @@ export class LocalStore {
       const next: DocumentRecord = { ...record };
       if (change.maxUpdateBytes !== undefined && change.maxUpdateBytes !== null) next.maxUpdateBytes = change.maxUpdateBytes;
       if (change.isSendingStopped !== undefined) next.isSendingStopped = change.isSendingStopped;
+      if (change.isSendingRefused !== undefined) next.isSendingRefused = change.isSendingRefused;
       tx.objectStore(documentsStore).put(next);
     });
   }

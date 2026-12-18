@@ -85,12 +85,13 @@ const firstRetryMs = 1000;
 const maxRetryMs = 30_000;
 
 /** Messages between tabs that share one local copy. Other tabs' messages are untrusted: only these two shapes are read. */
-type CopyMessage = { type: "sending-stopped" } | { type: "discarded" };
+type CopyMessage = { type: "sending-stopped"; isRefused: boolean } | { type: "discarded" };
 
 function readCopyMessage(data: unknown): CopyMessage | null {
   if (typeof data !== "object" || data === null) return null;
   const type = (data as { type?: unknown }).type;
-  if (type === "sending-stopped" || type === "discarded") return { type };
+  if (type === "sending-stopped") return { type, isRefused: (data as { isRefused?: unknown }).isRefused === true };
+  if (type === "discarded") return { type };
   return null;
 }
 
@@ -145,6 +146,8 @@ class LocalCopy implements LocalCopyChannel {
   private unsent: UnsentUpdate[];
   private learnedLimit: number | null;
   private isSendingStopped: boolean;
+  /** The backend refused an update as too large: sending stays stopped even with no update over the local limit queued. */
+  private isSendingRefused: boolean;
   private isDiscarded = false;
   private isClosed = false;
   private isExportAdvised = false;
@@ -155,13 +158,14 @@ class LocalCopy implements LocalCopyChannel {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryCount = 0;
 
-  constructor(channel: UpdateChannel, store: LocalStore, setup: LocalCopySetup, unsent: UnsentUpdate[], state: { maxUpdateBytes: number | null; isSendingStopped: boolean }) {
+  constructor(channel: UpdateChannel, store: LocalStore, setup: LocalCopySetup, unsent: UnsentUpdate[], state: { maxUpdateBytes: number | null; isSendingStopped: boolean; isSendingRefused: boolean }) {
     this.channel = channel;
     this.store = store;
     this.setup = setup;
     this.unsent = unsent;
     this.learnedLimit = state.maxUpdateBytes;
     this.isSendingStopped = state.isSendingStopped;
+    this.isSendingRefused = state.isSendingRefused;
     if (setup.BroadcastClass) {
       try {
         const tabs = new setup.BroadcastClass(`molat-offline-copy/${setup.databaseName}/${setup.documentId}`);
@@ -370,13 +374,14 @@ class LocalCopy implements LocalCopyChannel {
     for (;;) {
       if (this.isClosed) throw new BackendError("offline", "the channel is closed");
       if (this.isDiscarded) throw new BackendError("unavailable", "the local copy was discarded: reload the document");
+      if (this.isSendingRefused) throw this.stoppedError();
       const limit = this.limit();
       const stopIndex = this.unsent.findIndex((update) => update.bytes.byteLength > limit);
       if (stopIndex === 0) {
         await this.stopSending();
         throw this.stoppedError();
       }
-      // Stopped with no update over the limit here: the backend refused one, or another tab stopped.
+      // Stopped with no update over the limit here: another tab stopped.
       if (this.isSendingStopped && stopIndex === -1) throw this.stoppedError();
       const sendable = stopIndex === -1 ? this.unsent.length : stopIndex;
       if (sendable === 0) return;
@@ -406,7 +411,7 @@ class LocalCopy implements LocalCopyChannel {
       await withTimeout(Promise.resolve().then(() => this.channel.send(update)), this.setup.timeoutMs);
     } catch (error) {
       const failure = isBackendError(error) ? error : new BackendError("unavailable", "the channel's send failed", { cause: error });
-      if (failure.kind === "too-large") await this.stopSending();
+      if (failure.kind === "too-large") await this.stopSending(true);
       throw failure;
     }
   }
@@ -449,12 +454,13 @@ class LocalCopy implements LocalCopyChannel {
   }
 
   /** Stops sending for good, keeps that with the copy, and tells the other tabs so none sends the update. */
-  private async stopSending(): Promise<void> {
-    if (this.isSendingStopped) return;
+  private async stopSending(isRefused = false): Promise<void> {
+    if (this.isSendingStopped && (!isRefused || this.isSendingRefused)) return;
     this.isSendingStopped = true;
-    this.broadcast({ type: "sending-stopped" });
+    if (isRefused) this.isSendingRefused = true;
+    this.broadcast({ type: "sending-stopped", isRefused: this.isSendingRefused });
     this.emitAll();
-    await this.store.saveCopyState({ isSendingStopped: true }).catch((error) => this.noteStorageError(error));
+    await this.store.saveCopyState({ isSendingStopped: true, ...(this.isSendingRefused ? { isSendingRefused: true } : {}) }).catch((error) => this.noteStorageError(error));
   }
 
   private scheduleRetry(error: unknown): void {
@@ -478,6 +484,7 @@ class LocalCopy implements LocalCopyChannel {
     if (!message) return;
     if (message.type === "sending-stopped") {
       this.isSendingStopped = true;
+      if (message.isRefused) this.isSendingRefused = true;
       this.emitAll();
     } else {
       this.markDiscarded();

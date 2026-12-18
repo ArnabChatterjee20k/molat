@@ -183,14 +183,17 @@ describe("withLocalCopy: sending under the limit", () => {
     expect(copy.copyStatus.unsentCount).toBe(2);
   });
 
-  it("sends the small offline edits before an oversized one, then stops at it", async () => {
+  it("sends the small offline edits queued before an oversized one once online, then stops at it", async () => {
     const channel = new FakeChannel(1000);
     const copy = await open(channel);
     const [first, second, big] = editsOf(["one", "two", "z".repeat(1500)]);
+    // All three are queued while offline; the oversized one stops sending as soon as it is stored.
     for (const update of [first!, second!]) await expect(copy.send(update)).rejects.toMatchObject({ kind: "offline" });
+    await expect(copy.send(big!)).rejects.toMatchObject({ kind: "too-large" });
+    expect(copy.copyStatus).toMatchObject({ isSendingStopped: true, unsentCount: 3 });
 
     channel.setState("online");
-    await expect(copy.send(big!)).rejects.toMatchObject({ kind: "too-large" });
+    await waitFor(() => copy.copyStatus.unsentCount === 1, "the edits before the oversized one to be sent");
     expect(textOf(channel.sent)).toBe("onetwo");
     expect(channel.sent.some((update) => update.byteLength > 1000)).toBe(false);
     expect(copy.copyStatus).toMatchObject({ isSendingStopped: true, oversizedCount: 1, unsentCount: 1 });
@@ -218,6 +221,46 @@ describe("withLocalCopy: sending under the limit", () => {
     await expect(copy.send(big!)).rejects.toMatchObject({ kind: "too-large" });
     expect(channel.sent).toHaveLength(0);
     expect(copy.copyStatus).toMatchObject({ isSendingStopped: true, unsentCount: 1 });
+  });
+});
+
+describe("withLocalCopy: a too-large refusal from the backend", () => {
+  /** States a limit of 2000 bytes but refuses anything over 1000, counting every attempt. */
+  function refusingChannel(): { channel: FakeChannel; attempts: () => number } {
+    let attempts = 0;
+    const channel = new FakeChannel(2000);
+    channel.setState("online");
+    channel.send = async () => {
+      attempts += 1;
+      throw new BackendError("too-large", "message too big");
+    };
+    return { channel, attempts: () => attempts };
+  }
+
+  it("stops sending for good: later sends, a reconnect and a reopen never retry the refused update", async () => {
+    const name = newDatabaseName();
+    const { channel, attempts } = refusingChannel();
+    const copy = await open(channel, { databaseName: name });
+    const [refused, after, over] = editsOf(["r".repeat(1500), "after", "o".repeat(3000)]);
+    await expect(copy.send(refused!)).rejects.toMatchObject({ kind: "too-large" });
+    expect(attempts()).toBe(1);
+
+    // An update over the local limit joins the queue: the refusal still holds.
+    await expect(copy.send(over!)).rejects.toMatchObject({ kind: "too-large" });
+    await expect(copy.send(after!)).rejects.toMatchObject({ kind: "too-large" });
+    channel.setState("offline");
+    channel.setState("online");
+    await sleep(50);
+    expect(attempts()).toBe(1);
+    copy.close();
+
+    const again = refusingChannel();
+    const reopened = await open(again.channel, { databaseName: name });
+    await sleep(50);
+    expect(reopened.copyStatus).toMatchObject({ isSendingStopped: true, unsentCount: 3 });
+    expect(again.attempts()).toBe(0);
+    await expect(reopened.send(after!)).rejects.toMatchObject({ kind: "too-large" });
+    expect(again.attempts()).toBe(0);
   });
 });
 
