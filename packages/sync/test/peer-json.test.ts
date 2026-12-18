@@ -877,6 +877,64 @@ const oddAttrs = fc.array(fc.tuple(oddString, oddJson), { maxLength: 4 }).map((e
   return attrs;
 });
 
+describe("the writer's editor holds block attrs the way its peers read them (#184)", () => {
+  /** Attrs with a "__proto__" key at the top and nested, -0 and a lone surrogate. */
+  const odd = (): Record<string, unknown> => {
+    const attrs = JSON.parse('{"level": 2, "__proto__": 3, "nested": {"__proto__": {"polluted": true}, "kept": 1}}') as Record<string, unknown>;
+    attrs.zero = -0;
+    attrs.list = [-0, "a\uD800"];
+    attrs["k\uDC00"] = "v";
+    return attrs;
+  };
+  const expected = { level: 2, nested: { kept: 1 }, zero: 0, list: [0, "a\uFFFD"], "k\uFFFD": "v" };
+
+  const ops: Array<[string, () => Operation[], string]> = [
+    ["set_block", () => [{ type: "set_block", blockId: "x", blockType: "heading", attrs: odd() as never }], "x"],
+    ["insert_block, on a child block", () => [{ type: "insert_block", parentId: null, index: 1, block: { id: "q", type: "quote", children: [{ id: "c", type: "heading", attrs: odd() as never, content: [] }] } }], "c"],
+    ["split_block with new attrs", () => [{ type: "split_block", blockId: "x", offset: 2, newBlockId: "y", newBlockType: "heading", newBlockAttrs: odd() as never }], "y"],
+    [
+      "split_block of a block given odd attrs earlier in the batch",
+      () => [
+        { type: "set_block", blockId: "x", blockType: "heading", attrs: odd() as never },
+        { type: "split_block", blockId: "x", offset: 2, newBlockId: "y" },
+        { type: "set_block", blockId: "x", blockType: "paragraph" },
+      ],
+      "y",
+    ],
+  ];
+
+  it.each(ops)("%s: the writer, its Y.Doc and the peer read the same attrs", (_, build, id) => {
+    const { net, a, b } = pair([p("x", "hello")]);
+    a.edit(build());
+    net.settle();
+    const find = (doc: Doc): Block => {
+      const stack = [...doc.blocks];
+      for (let block = stack.pop(); block !== undefined; block = stack.pop()) {
+        if (block.id === id) return block;
+        stack.push(...(block.children ?? []));
+      }
+      throw new Error(`no block ${id}`);
+    };
+    const stored = find(readDoc(a.ydoc, testSchema)).attrs;
+    expect(stored).toStrictEqual(expected);
+    expect(find(a.doc).attrs).toStrictEqual(stored);
+    expect(find(b.doc).attrs).toStrictEqual(stored);
+    expect(Object.is((find(a.doc).attrs as Record<string, unknown>).zero, 0)).toBe(true);
+    expect(Object.hasOwn(find(a.doc).attrs!, "__proto__")).toBe(false);
+    expect(editorDoc(a)).toStrictEqual(storedDoc(a));
+  });
+
+  it("a batch that ends with attrs stored as given leaves the editor alone", () => {
+    const { a } = pair([p("x", "hello")]);
+    a.received.length = 0;
+    a.edit([
+      { type: "set_block", blockId: "x", blockType: "heading", attrs: odd() as never },
+      { type: "set_block", blockId: "x", blockType: "heading", attrs: { level: 2 } },
+    ]);
+    expect(a.received).toStrictEqual([]);
+  });
+});
+
 describe("the writer stores attrs the way its peers read them", () => {
   it("for any attrs, with __proto__ keys, lone surrogates and -0 anywhere, the writer's and the peer's stored docs are equal", () => {
     fc.assert(
@@ -890,6 +948,8 @@ describe("the writer stores attrs the way its peers read them", () => {
         net.settle();
         // readDoc, not storedDoc: no JSON round trip, so -0, __proto__ and lone surrogates show.
         expect(readDoc(b.ydoc, testSchema)).toStrictEqual(readDoc(a.ydoc, testSchema));
+        // The writer's editor holds the block attrs as stored too (#184).
+        expect(a.doc.blocks[0]!.attrs ?? {}).toStrictEqual(readDoc(a.ydoc, testSchema).blocks[0]!.attrs ?? {});
         expect(isSafePeerUpdate(Y.encodeStateAsUpdate(a.ydoc), { maxBytes: Infinity })).toBe(true);
       }),
       { numRuns: propertyRuns() },

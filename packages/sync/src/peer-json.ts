@@ -208,6 +208,34 @@ export function readPeerAttrs(value: unknown, budget: { nodes: number } = { node
   return count > 0 ? (attrs as Attrs) : undefined;
 }
 
+/**
+ * Whether two JSON values are the same: -0 is not 0, objects compare their own keys (an undefined
+ * value counts as no key), arrays their items. Walked with an explicit stack; stops at the first
+ * difference. Tells a local value from what `readPeerAttrs` makes of it.
+ */
+export function isSameJson(a: unknown, b: unknown): boolean {
+  const stack: Array<[unknown, unknown]> = [[a, b]];
+  while (stack.length > 0) {
+    const [left, right] = stack.pop()!;
+    if (Object.is(left, right)) continue;
+    if (left === null || right === null || typeof left !== "object" || typeof right !== "object") return false;
+    if (Array.isArray(left) || Array.isArray(right)) {
+      if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+      for (let i = 0; i < left.length; i++) stack.push([left[i], right[i]]);
+      continue;
+    }
+    const leftObject = left as Record<string, unknown>;
+    const rightObject = right as Record<string, unknown>;
+    const keys = Object.keys(leftObject).filter((key) => leftObject[key] !== undefined);
+    if (keys.length !== Object.keys(rightObject).filter((key) => rightObject[key] !== undefined).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(rightObject, key)) return false;
+      stack.push([leftObject[key], rightObject[key]]);
+    }
+  }
+  return true;
+}
+
 /** Options for `isSafePeerUpdate`. */
 export interface PeerUpdateCheck {
   /**

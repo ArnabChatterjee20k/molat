@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Block, Operation } from "@molat/engine";
 import { readDoc } from "../src/index.ts";
-import { Network } from "./support/replicas.ts";
+import { Network, editorDoc, storedDoc } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
@@ -138,6 +138,41 @@ describe("a surrogate pair split across operations in one batch", () => {
     expect(JSON.stringify(written)).toContain("\uFFFD");
     expect(readDoc(b.ydoc, testSchema)).toStrictEqual(written);
     expect(textOf(b.doc)).toStrictEqual(textOf(written));
+  });
+});
+
+describe("a stored surrogate pair cut by a later operation (#227)", () => {
+  // Yjs replaces each half of a stored pair it cuts with U+FFFD (ContentString.splice), on the
+  // writer and on every peer that integrates the cut. The peer's editor must read the same.
+  const cuts: Array<[string, Operation]> = [
+    ["split_block between its halves", { type: "split_block", blockId: "x", offset: 2, newBlockId: "y" }],
+    ["remove_inline ending between its halves", { type: "remove_inline", blockId: "x", offset: 0, length: 2 }],
+    ["remove_inline starting between its halves", { type: "remove_inline", blockId: "x", offset: 2, length: 2 }],
+    ["insert_inline between its halves", { type: "insert_inline", blockId: "x", offset: 2, inlines: [{ text: "-" }] }],
+    ["add_mark ending between its halves", { type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type: "bold" } }],
+    ["a comment (a review mark) ending between its halves", { type: "add_mark", blockId: "x", from: 0, to: 2, mark: { type: "comment", attrs: { id: "c1" } } }],
+  ];
+
+  it.each(cuts)("%s: the peer's editor Doc equals its Y.Doc, with U+FFFD for each half", (_, op) => {
+    const { net, a, b } = pair();
+    a.edit([insert({ id: "x", type: "paragraph", content: [{ text: "a\u{1F600}b" }] })]);
+    net.settle();
+    a.edit([op]);
+    net.settle();
+    const stored = readDoc(b.ydoc, testSchema);
+    expect(JSON.stringify(stored)).not.toMatch(/\\ud[89a-f]/i);
+    expect(JSON.stringify(stored)).toContain("\uFFFD");
+    expect(readDoc(a.ydoc, testSchema)).toStrictEqual(stored);
+    expect(editorDoc(b)).toStrictEqual(storedDoc(b));
+  });
+
+  it("split_block between its halves gives each block one U+FFFD", () => {
+    const { net, a, b } = pair();
+    a.edit([insert({ id: "x", type: "paragraph", content: [{ text: "a\u{1F600}b" }] })]);
+    net.settle();
+    a.edit([{ type: "split_block", blockId: "x", offset: 2, newBlockId: "y" }]);
+    net.settle();
+    expect(editorDoc(b).blocks.map((block) => block.content)).toStrictEqual([[{ text: "a\uFFFD" }], [{ text: "\uFFFDb" }]]);
   });
 });
 
