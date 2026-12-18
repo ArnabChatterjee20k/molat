@@ -156,6 +156,23 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
   });
 });
 
+describe("the work estimate", () => {
+  test("a hard break written as two trailing spaces costs what one written as a backslash does", () => {
+    // Two spaces are one character more than a backslash.
+    expect(markdownWork("a  \nb")).toBeCloseTo(markdownWork("a\\\nb") + 0.1);
+    expect(markdownWork("a  \r\nb")).toBeCloseTo(markdownWork("a\\\r\nb") + 0.1);
+    // The second space makes the break: one more character and one delimiter.
+    expect(markdownWork("a  \nb") - markdownWork("a \nb")).toBeCloseTo(8.1);
+    // Trailing spaces on the last line, or on a line of nothing but spaces, are no hard break.
+    expect(markdownWork("a  ") - markdownWork("a ")).toBeCloseTo(0.1);
+    expect(markdownWork("  \nb") - markdownWork(" \nb")).toBeCloseTo(5.1);
+  });
+
+  test("a link's closing parenthesis is a delimiter like its opening one", () => {
+    expect(markdownWork("[a](b)") - markdownWork("[a](b")).toBeCloseTo(8.1);
+  });
+});
+
 describe("ordinary documents are under the work limit", () => {
   test("256 KiB of plain text reads", () => {
     expect(fromMarkdown(sized("lorem ipsum dolor sit amet, consectetur adipiscing elit. ", 256 * 1024), schema).ok).toBe(true);

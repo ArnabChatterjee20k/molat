@@ -27,27 +27,34 @@ const LINEAR_LIMIT = 16;
 /** How many rounds of measuring `growth` may take before it gives up on a noisy machine. */
 const MAX_ROUNDS = 4;
 
+/** How long `growth` may run before it starts no further round, so a test ends inside vitest's 15 s timeout. */
+const ROUNDS_DEADLINE_MS = 12_000;
+
 /**
  * How much longer reading `large` takes than reading `small`, as the fastest read of each seen so
  * far. `small` is read once to warm up. A round reads each size three times and keeps the fastest,
- * after a garbage collection where the runner exposes one, so a pause in one read cannot move the
- * ratio. If a round still lands at or above `limit` (a CI runner can slow every read of the large
- * size at once; issue #538 saw 17 against 16), up to three more rounds run and their fastest reads
- * are kept. Work that grows faster than the input is slow in every round, so the ratio stays above
- * the limit however many rounds run; the extra rounds only happen when the first one fails, so a
- * passing run costs the same as before.
+ * so a pause in one read cannot move the ratio. If a round still lands at or above `limit` (a CI
+ * runner can slow every read of the large size at once; issue #538 saw 17 against 16), up to three
+ * more rounds run and their fastest reads are kept, but no round starts when the time so far plus
+ * the last round's would pass ROUNDS_DEADLINE_MS: the ratio so far is returned instead. Work that
+ * grows faster than the input is slow in every round, so the ratio stays above the limit however
+ * many rounds run; the extra rounds only happen when the first one fails, so a passing run costs
+ * the same as before.
  */
 const growth = (small: string, large: string, limit = LINEAR_LIMIT): number => {
+  const start = performance.now();
   fromMarkdown(small, schema, { maxLength: large.length, ...noWorkLimit });
   let smallMs = Infinity;
   let largeMs = Infinity;
   let ratio = Infinity;
+  let roundMs = 0;
   for (let round = 0; round < MAX_ROUNDS && ratio >= limit; round++) {
-    (globalThis as { gc?: () => void }).gc?.();
+    if (round > 0 && performance.now() - start + roundMs > ROUNDS_DEADLINE_MS) break;
+    const roundStart = performance.now();
     smallMs = Math.min(smallMs, readMs(small, large.length));
-    (globalThis as { gc?: () => void }).gc?.();
     largeMs = Math.min(largeMs, readMs(large, large.length));
     ratio = largeMs / Math.max(smallMs, 1);
+    roundMs = performance.now() - roundStart;
   }
   return ratio;
 };
