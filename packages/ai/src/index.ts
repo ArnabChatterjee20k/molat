@@ -5,3 +5,5 @@ export { createOpenAICompatibleProvider, openAIDefaultModel, type OpenAICompatib
 export { createGeminiProvider, geminiDefaultModel } from "./gemini.ts";
 export * from "./key-store.ts";
 export * from "./usage.ts";
+export * from "./cost.ts";
+export { createBedrockProvider, bedrockDefaultModel, encodeBedrockCredentials, type BedrockCredentials, type BedrockOptions } from "./bedrock.ts";

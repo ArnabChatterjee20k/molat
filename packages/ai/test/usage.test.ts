@@ -174,6 +174,18 @@ describe("meterProvider", () => {
     expect(fake.calls[0]?.body.max_completion_tokens).toBe(8192);
   });
 
+  it("does not read a model id such as constructor as a configured output limit", async () => {
+    const fake = fakeFetch(fixture("openai-text.sse"));
+    const metered = meterProvider(createOpenAICompatibleProvider({ apiKey: "k", fetch: fake.fetch }), {
+      workspaceId: "ws_1",
+      ledger: new MemoryUsageLedger(),
+      budget: { maxTokens: 100_000 },
+      outputLimits: { "gpt-small": 32_000 },
+    });
+    await collect(metered.stream({ ...request, model: "constructor" }));
+    expect(fake.calls[0]?.body.max_completion_tokens).toBe(8192);
+  });
+
   it("uses a server's own defaultOutputLimit, as set for a smaller OpenAI-compatible model", async () => {
     const ledger = new MemoryUsageLedger();
     const fake = fakeFetch(fixture("openai-text.sse"), { maxOutputLimit: 8192 });
