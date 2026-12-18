@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { Doc, Operation, Selection } from "@molat/engine";
+import { findSuggestions, type Doc, type Operation, type Selection } from "@molat/engine";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { createTestEditor, docText, paragraphs } from "./editor.ts";
@@ -102,4 +102,63 @@ describe("composition (EditContext)", () => {
       expect(el.textContent).toBe(expected);
     });
   }
+});
+
+describe("Enter with modifiers (EditContext)", () => {
+  const presses: [string, KeyboardEventInit, string | null][] = [
+    ["Enter", {}, "splitBlock"],
+    ["Shift+Enter", { shiftKey: true }, "insertHardBreak"],
+    ["Ctrl+Enter", { ctrlKey: true }, "splitBlock"],
+    ["Meta+Enter", { metaKey: true }, "splitBlock"],
+    ["Alt+Enter", { altKey: true }, "splitBlock"],
+    // Mod+Alt+Enter is the page's suggestion shortcut: the view leaves it alone.
+    ["Ctrl+Alt+Enter", { ctrlKey: true, altKey: true }, null],
+    ["Meta+Alt+Enter", { metaKey: true, altKey: true }, null],
+  ];
+  for (const [name, modifiers, command] of presses) {
+    it(`${name} runs ${command ?? "nothing"}`, () => {
+      const { el, controller } = mount(paragraphs("ab"), at("p1", 1));
+      const ran = controller.calls.length;
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true, ...modifiers }));
+      expect(controller.calls.slice(ran).map((call) => call.command)).toEqual(command ? [command] : []);
+    });
+  }
+});
+
+describe("suggestion mode (EditContext)", () => {
+  function suggesting(doc: Doc, selection: Selection) {
+    const mounted = mount(doc, selection);
+    expect(mounted.controller.run("setSuggesting", { on: true }).ok).toBe(true);
+    return mounted;
+  }
+
+  it("typed text is an insertion, with the caret after it", () => {
+    const { el, controller, ec } = suggesting(paragraphs("one"), at("p1", 3));
+    ec.compose(3, 3, "X");
+    expect(docText(controller.doc)).toBe("oneX");
+    expect(el.querySelector("ins")?.textContent).toBe("X");
+    expect(findSuggestions(controller.doc)).toHaveLength(1);
+    expect(controller.selection).toEqual(at("p1", 4));
+  });
+
+  it("a composition commits as one insertion", () => {
+    const { el, controller, ec } = suggesting(paragraphs("ab"), at("p1", 1));
+    ec.dispatchEvent(new Event("compositionstart"));
+    ec.compose(1, 1, "n");
+    ec.compose(1, 2, "に");
+    ec.compose(1, 2, "日本");
+    ec.dispatchEvent(new Event("compositionend"));
+    expect(docText(controller.doc)).toBe("a日本b");
+    expect(el.querySelector("ins")?.textContent).toBe("日本");
+    expect(findSuggestions(controller.doc)).toHaveLength(1);
+    expect(controller.selection).toEqual(at("p1", 3));
+  });
+
+  it("Backspace strikes the character before the caret and steps left", () => {
+    const { el, controller } = suggesting(paragraphs("one"), at("p1", 3));
+    el.dispatchEvent(new KeyboardEvent("keydown", { key: "Backspace", code: "Backspace", bubbles: true, cancelable: true }));
+    expect(docText(controller.doc)).toBe("one");
+    expect(el.querySelector("del")?.textContent).toBe("e");
+    expect(controller.selection).toEqual(at("p1", 2));
+  });
 });

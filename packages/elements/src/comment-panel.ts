@@ -1,7 +1,7 @@
 import type { CommentStore, CommentThread } from "@molat/backend";
 import { findCommentThreads, type EditorChange, type EditorController } from "@molat/engine";
 import { detachedSelection, threadSelection } from "./comment-text.ts";
-import { documentThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
+import { documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
 import { authorLabel, textElement, timeElement } from "./comment-view.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { focusText } from "./shown-views.ts";
@@ -126,6 +126,7 @@ export class MolatCommentPanel extends EditorElement {
   }
 
   #detachSource(): void {
+    if (this.#source) stopStylingResolvedThreads(this, this.#source.list);
     this.#source?.stop();
     this.#source = null;
   }

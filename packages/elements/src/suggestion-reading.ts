@@ -1,6 +1,6 @@
 // Reads what the suggestion UI needs from a Doc: the suggestions, who made them, what they change.
-import { findSuggestions, isTextRun, textBlocks, type Actor, type BlockId, type Doc, type Mark, type Operation, type Point, type Selection, type Suggestion, type TextRange } from "@molat/engine";
-import { blockText, findBlock } from "./doc-reading.ts";
+import { findBlock, findSuggestions, isTextRun, textBlocks, type Actor, type BlockId, type Doc, type Mark, type Operation, type Point, type Selection, type Suggestion, type TextRange } from "@molat/engine";
+import { blockText } from "./doc-reading.ts";
 
 /** The most characters of a change or a block shown in a card or the panel; longer text ends in an ellipsis. */
 export const MAX_SHOWN_CHARACTERS = 200;

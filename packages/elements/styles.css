@@ -1101,6 +1101,11 @@ molat-sync-status {
   padding: 0 4px 4px;
 }
 
+/* Hidden while there is nowhere to upload to: the rule above would otherwise show it. */
+.molat-image-file[hidden] {
+  display: none;
+}
+
 .molat-image-dropzone {
   display: flex;
   align-items: center;

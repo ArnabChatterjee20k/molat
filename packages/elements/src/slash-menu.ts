@@ -539,8 +539,11 @@ function isViewComposing(surface: HTMLElement): boolean {
  * The same rule as the view's, which leaves these pastes alone.
  */
 function isPasteForOtherElement(event: Event, surface: HTMLElement): boolean {
+  // The menu may be pointed at the <molat-editor> rather than its text box: the text box (contenteditable when the
+  // view doesn't use EditContext) is the editor's own text, not another element.
+  const textBox = (surface.closest("molat-editor") as (HTMLElement & { view?: { dom?: Element } | null }) | null)?.view?.dom ?? null;
   for (const target of event.composedPath()) {
-    if (target === surface) return false;
+    if (target === surface || target === textBox) return false;
     if (!(target instanceof Element)) continue;
     if (target.matches('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return true;
     if (target.hasAttribute("data-block-id") && target.localName.includes("-") && target.getAttribute("contenteditable") === "false") return true;

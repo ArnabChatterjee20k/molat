@@ -201,6 +201,27 @@ describe("words that move while a comment is written", () => {
     expect(findCommentThreads(controller.doc)[0]!.ranges).toEqual([{ blockId: "p1", from: 8, to: 13 }]);
   });
 
+  test.each([
+    ["chosen forwards", range("p1", 6, 11)],
+    ["chosen backwards", range("p1", 11, 6)],
+  ])("text typed right after or right before the words stays outside the thread (%s)", async (_, selection) => {
+    const store = storeFor();
+    const controller = createTestEditor({ doc: commentedDoc(), selection });
+    const { popover } = await mountComments(controller, store);
+    popover.compose();
+    await settle();
+    composeForm().querySelector("textarea")!.value = "Why?";
+
+    editedBy(controller, [{ type: "insert_inline", blockId: "p1", offset: 11, inlines: [{ text: "st" }] }]);
+    editedBy(controller, [{ type: "insert_inline", blockId: "p1", offset: 6, inlines: [{ text: "so " }] }]);
+    await settle();
+    submitForm(composeForm());
+
+    await until(() => expect(findCommentThreads(controller.doc)).toHaveLength(1));
+    expect(findCommentThreads(controller.doc)[0]!.ranges).toEqual([{ blockId: "p1", from: 9, to: 14 }]);
+    expect(visibleError(composeForm())).toBeFalsy();
+  });
+
   test("the form stays beside the words that moved", async () => {
     const controller = createTestEditor({ doc: commentedDoc(), selection: range("p1", 6, 11) });
     const { popover } = await mountComments(controller, storeFor());
@@ -340,6 +361,22 @@ describe("a thread popover", () => {
     resolve.click();
     await until(async () => expect((await store.get(thread.id))!.isResolved).toBe(false));
     expect(document.head.querySelector("style[data-molat-resolved-threads]")).toBeNull();
+  });
+
+  test("the resolved-thread style stays while an element still uses it, and goes with the last one", async () => {
+    const store = storeFor();
+    const { thread, controller } = await threadOnBrave(store);
+    await store.resolve(thread.id, true);
+    const { popover, panel } = await mountComments(controller, store);
+    const style = () => document.head.querySelector("style[data-molat-resolved-threads]");
+    await until(() => expect(style()?.textContent).toContain(`[data-comment-thread="${thread.id}"]`));
+
+    popover.remove();
+    await settle();
+    expect(style()).not.toBeNull();
+    panel.remove();
+    await settle();
+    expect(style()).toBeNull();
   });
 
   test("a mark whose thread the store doesn't have shows nothing, and is not an error", async () => {

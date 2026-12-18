@@ -53,6 +53,10 @@ describe("styles.css", () => {
     expect(filled.body).toMatch(/margin:\s*8px 0 0/);
   });
 
+  test("the Image popover's file option stays hidden while it is marked hidden", () => {
+    expect(rules().some(({ selector, body }) => selector === ".molat-image-file[hidden]" && /display:\s*none/.test(body))).toBe(true);
+  });
+
   test("the slash menu never animates", () => {
     const slash = rules().find(({ selector }) => selector === ".molat-slash-menu-content")!;
     expect(slash.body).toMatch(/transition:\s*none/);

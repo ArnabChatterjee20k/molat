@@ -121,19 +121,44 @@ const MAX_RESOLVED_STYLED = 2000;
 
 let nextStyleNumber = 0;
 const styleNumbers = new WeakMap<DocumentThreads, number>();
+/** The elements styling each list's resolved threads, with the page or shadow root their style element is in. */
+const stylingHosts = new WeakMap<DocumentThreads, Map<Element, ParentNode>>();
+
+/** Where `host`'s style element goes: its shadow root, else the page's head. */
+function styleParentOf(host: Element): ParentNode | null {
+  const root = host.getRootNode();
+  return root.nodeType === 11 ? (root as ParentNode) : host.ownerDocument.head;
+}
+
+function resolvedStyleIn(parent: ParentNode, list: DocumentThreads): HTMLStyleElement | null {
+  const number = styleNumbers.get(list);
+  return number === undefined ? null : parent.querySelector<HTMLStyleElement>(`style[data-molat-resolved-threads="${number}"]`);
+}
+
+/** `host` no longer styles `list`'s resolved threads: the style element goes once no other element there uses it. */
+export function stopStylingResolvedThreads(host: Element, list: DocumentThreads): void {
+  const hosts = stylingHosts.get(list);
+  const parent = hosts?.get(host);
+  if (!hosts || !parent) return;
+  hosts.delete(host);
+  for (const other of hosts.values()) if (other === parent) return;
+  resolvedStyleIn(parent, list)?.remove();
+}
 
 /**
  * Styles the text of resolved threads as resolved (no highlight), with one style element beside `host`'s
  * page or shadow root. The view renders each comment mark with its thread id, so a rule per id reaches it.
  */
 export function styleResolvedThreads(host: Element, list: DocumentThreads): void {
-  const root = host.getRootNode();
-  const parent: ParentNode | null = root.nodeType === 11 ? (root as ParentNode) : host.ownerDocument.head;
+  const parent = styleParentOf(host);
   if (!parent) return;
   let number = styleNumbers.get(list);
   if (number === undefined) styleNumbers.set(list, (number = ++nextStyleNumber));
+  let hosts = stylingHosts.get(list);
+  if (!hosts) stylingHosts.set(list, (hosts = new Map()));
+  hosts.set(host, parent);
   const resolved = list.threads.filter((thread) => thread.isResolved && isReviewId(thread.id)).slice(0, MAX_RESOLVED_STYLED);
-  let style = parent.querySelector<HTMLStyleElement>(`style[data-molat-resolved-threads="${number}"]`);
+  let style = resolvedStyleIn(parent, list);
   if (resolved.length === 0) {
     style?.remove();
     return;
