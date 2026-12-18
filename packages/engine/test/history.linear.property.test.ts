@@ -83,6 +83,7 @@ function blocksNamed(ops: readonly Operation[]): Set<string> {
 describe("linear undo and redo (property)", () => {
   it("gives what mapping through everything gives, except where mapping misplaces restored text", () => {
     const seen = { compared: 0, mappedWrong: 0, mappedOnlyWrong: 0, selectionDiffers: 0 };
+    let merges = 0;
     fc.assert(
       fc.property(fc.integer(), fc.integer({ min: 1, max: 30 }), (seed, steps) => {
         const r = randomFrom(seed);
@@ -153,8 +154,15 @@ describe("linear undo and redo (property)", () => {
             if (after > 0 && r.chance(0.1)) ops.push({ type: "add_mark", blockId: block.id, from: 0, to: after, mark: { type: "bold" } });
             commit(must(applyTransaction(state, { ops, actor: agent }, { time })));
           } else if (roll === 7 && r.chance(0.3)) {
-            // Now and then the agent splits a block: left to mapping.
-            commit(must(applyTransaction(state, { ops: [{ type: "split_block", blockId: block.id, offset, newBlockId: `s${i}` }], actor: agent }, { time })));
+            // Now and then the agent splits a block, or at a block's start joins it to the one
+            // before, as Backspace there does: left to mapping, and the merges give undo join
+            // points to put text back at (#647, #666). Chosen without drawing, so recorded seeds replay.
+            const previous = blocks[blocks.indexOf(block) - 1];
+            const joined = offset === 0 && previous ? applyTransaction(state, { ops: [{ type: "merge_block", blockId: block.id, intoBlockId: previous.id }], actor: agent }, { time }) : null;
+            if (joined?.ok) {
+              merges++;
+              commit(joined.value.state);
+            } else commit(must(applyTransaction(state, { ops: [{ type: "split_block", blockId: block.id, offset, newBlockId: `s${i}` }], actor: agent }, { time })));
           } else if (roll === 8) {
             const undone = undo(state, agent, { time });
             if (undone.ok) commit(undone.value.state);
@@ -176,7 +184,7 @@ describe("linear undo and redo (property)", () => {
         ],
       },
     );
-    console.log(`linear undo/redo: ${JSON.stringify(seen)}`);
+    console.log(`linear undo/redo: ${JSON.stringify({ ...seen, agentMerges: merges })}`);
     // The linear path ran often enough for the comparison to mean something.
     expect(seen.compared).toBeGreaterThan(propertyRuns() / 2);
   }, 60_000);

@@ -48,32 +48,52 @@ describe("join-point bookkeeping stays bounded (#635)", () => {
   });
 
   it("undoes in a long collaborative session where many removals are undone away from the join point", () => {
-    const carol: Actor = { kind: "user", id: "carol" };
-    const letters = "abcdefghijklmnopqrstuvwxyz".repeat(16);
-    let state = createState({
-      doc: {
-        blocks: [
-          { id: "p", type: "paragraph", content: [{ text: letters }] },
-          { id: "q", type: "paragraph", content: [{ text: "" }] },
-          { id: "far", type: "paragraph", content: [{ text: "far" }] },
-        ],
-      },
-    });
-    // The agent removes every other letter of the first 400, one step each.
-    for (let i = 0; i < 200; i++) state = apply(state, agent, [{ type: "remove_inline", blockId: "p", offset: i, length: 1 }], 1000 * i);
-    // Someone types a lot elsewhere. Then the user types in the empty paragraph, and a third
-    // person joins it to the first one.
-    for (let batch = 0; batch < 30; batch++) {
-      state = apply(state, bob, Array.from({ length: 1000 }, () => ({ type: "insert_inline" as const, blockId: "far", offset: 0, inlines: [{ text: "x" }] })), 300_000 + batch);
-    }
-    state = apply(state, ann, [{ type: "insert_inline", blockId: "q", offset: 0, inlines: [{ text: "Q" }] }], 400_000);
-    state = apply(state, carol, [{ type: "merge_block", blockId: "q", intoBlockId: "p" }], 401_000);
-    // The agent undoes its removals: the letters come back before the join point, away from it.
-    for (let i = 0; i < 200; i++) state = must(undo(state, agent, { time: 500_000 + i })).state;
-    expect(texts(state)[0]).toBe(`${letters}Q`);
-    // The user's undo follows the user's text past all of that.
+    // The agent removes every other letter of the first 400.
+    const state = longSession((i) => i);
     const undone = undo(state, ann, { time: 600_000 });
     expect(undone.ok ? "ok" : undone.error.code).toBe("ok");
     expect(texts(must(undone).state)[0]).toBe(letters);
   });
+
+  it("undoes in a long collaborative session where many removals are undone at the join point, in time", () => {
+    // The agent removes the paragraph's last letter each time: every letter comes back at the join point (#666).
+    const state = longSession((i) => letters.length - 1 - i);
+    const { value, ms } = timed(() => {
+      const undone = undo(state, ann, { time: 600_000 });
+      expect(undone.ok ? "ok" : undone.error.code).toBe("ok");
+      return must(undone).state;
+    });
+    expect(texts(value)[0]).toBe(letters);
+    expect(ms).toBeLessThan(timeBudgetMs());
+  });
 });
+
+const letters = "abcdefghijklmnopqrstuvwxyz".repeat(16);
+
+/**
+ * The agent removes 200 letters of a paragraph one step at a time, at `removeAt(i)`. Someone
+ * types a lot elsewhere. Then the user types in an empty paragraph, a third person joins it to
+ * the first one, and the agent undoes its removals. Returns the state before the user's undo.
+ */
+function longSession(removeAt: (i: number) => number): EditorState {
+  const carol: Actor = { kind: "user", id: "carol" };
+  let state = createState({
+    doc: {
+      blocks: [
+        { id: "p", type: "paragraph", content: [{ text: letters }] },
+        { id: "q", type: "paragraph", content: [{ text: "" }] },
+        { id: "far", type: "paragraph", content: [{ text: "far" }] },
+      ],
+    },
+  });
+  for (let i = 0; i < 200; i++) state = apply(state, agent, [{ type: "remove_inline", blockId: "p", offset: removeAt(i), length: 1 }], 1000 * i);
+  for (let batch = 0; batch < 30; batch++) {
+    state = apply(state, bob, Array.from({ length: 1000 }, () => ({ type: "insert_inline" as const, blockId: "far", offset: 0, inlines: [{ text: "x" }] })), 300_000 + batch);
+  }
+  state = apply(state, ann, [{ type: "insert_inline", blockId: "q", offset: 0, inlines: [{ text: "Q" }] }], 400_000);
+  state = apply(state, carol, [{ type: "merge_block", blockId: "q", intoBlockId: "p" }], 401_000);
+  // The letters come back before the join point, before the user's text.
+  for (let i = 0; i < 200; i++) state = must(undo(state, agent, { time: 500_000 + i })).state;
+  expect(texts(state)[0]).toBe(`${letters}Q`);
+  return state;
+}
