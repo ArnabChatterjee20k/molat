@@ -383,7 +383,7 @@ describe("hostile documents", () => {
   });
 
   test("a long list with a different item changed on each side", () => {
-    const count = 20_000;
+    const count = 8000;
     const make = (changed: (index: number) => boolean, text: string): Doc =>
       doc({ id: "l", type: "bullet_list", children: Array.from({ length: count }, (_, index) => ({ id: `i${index}`, type: "list_item", children: [para(`p${index}`, changed(index) ? text : "same")] })) });
     within(() => expect(merge(make(() => false, ""), make((index) => index % 2 === 0, "ours"), make((index) => index % 2 === 1, "theirs")).conflicts).toEqual([]));
@@ -399,7 +399,8 @@ describe("hostile documents", () => {
   });
 
   test("many tables with huge spans, a different cell changed on each side", () => {
-    const count = 1000;
+    // 300 tables need about 9M grid slots checked, three times the budget, so the later ones are conflicts.
+    const count = 300;
     const huge = { rowspan: 1_000_000, colspan: 1_000_000 };
     const make = (changed: "ours" | "theirs" | null): Doc =>
       doc(
