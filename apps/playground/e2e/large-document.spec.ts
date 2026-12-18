@@ -13,9 +13,16 @@ async function openLarge(page: import("@playwright/test").Page, inputMode: strin
 }
 
 /** Presses Mod+A and times it from keydown: to the end of the key's handlers, and to the frame after the next one. */
-async function timeSelectAll(page: import("@playwright/test").Page): Promise<{ handlerMs: number; paintedMs: number }> {
+async function timeSelectAll(page: import("@playwright/test").Page): Promise<{ handlerMs: number; paintedMs: number; setSelectionMs: number }> {
   await page.evaluate(() => {
-    const times = ((window as unknown as { keyTimes: { start: number; handled: number } }).keyTimes = { start: 0, handled: 0 });
+    const times = ((window as unknown as { keyTimes: { start: number; handled: number; setSelection: number } }).keyTimes = { start: 0, handled: 0, setSelection: 0 });
+    // How much of the handler is the browser placing the DOM selection (and the style and layout that forces).
+    const native = Selection.prototype.setBaseAndExtent;
+    Selection.prototype.setBaseAndExtent = function (this: Selection, ...args: Parameters<Selection["setBaseAndExtent"]>) {
+      const startedAt = performance.now();
+      native.apply(this, args);
+      times.setSelection += performance.now() - startedAt;
+    };
     // Only the letter's keydown: the modifier is pressed first and fires its own.
     document.addEventListener("keydown", (event) => {
       if (event.key === "a") times.start = performance.now();
@@ -27,11 +34,11 @@ async function timeSelectAll(page: import("@playwright/test").Page): Promise<{ h
   await page.keyboard.press("ControlOrMeta+a");
   return page.evaluate(
     () =>
-      new Promise<{ handlerMs: number; paintedMs: number }>((resolve) =>
+      new Promise<{ handlerMs: number; paintedMs: number; setSelectionMs: number }>((resolve) =>
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            const times = (window as unknown as { keyTimes: { start: number; handled: number } }).keyTimes;
-            resolve({ handlerMs: Math.round(times.handled - times.start), paintedMs: Math.round(performance.now() - times.start) });
+            const times = (window as unknown as { keyTimes: { start: number; handled: number; setSelection: number } }).keyTimes;
+            resolve({ handlerMs: Math.round(times.handled - times.start), paintedMs: Math.round(performance.now() - times.start), setSelectionMs: Math.round(times.setSelection) });
           }),
         ),
       ),
@@ -72,7 +79,7 @@ test.describe("a large document", () => {
     await page.keyboard.press("ArrowLeft");
     const nativeSelectAll = await timeSelectAll(page);
     console.log(
-      `${COPIED_BLOCKS} blocks (${inputMode}), ${placeholdersAtSelectAll} placeholders left: select-all ${selectAll.handlerMs} ms in the key handler, ` +
+      `${COPIED_BLOCKS} blocks (${inputMode}), ${placeholdersAtSelectAll} placeholders left: select-all ${selectAll.handlerMs} ms in the key handler (${selectAll.setSelectionMs} ms of it setting the DOM selection), ` +
         `${selectAll.paintedMs} ms to the frame after; copy and clipboard read ${copyMs} ms; ` +
         `the browser's select-all once all drawn ${nativeSelectAll.handlerMs} ms in the key handler, ${nativeSelectAll.paintedMs} ms to the frame after`,
     );
