@@ -125,6 +125,25 @@ test("an image link typed in the slash menu's Image field is inserted, and an un
   await expect(page.locator("#pane-b figure img")).toHaveAttribute("src", "https://example.com/cat.png");
 });
 
+test("clicking a slash entry that asks for a value opens its field, focused, and keeps it open", async ({ page }) => {
+  await pane(page, "a").select("start");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("/img");
+  const option = page.getByRole("option", { name: "Image" });
+  await expect(option).toBeVisible();
+  // The press that chooses the entry must not read as an outside press that closes the field at once.
+  await option.click();
+  const field = page.getByLabel("Paste an image link");
+  await expect(field).toBeVisible();
+  await expect(field).toBeFocused();
+  await page.waitForTimeout(500);
+  await expect(field).toBeVisible();
+  await expect(field).toBeFocused();
+  await field.fill("example.com/dog.png");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#pane-a figure img")).toHaveAttribute("src", "https://example.com/dog.png");
+});
+
 test("undo in a pane takes back only that pane's edits", async ({ page }) => {
   const a = pane(page, "a");
   const b = pane(page, "b");

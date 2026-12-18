@@ -19,6 +19,10 @@ function declarations(property: string): string[] {
 }
 
 describe("styles.css", () => {
+  test("each rule for .molat-visually-hidden is written once, so two copies can't drift", () => {
+    expect(rules().filter(({ selector }) => selector === ".molat-visually-hidden")).toHaveLength(1);
+  });
+
   test("transitions name only transform and opacity, never all", () => {
     for (const value of declarations("transition")) {
       if (value === "none") continue;

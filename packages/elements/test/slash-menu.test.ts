@@ -583,18 +583,18 @@ describe("<molat-slash-menu> asking for a URL", () => {
   });
 
   /** A bookmark whose command takes any url, so only the menu stands between a refused address and the doc. */
-  async function mountLenientBookmark() {
+  async function mountLenientBookmark(input: { name: string; label: string; isAddress?: boolean } = { name: "url", label: "Paste a link" }) {
     const received: unknown[] = [];
     const lenient = defineBlock({
       type: "bookmark",
       spec: { kind: "atom", attrs: { url: { default: "", validate: (value) => typeof value === "string" && value.length <= 200 } } },
-      menu: { label: "Bookmark", command: "insertBookmark", input: { name: "url", label: "Paste a link" } },
+      menu: { label: "Bookmark", command: "insertBookmark", input },
       commands: {
         insertBookmark: (context, args) => {
-          received.push(args.url);
+          received.push(args[input.name]);
           if (context.selection.kind !== "text") return fail("command_not_applicable", "insertBookmark needs a caret.");
           const place = findPlace(context.doc, context.selection.head.blockId)!;
-          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "bookmark", attrs: { url: String(args.url) } } }] });
+          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "bookmark", attrs: { url: String(args[input.name]) } } }] });
         },
       },
     });
@@ -629,6 +629,23 @@ describe("<molat-slash-menu> asking for a URL", () => {
     expect(element.isAsking).toBe(true);
     expect(error.hidden).toBe(false);
     expect(input.getAttribute("aria-invalid")).toBe("true");
+  });
+
+  test("an input marked isAddress gets the link rules whatever its name", async () => {
+    const { editor, element, input, received, submit } = await mountLenientBookmark({ name: "href", label: "Paste a link", isAddress: true });
+    expect(input.inputMode).toBe("url");
+    await submit("javascript:alert(1)");
+    expect(received).toEqual([]);
+    expect(element.isAsking).toBe(true);
+    await submit("youtu.be/abc");
+    expect(received).toEqual(["https://youtu.be/abc"]);
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ url: "https://youtu.be/abc" });
+  });
+
+  test("an input with another name and no isAddress mark takes the text as typed", async () => {
+    const { received, submit } = await mountLenientBookmark({ name: "title", label: "Title" });
+    await submit("youtu.be/abc");
+    expect(received).toEqual(["youtu.be/abc"]);
   });
 
   test("a protocol-relative address gets https:", async () => {

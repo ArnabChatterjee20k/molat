@@ -54,6 +54,11 @@ export interface BlockMenuInput {
   readonly name: string;
   /** Shown as the field's placeholder and accessible name, e.g. "Paste a link". At most 80 characters. */
   readonly label: string;
+  /**
+   * Set when the value is a web address, whatever the input is named: the slash menu then adds `https:` to an
+   * address typed without a scheme and refuses an unsafe one, as for a link. An input named "url" counts as one already.
+   */
+  readonly isAddress?: boolean;
 }
 
 /** What an app passes to `defineBlock`. */
@@ -248,7 +253,10 @@ function checkMenuInput(type: string, input: BlockMenuInput, args: Readonly<Reco
   }
   if (Object.hasOwn(args, input.name)) invalid(`The menu input "${input.name}" of block "${type}" is also in its args.`, "Leave it out of args: the input fills it.");
   if (!isShortText(input.label, 80)) invalid(`The menu input label of block "${type}" is not 1 to 80 characters of text.`, 'Pass a short label, e.g. "Paste a link".');
-  return Object.freeze({ name: input.name, label: input.label });
+  if (input.isAddress !== undefined && typeof input.isAddress !== "boolean") {
+    invalid(`The menu input "isAddress" of block "${type}" is not true or false.`, "Pass isAddress: true for a web address, or leave it out.");
+  }
+  return Object.freeze({ name: input.name, label: input.label, ...(input.isAddress === true ? { isAddress: true } : {}) });
 }
 
 /** Whether a value has the shape of inline content: text runs and atoms, with well-formed marks. */

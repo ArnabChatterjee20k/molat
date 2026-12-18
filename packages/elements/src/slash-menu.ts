@@ -428,7 +428,7 @@ export class MolatSlashMenu extends EditorElement {
     if (!controller || !choice?.input) return;
     const typed = this.#prompt.input.value.trim();
     // A URL typed without its scheme ("youtu.be/…") gets https://, as in the link popover.
-    const value = choice.value === "image" ? imageSource(typed) : choice.input.name === "url" ? normalizeHref(typed) : typed;
+    const value = choice.value === "image" ? imageSource(typed) : isAddress(choice) ? normalizeHref(typed) : typed;
     // An address the link rules refuse never reaches the command, which may not check it again.
     if (value === null) {
       this.#showError(messages.invalid);
@@ -510,9 +510,9 @@ export class MolatSlashMenu extends EditorElement {
   }
 }
 
-/** Whether the value a choice asks for is an address: a link ("url"), or the built-in Image's source. */
+/** Whether the value a choice asks for is an address: an input marked `isAddress` or named "url", or the built-in Image's source. */
 function isAddress(choice: BlockChoice): boolean {
-  return choice.input?.name === "url" || choice.value === "image";
+  return choice.input?.isAddress === true || choice.input?.name === "url" || choice.value === "image";
 }
 
 /**

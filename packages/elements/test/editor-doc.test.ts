@@ -5,6 +5,7 @@ import { createEditor, createSchema, defaultSchemaSpec, type Doc, type Editor, t
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { countedController, docText, typeInto } from "../../../test-support/typing.ts";
 import { MAX_VALUE_LENGTH, REMEMBERED_REPORTS, type MolatEditor } from "../src/editor.ts";
+import * as published from "../src/index.ts";
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -35,6 +36,13 @@ function deepProxy<T>(value: T): T {
   if (typeof value !== "object" || value === null) return value;
   return new Proxy(value as object, { get: (target, key) => deepProxy(Reflect.get(target, key)) }) as T;
 }
+
+describe("the package's exports", () => {
+  it("name the limits docs/frameworks.md refers to", () => {
+    expect(published.REMEMBERED_REPORTS).toBe(REMEMBERED_REPORTS);
+    expect(published.MAX_VALUE_LENGTH).toBe(MAX_VALUE_LENGTH);
+  });
+});
 
 describe("<molat-editor> with no controller", () => {
   it("stays empty with nothing to show, so a server-rendered tag has no children before a framework hydrates it", () => {
