@@ -3,11 +3,14 @@
 // containers, may start new blocks, and is then added to the deepest open block. Every step looks
 // at the current line only (a definition's title is the one thing that spans lines, and its scan
 // resumes where it stopped), so the phase is linear in the text.
+//
+// Structure adapted from commonmark.js (lib/blocks.js, BSD-2-Clause, Copyright (c) 2014 John
+// MacFarlane); see packages/format/NOTICE.md.
 import { maxDepth, tooDeep } from "../draft.ts";
 import { isAsciiPunctuation, unescapeString } from "./character-references.ts";
 import type { ColumnAlignment } from "./syntax.ts";
 
-type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "heading" | "thematicBreak" | "fencedCode" | "indentedCode" | "html" | "table" | "definition";
+type BlockKind = "document" | "blockquote" | "list" | "item" | "paragraph" | "heading" | "thematicBreak" | "fencedCode" | "indentedCode" | "html" | "table";
 
 /** A link reference definition: its normalized label, destination and title, escapes read. */
 export interface Definition {
@@ -35,16 +38,33 @@ interface DefinitionProgress {
   isDone: boolean;
 }
 
+/** What a block that holds no lines has in their place. */
+const none: readonly never[] = Object.freeze([]);
+
 export class Block {
   readonly kind: BlockKind;
   parent: Block | null;
-  readonly children: Block[] = [];
+  /**
+   * The open child, if any. A child that closes is handed to the parser's `onClose` and its node
+   * kept in `nodes`; the block itself is dropped, so a long document keeps only its open path.
+   */
+  lastChild: Block | null = null;
+  /** How many children this block has had. */
+  childCount = 0;
+  /** What `onClose` made of the children that closed, in order. */
+  readonly nodes: unknown[] = [];
+  /** Where the last child that closed ends (its lastContentLine), or -1. */
+  lastChildEnd = -1;
+  /** Whether a blank line separates two of the children: makes a list loose. */
+  hasGap = false;
+  /** A task item's state; null for any other item. */
+  checked: boolean | null = null;
   isOpen = true;
   readonly startLine: number;
   /** The last line that held something of this block; blank lines between blocks are not counted. */
   lastContentLine: number;
-  /** Paragraph, code and HTML lines; a table's rows. */
-  lines: string[] = [];
+  /** Paragraph, code and HTML lines; a shared empty, frozen list for other blocks. */
+  readonly lines: string[];
   /** A heading's level; an HTML block's start condition (1–7). */
   level = 0;
   /** A heading's inline text. */
@@ -61,6 +81,7 @@ export class Block {
   constructor(kind: BlockKind, parent: Block | null, line: number) {
     this.kind = kind;
     this.parent = parent;
+    this.lines = kind === "paragraph" || kind === "fencedCode" || kind === "indentedCode" || kind === "html" ? [] : (none as unknown as string[]);
     this.startLine = line;
     this.lastContentLine = line;
   }
@@ -314,9 +335,12 @@ export interface BlockTree {
 const Start = { None: 0, Container: 1, Leaf: 2 } as const;
 type Start = (typeof Start)[keyof typeof Start];
 
-/** Reads the block structure of `text`. Throws `too_deep` past maxDepth levels. */
-export function parseBlocks(text: string): BlockTree {
-  const parser = new BlockParser();
+/**
+ * Reads the block structure of `text`, handing each block to `onClose` as it closes (its children
+ * first) and keeping what that returns in its parent's `nodes`. Throws `too_deep` past maxDepth levels.
+ */
+export function parseBlocks(text: string, onClose: (block: Block) => unknown): BlockTree {
+  const parser = new BlockParser(onClose);
   let from = 0;
   while (from < text.length) {
     let to = from;
@@ -332,6 +356,7 @@ export function parseBlocks(text: string): BlockTree {
 }
 
 class BlockParser {
+  private readonly onClose: (block: Block) => unknown;
   private readonly document = new Block("document", null, 0);
   private tip: Block = this.document;
   private oldTip: Block = this.document;
@@ -351,8 +376,16 @@ class BlockParser {
   private partiallyConsumedTab = false;
   /** Set when a block start used the whole line (a heading, a fence, a table's delimiter row). */
   private isLineConsumed = false;
+  /** Whether the line before this one was empty (see addLine). */
+  private isLastLineEmpty = false;
+  /** For `*`, `-` and `_`: see thematicRunStart; -1 until asked on this line. */
+  private readonly thematicRuns = [-1, -1, -1];
   /** How many levels deep the tip is, the document being level 0. */
   private tipDepth = 0;
+
+  constructor(onClose: (block: Block) => unknown) {
+    this.onClose = onClose;
+  }
 
   finish(): BlockTree {
     while (this.tip !== this.document) this.close(this.tip);
@@ -418,7 +451,8 @@ class BlockParser {
     const depth = this.tipDepth + 1;
     if (depth > maxDepth) throw tooDeep("The Markdown");
     const block = new Block(kind, this.tip, this.lineNumber);
-    this.tip.children.push(block);
+    this.tip.lastChild = block;
+    this.tip.childCount++;
     this.tip = block;
     this.tipDepth = depth;
     return block;
@@ -446,7 +480,7 @@ class BlockParser {
       case "item": {
         const { markerOffset, padding } = block.list!;
         if (this.isBlank) {
-          if (block.children.length === 0) return false;
+          if (block.childCount === 0) return false;
           // A blank line indented past the item's content keeps the rest, as a code block in the item holds it.
           if (this.indent >= markerOffset + padding) this.advanceOffset(markerOffset + padding, true);
           else this.advanceNextNonspace();
@@ -497,15 +531,22 @@ class BlockParser {
   addLine(line: string): void {
     this.line = line.includes("\0") ? line.replace(/\0/g, "\uFFFD") : line;
     this.lineNumber++;
+    this.thematicRuns.fill(-1);
     this.offset = 0;
     this.column = 0;
     this.partiallyConsumedTab = false;
     const isWholeLineBlank = isRestOfLineBlank(this.line, 0);
 
-    let container = this.document;
+    // An empty line after an empty line that left the tip where its walk ended matches the same
+    // path: nothing on that path changed. So a run of blank lines walks a deep path once.
+    const isRepeatedEmptyLine = line === "" && this.isLastLineEmpty && this.tip === this.lastMatchedContainer;
+    this.isLastLineEmpty = line === "";
+    let container = isRepeatedEmptyLine ? this.tip : this.document;
     this.oldTip = this.tip;
+    if (isRepeatedEmptyLine) this.findNextNonspace();
     for (;;) {
-      const last = container.children[container.children.length - 1];
+      if (isRepeatedEmptyLine) break;
+      const last = container.lastChild;
       if (!last || !last.isOpen) break;
       this.findNextNonspace();
       const outcome = this.continues(last);
@@ -577,6 +618,18 @@ class BlockParser {
     return typeof end === "string" ? rest.includes(end) : end.test(rest);
   }
 
+  /**
+   * Where the current line's closing run of `code` (`*`, `-` or `_`), spaces and tabs starts,
+   * found once per line: a thematic break can start only inside it, so a line of nested list
+   * markers isn't rescanned to its end at every level.
+   */
+  private thematicRunStart(code: number): number {
+    const slot = code === 42 ? 0 : code === 45 ? 1 : 2;
+    let start = this.thematicRuns[slot]!;
+    if (start === -1) this.thematicRuns[slot] = start = runToLineEnd(this.line, code);
+    return start;
+  }
+
   /** Tries each block start on the current line, in CommonMark's order. */
   private startBlock(container: Block): Start {
     const line = this.line;
@@ -643,22 +696,23 @@ class BlockParser {
       const rest = paragraphRest(container);
       if (rest !== null) {
         this.closeUnmatchedBlocks();
-        const heading = new Block("heading", container.parent, container.startLine);
+        // The heading takes the paragraph's place, from its first line to the underline.
+        const parent = container.parent!;
+        container.isOpen = false;
+        parent.lastChild = null;
+        this.tip = parent;
+        this.tipDepth--;
+        const heading = new Block("heading", parent, container.startLine);
         heading.level = code === 61 ? 1 : 2;
         heading.text = trimSpaceAndTab(rest);
         heading.isOpen = false;
-        const siblings = container.parent!.children;
-        siblings[siblings.length - 1] = heading;
-        container.isOpen = false;
-        this.insertDefinitions(container, heading);
         heading.lastContentLine = this.lineNumber;
-        this.tip = container.parent!;
-        this.tipDepth--;
+        this.handOver(heading, this.onClose(heading));
         this.isLineConsumed = true;
         return Start.Leaf;
       }
     }
-    if ((code === 42 || code === 45 || code === 95) && isThematicBreak(line, at, code)) {
+    if ((code === 42 || code === 45 || code === 95) && at >= this.thematicRunStart(code) && isThematicBreak(line, at, code)) {
       this.closeUnmatchedBlocks();
       const block = this.addChild("thematicBreak");
       this.close(block);
@@ -687,8 +741,7 @@ class BlockParser {
           container.lines.pop();
           if (container.lines.length) this.close(container);
           else {
-            const siblings = container.parent!.children;
-            siblings.splice(siblings.lastIndexOf(container), 1);
+            container.parent!.lastChild = null;
             container.isOpen = false;
             this.tip = container.parent!;
             this.tipDepth--;
@@ -756,29 +809,29 @@ class BlockParser {
     paragraph.definitions ??= { end: 0, isDone: false };
     const found: Definition[] = [];
     readDefinitions(joinLines(paragraph.lines), paragraph.definitions, found);
-    for (let i = 0; i < found.length; i++) paragraph.children.push(new Block("definition", paragraph.parent, paragraph.startLine));
     for (const definition of found) if (!this.definitions.has(definition.label)) this.definitions.set(definition.label, definition);
     return found;
   }
 
-  /** Puts the definitions read from `paragraph` before `replacement` in their parent. */
-  private insertDefinitions(paragraph: Block, replacement: Block | null): void {
-    if (!paragraph.children.length) return;
-    const definitions = paragraph.children.splice(0);
-    const siblings = paragraph.parent!.children;
-    const at = replacement ? siblings.lastIndexOf(replacement) : siblings.length;
-    for (const definition of definitions) definition.lastContentLine = paragraph.lastContentLine;
-    // Not one splice with a spread: a paragraph can hold more definitions than a call takes arguments.
-    const after = siblings.splice(at);
-    for (const definition of definitions) siblings.push(definition);
-    for (const sibling of after) siblings.push(sibling);
+  /**
+   * Hands a closed block over to its parent: the parent learns its last line (for list tightness)
+   * and keeps `node`, what onClose made of it, and the block itself is let go.
+   */
+  private handOver(block: Block, node: unknown): void {
+    const parent = block.parent;
+    if (!parent) return;
+    if (parent.lastContentLine < block.lastContentLine) parent.lastContentLine = block.lastContentLine;
+    if (parent.lastChildEnd !== -1 && block.startLine > parent.lastChildEnd + 1) parent.hasGap = true;
+    parent.lastChildEnd = block.lastContentLine;
+    // A blank line between two blocks of an item makes its list loose.
+    if (block.kind === "item" && block.hasGap) parent.hasGap = true;
+    if (node !== null && node !== undefined) parent.nodes.push(node);
+    if (parent.lastChild === block) parent.lastChild = null;
   }
 
   private close(block: Block): void {
     if (!block.isOpen) return;
     block.isOpen = false;
-    const parent = block.parent;
-    if (parent && parent.lastContentLine < block.lastContentLine) parent.lastContentLine = block.lastContentLine;
     if (this.tip === block) {
       this.tip = block.parent ?? this.document;
       this.tipDepth = Math.max(0, this.tipDepth - 1);
@@ -787,15 +840,12 @@ class BlockParser {
       case "paragraph": {
         this.readParagraphDefinitions(block);
         const rest = paragraphRest(block);
+        // Only definitions: the paragraph gives way to them, and they make no node.
         if (rest === null) {
-          // Only definitions: the paragraph gives way to them.
-          const siblings = block.parent!.children;
-          siblings.splice(siblings.lastIndexOf(block), 1);
-          this.insertDefinitions(block, null);
-        } else {
-          block.text = rest;
-          this.insertDefinitions(block, block);
+          this.handOver(block, null);
+          return;
         }
+        block.text = rest;
         break;
       }
       case "indentedCode": {
@@ -805,11 +855,12 @@ class BlockParser {
         break;
       }
       case "list":
-        block.isTight = isTight(block);
+        block.isTight = !block.hasGap;
         break;
       default:
         break;
     }
+    this.handOver(block, this.onClose(block));
   }
 }
 
@@ -857,6 +908,17 @@ function isSetextUnderline(line: string, at: number): boolean {
   return isRestOfLineBlank(line, i);
 }
 
+/** Where the run of `code`, spaces and tabs that ends `line` starts. */
+function runToLineEnd(line: string, code: number): number {
+  let i = line.length;
+  while (i > 0) {
+    const c = line.charCodeAt(i - 1);
+    if (c !== code && !isSpaceOrTab(c)) break;
+    i--;
+  }
+  return i;
+}
+
 function isThematicBreak(line: string, at: number, code: number): boolean {
   let count = 0;
   for (let i = at; i < line.length; i++) {
@@ -871,17 +933,6 @@ function sameList(list: ListMarker, item: ListMarker): boolean {
   return list.isOrdered === item.isOrdered && list.marker === item.marker;
 }
 
-/** Whether no blank line separates a list's items, or two blocks in one of its items. */
-function isTight(list: Block): boolean {
-  const items = list.children;
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]!;
-    if (i + 1 < items.length && items[i + 1]!.startLine > item.lastContentLine + 1) return false;
-    const children = item.children;
-    for (let j = 0; j + 1 < children.length; j++) if (children[j + 1]!.startLine > children[j]!.lastContentLine + 1) return false;
-  }
-  return true;
-}
 
 /**
  * A table row's cells: split at pipes a backslash does not escape, with an outer pipe at either

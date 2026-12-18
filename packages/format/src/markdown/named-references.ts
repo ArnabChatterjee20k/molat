@@ -2,6 +2,8 @@
 // and Document License), as `name:codepoints` with each code point in base 36. Only the names
 // written with a final `;` are listed: CommonMark reads no other form.
 // Generated from https://raw.githubusercontent.com/w3c/html/master/entities.json; do not edit by hand.
+// This software includes material derived from that file. Copyright © W3C® (MIT, ERCIM, Keio,
+// Beihang). See packages/format/NOTICE.md for the licence.
 export const namedReferenceList = [
   "AElig:5i,AMP:12,Aacute:5d,Abreve:76,Acirc:5e,Acy:sw,Afr:2kn8,Agrave:5c,Alpha:pd,Amacr:74,And:8cz,Aogon:78,",
   "Aopf:2koo,ApplyFunction:6e9,Aring:5h,Ascr:2kkc,Assign:6s4,Atilde:5f,Auml:5g,Backslash:6qe,Barv:8h3,Barwed:6x2,",

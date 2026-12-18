@@ -4,6 +4,9 @@
 // delimiters and brackets on stacks until they pair (the spec's appendix, "phase 2"). Every scan
 // that looks ahead either consumes what it scanned, stops at a character that starts the next
 // attempt, or is answered from a cursor or a memo, so the pass is linear in the text.
+//
+// The delimiter and bracket handling follows commonmark.js (lib/inlines.js, BSD-2-Clause,
+// Copyright (c) 2014 John MacFarlane); see packages/format/NOTICE.md.
 import { isAsciiLetter, isAttributeNameChar, isAttributeNameStart, isTagNameChar, isUnquotedValueStop, normalizeLabel, readDestination, scanTitle, titleCloser, type Definition } from "./block-parser.ts";
 import { isAsciiPunctuation, readCharacterReference } from "./character-references.ts";
 import type { ImageNode, LinkNode, PhrasingNode, TextNode } from "./syntax.ts";
@@ -48,6 +51,8 @@ interface PendingText {
 
 interface Delimiter {
   piece: Piece & { node: PendingText };
+  /** Where the run starts in the text; delimiters on the stack are in this order. */
+  position: number;
   char: number;
   count: number;
   originalCount: number;
@@ -111,7 +116,17 @@ function skipSpace(text: string, at: number): number {
 
 /** Reads the inlines of one paragraph, heading or table cell. */
 export function parseInlines(text: string, options: InlineOptions): InlineResult {
+  if (!options.hasAutolinkLiterals && isPlainText(text)) return { nodes: text ? [{ type: "text", value: text, raw: text }] : [], delimiterCount: 0 };
   return new InlineParser(text, options).parse();
+}
+
+/** Whether `text` holds none of the characters the pass stops at: it reads as itself. */
+function isPlainText(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 128 && special[code] === 1) return false;
+  }
+  return true;
 }
 
 class InlineParser {
@@ -434,7 +449,7 @@ class InlineParser {
     }
     const piece = this.appendText(text.slice(at, end), at, end);
     if (canOpen || canClose) {
-      const delimiter: Delimiter = { piece, char, count, originalCount: count, canOpen, canClose, prev: this.delimiters, next: null };
+      const delimiter: Delimiter = { piece, position: at, char, count, originalCount: count, canOpen, canClose, prev: this.delimiters, next: null };
       if (this.delimiters) this.delimiters.next = delimiter;
       this.delimiters = delimiter;
     }
@@ -452,18 +467,20 @@ class InlineParser {
     let closer: Delimiter | null = this.delimiters;
     while (closer && closer.prev !== bottom) closer = closer.prev;
     if (closer === bottom) closer = null;
-    // Where the search for an opener stopped before, per kind of closer: openers below never match one.
-    const openersBottom = new Map<number, Delimiter | null>();
+    // Where the search for an opener stopped before, per kind of closer: openers at or below that
+    // position never match one. Kept as a position, not a delimiter: the delimiter may be paired
+    // and removed later, and the search must still stop there.
+    const openersBottom = new Map<number, number>();
     while (closer) {
       if (!closer.canClose) {
         closer = closer.next;
         continue;
       }
       const key = closer.char === 126 ? 1000 + closer.count : closer.char * 8 + (closer.originalCount % 3) * 2 + (closer.canOpen ? 1 : 0);
-      const stop = openersBottom.has(key) ? openersBottom.get(key)! : bottom;
+      const stop = openersBottom.get(key) ?? -1;
       let opener = closer.prev;
       let isFound = false;
-      while (opener && opener !== bottom && opener !== stop) {
+      while (opener && opener !== bottom && opener.position > stop) {
         if (opener.char === closer.char && opener.canOpen) {
           if (closer.char === 126) {
             isFound = opener.count === closer.count;
@@ -476,7 +493,7 @@ class InlineParser {
         opener = opener.prev;
       }
       if (!isFound || !opener) {
-        openersBottom.set(key, closer.prev);
+        openersBottom.set(key, closer.prev ? closer.prev.position : -1);
         const next: Delimiter | null = closer.next;
         if (!closer.canOpen) this.removeDelimiter(closer);
         closer = next;

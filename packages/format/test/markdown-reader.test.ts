@@ -86,10 +86,32 @@ describe("hostile Markdown at 1 MB reads within budget", () => {
     expect(timeFastest(read).ms).toBeLessThan(budget);
   });
 
-  // Block shapes: unclosed blocks, definitions, nesting.
-  test.each(["[a]: x\n", "[a]:\n", "[a]: <b\n", "```\n", "<div>\n", "<!--\n", "    a\n", "\t- a\n", "> > x\n", "* * *\n"])("a document of %j", (unit) => {
+  // Block shapes: unclosed blocks, definitions, setext headings, nesting.
+  test.each([
+    "[a]: x\n", "[a]:\n", "[a]: <b\n", "```\n", "<div>\n", "<!--\n", "    a\n", "\t- a\n", "> > x\n", "* * *\n", "a\n=\n", "- - x\n",
+    "- a\n  - b\n    - c\n", `${"- ".repeat(99)}x\n`,
+  ])("a document of %j", (unit) => {
     const markdown = megabyte(unit);
     const read = () => parseMarkdown(markdown, { maxDelimiters });
+    read();
+    expect(timeFastest(read).ms).toBeLessThan(budget);
+  });
+
+  test.each([
+    ["table rows of `*_`", "|a|\n|-|\n" + megabyte(`|${"*_".repeat(20)}|\n`)],
+    ["a paragraph of lazy lines of `*_` under list markers", "a\n" + megabyte(`    - ${"*_".repeat(499)}\n`)],
+    ["blank lines under 99 nested list items", `${"- ".repeat(99)}x\n` + "\n".repeat(1_048_576)],
+  ])("%s", (_name, markdown) => {
+    const read = () => parseMarkdown(markdown, { maxDelimiters });
+    read();
+    expect(timeFastest(read).ms).toBeLessThan(budget);
+  });
+
+  // A closer that finds no opener remembers where its search stopped, by position, so the next
+  // closer of its kind stops there too, even after the delimiter there was paired and removed.
+  test("emphasis closers whose stop point was paired away, with no delimiter cap", () => {
+    const markdown = "~a ".repeat(300_000) + "_a* b_ ".repeat(5_000);
+    const read = () => parseMarkdown(markdown);
     read();
     expect(timeFastest(read).ms).toBeLessThan(budget);
   });
