@@ -18,7 +18,7 @@ const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph",
 const notes = (id: string, text: string): Block => ({ id, type: "notes", children: [paragraph(`${id}-p`, text)] });
 
 /** A server whose store already holds these documents, as if editors had written them. */
-async function start(documents: Record<string, Block[]> = {}, slidesExport: CollabServerOptions["slidesExport"] = {}) {
+async function start(documents: Record<string, Block[]> = {}, slidesExport: CollabServerOptions["slidesExport"] | null = {}) {
   const store = createMemoryStore();
   for (const [documentId, blocks] of Object.entries(documents)) {
     const ydoc = new Y.Doc();
@@ -34,7 +34,7 @@ async function start(documents: Record<string, Block[]> = {}, slidesExport: Coll
     flushIntervalMs: 5,
     compactAfterUpdates: 1000,
     roomIdleMs: 0,
-    slidesExport,
+    ...(slidesExport === null ? {} : { slidesExport }),
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");
@@ -150,11 +150,8 @@ describe("GET /export/<documentId>/slides.pptx", () => {
   });
 
   it("is not served unless the server is given slidesExport", async () => {
-    const store = createMemoryStore();
-    const server = createCollabServer({ store, authorize: createTokenAuthorizer(secret), maxMessageBytes: 1024 * 1024 });
-    servers.push(server);
-    const { port } = await server.listen(0, "127.0.0.1");
-    expect((await download(`http://127.0.0.1:${port}`, "d1")).status).toBe(404);
+    const base = await start({ d1: deck }, null);
+    expect((await download(base, "d1")).status).toBe(404);
   });
 });
 
