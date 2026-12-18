@@ -11,7 +11,8 @@ export type ChartErrorCode =
   | "unsupported_version"
   | "unknown_column"
   | "wrong_column_type"
-  | "value_out_of_range";
+  | "value_out_of_range"
+  | "data_unavailable";
 
 /** The only error the charts package throws for bad input. */
 export class ChartError extends Error {

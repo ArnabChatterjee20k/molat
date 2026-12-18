@@ -655,6 +655,22 @@ describe("MCP chart tools", () => {
     expect(JSON.stringify(chartsOf(editor)[0])).toBe(before);
   });
 
+  it("will not check a spec against a chart's attached data file, and csv replaces the file", async () => {
+    const { base } = await start();
+    const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
+    const fileChart = { id: "f1", type: "chart", attrs: { spec, csv: "", file: { url: "https://files.example/big.csv", name: "big.csv" } } };
+    const editor = await editorWith(base, "d1", [paragraph("p1", "intro"), fileChart]);
+    const hashOf = async (...ids: string[]) => Object.fromEntries((await tool(base, "d1", "read_document", { blockIds: ids })).value.blocks.map((block: { id: string; hash: string }) => [block.id, block.hash]));
+    const refused = await tool(base, "d1", "update_chart", { blockId: "f1", spec: { ...spec, title: "T" }, expectedBlocks: await hashOf("f1") });
+    expect(refused.value.error.code).toBe("invalid_request");
+    expect(refused.value.error.message).toContain("attached file");
+    expect(chartsOf(editor)[0]!.attrs).toMatchObject({ file: { url: "https://files.example/big.csv" } });
+    const replaced = await tool(base, "d1", "update_chart", { blockId: "f1", csv: "Region,Sales\nEast,3", expectedBlocks: await hashOf("f1") });
+    expect(replaced.isError).toBe(false);
+    await waitFor(() => (chartsOf(editor)[0]!.attrs as { file?: unknown }).file === undefined);
+    expect(chartsOf(editor)[0]!.attrs).toMatchObject({ csv: "Region,Sales\nEast,3\n" });
+  });
+
   it("lists the chart tools only when the chart block is the one they write", async () => {
     const ownChart = defineBlock({ type: "chart", spec: { kind: "atom", attrs: { points: { default: 0, validate: (value) => Number.isInteger(value) } } } });
     const { base } = await start({ blocks: [ownChart] });

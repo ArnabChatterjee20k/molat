@@ -2,6 +2,7 @@
 
 import { defineBlock, fail, findBlock, findPlace, ok } from "@molat/engine";
 import type { AttrSpec, Block, Doc, JsonValue } from "@molat/engine";
+import { type ChartDataFile, chartDataFileAttr, isChartDataFile, parseChartDataFile } from "./data-file.ts";
 import { ChartError } from "./error.ts";
 import { readCsv, writeCsv } from "./csv.ts";
 import { renderChart } from "./render.ts";
@@ -10,7 +11,7 @@ import type { ChartSource } from "./source.ts";
 import { parseChartSpec } from "./spec.ts";
 import { suggestChart } from "./suggest.ts";
 
-/** Most characters of CSV a chart block keeps inline. Larger data is a later step (attachments). */
+/** Most characters of CSV a chart block keeps inline. Larger data is kept in an uploaded file (`file`). */
 export const MAX_INLINE_CSV_LENGTH = 262_144;
 
 /** Data for the slash menu's "Chart": monthly revenue and costs, which suggestChart draws as a line chart. */
@@ -61,7 +62,21 @@ const chartAttrSpecs: Readonly<Record<string, AttrSpec>> = {
   csv: { validate: (value) => typeof value === "string" && value.length <= MAX_INLINE_CSV_LENGTH },
   // Optional: a table block of the document the chart is drawn from. `csv` then holds the data as of the last edit of the chart.
   source: { default: null, validate: (value) => value === null || isChartSource(value) },
+  // Optional: an uploaded CSV file that holds the data when it is above the inline cap. `csv` is then empty and the chart fetches the file.
+  file: { default: null, validate: (value) => value === null || isChartDataFile(value) },
 };
+
+/** The data file a command was given and the spec for it, checked: the spec is read, but not against the data, which is in the file. */
+function readFileInput(command: string, given: unknown, spec: unknown): { file: ChartDataFile; spec: JsonValue } | ReturnType<typeof fail> {
+  try {
+    const file = parseChartDataFile(given);
+    if (spec === undefined) return fail("invalid_arguments", `${command}: a chart drawn from a file needs a spec.`, "Pass spec: the chart spec; the data is read from the file when the chart is drawn.");
+    return { file, spec: JSON.parse(JSON.stringify(parseChartSpec(spec))) as JsonValue };
+  } catch (error) {
+    if (error instanceof ChartError) return fail("invalid_arguments", `${command}: ${error.message}`, "Pass file: { url: an http(s) address of a CSV file, name? } and a spec that follows the chart spec.");
+    throw error;
+  }
+}
 
 /**
  * The CSV a chart's source gives now, for the block's stored data, or the failure of the command
@@ -90,7 +105,7 @@ function titleOf(block: Block): string {
 
 /**
  * The chart block, for `createEditor({ blocks })`, `mountView(..., { customBlocks })` and the
- * writers. Stored as `{ type: "chart", attrs: { spec, csv, source? } }` and shown by `<molat-chart>`
+ * writers. Stored as `{ type: "chart", attrs: { spec, csv, source?, file? } }` and shown by `<molat-chart>`
  * (it registers itself when @molat/elements is imported). In HTML it is the chart's data table;
  * in text formats, its title.
  */
@@ -117,18 +132,27 @@ export const chartBlock = defineBlock({
      * spec the best suggestion for the data is used. `sample: true` uses SAMPLE_CSV. The spec
      * must fit the data: a column it names must exist, and so on. Pass `source`
      * ({ tableId, columns? }) instead of `csv` to draw from a table block of the document; the
-     * chart then follows that table (see readChartSource).
+     * chart then follows that table (see readChartSource). Pass `file` ({ url, name? }) and a
+     * `spec` instead of `csv` for data above the cap: it is kept in an uploaded CSV file that
+     * the chart fetches when it is drawn, so the spec is not checked against the data here.
      */
     insertChart: (context, args) => {
       let csv = args.sample === true && args.csv === undefined ? SAMPLE_CSV : args.csv;
       let source: ChartSource | undefined;
+      let fileInput: { file: ChartDataFile; spec: JsonValue } | undefined;
+      if (args.file !== undefined) {
+        if (args.csv !== undefined || args.source !== undefined || args.sample === true) return fail("invalid_arguments", "insertChart: pass csv, source or file, not more than one.", "Leave out csv and source to draw from the file.");
+        const read = readFileInput("insertChart", args.file, args.spec);
+        if ("error" in read) return read;
+        fileInput = read;
+      }
       if (args.source !== undefined) {
         if (args.csv !== undefined) return fail("invalid_arguments", "insertChart: pass csv or source, not both.", "Leave out csv to draw from the source table.");
         const read = readSourceInput("insertChart", context.doc, args.source);
         if ("error" in read) return read;
         ({ source, csv } = read);
       }
-      const checked = readChartInput("insertChart", csv, args.spec, source ? true : "auto");
+      const checked = fileInput ? { csv: "", spec: fileInput.spec } : readChartInput("insertChart", csv, args.spec, source ? true : "auto");
       if ("error" in checked) return checked;
       const { spec } = checked;
       const selection = context.selection;
@@ -137,7 +161,7 @@ export const chartBlock = defineBlock({
       const place = findPlace(context.doc, anchor)!;
       const id = context.createBlockId();
       return ok({
-        ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id, type: "chart", attrs: { spec, csv: checked.csv, ...(source ? { source: chartSourceAttr(source) } : {}) } } }],
+        ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id, type: "chart", attrs: { spec, csv: checked.csv, ...(source ? { source: chartSourceAttr(source) } : {}), ...(fileInput ? { file: chartDataFileAttr(fileInput.file) } : {}) } } }],
         selectionAfter: { kind: "blocks", blockIds: [id] },
       });
     },
@@ -147,15 +171,29 @@ export const chartBlock = defineBlock({
      * out. The spec must fit the data, as for insertChart. `source` ({ tableId, columns? }) links the
      * chart to a table block and stores that table's data now; `source: null` unlinks it and keeps
      * the data. Giving `csv` also unlinks the chart. A chart that stays linked takes the table's
-     * current data when the table can be read, else keeps the data it has.
+     * current data when the table can be read, else keeps the data it has. `file` ({ url, name? })
+     * makes the data an uploaded CSV file (see insertChart); a chart that has a file keeps it
+     * unless `csv`, `source` or `file: null` (with `csv`) replaces it.
      */
     updateChart: (context, args) => {
       const selection = context.selection;
       const id = typeof args.blockId === "string" ? args.blockId : selection.kind === "blocks" && selection.blockIds.length === 1 ? selection.blockIds[0] : undefined;
       const block = id === undefined ? undefined : findBlock(context.doc, id);
       if (!block || block.type !== "chart") return fail("block_not_found", `updateChart: no chart block "${String(id)}".`, "Pass blockId: the id of a chart block, or select one.");
-      const current = block.attrs as { spec?: JsonValue; csv?: string; source?: JsonValue } | undefined;
+      const current = block.attrs as { spec?: JsonValue; csv?: string; source?: JsonValue; file?: JsonValue } | undefined;
       if (args.source !== undefined && args.source !== null && args.csv !== undefined) return fail("invalid_arguments", "updateChart: pass csv or source, not both.", "Leave out csv to draw from the source table.");
+      if (args.file !== undefined && args.file !== null && (args.csv !== undefined || (args.source !== undefined && args.source !== null))) return fail("invalid_arguments", "updateChart: pass csv, source or file, not more than one.", "Leave out csv and source to draw from the file.");
+      if (args.file === null && args.csv === undefined && current?.file !== undefined && current.file !== null) return fail("invalid_arguments", "updateChart: file: null needs csv, since the data is in the file.", "Pass csv together with file: null.");
+      // The chart draws from a file when it is given one, or has one and nothing else replaces it.
+      const keptFile = current?.file !== undefined && current.file !== null && isChartDataFile(current.file) ? parseChartDataFile(current.file) : undefined;
+      const usesFile = args.file !== undefined && args.file !== null ? true : keptFile !== undefined && args.file === undefined && args.csv === undefined && (args.source === undefined || args.source === null);
+      if (usesFile) {
+        const read = readFileInput("updateChart", args.file !== undefined && args.file !== null ? args.file : keptFile, args.spec === undefined ? current?.spec : args.spec);
+        if ("error" in read) return read;
+        const attrs: Record<string, JsonValue> = { ...block.attrs, spec: read.spec, csv: "", file: chartDataFileAttr(read.file) };
+        delete attrs.source;
+        return ok({ ops: [{ type: "set_block", blockId: block.id, attrs }] });
+      }
       let source: ChartSource | undefined;
       let data: unknown = args.csv === undefined ? current?.csv : args.csv;
       let isStoredAsIs = args.csv === undefined;
@@ -181,6 +219,8 @@ export const chartBlock = defineBlock({
       const attrs: Record<string, JsonValue> = { ...block.attrs, spec: checked.spec, csv };
       if (source) attrs.source = chartSourceAttr(source);
       else delete attrs.source;
+      // New data replaces the file.
+      delete attrs.file;
       return ok({ ops: [{ type: "set_block", blockId: block.id, attrs }] });
     },
   },
