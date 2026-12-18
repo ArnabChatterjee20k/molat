@@ -100,6 +100,33 @@ describe("repairTables", () => {
     expect(findBlock(state.doc, "capB")).toEqual({ id: "capB", type: "paragraph", content: [{ text: "Caption B" }] });
   });
 
+  it("folds the captions two people added at once into the first, in order, keeping their marks", () => {
+    const captions: Block[] = [
+      { id: "capA", type: "table_caption", content: [{ text: "Sales " }] },
+      { id: "capB", type: "table_caption", content: [{ text: "2026", marks: [{ type: "bold" }] }] },
+      { id: "capC", type: "table_caption", content: [] },
+    ];
+    const table = anchoredTable([["a", "b"]]);
+    const state = repaired(docWith({ ...table, children: [...captions, ...table.children!] }));
+    const kept = findBlock(state.doc, "t")!.children!.filter((child) => child.type === "table_caption");
+    expect(kept).toEqual([{ id: "capA", type: "table_caption", content: [{ text: "Sales " }, { text: "2026", marks: [{ type: "bold" }] }] }]);
+    expectWellFormed(findBlock(state.doc, "t")!);
+    const again = repairTables(state);
+    expect(again.ok && again.value.transaction.ops).toEqual([]);
+  });
+
+  it("folds captions while it repairs the cells of the same table", () => {
+    const table = edit(anchoredTable([["a", "b"], ["c", "d"]]), (block) => (block.id === "c1" ? null : block));
+    const captions: Block[] = [
+      { id: "capA", type: "table_caption", content: [{ text: "A" }] },
+      { id: "capB", type: "table_caption", content: [{ text: "B" }] },
+    ];
+    const state = repaired(docWith({ ...table, children: [...captions, ...table.children!] }));
+    expect(findBlock(state.doc, "capA")!.content).toEqual([{ text: "AB" }]);
+    expect(findBlock(state.doc, "capB")).toBeUndefined();
+    expect(layout(state.doc)).toEqual(["a", "c"]);
+  });
+
   it("replaces an empty table with a paragraph whose id comes from the table's, so replicas repairing at once agree", () => {
     const empty = edit(anchoredTable([["e", "f"]]), (block) => (block.type === "table_column" ? null : block.type === "paragraph" ? { ...block, content: [] } : block));
     const at = (doc: Doc, actor: Actor) => {
@@ -216,6 +243,23 @@ describe("repairTables on hostile documents", () => {
     const past = [cell("a", "c0"), cell("b", "c1"), ...Array.from({ length: 60_000 }, (_, i) => cell(`o${i}`, "gone", ""))];
     const skipped = timed(rowOf(past));
     expect(skipped.ok && skipped.value.transaction.ops).toEqual([]);
+  });
+
+  it("folds a few dozen captions, and leaves a table with many more as it is, within budget", () => {
+    const withCaptions = (count: number, broken = false): Doc => {
+      const captions: Block[] = Array.from({ length: count }, (_, i) => ({ id: `cap${i}`, type: "table_caption", content: [{ text: "x", ...(i % 2 ? { marks: [{ type: "bold" }] } : {}) }] }));
+      const table = edit(anchoredTable([["a", "b"]]), (block) => (broken && block.id === "c1" ? null : block));
+      return { blocks: [{ ...table, children: [...captions, ...table.children!] }, paragraph("after")] };
+    };
+    const folded = timed(withCaptions(64));
+    expect(folded.ok && findBlock(folded.value.state.doc, "t")!.children!.filter((child) => child.type === "table_caption").length).toBe(1);
+    expect(folded.ok && findBlock(folded.value.state.doc, "cap0")!.content!.length).toBe(64);
+    const many = timed(withCaptions(MAX_REPAIRED_BLOCKS - 10));
+    expect(many.ok && many.value.transaction.ops).toEqual([]);
+    // Cells are still repaired; the captions stay.
+    const brokenMany = timed(withCaptions(MAX_REPAIRED_BLOCKS - 10, true));
+    expect(brokenMany.ok && findBlock(brokenMany.value.state.doc, "b")).toBeUndefined();
+    expect(brokenMany.ok && findBlock(brokenMany.value.state.doc, "cap1")).toBeDefined();
   });
 
   it("leaves a large table with nothing to repair alone, instead of anchoring all of it", () => {

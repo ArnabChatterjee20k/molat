@@ -146,6 +146,19 @@ describe("range deletes across cells clear content and keep cells", () => {
     const column = run(stateOf(grid(), { kind: "blocks", blockIds: ["c0", "cd"] }), "deleteSelection");
     expect(layout(column.doc)).toEqual(["ab .", "ef gh"]);
   });
+
+  it("a blocks selection of whole rows keeps the caret in the cleared rows (#368)", () => {
+    const backspace = run(stateOf(grid(), { kind: "blocks", blockIds: ["tr1"] }), "deleteBackward");
+    expect(backspace.selection).toEqual(caretAt(at("pef", 0)));
+    const del = run(stateOf(grid(), { kind: "blocks", blockIds: ["tr0"] }), "deleteForward");
+    expect(layout(del.doc)).toEqual([". .", "ef gh"]);
+    expect(del.selection).toEqual(caretAt(at("pcd", 0)));
+    const both = run(stateOf(grid(), { kind: "blocks", blockIds: ["tr0", "tr1"] }), "deleteBackward");
+    expect(layout(both.doc)).toEqual([". .", ". ."]);
+    expect(both.selection).toEqual(caretAt(at("pab", 0)));
+    const bothForward = run(stateOf(grid(), { kind: "blocks", blockIds: ["tr0", "tr1"] }), "deleteSelection");
+    expect(bothForward.selection).toEqual(caretAt(at("pgh", 0)));
+  });
 });
 
 describe("other text commands keep the table", () => {

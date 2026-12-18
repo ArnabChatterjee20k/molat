@@ -1,0 +1,275 @@
+// Property (#273): replicas running table commands at once, with updates delivered in any order and
+// repair run after remote changes, end with the same doc, and every table in it means a table:
+// after repair, only gaps (a row insert meeting a column insert) are left, and one caption at most.
+import fc from "fast-check";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { applyTransaction, createState, findBlock, repairTables, runCommand, tableGrid, validateDoc } from "@molat/engine";
+import type { Actor, Block, Doc, EditorState, Operation, Transaction } from "@molat/engine";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
+import { bindYDoc, readDoc, type YDocBinding } from "../src/index.ts";
+
+const fromNetwork = Symbol("network");
+
+/** The editor refused a remote transaction that leaves a container with no children (#618). */
+class EmptyContainerRefused extends Error {}
+
+interface Replica {
+  readonly name: string;
+  readonly actor: Actor;
+  readonly ydoc: Y.Doc;
+  readonly binding: YDocBinding;
+  state: EditorState;
+}
+
+/** Replicas of one doc, each an editor state bound to its own Y.Doc, with updates held until delivered. */
+class Network {
+  readonly replicas: Replica[] = [];
+  readonly inFlight: { to: Replica; update: Uint8Array }[] = [];
+  /** Where every replica starts from. */
+  private readonly origin: Y.Doc;
+
+  constructor(doc: Doc) {
+    this.origin = new Y.Doc();
+    this.origin.clientID = 100;
+    const writer = bindYDoc(this.origin, { onRemoteTransaction: () => {} });
+    writer.applyOperations(doc.blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
+    writer.destroy();
+  }
+
+  add(name: string, clientId: number): Replica {
+    const ydoc = new Y.Doc();
+    ydoc.clientID = clientId;
+    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(this.origin), fromNetwork);
+    const replica = { name, actor: { kind: "user", id: name }, ydoc, state: createState({ doc: readDoc(ydoc) }) } as Replica;
+    (replica as { binding: YDocBinding }).binding = bindYDoc(ydoc, {
+      onRemoteTransaction: (transaction: Transaction) => {
+        const result = applyTransaction(replica.state, transaction, { origin: "remote" });
+        if (!result.ok && result.error.code === "schema_violation" && / has no children\./.test(result.error.message)) throw new EmptyContainerRefused(result.error.message);
+        if (!result.ok) throw new Error(`${name} refused a remote transaction (${result.error.code}): ${result.error.message}`);
+        replica.state = result.value.state;
+      },
+    });
+    ydoc.on("update", (update: Uint8Array, origin: unknown) => {
+      if (origin === fromNetwork) return;
+      for (const other of this.replicas) if (other !== replica) this.inFlight.push({ to: other, update });
+    });
+    this.replicas.push(replica);
+    return replica;
+  }
+
+  deliver(pick: number): void {
+    if (this.inFlight.length === 0) return;
+    const [message] = this.inFlight.splice(pick % this.inFlight.length, 1);
+    Y.applyUpdate(message!.to.ydoc, message!.update, fromNetwork);
+  }
+
+  settle(): void {
+    while (this.inFlight.length > 0) this.deliver(0);
+  }
+}
+
+/** Commits a local change: the replica's state moves on and the ops go to its Y.Doc. */
+function commit(replica: Replica, result: ReturnType<typeof runCommand>): boolean {
+  if (!result.ok) return false;
+  replica.state = result.value.state;
+  if (result.value.transaction.ops.length > 0) replica.binding.applyOperations(result.value.transaction.ops);
+  return result.value.transaction.ops.length > 0;
+}
+
+function repair(replica: Replica): boolean {
+  return commit(replica, repairTables(replica.state));
+}
+
+function tablesOf(doc: Doc): Block[] {
+  return doc.blocks.filter((block) => block.type === "table");
+}
+
+const commands = [
+  "insertRowBefore",
+  "insertRowAfter",
+  "insertColumnBefore",
+  "insertColumnAfter",
+  "deleteRow",
+  "deleteColumn",
+  "type",
+  "toggleCaption",
+  "mergeCells",
+  "splitCell",
+  "toggleHeaderRow",
+  "toggleHeaderColumn",
+] as const;
+
+/** Runs one table command on a cell picked by `pick` from the replica's table, as it is on that replica. */
+function edit(replica: Replica, command: (typeof commands)[number], pick: number): void {
+  const table = findBlock(replica.state.doc, "t");
+  if (!table) return;
+  const grid = tableGrid(table);
+  if (!grid.ok || grid.value.cells.length === 0) return;
+  const cells = grid.value.cells;
+  const cell = cells[pick % cells.length]!;
+  const cellId = cell.block.id;
+  if (command === "type") {
+    const text = cell.block.children?.find((child) => child.content !== undefined);
+    if (!text) return;
+    commit(replica, applyTransaction(replica.state, { ops: [{ type: "insert_inline", blockId: text.id, offset: 0, inlines: [{ text: `${replica.name}${pick % 100}` }] }], actor: replica.actor }));
+    return;
+  }
+  if (command === "mergeCells") {
+    const other = cells[(pick >>> 4) % cells.length]!;
+    commit(replica, runCommand(replica.state, "mergeCells", { cellIds: [cellId, other.block.id] }, replica.actor));
+    return;
+  }
+  commit(replica, runCommand(replica.state, command, { cellId }, replica.actor));
+}
+
+// Block ids come from crypto.getRandomValues; a run seeds them so a failing case replays exactly.
+const webCrypto = (globalThis as unknown as { crypto: { getRandomValues(array: Uint8Array): Uint8Array } }).crypto;
+
+function seedIds(seed: number): void {
+  let state = seed >>> 0 || 1;
+  vi.spyOn(webCrypto, "getRandomValues").mockImplementation((array: Uint8Array) => {
+    for (let i = 0; i < array.length; i++) {
+      state ^= state << 13;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      array[i] = state & 0xff;
+    }
+    return array;
+  });
+}
+
+type Step = { kind: "edit"; replica: number; command: number; pick: number } | { kind: "deliver"; pick: number } | { kind: "repair"; replica: number };
+
+const stepArbitrary: fc.Arbitrary<Step> = fc.oneof(
+  { weight: 4, arbitrary: fc.record({ kind: fc.constant("edit" as const), replica: fc.nat(2), command: fc.nat(commands.length - 1), pick: fc.nat() }) },
+  { weight: 3, arbitrary: fc.record({ kind: fc.constant("deliver" as const), pick: fc.nat() }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("repair" as const), replica: fc.nat(2) }) },
+);
+
+/** A 3 × 3 table "t" with a header row, between two paragraphs, as insertTable writes one. */
+function startingDoc(): Doc {
+  const columns: Block[] = [0, 1, 2].map((c) => ({ id: `c${c}`, type: "table_column" }));
+  const rows: Block[] = [0, 1, 2].map((r) => ({
+    id: `r${r}`,
+    type: "table_row",
+    ...(r === 0 ? { attrs: { header: true } } : {}),
+    children: [0, 1, 2].map((c) => ({ id: `x${r}${c}`, type: "table_cell", attrs: { column: `c${c}` }, children: [{ id: `p${r}${c}`, type: "paragraph", content: [{ text: `${r}${c}` }] }] })),
+  }));
+  return {
+    blocks: [
+      { id: "above", type: "paragraph", content: [{ text: "above" }] },
+      { id: "t", type: "table", children: [...columns, ...rows] },
+      { id: "below", type: "paragraph", content: [{ text: "below" }] },
+    ],
+  };
+}
+
+function runReplicas(count: number, steps: readonly Step[], seed: number): void {
+  seedIds(seed);
+  const net = new Network(startingDoc());
+  const replicas = Array.from({ length: count }, (_, i) => net.add(`r${i}`, i + 1));
+  const first = replicas[0]!;
+
+  for (const step of steps) {
+    if (step.kind === "deliver") net.deliver(step.pick);
+    else if (step.kind === "repair") repair(replicas[step.replica % count]!);
+    else edit(replicas[step.replica % count]!, commands[step.command]!, step.pick);
+  }
+
+  // Everyone repairs after the last remote change, at once, until nothing is left to repair.
+  net.settle();
+  for (let round = 0; ; round++) {
+    const changed = replicas.map(repair).some(Boolean);
+    net.settle();
+    if (!changed) break;
+    if (round >= 5) throw new Error("repair keeps changing the doc");
+  }
+
+  const expected = readDoc(first.ydoc);
+  for (const replica of replicas) {
+    expect(readDoc(replica.ydoc), `${replica.name} Y.Doc`).toEqual(expected);
+    expect(replica.state.doc, `${replica.name} editor doc`).toEqual(expected);
+  }
+  const valid = validateDoc(expected, first.state.schema);
+  expect(valid.ok ? "valid" : valid.error.message).toBe("valid");
+  for (const table of tablesOf(expected)) {
+    const grid = tableGrid(table);
+    expect(grid.ok).toBe(true);
+    if (!grid.ok) continue;
+    expect(grid.value.problems.filter((problem) => problem.kind !== "gap"), JSON.stringify(table)).toEqual([]);
+    expect(grid.value.isAnchored).toBe(true);
+    expect(table.children!.filter((child) => child.type === "table_caption").length, "captions").toBeLessThanOrEqual(1);
+  }
+}
+
+describe("concurrent table edits (property)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("row and column inserts and deletes on 2-3 replicas converge, and repair leaves only gaps", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 2, max: 3 }), fc.array(stepArbitrary, { maxLength: 24 }), fc.integer(), (count, steps, seed) => {
+        vi.restoreAllMocks();
+        try {
+          runReplicas(count, steps, seed);
+        } catch (error) {
+          // Peers removing a container's last children at once is #618 (sync, any container):
+          // such a run stops there. Remove this once #618 lands.
+          if (!(error instanceof EmptyContainerRefused)) throw error;
+        }
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+});
+
+describe("captions added at once (#361)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const captionsOf = (replica: Replica): string[] =>
+    findBlock(replica.state.doc, "t")!.children!.filter((child) => child.type === "table_caption").map((caption) => caption.content!.map((inline) => ("text" in inline ? inline.text : "")).join(""));
+
+  /** Each replica adds a caption and types into it, then they exchange updates and all repair at once. */
+  function addCaptionsAtOnce(count: number, seed: number, typed: (i: number) => string): Replica[] {
+    seedIds(seed);
+    const net = new Network(startingDoc());
+    const replicas = Array.from({ length: count }, (_, i) => net.add(`r${i}`, i + 1));
+    replicas.forEach((replica, i) => {
+      commit(replica, runCommand(replica.state, "toggleCaption", { cellId: "x00" }, replica.actor));
+      const selection = replica.state.selection;
+      const captionId = selection?.kind === "text" ? selection.head.blockId : "";
+      if (typed(i)) commit(replica, applyTransaction(replica.state, { ops: [{ type: "insert_inline", blockId: captionId, offset: 0, inlines: [{ text: typed(i) }] }], actor: replica.actor }));
+    });
+    net.settle();
+    for (const replica of replicas) expect(captionsOf(replica)).toHaveLength(count);
+    for (let round = 0; replicas.map(repair).some(Boolean); round++) {
+      net.settle();
+      if (round >= 5) throw new Error("repair keeps changing the doc");
+    }
+    net.settle();
+    return replicas;
+  }
+
+  it("two replicas' captions fold into one holding both texts, the same on both", () => {
+    for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      const [a, b] = addCaptionsAtOnce(2, seed, (i) => (i === 0 ? "Sales" : "2026"));
+      const captions = captionsOf(a!);
+      expect(captions).toHaveLength(1);
+      expect([["Sales2026"], ["2026Sales"]]).toContainEqual(captions);
+      expect(b!.state.doc).toEqual(a!.state.doc);
+      expect(readDoc(b!.ydoc)).toEqual(a!.state.doc);
+    }
+  });
+
+  it("three replicas' empty captions fold into one", () => {
+    const replicas = addCaptionsAtOnce(3, 9, () => "");
+    for (const replica of replicas) {
+      expect(captionsOf(replica)).toEqual([""]);
+      expect(replica.state.doc).toEqual(replicas[0]!.state.doc);
+    }
+  });
+});

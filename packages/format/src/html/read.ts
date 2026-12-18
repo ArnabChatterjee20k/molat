@@ -400,6 +400,9 @@ class HtmlReader {
           if (inlines.length) caption = { type: "table_caption", content: inlines };
         } else if (node.name === "col") {
           if (columns.length < maxTableColumns) columns.push(columnRun(node));
+        } else if (node.name === "colgroup" && !node.children.some((child) => isTag(child) && child.name === "col")) {
+          // A <colgroup> without <col>s stands for its `span` columns itself (LibreOffice writes its widths this way).
+          if (columns.length < maxTableColumns) columns.push(columnRun(node));
         } else if (node.name === "thead" || node.name === "tbody" || node.name === "tfoot" || node.name === "colgroup") {
           collect(node.children, isHead || node.name === "thead");
         }
@@ -603,7 +606,7 @@ function columnAttrs(element: Element): { attrs?: Record<string, JsonValue> } {
   return Object.keys(attrs).length ? { attrs } : {};
 }
 
-/** What a `<col>` says about the columns it covers. */
+/** What a `<col>` (or a `<colgroup>` without `<col>`s) says about the columns it covers. */
 function columnRun(element: Element): SourceColumns {
   const width = widthOf(element);
   const align = alignOf(element.attribs.align ?? parseStyle(element.attribs.style)["text-align"]);
