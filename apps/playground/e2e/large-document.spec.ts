@@ -16,8 +16,13 @@ async function openLarge(page: import("@playwright/test").Page, inputMode: strin
 async function timeSelectAll(page: import("@playwright/test").Page): Promise<{ handlerMs: number; paintedMs: number }> {
   await page.evaluate(() => {
     const times = ((window as unknown as { keyTimes: { start: number; handled: number } }).keyTimes = { start: 0, handled: 0 });
-    document.addEventListener("keydown", () => (times.start = performance.now()), { capture: true, once: true });
-    document.addEventListener("keydown", () => (times.handled = performance.now()), { once: true });
+    // Only the letter's keydown: the modifier is pressed first and fires its own.
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "a") times.start = performance.now();
+    }, { capture: true });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "a") times.handled = performance.now();
+    });
   });
   await page.keyboard.press("ControlOrMeta+a");
   return page.evaluate(
