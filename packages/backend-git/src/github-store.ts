@@ -3,7 +3,7 @@ import { BackendError, isBackendError, type DocumentStore, type LoadedDocument }
 import { defaultSchemaSpec, type Actor, type Doc, type SchemaSpec } from "@molat/engine";
 import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-message.ts";
 import { segmentsOfDocumentId } from "./document-id.ts";
-import { readMarkdownFile, writeMarkdownFile } from "./markdown-file.ts";
+import { readMarkdownFile, writeMarkdownFile, type MarkdownFileReadOptions } from "./markdown-file.ts";
 import { mergeIntoFile } from "./merge-file.ts";
 import type { GitHistoryEntry, GitSaveResult, SaveMerge } from "./store.ts";
 
@@ -520,13 +520,15 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     return file.sha === version ? file.bytes : null;
   }
 
+  const readOptions: MarkdownFileReadOptions = {
+    schema,
+    maxLength: limits.maxFileBytes,
+    maxWork: limits.maxMarkdownWork,
+    ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
+  };
+
   function parse(bytes: Uint8Array): Doc {
-    return readMarkdownFile(textDecoder.decode(bytes), {
-      schema,
-      maxLength: limits.maxFileBytes,
-      maxWork: limits.maxMarkdownWork,
-      ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
-    }).doc;
+    return readMarkdownFile(textDecoder.decode(bytes), readOptions).doc;
   }
 
   async function load(documentId: string): Promise<LoadedDocument | null> {
@@ -551,7 +553,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
   async function mergeOutsideChanges(documentId: string, baseVersion: string, ours: Doc, current: FileAtRef): Promise<SaveMerge | null> {
     const base = await baseOf(documentId, baseVersion);
     if (base === null) return null;
-    return mergeIntoFile(textDecoder.decode(base), ours, textDecoder.decode(current.bytes), (text) => parse(textEncoder.encode(text)), limits.maxMarkdownWork);
+    return mergeIntoFile(textDecoder.decode(base), ours, textDecoder.decode(current.bytes), readOptions);
   }
 
   async function write(documentId: string, ours: Doc, baseVersion: string | null, saveOptions: SaveOptions = {}): Promise<GitSaveResult> {
@@ -577,7 +579,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     }
 
     const existingText = existing === null ? "" : textDecoder.decode(existing.bytes);
-    const bytes = textEncoder.encode(writeMarkdownFile(doc, existingText, limits.maxMarkdownWork));
+    const bytes = textEncoder.encode(writeMarkdownFile(doc, existingText, readOptions).text);
     if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);
     if (existing !== null && bytes.length === existing.bytes.length && (await blobIdOf(bytes)) === existing.sha) {
       return { version: existing.sha, ...(merge ? { merge } : {}) };

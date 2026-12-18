@@ -6,7 +6,7 @@ import { BackendError, isBackendError, type DocumentStore, type LoadedDocument }
 import { defaultSchemaSpec, type Actor, type Doc, type SchemaSpec } from "@molat/engine";
 import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-message.ts";
 import { backendErrorForGit, GitFailure, runGit } from "./git.ts";
-import { readMarkdownFile, writeMarkdownFile } from "./markdown-file.ts";
+import { readMarkdownFile, writeMarkdownFile, type MarkdownFileReadOptions } from "./markdown-file.ts";
 import type { BlockConflict } from "./merge-blocks.ts";
 import { mergeIntoFile } from "./merge-file.ts";
 import { assertPlainPath, locateDocument, resolveWorkspaceFolder, segmentsOfDocumentId, temporaryPrefix, type DocumentLocation } from "./paths.ts";
@@ -128,6 +128,8 @@ const maxGitOutputBytes = 16 * 1024 * 1024;
 const maxHistoryEntries = 500;
 const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const versionPattern = /^[0-9a-f]{64}$/;
+/** A `cat-file --batch-check` or `--batch` header line of a blob: its object id and size. */
+const blobLine = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (\d{1,15})$/;
 /** How many of a file's latest commits are searched for the text a save was based on. */
 const maxBaseSearchCommits = 50;
 /** How many recently loaded or saved file texts a store keeps as merge bases. */
@@ -274,13 +276,15 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     if (knownFiles.size > maxKnownFiles) knownFiles.delete(knownFiles.keys().next().value!);
   };
 
+  const readOptions: MarkdownFileReadOptions = {
+    schema,
+    maxLength: limits.maxFileBytes,
+    maxWork: limits.maxMarkdownWork,
+    ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
+  };
+
   function parse(bytes: Buffer): { readonly doc: Doc; readonly leading: string } {
-    return readMarkdownFile(bytes.toString("utf8"), {
-      schema,
-      maxLength: limits.maxFileBytes,
-      maxWork: limits.maxMarkdownWork,
-      ...(options.keepReviewMarks === true ? { keepReviewMarks: true } : {}),
-    });
+    return readMarkdownFile(bytes.toString("utf8"), readOptions);
   }
 
   async function locate(documentId: string): Promise<{ readonly root: string; readonly location: DocumentLocation }> {
@@ -312,25 +316,37 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       if (error instanceof GitFailure && /does not have any commits/i.test(error.stderr)) return null;
       throw error;
     }
-    // One `cat-file --batch` process for all the candidates, with their total output kept under the output cap.
-    const searched = Math.max(1, Math.min(maxBaseSearchCommits, Math.floor(maxGitOutputBytes / 2 / limits.maxFileBytes)));
-    const commits = listing.split("\n").filter((commit) => commitId.test(commit)).slice(0, searched);
+    const commits = listing.split("\n").filter((commit) => commitId.test(commit)).slice(0, maxBaseSearchCommits);
     if (commits.length === 0) return null;
-    const request = Buffer.from(commits.map((commit) => `${commit}:./${location.relative}\n`).join(""), "utf8");
-    const answer = await git(root, ["cat-file", "--batch"], undefined, request);
+    // Sizes first, so a past version over the size cap is skipped instead of filling the output of the next command.
+    const sizes = (await git(root, ["cat-file", "--batch-check"], undefined, Buffer.from(commits.map((commit) => `${commit}:./${location.relative}\n`).join(""), "utf8"))).toString("utf8");
+    const blobs: string[] = [];
+    let total = 0;
+    for (const line of sizes.split("\n")) {
+      // "<object id> blob <size>". Anything else ("<name> missing", a tree) has no text to merge from; a name can hold spaces.
+      const found = blobLine.exec(line);
+      if (found === null) continue;
+      const size = Number(found[2]);
+      if (size > limits.maxFileBytes || blobs.includes(found[1]!)) continue;
+      // Each answer is its header, the content and a newline; the total stays under the output cap.
+      total += size + 100;
+      if (total > maxGitOutputBytes) break;
+      blobs.push(found[1]!);
+    }
+    if (blobs.length === 0) return null;
+    const answer = await git(root, ["cat-file", "--batch"], undefined, Buffer.from(blobs.map((blob) => `${blob}\n`).join(""), "utf8"));
     let at = 0;
     while (at < answer.length) {
       const lineEnd = answer.indexOf(0x0a, at);
       if (lineEnd === -1) break;
-      const header = answer.toString("utf8", at, lineEnd).split(" ");
+      const header = blobLine.exec(answer.toString("utf8", at, lineEnd));
       at = lineEnd + 1;
-      // A line without a size ("<name> missing") has no content after it.
-      if (header[1] === "missing") continue;
+      if (header === null) break;
       const size = Number(header[2]);
-      if (!Number.isSafeInteger(size) || size < 0 || at + size > answer.length) break;
+      if (at + size > answer.length) break;
       const bytes = answer.subarray(at, at + size);
       at += size + 1;
-      if (header[1] === "blob" && size <= limits.maxFileBytes && versionOfBytes(bytes) === version) return Buffer.from(bytes);
+      if (size <= limits.maxFileBytes && versionOfBytes(bytes) === version) return Buffer.from(bytes);
     }
     return null;
   }
@@ -339,7 +355,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
   async function mergeOutsideChanges(root: string, documentId: string, location: DocumentLocation, baseVersion: string, ours: Doc, current: Buffer): Promise<SaveMerge | null> {
     const baseBytes = await baseOf(root, documentId, location, baseVersion);
     if (baseBytes === null) return null;
-    return mergeIntoFile(baseBytes.toString("utf8"), ours, current.toString("utf8"), (text) => parse(Buffer.from(text, "utf8")).doc, limits.maxMarkdownWork);
+    return mergeIntoFile(baseBytes.toString("utf8"), ours, current.toString("utf8"), readOptions);
   }
 
   /** Refuses a write that would take the workspace past its file count or total size. */
@@ -423,7 +439,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       }
 
       const existingText = existing === null ? "" : existing.toString("utf8");
-      const bytes = Buffer.from(writeMarkdownFile(doc, existingText, limits.maxMarkdownWork), "utf8");
+      const bytes = Buffer.from(writeMarkdownFile(doc, existingText, readOptions).text, "utf8");
       if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);
       if (existing !== null && bytes.equals(existing)) return { version: versionOfBytes(existing), ...(merge ? { merge } : {}) };
 
@@ -535,7 +551,8 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       const reason = error instanceof GitFailure ? backendErrorForGit(error) : new BackendError("unavailable", "the user's index could not be updated");
       const report = options.onIndexNotUpdated ?? ((failure: BackendError) => console.warn(`molat backend-git: ${failure.message}`));
       try {
-        report(new BackendError(reason.kind, `the save is committed, but the index was not updated: ${reason.message}`, reason.retryAfterMs === undefined ? {} : { retryAfterMs: reason.retryAfterMs }));
+        // No retry hint: the save is done, and nothing retries the index update.
+        report(new BackendError(reason.kind, `the save is committed, but the index was not updated: ${reason.message}`));
       } catch {
         // A failing report must not fail a save that is already committed.
       }

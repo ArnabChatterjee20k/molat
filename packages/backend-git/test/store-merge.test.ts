@@ -163,6 +163,109 @@ describe("a save after the file changed outside the editor", () => {
   });
 });
 
+/** Every text run in the document, in order. */
+function allTextsOf(doc: Doc): string[] {
+  const found: string[] = [];
+  const walk = (blocks: readonly Block[]): void => {
+    for (const block of blocks) {
+      for (const run of block.content ?? []) if ("text" in run) found.push(run.text);
+      walk(block.children ?? []);
+    }
+  };
+  walk(doc.blocks);
+  return found;
+}
+
+/** The document with every text run that reads `from` reading `to`. */
+function withText(doc: Doc, from: string, to: string): Doc {
+  const change = (block: Block): Block => ({
+    ...block,
+    ...(block.content ? { content: block.content.map((run) => ("text" in run && run.text === from ? { ...run, text: to } : run)) } : {}),
+    ...(block.children ? { children: block.children.map(change) } : {}),
+  });
+  return { blocks: doc.blocks.map(change) };
+}
+
+describe("a save after the file changed outside the editor, inside lists and tables", () => {
+  const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [para(`${id}p`, text)] });
+  const shopping = (first: string, second: string, third: string): Doc => ({
+    blocks: [para("intro", "Shopping"), { id: "l", type: "bullet_list", children: [item("i1", first), item("i2", second), item("i3", third)] }],
+  });
+
+  test("an item changed outside and another item changed in the editor merge as one commit", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("list", shopping("apples", "bread", "cheese"), null);
+    editOutside(repo, "list.md", "apples", "green apples");
+
+    const saved = await store.save("list", shopping("apples", "bread", "goat cheese"), version);
+    expect(saved.merge?.conflicts).toEqual([]);
+    expect(allTextsOf((await store.load("list"))!.doc)).toEqual(["Shopping", "green apples", "bread", "goat cheese"]);
+    expect(repo.git("log", "--format=%s", "-n", "1")).toBe("Merge outside changes into list\n");
+  });
+
+  test("the same item changed on both sides is a conflict by default, and nothing is written", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("list", shopping("apples", "bread", "cheese"), null);
+    editOutside(repo, "list.md", "bread", "rye bread");
+    const before = readFileSync(join(repo.root, "list.md"), "utf8");
+
+    const result = await failure(store.save("list", shopping("apples", "white bread", "cheese"), version));
+    expect(result.kind).toBe("conflict");
+    expect(readFileSync(join(repo.root, "list.md"), "utf8")).toBe(before);
+  });
+
+  test("a cell changed outside and another cell changed in the editor merge", async () => {
+    const repo = newRepo();
+    repo.write("table.md", "| Fruit | Colour |\n| --- | --- |\n| apple | green |\n| cherry | dark |\n");
+    repo.git("add", "--", "table.md");
+    repo.git("commit", "--quiet", "-m", "Add table");
+    const store = storeFor(repo);
+    const opened = await store.load("table");
+    // The first save gives the table its block ids.
+    const { version } = await store.save("table", opened!.doc, opened!.version);
+    const loaded = await store.load("table");
+    editOutside(repo, "table.md", "apple", "crab apple");
+
+    const saved = await store.save("table", withText(loaded!.doc, "dark", "dark red"), version);
+    expect(saved.merge?.conflicts).toEqual([]);
+    expect(allTextsOf((await store.load("table"))!.doc)).toEqual(["Fruit", "Colour", "crab apple", "green", "cherry", "dark red"]);
+  });
+});
+
+describe("the search for the text the editor loaded", () => {
+  test("skips a past version of the file over the size cap", async () => {
+    const repo = newRepo();
+    const { version } = await storeFor(repo).save("note", notes("alpha", "beta", "gamma"), null);
+    const loadedText = readFileSync(join(repo.root, "note.md"), "utf8");
+    // A version bigger than git's output cap for one command (16 MiB), committed after the one the editor loaded.
+    writeFileSync(join(repo.root, "note.md"), "x".repeat(17 * 1024 * 1024));
+    repo.git("add", "--", "note.md");
+    repo.git("commit", "--quiet", "-m", "A huge version");
+    writeFileSync(join(repo.root, "note.md"), loadedText.replace("beta", "beta from a commit"));
+    repo.git("add", "--", "note.md");
+    repo.git("commit", "--quiet", "-m", "Back to notes");
+
+    const saved = await storeFor(repo).save("note", notes("alpha edited", "beta", "gamma"), version);
+    expect(textsOf(saved.merge!.doc)).toEqual(["alpha edited", "beta from a commit", "gamma"]);
+  });
+
+  test("goes past a commit that deleted the file, for a document id with spaces", async () => {
+    const repo = newRepo();
+    const { version } = await storeFor(repo).save("my notes", notes("alpha", "beta", "gamma"), null);
+    const loadedText = readFileSync(join(repo.root, "my notes.md"), "utf8");
+    repo.git("rm", "--quiet", "--", "my notes.md");
+    repo.git("commit", "--quiet", "-m", "Delete the notes");
+    writeFileSync(join(repo.root, "my notes.md"), loadedText.replace("beta", "beta from a commit"));
+    repo.git("add", "--", "my notes.md");
+    repo.git("commit", "--quiet", "-m", "Bring the notes back");
+
+    const saved = await storeFor(repo).save("my notes", notes("alpha edited", "beta", "gamma"), version);
+    expect(textsOf(saved.merge!.doc)).toEqual(["alpha edited", "beta from a commit", "gamma"]);
+  });
+});
+
 describe("merging is opt-in", () => {
   test("by default a stale save is a conflict, even when the outside edit and the editor's edit are in different blocks", async () => {
     const repo = newRepo();
