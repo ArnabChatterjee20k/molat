@@ -5,8 +5,9 @@ import { act, Profiler, StrictMode, useState, type ReactNode } from "react";
 import { createRoot, hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Doc } from "@molat/engine";
-import type { MolatEditor } from "../../src/index.ts";
+import { createEditor, type Doc } from "@molat/engine";
+import type { MolatEditor, MolatPresentation, SlideChangeDetail } from "../../src/index.ts";
+import { settle } from "../dom.ts";
 import { docText, eventually, typeInto, watchEditorListeners } from "../../../../test-support/typing.ts";
 import { Editor } from "./fixtures/Editor.tsx";
 import { ServerRenderedEditor } from "./fixtures/ServerRenderedEditor.tsx";
@@ -185,5 +186,24 @@ describe("<molat-editor> in React 19", () => {
     } finally {
       errors.mockRestore();
     }
+  });
+});
+
+describe("<molat-presentation> in React 19", () => {
+  it("gets controller as a property and calls onslidechange and onpresentationclose", async () => {
+    const controller = createEditor({ doc: { blocks: [{ id: "a", type: "heading", attrs: { level: 1 }, content: [{ text: "A" }] }, { id: "b", type: "heading", attrs: { level: 1 }, content: [{ text: "B" }] }] } });
+    const changes: SlideChangeDetail[] = [];
+    let closes = 0;
+    await render(<molat-presentation controller={controller} heading-level={1} onslidechange={(event) => changes.push(event.detail)} onpresentationclose={() => void closes++} />);
+    const presentation = document.querySelector<MolatPresentation>("molat-presentation")!;
+    expect(presentation.controller).toBe(controller);
+    await settle();
+    presentation.open();
+    presentation.next();
+    await settle();
+    expect(changes.at(-1)).toMatchObject({ index: 1, via: "api" });
+    presentation.close();
+    await settle();
+    expect(closes).toBe(1);
   });
 });

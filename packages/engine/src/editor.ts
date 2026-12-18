@@ -193,7 +193,9 @@ export function createEditor(options: EditorOptions = {}): Editor {
     const previous = state;
     const before = options?.before;
     if (name === "setSuggesting") return setSuggesting(args?.on);
-    const mode = directCommands.has(name) ? undefined : modeFor(actor);
+    // A review command stays direct; runCommand still checks its `before` ops against the mode.
+    const beforeMode = modeFor(actor);
+    const mode = directCommands.has(name) ? undefined : beforeMode;
     const custom = customCommands.get(name);
     if (custom) {
       const result = runBlockCommand(custom, name, args, false, before, mode);
@@ -202,7 +204,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
       commit(previous, result.value);
       return ok();
     }
-    const result = runCommand(previous, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(mode ? { suggesting: mode } : {}) });
+    const result = runCommand(previous, name, args, actor, { time: now(), ...(before !== undefined ? { before } : {}), ...(beforeMode ? { suggesting: beforeMode } : {}) });
     if (!result.ok) {
       if (result.error.code === "undo_conflict" || result.error.code === "redo_conflict") {
         state = discardHistoryStep(state, actor, result.error.code === "undo_conflict" ? "undo" : "redo");

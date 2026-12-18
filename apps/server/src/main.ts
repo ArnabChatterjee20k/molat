@@ -50,6 +50,8 @@ const server = createCollabServer({
     ? { unfurl: { limits: config.unfurl.limits, cache: memoryCache(config.unfurl.cacheEntries, Date.now, config.unfurl.cacheBytes), cacheSeconds: config.unfurl.cacheSeconds } }
     : {}),
   ...(config.mcp.isEnabled ? { mcp: {} } : {}),
+  // Read access is enough to read the document over the WebSocket, so a download of it needs no switch of its own.
+  slidesExport: {},
   ...(config.assets.isEnabled ? { assets: { storage: createS3AssetStorage(s3, config.s3.bucket), maxBytes: config.assets.maxBytes } } : {}),
   acceptQueryToken: config.acceptQueryToken,
   reauthorizeIntervalMs: config.reauthorizeIntervalMs,

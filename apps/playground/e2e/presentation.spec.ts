@@ -182,3 +182,14 @@ test("Download PDF saves one page for each slide", async ({ page }) => {
   // The demo deck has four slides, and the PDF has a page for each.
   expect(bytes.toString("latin1").match(/\/Type \/Page[^s]/g)).toHaveLength(4);
 });
+
+test("Download PPTX saves one slide for each slide, with the speaker notes", async ({ page }) => {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download PPTX" }).click()]);
+  expect(download.suggestedFilename()).toBe("deck.pptx");
+  const bytes = readFileSync((await download.path())!);
+  expect(bytes.subarray(0, 2).toString("latin1")).toBe("PK");
+  // Zip entry names are stored as plain text: the demo deck's four slides, and notes pages.
+  const names = new Set(bytes.toString("latin1").match(/ppt\/(?:slides|notesSlides)\/\w+\.xml/g));
+  expect([...names].filter((name) => name.startsWith("ppt/slides/"))).toHaveLength(4);
+  expect([...names].some((name) => name.startsWith("ppt/notesSlides/"))).toBe(true);
+});

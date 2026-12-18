@@ -5,7 +5,7 @@ import { createBlockId } from "./block-id.ts";
 import { findBlock, findPlace } from "./doc-index.ts";
 import { contentLength, contentText, inlineAt } from "./inline.ts";
 import { isPlainObject, MAX_NESTING, nestingProblem } from "./json.ts";
-import type { Actor, Attrs, Block, BlockId, Doc, Inline, JsonValue } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Doc, Inline, JsonValue } from "./model.ts";
 import { ROOT_KEY } from "./operation.ts";
 import type { Operation, Result, Transaction } from "./operation.ts";
 import { fail, ok } from "./result.ts";
@@ -46,6 +46,12 @@ export interface AgentBlock {
   /** Container blocks: the ids of the children, in order. */
   readonly children?: readonly BlockId[];
   readonly extra?: { readonly [key: string]: JsonValue };
+  /**
+   * A pending suggested change to the block's structure (`kind`, `suggestion` id, `author`): an
+   * inserted block, a split off `from`, a join into the text block before, or a type change from
+   * `previous`. Accepting or rejecting it is what keeps, joins, splits or restores the block.
+   */
+  readonly suggestion?: BlockSuggestion;
 }
 
 /** What to read: some blocks by id, or a page of blocks in document order. */
@@ -190,6 +196,7 @@ function viewOfBlock(block: Block, parentId: BlockId | null, index: number): Age
     ...(block.content !== undefined ? { content: block.content, text: contentText(block.content) } : {}),
     ...(block.children !== undefined ? { children: block.children.map((child) => child.id) } : {}),
     ...(block.extra !== undefined ? { extra: block.extra } : {}),
+    ...(block.suggestion !== undefined ? { suggestion: block.suggestion } : {}),
   };
 }
 

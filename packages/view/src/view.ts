@@ -81,6 +81,11 @@ export interface EditorView {
   domFromPoint(point: Point): DOMPosition | null;
   /** The Molat selection the DOM selection stands for. */
   selectionFromDOM(): Selection | null;
+  /**
+   * Brings the controller's selection in line with the DOM selection now. `selectionchange` arrives
+   * late, so a key handler outside the view calls this before it acts on the caret.
+   */
+  readDOMSelection(): void;
   /** Viewport rectangle of a selection or a block (drawing it first if it isn't yet), or null when it isn't rendered. */
   rectOf(target: Selection | BlockId): Rect | null;
   focus(): void;

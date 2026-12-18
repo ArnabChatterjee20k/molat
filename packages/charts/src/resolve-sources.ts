@@ -4,7 +4,7 @@
 import type { Block, Doc } from "@molat/engine";
 import { MAX_INLINE_CSV_LENGTH } from "./chart-block.ts";
 import { writeCsv } from "./csv.ts";
-import { type ChartSourceState, isChartSource, parseChartSource, readChartSourceTable, selectChartSourceColumns } from "./source.ts";
+import { type ChartSource, type ChartSourceState, isChartSource, parseChartSource, readChartSourceTable, selectChartSourceColumns } from "./source.ts";
 
 /** Most characters of CSV one call writes in all, the size of the most text a writer takes (the PDF writer's `maxTextLength`). */
 export const MAX_RESOLVED_CSV_LENGTH = 2_000_000;
@@ -40,29 +40,20 @@ function tablesOf(doc: Doc): { tables: Map<string, Block>; hasLinkedChart: boole
 }
 
 /**
- * The document with every linked chart holding its table's current data, for writers (Markdown, HTML, DOCX, PDF) to
- * draw from. A chart whose table is gone or cannot be read keeps the data it stores. The document itself is returned
- * when nothing changes.
- *
- * Bounded work: each table is read once, the CSV of each distinct (table, columns) pair is written once, and every
- * character written counts against `maxCharacters`; once it is used up the remaining charts keep their stored data.
- * Walks with explicit stacks, so a deeply nested document cannot overflow the call stack.
+ * A reader of the CSV a linked chart's source gives now, for callers that write many charts (writers, the editor's
+ * follower). Bounded work: each table is read once, the CSV of each distinct (table, columns) pair is written once,
+ * and every character written is charged against `maxCharacters`. `read` gives null for a source whose table is not
+ * there or cannot be drawn from, and once the budget is used up for every source after that.
  */
-export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOptions = {}): Doc {
-  const { tables, hasLinkedChart } = tablesOf(doc);
-  if (!hasLinkedChart) return doc;
-  let remaining = options.maxCharacters ?? MAX_RESOLVED_CSV_LENGTH;
+export function createLinkedCsvReader(tableOf: (tableId: string) => Block | undefined, maxCharacters: number = MAX_RESOLVED_CSV_LENGTH): (source: ChartSource) => string | null {
+  let remaining = maxCharacters;
   let isUsedUp = false;
   const reads = new Map<string, ChartSourceState>();
   const written = new Map<string, string | null>();
-
-  const resolve = (block: Block): Block => {
-    if (isUsedUp || block.type !== "chart") return block;
-    const attr = block.attrs?.source;
-    if (attr === undefined || attr === null || !isChartSource(attr)) return block;
-    const source = parseChartSource(attr);
-    const table = tables.get(source.tableId);
-    if (!table) return block;
+  return (source) => {
+    if (isUsedUp) return null;
+    const table = tableOf(source.tableId);
+    if (!table) return null;
     const key = JSON.stringify([source.tableId, source.columns ?? null]);
     let csv = written.get(key);
     if (csv === undefined) {
@@ -81,13 +72,34 @@ export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOption
       }
       written.set(key, csv);
     }
-    if (csv === null || isUsedUp) return block;
+    if (csv === null || isUsedUp) return null;
     if (csv.length > remaining) {
       isUsedUp = true;
-      return block;
+      return null;
     }
     remaining -= csv.length;
-    return csv === block.attrs?.csv ? block : { ...block, attrs: { ...block.attrs, csv } };
+    return csv;
+  };
+}
+
+/**
+ * The document with every linked chart holding its table's current data, for writers (Markdown, HTML, DOCX, PDF) to
+ * draw from. A chart whose table is gone or cannot be read keeps the data it stores. The document itself is returned
+ * when nothing changes. Work is bounded as `createLinkedCsvReader` says, with `maxCharacters` for all charts together;
+ * charts past it keep their stored data. Walks with explicit stacks, so a deeply nested document cannot overflow the call stack.
+ */
+export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOptions = {}): Doc {
+  const { tables, hasLinkedChart } = tablesOf(doc);
+  if (!hasLinkedChart) return doc;
+  const read = createLinkedCsvReader((id) => tables.get(id), options.maxCharacters);
+
+  const resolve = (block: Block): Block => {
+    if (block.type !== "chart") return block;
+    const attr = block.attrs?.source;
+    if (attr === undefined || attr === null || !isChartSource(attr)) return block;
+    const csv = read(parseChartSource(attr));
+    if (csv === null || csv === block.attrs?.csv) return block;
+    return { ...block, attrs: { ...block.attrs, csv } };
   };
 
   const root = frameOf(doc.blocks);

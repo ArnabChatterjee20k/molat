@@ -49,7 +49,8 @@ export interface ApplyOptions {
   readonly origin?: "local" | "remote";
   /**
    * Suggestion mode: rewrites the transaction's own edits into suggestions (see suggest.ts). Used by
-   * the editor only; never by undo, redo or a remote transaction.
+   * the editor only; never by undo, redo or a remote transaction. Internal: turn the mode on with
+   * the editor's setSuggesting command.
    */
   readonly suggesting?: SuggestionMode;
 }
@@ -72,6 +73,8 @@ export interface SuggestionMode {
   removedCount: number;
   /** The id every block suggestion of this transaction shares; set by the first one. */
   blockSuggestion?: string;
+  /** While a command deletes one range across blocks: the id every removal of the range is marked under. */
+  rangeDeletion?: string;
   /** Applies an op as a suggestion. */
   readonly rewrite: (draft: Draft, op: Operation) => Result;
 }

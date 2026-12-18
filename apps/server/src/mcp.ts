@@ -294,14 +294,14 @@ const chartSpecSchema = {
 const slideOptionsSchema = {
   headingLevel: { type: "integer", minimum: 1, maximum: 6, description: "Headings at this level or above start a slide. Default 1." },
   splitOnRule: { type: "boolean", description: "Whether a horizontal rule starts a slide. Default true." },
-  notesType: { type: "string", description: 'Top-level blocks of this type are speaker notes. Default "notes".' },
+  notesType: { type: "string", minLength: 1, maxLength: 100, description: 'Top-level blocks of this type are speaker notes. Default "notes".' },
 } as const;
 
 function makeTools(schema: Schema, options: McpOptions): Tool[] {
   const readState = (room: Room): Doc => readSyncedDoc(room.doc, schema.spec);
 
   /** Checks and applies an edit to the room's document, or only previews it for a dry run. */
-  async function edit(context: CallContext, toolName: string, plan: (doc: Doc) => Result<Planned>): Promise<ToolReply> {
+  async function edit(context: CallContext, toolName: string, plan: (doc: Doc, isUnopened: boolean) => Result<Planned>): Promise<ToolReply> {
     // Read, plan and write without awaiting in between, so no other change comes between the document that was read and the edit.
     let state: Result<Planned>;
     let doc = readState(context.room);
@@ -315,7 +315,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
       doc = { blocks: [block] };
     }
     try {
-      state = plan(doc);
+      state = plan(doc, seed !== undefined);
     } catch (error) {
       logEvent("warn", "mcp.document_unreadable", { documentId: context.documentId, error });
       return failure({ code: "document_unreadable", message: "The document holds content this server cannot edit.", fix: "Open it in an editor to repair it." });
@@ -362,7 +362,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
   const tools: Tool[] = [
     {
       name: "read_document",
-      description: "Reads blocks with their hashes: the blocks named in blockIds, or a page of blocks in document order (after, limit; next is the cursor for the following page). rootHash goes in expectedBlocks as $root.",
+      description: "Reads blocks with their hashes: the blocks named in blockIds, or a page of blocks in document order (after, limit; next is the cursor for the following page). rootHash goes in expectedBlocks as $root. A block with a pending suggested change to its structure carries it as suggestion: { kind (insert, split, join or set), suggestion id, author, from (the block a split came from), previous (the type and attrs before a set) }.",
       access: "read",
       inputSchema: {
         type: "object",
@@ -437,7 +437,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
     {
       name: "slides_outline",
       description:
-        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes.",
+        "Lists the document's slides as a deck: index, id, title, block ids and whether there are speaker notes. A heading at headingLevel (default 1) or a horizontal rule starts a slide; blocks of type notes are speaker notes. A page lists at most 500 block ids in all: it ends early (see next), and a slide with more has its ids cut (idsTruncated).",
       access: "read",
       inputSchema: { type: "object", properties: { ...slideOptionsSchema, from: { type: "integer", minimum: 0, description: "Page: first slide index (the next of the previous page)." }, limit: { type: "integer", minimum: 1, maximum: 500 } } },
       call: (context, args) => {
@@ -458,7 +458,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
     {
       name: "slides_update",
       description:
-        "Replaces one slide's title text, its body blocks, or both, in one undoable step. Notes and rules of the slide stay. Pass the expectedBlocks of slides_read. Body blocks may not be a heading at the split level, a horizontal rule or notes.",
+        "Replaces one slide's title text, its body blocks, or both, in one undoable step. Notes and rules of the slide stay. Pass the expectedBlocks of slides_read. Body blocks may not be a heading at the split level, a horizontal rule or notes. A slide without a title keeps at least one body block (give a title to clear its body). A body too large for one update is refused with too_large and field body: change the title alone, or edit the body with patch_document.",
       access: "edit",
       inputSchema: {
         type: "object",
@@ -473,8 +473,9 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
         required: ["index", "expectedBlocks"],
       },
       call: (context, args) =>
-        edit(context, "slides_update", (doc) => {
-          const request = planSlideUpdate(doc, args);
+        edit(context, "slides_update", (doc, isUnopened) => {
+          // An unopened document has no slides, as slides_read says; the empty first block an edit adds is not one.
+          const request = planSlideUpdate(isUnopened ? { blocks: [] } : doc, args);
           return request.ok ? { ok: true, value: { state: createState({ schema, doc }), request: request.value } } : request;
         }),
     },

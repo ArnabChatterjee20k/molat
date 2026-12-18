@@ -1,4 +1,5 @@
 export {
+  maxSlideIds,
   maxSlideTitleLength,
   planSlideUpdate,
   readSlide,

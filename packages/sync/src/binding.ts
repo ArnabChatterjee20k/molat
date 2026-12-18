@@ -41,8 +41,8 @@ import {
 } from "./layout.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
-import { comesBefore, createPlacer, textSortKeys, type Placement, type Placer, type StoredPosition, type TextBlockPosition } from "./placement.ts";
-import { SegmentedText, boundaryEmbed, endEmbed, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
+import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
+import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 
 export interface BindingOptions {
@@ -103,6 +103,24 @@ interface Anchor {
   readonly position: unknown;
 }
 
+/** A shown text block as its shared text's sort keys were last worked out (see `sortText`). */
+interface ChainLink {
+  readonly block: BlockId;
+  /** The boundary token of the segment it was shown by. */
+  readonly token: string;
+  readonly parent: BlockId | null;
+  /** Its parent's last key before it: the key it takes when it sorts by its text (undefined: none). */
+  readonly before: string | undefined;
+  /** The key a later block under the same parent that sorts by its text takes from here on (undefined: none, it keeps its own). */
+  readonly after: string | undefined;
+}
+
+/** Segments one local edit rewrote: from `first` up to, not including, `next` (undefined: the end of the text). */
+interface EditedRun {
+  readonly first: Segment | undefined;
+  readonly next: Segment | undefined;
+}
+
 interface TextRange {
   readonly at: number;
   readonly length: number;
@@ -129,6 +147,21 @@ const defaultTextCapacity = 128;
 
 /** Character lookups for one remote change of review mark records before every shared text is read again instead. */
 const reviewLookupLimit = 4096;
+
+/**
+ * Where a delta inserts, when all it does is insert boundaries and end markers (with no
+ * attributes) at one place: after an optional plain retain. Undefined for any other delta.
+ */
+function markerInsertAt(delta: readonly DeltaOp[]): number | undefined {
+  const first = delta[0];
+  const at = first !== undefined && isPlainRetain(first) ? first.retain : 0;
+  const inserts = at > 0 ? delta.slice(1) : delta;
+  if (inserts.length === 0) return undefined;
+  for (const op of inserts) {
+    if (!("insert" in op) || !isMarker(op.insert) || Object.keys(op.attributes ?? {}).length > 0) return undefined;
+  }
+  return at;
+}
 
 /** Whether a text change added or removed a block boundary (rather than only changing content). */
 function boundariesChanged(change: TextChange): boolean {
@@ -187,8 +220,13 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   // Stored blocks split off another, which sort by their text; and the sort keys of those shown.
   const sortingByText = new Set<BlockId>();
   const textSortKey = new Map<BlockId, string>();
-  // Shared texts whose blocks changed place or key during the current local operation.
+  // Shared texts whose blocks changed place or key during the current local operation, the blocks
+  // that changed, and where in each text the operation's edits rewrote segments (see `settleSortKeys`).
   let restacked = new Set<string>();
+  let restackedBlocks = new Set<BlockId>();
+  let editedRuns = new Map<string, EditedRun[]>();
+  // For each shared text, the blocks shown in it as its sort keys were last worked out (see `sortText`).
+  const chainLinks = new Map<string, Map<BlockId, ChainLink>>();
   // Every shared text as segments. Local edits update them as they write; remote ones from Yjs events.
   const sharedTexts = new Map<string, SharedText>();
   const byYText = new Map<Y.Text, SharedText>();
@@ -233,6 +271,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (before !== undefined) storedChildren.get(before.parent)?.delete(id);
     const text = places.get(id)?.text;
     if (text !== undefined) restacked.add(text);
+    restackedBlocks.add(id);
     if (position === undefined) {
       positions.delete(id);
       typesAndAttrs.delete(id);
@@ -490,36 +529,156 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** The key a stored block sorts by among its siblings. */
   const sortKeyOf = (id: BlockId): string => textSortKey.get(id) ?? positions.get(id)?.order ?? "";
 
-  /** The shown blocks of a shared text, in text order, under the parents `parentOf` gives (undefined: not shown). */
-  const shownInText = (shared: SharedText, parentOf: (id: BlockId) => BlockId | null | undefined): TextBlockPosition[] => {
-    const shown: TextBlockPosition[] = [];
-    for (const segment of shared.segments.all()) {
-      if (!isLive(segment)) continue;
-      const id = segment.boundary!.block;
-      const parent = parentOf(id);
-      const position = positions.get(id);
-      if (parent === undefined || position === undefined || places.get(id)?.text !== shared.key) continue;
-      shown.push({ id, parent, order: position.order, sortsByText: sortingByText.has(id) });
-    }
-    return shown;
-  };
-
-  /** Recomputes the sort keys of a shared text's blocks; `pin` as in `textSortKeys`. */
-  const resortText = (key: string, parentOf: (id: BlockId) => BlockId | null | undefined, pin?: (id: BlockId, derived: string) => string | undefined): void => {
+  /**
+   * Works out the sort keys of a shared text's blocks that sort by their text (the rule of
+   * `textSortKeys`), visiting its segments in text order from ordinal `from`. `parentOf` gives the
+   * parent each block is shown under (undefined: not shown); `pin` is as in `textSortKeys`.
+   *
+   * With a `window` the pass is a local operation's: only the segments in [from, until) changed,
+   * and `vanished` are blocks whose segment left the text. The pass goes on past `until` only while
+   * a parent's last key differs from the one the text's blocks were last sorted with (`chainLinks`),
+   * so splitting or removing blocks in a long text costs about the blocks it changed (#195).
+   * Without one, it sorts the whole text.
+   */
+  const sortText = (
+    key: string,
+    parentOf: (id: BlockId) => BlockId | null | undefined,
+    pin?: (id: BlockId, derived: string) => string | undefined,
+    window?: { readonly from: number; readonly until: number; readonly vanished: readonly ChainLink[] },
+  ): void => {
     const shared = sharedTexts.get(key);
     if (shared === undefined) return;
-    for (const segment of shared.segments.all()) {
-      // A leftover boundary of a block whose entry names another text must not clear the key that text gave it.
-      const id = segment.boundary?.block;
-      if (id !== undefined && (places.get(id)?.text ?? key) === key) textSortKey.delete(id);
+    const { segments } = shared;
+    const isWhole = window === undefined;
+    const old = (isWhole ? undefined : chainLinks.get(key)) ?? new Map<BlockId, ChainLink>();
+    const links = isWhole ? new Map<BlockId, ChainLink>() : old;
+    chainLinks.set(key, links);
+    const from = isWhole ? 0 : window.from;
+    const until = isWhole ? segments.segmentCount : window.until;
+    // A parent's last key before ordinal `at` (undefined: none), where the pass first meets one of
+    // its blocks: nothing of that parent before `at` changed. Read from that block when it was
+    // sorted before and no block of that parent left the window (it could have come before);
+    // else looked for in the segments before.
+    const vanishedParents = new Set((window?.vanished ?? []).map((link) => link.parent));
+    const lastBefore = (parent: BlockId | null, at: number, first: ChainLink | undefined): string | undefined => {
+      if (first !== undefined && !vanishedParents.has(parent)) return first.before;
+      for (let i = at - 1; i >= 0; i--) {
+        const boundary = segments.at(i)!.boundary;
+        const link = boundary === null ? undefined : old.get(boundary.block);
+        if (link !== undefined && link.token === boundary!.token && link.parent === parent) return link.after;
+      }
+      return undefined;
+    };
+    // Each parent's last key so far: as now, and as when the text was last sorted (null: not known).
+    const lastKey = new Map<BlockId | null, string | undefined>();
+    const lastSorted = new Map<BlockId | null, string | undefined | null>();
+    const differing = new Set<BlockId | null>();
+    const track = (parent: BlockId | null, at: number, first?: ChainLink): void => {
+      if (lastKey.has(parent)) return;
+      const before = isWhole ? undefined : lastBefore(parent, at, first);
+      lastKey.set(parent, before);
+      lastSorted.set(parent, before);
+    };
+    const compare = (parent: BlockId | null): void => {
+      if (lastKey.get(parent) === lastSorted.get(parent)) differing.delete(parent);
+      else differing.add(parent);
+    };
+    // Blocks given a key in this pass: a leftover segment of theirs must not clear it.
+    const keyed = new Set<BlockId>();
+    for (const link of window?.vanished ?? []) if (links.get(link.block) === link) links.delete(link.block);
+    for (let i = from; i < segments.segmentCount; i++) {
+      if (i === until) {
+        // A block whose segment left the text was somewhere in [from, until): what came after it is not known.
+        for (const link of window!.vanished) {
+          track(link.parent, from);
+          lastSorted.set(link.parent, null);
+          differing.add(link.parent);
+        }
+      }
+      if (i >= until && differing.size === 0) break;
+      const segment = segments.at(i)!;
+      const boundary = segment.boundary;
+      if (boundary === null) continue;
+      const id = boundary.block;
+      const link = old.get(id);
+      const wasSorted = link !== undefined && link.token === boundary.token;
+      const isShown = isLive(segment) && places.get(id)!.text === key && positions.has(id) && parentOf(id) !== undefined;
+      const parent = isShown ? parentOf(id)! : undefined;
+      // Past `until`, only parents whose last key differs need their blocks sorted again.
+      if (i >= until && !(wasSorted && differing.has(link.parent)) && !(parent !== undefined && differing.has(parent))) continue;
+      if (wasSorted) {
+        track(link.parent, i, link);
+        lastSorted.set(link.parent, link.after);
+        // Set again below when it is still shown (not deleted first: V8 slows down on a Map whose same key is deleted and set over and over).
+        if (!isWhole && parent === undefined && links.get(id) === link) links.delete(id);
+      }
+      if (parent !== undefined) {
+        track(parent, i);
+        const order = positions.get(id)!.order;
+        const before = lastKey.get(parent);
+        let after: string | undefined;
+        if (!sortingByText.has(id)) {
+          after = order;
+          textSortKey.delete(id);
+        } else {
+          const pinned = pin?.(id, before ?? order);
+          textSortKey.set(id, pinned ?? before ?? order);
+          after = pinned ?? before;
+        }
+        lastKey.set(parent, after);
+        keyed.add(id);
+        links.set(id, { block: id, token: boundary.token, parent, before, after });
+      } else if (!keyed.has(id) && (places.get(id)?.text ?? key) === key && (isWhole || isLive(segment) || !places.has(id))) {
+        // Not shown, or (sorting the whole text) a leftover segment of a block whose shown one may come later.
+        textSortKey.delete(id);
+      }
+      if (wasSorted) compare(link.parent);
+      if (parent !== undefined) compare(parent);
     }
-    for (const [id, sortKey] of textSortKeys(shownInText(shared, parentOf), pin)) textSortKey.set(id, sortKey);
   };
+
+  /** Recomputes the sort keys of a whole shared text's blocks. */
+  const resortText = (key: string, parentOf: (id: BlockId) => BlockId | null | undefined): void => sortText(key, parentOf);
 
   /** The parent each block is placed under by `placer` (undefined: not shown). */
   const placedParentIn = (placer: Placer) => (id: BlockId): BlockId | null | undefined => {
     const placement = placer.placementOf(id);
     return placement.isShown ? placement.parent : undefined;
+  };
+
+  /**
+   * Where in a shared text the current local operation changed blocks: from the first to the last
+   * segment its edits rewrote or its changed blocks sit in, and the changed blocks whose segment
+   * left the text. Null when it cannot tell (then the whole text is sorted again).
+   */
+  const changedWindow = (key: string): { from: number; until: number; vanished: ChainLink[] } | null => {
+    const { segments } = sharedTexts.get(key)!;
+    let from = Infinity;
+    let until = -1;
+    const cover = (segment: Segment | undefined): void => {
+      const ordinal = segment === undefined ? -1 : segments.ordinal(segment);
+      if (ordinal === -1) return;
+      from = Math.min(from, ordinal);
+      until = Math.max(until, ordinal + 1);
+    };
+    for (const run of editedRuns.get(key) ?? []) {
+      // A fence that is gone was inside a later edit's run, which this covers.
+      cover(run.first);
+      if (run.next === undefined) until = segments.segmentCount;
+      else if (segments.ordinal(run.next) !== -1) until = Math.max(until, segments.ordinal(run.next));
+    }
+    const links = chainLinks.get(key);
+    const vanished: ChainLink[] = [];
+    for (const id of restackedBlocks) {
+      if (places.get(id)?.text === key) cover(segmentOf(id)?.segment);
+      const link = links?.get(id);
+      if (link === undefined) continue;
+      const sorted = segments.segmentOf(link.token);
+      if (sorted?.boundary?.block === id) cover(sorted);
+      else vanished.push(link);
+    }
+    if (from === Infinity) return vanished.length === 0 ? { from: 0, until: 0, vanished } : null;
+    return { from, until, vanished };
   };
 
   /**
@@ -532,14 +691,20 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     restacked = new Set();
     const pinned = new Map<BlockId, string>();
     const shownParentOf = (id: BlockId): BlockId | null | undefined => (shownParent.has(id) ? shownParent.get(id)! : undefined);
+    const pin = (id: BlockId, derived: string): string | undefined => {
+      const current = shownSibling.get(id)!.order;
+      if (current === derived) return undefined;
+      pinned.set(id, current);
+      return current;
+    };
     for (const key of texts) {
-      resortText(key, shownParentOf, (id, derived) => {
-        const current = shownSibling.get(id)!.order;
-        if (current === derived) return undefined;
-        pinned.set(id, current);
-        return current;
-      });
+      if (!sharedTexts.has(key)) continue;
+      const window = changedWindow(key);
+      if (window === null) sortText(key, shownParentOf, pin);
+      else if (window.until > window.from || window.vanished.length > 0) sortText(key, shownParentOf, pin, window);
     }
+    restackedBlocks = new Set();
+    editedRuns = new Map();
     for (const [id, order] of pinned) {
       const entry = entries.get(id)!;
       entry.set(field.order, order);
@@ -549,6 +714,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       setStored(id, { parent: positions.get(id)!.parent, order });
     }
     restacked = new Set();
+    restackedBlocks = new Set();
   };
 
   // ---- Initial state ------------------------------------------------------------------------
@@ -601,14 +767,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    * Applies a delta to a shared text and to its segments, which then match again. Review marks
    * in its attributes are written as records on the content's ids, the rest as formatting.
    */
-  const edit = ({ text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
+  const edit = ({ key, text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
     const { formatting, writes } = splitReviewMarks(delta);
     const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
     // A trailing plain retain changes nothing, and a walk over it would only split Yjs items.
     let end = formatting.length;
     while (end > 0 && isPlainRetain(formatting[end - 1]!)) end--;
     const changes = formatting.slice(0, end).filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0));
-    if (changes.some((op) => "insert" in op || ("retain" in op && op.attributes !== undefined))) {
+    const markerAt = markerInsertAt(changes);
+    if (markerAt !== undefined) {
+      // Only boundaries and end markers at one place (a split): Yjs finds the place through its
+      // position cache when an insert is given no attributes, instead of walking the text from its
+      // start, which made many splits of one long text quadratic (#195). A marker can then take
+      // formatting from its neighbours; markers' formatting is never read (see SegmentedText).
+      let at = markerAt;
+      for (const op of changes) if ("insert" in op) text.insertEmbed(at++, op.insert as object);
+    } else if (changes.some((op) => "insert" in op || ("retain" in op && op.attributes !== undefined))) {
       // One walk of the text for the whole delta: Yjs finds the place of each insert or format
       // from the start of the text (it uses its position cache only for plain deletes), so an
       // edit per op is quadratic in the number of inserts (#228). Every insert carries explicit
@@ -624,7 +798,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       }
     }
     writeReviewMarks(text, writes, clockBefore);
-    return segments.apply(delta);
+    const change = segments.apply(delta);
+    let runs = editedRuns.get(key);
+    if (runs === undefined) editedRuns.set(key, (runs = []));
+    runs.push({ first: segments.at(change.from), next: segments.at(change.to) });
+    return change;
   };
 
   /** A token no other boundary has: this client's id and its next Yjs clock. */
@@ -638,7 +816,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     return register(key, text, new SegmentedText());
   };
 
-  const hasRoom = (shared: SharedText): boolean => shared.segments.all().length < textCapacity;
+  const hasRoom = (shared: SharedText): boolean => shared.segments.segmentCount < textCapacity;
 
   /** The segment of a shown text block. Writes an empty one if the block has none. */
   const textSegment = (id: BlockId): Located => {
@@ -655,6 +833,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     unplace(id);
     places.set(id, { text: shared.key, token });
     restacked.add(shared.key);
+    restackedBlocks.add(id);
     place(id, parent, order);
     return segmentOf(id)!;
   };
@@ -879,11 +1058,11 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   /** Whether only hidden segments (no block shows them) separate `first` from `second` in the shared text. */
   const isRightAfter = (first: Located, second: Located): boolean => {
     if (first.shared !== second.shared) return false;
-    const all = first.shared.segments.all();
-    const from = all.indexOf(first.segment);
-    const to = all.indexOf(second.segment);
+    const { segments } = first.shared;
+    const from = segments.ordinal(first.segment);
+    const to = segments.ordinal(second.segment);
     if (from === -1 || to <= from) return false;
-    for (let i = from + 1; i < to; i++) if (isLive(all[i]!)) return false;
+    for (let i = from + 1; i < to; i++) if (isLive(segments.at(i)!)) return false;
     return true;
   };
 
@@ -1133,6 +1312,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const applyOperations = (ops: readonly Operation[], origin?: unknown): void => {
     if (ops.length === 0) return;
     restacked = new Set();
+    restackedBlocks = new Set();
+    editedRuns = new Map();
     placedLocally = [];
     editorTypesAndAttrs.clear();
     editorSuggestions.clear();
@@ -1143,6 +1324,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         applyOne(wellFormedOperation(op));
         // Only texts where a block was placed, moved or removed (see `restacked`); typing settles nothing.
         if (restacked.size > 0) settleSortKeys();
+        else {
+          restackedBlocks = new Set();
+          editedRuns = new Map();
+        }
       }
       settleSurrogates(transaction);
     }, origin ?? null);
@@ -1295,13 +1480,16 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // 1. Text: update the segments of every shared text that changed, and note whose text changed.
     // A shared text created in this transaction has no event of its own; it is read whole.
     const changes: TextChange[] = [];
-    // Each changed shared text's segments by token before this transaction.
-    const textsBefore = new Map<string, ReadonlyMap<string, Segment>>();
+    // For each changed shared text, the segment before this transaction of each token a change
+    // touched (undefined: none). Other tokens' segments did not change.
+    const textsBefore = new Map<string, Map<string, Segment | undefined>>();
     // Shared texts where a block boundary appeared or went; plain typing changes no boundary.
     const reshaped = new Set<string>();
     const record = (key: string, change: TextChange): void => {
       changes.push(change);
-      if (!textsBefore.has(key)) textsBefore.set(key, change.before);
+      let before = textsBefore.get(key);
+      if (before === undefined) textsBefore.set(key, (before = new Map()));
+      for (const [token, segment] of change.before) if (!before.has(token)) before.set(token, segment);
       if (!reshaped.has(key) && boundariesChanged(change)) reshaped.add(key);
     };
     const created = new Set<string>();
@@ -1316,7 +1504,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           // Replaced or deleted (only a hostile or broken peer does that): its segments are gone.
           sharedTexts.delete(key);
           byYText.delete(known.text);
-          record(key, { consumed: new Set(known.segments.all()), rebuilt: new Map(), before: known.segments.segmentsByToken() });
+          record(key, { consumed: new Set(known.segments.all()), rebuilt: new Map(), before: known.segments.segmentsByToken(), from: 0, to: 0 });
         }
         if (value instanceof Y.Text) record(key, register(key, value, new SegmentedText()).segments.apply(readContent(value, currentReviewIndex())));
       }
@@ -1354,7 +1542,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const segmentBefore = (id: BlockId, place: TextPlace | undefined): Segment | undefined => {
       if (place === undefined) return undefined;
       const changed = textsBefore.get(place.text);
-      const before = changed !== undefined ? changed.get(place.token) : sharedTexts.get(place.text)?.segments.segmentOf(place.token);
+      const before = changed?.has(place.token) === true ? changed.get(place.token) : sharedTexts.get(place.text)?.segments.segmentOf(place.token);
       return before?.boundary?.block === id ? before : undefined;
     };
 
