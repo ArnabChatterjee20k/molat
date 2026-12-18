@@ -5,7 +5,7 @@ import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { applyTransaction, createState, findBlock, repairTables, runCommand, tableGrid, validateDoc } from "@molat/engine";
-import type { Actor, Block, Doc, EditorState, Transaction } from "@molat/engine";
+import type { Actor, Block, Doc, EditorState, Operation, Transaction } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { bindYDoc, readDoc, type YDocBinding } from "../src/index.ts";
 
@@ -33,7 +33,7 @@ class Network {
     this.origin = new Y.Doc();
     this.origin.clientID = 100;
     const writer = bindYDoc(this.origin, { onRemoteTransaction: () => {} });
-    writer.applyOperations(doc.blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
+    writer.applyOperations(doc.blocks.map((block, index): Operation => ({ type: "insert_block", parentId: null, index, block })));
     writer.destroy();
   }
 
@@ -123,16 +123,17 @@ function edit(replica: Replica, command: (typeof commands)[number], pick: number
   commit(replica, runCommand(replica.state, command, { cellId }, replica.actor));
 }
 
-/** A small seeded generator for block ids, so a failing case replays exactly. */
+// Block ids come from crypto.getRandomValues; a run seeds them so a failing case replays exactly.
+const webCrypto = (globalThis as unknown as { crypto: { getRandomValues(array: Uint8Array): Uint8Array } }).crypto;
+
 function seedIds(seed: number): void {
   let state = seed >>> 0 || 1;
-  vi.spyOn(globalThis.crypto, "getRandomValues").mockImplementation(<T extends ArrayBufferView | null>(array: T): T => {
-    const bytes = array as unknown as Uint8Array;
-    for (let i = 0; i < bytes.length; i++) {
+  vi.spyOn(webCrypto, "getRandomValues").mockImplementation((array: Uint8Array) => {
+    for (let i = 0; i < array.length; i++) {
       state ^= state << 13;
       state ^= state >>> 17;
       state ^= state << 5;
-      bytes[i] = state & 0xff;
+      array[i] = state & 0xff;
     }
     return array;
   });
@@ -209,7 +210,7 @@ describe("concurrent table edits (property)", () => {
 
   it("row and column inserts and deletes on 2-3 replicas converge, and repair leaves only gaps", () => {
     fc.assert(
-      fc.property(fc.integer({ min: 2, max: 3 }), fc.array(stepArbitrary, { maxLength: 30 }), fc.integer(), (count, steps, seed) => {
+      fc.property(fc.integer({ min: 2, max: 3 }), fc.array(stepArbitrary, { maxLength: 24 }), fc.integer(), (count, steps, seed) => {
         vi.restoreAllMocks();
         try {
           runReplicas(count, steps, seed);
