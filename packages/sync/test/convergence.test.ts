@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
 import fc from "fast-check";
 import * as Y from "yjs";
+import type { Block } from "@molat/engine";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { Network, editorDoc, isHoldingPeerUpdates, storedDoc, type Replica } from "./support/replicas.ts";
 import { IdSource, editRandomly } from "./support/random-edits.ts";
@@ -125,6 +126,26 @@ function runReplicas(count: number, steps: readonly Step[], finalPicks: readonly
 }
 
 describe("recorded cases", () => {
+  // #273: a peer removes a block whose children move elsewhere in the same transaction. Taking
+  // the first child out of the removed block's list must not skip the next one.
+  it("a removed block whose two children both move out in one transaction", () => {
+    const net = new Network();
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    const quote = (id: string, child: string): Block => ({ id, type: "quote", children: [{ id: child, type: "paragraph", content: [{ text: child }] }] });
+    a.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "quote", children: [quote("A", "a"), quote("B", "b"), quote("C", "c")] } }]);
+    net.settle();
+    a.edit([{ type: "move_block", blockId: "c", parentId: "B", index: 1 }, { type: "remove_block", blockId: "C" }]);
+    a.edit([{ type: "move_block", blockId: "b", parentId: "A", index: 1 }, { type: "move_block", blockId: "c", parentId: "A", index: 2 }, { type: "remove_block", blockId: "B" }]);
+    net.settle();
+    const expected = storedDoc(a);
+    for (const replica of [a, b]) {
+      expect(storedDoc(replica)).toEqual(expected);
+      expect(editorDoc(replica)).toEqual(expected);
+    }
+    expect(expected.blocks[0]!.children!.map((block) => block.id)).toEqual(["A"]);
+    expect(expected.blocks[0]!.children![0]!.children!.map((block) => block.id)).toEqual(["a", "b", "c"]);
+  });
+
   // #132 (seed -1837868728): a move's update arrives before the block's insert, and an update
   // in between is still missing. Yjs holds the move's new parent and order back but applies its
   // deletions once the insert lands, so the block is stored for a while with no order.

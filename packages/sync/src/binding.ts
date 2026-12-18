@@ -1454,7 +1454,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (parent !== null && removed.has(parent)) continue;
       const inside = [id];
       for (let i = 0; i < inside.length; i++) {
-        for (const child of childrenOf.get(inside[i]!) ?? []) {
+        // A copy: moveToTop takes the child out of this very list.
+        for (const child of (childrenOf.get(inside[i]!) ?? []).slice()) {
           if (next.get(child.id)?.isShown === true) moveToTop(child.id);
           else inside.push(child.id);
         }
