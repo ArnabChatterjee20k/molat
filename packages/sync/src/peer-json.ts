@@ -6,7 +6,7 @@
 // local values go through the same reader before they are stored.
 
 import * as Y from "yjs";
-import type { Attrs, Block, Inline, Mark, Operation } from "@molat/engine";
+import { isBlockSuggestion, type Attrs, type Block, type BlockSuggestion, type Inline, type Mark, type Operation } from "@molat/engine";
 
 /**
  * Caps: nesting depth of any attrs value, values counted over one attrs object, and the size of
@@ -206,6 +206,48 @@ export function readPeerAttrs(value: unknown, budget: { nodes: number } = { node
     defineKey(attrs, name, normalized(item));
   }
   return count > 0 ? (attrs as Attrs) : undefined;
+}
+
+/** Fields a `BlockSuggestion` has at most: kind, suggestion, author, from, previous. */
+const suggestionFieldCount = 5;
+
+/**
+ * The own keys of a plain object whose values are not undefined (undefined counts as no key, as in
+ * attrs). Undefined when `value` is not a plain object; null when it has more keys than one
+ * value budget holds, so it can't be part of an acceptable value.
+ */
+function definedFields(value: unknown): Record<string, unknown> | undefined | null {
+  if (!isPlainObject(value)) return undefined;
+  const keys = Object.keys(value);
+  if (keys.length > jsonLimits.nodes) return null;
+  const fields: Record<string, unknown> = {};
+  for (const key of keys) if (value[key] !== undefined) defineKey(fields, key, value[key]);
+  return fields;
+}
+
+/**
+ * A block suggestion (`Block.suggestion`) as every replica reads it, or undefined when it isn't
+ * one. The whole value has the budget of one attr value (`jsonLimits`), so it fits in what
+ * `isSafePeerUpdate` lets through; it is normalized like attrs, then must pass
+ * `isBlockSuggestion`. Keys whose value is undefined count as absent in the suggestion, its
+ * author, its `previous` and the attrs there, as they do in attrs. Used for local values before
+ * they are stored too. Never changes `value`.
+ */
+export function readPeerSuggestion(value: unknown): BlockSuggestion | undefined {
+  // Checked before anything is copied, so a huge object costs no more than reading its keys.
+  if (!isPlainObject(value) || Object.keys(value).length > suggestionFieldCount) return undefined;
+  const fields = definedFields(value)!;
+  const author = definedFields(fields.author);
+  const previous = definedFields(fields.previous);
+  const attrs = previous ? definedFields(previous.attrs) : undefined;
+  if (author === null || previous === null || attrs === null) return undefined;
+  if (author !== undefined) fields.author = author;
+  if (previous !== undefined) {
+    if (attrs !== undefined) previous.attrs = attrs;
+    fields.previous = previous;
+  }
+  const read = readPeerAttrs({ value: fields })?.value;
+  return isBlockSuggestion(read) ? read : undefined;
 }
 
 /**
