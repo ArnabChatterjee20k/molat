@@ -159,7 +159,7 @@ describe("the chart commands with a source", () => {
     const editor = editorWith(sales, chart({ spec, csv: "Region,Sales\nNorth,10\n", source: { tableId: "t" } }));
     editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
     expect(editor.run("updateChart", { blockId: "c", spec: { ...spec, title: "Kept" } }).ok).toBe(true);
-    expect(editor.doc.blocks[0]!.attrs).toEqual({ spec: { ...spec, title: "Kept" }, csv: "Region,Sales\nNorth,10\n", source: { tableId: "t" } });
+    expect(editor.doc.blocks.find((block) => block.type === "chart")!.attrs).toEqual({ spec: { ...spec, title: "Kept" }, csv: "Region,Sales\nNorth,10\n", source: { tableId: "t" } });
   });
 });
 

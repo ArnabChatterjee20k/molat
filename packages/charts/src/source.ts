@@ -87,6 +87,6 @@ export function readChartSourceTable(table: Block, columns?: readonly string[]):
 /** Reads a chart's source in a document. */
 export function readChartSource(doc: Doc, source: ChartSource): ChartSourceState {
   const table = findTableBlock(doc, source.tableId);
-  if (!table) return { status: "missing", message: "The source table is no longer in the document." };
+  if (!table) return { status: "missing", message: "The source table is gone." };
   return readChartSourceTable(table, source.columns);
 }

@@ -13,12 +13,17 @@ interface Reading {
   readonly state: ChartSourceState;
 }
 
+/** Keeps the charts of a text box in step with their source tables: call `update` after a change of the document, `stop` when the text box goes. */
+export interface ChartSourceFollower {
+  update(): void;
+  stop(): void;
+}
+
 /**
- * Gives every `<molat-chart>` in `surface` whose block has a `source` the state of that source,
- * now and after each change of the document. Returns a function that stops. A table that did not
- * change since the last change is not read again.
+ * Gives every `<molat-chart>` in `surface` whose block has a `source` the state of that source, now
+ * and on each `update`. A table that did not change since the last update is not read again.
  */
-export function followChartSources(surface: HTMLElement, controller: EditorController): () => void {
+export function followChartSources(surface: HTMLElement, controller: EditorController): ChartSourceFollower {
   const readings = new WeakMap<Element, Reading>();
 
   function refresh(): void {
@@ -42,15 +47,12 @@ export function followChartSources(surface: HTMLElement, controller: EditorContr
     }
   }
 
-  const unsubscribe = controller.subscribe((change) => {
-    if (change.docChanged) refresh();
-  });
   // A chart block the view draws later (a remote change, a first render) gets its state when its element joins.
   const observer = typeof MutationObserver === "function" ? new MutationObserver(refresh) : null;
   observer?.observe(surface, { childList: true, subtree: true });
   refresh();
-  return () => {
-    unsubscribe();
-    observer?.disconnect();
+  return {
+    update: refresh,
+    stop: () => observer?.disconnect(),
   };
 }

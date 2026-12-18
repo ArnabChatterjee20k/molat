@@ -4,7 +4,7 @@ import { createEditor } from "@molat/engine";
 import type { Block, Editor } from "@molat/engine";
 import { mountView, type EditorView } from "@molat/view";
 import { afterEach, describe, expect, it } from "vitest";
-import { followChartSources } from "../src/chart-sources.ts";
+import { type ChartSourceFollower, followChartSources } from "../src/chart-sources.ts";
 import { MolatChart } from "../src/index.ts";
 
 const user = { kind: "user", id: "local" } as const;
@@ -25,11 +25,11 @@ const sales: Block = {
 const chart: Block = { id: "c", type: "chart", attrs: { spec, csv: "Region,Sales\nStale,1\n", source: { tableId: "t" } } };
 
 let view: EditorView | undefined;
-let stop: (() => void) | undefined;
+let follower: ChartSourceFollower | undefined;
 afterEach(() => {
-  stop?.();
+  follower?.stop();
   view?.destroy();
-  stop = view = undefined;
+  follower = view = undefined;
   document.body.replaceChildren();
 });
 
@@ -38,7 +38,8 @@ function mount(): { editor: Editor; chartElement: () => MolatChart } {
   const el = document.createElement("div");
   document.body.append(el);
   view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [chartBlock] });
-  stop = followChartSources(el, editor);
+  follower = followChartSources(el, editor);
+  editor.subscribe((change) => change.docChanged && follower?.update());
   return { editor, chartElement: () => el.querySelector<MolatChart>("molat-chart")! };
 }
 
@@ -98,7 +99,7 @@ describe("a chart that follows a table", () => {
     const el = document.createElement("div");
     document.body.append(el);
     view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [chartBlock] });
-    stop = followChartSources(el, editor);
+    follower = followChartSources(el, editor);
     const element = el.querySelector<MolatChart>("molat-chart")!;
     expect(noteOf(element).isShown).toBe(true);
     expect(dataOf(element)).toContain("Stale");
