@@ -4,6 +4,8 @@
 //
 // Run: node test-support/bench/engine-ops.ts   (the CI `bench` job does). The document is generated here from a
 // seed, the same every time, and nothing is written to disk but the results in bench-results/.
+// Budgets are 8 to 100 times the medians measured on a CI runner (about 30 ms to load, 320 ms to parse Markdown, 0.02 ms
+// per typed character), so shared-runner noise doesn't fail a build.
 // Each operation is run once to warm up and then RUNS times; the number compared with its budget is the median.
 import { createEditor, type Block, type Doc, type Editor } from "@molat/engine";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "@molat/format";
@@ -61,15 +63,15 @@ const add = (name: string, value: number, budget: number, envName: string, note?
 };
 
 // Load and parse.
-add("load: create editor from a document value", timed(() => createEditor({ doc })), 2000, "MOLAT_BENCH_LOAD_MS");
-add("parse: JSON text to document, then create editor", timed(() => createEditor({ doc: JSON.parse(json) as Doc })), 3000, "MOLAT_BENCH_PARSE_JSON_MS");
-add("parse: Molat Markdown to document", timed(readMarkdown), 6000, "MOLAT_BENCH_PARSE_MARKDOWN_MS", `${pieces.length} pieces`);
-add("parse: HTML to document", timed(readHtml), 6000, "MOLAT_BENCH_PARSE_HTML_MS", `${pieces.length} pieces`);
+add("load: create editor from a document value", timed(() => createEditor({ doc })), 400, "MOLAT_BENCH_LOAD_MS");
+add("parse: JSON text to document, then create editor", timed(() => createEditor({ doc: JSON.parse(json) as Doc })), 400, "MOLAT_BENCH_PARSE_JSON_MS");
+add("parse: Molat Markdown to document", timed(readMarkdown), 2500, "MOLAT_BENCH_PARSE_MARKDOWN_MS", `${pieces.length} pieces`);
+add("parse: HTML to document", timed(readHtml), 800, "MOLAT_BENCH_PARSE_HTML_MS", `${pieces.length} pieces`);
 
 // Serialize.
-add("serialize: document to Molat Markdown", timed(() => pieces.map((piece) => toMarkdown(piece, { ids: true }))), 3000, "MOLAT_BENCH_SERIALIZE_MARKDOWN_MS");
-add("serialize: document to HTML", timed(() => pieces.map((piece) => toHTML(piece))), 3000, "MOLAT_BENCH_SERIALIZE_HTML_MS");
-add("serialize: document to JSON text", timed(() => JSON.stringify(doc)), 1000, "MOLAT_BENCH_SERIALIZE_JSON_MS");
+add("serialize: document to Molat Markdown", timed(() => pieces.map((piece) => toMarkdown(piece, { ids: true }))), 2500, "MOLAT_BENCH_SERIALIZE_MARKDOWN_MS");
+add("serialize: document to HTML", timed(() => pieces.map((piece) => toHTML(piece))), 300, "MOLAT_BENCH_SERIALIZE_HTML_MS");
+add("serialize: document to JSON text", timed(() => JSON.stringify(doc)), 100, "MOLAT_BENCH_SERIALIZE_JSON_MS");
 
 // A keystroke transaction: the engine's cost of one typed character, Enter or Backspace, with the caret in the middle
 // and near the end of the document. The number is the median, over several rounds, of each round's p95.
@@ -95,12 +97,12 @@ const editor = createEditor({ doc });
 for (const [position, blockId] of [["middle", built.middleParagraphId], ["end", built.endParagraphId]] as const) {
   placeCaret(editor, blockId);
   const type = () => mustBeOk(editor.run("insertText", { text: "a" }), "insertText");
-  add(`keystroke: type a character, p95 (${position})`, keystrokeP95(editor, type), 10, `MOLAT_BENCH_KEY_TYPE_${position.toUpperCase()}_MS`);
+  add(`keystroke: type a character, p95 (${position})`, keystrokeP95(editor, type), 2, `MOLAT_BENCH_KEY_TYPE_${position.toUpperCase()}_MS`);
   const enterThenBackspace = () => {
     mustBeOk(editor.run("splitBlock"), "splitBlock");
     mustBeOk(editor.run("deleteBackward"), "deleteBackward");
   };
-  add(`keystroke: Enter then Backspace, p95 (${position})`, keystrokeP95(editor, enterThenBackspace), 20, `MOLAT_BENCH_KEY_ENTER_${position.toUpperCase()}_MS`, "one round trip");
+  add(`keystroke: Enter then Backspace, p95 (${position})`, keystrokeP95(editor, enterThenBackspace), 5, `MOLAT_BENCH_KEY_ENTER_${position.toUpperCase()}_MS`, "one round trip");
 }
 
 const over = report(

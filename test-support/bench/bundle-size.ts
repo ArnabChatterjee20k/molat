@@ -1,5 +1,6 @@
 // Size of what a user downloads from the playground build (the built <molat-editor>, view, engine and formats), in
-// gzip, against budgets (#36). Run after `npm run build -w @molat/playground`: node test-support/bench/bundle-size.ts
+// gzip, against budgets (#36). Sizes don't vary between runs, so the budgets sit about 30% above the 386 KiB total, 5.5 KiB CSS and
+// 213 KiB largest file measured on the first build: room for ordinary growth, not for a dependency that doubles it. Run after `npm run build -w @molat/playground`: node test-support/bench/bundle-size.ts
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -14,9 +15,9 @@ const total = (extension: string) => sizes.filter((s) => s.name.endsWith(extensi
 const largest = sizes.filter((s) => s.name.endsWith(".js")).sort((a, b) => b.kib - a.kib)[0]!;
 
 const measurements: Measurement[] = [
-  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 2000, envName: "MOLAT_BUNDLE_JS_KIB" },
-  { name: "all CSS, gzip", value: total(".css"), unit: "KiB", budget: 200, envName: "MOLAT_BUNDLE_CSS_KIB" },
-  { name: "largest JavaScript file, gzip", value: largest.kib, unit: "KiB", budget: 1000, envName: "MOLAT_BUNDLE_LARGEST_KIB", note: largest.name },
+  { name: "all JavaScript, gzip", value: total(".js"), unit: "KiB", budget: 500, envName: "MOLAT_BUNDLE_JS_KIB" },
+  { name: "all CSS, gzip", value: total(".css"), unit: "KiB", budget: 12, envName: "MOLAT_BUNDLE_CSS_KIB" },
+  { name: "largest JavaScript file, gzip", value: largest.kib, unit: "KiB", budget: 280, envName: "MOLAT_BUNDLE_LARGEST_KIB", note: largest.name },
 ];
 const over = report("bundle-size", "Bundle size (playground build)", `Gzip level 9 of the files in ${dist}, ${files.length} files. CI fails when a measure reaches its budget.`, measurements);
 console.log(sizes.sort((a, b) => b.kib - a.kib).slice(0, 10).map((s) => `${s.kib.toFixed(1)} KiB  ${s.name}`).join("\n"));
