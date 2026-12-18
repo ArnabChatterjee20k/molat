@@ -79,8 +79,8 @@ const add = (name: string, value: number, budget: number, envName: string, note?
 // Load and parse.
 add("load: create editor from a document value", timed(() => createEditor({ doc })), 400, "MOLAT_BENCH_LOAD_MS");
 add("parse: JSON text to document, then create editor", timed(() => createEditor({ doc: JSON.parse(json) as Doc })), 400, "MOLAT_BENCH_PARSE_JSON_MS");
-add("parse: Molat Markdown to document", timed(readMarkdown), 2500, "MOLAT_BENCH_PARSE_MARKDOWN_MS", `${Math.round(markdown.length / 1024)} KiB`);
-add("parse: HTML to document", timed(readHtml), 800, "MOLAT_BENCH_PARSE_HTML_MS", `${Math.round(html.length / 1024)} KiB`);
+add("parse: Molat Markdown to document", timed(readMarkdown), 2500, "MOLAT_BENCH_PARSE_MARKDOWN_MS", `${Math.round(markdown.length / 1000).toLocaleString("en")}k characters`);
+add("parse: HTML to document", timed(readHtml), 800, "MOLAT_BENCH_PARSE_HTML_MS", `${Math.round(html.length / 1000).toLocaleString("en")}k characters`);
 
 // Serialize.
 add("serialize: document to Molat Markdown", timed(() => toMarkdown(doc, { ids: true })), 2500, "MOLAT_BENCH_SERIALIZE_MARKDOWN_MS");
