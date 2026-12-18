@@ -587,6 +587,36 @@ describe("MCP chart tools", () => {
     expect(chartsOf(editor)).toHaveLength(1);
   });
 
+  it("keeps the header names of a table whose header is only years, and keeps them when the chart is unlinked", async () => {
+    const { base } = await start();
+    const yearsTable = {
+      id: "t1",
+      type: "table",
+      children: [
+        { id: "c1", type: "table_column" },
+        { id: "c2", type: "table_column" },
+        { id: "r1", type: "table_row", attrs: { header: true }, children: [{ ...cell("h1", "2020", "table_header"), attrs: { column: "c1" } }, { ...cell("h2", "2021", "table_header"), attrs: { column: "c2" } }] },
+        { id: "r2", type: "table_row", children: [{ ...cell("a1", "1"), attrs: { column: "c1" } }, { ...cell("a2", "2"), attrs: { column: "c2" } }] },
+        { id: "r3", type: "table_row", children: [{ ...cell("b1", "3"), attrs: { column: "c1" } }, { ...cell("b2", "5"), attrs: { column: "c2" } }] },
+      ],
+    };
+    const editor = await editorWith(base, "d1", [paragraph("p1", "intro"), yearsTable]);
+    const read = await tool(base, "d1", "read_document", { blockIds: ["t1"] });
+    const tableHash = read.value.blocks[0].hash;
+    const spec = { version: 1, type: "scatter", x: "2020", y: ["2021"] };
+    const made = await tool(base, "d1", "create_chart", { at: { after: "t1" }, source: { tableId: "t1" }, spec, expectedBlocks: { t1: tableHash } });
+    expect(made.isError).toBe(false);
+    await waitFor(() => chartsOf(editor).length === 1);
+    expect(chartsOf(editor)[0]!.attrs).toMatchObject({ csv: "2020,2021\n1,2\n3,5\n", source: { tableId: "t1" } });
+
+    const id = chartsOf(editor)[0]!.id;
+    const chartHash = (await tool(base, "d1", "read_document", { blockIds: [id] })).value.blocks[0].hash;
+    const unlinked = await tool(base, "d1", "update_chart", { blockId: id, source: null, expectedBlocks: { [id]: chartHash } });
+    expect(unlinked.isError).toBe(false);
+    await waitFor(() => (chartsOf(editor)[0]!.attrs as { source?: unknown }).source === undefined);
+    expect(chartsOf(editor)[0]!.attrs).toEqual({ spec, csv: "2020,2021\n1,2\n3,5\n" });
+  });
+
   it("updates a chart's source: links it, keeps the link on a spec change, and unlinks it with csv, tableId or null", async () => {
     const { base } = await start();
     const editor = await editorWith(base, "d1", [paragraph("p1", "intro"), salesTable]);

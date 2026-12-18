@@ -28,7 +28,7 @@ export function chartPicture(block: Block): ChartPicture | null {
   const { spec, csv } = block.attrs ?? {};
   if (typeof csv !== "string" || csv.length > MAX_INLINE_CSV_LENGTH) return null;
   try {
-    const rendered = renderChart(readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), spec);
+    const rendered = renderChart(readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), spec);
     return { svg: rendered.svg, width: rendered.width, height: rendered.height, alt: rendered.alt.replace(/[⁨⁩]/g, "") };
   } catch (error) {
     if (error instanceof ChartError) return null;

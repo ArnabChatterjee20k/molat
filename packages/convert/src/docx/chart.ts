@@ -42,7 +42,7 @@ export function chartForDocx(block: Block): DocxChart | null {
   const { spec, csv } = block.attrs ?? {};
   if (typeof csv !== "string" || csv.length > MAX_INLINE_CSV_LENGTH) return null;
   try {
-    const data = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+    const data = readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
     const rendered = renderChart(data, spec);
     const names = data.columns.map((column) => column.name);
     const shown = Math.min(data.rowCount, maxChartTableRows);

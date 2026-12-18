@@ -21,7 +21,8 @@ export function chartAttrs(csv: string, spec: unknown, header: boolean | "auto" 
   if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${csv.length} characters; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
   const normal = writeCsv(readCsv(csv, { header, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }));
   if (normal.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${normal.length} characters in normal form; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
-  const table = readCsv(normal, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+  // The normal form always starts with a header row, so it is read as one: years over numbers stay names.
+  const table = readCsv(normal, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
   let chosen;
   if (spec === undefined) {
     const best = suggestChart(table, { limit: 1 })[0];

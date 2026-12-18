@@ -24,9 +24,9 @@ const STYLE = `
 .tip-line { display: flex; gap: 6px; align-items: baseline; }
 .swatch { flex: none; width: 8px; height: 8px; border-radius: 2px; background: GrayText; }
 .edit { position: absolute; top: 6px; right: 6px; z-index: 2; display: none; padding: 3px 8px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 6px; background: Canvas; color: CanvasText; font: 12px/1.3 system-ui, -apple-system, 'Segoe UI', sans-serif; cursor: pointer; }
-:host([data-editable]) .edit { display: block; opacity: 0; }
-:host([data-editable].molat-selected) .edit, :host([data-editable]:focus-within) .edit, .edit:focus-visible { opacity: 1; }
-@media (hover: hover) and (pointer: fine) { :host([data-editable]:hover) .edit { opacity: 1; } }
+:host([data-editable]) .edit { display: block; opacity: 0; pointer-events: none; }
+:host([data-editable].molat-selected) .edit, :host([data-editable]:focus-within) .edit, .edit:focus-visible { opacity: 1; pointer-events: auto; }
+@media (hover: hover) and (pointer: fine) { :host([data-editable]:hover) .edit { opacity: 1; pointer-events: auto; } }
 .edit:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 1px; }
 :host([theme="dark"]) { color-scheme: dark; }
 :host([theme="light"]) { color-scheme: light; }
@@ -247,7 +247,7 @@ export class MolatChart extends ElementBase {
         if (!table) {
           if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
           if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
-          table = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH }, ...(source ? { header: true } : {}) });
+          table = readCsv(csv, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
         }
         rendered = renderChart(table, spec, { theme, id: this.#id });
       }

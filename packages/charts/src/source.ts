@@ -44,6 +44,7 @@ export function parseChartSource(input: unknown): ChartSource {
   for (const name of columns) {
     if (typeof name !== "string" || name === "" || name.length > MAX_COLUMN_NAME_LENGTH) throw invalid(`a column name must be 1 to ${MAX_COLUMN_NAME_LENGTH} characters.`);
   }
+  if (new Set(columns).size !== columns.length) throw invalid("a column name may be listed only once.");
   return { tableId, columns: columns.slice() as string[] };
 }
 

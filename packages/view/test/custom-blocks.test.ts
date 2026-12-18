@@ -227,6 +227,20 @@ describe("events from inside a custom block's element", () => {
     expect(editor.selection).toEqual({ kind: "blocks", blockIds: ["c"] });
   });
 
+  it("leaves the selection alone on a press inside a shadow host that is in no block", () => {
+    const { editor } = mount({ blocks: [paragraph("p", "ab"), { id: "c", type: "counter", attrs: { count: 2 } }] });
+    caret(editor, "p", 1);
+    const selection = editor.selection;
+    const host = document.createElement("div");
+    view!.dom.append(host);
+    const button = document.createElement("button");
+    host.attachShadow({ mode: "open" }).append(button);
+    const press = new MouseEvent("mousedown", { button: 0, bubbles: true, composed: true, cancelable: true });
+    button.dispatchEvent(press);
+    expect(press.defaultPrevented).toBe(false);
+    expect(editor.selection).toBe(selection);
+  });
+
   it("reports an element whose attrs setter throws, and renders the rest of the document", () => {
     class Faulty extends HTMLElement {
       set attrs(_value: Attrs) {
