@@ -172,6 +172,7 @@ describe("linear undo and redo (property)", () => {
           [814952453, 23],
           [1379245753, 25],
           [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
+          [1251397349, 14], // text put back where a later edit typed, after a merge's join point moved it (#647)
         ],
       },
     );

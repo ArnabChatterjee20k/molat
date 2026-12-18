@@ -39,7 +39,7 @@ function mount(): { editor: Editor; chartElement: () => MolatChart } {
   document.body.append(el);
   view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [chartBlock] });
   follower = followChartSources(el, editor);
-  editor.subscribe((change) => change.docChanged && follower?.update());
+  editor.subscribe((change) => change.docChanged && follower?.update(change));
   return { editor, chartElement: () => el.querySelector<MolatChart>("molat-chart")! };
 }
 
@@ -82,6 +82,82 @@ describe("a chart that follows a table", () => {
     expect(element.shadowRoot!.querySelector(".chart svg")).not.toBeNull();
     editor.run("undo");
     expect(noteOf(chartElement()).isShown).toBe(false);
+  });
+
+  it("writes the table's last data into the chart when the table is deleted, and keeps it when the delete is undone", () => {
+    const { editor } = mount();
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "bc1p", offset: 0, inlines: [{ text: "9" }] }], actor: user });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
+    const stored = () => editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv;
+    expect(stored()).toBe("Region,Sales\nNorth,10\nSouth,925\n");
+    // The table comes back with its data, and the chart follows it again.
+    editor.run("undo");
+    expect(editor.doc.blocks.some((block) => block.id === "t")).toBe(true);
+    expect(stored()).toBe("Region,Sales\nNorth,10\nSouth,925\n");
+  });
+
+  it("writes the data down for a change by an agent actor, with or without an undo step", () => {
+    const agent = { kind: "agent", id: "writer" } as const;
+    for (const addToHistory of [true, false]) {
+      const { editor } = mount();
+      editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: agent, addToHistory });
+      expect(editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+      follower?.stop();
+      view?.destroy();
+      document.body.replaceChildren();
+    }
+  });
+
+  it("does not take away the redo stack: undoing the insert of a followed table writes the data outside the history", () => {
+    const editor = createEditor({ blocks: [chartBlock], doc: { blocks: [paragraph("p", "x"), chart] }, actor: user });
+    const el = document.createElement("div");
+    document.body.append(el);
+    view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [chartBlock] });
+    follower = followChartSources(el, editor);
+    editor.subscribe((change) => change.docChanged && follower?.update(change));
+    editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: sales }], actor: user });
+    expect(editor.run("undo").ok).toBe(true);
+    expect(editor.doc.blocks.some((block) => block.id === "t")).toBe(false);
+    expect(editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+    expect(editor.can("redo")).toBe(true);
+    expect(editor.run("redo").ok).toBe(true);
+    expect(editor.doc.blocks.some((block) => block.id === "t")).toBe(true);
+  });
+
+  it("finds the charts in the document, so a chart that is not drawn gets the data too", () => {
+    const filler = Array.from({ length: 1_200 }, (_, i) => paragraph(`f${i}`, "filler"));
+    const editor = createEditor({ blocks: [chartBlock], doc: { blocks: [sales, ...filler.slice(0, 600), chart, ...filler.slice(600)] }, actor: user });
+    // No view at all: the follower has no chart element to look at.
+    const surface = document.createElement("div");
+    document.body.append(surface);
+    follower = followChartSources(surface, editor);
+    editor.subscribe((change) => change.docChanged && follower?.update(change));
+    editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
+    expect(editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+  });
+
+  it("does not write a change that arrives through sync, and both documents agree once the writer's change arrives", () => {
+    const { editor } = mount();
+    const peer = createEditor({ blocks: [chartBlock], doc: { blocks: [sales, chart] }, actor: { kind: "user", id: "peer" } });
+    const peerElement = document.createElement("div");
+    document.body.append(peerElement);
+    const peerView = mountView(peerElement, peer, { input: "contenteditable", schema: peer.schema.spec, customBlocks: [chartBlock] });
+    const peerFollower = followChartSources(peerElement, peer);
+    const heard: string[] = [];
+    peer.subscribe((change) => {
+      heard.push(change.actor.id);
+      if (change.docChanged) peerFollower.update(change);
+    });
+    // As the sync binding delivers them: by its own actor, outside the history.
+    editor.subscribe((change) => {
+      peer.applyRemote({ ops: change.transaction.ops, actor: { kind: "system", id: "sync" }, addToHistory: false });
+    });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
+    expect(heard).toEqual(["sync", "sync"]);
+    expect(peer.doc).toEqual(editor.doc);
+    expect(peer.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+    peerFollower.stop();
+    peerView.destroy();
   });
 
   it("keeps the last data with a note when a chosen column leaves the header", () => {

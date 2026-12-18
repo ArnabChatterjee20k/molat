@@ -578,7 +578,7 @@ describe("MCP chart tools", () => {
     expect(notTable.value.error.code).toBe("block_not_found");
     const noColumn = await tool(base, "d1", "create_chart", { at: { after: "p1" }, source: { tableId: "t1", columns: ["Profit"] }, expectedBlocks: { p1: hashes.p1, t1: hashes.t1 } });
     expect(noColumn.value.error.code).toBe("invalid_request");
-    for (const source of [{}, { tableId: 5 }, { tableId: "t1", columns: "Region" }, { tableId: "t1", extra: 1 }, "t1"]) {
+    for (const source of [{}, { tableId: 5 }, { tableId: "t1", columns: "Region" }, { tableId: "t1", extra: 1 }, { tableId: "t1", columns: ["Region", "Region"] }, "t1"]) {
       const bad = await tool(base, "d1", "create_chart", { at: { after: "p1" }, source, expectedBlocks: { p1: hashes.p1, t1: hashes.t1 } });
       expect(bad.isError, JSON.stringify(source)).toBe(true);
     }

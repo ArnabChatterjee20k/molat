@@ -2,7 +2,7 @@ import { createEditor } from "@molat/engine";
 import type { Block, Doc, Editor } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { chartBlock, isChartSource, parseChartSource, readChartSource, readChartSourceTable, type Table } from "../src/index.ts";
+import { chartBlock, isChartSource, parseChartSource, parseChartSourceInput, readChartSource, readChartSourceTable, type Table } from "../src/index.ts";
 
 const user = { kind: "user", id: "local" } as const;
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
@@ -115,9 +115,19 @@ describe("the source attr", () => {
   });
 
   it("refuses a column listed twice", () => {
-    expect(() => parseChartSource({ tableId: "t", columns: ["Region", "Sales", "Region"] })).toThrow(/only once/);
-    expect(isChartSource({ tableId: "t", columns: ["Region", "Region"] })).toBe(false);
-    expect(isChartSource({ tableId: "t", columns: ["Region", "region"] })).toBe(true);
+    expect(() => parseChartSourceInput({ tableId: "t", columns: ["Region", "Sales", "Region"] })).toThrow(/only once/);
+    expect(parseChartSourceInput({ tableId: "t", columns: ["Region", "region"] })).toEqual({ tableId: "t", columns: ["Region", "region"] });
+    const editor = editorWith(paragraph("p", "x"), sales);
+    expect(editor.run("insertChart", { after: "t", source: { tableId: "t", columns: ["Region", "Region"] }, spec })).toMatchObject({ ok: false, error: { code: "invalid_arguments" } });
+  });
+
+  it("opens a document that already holds a source with a column twice, and keeps drawing from it", () => {
+    const stored = { tableId: "t", columns: ["Region", "Sales", "Region"] };
+    expect(isChartSource(stored)).toBe(true);
+    expect(parseChartSource(stored)).toEqual(stored);
+    const editor = editorWith(sales, chart({ spec, csv: "Region,Sales\nNorth,10\n", source: stored }));
+    expect(readChartSource(editor.doc, parseChartSource(stored)).status).toBe("ok");
+    expect(editor.run("updateChart", { blockId: "c", spec: { ...spec, title: "T" } }).ok).toBe(true);
   });
 
   it("is checked when a document carries it", () => {

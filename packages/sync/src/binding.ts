@@ -14,6 +14,7 @@ import {
   markKey,
   marksToAttributes,
   markTypeOfKey,
+  needsChild,
   readAttrs,
   readKind,
   readMarkAttrs,
@@ -197,9 +198,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (text instanceof Y.Text) register(key, text, SegmentedText.from(readContent(text, currentReviewIndex())));
   }
   const positionOf = (id: BlockId): StoredPosition | undefined => positions.get(id);
+  const needsStoredChild = (id: BlockId): boolean => needsChild(entries.get(id), options.schema);
   /** A placer over the stored state as it is now (make a new one after any change to it). */
   const placerOfStored = (): Placer =>
-    createPlacer(positionOf, (parent) => storedChildren.get(parent) ?? []);
+    createPlacer(positionOf, (parent) => storedChildren.get(parent) ?? [], needsStoredChild);
   // The tree as the editor's Doc has it: placement and sorted siblings of every shown block.
   const shownParent = new Map<BlockId, BlockId | null>();
   const shownSibling = new Map<BlockId, Sibling>();

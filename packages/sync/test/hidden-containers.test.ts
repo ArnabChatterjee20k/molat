@@ -13,6 +13,8 @@ import { testSchema } from "./support/schema.ts";
 
 const container = (id: string): Block => ({ id, type: "blockquote", children: [] });
 const quote = (id: string): Block => ({ id, type: "quote", children: [] });
+/** A block with no children: a quote left with no stored child is not shown (#618), an image is. */
+const leaf = (id: string): Block => ({ id, type: "image", attrs: { src: "leaf.png" } });
 const paragraph = (id: string): Block => ({ id, type: "paragraph", content: [{ text: id }] });
 
 /** `count` containers `prefix`0…, each inside the one before; the innermost holds `inner`. */
@@ -135,8 +137,8 @@ describe("replicas agree on containers left without shown children", () => {
   }
 
   /**
-   * Two replicas sharing q0…q101 (each inside the one before), a leaf quote `leaf` inside q98
-   * (level 100), and a top-level quote `k`. q99 has only children past the limit, so it and the
+   * Two replicas sharing q0…q100 quotes (each inside the one before) and the image q101 inside q100,
+   * a leaf image `leaf` inside q98 (level 100), and a top-level image `k`. q99 has only children past the limit, so it and the
    * blocks below it are not shown, and q98 is shown for its leaf.
    */
   function sharedChain(withLeaf: boolean): [Replica, Replica, Network] {
@@ -144,9 +146,11 @@ describe("replicas agree on containers left without shown children", () => {
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
     b.ydoc.transact(() => {
       const blocks = blocksOf(b.ydoc);
-      for (let i = 0; i < MAX_BLOCK_DEPTH + 2; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === 0 ? null : `q${i - 1}`, "a", undefined));
-      if (withLeaf) blocks.set("leaf", createEntry(quote("leaf"), `q${MAX_BLOCK_DEPTH - 2}`, "b", undefined));
-      blocks.set("k", createEntry(quote("k"), null, "b", undefined));
+      for (let i = 0; i < MAX_BLOCK_DEPTH + 2; i++) {
+        blocks.set(`q${i}`, createEntry((i === MAX_BLOCK_DEPTH + 1 ? leaf : quote)(`q${i}`), i === 0 ? null : `q${i - 1}`, "a", undefined));
+      }
+      if (withLeaf) blocks.set("leaf", createEntry(leaf("leaf"), `q${MAX_BLOCK_DEPTH - 2}`, "b", undefined));
+      blocks.set("k", createEntry(leaf("k"), null, "b", undefined));
     });
     net.settle();
     return [a, b, net];
@@ -211,13 +215,15 @@ describe("replicas agree on containers left without shown children", () => {
     b.ydoc.transact(() => writePosition(blocksOf(b.ydoc).get("q50")!, null, "c"));
     net.settle();
     expectInStep(a, b);
-    expect([a.binding.isShown("q101"), b.binding.isShown("q101"), a.binding.isShown("q49")]).toEqual([true, true, true]);
-    expect(idsOf(a.doc).size).toBe(MAX_BLOCK_DEPTH + 3);
+    // q49 is left with no child, so neither it nor q0…q48 above it is shown (#618).
+    expect([a.binding.isShown("q101"), b.binding.isShown("q101"), a.binding.isShown("q49")]).toEqual([true, true, false]);
+    expect(idsOf(a.doc).size).toBe(MAX_BLOCK_DEPTH + 3 - 50);
   });
 
   it("a local move that brings the children within the limit shows them on the moving replica", () => {
     const [a, b, net] = sharedChain(true);
-    // q98 (level 99) goes to the top: q99 and below show under it, and q97 keeps nothing.
+    // q98 (level 99) goes to the top: q99 and below show under it, and q97 keeps the image s.
+    a.edit([{ type: "insert_block", parentId: `q${MAX_BLOCK_DEPTH - 3}`, index: 1, block: leaf("s") }]);
     a.edit([{ type: "move_block", blockId: `q${MAX_BLOCK_DEPTH - 2}`, parentId: null, index: 1, from: { parentId: `q${MAX_BLOCK_DEPTH - 3}`, index: 0 } }]);
     net.settle();
     expectInStep(a, b);
@@ -227,14 +233,14 @@ describe("replicas agree on containers left without shown children", () => {
 
 describe("many containers left without shown children", () => {
   it("readDoc and the binding stay within the time budget", () => {
-    // q0…q98 nest 99 deep; q98 holds `keep` and `pairs` containers, each with one child past the limit.
+    // q0…q98 nest 99 deep; q98 holds the image `keep` and `pairs` containers, each with one child past the limit.
     const pairs = 10_000;
     const ydoc = new Y.Doc();
     ydoc.transact(() => {
       const blocks = blocksOf(ydoc);
       for (let i = 0; i < MAX_BLOCK_DEPTH - 1; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === 0 ? null : `q${i - 1}`, "a", undefined));
       const parent = `q${MAX_BLOCK_DEPTH - 2}`;
-      blocks.set("keep", createEntry(quote("keep"), parent, "a", undefined));
+      blocks.set("keep", createEntry(leaf("keep"), parent, "a", undefined));
       for (let i = 0; i < pairs; i++) {
         blocks.set(`e${i}`, createEntry(quote(`e${i}`), parent, "b", undefined));
         blocks.set(`f${i}`, createEntry(quote(`f${i}`), `e${i}`, "a", undefined));

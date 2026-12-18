@@ -353,7 +353,8 @@ export class MolatChartPanel extends EditorElement {
       return;
     }
     try {
-      this.#table = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+      // Data the person has not edited is what the block stores, which always starts with a header row.
+      this.#table = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH }, ...(csv === this.#opened.csv ? { header: true } : {}) });
     } catch (error) {
       if (!(error instanceof ChartError)) throw error;
       this.#csvError = error.message;
