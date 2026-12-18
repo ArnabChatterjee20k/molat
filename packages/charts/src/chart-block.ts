@@ -5,7 +5,7 @@ import type { AttrSpec, Block, Doc, JsonValue } from "@molat/engine";
 import { ChartError } from "./error.ts";
 import { readCsv, writeCsv } from "./csv.ts";
 import { renderChart } from "./render.ts";
-import { chartSourceAttr, isChartSource, parseChartSource, readChartSource } from "./source.ts";
+import { chartSourceAttr, isChartSource, parseChartSource, parseChartSourceInput, readChartSource } from "./source.ts";
 import type { ChartSource } from "./source.ts";
 import { parseChartSpec } from "./spec.ts";
 import { suggestChart } from "./suggest.ts";
@@ -70,7 +70,7 @@ const chartAttrSpecs: Readonly<Record<string, AttrSpec>> = {
 function readSourceInput(command: string, doc: Doc, given: unknown): { source: ChartSource; csv: string } | ReturnType<typeof fail> {
   let source: ChartSource;
   try {
-    source = parseChartSource(given);
+    source = parseChartSourceInput(given);
   } catch (error) {
     if (error instanceof ChartError) return fail("invalid_arguments", `${command}: ${error.message}`, "Pass source: { tableId: the id of a table block, columns?: header names }.");
     throw error;
