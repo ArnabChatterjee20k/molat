@@ -27,27 +27,34 @@ const LINEAR_LIMIT = 16;
 /** How many rounds of measuring `growth` may take before it gives up on a noisy machine. */
 const MAX_ROUNDS = 4;
 
+/** How long `growth` may run before it starts no further round, so a test ends inside vitest's 15 s timeout. */
+const ROUNDS_DEADLINE_MS = 12_000;
+
 /**
  * How much longer reading `large` takes than reading `small`, as the fastest read of each seen so
  * far. `small` is read once to warm up. A round reads each size three times and keeps the fastest,
- * after a garbage collection where the runner exposes one, so a pause in one read cannot move the
- * ratio. If a round still lands at or above `limit` (a CI runner can slow every read of the large
- * size at once; issue #538 saw 17 against 16), up to three more rounds run and their fastest reads
- * are kept. Work that grows faster than the input is slow in every round, so the ratio stays above
- * the limit however many rounds run; the extra rounds only happen when the first one fails, so a
- * passing run costs the same as before.
+ * so a pause in one read cannot move the ratio. If a round still lands at or above `limit` (a CI
+ * runner can slow every read of the large size at once; issue #538 saw 17 against 16), up to three
+ * more rounds run and their fastest reads are kept, but no round starts when the time so far plus
+ * the last round's would pass ROUNDS_DEADLINE_MS: the ratio so far is returned instead. Work that
+ * grows faster than the input is slow in every round, so the ratio stays above the limit however
+ * many rounds run; the extra rounds only happen when the first one fails, so a passing run costs
+ * the same as before.
  */
 const growth = (small: string, large: string, limit = LINEAR_LIMIT): number => {
+  const start = performance.now();
   fromMarkdown(small, schema, { maxLength: large.length, ...noWorkLimit });
   let smallMs = Infinity;
   let largeMs = Infinity;
   let ratio = Infinity;
+  let roundMs = 0;
   for (let round = 0; round < MAX_ROUNDS && ratio >= limit; round++) {
-    (globalThis as { gc?: () => void }).gc?.();
+    if (round > 0 && performance.now() - start + roundMs > ROUNDS_DEADLINE_MS) break;
+    const roundStart = performance.now();
     smallMs = Math.min(smallMs, readMs(small, large.length));
-    (globalThis as { gc?: () => void }).gc?.();
     largeMs = Math.min(largeMs, readMs(large, large.length));
     ratio = largeMs / Math.max(smallMs, 1);
+    roundMs = performance.now() - roundStart;
   }
   return ratio;
 };
@@ -59,13 +66,14 @@ const distinctOpens = (count: number): string =>
 afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 describe("the Markdown reader grows linearly", () => {
-  // One paragraph (or one line) of each shape, 32 KB then 256 KB: 8x the input. Linear reading
-  // takes about 8x the time; quadratic reading takes 64x.
+  // One paragraph (or one line) of each shape, 16 KB then 128 KB: 8x the input. Linear reading
+  // takes about 8x the time; quadratic reading takes 64x. At 32 KB to 256 KB one round of the
+  // slowest shapes took up to 15 s on CI, which left no time for another round.
   test.each([
     "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
     "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "](", "[", "a]", "![", "[x]: <", "``a`", "&#", "prose, ",
-  ])("one paragraph of %j grows linearly from 32 KB to 256 KB", (unit) => {
-    expect(growth(sized(unit, 32 * 1024), sized(unit, 256 * 1024))).toBeLessThan(LINEAR_LIMIT);
+  ])("one paragraph of %j grows linearly from 16 KB to 128 KB", (unit) => {
+    expect(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024))).toBeLessThan(LINEAR_LIMIT);
   });
 
   // Block shapes cost more per character in micromark, so they are measured from 8 KB to 64 KB.

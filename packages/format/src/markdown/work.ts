@@ -20,7 +20,7 @@ const closingTagCost = 3;
 /** Characters that start or end inline constructs (emphasis, links, images, code, tags, tables, escapes). */
 const isDelimiter = (code: number): boolean =>
   code === 42 /* * */ || code === 95 /* _ */ || code === 91 /* [ */ || code === 93 /* ] */ || code === 60 /* < */ ||
-  code === 62 /* > */ || code === 126 /* ~ */ || code === 124 /* | */ || code === 33 /* ! */ || code === 92 /* \ */ || code === 38 /* & */ || code === 40 /* ( */ || code === 96 /* ` */;
+  code === 62 /* > */ || code === 126 /* ~ */ || code === 124 /* | */ || code === 33 /* ! */ || code === 92 /* \ */ || code === 38 /* & */ || code === 40 /* ( */ || code === 41 /* ) */ || code === 96 /* ` */;
 
 /**
  * Whether a character can be part of what opens a line: indentation, quote and list markers
@@ -53,7 +53,7 @@ function fenceOf(text: string, from: number, to: number): { char: number; length
  * `\n`, `\r` or `\r\n`, as micromark ends them), every line that starts with something other than
  * a letter (a list marker, heading, quote, table row, fence, indentation, reference), every
  * character of the prefix of such a line (indentation and container markers), and every inline
- * delimiter. Lines after what looks like a fence opener pay a smaller line cost. Each costs micromark a roughly fixed time, whatever the text
+ * delimiter (a hard break written as two trailing spaces counts as one). Lines after what looks like a fence opener pay a smaller line cost. Each costs micromark a roughly fixed time, whatever the text
  * around it, so the estimate is linear in the text.
  */
 export function markdownWork(text: string): number {
@@ -97,6 +97,8 @@ export function markdownWork(text: string): number {
       }
       if (isDelimiter(code)) delimiters++;
     }
+    // Two spaces before a line ending are a hard break, which costs micromark what `\` before one does.
+    if (!isLineStart && to < text.length && text.charCodeAt(to - 1) === 32 && text.charCodeAt(to - 2) === 32) delimiters++;
     from = next;
   }
   return lines * lineCost + fencedLines * fencedLineCost + blockStarts * blockStartCost + prefixes * prefixCost + delimiters * delimiterCost + text.length * characterCost;
