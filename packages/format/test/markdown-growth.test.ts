@@ -66,13 +66,14 @@ const distinctOpens = (count: number): string =>
 afterEach(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
 describe("the Markdown reader grows linearly", () => {
-  // One paragraph (or one line) of each shape, 32 KB then 256 KB: 8x the input. Linear reading
-  // takes about 8x the time; quadratic reading takes 64x.
+  // One paragraph (or one line) of each shape, 16 KB then 128 KB: 8x the input. Linear reading
+  // takes about 8x the time; quadratic reading takes 64x. At 32 KB to 256 KB one round of the
+  // slowest shapes took up to 15 s on CI, which left no time for another round.
   test.each([
     "*_", "~a", "*a", "a_ ", "**a", "*a*_", "**b**a! ", "\\*a] ", "a!\n", "a <!-- ", "a <? ", "a <!A ", "a <![CDATA[ ", "<a ", "</a ", '<a b="', "<a b='",
     "<http:", "[a]", "[a][", "[a](", "[a](y(x)", "](", "[", "a]", "![", "[x]: <", "``a`", "&#", "prose, ",
-  ])("one paragraph of %j grows linearly from 32 KB to 256 KB", (unit) => {
-    expect(growth(sized(unit, 32 * 1024), sized(unit, 256 * 1024))).toBeLessThan(LINEAR_LIMIT);
+  ])("one paragraph of %j grows linearly from 16 KB to 128 KB", (unit) => {
+    expect(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024))).toBeLessThan(LINEAR_LIMIT);
   });
 
   // Block shapes cost more per character in micromark, so they are measured from 8 KB to 64 KB.
