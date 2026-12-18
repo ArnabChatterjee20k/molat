@@ -56,7 +56,8 @@ export const MAX_SHOWN_TEXT_LENGTH = 300;
 export const GAP_ATTR = "data-molat-gap";
 /**
  * Set on the element that holds the place of top-level blocks not drawn yet (a large document's
- * first render draws only what is near the viewport). It holds no content of its own.
+ * first render draws only what is near the viewport), with the id of the first of them as its value.
+ * It holds no content of its own.
  */
 export const DEFERRED_ATTR = "data-molat-deferred";
 /** Top-level blocks not drawn yet share one placeholder per this many. */
@@ -536,21 +537,6 @@ export class BlockTree {
     return changed;
   }
 
-  /** Marks up to `count` undrawn top-level blocks, first in document order, to be drawn on the next `update`. */
-  materializeNext(blocks: readonly Block[], count: number): boolean {
-    let left = count;
-    for (let i = 0; i < blocks.length && left > 0 && this.#deferred.size > 0; i++) {
-      if (this.#undefer(blocks[i]!.id)) left--;
-    }
-    if (left === count && this.#deferred.size > 0) {
-      // None of them is in the document any more.
-      this.#deferred.clear();
-      this.#isStale = true;
-      return true;
-    }
-    return left < count;
-  }
-
   /** Marks the blocks a placeholder holds the place of to be drawn on the next `update`. */
   materializePlaceholder(placeholder: Element): boolean {
     let changed = false;
@@ -565,6 +551,19 @@ export class BlockTree {
     if (!run || !blocks || this.#placeholders.get(run.first) !== placeholder) return [];
     const start = blocks.findIndex((block) => block.id === run.first);
     return start < 0 ? [] : blocks.slice(start, start + run.count);
+  }
+
+  /** The top-level blocks behind the placeholder whose first block is `firstId` (a copy of a placeholder carries that id). */
+  blocksBehindRun(firstId: BlockId): readonly Block[] {
+    const placeholder = this.#placeholders.get(firstId);
+    return placeholder ? this.blocksBehind(placeholder) : [];
+  }
+
+  /** Draws `blocks` into a new element outside the document, as this tree would (for the clipboard). This tree is left as it is. */
+  drawDetached(blocks: readonly Block[]): HTMLElement {
+    const holder = element(this.#root.ownerDocument, "div");
+    new BlockTree(holder, this.#renderers, this.#schema).update(blocks);
+    return holder;
   }
 
   /** The first or last text block behind a placeholder, with the length of its text, or null. */
@@ -692,7 +691,7 @@ export class BlockTree {
     if (!el || this.#placeholderRuns.get(el)?.count !== count) {
       if (!el) {
         el = element(this.#root.ownerDocument, "div");
-        el.setAttribute(DEFERRED_ATTR, "");
+        el.setAttribute(DEFERRED_ATTR, first);
         el.contentEditable = "false";
         this.placeholderWatcher?.observe(el);
       }

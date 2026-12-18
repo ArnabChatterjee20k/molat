@@ -16,6 +16,8 @@ import {
 import {
   BLOCK_ATTR,
   BlockTree,
+  DEFERRED_ATTR,
+  FILLER_ATTR,
   blockText,
   defaultAtomRenderers,
   defaultBlockRenderers,
@@ -92,16 +94,16 @@ export function mountView(element: HTMLElement, controller: EditorController, op
 
 /**
  * A document with more top-level blocks than this is drawn in parts: the first render draws the
- * blocks that fill about two viewports from the top, the last few and the selection's; placeholders
- * hold the place of the rest, which are drawn as they come near the viewport or when the browser is idle.
+ * blocks that fill about two viewports from the top, the last few and those at the selection's ends;
+ * placeholders hold the place of the rest, which are drawn as they come near the viewport or when
+ * something needs their DOM. (Drawing the rest when idle would lay the whole document out again for
+ * every batch: on 100,000 blocks that took over 30 s of main-thread work.)
  */
 const DEFERRED_RENDER_THRESHOLD = 1000;
 /** The last top-level blocks are always drawn, so moving to the end of the document lands in real text. */
 const LAST_BLOCKS_DRAWN = 3;
-/** Top-level blocks drawn on each side of the selection's, so arrow keys and neighbours meet real text. */
+/** Top-level blocks drawn on each side of the selection's ends, so arrow keys and neighbours meet real text. */
 const BLOCKS_DRAWN_AROUND_SELECTION = 2;
-/** Top-level blocks drawn per idle callback until the whole document is drawn. */
-const BLOCKS_DRAWN_WHEN_IDLE = 500;
 /** Placeholders this close to the viewport (a viewport above and below) are drawn. */
 const NEAR_VIEWPORT_MARGIN = "100% 0px";
 /** Assumed size of 1em, in CSS pixels, when sizing the first render against the viewport. */
@@ -213,8 +215,6 @@ class View implements EditorView, InputHost {
   #selectedBlockEls: HTMLElement[] = [];
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
-  /** Stops the idle callback that draws the blocks not drawn yet. */
-  #cancelIdleDrawing: (() => void) | undefined;
 
   constructor(element: HTMLElement, controller: EditorController, options: ViewOptions) {
     this.dom = this.root = element;
@@ -251,7 +251,6 @@ class View implements EditorView, InputHost {
     this.inputMode = wantsEditContext && hasEditContext(win) ? "editcontext" : "contenteditable";
     this.#deferOffscreenBlocks(win);
     this.render();
-    this.#drawDeferredWhenIdle(win);
 
     this.#listen(element, "keydown", (e) => this.#onKeyDown(e as KeyboardEvent));
     this.#listen(element, "paste", (e) => this.#onPaste(e as ClipboardEvent));
@@ -316,67 +315,52 @@ class View implements EditorView, InputHost {
 
   /**
    * On a large document, leaves the top-level blocks past about two viewports (but not the last
-   * few) undrawn, behind placeholders. Those that come near the viewport are drawn by #nearViewport.
+   * few) undrawn, behind placeholders. Those that come near the viewport are drawn by #nearViewport;
+   * without IntersectionObserver, everything is drawn.
    */
   #deferOffscreenBlocks(win: Window | null): void {
     const blocks = this.controller.doc.blocks;
-    if (blocks.length <= DEFERRED_RENDER_THRESHOLD) return;
+    const Observer = (win as (Window & { IntersectionObserver?: typeof IntersectionObserver }) | null)?.IntersectionObserver;
+    if (blocks.length <= DEFERRED_RENDER_THRESHOLD || typeof Observer !== "function") return;
     const budget = ((win?.innerHeight || 800) * 2) / ASSUMED_EM_PX;
     let shown = 0;
     for (let used = 0; shown < blocks.length && used < budget; shown++) used += estimatedHeight(blocks[shown]!);
     const deferred = blocks.slice(shown, Math.max(shown, blocks.length - LAST_BLOCKS_DRAWN));
     if (deferred.length === 0) return;
-    const Observer = (win as (Window & { IntersectionObserver?: typeof IntersectionObserver }) | null)?.IntersectionObserver;
-    if (typeof Observer === "function") {
-      this.#nearViewport = new Observer(
-        (entries) => {
-          const near = entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target);
-          this.#drawDeferred(() => near.reduce((changed, el) => this.tree.materializePlaceholder(el) || changed, false));
-        },
-        { rootMargin: NEAR_VIEWPORT_MARGIN },
-      );
-      this.tree.placeholderWatcher = this.#nearViewport;
-    }
+    this.#nearViewport = new Observer(
+      (entries) => {
+        const near = entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target);
+        this.#drawDeferred(() => near.reduce((changed, el) => this.tree.materializePlaceholder(el) || changed, false));
+      },
+      { rootMargin: NEAR_VIEWPORT_MARGIN },
+    );
+    this.tree.placeholderWatcher = this.#nearViewport;
     this.tree.defer(deferred.map((block) => block.id));
   }
 
-  /** Draws the blocks not drawn yet, BLOCKS_DRAWN_WHEN_IDLE at a time, whenever the browser is idle. */
-  #drawDeferredWhenIdle(win: Window | null): void {
-    if (!win || !this.tree.hasDeferred) return;
-    // Not every browser (or test DOM) has requestIdleCallback: a short timeout stands in.
-    const idle = win as { requestIdleCallback?: unknown; cancelIdleCallback?: unknown };
-    const hasIdleCallback = typeof idle.requestIdleCallback === "function" && typeof idle.cancelIdleCallback === "function";
-    let handle = 0;
-    const schedule = () => {
-      handle = hasIdleCallback ? win.requestIdleCallback(step) : win.setTimeout(step, 50);
-    };
-    const step = () => {
-      this.#drawDeferred(() => this.tree.materializeNext(this.controller.doc.blocks, BLOCKS_DRAWN_WHEN_IDLE));
-      if (this.#cancelIdleDrawing) schedule();
-    };
-    this.#cancelIdleDrawing = () => (hasIdleCallback ? win.cancelIdleCallback(handle) : win.clearTimeout(handle));
-    schedule();
-  }
-
-  /** Marks blocks to draw with `materialize` and draws them, unless an input method is composing (the DOM is its own then). */
+  /**
+   * Marks blocks to draw with `materialize` and draws them, unless an input method is composing (the
+   * DOM is its own then): they are drawn by the render that ends the composition.
+   */
   #drawDeferred(materialize: () => boolean): void {
-    if (this.isComposing || this.#compositionBlock) return;
-    if (materialize()) this.render();
+    if (materialize() && !this.isComposing && !this.#compositionBlock) this.render();
   }
 
   #stopDrawingDeferred(): void {
     this.#nearViewport?.disconnect();
     this.#nearViewport = undefined;
     this.tree.placeholderWatcher = undefined;
-    this.#cancelIdleDrawing?.();
-    this.#cancelIdleDrawing = undefined;
   }
 
-  /** Marks the top-level blocks the selection covers, and a few around them, to be drawn: selection mapping, input and copy need their DOM. */
+  /**
+   * Marks the top-level blocks at the selection's ends, and a few around each, to be drawn: mapping
+   * the selection and input need their DOM. The blocks between stay as they are: a DOM range runs
+   * across placeholders, and copy and cut read what is behind them from the document.
+   */
   #materializeSelection(): void {
     const sel = this.controller.selection;
-    const [from, to] = sel.kind === "text" ? [sel.anchor.blockId, sel.head.blockId] : [sel.blockIds[0], sel.blockIds[sel.blockIds.length - 1]];
-    if (from !== undefined && to !== undefined) this.tree.materializeBetween(this.controller.doc.blocks, from, to, BLOCKS_DRAWN_AROUND_SELECTION);
+    const ends = sel.kind === "text" ? [sel.anchor.blockId, sel.head.blockId] : [sel.blockIds[0], sel.blockIds[sel.blockIds.length - 1]];
+    for (const id of ends) if (id !== undefined) this.tree.materializeBetween(this.controller.doc.blocks, id, id, BLOCKS_DRAWN_AROUND_SELECTION);
   }
 
   /** Draws a block, or the ends of a selection (all of a block selection), now if not drawn yet (not while an input method composes). */
@@ -897,8 +881,8 @@ class View implements EditorView, InputHost {
   }
 
   /**
-   * Mod+A while some blocks are not drawn yet: the browser's own select-all can't reach them, so the
-   * document is selected through the model, which draws every block it covers.
+   * Mod+A while some blocks are not drawn yet: the document is selected through the model, so the
+   * selection is the document's whatever the browser's own select-all would make of the placeholders.
    */
   #selectAllDeferred(event: KeyboardEvent): boolean {
     if (!this.tree.hasDeferred || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
@@ -916,11 +900,32 @@ class View implements EditorView, InputHost {
     this.#paste(data?.getData("text/html") ?? "", data?.getData("text/plain") ?? "");
   }
 
-  /** The browser copies the DOM selection: first draw any blocks it covers that aren't drawn yet. */
+  /**
+   * The browser copies the DOM selection itself, unless it runs across placeholders: then what it
+   * covers is put on the clipboard here, with the blocks behind each placeholder drawn outside the document.
+   */
   #onCopy(event: ClipboardEvent): void {
-    if (this.isComposing || this.#isFromCustomElement(event) || !this.tree.hasDeferred) return;
-    this.readDOMSelection();
-    this.render();
+    if (this.isComposing || this.#isFromCustomElement(event) || !this.tree.hasDeferred || !event.clipboardData) return;
+    const sel = this.root.ownerDocument.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return;
+    const copied = this.#copyAcrossPlaceholders(sel.getRangeAt(0));
+    if (!copied) return;
+    event.preventDefault();
+    event.clipboardData.setData("text/plain", copied.text);
+    event.clipboardData.setData("text/html", copied.html);
+  }
+
+  /** What a DOM range covers, with the blocks behind its placeholders drawn outside the document; null when it covers no placeholder. */
+  #copyAcrossPlaceholders(range: Range): { html: string; text: string } | null {
+    const holder = this.root.ownerDocument.createElement("div");
+    holder.append(range.cloneContents());
+    const placeholders = holder.querySelectorAll(`[${DEFERRED_ATTR}]`);
+    if (placeholders.length === 0) return null;
+    for (const placeholder of placeholders) {
+      const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
+      placeholder.replaceWith(...this.tree.drawDetached(blocks).childNodes);
+    }
+    return { html: holder.innerHTML, text: plainTextOf(holder) };
   }
 
   #onCut(event: ClipboardEvent): void {
@@ -929,8 +934,13 @@ class View implements EditorView, InputHost {
     if (!event.clipboardData || !sel || sel.isCollapsed) return;
     event.preventDefault();
     this.readDOMSelection();
-    // The copy below reads the DOM: blocks the selection covers must be drawn.
-    if (this.tree.hasDeferred) this.render();
+    const copied = this.tree.hasDeferred ? this.#copyAcrossPlaceholders(sel.getRangeAt(0)) : null;
+    if (copied) {
+      event.clipboardData.setData("text/plain", copied.text);
+      event.clipboardData.setData("text/html", copied.html);
+      this.run("deleteSelection");
+      return;
+    }
     const holder = this.root.ownerDocument.createElement("div");
     holder.append(sel.getRangeAt(0).cloneContents());
     event.clipboardData.setData("text/plain", sel.toString());
@@ -1181,6 +1191,25 @@ class View implements EditorView, InputHost {
 function sameRange(a: Selection & { kind: "text" }, b: Selection & { kind: "text" }): boolean {
   const same = (p: Point, q: Point) => p.blockId === q.blockId && p.offset === q.offset;
   return (same(a.anchor, b.anchor) && same(a.head, b.head)) || (same(a.anchor, b.head) && same(a.head, b.anchor));
+}
+
+/**
+ * The plain text of copied blocks: the text of each innermost block on its own line, line breaks as
+ * newlines. Reads the DOM only (no layout), so it works on elements outside the document.
+ */
+function plainTextOf(holder: HTMLElement): string {
+  const lines: string[] = [];
+  for (const block of holder.querySelectorAll(`[${BLOCK_ATTR}]`)) {
+    if (block.querySelector(`[${BLOCK_ATTR}]`)) continue;
+    let line = "";
+    const walker = holder.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType === Node.TEXT_NODE) line += (node as Text).data;
+      else if ((node as Element).tagName === "BR" && !(node as Element).hasAttribute(FILLER_ATTR)) line += "\n";
+    }
+    lines.push(line);
+  }
+  return lines.join("\n");
 }
 
 function toRect(r: DOMRect): Rect {

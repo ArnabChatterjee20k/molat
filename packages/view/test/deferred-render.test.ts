@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // A large document's first render draws only the blocks near the viewport (#515): the rest wait behind
-// placeholders until they come near the viewport, the browser is idle, or something needs their DOM.
+// placeholders until they come near the viewport or something needs their DOM.
 import type { Block, Doc } from "@molat/engine";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
@@ -35,14 +35,10 @@ class FakeObserver {
 }
 
 const win = document.defaultView as unknown as Record<string, unknown>;
-let idleCallbacks: (() => void)[] = [];
 let view: EditorView | undefined;
 
 beforeEach(() => {
-  idleCallbacks = [];
   FakeObserver.instances = [];
-  win.requestIdleCallback = (callback: () => void) => idleCallbacks.push(callback);
-  win.cancelIdleCallback = () => {};
   win.IntersectionObserver = FakeObserver;
 });
 
@@ -50,14 +46,15 @@ afterEach(() => {
   view?.destroy();
   view = undefined;
   document.body.replaceChildren();
-  delete win.requestIdleCallback;
-  delete win.cancelIdleCallback;
+  document.getSelection()?.removeAllRanges();
   delete win.IntersectionObserver;
 });
 
 function words(count: number): Doc {
   return { blocks: Array.from({ length: count }, (_, i): Block => ({ id: `p${i + 1}`, type: "paragraph", content: [{ text: `w${i + 1}` }] })) };
 }
+
+const allWords = (count: number): string[] => Array.from({ length: count }, (_, i) => `w${i + 1}`);
 
 function mount(doc: Doc) {
   const el = document.createElement("div");
@@ -71,15 +68,24 @@ function mount(doc: Doc) {
 const drawnIds = (el: HTMLElement): string[] => [...el.querySelectorAll("[data-block-id]")].map((block) => block.getAttribute("data-block-id")!);
 const placeholders = (el: HTMLElement): HTMLElement[] => [...el.querySelectorAll<HTMLElement>(`[${DEFERRED_ATTR}]`)];
 const isDrawn = (el: HTMLElement, id: string): boolean => drawnIds(el).includes(id);
+const textNodeOf = (el: HTMLElement, id: string): Node => el.querySelector(`[data-block-id="${id}"]`)!.firstChild!;
 
-/** Runs idle callbacks until none is queued; fails if they never stop. */
-function runIdle(): void {
-  for (let rounds = 0; idleCallbacks.length > 0; rounds++) {
-    if (rounds > 1000) throw new Error("idle drawing never stopped");
-    const queued = idleCallbacks;
-    idleCallbacks = [];
-    for (const callback of queued) callback();
+/** Draws every placeholder, as scrolling through the whole document would. */
+function drawAll(): void {
+  const observer = FakeObserver.instances[0]!;
+  for (let rounds = 0; observer.observed.size > 0; rounds++) {
+    if (rounds > 100) throw new Error("placeholders never ran out");
+    observer.near(...observer.observed);
   }
+}
+
+/** Dispatches a copy or cut event and returns what the view put on the clipboard (nothing when it left it to the browser). */
+function clipboardEvent(el: HTMLElement, type: "copy" | "cut"): { data: Record<string, string>; event: Event } {
+  const data: Record<string, string> = {};
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: { setData: (kind: string, value: string) => (data[kind] = value), getData: (kind: string) => data[kind] ?? "" } });
+  el.dispatchEvent(event);
+  return { data, event };
 }
 
 describe("first render of a large document", () => {
@@ -96,17 +102,25 @@ describe("first render of a large document", () => {
       expect(placeholder.style.height).toMatch(/^[\d.]+em$/);
       expect(parseFloat(placeholder.style.height)).toBeGreaterThan(0);
       expect(placeholder.getAttribute("contenteditable")).toBe("false");
+      // Each holds the place of a run of blocks, named by the first of them.
+      expect(isDrawn(el, placeholder.getAttribute(DEFERRED_ATTR)!)).toBe(false);
     }
     // Every placeholder is watched for coming near the viewport.
     expect([...FakeObserver.instances[0]!.observed]).toEqual(held);
   });
 
-  it("draws a small document whole, with no placeholders and no idle work", () => {
+  it("draws a small document whole, with no placeholders and no observer", () => {
     const { el } = mount(words(50));
     expect(drawnIds(el)).toHaveLength(50);
     expect(placeholders(el)).toHaveLength(0);
-    expect(idleCallbacks).toHaveLength(0);
     expect(FakeObserver.instances).toHaveLength(0);
+  });
+
+  it("draws a large document whole where there is no IntersectionObserver to draw the rest later", () => {
+    win.IntersectionObserver = undefined;
+    const { el } = mount(words(BLOCK_COUNT));
+    expect(drawnIds(el)).toHaveLength(BLOCK_COUNT);
+    expect(placeholders(el)).toHaveLength(0);
   });
 
   it("draws a block once the selection moves into it, with its neighbours, before the selection is mapped", () => {
@@ -123,6 +137,14 @@ describe("first render of a large document", () => {
     expect(ids).toEqual([...ids].sort((a, b) => a - b));
   });
 
+  it("draws both ends of a selection across undrawn blocks, not every block between", () => {
+    const { el, controller } = mount(words(BLOCK_COUNT));
+    controller.select({ kind: "text", anchor: { blockId: "p1000", offset: 1 }, head: { blockId: "p2000", offset: 2 } });
+    expect(isDrawn(el, "p1000")).toBe(true);
+    expect(isDrawn(el, "p2000")).toBe(true);
+    expect(isDrawn(el, "p1500")).toBe(false);
+  });
+
   it("draws an undrawn block on demand for domFromPoint and rectOf (a collaborator's caret)", () => {
     const { el, view } = mount(words(BLOCK_COUNT));
     expect(isDrawn(el, "p2000")).toBe(false);
@@ -136,57 +158,70 @@ describe("first render of a large document", () => {
     expect(isDrawn(el, "p2600")).toBe(true);
   });
 
-  it("draws every block on select-all, so the DOM holds the whole text", () => {
-    const { el, controller } = mount(words(BLOCK_COUNT));
-    controller.run("selectAll");
-    expect(placeholders(el)).toHaveLength(0);
-    const blocks = [...el.querySelectorAll("[data-block-id]")];
-    expect(blocks.map((block) => block.textContent)).toEqual(Array.from({ length: BLOCK_COUNT }, (_, i) => `w${i + 1}`));
-    // Nothing is left to draw when idle.
-    runIdle();
-    expect(FakeObserver.instances[0]!.isDisconnected).toBe(true);
-  });
-
-  it("selects the whole document through the model on Mod+A, drawing every block", () => {
+  it("selects the whole document through the model on Mod+A, drawing its ends", () => {
     const { el, controller } = mount(words(BLOCK_COUNT));
     const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true, cancelable: true });
     el.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
     expect(controller.selection).toEqual({ kind: "text", anchor: { blockId: "p1", offset: 0 }, head: { blockId: `p${BLOCK_COUNT}`, offset: `w${BLOCK_COUNT}`.length } });
-    expect(placeholders(el)).toHaveLength(0);
-    expect(drawnIds(el)).toHaveLength(BLOCK_COUNT);
+    expect(isDrawn(el, "p1")).toBe(true);
+    expect(isDrawn(el, `p${BLOCK_COUNT}`)).toBe(true);
+    expect(placeholders(el).length).toBeGreaterThan(0);
   });
 
   it("leaves Mod+A to the browser once every block is drawn", () => {
     const { el } = mount(words(BLOCK_COUNT));
-    runIdle();
+    drawAll();
     const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true, cancelable: true });
     el.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);
   });
 
-  it("draws the blocks a DOM selection covers when it is copied", () => {
+  it("copies the whole text of a DOM selection across placeholders, reading undrawn blocks from the document", () => {
+    const { el } = mount(words(BLOCK_COUNT));
+    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p1"), 1, textNodeOf(el, `p${BLOCK_COUNT}`), 2);
+    const { data, event } = clipboardEvent(el, "copy");
+    expect(event.defaultPrevented).toBe(true);
+    const expected = allWords(BLOCK_COUNT);
+    expected[0] = expected[0]!.slice(1);
+    expected[BLOCK_COUNT - 1] = expected[BLOCK_COUNT - 1]!.slice(0, 2);
+    expect(data["text/plain"]!.split("\n")).toEqual(expected);
+    const html = document.createElement("div");
+    html.innerHTML = data["text/html"]!;
+    expect(html.querySelectorAll(`[${DEFERRED_ATTR}]`)).toHaveLength(0);
+    expect([...html.querySelectorAll("[data-block-id]")].map((block) => block.textContent)).toEqual(expected);
+    // Copying draws nothing: the blocks were drawn outside the document.
+    expect(placeholders(el).length).toBeGreaterThan(0);
+  });
+
+  it("leaves a copy that covers no placeholder to the browser", () => {
+    const { el } = mount(words(BLOCK_COUNT));
+    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p1"), 0, textNodeOf(el, "p3"), 1);
+    const { data, event } = clipboardEvent(el, "copy");
+    expect(event.defaultPrevented).toBe(false);
+    expect(data).toEqual({});
+  });
+
+  it("cuts a DOM selection across placeholders: the clipboard holds all of it and the document loses it", () => {
     const { el, controller } = mount(words(BLOCK_COUNT));
-    const first = el.querySelector('[data-block-id="p1"]')!.firstChild!;
-    const last = el.querySelector(`[data-block-id="p${BLOCK_COUNT}"]`)!.firstChild!;
-    document.getSelection()!.setBaseAndExtent(first, 0, last, 2);
-    el.dispatchEvent(new Event("copy", { bubbles: true }));
-    expect(placeholders(el)).toHaveLength(0);
-    expect(drawnIds(el)).toHaveLength(BLOCK_COUNT);
-    expect(controller.selection).toEqual({ kind: "text", anchor: { blockId: "p1", offset: 0 }, head: { blockId: `p${BLOCK_COUNT}`, offset: 2 } });
+    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p2"), 0, textNodeOf(el, `p${BLOCK_COUNT - 1}`), `w${BLOCK_COUNT - 1}`.length);
+    const { data, event } = clipboardEvent(el, "cut");
+    expect(event.defaultPrevented).toBe(true);
+    expect(data["text/plain"]!.split("\n")).toEqual(allWords(BLOCK_COUNT).slice(1, BLOCK_COUNT - 1));
+    const texts = controller.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+    expect(texts.length).toBeLessThanOrEqual(3);
+    expect(texts[0]).toBe("w1");
+    expect(texts[texts.length - 1]).toBe(`w${BLOCK_COUNT}`);
+    expect(texts.slice(1, -1).join("")).toBe("");
   });
 
   it("reads a DOM position at or in a placeholder as the start of the first block behind it", () => {
     const { el, view } = mount(words(BLOCK_COUNT));
     const placeholder = placeholders(el)[0]!;
-    const before = placeholder.previousElementSibling!.getAttribute("data-block-id")!;
-    const firstBehind = `p${Number(before.slice(1)) + 1}`;
+    const firstBehind = placeholder.getAttribute(DEFERRED_ATTR)!;
     expect(view.pointFromDOM(placeholder, 0)).toEqual({ blockId: firstBehind, offset: 0 });
     const index = [...el.childNodes].indexOf(placeholder);
     expect(view.pointFromDOM(el, index)).toEqual({ blockId: firstBehind, offset: 0 });
-    // Just after a placeholder, before the next drawn block, reads as that block's start.
-    const after = placeholder.nextElementSibling!;
-    if (after.hasAttribute("data-block-id")) expect(view.pointFromDOM(el, index + 1)).toEqual({ blockId: after.getAttribute("data-block-id"), offset: 0 });
   });
 
   it("draws the blocks behind a placeholder that comes near the viewport", () => {
@@ -202,10 +237,9 @@ describe("first render of a large document", () => {
     expect(ids.length).toBeGreaterThanOrEqual(100);
   });
 
-  it("draws the rest when idle until the document is whole, then stops", () => {
+  it("stops watching once every block is drawn", () => {
     const { el, controller } = mount(words(BLOCK_COUNT));
-    expect(idleCallbacks).toHaveLength(1);
-    runIdle();
+    drawAll();
     expect(placeholders(el)).toHaveLength(0);
     expect(drawnIds(el)).toEqual(controller.doc.blocks.map((block) => block.id));
     expect(FakeObserver.instances[0]!.isDisconnected).toBe(true);
@@ -222,33 +256,28 @@ describe("first render of a large document", () => {
     });
     expect(result.ok).toBe(true);
     expect(isDrawn(el, "p2000")).toBe(false);
-    runIdle();
+    drawAll();
     expect(el.querySelector('[data-block-id="p2000"]')!.textContent).toBe("w2000 edited");
     expect(isDrawn(el, "p2001")).toBe(false);
     expect(drawnIds(el)).toHaveLength(BLOCK_COUNT - 1);
   });
 
-  it("does not draw while an input method composes, and catches up afterwards", async () => {
+  it("does not draw while an input method composes, and draws what came near once it ends", async () => {
     const { el } = mount(words(BLOCK_COUNT));
     el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
-    const queued = idleCallbacks;
-    idleCallbacks = [];
-    for (const callback of queued) callback();
-    expect(placeholders(el).length).toBeGreaterThan(0);
+    const placeholder = placeholders(el)[0]!;
+    FakeObserver.instances[0]!.near(placeholder);
+    expect(placeholder.isConnected).toBe(true);
     el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "" }));
     // The composition is committed on a timeout after compositionend.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    runIdle();
-    expect(placeholders(el)).toHaveLength(0);
+    expect(placeholder.isConnected).toBe(false);
   });
 
-  it("stops idle drawing when the view is destroyed", () => {
+  it("stops watching when the view is destroyed", () => {
     mount(words(BLOCK_COUNT));
-    let cancelled = 0;
-    win.cancelIdleCallback = () => cancelled++;
     view!.destroy();
     view = undefined;
-    expect(cancelled).toBe(1);
     expect(FakeObserver.instances[0]!.isDisconnected).toBe(true);
   });
 });
