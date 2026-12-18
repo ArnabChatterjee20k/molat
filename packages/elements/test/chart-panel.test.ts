@@ -275,6 +275,20 @@ describe("<molat-chart-panel>", () => {
     expect(focused).toBe(3);
   });
 
+  it("opens a chart whose header is only years, and applies a title change", async () => {
+    const { panel, editor } = await setup();
+    const years = "2020,2021\n1,2\n3,5\n";
+    const yearsSpec = { version: 1, type: "scatter", x: "2020", y: ["2021"] };
+    editor.apply({ ops: [{ type: "set_block", blockId: "c", attrs: { spec: yearsSpec, csv: years } }], actor: user });
+    await open(panel);
+    expect(errorLine().hidden).toBe(true);
+    expect(applyButton().disabled).toBe(false);
+    typeInto("title", "Years");
+    submit();
+    await settle();
+    expect(attrsOf(editor)).toEqual({ spec: { ...yearsSpec, title: "Years" }, csv: years });
+  });
+
   it("opens from Enter on a selected chart, and not on anything else", async () => {
     const { panel, editor, surface } = await setup();
     const enter = () => {
@@ -343,7 +357,6 @@ describe("<molat-chart-panel>", () => {
       expect(timeFastest(() => typeCsv(text)).ms).toBeLessThan(timeBudgetMs());
       expect(errorLine().hidden).toBe(true);
     }
-
   });
 
   it("checks large data after a short pause, with Apply off meanwhile, and refuses data over the cap", async () => {

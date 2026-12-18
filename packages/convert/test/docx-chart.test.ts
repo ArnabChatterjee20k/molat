@@ -42,6 +42,13 @@ function typesIn(blocks: readonly Block[]): string[] {
 }
 
 describe("DOCX export of a chart block", () => {
+  it("draws stored data whose header is only years with its header as the names", async () => {
+    const years = "2020,2021\n1,2\n3,5\n";
+    const spec = { type: "scatter", alt: "Years chart", x: "2020", y: ["2021"] };
+    const files = unzipSync(await exportDocx(doc(chart(spec, years))));
+    expect(strFromU8(files["word/media/image2.svg"]!)).toBe(renderChart(readCsv(years, { header: true }), { version: 1, ...spec }).svg);
+  });
+
   it.each(Object.entries(specs))("embeds a %s chart as an SVG picture with a PNG stand-in, and its data as a table", async (type, spec) => {
     const input = chart({ type, title: `A ${type} chart`, alt: `Alt of the ${type} chart`, ...spec });
     const file = await exportDocx(doc(p(text("Before")), input, p(text("After"))));
@@ -148,5 +155,25 @@ describe("DOCX import of an exported chart", () => {
     expect(renamed).toContain('name="Molat chart logo"');
     const back = await importDocx(zipSync({ ...files, "word/document.xml": strToU8(renamed) }));
     expect(typesIn(back.blocks)).toContain("image");
+  });
+});
+
+const cell = (id: string, text: string, column: string, type = "table_cell"): Block => ({ id, type, attrs: { column }, children: [{ id: `${id}p`, type: "paragraph", content: [{ text }] }] });
+const salesTable = (): Block => ({
+  id: "t",
+  type: "table",
+  children: [
+    { id: "tc0", type: "table_column" },
+    { id: "tc1", type: "table_column" },
+    ...[["Region", "Sales"], ["North", "10"], ["South", "25"]].map((row, r): Block => ({ id: `tr${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`tr${r}c${c}`, text, `tc${c}`, r === 0 ? "table_header" : "table_cell")) })),
+  ],
+});
+
+describe("DOCX export of a chart that follows a table", () => {
+  it("draws a chart that follows a table from the table's data as it is now", async () => {
+    const linkedSpec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
+    const linked: Block = { id: "c", type: "chart", attrs: { spec: linkedSpec as JsonValue, csv: "Region,Sales\nStale,1\n", source: { tableId: "t" } } };
+    const files = unzipSync(await exportDocx(doc(salesTable(), linked)));
+    expect(strFromU8(files["word/media/image2.svg"]!)).toBe(renderChart(readCsv("Region,Sales\nNorth,10\nSouth,25"), linkedSpec).svg);
   });
 });

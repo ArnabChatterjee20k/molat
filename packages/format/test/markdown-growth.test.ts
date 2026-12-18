@@ -1,5 +1,5 @@
-// Linear-time checks for the Markdown reader at sizes where micromark is too slow for an absolute
-// budget: they compare times, so they hold on any machine. limits.test.ts times the same shapes
+// Linear-time checks for the Markdown reader at sizes too large for an absolute budget when
+// micromark read Markdown: they compare times, so they hold on any machine. limits.test.ts times the same shapes
 // at 8-16 KB against timeBudgetMs(). Kept in their own file so each file's synchronous run stays
 // short; each test also ends with a macrotask break, so the worker reads Vitest's RPC replies (they
 // time out after a minute of tests that never leave the microtask queue).
@@ -8,16 +8,23 @@ import { timeFastest } from "../../../test-support/time-budget.ts";
 import { fromMarkdown } from "../src/index.ts";
 import { schema } from "./schema.ts";
 
-// These tests measure micromark and the reader themselves, so they lift the work limit (markdown/work.ts).
+// These tests measure the parser and the reader themselves, so they lift the work limit (markdown/work.ts).
 const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
 
 /** `unit` repeated to `size` characters. */
 const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
 
-/** How long the fastest of three reads of `markdown` takes, checking it ends in no reader bug. */
+/**
+ * How long the fastest of three reads of `markdown` takes, checking it ends in no reader bug. Each
+ * read keeps only its outcome: keeping the document would leave the last read's blocks (tens of
+ * thousands for the block shapes at 64 KB) for the garbage collector to trace during the next.
+ */
 const readMs = (markdown: string, maxLength: number): number => {
-  const { ms, value: result } = timeFastest(() => fromMarkdown(markdown, schema, { maxLength, maxWork: Number.POSITIVE_INFINITY }));
-  expect(result.ok || result.error.code).not.toBe("unreadable");
+  const { ms, value: outcome } = timeFastest(() => {
+    const result = fromMarkdown(markdown, schema, { maxLength, ...noWorkLimit });
+    return result.ok || result.error.code;
+  });
+  expect(outcome).not.toBe("unreadable");
   return ms;
 };
 
@@ -76,8 +83,13 @@ describe("the Markdown reader grows linearly", () => {
     expect(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024))).toBeLessThan(LINEAR_LIMIT);
   });
 
-  // Block shapes cost more per character in micromark, so they are measured from 8 KB to 64 KB.
-  test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n`, "- a\n  - b\n    - c\n", "- *a\n", "|a|\n|-|\n", "[a]: x\n", "> > x\n"])(
+  // Block shapes cost more per character, so they are measured from 8 KB to 64 KB. The 99 markers
+  // open a chain of 198 blocks, then nine lines indented into its deepest item walk every open
+  // container: a new chain on every line made about a block per character, and at 64 KB that
+  // document outgrew the garbage collector's young generation, so the ratio measured the collector
+  // (13 to 24 on a loaded machine) rather than the parser. markdown-reader.test.ts reads a chain
+  // on every line at 1 MB within budget.
+  test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n${`${" ".repeat(198)}y\n`.repeat(9)}`, "- a\n  - b\n    - c\n", "- *a\n", "|a|\n|-|\n", "[a]: x\n", "> > x\n"])(
     "a document of %j blocks grows linearly from 8 KB to 64 KB",
     (unit) => {
       expect(growth(sized(unit, 8 * 1024), sized(unit, 64 * 1024))).toBeLessThan(LINEAR_LIMIT);
@@ -96,7 +108,7 @@ describe("the Markdown reader grows linearly", () => {
   });
 
   test("8 unclosed comments, below the count that turns on escaping, cost a 256 KB paragraph a few extra reads at most", () => {
-    // Each opener costs micromark one scan of the rest of the paragraph.
+    // Each opener cost micromark (the reader before #108) one scan of the rest of the paragraph.
     const prose = "lorem ipsum dolor sit amet. ".repeat(9000);
     expect(growth("a b ".repeat(8) + prose, "a <!-- ".repeat(8) + prose, 4)).toBeLessThan(4);
   });
@@ -106,8 +118,10 @@ describe("the Markdown reader grows linearly", () => {
     ["unclosed then unmatched closing inline tags", (size: number) => sized("<b>", size / 2) + sized("</i>", size / 2), "ok"],
     ["199 open inline tags, then text between unmatched closing tags", (size: number) => "<b>".repeat(199) + sized("a</i>", size - 597), "ok"],
     ["199 distinct open inline tags, then text between unmatched closing tags", (size: number) => distinctOpens(199) + sized("a</i>", size - distinctOpens(199).length), "ok"],
-  ])("%s grow linearly from 32 KB to 256 KB", (_, shape, outcome) => {
-    expect(growth(shape(32 * 1024), shape(256 * 1024))).toBeLessThan(LINEAR_LIMIT);
+  ])("%s grow linearly from 16 KB to 128 KB, and 256 KB reads", (_, shape, outcome) => {
+    // From 32 KB to 256 KB the large read's syntax tree (a node per tag and per text between)
+    // outgrew the garbage collector's young generation and the ratio reached 15 of 16.
+    expect(growth(shape(16 * 1024), shape(128 * 1024))).toBeLessThan(LINEAR_LIMIT);
     const result = fromMarkdown(shape(256 * 1024), schema, noWorkLimit);
     expect(result.ok ? "ok" : result.error.code).toBe(outcome);
   });

@@ -1,6 +1,6 @@
 // fromMarkdown on ~250 KB of the worst Markdown we know: every shape reads within timeBudgetMs()
 // or fails with `too_large`, and the largest input of that shape the reader accepts reads within
-// it too. micromark is linear but costs a few microseconds per line, list item, table cell and
+// it too. The parser is linear but costs time per line, list item, table cell and
 // emphasis, link or code mark, so the reader refuses more than `maxWork` of them (markdown/work.ts).
 import { afterEach, describe, expect, test } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
@@ -109,7 +109,7 @@ describe("fromMarkdown on 250 KB of hostile shapes", () => {
     expect(fromMarkdown("```\n" + sized(unit, 250_000), schema)).toMatchObject({ ok: false, error: { code: "too_large" } });
   });
 
-  // Lines that look like a fence to a simple scan but are not one to micromark, followed by the
+  // Lines that look like a fence to a simple scan but are not one to the parser, followed by the
   // nested-ordered-markers unit, which is expensive on every line.
   test.each([
     ["a backtick fence whose info string has a backtick", "```a`\n"],

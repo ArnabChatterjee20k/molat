@@ -1,9 +1,11 @@
 import { ReadFailure } from "../draft.ts";
 
 /**
- * How much parsing work `fromMarkdown` accepts by default, in the units of `markdownWork`. micromark
- * parses at a few microseconds per line, list item, table cell or emphasis, link or code mark,
- * so this is about 150 ms on a development machine and a quiet CI runner takes under 500 ms.
+ * How much parsing work `fromMarkdown` accepts by default, in the units of `markdownWork`. The
+ * limit was set when micromark parsed at a few microseconds per line, list item, table cell or
+ * emphasis, link or code mark (about 150 ms on a development machine); the reader that replaced it
+ * (parse.ts) is several times faster, so the same limit leaves a wide margin. It is kept so that
+ * what was readable stays readable and what was refused stays refused.
  * Plain text up to the 256 KiB length limit fits, and so do about 70 KB of prose with a link or
  * emphasis every few words and several thousand table rows.
  */
@@ -24,13 +26,13 @@ const isDelimiter = (code: number): boolean =>
 
 /**
  * Whether a character can be part of what opens a line: indentation, quote and list markers
- * (`> `, `- `, `1. `, `1) `), heading and table marks. micromark tests every open container
+ * (`> `, `- `, `1. `, `1) `), heading and table marks. The block parser tests every open container
  * against each line, so each of them costs on every line it is written on or carried over.
  */
 const isLinePrefix = (code: number): boolean =>
   code === 32 || code === 9 || code === 62 || code === 45 || code === 43 || code === 42 || code === 46 || code === 41 || code === 35 || code === 61 || (code >= 48 && code <= 57);
 
-/** What the line itself costs inside what looks like a fenced code block: micromark has no containers to try on its text. Prefixes and delimiters are still charged. */
+/** What the line itself costs inside what looks like a fenced code block: the parser has no containers to try on its text. Prefixes and delimiters are still charged. */
 const fencedLineCost = 6;
 
 /** The fence a line opens or closes: its character and length, when it starts with at least three of them after at most three spaces. */
@@ -49,11 +51,11 @@ function fenceOf(text: string, from: number, to: number): { char: number; length
 }
 
 /**
- * A cost estimate for parsing `text` with micromark, from one pass over it: every line (ended by
- * `\n`, `\r` or `\r\n`, as micromark ends them), every line that starts with something other than
+ * A cost estimate for parsing `text`, from one pass over it: every line (ended by
+ * `\n`, `\r` or `\r\n`, as CommonMark ends them), every line that starts with something other than
  * a letter (a list marker, heading, quote, table row, fence, indentation, reference), every
  * character of the prefix of such a line (indentation and container markers), and every inline
- * delimiter (a hard break written as two trailing spaces counts as one). Lines after what looks like a fence opener pay a smaller line cost. Each costs micromark a roughly fixed time, whatever the text
+ * delimiter (a hard break written as two trailing spaces counts as one). Lines after what looks like a fence opener pay a smaller line cost. Each costs the parser a roughly fixed time, whatever the text
  * around it, so the estimate is linear in the text.
  */
 export function markdownWork(text: string): number {
@@ -97,7 +99,7 @@ export function markdownWork(text: string): number {
       }
       if (isDelimiter(code)) delimiters++;
     }
-    // Two spaces before a line ending are a hard break, which costs micromark what `\` before one does.
+    // Two spaces before a line ending are a hard break, which costs what `\` before one does.
     if (!isLineStart && to < text.length && text.charCodeAt(to - 1) === 32 && text.charCodeAt(to - 2) === 32) delimiters++;
     from = next;
   }
@@ -105,8 +107,8 @@ export function markdownWork(text: string): number {
 }
 
 /**
- * The work of the inline tags `escapeDenseMarkdown` sets aside before micromark runs (`<b>`, `</b>`,
- * `<span ...>`): the reader still tracks each one, so each `<` of the original text costs a little (a closing tag, which carries no mark to open, costs less).
+ * The work of the inline tags (`<b>`, `</b>`, `<span ...>`), which `markdownWork` counts over the
+ * text with each tag replaced by a short stand-in (see withoutInlineTags): the reader still tracks each one, so each `<` of the original text costs a little (a closing tag, which carries no mark to open, costs less).
  */
 export function tagWork(original: string): number {
   let work = 0;

@@ -1,6 +1,6 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
+import { blocksOf, field, markEncodingFor, needsChild, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, createPlacer, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { SegmentedText, type Segment } from "./segments.ts";
 import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
@@ -8,7 +8,8 @@ import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
 /**
  * The Molat Doc a Y.Doc holds. Reads everything; use it to load, not on every update.
  * Pass the same schema as to `bindYDoc`: it decides how marks are stored and which one shows
- * when two marks that exclude each other were added concurrently.
+ * when two marks that exclude each other were added concurrently, and which containers left with
+ * no stored child are hidden (with none, the engine's default schema decides that; see LAYOUT.md).
  */
 export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const entries = blocksOf(ydoc);
@@ -22,6 +23,9 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const positions = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();
   for (const [id, entry] of entries) {
+    // Every block is stored with its parent (null at the top). A missing one is a value still on its
+    // way (an update that arrived early deleted the old one): the block is not placed until it lands.
+    if (!entry.has(field.parent)) continue;
     positions.set(id, { parent: readParent(entry), order: readOrder(entry) });
     const place = readKind(entry) === "text" ? readTextPlace(entry) : undefined;
     const segment = place === undefined ? undefined : texts.get(place.text)?.segmentOf(place.token);
@@ -41,6 +45,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const placer = createPlacer(
     (other) => positions.get(other),
     (parent) => storedChildren.get(parent) ?? [],
+    (id) => needsChild(entries.get(id), schema),
   );
   const sortKeys = new Map<BlockId, string>();
   for (const [key, text] of texts) {

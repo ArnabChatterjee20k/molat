@@ -1,102 +1,86 @@
 import { describe, expect, test } from "vitest";
-import { fromMarkdown as parseMdast } from "mdast-util-from-markdown";
-import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
-import { gfmTable } from "micromark-extension-gfm-table";
-import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { propertyRuns } from "../../../test-support/property-runs.ts";
-import { cheapOpeners, escapeDenseDelimiters, mayBeDense, readBlocks } from "../src/markdown/dense.ts";
-import { readMarkdownDrafts } from "../src/markdown/read.ts";
+import { checkLineNesting, countDelimiters, maxDelimiters, reviewSetAside, withoutInlineTags } from "../src/markdown/dense.ts";
+import { parseInlines } from "../src/markdown/inline-parser.ts";
+import { fromMarkdown, markdownWorkOf } from "../src/index.ts";
 import { seeded } from "./random.ts";
 import { schema } from "./schema.ts";
 
-/** The mdast tree micromark reads, without positions (escapes shift them). */
-const tree = (markdown: string): unknown =>
-  JSON.parse(
-    JSON.stringify(
-      parseMdast(markdown, {
-        extensions: [gfmStrikethrough(), gfmTable(), gfmTaskListItem()],
-        mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown(), gfmTaskListItemFromMarkdown()],
-      }),
-      (key, value: unknown) => (key === "position" ? undefined : value),
-    ),
-  );
+const pieces = [
+  "a", " ", "\n", "\n\n", "*", "**", "_", "~", "~~", "~~~", "\\*", "\\_", "`", "``", "\\", "[", "]", "](u)", "<", ">", "<b>", "</b>", "<a b='*'>",
+  "<!-- * -->", "<http://x_y>", "&ast;", "- ", "> ", "# ", "    ",
+];
 
-describe("escaping openers", () => {
-  test("never changes what a document reads as", () => {
-    const pieces = [
-      "a", " ", "\n", "\n\n", "!", "[", "]", "[]", "[r]", "[R ]", "[x]", "](", "](u)", "](<u>)", "](<u", "]( <!-- ", "](\n<a ", "(", ")", "\"t\"",
-      "<", ">", "<a", "<a b='c'>", "<a b=\"", "</a>", "</a", "<!--", "-->", "<!-->", "<?", "?>", "<!A", "<![CDATA[", "]]>", "<http://x>", "<a@b.c>",
-      "`", "``", "\\", "\\[", "*", "_", "~", "&amp;", "- ", "> ", "    ", "- [ ] ", "| a |\n|---|\n| ", " |", "# ", "=\n", "[r]: /u\n", "[x]: <y>\n",
-    ];
-    const random = seeded(5);
+const randomMarkdown = (random: () => number, length: number): string =>
+  Array.from({ length: 1 + Math.floor(random() * length) }, () => pieces[Math.floor(random() * pieces.length)]).join("");
+
+describe("the emphasis cap", () => {
+  // The writer counts with countDelimiters to decide when to write emphasis as tags instead.
+  test("countDelimiters counts at least the delimiters the inline reader counts", () => {
+    const random = seeded(11);
     for (let run = 0; run < propertyRuns(); run++) {
-      const markdown = Array.from({ length: 1 + Math.floor(random() * 50) }, () => pieces[Math.floor(random() * pieces.length)]).join("");
-      expect(tree(escapeDenseDelimiters(markdown, true)), markdown).toEqual(tree(markdown));
+      const markdown = randomMarkdown(random, 60);
+      const counted = parseInlines(markdown, { definitions: new Map() }).delimiterCount;
+      expect(countDelimiters(markdown), markdown).toBeGreaterThanOrEqual(counted);
     }
+  });
+
+  test("past maxDelimiters in one paragraph, `*`, `_` and `~` read as text", () => {
+    const over = "*a* ".repeat(maxDelimiters / 2) + "*b*";
+    const result = fromMarkdown(over, schema);
+    expect(result.ok && result.value.blocks[0]!.content).toEqual([{ text: over }]);
+    const under = fromMarkdown("*a* ".repeat(maxDelimiters / 2 - 1) + "*b*", schema);
+    expect(under.ok && under.value.blocks[0]!.content?.at(-1)).toEqual({ text: "b", marks: [{ type: "italic" }] });
   });
 });
 
-describe("the quick check", () => {
-  test.each([26, 100])("reads a line of %i nested blockquote markers in linear time", (markers) => {
+describe("line nesting", () => {
+  test.each([26, 100])("checks a line of %i nested blockquote markers in linear time", (markers) => {
     const lines = [`${"> ".repeat(markers)}x`, `${"> ".repeat(markers)}<!-- x`, `${">".repeat(markers)} x`];
-    for (const line of lines) expect(mayBeDense(line)).toBe(false); // warm-up
+    for (const line of lines) checkLineNesting(line); // warm-up
     const { ms } = timeFastest(() => {
-      for (const line of lines) mayBeDense(line);
+      for (const line of lines) checkLineNesting(line);
     });
     expect(ms).toBeLessThan(timeBudgetMs());
   });
 
-  test("lets lines that are whole HTML comments through: they hold no paragraph text", () => {
-    expect(mayBeDense("<!-- block:callout -->\n".repeat(20) + "x\n" + "<!-- /block:callout -->\n".repeat(20))).toBe(false);
-    expect(mayBeDense("> <!-- a -->\n".repeat(20))).toBe(false);
-  });
-
-  test("still counts comments that open a paragraph's text, are indented four spaces, or don't close on their line", () => {
-    expect(mayBeDense("a <!-- b -->\n".repeat(20))).toBe(true);
-    expect(mayBeDense(`a\n${"    <!-- b -->\n".repeat(20)}`)).toBe(true);
-    expect(mayBeDense("<!-- b\n".repeat(20))).toBe(true);
-  });
-
-  test("lets nothing through that holds a paragraph with more than cheapOpeners openers", () => {
-    const pieces = ["a", " ", "\n", "\n\n", "<", "<a ", "<!--", "-->", "<!-- x -->\n", "<!-- x -->", "    ", "> ", "- ", "# ", "`", "<?", "\\", "=\n"];
-    /** `<` in a paragraph's text that no backslash escapes, counted the way the quick check does. */
-    const openers = (body: string): number => {
-      let count = 0;
-      for (let i = 0; i < body.length; i++) {
-        if (body[i] === "\\") i++;
-        else if (body[i] === "<") count++;
-      }
-      return count;
-    };
-    const random = seeded(7);
-    for (let run = 0; run < propertyRuns(); run++) {
-      const markdown = Array.from({ length: 1 + Math.floor(random() * 120) }, () => pieces[Math.floor(random() * pieces.length)]).join("");
-      if (mayBeDense(markdown)) continue;
-      for (const unit of readBlocks(markdown)) for (const { body } of unit) expect(openers(body), markdown).toBeLessThanOrEqual(cheapOpeners);
-    }
+  test("more than maxDepth / 2 container markers on one line is too_deep", () => {
+    expect(() => checkLineNesting("- ".repeat(101) + "x")).toThrow(expect.objectContaining({ failure: expect.objectContaining({ code: "too_deep" }) }));
   });
 });
 
-describe("setting inline tags aside", () => {
-  test("never changes what a document reads as", () => {
-    const tags = ["<b>", "</b>", "<i>", "</i>", "<u >", "</span>", `<span data-mark="comment" data-attrs='{"id":"c"}'>`, "<span data-atom=\"mention\">", "<br>", "<br/>", "<img src=x>", "<a\nb>", "<a b='c\nd'>", "<a\u00a0b>", "<http://x>", "<!-- b:x -->"];
-    const pieces = [
-      ...tags, ...tags, "a", " ", "  ", "\n", "\n\n", "*", "**", "_", "~~", "[", "]", "](u)", "](<u>)", "](x", ")", "![a", "\"t\"", "`", "\\", "&amp;",
-      "&#983040;", "&#xF0001;", "\u2E2E", "\u{F0000}", "\u{F0002}", "- ", "> ", "# ", "=\n", "| a |\n|---|\n| ", " |", "    ",
-    ];
-    const random = seeded(7);
-    for (let run = 0; run < propertyRuns(); run++) {
-      const markdown = Array.from({ length: 20 + Math.floor(random() * 60) }, () => pieces[Math.floor(random() * pieces.length)]).join("");
-      expect(readMarkdownDrafts(markdown, schema), markdown).toEqual(readMarkdownDrafts(markdown, schema, false));
+describe("the work estimate", () => {
+  test("replaces each inline tag and autolink with a short stand-in and leaves the rest", () => {
+    const standIn = "\uFFFC\uFFFC\uFFFC";
+    expect(withoutInlineTags("a <b>c</b> <span data-x='1'>d <http://x> e<f")).toBe(`a ${standIn}c${standIn} ${standIn}d ${standIn} e<f`);
+    expect(withoutInlineTags("no tags < here")).toBe("no tags < here");
+  });
+
+  test("finds tags in linear time among unclosed openers", () => {
+    for (const unit of ["<a ", '<a b="', "<a b='", "</a ", "<http:"]) {
+      const text = unit.repeat(Math.ceil(262_144 / unit.length)) + ">";
+      withoutInlineTags(text);
+      expect(timeFastest(() => withoutInlineTags(text)).ms, unit).toBeLessThan(timeBudgetMs());
     }
   });
 
-  test("leaves tags in place when the document defines a link reference", () => {
-    const markdown = `[a<b>]\n${"x<b>".repeat(20)}\n\n[a<b>]: /u\n`;
-    expect(readMarkdownDrafts(markdown, schema)).toEqual(readMarkdownDrafts(markdown, schema, false));
+  test("counts a paragraph of 8k inline tags within the default work limit", () => {
+    expect(markdownWorkOf("<b>a".repeat(8_192))).toBeLessThan(120_000);
+  });
+});
+
+describe("review markup", () => {
+  test("a document without `{>>` needs nothing set aside", () => {
+    const { prepareInline, tags } = reviewSetAside("a {++b++} c");
+    expect(prepareInline).toBeUndefined();
+    expect(tags.size).toBe(0);
+  });
+
+  test("each opener and closer is replaced by a stand-in that maps back to it", () => {
+    const text = "a {==b==}{>>t:t1<<} c";
+    const { prepareInline, tags } = reviewSetAside(text);
+    expect(prepareInline!(text)).not.toContain("{==");
+    expect([...tags.values()].map((tag) => tag.source)).toEqual(["{==", "==}{>>t:t1<<}"]);
   });
 });

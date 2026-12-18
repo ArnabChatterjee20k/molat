@@ -51,6 +51,7 @@ version = result.version;
 ```
 
 - A block only one side changed takes that side; blocks added or deleted on one side are added or deleted.
+- Lists, tables and quotes are merged inside: a different item or cell changed on each side merges cleanly, and one side can add, delete or move items, rows or columns while the other edits. The same item or cell changed on both sides, or items added, deleted or moved in the same list on both sides, is a conflict of the whole list or table.
 - A block both sides changed (or one changed and the other deleted) is a `conflict` and nothing is written. With `blockConflicts: "keep-both"` the save goes through: their block stays and yours follows it as a copy with a new id, and `result.merge.conflicts` lists each one.
 - The save writes a different document than the one it was given, so the caller must replace its document with `result.merge.doc`. A caller that keeps its own document would revert the outside changes with its next save. That is why merging is off by default.
 - The merge needs the text the editor loaded. The store keeps its last 32 loaded or saved files, and otherwise looks for that version in the file's latest commits. If it can't be found, or the file had no block ids, the save is a `conflict`.
@@ -98,8 +99,29 @@ Every failure is a `BackendError`:
 
 Answers are untrusted: each is size-capped, JSON depth is capped before parsing, and file content must match the size and blob id GitHub reports.
 
+## The history panel
+
+`<molat-history-panel>` (in `@molat/elements`) lists a document's saved versions, newest first, and restores one. It takes any store with `listHistory` and `restore`, so both Git stores work:
+
+```ts
+import "@molat/elements";
+
+const panel = document.querySelector("molat-history-panel")!;
+panel.history = documents;      // createGitDocumentStore(...) or createGitHubStore(...)
+panel.documentId = id;
+panel.version = version;        // the version the editor has loaded; keep it current after each save
+panel.addEventListener("molat-history-restore", async (event) => {
+  const loaded = await documents.load(event.detail.documentId);
+  editorDoc = loaded!.doc;      // continue from the restored document
+  version = loaded!.version;
+});
+```
+
+- Restore asks first, then saves the old version as a new one on top of `version`, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.
+- Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.
+
 ## Not here yet
 
-A history panel and branch and pull request controls in `<molat-editor>`, a store for the browser's own storage, and `isReadOnly` for a GitHub token that can only read (its saves are `forbidden`). See [#476](https://github.com/ArnabChatterjee20k/molat/issues/476).
+Branch and pull request controls in `<molat-editor>`, a store for the browser's own storage, and `isReadOnly` for a GitHub token that can only read (its saves are `forbidden`). See [#476](https://github.com/ArnabChatterjee20k/molat/issues/476).
 
 The package's [README](../packages/backend-git/README.md) has every detail: limits, what happens with several processes, and the full error rules.

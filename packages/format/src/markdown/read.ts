@@ -1,20 +1,12 @@
-import { fromMarkdown as parseMdast } from "mdast-util-from-markdown";
-import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
-import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
-import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
-import { gfmTable } from "micromark-extension-gfm-table";
-import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
-import type { Definition, List, PhrasingContent, RootContent, Table } from "mdast";
 import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readColumnsComment, readIdComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
-import { checkLineNesting, escapeDenseMarkdown, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
+import { checkLineNesting, maxDelimiters, reviewSetAside, withoutInlineTags, setAsideTagsIn, tagMark, type SetAside } from "./dense.ts";
 import type { ReviewToken } from "./review-markup.ts";
-import { withLinearEdits } from "./linear-edits.ts";
 import { checkMarkdownWork, defaultMaxWork, markdownWork, tagWork } from "./work.ts";
-import { mergeData } from "./merge-data.ts";
+import { parseMarkdown } from "./parse.ts";
+import type { FlowNode, ListNode, PhrasingNode, RootNode, TableNode } from "./syntax.ts";
 import { mark, markKey, normalizeInlines, uniqueMarks, withExtra, withMarks, withRunExtras } from "../inline.ts";
 import { readHtmlDrafts } from "../html/read.ts";
 import { markOfElement, readJsonObject, readTag } from "../tags.ts";
@@ -30,49 +22,38 @@ import { canReadLine, maxCustomBlockLine, readBlockLine } from "./custom-block.t
  * the input nests more than `maxDepth` levels. See SPEC.md §8 for the limits.
  */
 export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, true, options.maxWork, options.blocks), schema, options));
+  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options));
 }
 
-function parse(text: string) {
-  return withLinearEdits(() => parseMdast(text, {
-    extensions: [gfmStrikethrough(), gfmTable(), gfmTaskListItem(), mergeData],
-    mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown(), gfmTaskListItemFromMarkdown()],
-  }));
+/** Reads `text` with the review markup in it set aside (see dense.ts). */
+function parse(text: string): { root: RootNode; tags: ReadonlyMap<string, SetAside> } {
+  const { prepareInline, tags } = reviewSetAside(text);
+  return { root: parseMarkdown(text, { maxDelimiters, prepareInline }), tags };
 }
 
-/** `setAsideTags: false` reads every inline tag through micromark (for tests). */
-export function readMarkdownDrafts(input: string, schema?: SchemaSpec, setAsideTags = true, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
-  checkLineNesting(input);
-  const { text, tags } = escapeDenseMarkdown(input, false, setAsideTags);
-  checkMarkdownWork(text, maxWork, input);
-  const root = parse(text);
+export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
+  checkLineNesting(text);
+  checkMarkdownWork(withoutInlineTags(text), maxWork, text);
+  const { root, tags } = parse(text);
   if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
-  const definitions = new Map<string, Definition>();
-  const collect = (node: RootContent): void => {
-    if (node.type === "definition") definitions.set(node.identifier, node);
-    if ("children" in node) (node.children as RootContent[]).forEach(collect);
-  };
-  root.children.forEach(collect);
-  return new MarkdownReader(text, definitions, schema, tags, lineBlocksOf(blocks, schema)).flow(root.children);
+  return new MarkdownReader(schema, tags, lineBlocksOf(blocks, schema)).flow(root.children);
 }
 
 /**
- * The parsing work `fromMarkdown` counts against `maxWork` for `markdown`: the estimate over the
- * text micromark reads, after inline tags are set aside. Callers that write Markdown they will read
- * back use it to refuse what could not be read.
+ * The parsing work `fromMarkdown` counts against `maxWork` for `markdown`. Callers that write
+ * Markdown they will read back use it to refuse what could not be read.
  */
 export function markdownWorkOf(markdown: string): number {
   checkLineNesting(markdown);
-  return markdownWork(escapeDenseMarkdown(markdown, false, true).text) + tagWork(markdown);
+  return markdownWork(withoutInlineTags(markdown)) + tagWork(markdown);
 }
 
 /** The inline content of one line of Markdown, without schema checks. Used to check the writer. */
 export function readInlineMarkdown(text: string): Inline[] {
-  // Review markup is set aside as the reader does; nothing else is changed.
-  const { text: prepared, tags } = text.includes("{>>") ? escapeDenseMarkdown(text, false, false) : { text, tags: new Map<string, SetAside>() };
-  const first = parse(prepared).children[0];
+  const { root, tags } = parse(text);
+  const first = root.children[0];
   if (!first || first.type !== "paragraph") return [];
-  return withRunExtras(new MarkdownReader(prepared, new Map(), undefined, tags).inline(first.children).content);
+  return withRunExtras(new MarkdownReader(undefined, tags).inline(first.children).content);
 }
 
 /** The custom blocks a line of Markdown can become: atom blocks the schema has, with a `fromMarkdown`. */
@@ -85,19 +66,17 @@ function lineBlocksOf(blocks: readonly BlockDefinition[], schema: SchemaSpec | u
  * `line`, with or without a trailing id comment. Used to check the writer.
  */
 export function readsAsParagraphLine(text: string, line: string): boolean {
-  const { text: prepared } = escapeDenseMarkdown(text, false, true);
-  const children = parse(prepared).children;
+  const { root, tags } = parse(text);
+  const children = root.children;
   const [only] = children;
-  return children.length === 1 && only!.type === "paragraph" && new MarkdownReader(prepared, new Map()).paragraphLine(only!)?.line === line;
+  return children.length === 1 && only!.type === "paragraph" && new MarkdownReader(undefined, tags).paragraphLine(only!)?.line === line;
 }
 
 const emptyParagraph = /^<p>\s*<\/p>\s*(<!--[\s\S]*-->)?$/i;
 
 class MarkdownReader {
-  private readonly source: string;
-  private readonly definitions: ReadonlyMap<string, Definition>;
   private readonly schema: SchemaSpec | undefined;
-  /** The inline tags and review markup escapeDenseMarkdown set aside, by stand-in. */
+  /** The review markup set aside before the inlines were read, by stand-in. */
   private readonly tags: ReadonlyMap<string, SetAside>;
   /** The grid slots of every table in this read, pipe tables and raw HTML ones alike. */
   private readonly budget = new TableBudget();
@@ -108,10 +87,8 @@ class MarkdownReader {
   /** The custom blocks a paragraph of one line is offered to, in order. */
   private readonly lineBlocks: readonly BlockDefinition[];
 
-  constructor(source: string, definitions: ReadonlyMap<string, Definition>, schema?: SchemaSpec, tags: ReadonlyMap<string, SetAside> = new Map(), lineBlocks: readonly BlockDefinition[] = []) {
+  constructor(schema?: SchemaSpec, tags: ReadonlyMap<string, SetAside> = new Map(), lineBlocks: readonly BlockDefinition[] = []) {
     this.lineBlocks = lineBlocks;
-    this.source = source;
-    this.definitions = definitions;
     this.schema = schema;
     this.tags = tags;
   }
@@ -124,7 +101,7 @@ class MarkdownReader {
     let out = "";
     let from = 0;
     for (const { start, end, tag } of setAsideTagsIn(text, this.tags)) {
-      out += text.slice(from, start) + (typeof tag === "string" ? tag : tag.source);
+      out += text.slice(from, start) + tag.source;
       from = end;
     }
     return out + text.slice(from);
@@ -134,7 +111,7 @@ class MarkdownReader {
   private nesting = 0;
 
   /** Blocks from sibling nodes. */
-  flow(nodes: readonly RootContent[]): Draft[] {
+  flow(nodes: readonly FlowNode[]): Draft[] {
     return this.siblings(nodes, 0, nodes.length, matchFallbackCloses(nodes));
   }
 
@@ -142,7 +119,7 @@ class MarkdownReader {
    * Blocks from `nodes[start..end)`. `closes` pairs fallback openers with their closes across the
    * whole sibling list once, so reading the inside of a fallback block never rescans it.
    */
-  private siblings(nodes: readonly RootContent[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
+  private siblings(nodes: readonly FlowNode[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
     if (this.nesting >= maxDepth) throw tooDeep("The Markdown");
     this.nesting++;
     try {
@@ -152,15 +129,15 @@ class MarkdownReader {
     }
   }
 
-  private siblingsInside(nodes: readonly RootContent[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
+  private siblingsInside(nodes: readonly FlowNode[], start: number, end: number, closes: ReadonlyMap<number, number>): Draft[] {
     const drafts: Draft[] = [];
     let pendingPath: string[] | undefined;
     /** The ids a `<!-- cols:… -->` comment gave the columns of the table that follows. */
     let pendingColumns: (string | null)[] | undefined;
-    const push = (...items: Draft[]): void => {
+    const push = (items: readonly Draft[]): void => {
       if (pendingPath && items[0] && !items[0].idPath) items[0].idPath = pendingPath;
       pendingPath = undefined;
-      drafts.push(...items);
+      for (const item of items) drafts.push(item);
     };
     for (let i = start; i < end; i++) {
       const node = nodes[i]!;
@@ -175,7 +152,7 @@ class MarkdownReader {
           });
         }
         pendingColumns = undefined;
-        push(...blocks);
+        push(blocks);
         continue;
       }
       const html = node.value.trim();
@@ -213,7 +190,7 @@ class MarkdownReader {
           if (kind === "text" || (kind === undefined && open.isText)) draft.content = joinContent(children);
           else draft.children = children;
         }
-        push(draft);
+        push([draft]);
         continue;
       }
       if (readBlockCloser(html) !== null) continue;
@@ -222,16 +199,16 @@ class MarkdownReader {
         const draft: Draft = { type: "paragraph", content: [] };
         const idPath = empty[1] ? readIdComment(empty[1]) : null;
         if (idPath) draft.idPath = idPath;
-        push(draft);
+        push([draft]);
         continue;
       }
       if (/^<!--/.test(html)) continue;
-      push(...readHtmlDrafts(html, this.schema, this.budget));
+      push(readHtmlDrafts(html, this.schema, this.budget));
     }
     return drafts;
   }
 
-  private block(node: RootContent): Draft[] {
+  private block(node: FlowNode): Draft[] {
     switch (node.type) {
       case "paragraph":
         return this.customBlock(node) ?? this.paragraph("paragraph", undefined, node.children);
@@ -242,14 +219,16 @@ class MarkdownReader {
       case "blockquote":
         return [{ type: "blockquote", children: this.flow(node.children) }];
       case "code": {
-        const info = [node.lang, node.meta].filter(Boolean).join(" ");
+        const info = node.info;
         const idMatch = /<!--[\s\S]*?-->/.exec(info);
         const language = info.replace(/<!--[\s\S]*?-->/, "").trim().split(/\s+/)[0];
         const idPath = idMatch ? readIdComment(idMatch[0]) : null;
         // A chart fence is a chart block when the schema has the type and the fence holds a chart; otherwise it is code.
-        const chart = language === chartFenceLanguage && own(this.schema?.blocks, "chart")?.kind === "atom" ? readChartFence(node.value) : null;
+        // The code's text without the line ending after its last line.
+        const value = node.value.endsWith("\n") ? node.value.slice(0, -1) : node.value;
+        const chart = language === chartFenceLanguage && own(this.schema?.blocks, "chart")?.kind === "atom" ? readChartFence(value) : null;
         if (chart) return [{ type: "chart", attrs: chart, ...(idPath ? { idPath } : {}) }];
-        const draft: Draft = { type: "code_block", content: node.value ? [{ text: node.value }] : [] };
+        const draft: Draft = { type: "code_block", content: value ? [{ text: value }] : [] };
         if (language) draft.attrs = { language };
         if (idPath) draft.idPath = idPath;
         return [draft];
@@ -265,23 +244,22 @@ class MarkdownReader {
 
   /**
    * The text of a paragraph that is one source line, without a trailing id comment, and that id path; null for
-   * anything longer than a custom block reads, or with set-aside inline tags in it.
+   * anything longer than a custom block reads, or with inline tags, autolinks or review markup in it.
    */
-  paragraphLine(node: RootContent): { line: string; idPath?: string[] } | null {
-    const position = node.position;
-    if (!position || position.start.line !== position.end.line || position.end.offset === undefined || position.start.offset === undefined) return null;
+  paragraphLine(node: FlowNode): { line: string; idPath?: string[] } | null {
+    if (node.type !== "paragraph" || node.sourceLine === null) return null;
+    const slice = node.sourceLine;
     // Room for an id comment after the longest line.
-    if (position.end.offset - position.start.offset > maxCustomBlockLine + 128) return null;
-    const slice = this.source.slice(position.start.offset, position.end.offset);
-    if (slice.includes(tagMark)) return null;
+    if (slice.length > maxCustomBlockLine + 128) return null;
     const open = slice.endsWith("-->") ? slice.lastIndexOf("<!--") : -1;
     const idPath = open === -1 ? null : readIdComment(slice.slice(open));
     const line = (idPath ? slice.slice(0, open) : slice).trim();
+    if (withoutInlineTags(line) !== line) return null;
     return line === "" ? null : { line, ...(idPath ? { idPath } : {}) };
   }
 
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */
-  private customBlock(node: RootContent): Draft[] | null {
+  private customBlock(node: FlowNode): Draft[] | null {
     if (this.lineBlocks.length === 0 || this.linesOff > 0) return null;
     const found = this.paragraphLine(node);
     if (!found) return null;
@@ -296,7 +274,7 @@ class MarkdownReader {
     return null;
   }
 
-  private list(node: List): Draft {
+  private list(node: ListNode): Draft {
     const isTask = node.children.some((item) => typeof item.checked === "boolean");
     const type = isTask ? "task_list" : node.ordered ? "ordered_list" : "bullet_list";
     const draft: Draft = {
@@ -315,7 +293,7 @@ class MarkdownReader {
    * A pipe table: its first row is the header row. A row longer than the header loses the extra
    * cells and a shorter one is padded, as GFM reads them. Fails with `too_large` past the limits.
    */
-  private table(node: Table): Draft {
+  private table(node: TableNode): Draft {
     const width = node.children[0]?.children.length ?? 0;
     if (width > maxTableColumns || node.children.length * width > maxTableCells) throw tableTooLarge();
     const rows: SourceRow[] = node.children.map((row, r) => ({
@@ -334,7 +312,7 @@ class MarkdownReader {
   }
 
   /** A text block from inline content; images in it become image blocks around it. */
-  private paragraph(type: string, attrs: Draft["attrs"], children: readonly PhrasingContent[]): Draft[] {
+  private paragraph(type: string, attrs: Draft["attrs"], children: readonly PhrasingNode[]): Draft[] {
     const { content, images, idPath } = this.inline(children);
     const drafts: Draft[] = [];
     let start = 0;
@@ -357,19 +335,19 @@ class MarkdownReader {
    * The nodes with the spaces typed between text and an id comment or image removed. Only spaces
    * typed as spaces go: a `&#32;` the writer used to keep a real space stays.
    */
-  private withoutSeparators(nodes: readonly PhrasingContent[]): PhrasingContent[] {
+  private withoutSeparators(nodes: readonly PhrasingNode[]): PhrasingNode[] {
     const withTags = (url: string): string => this.withTags(url);
     return nodes.map((node, i) => {
-      if (node.type !== "text" || !node.position) return node;
-      const source = this.source.slice(node.position.start.offset, node.position.end.offset);
+      if (node.type !== "text") return node;
+      const source = node.raw;
       let value = node.value;
       if (isSeparated(nodes[i + 1], withTags)) value = value.slice(0, value.length - (/[ \t]*$/.exec(source)?.[0].length ?? 0));
       if (isSeparated(nodes[i - 1], withTags)) value = value.slice(/^[ \t]*/.exec(source)?.[0].length ?? 0);
-      return { ...node, value };
+      return value === node.value ? node : { ...node, value };
     });
   }
 
-  inline(nodes: readonly PhrasingContent[]): { content: Inline[]; images: { at: number; draft: Draft }[]; idPath?: string[] } {
+  inline(nodes: readonly PhrasingNode[]): { content: Inline[]; images: { at: number; draft: Draft }[]; idPath?: string[] } {
     const content: Inline[] = [];
     const images: { at: number; draft: Draft }[] = [];
     let idPath: string[] | undefined;
@@ -395,13 +373,26 @@ class MarkdownReader {
       if (lastRun?.marksKey !== marksKey || lastRun.tagMarks !== open) lastRun = { marksKey, tagMarks: open, all: [...marks, ...open] };
       return lastRun.all;
     };
+    // The texts of the last entry of `content` when runs joined it, joined into it by `endRun`
+    // before anything else is added: adding each run to the last would leave a string made of one
+    // part per run, which the document then keeps.
+    let runTexts: string[] | null = null;
+    const endRun = (): void => {
+      if (!runTexts) return;
+      const last = content[content.length - 1] as Inline & { text: string };
+      content[content.length - 1] = withMarks({ text: runTexts.join("") }, last.marks);
+      runTexts = null;
+    };
     const pushText = (text: string, marks: readonly Mark[]): void => {
       if (atomDepth === 0 && text) {
         const runs = runMarks(marks);
         const last = content[content.length - 1];
         // A run under the same marks array as the one before joins it.
-        if (last && "text" in last && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) content[content.length - 1] = withMarks({ text: last.text + text }, last.marks);
-        else content.push(withMarks({ text }, runs));
+        if (last && "text" in last && (last.marks ?? noMarks) === (runs.length ? runs : noMarks)) (runTexts ??= [last.text]).push(text);
+        else {
+          endRun();
+          content.push(withMarks({ text }, runs));
+        }
       }
     };
     const pushImage = (src: string, alt: string | null | undefined, title: string | null | undefined, extra?: Record<string, JsonValue>): void => {
@@ -458,6 +449,7 @@ class MarkdownReader {
       }
       const { name, attribs } = tag;
       if (name === "br") {
+        endRun();
         content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
       } else if (name === "img") {
         const extra = readJsonObject(attribs["data-attrs"]) ?? {};
@@ -469,6 +461,7 @@ class MarkdownReader {
       } else if (name === "span" && attribs["data-atom"]) {
         const attrs = readJsonObject(attribs["data-attrs"]);
         const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
+        endRun();
         content.push(withMarks(atom, [...marks, ...tagMarks()]));
         if (!/\/>$/.test(value.trim())) atomDepth = 1;
       } else if (!voidElements.has(name) && !/\/>$/.test(value.trim()) && tagStack.length < maxDepth) {
@@ -481,18 +474,17 @@ class MarkdownReader {
       }
     };
 
-    const walk = (node: PhrasingContent, marks: readonly Mark[]): void => {
+    const walk = (node: PhrasingNode, marks: readonly Mark[]): void => {
       switch (node.type) {
         case "text": {
           // A soft line break reads as a space.
           const text = node.value.replace(/[ \t]*\n[ \t]*/g, " ");
           if (this.tags.size === 0 || !text.includes(tagMark)) return pushText(text, marks);
-          // Text with set-aside tags reads as the text and tags it stands for, in order.
+          // Text with set-aside review markup reads as the text and markup it stands for, in order.
           let from = 0;
           for (const { start, end, tag } of setAsideTagsIn(text, this.tags)) {
             pushText(text.slice(from, start), marks);
-            if (typeof tag === "string") html(tag, marks);
-            else reviewToken(tag);
+            reviewToken(tag);
             from = end;
           }
           return pushText(text.slice(from), marks);
@@ -506,22 +498,15 @@ class MarkdownReader {
         case "delete":
           return node.children.forEach((child) => walk(child, [...marks, mark("strike")]));
         case "break":
-          if (atomDepth === 0) content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+          if (atomDepth === 0) {
+            endRun();
+            content.push(withMarks({ type: "hard_break" }, [...marks, ...tagMarks()]));
+          }
           return;
         case "link":
           return node.children.forEach((child) => walk(child, [...marks, ...linkMarks(this.withTags(node.url), this.withTags(node.title))]));
-        case "linkReference": {
-          const definition = this.definitions.get(node.identifier);
-          const linkMark = definition ? linkMarks(definition.url, definition.title) : [];
-          return node.children.forEach((child) => walk(child, [...marks, ...linkMark]));
-        }
         case "image":
           return pushImage(this.withTags(node.url), this.withTags(node.alt), this.withTags(node.title));
-        case "imageReference": {
-          const definition = this.definitions.get(node.identifier);
-          if (definition) pushImage(definition.url, this.withTags(node.alt), definition.title);
-          return;
-        }
         case "html":
           return html(node.value, marks);
         default:
@@ -529,6 +514,7 @@ class MarkdownReader {
       }
     };
     this.withoutSeparators(nodes).forEach((node) => walk(node, []));
+    endRun();
     return idPath ? { content: normalizeInlines(content), images, idPath } : { content: normalizeInlines(content), images };
   }
 }
@@ -538,11 +524,15 @@ const noMarks: readonly Mark[] = [];
 /** HTML elements that never have content, plus `p`, which can't be inline in a paragraph. */
 const voidElements = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "p", "param", "source", "track", "wbr"]);
 
-function isSeparated(node: PhrasingContent | undefined, withTags: (url: string) => string): boolean {
+function isSeparated(node: PhrasingNode | undefined, withTags: (url: string) => string): boolean {
   if (!node) return false;
   if (node.type === "image") return isSafeSrc(withTags(node.url));
-  if (node.type === "imageReference") return true;
-  return node.type === "html" && (readIdComment(node.value) !== null || readTag(node.value)?.name === "img");
+  if (node.type !== "html") return false;
+  // Only comments can be id comments and only tags that open with `<img` can be images, so other
+  // tags skip the full parse: a paragraph can hold tens of thousands of them.
+  const value = node.value.trimStart();
+  if (value.startsWith("<!--")) return readIdComment(node.value) !== null;
+  return /^<img/i.test(value) && readTag(node.value)?.name === "img";
 }
 
 function linkMarks(url: string, title: string | null | undefined): Mark[] {
@@ -554,7 +544,7 @@ function linkMarks(url: string, title: string | null | undefined): Mark[] {
  * For each fallback opener among sibling nodes, the index of its close: the nearest unclaimed close
  * of the same type after it, as brackets pair. One pass with a stack per type.
  */
-function matchFallbackCloses(nodes: readonly RootContent[]): Map<number, number> {
+function matchFallbackCloses(nodes: readonly FlowNode[]): Map<number, number> {
   const closes = new Map<number, number>();
   const open = new Map<string, number[]>();
   nodes.forEach((node, i) => {
@@ -577,12 +567,20 @@ function matchFallbackCloses(nodes: readonly RootContent[]): Map<number, number>
 /** How many levels deep a parsed tree goes, counted without recursion. */
 function treeDepth(root: { children?: unknown[] }): number {
   let deepest = 0;
-  const stack: { node: { children?: unknown[] }; depth: number }[] = [{ node: root, depth: 0 }];
-  while (stack.length) {
-    const { node, depth } = stack.pop()!;
-    deepest = Math.max(deepest, depth);
+  // Two parallel stacks, so a node costs no allocation: a paragraph can hold a node per character.
+  const nodes: { children?: unknown[] }[] = [root];
+  const depths: number[] = [0];
+  while (nodes.length) {
+    const node = nodes.pop()!;
+    const depth = depths.pop()!;
+    if (depth > deepest) deepest = depth;
     if (deepest > maxDepth) return deepest;
-    for (const child of node.children ?? []) stack.push({ node: child as { children?: unknown[] }, depth: depth + 1 });
+    const children = node.children;
+    if (!children) continue;
+    for (const child of children) {
+      nodes.push(child as { children?: unknown[] });
+      depths.push(depth + 1);
+    }
   }
   return deepest;
 }

@@ -45,6 +45,11 @@ async function fastest<T>(run: () => Promise<T>): Promise<{ result: T; ms: numbe
 }
 
 describe("PDF export of a chart block", () => {
+  it("draws stored data whose header is only years with its header as the names", async () => {
+    const bytes = await exportPdf(doc(chart({ type: "scatter", alt: "Years chart", x: "2020", y: ["2021"] }, "2020,2021\n1,2\n3,5\n")));
+    expect((await readPdf(bytes)).figureAlts).toEqual(["Years chart"]);
+  });
+
   it.each(Object.entries(specs))("draws a %s chart as vector shapes and text, tagged as a figure with its alternative text", async (type, spec) => {
     const bytes = await exportPdf(doc(p(text("Before")), chart({ type, title: `A ${type} chart`, alt: `Alt of the ${type} chart`, ...spec }), p(text("After"))));
     const read = await readPdf(bytes);
@@ -133,5 +138,44 @@ describe("PDF export of a chart block", () => {
       expect(result.length).toBeGreaterThan(0);
       expect(ms).toBeLessThan(budget);
     }
+  });
+});
+
+const cell = (id: string, text: string, column: string, type = "table_cell"): Block => ({ id, type, attrs: { column }, children: [{ id: `${id}p`, type: "paragraph", content: [{ text }] }] });
+const salesTable = (): Block => ({
+  id: "t",
+  type: "table",
+  children: [
+    { id: "tc0", type: "table_column" },
+    { id: "tc1", type: "table_column" },
+    ...[["Region", "Sales"], ["North", "10"], ["South", "25"]].map((row, r): Block => ({ id: `tr${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`tr${r}c${c}`, text, `tc${c}`, r === 0 ? "table_header" : "table_cell")) })),
+  ],
+});
+
+describe("PDF export of a chart that follows a table", () => {
+  it("draws a chart that follows a table from the table's data as it is now", async () => {
+    const linked: Block = { id: "c", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"], title: "Linked" } as JsonValue, csv: "Region,Sales\nStale,1\n", source: { tableId: "t" } } };
+    const read = await readPdf(await exportPdf(doc(salesTable(), linked)));
+    expect(read.text).toContain("Linked");
+    expect(read.text).toContain("South");
+    expect(read.text).not.toContain("Stale");
+  });
+
+  it("checks the size with the table's data in: small linked charts over a large table are refused", async () => {
+    const rows = Array.from({ length: 5_000 }, (_, r) => [`${r}`.padStart(5, "0") + "a".repeat(20), "b".repeat(25)]);
+    const big: Block = {
+      id: "t",
+      type: "table",
+      children: [
+        { id: "tc0", type: "table_column" },
+        { id: "tc1", type: "table_column" },
+        ...[["Region", "Sales"], ...rows].map((row, r): Block => ({ id: `tr${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`tr${r}c${c}`, text, `tc${c}`, r === 0 ? "table_header" : "table_cell")) })),
+      ],
+    };
+    const linked = (i: number): Block => ({ id: `c${i}`, type: "chart", attrs: { spec: { version: 1, type: "table" } as JsonValue, csv: "Region,Sales\nStale,1\n", source: { tableId: "t" } } });
+    const blocks = [big, p(text("x".repeat(300_000))), ...Array.from({ length: 8 }, (_, i) => linked(i))];
+    await expect(exportPdf(doc(...blocks))).rejects.toMatchObject({ code: "too_large" });
+    // Without the linked charts the same document is within the size.
+    await expect(exportPdf(doc(...blocks.slice(0, 2)))).resolves.toBeInstanceOf(Uint8Array);
   });
 });

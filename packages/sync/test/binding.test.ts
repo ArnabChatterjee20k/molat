@@ -243,6 +243,9 @@ describe("re-keying next to a block shown at the top level after a cycle", () =>
       blocks.set("b0", entry("paragraph", "text", null, "a0", "b"));
       blocks.set("qa", entry("quote", "container", "qb", "a0"));
       blocks.set("qb", entry("quote", "container", "qa", "a0"));
+      // Each quote holds an image: a quote with no stored child is not shown (#618).
+      blocks.set("ia", entry("image", "atom", "qa", "a1"));
+      blocks.set("ib", entry("image", "atom", "qb", "a1"));
     });
     let doc = canonicalDoc(readDoc(ydoc, testSchema));
     expect(doc.blocks.map((block) => block.id)).toEqual(["b0", "qa"]);

@@ -6,6 +6,8 @@ import { block, doc, p, t, unwrap } from "./docs.ts";
 import { countingIds, schema } from "./schema.ts";
 
 const budget = timeBudgetMs();
+/** Lifts the work limit (markdown/work.ts), for tests that time the read itself. */
+const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
 
 // The reads are synchronous, so vitest's worker only gets back to its event loop (and its RPC to
 // the runner, which times out after a minute) between tests. Yield once after each test.
@@ -89,7 +91,7 @@ describe("readers stay linear and never throw on hostile input", () => {
 /** `unit` repeated to exactly 16 KB. */
 const kb16 = (unit: string): string => unit.repeat(Math.ceil(16_384 / unit.length)).slice(0, 16_384);
 /**
- * `unit` repeated to exactly 8 KB, for block shapes: micromark spends several times more per
+ * `unit` repeated to exactly 8 KB, for block shapes: the parser spends several times more per
  * character on a line of containers than on text. markdown-growth.test.ts checks them to 64 KB.
  */
 const kb8 = (unit: string): string => unit.repeat(Math.ceil(8_192 / unit.length)).slice(0, 8_192);
@@ -222,25 +224,27 @@ describe("Markdown the parser is slow on reads in linear time", () => {
 const kb256 = (unit: string): string => unit.repeat(Math.ceil(262_144 / unit.length)).slice(0, 262_144);
 
 describe("inline HTML, pasted CSS and Word lists read in linear time and within maxDepth", () => {
-  // Markdown shapes are timed at 32 KB: micromark alone takes about 400 ms on 256 KB of inline tags.
-  // markdown-growth.test.ts reads them at 256 KB and checks the time grows linearly.
-  test("32 KB of unclosed inline tags in one Markdown paragraph reads within budget", () => {
-    const { result, ms } = timed(() => fromMarkdown("<b>a".repeat(8_192), schema));
+  // These measure the read itself, so they lift the work limit (markdown/work.ts), which turns
+  // most of these inputs away at 256 KB; limits are tested above. Each inline tag is parsed as HTML,
+  // which costs more than Markdown text, so the unclosed tags are timed at 128 KB (about 90 ms
+  // locally) and the rest at 256 KB (about 50 ms). markdown-growth.test.ts checks they grow linearly.
+  test("128 KB of unclosed inline tags in one Markdown paragraph reads within budget", () => {
+    const { result, ms } = timed(() => fromMarkdown("<b>a".repeat(32_768), schema, noWorkLimit));
     expect(ms).toBeLessThan(budget);
-    expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a".repeat(8_192), "bold")]);
+    expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a".repeat(32_768), "bold")]);
   });
 
-  test("32 KB of unclosed inline tags then unmatched closing tags reads within budget", () => {
-    const { result, ms } = timed(() => fromMarkdown("<b>".repeat(4_096) + "</i>".repeat(4_096), schema));
+  test("256 KB of unclosed inline tags then unmatched closing tags reads within budget", () => {
+    const { result, ms } = timed(() => fromMarkdown("<b>".repeat(32_768) + "</i>".repeat(32_768), schema, noWorkLimit));
     expect(ms).toBeLessThan(budget);
     expect(result.ok).toBe(true);
   });
 
   test("text after the most open inline tags allowed, with unmatched closing tags between, reads within budget", () => {
-    const markdown = "<b>".repeat(199) + "a</i>".repeat(6_400);
-    const { result, ms } = timed(() => fromMarkdown(markdown, schema));
+    const markdown = "<b>".repeat(199) + "a</i>".repeat(52_000);
+    const { result, ms } = timed(() => fromMarkdown(markdown, schema, noWorkLimit));
     expect(ms).toBeLessThan(budget);
-    expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a".repeat(6_400), "bold")]);
+    expect(result.ok && result.value.blocks[0]!.content).toEqual([t("a".repeat(52_000), "bold")]);
   });
 
   test("past 200 open inline tags, further opens are ignored instead of failing the read", () => {
@@ -268,14 +272,12 @@ describe("inline HTML, pasted CSS and Word lists read in linear time and within 
   const distinctOpens = (count: number): string =>
     Array.from({ length: count }, (_, i) => `<span data-mark="note" data-attrs='{"id":"c${i}"}'>`).join("");
 
-  // Timed at 128 KB: at 256 KB micromark's development build (what Vitest loads) takes most of the
-  // CI budget on its own. Locally at 128 KB this reads in ~150 ms; giving each run its own array of
-  // the 199 marks takes ~700 ms, and also keying them per run ~4 s. markdown-growth.test.ts reads
-  // this shape at 256 KB.
-  test("128 KB of short runs under 199 distinct open inline tags reads within budget", () => {
+  // Locally this reads in about 55 ms; giving each run its own array of the 199 marks makes it
+  // several times slower, and also keying them per run slower still.
+  test("256 KB of short runs under 199 distinct open inline tags reads within budget", () => {
     const opens = distinctOpens(199);
-    const runs = Math.floor((131_072 - opens.length) / 5);
-    const { result, ms } = timed(() => fromMarkdown(opens + "a</i>".repeat(runs), schema));
+    const runs = Math.floor((262_144 - opens.length) / 5);
+    const { result, ms } = timed(() => fromMarkdown(opens + "a</i>".repeat(runs), schema, noWorkLimit));
     expect(ms).toBeLessThan(budget);
     expect(result.ok && result.value.blocks[0]!.content?.length).toBe(1);
   });

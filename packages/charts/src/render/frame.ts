@@ -107,10 +107,22 @@ export function addHoverMark(context: ChartContext, mark: HoverMark): void {
   context.hover.marks.push({ ...mark, x: tenth(mark.x), y: tenth(mark.y), width: tenth(mark.width), height: tenth(mark.height) });
 }
 
-/** Records marks for the tooltip layer, every nth one when there are more than MAX_HOVER_ITEMS, so the whole chart stays hoverable. */
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
+/**
+ * Records marks for the tooltip layer. Past MAX_HOVER_ITEMS it keeps exactly that many, spread over the whole list
+ * (mark i is kept when i times a step coprime to the count, modulo the count, falls under the budget), so a row,
+ * a column or a series is never dropped as a whole the way a fixed stride drops them.
+ */
 export function addHoverMarks(context: ChartContext, marks: readonly HoverMark[]): void {
-  const stride = Math.max(1, Math.ceil(marks.length / MAX_HOVER_ITEMS));
-  for (let i = 0; i < marks.length; i += stride) addHoverMark(context, marks[i]!);
+  const count = marks.length;
+  if (count <= MAX_HOVER_ITEMS) {
+    for (const mark of marks) addHoverMark(context, mark);
+    return;
+  }
+  let step = Math.max(1, Math.round(count * 0.6180339887));
+  while (gcd(step, count) !== 1) step++;
+  for (let i = 0; i < count; i++) if ((i * step) % count < MAX_HOVER_ITEMS) addHoverMark(context, marks[i]!);
 }
 
 /** The context every chart type draws with. */
