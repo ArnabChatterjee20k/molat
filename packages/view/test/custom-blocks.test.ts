@@ -333,3 +333,80 @@ describe("a custom block this client doesn't define", () => {
     expect(editor.doc.blocks[1]).toEqual(doc.blocks[1]);
   });
 });
+
+describe("what a custom block's element is given", () => {
+  it("is only the attrs the block declares, at mount and on every update", () => {
+    const stored = { count: 2, html: "<img src=x onerror=alert(1)>" };
+    const { el, editor } = mount({ blocks: [paragraph("p"), { id: "c", type: "counter", attrs: stored }] });
+    const element = counterEl(el);
+    expect(editor.doc.blocks[1]!.attrs).toEqual(stored);
+    expect(element.attrs).toEqual({ count: 2 });
+
+    element.ask({ count: 3 });
+    expect(editor.doc.blocks[1]!.attrs).toEqual({ ...stored, count: 3 });
+    expect(element.attrs).toEqual({ count: 3 });
+    expect(Object.keys(element.attrs)).toEqual(["count"]);
+  });
+
+  it("is an empty attrs object for a block with none stored", () => {
+    const { el } = mount({ blocks: [{ id: "c", type: "counter" }] });
+    expect(counterEl(el).attrs).toEqual({});
+  });
+});
+
+describe("controls inside a text custom block's element", () => {
+  class TestCallout extends HTMLElement {
+    attrs: Attrs = {};
+  }
+  if (!customElements.get("test-callout")) customElements.define("test-callout", TestCallout);
+  const callout = defineBlock({ type: "callout_box", spec: { kind: "text" }, element: "test-callout" });
+
+  function mountCallout(): { el: HTMLElement; editor: Editor; input: HTMLInputElement; element: HTMLElement } {
+    const editor = createEditor({ blocks: [callout], doc: { blocks: [{ id: "n", type: "callout_box", content: [{ text: "ab" }] }] } });
+    const el = document.createElement("div");
+    document.body.append(el);
+    view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [callout] });
+    caret(editor, "n", 1);
+    const element = el.querySelector("test-callout") as HTMLElement;
+    const input = document.createElement("input");
+    (element.shadowRoot ?? element.attachShadow({ mode: "open" })).append(input);
+    return { el, editor, input, element };
+  }
+
+  it("leaves keys, paste and input from a control in its shadow root to the control", () => {
+    const { editor, input } = mountCallout();
+    const before = editor.doc;
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true });
+    input.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+    const pasted = new Event("paste", { bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", { value: { getData: () => "zz" } });
+    input.dispatchEvent(pasted);
+    expect(pasted.defaultPrevented).toBe(false);
+    const typed = new InputEvent("beforeinput", { inputType: "insertText", data: "q", bubbles: true, composed: true, cancelable: true });
+    input.dispatchEvent(typed);
+    expect(typed.defaultPrevented).toBe(false);
+    expect(editor.doc).toBe(before);
+  });
+
+  it("leaves events from a part marked contenteditable=false to that part", () => {
+    const { editor, element } = mountCallout();
+    const picker = document.createElement("span");
+    picker.setAttribute("contenteditable", "false");
+    element.append(picker);
+    const before = editor.doc;
+    const typed = new InputEvent("beforeinput", { inputType: "insertText", data: "q", bubbles: true, composed: true, cancelable: true });
+    picker.dispatchEvent(typed);
+    expect(typed.defaultPrevented).toBe(false);
+    expect(editor.doc).toBe(before);
+  });
+
+  it("still handles input in the block's own text", () => {
+    const { editor, element } = mountCallout();
+    const pasted = new Event("paste", { bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? "X" : "") } });
+    element.firstChild!.dispatchEvent(pasted);
+    expect(pasted.defaultPrevented).toBe(true);
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "aXb" }]);
+  });
+});

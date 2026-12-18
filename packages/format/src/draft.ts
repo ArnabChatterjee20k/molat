@@ -1,6 +1,6 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
-import type { AttrSpec, Block, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
+import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
@@ -38,6 +38,13 @@ export interface ReadOptions {
    * doesn't pass the engine's checks is dropped.
    */
   readonly keepReviewMarks?: boolean;
+  /**
+   * Markdown only: the custom blocks of the schema. A paragraph of one line (at most 4096 characters) is offered to the
+   * `fromMarkdown` of each atom block that has one, in order, before it becomes a paragraph; a block that returns
+   * attrs takes the line. A block that throws or returns something that isn't a JSON object doesn't. HTML needs no
+   * option: a custom block is read from its `data-type` and `data-attrs` whatever its definition.
+   */
+  readonly blocks?: readonly BlockDefinition[];
 }
 
 const defaultMaxLength = 256 * 1024;

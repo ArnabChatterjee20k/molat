@@ -367,17 +367,23 @@ class View implements EditorView, InputHost {
   }
 
   /**
-   * Whether an event comes from inside an atom custom block's element (its own controls), which
-   * handles it itself. Text and container custom blocks hold editable content: the view handles those.
+   * Whether an event comes from a custom block's element's own controls, which handle it themselves: any event inside an
+   * atom block's element, and in a text or container block's element one that passes a shadow root or a part marked
+   * `contenteditable="false"` on its way up. The rest of a text or container block's element is its editable content,
+   * which the view handles.
    */
   #isFromCustomElement(event: Event): boolean {
     if (this.#customTypes.size === 0) return false;
+    let isOutsideContent = false;
     for (const target of event.composedPath()) {
       if (target === this.root) return false;
+      // A shadow root is a document fragment with a host; checked by shape so it works across windows.
+      if ((target as Node).nodeType === 11 && "host" in target) isOutsideContent = true;
       if (!(target instanceof Element)) continue;
       const id = target.getAttribute(BLOCK_ATTR);
       const entry = id === null ? undefined : this.tree.get(id);
-      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom";
+      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom" || isOutsideContent;
+      if (target.getAttribute("contenteditable") === "false") isOutsideContent = true;
     }
     return false;
   }
