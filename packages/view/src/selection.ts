@@ -315,7 +315,10 @@ export class SelectionMapping {
     return blocks;
   }
 
-  /** Blocks wholly covered by a range whose ends sit between blocks of one parent. */
+  /**
+   * Blocks wholly covered by a range whose ends sit between blocks of one parent. A placeholder
+   * counts as the undrawn blocks behind it.
+   */
   #blocksFromRange(range: Range): BlockId[] | null {
     const { startContainer: sc, startOffset: so, endContainer: ec, endOffset: eo } = range;
     if (sc !== ec || !isElement(sc) || eo <= so) return null;
@@ -323,9 +326,15 @@ export class SelectionMapping {
     const ids: BlockId[] = [];
     for (let i = so; i < eo; i++) {
       const child = sc.childNodes[i];
-      const entry = child && isElement(child) ? this.#renderedAt(child) : undefined;
-      if (!entry) return null;
-      ids.push(entry.block.id);
+      if (!child || !isElement(child)) return null;
+      const entry = this.#renderedAt(child);
+      if (entry) {
+        ids.push(entry.block.id);
+        continue;
+      }
+      const behind = child.hasAttribute(DEFERRED_ATTR) ? this.#tree.blocksBehind(child) : [];
+      if (behind.length === 0) return null;
+      for (const block of behind) ids.push(block.id);
     }
     return ids;
   }

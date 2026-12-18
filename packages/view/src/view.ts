@@ -215,6 +215,8 @@ class View implements EditorView, InputHost {
   #selectedBlockEls: HTMLElement[] = [];
   /** Draws placeholders as they come near the viewport, while some blocks are not drawn yet. */
   #nearViewport: IntersectionObserver | undefined;
+  /** Where copy and cut across placeholders draw what is behind them: a document with no window. */
+  #clipboardDocument: Document | undefined;
 
   constructor(element: HTMLElement, controller: EditorController, options: ViewOptions) {
     this.dom = this.root = element;
@@ -327,14 +329,17 @@ class View implements EditorView, InputHost {
     for (let used = 0; shown < blocks.length && used < budget; shown++) used += estimatedHeight(blocks[shown]!);
     const deferred = blocks.slice(shown, Math.max(shown, blocks.length - LAST_BLOCKS_DRAWN));
     if (deferred.length === 0) return;
-    this.#nearViewport = new Observer(
+    const observer: IntersectionObserver = new Observer(
       (entries) => {
+        // disconnect() doesn't drop entries already queued: after destroy (or once all is drawn) they are stale.
+        if (this.#nearViewport !== observer) return;
         const near = entries.filter((entry) => entry.isIntersecting).map((entry) => entry.target);
         this.#drawDeferred(() => near.reduce((changed, el) => this.tree.materializePlaceholder(el) || changed, false));
       },
       { rootMargin: NEAR_VIEWPORT_MARGIN },
     );
-    this.tree.placeholderWatcher = this.#nearViewport;
+    this.#nearViewport = observer;
+    this.tree.placeholderWatcher = observer;
     this.tree.defer(deferred.map((block) => block.id));
   }
 
@@ -904,6 +909,8 @@ class View implements EditorView, InputHost {
    */
   #selectAllDeferred(event: KeyboardEvent): boolean {
     if (!this.tree.hasDeferred || keyNameOf(event, this.#isApple) !== normalizeKeyName("Mod-a", this.#isApple)) return false;
+    // selectAll widens from the current selection (a table cell first), so read the DOM's in first.
+    this.readDOMSelection();
     if (!this.run("selectAll")) return false;
     event.preventDefault();
     return true;
@@ -935,13 +942,15 @@ class View implements EditorView, InputHost {
 
   /** What a DOM range covers, with the blocks behind its placeholders drawn outside the document; null when it covers no placeholder. */
   #copyAcrossPlaceholders(range: Range): { html: string; text: string } | null {
-    const holder = this.root.ownerDocument.createElement("div");
-    holder.append(range.cloneContents());
+    // Built in a document with no window, so undrawn images don't start loading and custom elements don't upgrade.
+    const doc = (this.#clipboardDocument ??= this.root.ownerDocument.implementation.createHTMLDocument(""));
+    const holder = doc.createElement("div");
+    holder.append(doc.importNode(range.cloneContents(), true));
     const placeholders = holder.querySelectorAll(`[${DEFERRED_ATTR}]`);
     if (placeholders.length === 0) return null;
     for (const placeholder of placeholders) {
       const blocks = this.tree.blocksBehindRun(placeholder.getAttribute(DEFERRED_ATTR) ?? "");
-      placeholder.replaceWith(...this.tree.drawDetached(blocks).childNodes);
+      placeholder.replaceWith(...this.tree.drawDetached(blocks, doc).childNodes);
     }
     return { html: holder.innerHTML, text: plainTextOf(holder) };
   }
