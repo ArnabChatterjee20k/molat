@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: Use a Git repo or an Obsidian vault</title>
+<meta name="description" content="Keep Molat documents as Markdown files in Git with @molat/backend-git: a working tree, an Obsidian vault, or a GitHub repository over the REST API, with history, restore and block-by-block merging.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html">Bring your own backend</a>
+<a href="git-repo-or-obsidian-vault.html" aria-current="page">Git repo or Obsidian vault</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html">Packages</a>
+<a href="molat-server.html">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">Guides <span aria-hidden="true">/</span> <span>Git repo or Obsidian vault</span></p>
+<div class="page-head">
+<h1>Use a Git repo or an Obsidian vault</h1>
+<p class="lede">@molat/backend-git keeps Molat documents as Markdown files in a Git repository: one file per document, one commit per save. Point it at a working tree on disk, an Obsidian vault that is also a Git repo, or a GitHub repository through the REST API, with no clone.</p>
+</div>
+
+<section id="on-disk" class="prose">
+<h2>On disk</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">documents.ts</span><button type="button" class="copy-button" data-copy-target="code-49" data-js-only hidden>Copy</button></div>
+<pre id="code-49">import { createGitDocumentStore } from &quot;@molat/backend-git&quot;;
+
+const documents = createGitDocumentStore({
+  root: &quot;/home/ann/vault&quot;,            <span class="c">// a Git working tree, or a folder inside one</span>
+  actor: { kind: &quot;user&quot;, id: &quot;ann&quot; },  <span class="c">// the commit author; one store per actor</span>
+});
+
+const opened = await documents.load(&quot;projects/launch&quot;);   <span class="c">// projects/launch.md, or null</span>
+const { version } = await documents.save(&quot;projects/launch&quot;, doc, opened!.version);</pre>
+</div>
+<ul>
+<li><strong>Document ids are paths without <code>.md</code>.</strong> An id can't leave the folder, pass a symbolic link or name <code>.git</code> in any spelling.</li>
+<li><strong>Every save is one commit</strong> on the current branch, made with Git's plumbing: no hooks, filters or editor run, and the user's staged work is never part of it. The commit's trailers (<code>Molat-Actor</code>, and <code>Model</code> and <code>Run-Id</code> for an agent) say who made the change.</li>
+<li><strong>The version is the SHA-256 of the file.</strong> A file edited outside the editor has a new version, so the next save on the old one is a <code>conflict</code> unless merging is on.</li>
+<li><strong>History.</strong> <code>listHistory(id)</code> lists the commits that touched the file, <code>loadAt(id, commit)</code> reads it at one of them, and <code>restore(id, commit, version)</code> saves that old text as a new commit.</li>
+</ul>
+<p>The git program must be on <code>PATH</code> (or pass <code>gitPath</code>). Files are capped at 256 KiB, and the workspace at 10,000 files and 256 MiB (<code>limits</code>).</p>
+</section>
+
+<section id="obsidian" class="prose">
+<h2>An Obsidian vault</h2>
+<ul>
+<li><strong>Front matter is kept</strong> exactly as written. Molat reads and writes only the Markdown after it.</li>
+<li><strong>Block ids are added on the first save.</strong> A file Molat hasn't saved yet opens normally, and its first save adds an id comment (<code>&lt;!-- b:… --&gt;</code>) to each block, as one commit named “Add block ids to …”. Later saves change only the lines of the blocks that changed.</li>
+<li><strong>Syntax Molat Markdown doesn't have</strong> (wiki links, callouts, embeds) is read as plain Markdown, which can change how it is written back. Try the store on a copy of the vault first.</li>
+<li><strong>Review marks are dropped by default.</strong> Comment anchors and suggestions in a file are untrusted input, so only their text is kept unless you pass <code>keepReviewMarks: true</code>.</li>
+</ul>
+<p>The vault must be inside a Git working tree. Run <code>git init</code> in it once if it isn't.</p>
+</section>
+
+<section id="outside-edits" class="prose">
+<h2>Edits made outside the editor</h2>
+<p>By default a save on a version that is no longer the file's is a <code>conflict</code>, as every <code>DocumentStore</code> must do. With <code>mergeOutsideEdits: true</code> the store merges instead, block by block, by block id.</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">merge.ts</span><button type="button" class="copy-button" data-copy-target="code-50" data-js-only hidden>Copy</button></div>
+<pre id="code-50">const documents = createGitDocumentStore({ root, actor, mergeOutsideEdits: true });
+
+const result = await documents.save(id, doc, baseVersion);
+if (result.merge) editorDoc = result.merge.doc;   <span class="c">// required: continue from the merged document</span>
+version = result.version;</pre>
+</div>
+<ul>
+<li>A block only one side changed takes that side; blocks added or deleted on one side are added or deleted.</li>
+<li>A block both sides changed (or one changed and the other deleted) is a <code>conflict</code> and nothing is written. With <code>blockConflicts: &quot;keep-both&quot;</code> the save goes through: their block stays, yours follows it as a copy with a new id, and <code>result.merge.conflicts</code> lists each one.</li>
+<li>The save writes a different document than the one it was given, so the caller must adopt <code>result.merge.doc</code>. A caller that keeps its own document would revert the outside changes with its next save. That is why merging is off by default.</li>
+<li>The merge needs the text the editor loaded: the store's last 32 loaded or saved files, else the file's latest commits. When it can't be found, or the file had no block ids, the save is a <code>conflict</code>. <code>restore</code> never merges.</li>
+</ul>
+</section>
+
+<section id="github" class="prose">
+<h2>A GitHub repository, without a clone</h2>
+<p><code>createGitHubStore</code> is the same store over the GitHub REST API, for a server, a worker or a browser. It uses <code>fetch</code> and has no other dependency.</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">github.ts</span><button type="button" class="copy-button" data-copy-target="code-51" data-js-only hidden>Copy</button></div>
+<pre id="code-51">import { createGitHubStore } from &quot;@molat/backend-git&quot;;
+
+const documents = createGitHubStore({
+  owner: &quot;acme&quot;,
+  repo: &quot;handbook&quot;,
+  branch: &quot;main&quot;,
+  folder: &quot;docs&quot;,                     <span class="c">// optional: documents live below this folder</span>
+  token: () =&gt; installationToken(),   <span class="c">// or a fixed token string</span>
+  actor: { kind: &quot;user&quot;, id: &quot;ann&quot; },
+  mergeOutsideEdits: true,            <span class="c">// optional, as on disk</span>
+});</pre>
+</div>
+<ul>
+<li><strong>The token</strong> is a fine-grained personal access token or a GitHub App installation token with Contents read and write on that repository. A function is called before every request, so it can hand over a fresh token. The token goes only in the <code>Authorization</code> header, only to the API's own origin, and never into an error message.</li>
+<li><strong>The version is the file's Git blob id.</strong> A save sends it back with the write, so GitHub itself refuses the save when the file changed since: the check and the commit are one step.</li>
+<li><strong>Merging</strong> works as on disk. The text the editor loaded is the blob its version names, read from the blobs API when the store doesn't have it in memory.</li>
+<li><strong>History.</strong> <code>listHistory</code> reads the commits API (at most 100 entries), <code>loadAt</code> and <code>restore</code> work as on disk, and <code>listDocuments()</code> lists the Markdown files in <code>folder</code>.</li>
+</ul>
+</section>
+
+<section id="errors" class="prose">
+<h2>Errors and rate limits</h2>
+<p>Every failure in GitHub mode is a <code>BackendError</code>.</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">GitHub answers</th><th scope="col">Kind</th><th scope="col">What it means</th></tr></thead>
+<tbody>
+<tr><td data-label="GitHub answers">401</td><td data-label="Kind"><code>unauthorized</code></td><td data-label="What it means">Get a new token.</td></tr>
+<tr><td data-label="GitHub answers">403</td><td data-label="Kind"><code>forbidden</code></td><td data-label="What it means">The token can't write to this repository.</td></tr>
+<tr><td data-label="GitHub answers">429, or 403 with a rate limit</td><td data-label="Kind"><code>rate-limited</code></td><td data-label="What it means">Wait <code>retryAfterMs</code>, from <code>retry-after</code> or <code>x-ratelimit-reset</code> (at most an hour; 60 s with no hint).</td></tr>
+<tr><td data-label="GitHub answers">404</td><td data-label="Kind"><code>not-found</code></td><td data-label="What it means">The repository, branch or file isn't there, or the token can't see it. A missing file is <code>null</code> from <code>load</code>.</td></tr>
+<tr><td data-label="GitHub answers">409, or 422 for an existing file</td><td data-label="Kind"><code>conflict</code></td><td data-label="What it means">The file changed since it was loaded, or a merge found blocks changed on both sides.</td></tr>
+<tr><td data-label="GitHub answers">409 with the file unchanged</td><td data-label="Kind"><code>unavailable</code></td><td data-label="What it means">Only the branch moved: save again after <code>retryAfterMs</code> (500 ms).</td></tr>
+<tr><td data-label="GitHub answers">5xx, or no answer in time</td><td data-label="Kind"><code>unavailable</code>, <code>offline</code></td><td data-label="What it means">Try again later.</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Not here yet: a history panel and branch and pull request controls in <code>&lt;molat-editor&gt;</code>, and a store for the browser's own storage (<a href="https://github.com/ArnabChatterjee20k/molat/issues/476">#476</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+<a href="bring-your-own-backend.html"><span class="pager-kind">Previous</span><span class="pager-title">Bring your own backend</span></a>
+<a class="pager-next" href="agents-and-markdown.html"><span class="pager-kind">Next</span><span class="pager-title">Agents and Markdown</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#on-disk">On disk</a>
+<a href="#obsidian">An Obsidian vault</a>
+<a href="#outside-edits">Edits made outside the editor</a>
+<a href="#github">A GitHub repository, without a clone</a>
+<a href="#errors">Errors and rate limits</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>
