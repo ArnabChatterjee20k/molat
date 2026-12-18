@@ -13,9 +13,10 @@ interface BenchHandles {
   /**
    * Milliseconds spent building the document value, creating the editor and mounting the view (which
    * renders the whole document to the DOM). `paintedAt` is when the page was first painted with it,
-   * counted from the start of navigation; it is 0 until that happens.
+   * counted from the start of navigation; it is 0 until that happens. `blocksDrawnAtPaint` is how
+   * many block elements the editor held then (a large document draws the rest later, #515).
    */
-  readonly mount: { buildDoc: number; createEditor: number; mountView: number; paintedAt: number };
+  readonly mount: { buildDoc: number; createEditor: number; mountView: number; paintedAt: number; blocksDrawnAtPaint: number };
   /** Milliseconds from each input event (keydown, beforeinput or EditContext textupdate) to the end of the render it caused. */
   readonly samples: number[];
   clearSamples(): void;
@@ -38,7 +39,8 @@ const targetWords = Number(params.get("words") ?? 200_000);
 
 const builtAt = performance.now();
 // `blocks=N` builds N one-word paragraphs instead (the first-render benchmark, #181).
-const manyBlocks = Number(params.get("blocks") ?? 0);
+// Anything but a whole number of at least 1 means the word document.
+const manyBlocks = Math.floor(Number(params.get("blocks") ?? 0)) || 0;
 const built = manyBlocks > 0 ? buildManyBlocksDoc(manyBlocks) : buildBenchDoc(targetWords);
 const createdAt = performance.now();
 const editor = createEditor({ doc: built.doc });
@@ -94,20 +96,25 @@ const handles: BenchHandles = {
   inputMode: view.inputMode,
   middleParagraphId: built.middleParagraphId,
   endParagraphId: built.endParagraphId,
-  mount: { buildDoc: createdAt - builtAt, createEditor: mountedAt - createdAt, mountView: viewMountedAt - mountedAt, paintedAt: 0 },
+  mount: { buildDoc: createdAt - builtAt, createEditor: mountedAt - createdAt, mountView: viewMountedAt - mountedAt, paintedAt: 0, blocksDrawnAtPaint: 0 },
   samples,
   clearSamples: () => {
     samples.length = 0;
   },
   placeCaret(blockId: string) {
     view.focus();
-    document.querySelector(`[data-block-id="${blockId}"]`)?.scrollIntoView({ block: "center" });
+    // The selection first: a large document draws a block once the selection is in it.
     const point = { blockId, offset: Math.floor(textLength(blockId) / 2) };
     editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: point, head: point }, addToHistory: false });
+    document.querySelector(`[data-block-id="${blockId}"]`)?.scrollIntoView({ block: "center" });
   },
   view,
   editor,
   textLength,
 };
 window.bench = handles;
-requestAnimationFrame(() => requestAnimationFrame(() => (handles.mount.paintedAt = performance.now())));
+// The first frame's blocks are counted in its animation frame, before anything later is drawn.
+requestAnimationFrame(() => {
+  handles.mount.blocksDrawnAtPaint = root.querySelectorAll("[data-block-id]").length;
+  requestAnimationFrame(() => (handles.mount.paintedAt = performance.now()));
+});

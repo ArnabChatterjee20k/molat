@@ -1,6 +1,6 @@
 import type { BlockId, GridCell, Point, Selection } from "@molat/engine";
 import { isTableCellType } from "@molat/engine";
-import { ATOM_ATTR, ATOM_CHAR, BLOCK_ATTR, FILLER_ATTR, type BlockTree, type RenderedBlock } from "./render.ts";
+import { ATOM_ATTR, ATOM_CHAR, BLOCK_ATTR, DEFERRED_ATTR, FILLER_ATTR, type BlockTree, type RenderedBlock } from "./render.ts";
 import { cellsAround, cellsBetween, type CellPlace } from "./table.ts";
 
 /** A DOM boundary point, as in Range and Selection. */
@@ -218,9 +218,46 @@ export class SelectionMapping {
     return { ...(before ? { before } : {}), ...(after ? { after } : {}) };
   }
 
+  /** The start or end of the first or last text block behind a placeholder (`node`), or undefined for any other node. */
+  #pointBehind(node: Node, end: "first" | "last"): Point | undefined {
+    if (!isElement(node) || !node.hasAttribute(DEFERRED_ATTR)) return undefined;
+    const text = this.#tree.textEndBehind(node, end);
+    return text ? { blockId: text.id, offset: end === "first" ? 0 : text.length } : undefined;
+  }
+
+  /** The first text position at or after the boundary point, counting blocks not drawn yet. */
+  #pointAfter(node: Node, offset: number): Point | undefined {
+    for (let n = node.childNodes[offset] ?? nodeAfter(node, this.#root); n; n = this.#next(n)) {
+      const entry = this.#textBlockAt(n);
+      if (entry) return { blockId: entry.block.id, offset: 0 };
+      const behind = this.#pointBehind(n, "first");
+      if (behind) return behind;
+    }
+    return undefined;
+  }
+
+  /** The last text position before the boundary point, counting blocks not drawn yet. */
+  #pointBefore(node: Node, offset: number): Point | undefined {
+    const after = node.childNodes[offset] ?? nodeAfter(node, this.#root);
+    let n: Node | null;
+    if (after) n = this.#previous(after);
+    else for (n = this.#root; n.lastChild; ) n = n.lastChild;
+    for (; n && n !== this.#root; n = this.#previous(n)) {
+      const entry = this.#textBlockAt(n);
+      if (entry) return { blockId: entry.block.id, offset: totalUnits(entry.contentDOM) };
+      const behind = this.#pointBehind(n, "last");
+      if (behind) return behind;
+    }
+    return undefined;
+  }
+
   /** The point for a DOM boundary point, or null when it is outside the view or no text block is near. */
   pointFromDOM(node: Node, offset: number): Point | null {
     if (!this.#root.contains(node)) return null;
+    // Inside a placeholder: the start of the first text block it holds the place of (or the nearest after it).
+    for (let n: Node | null = node; n && n !== this.#root; n = n.parentNode) {
+      if (isElement(n) && n.hasAttribute(DEFERRED_ATTR)) return this.#pointBehind(n, "first") ?? this.#pointAfter(n.parentNode!, indexOf(n) + 1) ?? this.#pointBefore(n.parentNode!, indexOf(n)) ?? null;
+    }
     const block = this.blockAt(node);
     if (block?.kind === "text") {
       const { contentDOM } = block;
@@ -249,14 +286,8 @@ export class SelectionMapping {
     }
     // Between blocks, snap forward; at the end of a container, snap back into its last text block.
     const atEnd = !target.childNodes[targetOffset];
-    const after = () => {
-      const entry = this.#textBlockAfter(target, targetOffset);
-      return entry && { blockId: entry.block.id, offset: 0 };
-    };
-    const before = () => {
-      const entry = this.#textBlockBefore(target, targetOffset);
-      return entry && { blockId: entry.block.id, offset: totalUnits(entry.contentDOM) };
-    };
+    const after = () => this.#pointAfter(target, targetOffset);
+    const before = () => this.#pointBefore(target, targetOffset);
     return (atEnd ? before() ?? after() : after() ?? before()) ?? null;
   }
 

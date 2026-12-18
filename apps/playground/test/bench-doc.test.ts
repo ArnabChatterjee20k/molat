@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEditor, isTextRun, type Block } from "@molat/engine";
-import { buildBenchDoc } from "../src/bench-doc.ts";
+import { buildBenchDoc, buildManyBlocksDoc } from "../src/bench-doc.ts";
 
 function visit(blocks: readonly Block[], each: (block: Block) => void): void {
   for (const block of blocks) {
@@ -56,5 +56,15 @@ describe("the benchmark document", () => {
     expect(built.doc.blocks[index(built.endParagraphId)]!.type).toBe("paragraph");
     expect(index(built.middleParagraphId)).toBeLessThanOrEqual(built.doc.blocks.length / 2);
     expect(index(built.endParagraphId)).toBeGreaterThan(built.doc.blocks.length - 12);
+  });
+
+  it("builds a many-blocks document for any count, fewer than 5 or fractional included", () => {
+    for (const [asked, made] of [[100, 100], [4, 4], [1, 1], [2.7, 2], [0, 1], [Number.NaN, 1]] as const) {
+      const built = buildManyBlocksDoc(asked);
+      expect(built.doc.blocks, String(asked)).toHaveLength(made);
+      const ids = new Set(built.doc.blocks.map((block) => block.id));
+      expect(ids.has(built.middleParagraphId), String(asked)).toBe(true);
+      expect(ids.has(built.endParagraphId), String(asked)).toBe(true);
+    }
   });
 });
