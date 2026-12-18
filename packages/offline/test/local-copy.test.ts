@@ -448,7 +448,9 @@ describe("withLocalCopy: compacting saved updates", () => {
     expect(reopened.copyStatus.unsentCount).toBe(1);
     later.setState("online");
     await waitFor(() => reopened.copyStatus.unsentCount === 0, "the unsent update to be sent");
-    expect(textOf(later.sent)).toBe("unsent");
+    // The sent update builds on the 70 before it; with them it gives the whole text, and it holds only the new edit.
+    expect(later.sent).toHaveLength(1);
+    expect(textOf([...edits.slice(0, 70), ...later.sent])).toBe(texts.join("") + "unsent");
   });
 });
 
