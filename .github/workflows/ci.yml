@@ -41,9 +41,10 @@ jobs:
             apps/writer/test-results
           retention-days: 7
   bench:
-    # Keystroke latency and first render on a 200,000-word document, in Chromium (#50, #181). It fails only
-    # above a generous ceiling (24 ms p95, 3x the 8 ms target) so runner noise doesn't flake it; the numbers
-    # are in the job summary and the bench-results artifact.
+    # Keystroke latency and first render on a 200,000-word document, in Chromium (#50, #181), then the engine and
+    # format costs without a browser and the playground's bundle size (#36). Each fails only above a generous ceiling
+    # (24 ms p95 per keystroke, 3x the 8 ms target) so runner noise doesn't flake it; the numbers are in the job
+    # summary and the bench-results artifact.
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -55,11 +56,21 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run bench -w @molat/playground
+      # No browser: what loading, a keystroke transaction and serializing cost the engine and formats on the same
+      # 200,000-word document (#36). Budgets are in test-support/bench; each is several times the median measured on CI.
+      - run: node test-support/bench/engine-ops.ts
+        if: always()
+      - run: npm run build -w @molat/playground
+        if: always()
+      - run: node test-support/bench/bundle-size.ts
+        if: always()
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bench-results
-          path: apps/playground/bench-results
+          path: |
+            apps/playground/bench-results
+            bench-results
           retention-days: 30
   next-smoke:
     # The bare <molat-editor> server-rendered by a Next.js App Router app: from a server component,
