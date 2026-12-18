@@ -2,7 +2,8 @@ import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
 import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, createPlacer, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
-import { SegmentedText, type DeltaOp, type Segment } from "./segments.ts";
+import { SegmentedText, type Segment } from "./segments.ts";
+import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
 
 /**
  * The Molat Doc a Y.Doc holds. Reads everything; use it to load, not on every update.
@@ -13,9 +14,10 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const entries = blocksOf(ydoc);
   const encoding = markEncodingFor(schema);
   const texts = new Map<string, SegmentedText>();
+  const reviewIndex = ReviewIndex.build(reviewMarksOf(ydoc));
   for (const [key, text] of textsOf(ydoc)) {
     // A peer can put anything in the map; only Y.Texts hold content.
-    if (text instanceof Y.Text) texts.set(key, SegmentedText.from(text.toDelta() as DeltaOp[]));
+    if (text instanceof Y.Text) texts.set(key, SegmentedText.from(readContent(text, reviewIndex)));
   }
   const positions = new Map<BlockId, StoredPosition>();
   const segments = new Map<BlockId, { text: string; segment: Segment }>();

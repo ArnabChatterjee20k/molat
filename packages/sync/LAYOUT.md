@@ -18,7 +18,8 @@ Y.Doc
 │       ├── text:     string                    text blocks only: key of the shared text holding its content
 │       ├── boundary: string                    text blocks only: token of its boundary in that text
 │       └── sortsByText: true                   only on a block split off another (absent otherwise): it sorts by its text
-└── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
+├── getMap("texts"): Y.Map<string, Y.Text>      shared texts, each holding several text blocks' content
+└── getArray("reviewMarks"): Array<record>      comment and suggestion marks by character id (see "Review marks")
 ```
 
 - **Flat map, not nested types.** A move rewrites two keys of one block (`parent`, `order`), not
@@ -79,7 +80,7 @@ block goes into its neighbour's shared text while that has fewer than `textCapac
 `texts` (keys are tokens too, so replicas never create the same key). A split in the middle of a
 block always stays in its text. Moving a block never touches its text.
 
-- **Marks are formatting attributes.** Key = mark type, value = the mark's attrs, or `true` when it
+- **Marks are formatting attributes** (review marks excepted: see "Review marks"). Key = mark type, value = the mark's attrs, or `true` when it
   has none. So a second mark of the same type replaces the first (links, bold). A mark with `extra`
   stores `{ ...attrs, "\u001eextra": extra }` as its value (see "Extra fields").
 - **Marks whose spec has `allowsOverlap`** (e.g. comments) use one key per attrs value:
@@ -96,6 +97,45 @@ block always stays in its text. Moving a block never touches its text.
   and a local `remove_mark`, or an `add_mark` that clears a conflicting mark, also clears hidden
   marks on its range so they never reappear.
   Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
+
+## Review marks
+
+`comment`, `insertion` and `deletion` (the engine's review marks) are not Y.Text formatting.
+Formatting is a pair of boundary markers, so under concurrent edits it spreads to a peer's typing
+between them, is lost when the text around it is deleted, and comes back on the text after a
+peer's insert (Yjs closes inserted text with a marker that restores the old value). Accept and
+reject delete text based on these marks, so they are stored by character instead (#527):
+
+```
+getArray("reviewMarks"): one record per element
+{ key: "comment\u001f{\"thread\":\"t0\"}", value: { thread: "t0" } | null, runs: [client, clock, length, ...] }
+```
+
+- `key` and `value` are the mark's formatting key and value as for any other mark (above);
+  `value: null` removes the mark.
+- `runs` are the Yjs item ids (`client`, first `clock`, count) of the characters and inline atoms
+  the operation applied to: those the writer had. Item ids never change.
+- **A character has a review mark** with the value of the last record, in array order, that names
+  the mark's key and the character's id. Yjs places an element after the last element its writer
+  had, so a record written after seeing another comes after it: removing a mark beats adding it
+  earlier, and concurrent records have one order on every replica.
+- If no record names the key for a character, its Y.Text formatting decides: documents written
+  before records existed keep their review marks, with no migration. The binding never writes
+  review mark formatting; text it inserts carries an explicit attribute set without them, so old
+  formatting never reaches new text.
+- Writes: inserted text or atoms with review marks get a record per mark over their new ids;
+  `add_mark` / `remove_mark` (and the clearing done for a conflicting mark) get one over the ids in
+  range. A writer splits a record past 1,000 runs.
+- Text a peer types concurrently has ids no record names, so it gets no review mark it wasn't
+  typed with. Text typed inside commented text keeps its comment when the text around it is
+  deleted. An accepted or rejected suggestion stays resolved.
+- Reading: one walk of a shared text, then per client one sweep over its items and its record
+  runs in clock order (each run enters and leaves a heap once), building a piece's attributes only
+  where a mark's value changes. Records come from peers: malformed ones are skipped, reading stops
+  after 200,000 records or 500,000 runs, and at most 20,000 mark values are put on one shared
+  text's pieces; past that the rest show their formatting only, the same on every replica.
+- Records of deleted text stay in the array (deleted characters never come back: undo inserts
+  new ones).
 
 ## Extra fields and content the schema does not know
 
