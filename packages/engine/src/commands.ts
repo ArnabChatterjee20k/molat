@@ -490,8 +490,25 @@ function moveSubListsIntoTargetItem(d: Draft, emptiedParentId: BlockId | null, t
   if (!isItem(d, emptiedParentId) || !isItem(d, targetItemId)) return;
   const remaining = block(d, emptiedParentId).children!;
   if (remaining.length === 0 || !specOf(d, remaining[0]!.type)?.list) return;
-  let index = block(d, targetItemId).children!.length;
-  for (const child of remaining.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId: targetItemId, index: index++ });
+  const emptiedPlace = placeOf(view(d), emptiedParentId)!;
+  const targetPlace = placeOf(view(d), targetItemId)!;
+  if (emptiedPlace.parentId === targetPlace.parentId && emptiedPlace.index === targetPlace.index + 1) {
+    // The emptied item was the next one: its sub-list follows the joined text.
+    let index = block(d, targetItemId).children!.length;
+    for (const child of remaining.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId: targetItemId, index: index++ });
+    return;
+  }
+  // Otherwise the sub-list's items take the emptied item's place in its own list, so nothing after it passes them.
+  const listId = emptiedPlace.parentId!;
+  const itemType = d.state.schema.listItems.get(block(d, listId).type);
+  let at = emptiedPlace.index;
+  for (const subList of remaining.filter((found) => specOf(d, found.type)?.list)) {
+    for (const item of subList.children ?? []) {
+      step(d, { type: "move_block", blockId: item.id, parentId: listId, index: at++ });
+      if (itemType && item.type !== itemType) step(d, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
+    }
+    step(d, { type: "remove_block", blockId: subList.id });
+  }
 }
 
 /** The split suggestions made off each block: `from` -> the split blocks. */
@@ -871,7 +888,15 @@ function textOf(d: Draft, id: BlockId): string {
 function tailListAttrs(d: Draft, list: Block, itemsBefore: number): Attrs | undefined {
   if (!specOf(d, list.type)?.attrs?.start) return list.attrs;
   const first = typeof list.attrs?.start === "number" ? list.attrs.start : 1;
-  return first + itemsBefore === 1 ? list.attrs : { ...list.attrs, start: first + itemsBefore };
+  // A list that starts at the default and had no `start` keeps having none.
+  return first + itemsBefore === 1 && list.attrs?.start === undefined ? list.attrs : { ...list.attrs, start: first + itemsBefore };
+}
+
+/** The attrs of a new list that starts a numbered list over: `list`'s attrs without its `start`. */
+function freshListAttrs(d: Draft, list: Block): Attrs | undefined {
+  if (!specOf(d, list.type)?.attrs?.start || list.attrs?.start === undefined) return list.attrs;
+  const { start: _start, ...rest } = list.attrs;
+  return Object.keys(rest).length > 0 ? rest : undefined;
 }
 
 /** Moves an item out of its list: one level up when nested, otherwise out of the list as plain blocks. */
@@ -908,7 +933,8 @@ function outdentItem(d: Draft, itemId: BlockId): void {
   if (following.length > 0) {
     const nestedId = newBlockId(d);
     const item = block(d, itemId);
-    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
+    const nestedAttrs = freshListAttrs(d, list);
+    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(nestedAttrs ? { attrs: nestedAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     following.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
   }
   const outerList = parentOf(d, parentItemId)!;
@@ -1122,8 +1148,8 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
   }
-  if (exitsEmptyItem && text.length === 0 && place.parentId !== null) {
-    // Enter in the empty last block of a quote leaves it, as in an empty list item.
+  if (exitsEmptyItem && !d.suggest && text.length === 0 && place.parentId !== null) {
+    // Enter in the empty last block of a quote leaves it, as in an empty list item (suggestion mode can't suggest a move).
     const parent = block(d, place.parentId);
     const parentPlace = placeOf(view(d), parent.id)!;
     if (parent.children![parent.children!.length - 1]!.id === target.id && wrapperTypes(d).includes(parent.type) && canHold(d, parentPlace.parentId, target.type)) {
@@ -1375,27 +1401,52 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   if (selected) d.selection = { kind: "blocks", blockIds: [...new Set(selected.flatMap((id) => replaced.get(id) ?? [id]))].filter((id) => blockOf(view(d), id)) };
 }
 
-function indentCommand(d: Draft): void {
-  const owner = itemOf(d, focusPoint(d).blockId);
-  if (!owner) return notApplicable("The caret is not in a list item.");
-  const { item, list } = owner;
-  const index = placeOf(view(d), item.id)!.index;
-  if (index === 0) return notApplicable("The first item of a list cannot be indented.");
+/**
+ * The list items Tab and Shift-Tab act on: the item the selection starts in, and every other item
+ * of the same list that the selection touches, in list order. Items nested inside them move with
+ * them; selected items in other lists or levels are left alone.
+ */
+function selectedItems(d: Draft): BlockId[] | null {
+  const first = itemOf(d, focusPoint(d).blockId);
+  if (!first) return null;
+  const ids = new Set<BlockId>([first.item.id]);
+  for (const textId of selectedTextBlocks(d)) {
+    const owner = itemOf(d, textId);
+    if (owner && owner.list.id === first.list.id) ids.add(owner.item.id);
+  }
+  return [...ids].sort((a, b) => placeOf(view(d), a)!.index - placeOf(view(d), b)!.index);
+}
+
+/** Nests an item under the item before it. False for the first item of a list. */
+function indentItem(d: Draft, itemId: BlockId): boolean {
+  const list = block(d, parentOf(d, itemId)!);
+  const index = placeOf(view(d), itemId)!.index;
+  if (index === 0) return false;
   const previous = list.children![index - 1]!;
   const lastChild = previous.children?.[previous.children.length - 1];
   if (lastChild && lastChild.type === list.type) {
-    step(d, { type: "move_block", blockId: item.id, parentId: lastChild.id, index: lastChild.children!.length });
-    return;
+    step(d, { type: "move_block", blockId: itemId, parentId: lastChild.id, index: lastChild.children!.length });
+    return true;
   }
   const nestedId = newBlockId(d);
   step(d, { type: "insert_block", parentId: previous.id, index: previous.children?.length ?? 0, block: { id: nestedId, type: list.type, children: [] } });
-  step(d, { type: "move_block", blockId: item.id, parentId: nestedId, index: 0 });
+  step(d, { type: "move_block", blockId: itemId, parentId: nestedId, index: 0 });
+  return true;
+}
+
+function indentCommand(d: Draft): void {
+  const items = selectedItems(d);
+  if (!items) return notApplicable("The caret is not in a list item.");
+  // In list order, so each item joins the sub-list the one before it just went into. Leading first items stay.
+  const moved = items.filter((id) => indentItem(d, id));
+  if (moved.length === 0) return notApplicable("The first item of a list cannot be indented.");
 }
 
 function outdentCommand(d: Draft): void {
-  const owner = itemOf(d, focusPoint(d).blockId);
-  if (!owner) return notApplicable("The caret is not in a list item.");
-  outdentItem(d, owner.item.id);
+  const items = selectedItems(d);
+  if (!items) return notApplicable("The caret is not in a list item.");
+  // In list order: an item's later siblings, selected or not, follow it out, and a numbered list goes on counting after each.
+  for (const id of items) outdentItem(d, id);
 }
 
 function insertHardBreakCommand(d: Draft): void {

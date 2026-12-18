@@ -325,6 +325,9 @@ describe("edits suggestion mode does not turn into suggestions", () => {
       ["<p>a|b</p>", "toggleList", { type: "bullet_list" }],
       ["<ul><li><p>a|b</p></li></ul>", "splitBlock"],
       ["<ul><li><p>a</p></li><li><p>|b</p></li></ul>", "indent"],
+      ["<ul><li><p>a[</p></li><li><p>b</p></li><li><p>c]</p></li></ul>", "indent"],
+      ["<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li></ul></li></ul>", "outdent"],
+      ["<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", "outdent"],
       ["<p>a[b</p><p>c</p><p>d]e</p>", "deleteSelection"],
       ["<p>a<b>b|</b></p>", "setBlockType", { type: "code_block" }],
     ];
