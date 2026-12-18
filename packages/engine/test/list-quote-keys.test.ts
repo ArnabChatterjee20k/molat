@@ -124,6 +124,7 @@ describe("lists and quotes: key behaviour", () => {
     ["the end of a nested item joins the next outer item", "<ul><li><p>a</p><ul><li><p>b|</p></li></ul></li><li><p>c</p></li></ul>", "<ul><li><p>a</p><ul><li><p>b|c</p></li></ul></li></ul>"],
     ["end of the first paragraph of an item joins the second", "<ul><li><p>a|</p><p>b</p></li></ul>", "<ul><li><p>a|b</p></li></ul>"],
     ["the sub-list stays between the joined item and the item after it", "<ul><li><p>a|</p></li><li><p>b</p><ul><li><p>c</p></li></ul></li><li><p>d</p></li></ul>", "<ul><li><p>a|b</p><ul><li><p>c</p></li></ul></li><li><p>d</p></li></ul>"],
+    ["a sub-list of the joined item's first sub-item takes the place of the emptied item", "<ul><li><p>a|</p><ul><li><p>b</p><ul><li><p>c</p></li></ul></li><li><p>d</p></li></ul></li></ul>", "<ul><li><p>a|b</p><ul><li><p>c</p></li><li><p>d</p></li></ul></li></ul>"],
     ["the end of the document does nothing", "<ul><li><p>a|</p></li></ul>", null],
     ["a paragraph before a list takes the first item's text", "<p>a|</p><ul><li><p>b</p></li><li><p>c</p></li></ul>", "<p>a|b</p><ul><li><p>c</p></li></ul>"],
 
@@ -171,6 +172,7 @@ describe("lists and quotes: key behaviour", () => {
 
   conform("Shift-Tab", [
     ["a selection over two top-level items moves both out", "<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li><li><p>d</p></li></ul>", "<ul><li><p>a</p></li></ul><p>b[</p><p>c]</p><ul><li><p>d</p></li></ul>"],
+    ["a selection over two numbered items: the numbers after them go on", "<ol><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li><li><p>d</p></li></ol>", "<ol><li><p>a</p></li></ol><p>b[</p><p>c]</p><ol start=2><li><p>d</p></li></ol>"],
     ["a selection over two nested items moves both up one level", "<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li><li><p>d</p></li></ul></li></ul>", "<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p><ul><li><p>d</p></li></ul></li></ul>"],
   ]);
 

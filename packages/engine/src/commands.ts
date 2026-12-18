@@ -1,5 +1,5 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousBlock, previousTextBlock, siblingsOf } from "./doc-index.ts";
+import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { HistoryStep } from "./history.ts";
@@ -490,11 +490,25 @@ function moveSubListsIntoTargetItem(d: Draft, emptiedParentId: BlockId | null, t
   if (!isItem(d, emptiedParentId) || !isItem(d, targetItemId)) return;
   const remaining = block(d, emptiedParentId).children!;
   if (remaining.length === 0 || !specOf(d, remaining[0]!.type)?.list) return;
-  // Only when the emptied item follows the joined item directly, so the sub-list stays where the text it followed went.
-  const before = previousBlock(view(d), emptiedParentId);
-  if (!before || !isWithin(view(d), before.id, targetItemId)) return;
-  let index = block(d, targetItemId).children!.length;
-  for (const child of remaining.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId: targetItemId, index: index++ });
+  const emptiedPlace = placeOf(view(d), emptiedParentId)!;
+  const targetPlace = placeOf(view(d), targetItemId)!;
+  if (emptiedPlace.parentId === targetPlace.parentId && emptiedPlace.index === targetPlace.index + 1) {
+    // The emptied item was the next one: its sub-list follows the joined text.
+    let index = block(d, targetItemId).children!.length;
+    for (const child of remaining.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId: targetItemId, index: index++ });
+    return;
+  }
+  // Otherwise the sub-list's items take the emptied item's place in its own list, so nothing after it passes them.
+  const listId = emptiedPlace.parentId!;
+  const itemType = d.state.schema.listItems.get(block(d, listId).type);
+  let at = emptiedPlace.index;
+  for (const subList of remaining.filter((found) => specOf(d, found.type)?.list)) {
+    for (const item of subList.children ?? []) {
+      step(d, { type: "move_block", blockId: item.id, parentId: listId, index: at++ });
+      if (itemType && item.type !== itemType) step(d, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
+    }
+    step(d, { type: "remove_block", blockId: subList.id });
+  }
 }
 
 /** The split suggestions made off each block: `from` -> the split blocks. */
@@ -1431,8 +1445,8 @@ function indentCommand(d: Draft): void {
 function outdentCommand(d: Draft): void {
   const items = selectedItems(d);
   if (!items) return notApplicable("The caret is not in a list item.");
-  // Last first, so an item's later siblings that are also selected have already left the list.
-  for (let i = items.length - 1; i >= 0; i--) outdentItem(d, items[i]!);
+  // In list order: an item's later siblings, selected or not, follow it out, and a numbered list goes on counting after each.
+  for (const id of items) outdentItem(d, id);
 }
 
 function insertHardBreakCommand(d: Draft): void {
