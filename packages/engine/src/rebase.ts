@@ -245,48 +245,70 @@ function mapPlace(pos: PlacePos, link: ChainLink): void {
   }
 }
 
-/** Where a moved block sits among its parent's children. */
+/** Where a moved block sits among its parent's children; `isGone` while it is out of the document. */
 interface MovedPlace {
   parentId: BlockId | null;
   index: number;
+  isGone: boolean;
+}
+
+/** The place of a block inside an inserted subtree, or null when it is not in it. */
+function placeInside(root: Block, rootPlace: BlockPlace, id: BlockId): BlockPlace | null {
+  const stack: { block: Block; place: BlockPlace }[] = [{ block: root, place: rootPlace }];
+  for (let next = stack.pop(); next; next = stack.pop()) {
+    const { block, place } = next;
+    if (block.id === id) return place;
+    block.children?.forEach((child, index) => stack.push({ block: child, place: { parentId: block.id, index } }));
+  }
+  return null;
 }
 
 /**
  * Maps the place a block moves to. The index counts the parent's children with the moved block
- * taken out, so the place never moves past the block itself: moves of the block leave it alone
- * (they only change where the block sits), and every other op's place is first counted without
- * the block. Mapped as a gap among all the children instead, a no-op move of the block (as undoing
- * a merge records) pushed the place past it, and the index ran off the end (#568).
+ * taken out, so the place never moves past the block itself: ops that move, remove or put back
+ * the block leave it alone (they only change where the block sits), and every other op's place
+ * is first counted without the block. Mapped as a gap among all the children instead, a no-op
+ * move of the block (as undoing a merge records) pushed the place past it, and the index ran off
+ * the end (#568).
  */
 function mapMoveTarget(pos: PlacePos, moved: MovedPlace, blockId: BlockId, link: ChainLink): void {
   if (--workLeft < 0) throw new WorkExhausted();
   const parentId = pos.parent ? pos.parent.id : null;
   const op = link.applied.op;
-  const without = (place: BlockPlace): BlockPlace => (place.parentId === moved.parentId && place.index > moved.index ? { parentId: place.parentId, index: place.index - 1 } : place);
+  const sitsIn = (place: BlockPlace) => !moved.isGone && place.parentId === moved.parentId;
+  const without = (place: BlockPlace): BlockPlace => (sitsIn(place) && place.index > moved.index ? { parentId: place.parentId, index: place.index - 1 } : place);
   const inserted = (place: BlockPlace) => {
-    if (place.parentId === moved.parentId && place.index <= moved.index) moved.index++;
+    if (sitsIn(place) && place.index <= moved.index) moved.index++;
   };
   const removed = (place: BlockPlace) => {
-    if (place.parentId === moved.parentId && place.index < moved.index) moved.index--;
+    if (sitsIn(place) && place.index < moved.index) moved.index--;
+  };
+  const putBack = (place: BlockPlace) => {
+    moved.parentId = place.parentId;
+    moved.index = place.index;
+    moved.isGone = false;
   };
   switch (op.type) {
-    case "insert_block":
+    case "insert_block": {
+      const place = placeInside(op.block, op, blockId);
+      if (place) return putBack(place);
       afterInsertion(pos, without(op), parentId, link);
       inserted(op);
       return;
+    }
     case "remove_block":
     case "merge_block":
+      if (link.applied.removedIds?.has(blockId) || op.blockId === blockId) {
+        moved.isGone = true;
+        return;
+      }
       if (op.removed) {
         afterRemoval(pos, without(op.removed), parentId, link);
         removed(op.removed);
       }
       return;
     case "move_block":
-      if (op.blockId === blockId) {
-        moved.parentId = op.parentId;
-        moved.index = op.index;
-        return;
-      }
+      if (op.blockId === blockId) return putBack(op);
       if (op.from) {
         afterRemoval(pos, without(op.from), parentId, link);
         removed(op.from);
@@ -295,6 +317,7 @@ function mapMoveTarget(pos: PlacePos, moved: MovedPlace, blockId: BlockId, link:
       inserted(op);
       return;
     case "split_block":
+      if (op.newBlockId === blockId && link.applied.insertedAt) return putBack(link.applied.insertedAt);
       if (link.applied.insertedAt) {
         afterInsertion(pos, without(link.applied.insertedAt), parentId, link, false);
         inserted(link.applied.insertedAt);
@@ -480,7 +503,7 @@ class Tracked {
 
   constructor(op: Operation) {
     this.op = op;
-    this.moved = op.type === "move_block" && op.from ? { parentId: op.from.parentId, index: op.from.index } : null;
+    this.moved = op.type === "move_block" && op.from ? { parentId: op.from.parentId, index: op.from.index, isGone: false } : null;
     switch (op.type) {
       case "insert_inline":
       case "split_block":

@@ -274,6 +274,7 @@ describe("history performance", () => {
           [-2142416010, 20],
           [-118475777, 16],
           [-1061194006, 15],
+          [0, 29], // a move's target mapped past its own block's merge and split (#568)
         ],
       },
     );
