@@ -252,6 +252,77 @@ describe("inside lists and tables", () => {
     expect(allTexts(result.doc)).toEqual(expect.arrayContaining(["c1", "c2", "a3", "b3"]));
   });
 
+  /** A cell that names its column, with spans when given. */
+  const placed = (id: string, text: string, columnId: string, spans: Readonly<Record<string, number>> = {}): Block => ({
+    id,
+    type: "table_cell",
+    attrs: { column: columnId, ...spans },
+    children: [para(`${id}-p`, text)],
+  });
+  const tableOf = (merged: Doc): Block => {
+    const found = merged.blocks.find((block) => block.id === "t");
+    if (found === undefined) throw new Error("expected the table");
+    return found;
+  };
+
+  test("a rowspan changed on one side and a row added inside the span on the other are a conflict, with both texts kept", () => {
+    const spanned = doc(table(column("c1"), column("c2"), row("r1", { ...cell("r1c1", "a1"), attrs: { rowspan: 2 } }, cell("r1c2", "b1")), row("r2", cell("r2c2", "b2"))));
+    const withRow = grid(["a1", "b1", "a2", "b2"]);
+    const rows = withRow.blocks[0]!.children!;
+    const inserted = doc(table(...rows.slice(0, 3), row("rx", cell("rxc1", "x1"), cell("rxc2", "x2")), rows[3]!));
+    for (const [ours, theirs] of [[spanned, inserted], [inserted, spanned]] as const) {
+      const result = merge(gridBase, ours, theirs);
+      expect(result.conflicts.map((conflict) => conflict.blockId)).toEqual(["t"]);
+      expect(allTexts(result.doc)).toEqual(expect.arrayContaining(["a1", "b1", "a2", "b2", "x1", "x2"]));
+    }
+  });
+
+  test("a colspan changed on one side and columns moved on the other are a conflict", () => {
+    const anchored = (columns: readonly string[], firstRow: Block): Doc =>
+      doc(table(...columns.map(column), firstRow, row("r2", placed("r2c1", "a2", "c1"), placed("r2c2", "b2", "c2"))));
+    const start = anchored(["c1", "c2"], row("r1", placed("r1c1", "a1", "c1"), placed("r1c2", "b1", "c2")));
+    const widened = anchored(["c1", "c2"], row("r1", placed("r1c1", "a1", "c1", { colspan: 2 })));
+    const moved = anchored(["c2", "c1"], row("r1", placed("r1c1", "a1", "c1"), placed("r1c2", "b1", "c2")));
+    for (const [ours, theirs] of [[widened, moved], [moved, widened]] as const) {
+      const result = merge(start, ours, theirs);
+      expect(result.conflicts.map((conflict) => conflict.blockId)).toEqual(["t"]);
+      expect(allTexts(result.doc)).toEqual(expect.arrayContaining(["a1", "b1", "a2", "b2"]));
+    }
+  });
+
+  test("a span changed on one side and another cell's text on the other merge cleanly", () => {
+    const spanned = doc(table(column("c1"), column("c2"), row("r1", { ...cell("r1c1", "a1"), attrs: { rowspan: 2 } }, cell("r1c2", "b1")), row("r2", cell("r2c2", "b2"))));
+    const edited = grid(["a1", "b1 theirs", "a2", "b2"]);
+    const result = merge(gridBase, spanned, edited);
+    expect(result.conflicts).toEqual([]);
+    expect(allTexts(result.doc)).toEqual(["a1", "b1 theirs", "b2"]);
+    expect(tableOf(result.doc).children![2]!.children![0]!.attrs).toEqual({ rowspan: 2 });
+  });
+
+  test("a merged table with a grid problem neither side had is a conflict", () => {
+    // Each side changes spans in different rows, so no rows or columns change and no block is changed on both sides,
+    // but together the two spans cover the same slot and leave the slot below it empty.
+    const three = (first: Block, second: Block, third: Block): Doc => doc(table(column("c1"), column("c2"), first, second, third));
+    const r0 = (rowspan?: number) => row("r0", placed("r0c1", "a0", "c1", rowspan === undefined ? {} : { rowspan }), placed("r0c2", "b0", "c2"));
+    const r1 = (rowspan?: number) => row("r1", placed("r1c1", "a1", "c1", rowspan === undefined ? {} : { rowspan }), placed("r1c2", "b1", "c2"));
+    const r2 = row("r2", placed("r2c1", "a2", "c1"), placed("r2c2", "b2", "c2"));
+    const start = three(r0(), r1(), r2);
+    const lower = three(r0(), r1(2), row("r2", placed("r2c2", "b2", "c2")));
+    const upper = three(r0(2), r1(), r2);
+    for (const [ours, theirs] of [[lower, upper], [upper, lower]] as const) {
+      const result = merge(start, ours, theirs);
+      expect(result.conflicts.map((conflict) => conflict.blockId)).toEqual(["t"]);
+      expect(allTexts(result.doc)).toEqual(expect.arrayContaining(["a0", "b0", "a1", "b1", "a2", "b2"]));
+    }
+  });
+
+  test("a grid problem a side already had doesn't stop a clean merge", () => {
+    const gapped = (a1: string, a2: string): Doc => doc(table(column("c1"), column("c2"), row("r1", placed("r1c1", a1, "c1"), placed("r1c2", "b1", "c2")), row("r2", placed("r2c1", a2, "c1"))));
+    const result = merge(gapped("a1", "a2"), gapped("a1 ours", "a2"), gapped("a1", "a2 theirs"));
+    expect(result.conflicts).toEqual([]);
+    expect(allTexts(result.doc)).toEqual(["a1 ours", "b1", "a2 theirs"]);
+  });
+
   test("a block moved out of a list on one side and changed in it on the other can't be merged", () => {
     const moved = doc(para("a", "alpha"), list(item("i1", "one"), item("i3", "three")), item("i2", "two"));
     const changed = doc(para("a", "alpha"), list(item("i1", "one ours"), item("i2", "two theirs"), item("i3", "three")));
@@ -325,6 +396,28 @@ describe("hostile documents", () => {
       return doc(block);
     };
     within(() => expect(merge(chain(["a", "b"]), chain(["a ours", "b"]), chain(["a", "b theirs"])).conflicts).toEqual([]));
+  });
+
+  test("many tables with huge spans, a different cell changed on each side", () => {
+    const count = 1000;
+    const huge = { rowspan: 1_000_000, colspan: 1_000_000 };
+    const make = (changed: "ours" | "theirs" | null): Doc =>
+      doc(
+        ...Array.from({ length: count }, (_, index): Block => ({
+          id: `t${index}`,
+          type: "table",
+          children: [0, 1].map((r): Block => ({
+            id: `t${index}r${r}`,
+            type: "table_row",
+            children: [0, 1].map((c): Block => {
+              const text = r === 0 && c === 0 && changed === "ours" ? "ours" : r === 1 && c === 1 && changed === "theirs" ? "theirs" : "same";
+              return { id: `t${index}r${r}c${c}`, type: "table_cell", attrs: huge, children: [para(`t${index}r${r}c${c}p`, text)] };
+            }),
+          })),
+        })),
+      );
+    // Every side already has the same overlaps, so the first tables merge; past the grid budget, the rest are conflicts.
+    within(() => expect(merge(make(null), make("ours"), make("theirs")).conflicts.length).toBeGreaterThan(0));
   });
 
   test("nesting past the depth limit", () => {

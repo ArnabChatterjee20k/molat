@@ -1,8 +1,11 @@
 // A three-way merge of documents at block granularity, by block id, inside containers too. Pure data in, data out: no file system, no git.
-import { MAX_BLOCK_DEPTH, type Block, type BlockId, type Doc } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, MAX_TABLE_COLUMNS, tableGrid, type Block, type BlockId, type Doc, type TableProblem } from "@molat/engine";
 
 /** The most blocks, nested ones included, a document may have to be merged. */
 export const maxMergeBlocks = 100_000;
+
+/** The most table grid slots one merge reads to check the tables it merged inside; past it, a merged table is a conflict. */
+export const maxMergeGridSlots = 3_000_000;
 
 /** What went wrong with one block that both sides touched. */
 export type BlockConflictKind =
@@ -110,21 +113,128 @@ function sameSequence(left: readonly string[], right: readonly string[]): boolea
  * so on down. Null when that can't be done cleanly, so the whole block is a conflict: a side isn't a container, both
  * sides changed the block's own fields (type, attrs) differently, both sides changed which children it has or their
  * order (one side may add, delete or move children; with both, a list or a table could come out wrong), or a child
- * is changed differently on both sides or changed on one and deleted on the other.
+ * is changed differently on both sides or changed on one and deleted on the other. A table is also a conflict when one
+ * side changed a cell's span and the other its rows or columns, or when the merged grid has a problem neither side had.
  */
-function mergeInside(base: Block, ours: Block, theirs: Block, numbering: BlockNumbering): Block | null {
+function mergeInside(base: Block, ours: Block, theirs: Block, merge: InsideMerge): Block | null {
   if (base.children === undefined || ours.children === undefined || theirs.children === undefined) return null;
-  const { shellNumber } = numbering;
+  const { shellNumber } = merge.numbering;
   let shell: Block;
   if (shellNumber(ours) === shellNumber(base)) shell = theirs;
   else if (shellNumber(theirs) === shellNumber(base) || shellNumber(theirs) === shellNumber(ours)) shell = ours;
   else return null;
-  const children = mergeChildren(base.children, ours.children, theirs.children, numbering);
-  return children === null ? null : { ...shell, children };
+  const isTable = base.type === "table";
+  if (isTable) {
+    // A changed span is a change to the whole table: it can't merge with rows or columns added, deleted or moved on the other side.
+    const [baseShape, oursShape, theirsShape] = [tableShapeOf(base), tableShapeOf(ours), tableShapeOf(theirs)];
+    const isOursSpanChanged = hasSpanChanged(baseShape, oursShape);
+    const isTheirsSpanChanged = hasSpanChanged(baseShape, theirsShape);
+    if ((isOursSpanChanged && hasRowsOrColumnsChanged(baseShape, theirsShape)) || (isTheirsSpanChanged && hasRowsOrColumnsChanged(baseShape, oursShape))) return null;
+  }
+  const children = mergeChildren(base.children, ours.children, theirs.children, merge);
+  if (children === null) return null;
+  const merged: Block = { ...shell, children };
+  return isTable && !hasOnlyKnownGridProblems(merged, [ours, theirs], merge) ? null : merged;
+}
+
+/** What a merge inside containers carries along: the content numbers, and how many grid slots it may still read. */
+interface InsideMerge {
+  readonly numbering: BlockNumbering;
+  gridSlotsLeft: number;
+}
+
+/** A cell's span: a whole number of at least 1, as the table grid reads it. */
+function spanOf(value: unknown): number {
+  return Number.isInteger(value) && (value as number) >= 1 ? (value as number) : 1;
+}
+
+/** The attr's own value, never one a plain object inherits. */
+function attrOf(block: Block, name: string): unknown {
+  return block.attrs !== undefined && Object.hasOwn(block.attrs, name) ? (block.attrs as Record<string, unknown>)[name] : undefined;
+}
+
+/** What a table's rows, columns and spans are: the ids of its rows and columns in order, and each cell's spans by id. */
+interface TableShape {
+  readonly rows: string;
+  readonly columns: string;
+  readonly spans: Map<BlockId, string>;
+}
+
+function tableShapeOf(table: Block): TableShape {
+  const rows: BlockId[] = [];
+  const columns: BlockId[] = [];
+  const spans = new Map<BlockId, string>();
+  for (const child of table.children ?? []) {
+    if (child.type === "table_column") columns.push(child.id);
+    if (child.type !== "table_row") continue;
+    rows.push(child.id);
+    for (const cell of child.children ?? []) spans.set(cell.id, `${spanOf(attrOf(cell, "rowspan"))}x${spanOf(attrOf(cell, "colspan"))}`);
+  }
+  return { rows: JSON.stringify(rows), columns: JSON.stringify(columns), spans };
+}
+
+/** Whether a cell the side kept spans differently than in the base, or a cell it added spans more than one slot. */
+function hasSpanChanged(base: TableShape, side: TableShape): boolean {
+  for (const [id, span] of side.spans) if (span !== (base.spans.get(id) ?? "1x1")) return true;
+  return false;
+}
+
+function hasRowsOrColumnsChanged(base: TableShape, side: TableShape): boolean {
+  return side.rows !== base.rows || side.columns !== base.columns;
+}
+
+/** About how many slots reading this table's grid visits: its rows times its width, plus what its cells span. */
+function gridSlotsOf(table: Block): number {
+  const rows = (table.children ?? []).filter((child) => child.type === "table_row");
+  const columns = (table.children ?? []).filter((child) => child.type === "table_column").length;
+  let widest = 0;
+  let spanned = 0;
+  for (const row of rows) {
+    let width = 0;
+    for (const cell of row.children ?? []) {
+      const colspan = Math.min(spanOf(attrOf(cell, "colspan")), MAX_TABLE_COLUMNS);
+      width += colspan;
+      spanned += colspan * Math.min(spanOf(attrOf(cell, "rowspan")), rows.length) + 1;
+    }
+    widest = Math.max(widest, width);
+  }
+  return rows.length * Math.min(Math.max(columns, widest), MAX_TABLE_COLUMNS) + spanned + 1;
+}
+
+/** The table's grid problems as text, or null when its grid can't be read within what the merge may still read. */
+function gridProblemsOf(table: Block, merge: InsideMerge): Set<string> | null {
+  merge.gridSlotsLeft -= gridSlotsOf(table);
+  if (merge.gridSlotsLeft < 0) return null;
+  const grid = tableGrid(table);
+  if (!grid.ok) return null;
+  const { rows } = grid.value;
+  // A gap is named by its row's id, not its index, so a row added above it on one side doesn't make it look new.
+  return new Set(
+    grid.value.problems.map((problem: TableProblem) =>
+      JSON.stringify(problem.kind === "gap" ? [problem.kind, rows[problem.row]?.id ?? null, problem.column] : [problem.kind, problem.cellId]),
+    ),
+  );
+}
+
+/**
+ * Whether every grid problem of the merged table (a cell over another, a slot no cell covers) was already in one of
+ * the sides. A merge must never make a table worse than either side made it; when that can't be checked, it is a conflict.
+ */
+function hasOnlyKnownGridProblems(merged: Block, sides: readonly Block[], merge: InsideMerge): boolean {
+  const problems = gridProblemsOf(merged, merge);
+  if (problems === null) return false;
+  if (problems.size === 0) return true;
+  const known = new Set<string>();
+  for (const side of sides) {
+    const sideProblems = gridProblemsOf(side, merge);
+    if (sideProblems === null) return false;
+    for (const problem of sideProblems) known.add(problem);
+  }
+  return [...problems].every((problem) => known.has(problem));
 }
 
 /** The children of a container merged by id, with no conflict left; null when that can't be done (see `mergeInside`). */
-function mergeChildren(base: readonly Block[], ours: readonly Block[], theirs: readonly Block[], numbering: BlockNumbering): Block[] | null {
+function mergeChildren(base: readonly Block[], ours: readonly Block[], theirs: readonly Block[], merge: InsideMerge): Block[] | null {
   const idsOf = (blocks: readonly Block[]): BlockId[] => blocks.map((block) => block.id);
   const baseIds = idsOf(base);
   const oursChanged = !sameSequence(idsOf(ours), baseIds);
@@ -136,7 +246,7 @@ function mergeChildren(base: readonly Block[], ours: readonly Block[], theirs: r
   const baseById = byId(base);
   const otherById = byId(other);
   const spineIds = new Set(idsOf(spine));
-  const { number } = numbering;
+  const { number } = merge.numbering;
   // A child the spine deleted must be unchanged on the other side, or its edit would be lost.
   for (const child of base) {
     if (spineIds.has(child.id)) continue;
@@ -152,7 +262,7 @@ function mergeChildren(base: readonly Block[], ours: readonly Block[], theirs: r
     else if (number(child) === number(inBase)) merged.push(inOther);
     else if (number(inOther) === number(inBase)) merged.push(child);
     else {
-      const inside = spine === ours ? mergeInside(inBase, child, inOther, numbering) : mergeInside(inBase, inOther, child, numbering);
+      const inside = spine === ours ? mergeInside(inBase, child, inOther, merge) : mergeInside(inBase, inOther, child, merge);
       if (inside === null) return null;
       merged.push(inside);
     }
@@ -184,6 +294,7 @@ export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc): BlockMerge | nu
   const [baseSide, oursSide, theirsSide] = sides;
   if (baseSide === null || oursSide === null || theirsSide === null) return null;
   const { number } = numbering;
+  const insideMerge: InsideMerge = { numbering, gridSlotsLeft: maxMergeGridSlots };
 
   const taken = new Set<BlockId>([...baseSide.ids, ...oursSide.ids, ...theirsSide.ids]);
   const nextCopyNumber = new Map<string, number>();
@@ -221,7 +332,7 @@ export function mergeByBlock(base: Doc, ours: Doc, theirs: Doc): BlockMerge | nu
       if (number(our) === number(inBase)) kept.set(id, their);
       else if (number(their) === number(inBase) || number(their) === number(our)) kept.set(id, our);
       else {
-        const inside = mergeInside(inBase, our, their, numbering);
+        const inside = mergeInside(inBase, our, their, insideMerge);
         if (inside !== null) kept.set(id, inside);
         else keepBoth(id, our, their);
       }

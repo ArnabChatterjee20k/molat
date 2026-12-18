@@ -26,7 +26,7 @@ export function readMarkdownFile(text: string, options: MarkdownFileReadOptions)
   const leading = leadingPartOf(text);
   const result = readMarkdown(text.slice(leading.length), options);
   if (!result.ok) {
-    const kind = result.error.code === "too_large" ? "too-large" : "invalid";
+    const kind = result.error.code === "too_large" || result.error.code === "too_deep" ? "too-large" : "invalid";
     throw new BackendError(kind, `the document file can't be read as Molat Markdown (${result.error.code})`);
   }
   return { doc: result.value, leading };
