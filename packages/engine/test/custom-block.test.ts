@@ -131,10 +131,15 @@ describe("defineBlock", () => {
       { name: "x".repeat(65), label: "How many?" },
       { name: "count", label: " " },
       { name: "count", label: "x".repeat(81) },
+      { name: "count", label: "How many?", isAddress: "yes" },
     ];
     bad.forEach((input, index) => {
       expect(codeOf(() => defineBlock({ ...counterInput, menu: { ...menu, input: input as never } })), `bad input #${index}`).toBe("invalid_block_definition");
     });
+    // An input marked as a web address keeps the mark; an unmarked one carries none.
+    const address = defineBlock({ ...counterInput, menu: { ...menu, input: { name: "href", label: "Paste a link", isAddress: true } } }).menu!;
+    expect(address.input).toEqual({ name: "href", label: "Paste a link", isAddress: true });
+    expect(entry.input).not.toHaveProperty("isAddress");
     // The input fills its argument, so args can't set it too.
     expect(codeOf(() => defineBlock({ ...counterInput, menu: { ...menu, args: { count: 1 } } }))).toBe("invalid_block_definition");
   });

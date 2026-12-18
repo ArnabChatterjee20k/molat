@@ -2,7 +2,7 @@
 export { CHART_EDIT_EVENT, MolatChart } from "./chart.ts";
 export { MolatChartPanel, specForType } from "./chart-panel.ts";
 export { MolatBubbleMenu } from "./bubble-menu.ts";
-export { DEFAULT_DOC_CHANGE_DELAY, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
+export { DEFAULT_DOC_CHANGE_DELAY, MAX_VALUE_LENGTH, REMEMBERED_REPORTS, MolatEditor, type MolatEditorEventMap } from "./editor.ts";
 export { MolatCommentPanel, MAX_LISTED_THREADS } from "./comment-panel.ts";
 export { MolatCommentPopover } from "./comment-popover.ts";
 export { EditorElement } from "./editor-element.ts";
