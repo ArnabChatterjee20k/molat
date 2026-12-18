@@ -1,6 +1,8 @@
-// Size of what a user downloads from the playground build (the built <molat-editor>, view, engine and formats), in
-// gzip, against budgets (#36). Sizes don't vary between runs, so the budgets sit about 30% above the 386 KiB total, 5.5 KiB CSS and
-// 213 KiB largest file measured on the first build: room for ordinary growth, not for a dependency that doubles it. Run after `npm run build -w @molat/playground`: node test-support/bench/bundle-size.ts
+// Size of the playground build in gzip, against budgets (#36): every JavaScript and CSS file of every playground page
+// (the editor, presentation, offline, embeds and the rest), not what one page downloads. Sizes don't vary between runs,
+// so the budgets sit about 25% above the 399 KiB of JavaScript and 216 KiB largest file measured on CI in December 2026
+// (CSS: 5.5 KiB, budget 12 KiB): room for ordinary growth, not for a dependency that doubles it.
+// Run after `npm run build -w @molat/playground`: node test-support/bench/bundle-size.ts
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
