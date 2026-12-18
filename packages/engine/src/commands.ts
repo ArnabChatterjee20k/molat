@@ -819,6 +819,14 @@ function editableTextNear(d: Draft, id: BlockId, side: "after" | "before"): Bloc
   return undefined;
 }
 
+/** The first (side "after") or last cell of a selected table row, which removeBlocks clears and keeps; null for any other block. */
+function clearedRowCell(d: Draft, id: BlockId, side: "after" | "before"): BlockId | null {
+  const row = block(d, id);
+  if (row.type !== "table_row") return null;
+  const cells = row.children!.filter((child) => isTableCellType(child.type));
+  return (side === "after" ? cells[0] : cells[cells.length - 1])?.id ?? null;
+}
+
 /**
  * Removes the selected blocks. Backspace leaves the caret at the start of the editable text after
  * them, where it was before the block was selected, as when Backspace removes an atom block; Delete
@@ -830,7 +838,8 @@ function removeSelectedBlocks(d: Draft, ids: readonly BlockId[], side: "after" |
   const after = ordered.length > 0 ? editableTextNear(d, ordered[ordered.length - 1]!, "after") : undefined;
   const before = ordered.length > 0 ? editableTextNear(d, ordered[0]!, "before") : undefined;
   // Blocks removed from inside a cell or caption leave the caret in it: it is never carried across the cell's edge.
-  const region = ordered.length > 0 ? regionOf(d, ordered[0]!) : null;
+  // Selected rows are cleared, not removed: the caret stays in the first cell of the first (Backspace) or the last cell of the last (Delete).
+  const region = ordered.length > 0 ? (regionOf(d, ordered[0]!) ?? clearedRowCell(d, side === "after" ? ordered[0]! : ordered[ordered.length - 1]!, side)) : null;
   removeBlocks(d, existing);
   const isAllowed = (text: Block | undefined): text is Block => !!text && !!blockOf(view(d), text.id) && (region === null || regionOf(d, text.id) === region);
   const startOf = (text: Block | undefined): Point | null => (isAllowed(text) ? { blockId: text.id, offset: 0 } : null);
