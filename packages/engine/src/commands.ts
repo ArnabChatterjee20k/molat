@@ -19,7 +19,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { directCommands, endRangeDeletion, insertedAround, isOwnSuggestion, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
+import { checkReviewedTextEdit, directCommands, endRangeDeletion, insertedAround, isOwnSuggestion, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -2101,13 +2101,14 @@ export function runCommand(state: EditorState, name: string, args: unknown, acto
   const body = Object.prototype.hasOwnProperty.call(bodies, name) ? bodies[name as keyof typeof bodies] : undefined;
   if (!body) return fail("unknown_command", `Unknown command "${name}".`, `Use one of: ${commandNames.join(", ")}.`, { command: name });
   const draft = startDraft(state, actor);
-  // Ops passed as `before` are the actor's own edits, so they are suggested even ahead of a command that stays direct.
-  if (suggesting) draft.suggest = suggesting;
+  const isDirect = directCommands.has(name);
+  if (suggesting && !isDirect) draft.suggest = suggesting;
   if (before !== undefined) {
-    const applied = applyBefore(draft, before);
+    // While suggesting, ops ahead of a review command stay direct like it, so they may only swap the suggested text it resolves.
+    const ids = suggesting && isDirect ? resolvedSuggestionIds(args) : null;
+    const applied = applyBefore(draft, before, ids ? (op) => checkReviewedTextEdit(draft, op, ids) : undefined);
     if (!applied.ok) return applied;
   }
-  if (directCommands.has(name)) delete draft.suggest;
   try {
     body(draft, (args ?? {}) as Record<string, unknown>);
   } catch (error) {
@@ -2117,13 +2118,27 @@ export function runCommand(state: EditorState, name: string, args: unknown, acto
   return finishDraft(draft, outsideHistory.has(name) ? { ...apply, transaction: { actor, addToHistory: false } } : apply);
 }
 
-/** Applies `RunOptions.before` to a command's draft, so the command starts from the doc after it. */
-export function applyBefore(draft: Draft, before: RunOptions["before"]): Result {
+/** The suggestion ids a review command's args name (`suggestion`, or `suggestions`); the command checks them itself. */
+function resolvedSuggestionIds(args: unknown): Set<string> {
+  const ids = new Set<string>();
+  if (typeof args !== "object" || args === null) return ids;
+  const { suggestion, suggestions } = args as { suggestion?: unknown; suggestions?: unknown };
+  if (typeof suggestion === "string") ids.add(suggestion);
+  if (Array.isArray(suggestions)) for (const id of suggestions) if (typeof id === "string") ids.add(id);
+  return ids;
+}
+
+/**
+ * Applies `RunOptions.before` to a command's draft, so the command starts from the doc after it.
+ * `check`, when given, must pass for each op before it is applied.
+ */
+export function applyBefore(draft: Draft, before: RunOptions["before"], check?: (op: Operation) => Result): Result {
   if (typeof before !== "object" || before === null || !Array.isArray(before.ops)) {
     return fail("invalid_arguments", "before is { ops, selectionAfter? }.", "Pass the ops to apply first as before.ops.");
   }
   for (let i = 0; i < before.ops.length; i++) {
-    const result = addEdit(draft, before.ops[i]!);
+    const checked = check ? check(before.ops[i]!) : ok();
+    const result = checked.ok ? addEdit(draft, before.ops[i]!) : checked;
     if (!result.ok) return { ok: false, error: { ...result.error, details: { ...result.error.details, beforeOpIndex: i } } };
   }
   if (before.selectionAfter !== undefined) {

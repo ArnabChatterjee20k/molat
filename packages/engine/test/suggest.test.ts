@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEditor, findBlockSuggestions, findSuggestions, validateDoc } from "../src/index.ts";
-import type { Actor, Doc, Editor, EditorChange, Inline, Mark, Selection } from "../src/index.ts";
+import type { Actor, Doc, Editor, EditorChange, Inline, Mark, Operation, Selection } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
 import { deletion, insertion, outline } from "./suggest-doc.ts";
@@ -515,18 +515,34 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     expect(render(editor.doc)).toBe("<p><b>ab</b>cd</p>");
   });
 
-  it("suggests the ops passed as before even when the command after them stays direct (#446)", () => {
+  it("lets the ops passed as before a review command only swap the suggested text it resolves (#446)", () => {
     const editor = suggesting("<p>a[bc]d</p>");
     expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["a{-1:bc}{+1:X}d"]);
     const id = findSuggestions(editor.doc)[0]!.id;
-    expectOk(editor.run("acceptSuggestion", { suggestion: id }, { before: { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "Z" }] }] } }));
-    expect(outline(editor.doc)).toEqual(["{+1:Z}aXd"]);
-    expect(findSuggestions(editor.doc).map((found) => found.id)).not.toContain(id);
-    const removal = suggesting("<p>a</p><p>b</p>");
-    // The before ops go first, so their refusal is what comes back.
-    const result = removal.run("rejectSuggestion", { suggestion: "s-none" }, { before: { ops: [{ type: "remove_block", blockId: "b2" }] } });
-    expect(codeOf(result)).toBe("suggestion_unsupported");
-    expect(outline(removal.doc)).toEqual(["a", "b"]);
+    const before = editor.doc;
+    // The review command stays direct, so these would be direct edits made in suggestion mode.
+    const refused: Operation[][] = [
+      [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "Z" }] }],
+      [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [t("Z", insertion("s-other", user))] }],
+      [{ type: "insert_inline", blockId: "b1", offset: 4, inlines: [t("Z", insertion(id, user), deletion("s-other", user))] }],
+      [{ type: "remove_inline", blockId: "b1", offset: 0, length: 1 }],
+      [{ type: "remove_inline", blockId: "b1", offset: 3, length: 2 }],
+      [{ type: "remove_block", blockId: "b1" }],
+    ];
+    for (const ops of refused) {
+      for (const command of ["acceptSuggestion", "rejectSuggestion"]) {
+        expect(codeOf(editor.run(command, { suggestion: id }, { before: { ops } })), `${command} after ${JSON.stringify(ops)}`).toBe("suggestion_unsupported");
+        expect(editor.doc).toBe(before);
+      }
+    }
+    // Another wording for the suggested text, then accept: what the suggestion card does.
+    const swap: Operation[] = [
+      { type: "remove_inline", blockId: "b1", offset: 3, length: 1 },
+      { type: "insert_inline", blockId: "b1", offset: 3, inlines: [t("Y", insertion(id, user))] },
+    ];
+    expectOk(editor.run("acceptSuggestion", { suggestion: id }, { before: { ops: swap } }));
+    expect(outline(editor.doc)).toEqual(["aYd"]);
   });
 
   it("puts a divider in the actor's own new empty list item inside that item: moving the item out of its list can't be suggested (#309, #653)", () => {

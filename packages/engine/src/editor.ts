@@ -175,7 +175,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
     const previous = state;
     const before = options?.before;
     if (name === "setSuggesting") return setSuggesting(args?.on);
-    // A command that stays direct still has its `before` ops suggested: runCommand applies them in the mode.
+    // A review command stays direct; runCommand still checks its `before` ops against the mode.
     const beforeMode = modeFor(actor);
     const mode = directCommands.has(name) ? undefined : beforeMode;
     const custom = customCommands.get(name);

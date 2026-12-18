@@ -45,6 +45,46 @@ export function createSuggestionMode(actor: Actor, run: SuggestionRun | null): S
   return { actor, run, removedCount: 0, rewrite: rewriteOperation };
 }
 
+/** Whether an inline (as given, unchecked) is inserted text of one of `ids`, with no review mark of any other suggestion. */
+function isInsertedBy(inline: unknown, ids: ReadonlySet<string>): boolean {
+  if (!isPlainObject(inline) || !Array.isArray(inline.marks)) return false;
+  const reviewIds = inline.marks.map((mark: unknown) => (isPlainObject(mark) && (mark.type === INSERTION_MARK || mark.type === DELETION_MARK) ? (isPlainObject(mark.attrs) ? mark.attrs.suggestion : undefined) : null));
+  const isInserted = inline.marks.some((mark: unknown) => isPlainObject(mark) && mark.type === INSERTION_MARK);
+  return isInserted && reviewIds.every((id: unknown) => id === null || (typeof id === "string" && ids.has(id)));
+}
+
+/**
+ * While suggesting, the ops run before accepting or rejecting suggestions (`ids`) stay direct, like
+ * the command, so they may only swap the suggested new text it resolves: remove text inserted by one
+ * of `ids`, or insert text marked as inserted by one of them (such as another wording, picked in the
+ * suggestion card). Anything else would be a direct edit made in suggestion mode.
+ */
+export function checkReviewedTextEdit(d: Draft, op: Operation, ids: ReadonlySet<string>): Result {
+  const value: unknown = op;
+  const refused = fail(
+    "suggestion_unsupported",
+    "In suggestion mode, the ops run before accepting or rejecting a suggestion may only change the suggested new text it resolves.",
+    "Apply other edits on their own, so they become suggestions, or turn suggestion mode off.",
+    { op: isPlainObject(value) && typeof value.type === "string" ? value.type.slice(0, 64) : null },
+  );
+  if (!isPlainObject(value)) return refused;
+  if (value.type === "insert_inline") return Array.isArray(value.inlines) && value.inlines.length > 0 && value.inlines.every((inline: unknown) => isInsertedBy(inline, ids)) ? ok() : refused;
+  if (value.type !== "remove_inline") return refused;
+  const content = typeof value.blockId === "string" ? blockOf(d.run.view, value.blockId)?.content : undefined;
+  const { offset, length } = value;
+  if (!content || typeof offset !== "number" || typeof length !== "number" || !Number.isInteger(offset) || !Number.isInteger(length) || length <= 0) return refused;
+  let pos = 0;
+  for (const inline of content) {
+    const start = pos;
+    pos += inlineLength(inline);
+    if (pos <= offset) continue;
+    if (start >= offset + length) break;
+    if (!isInsertedBy(inline, ids)) return refused;
+  }
+  // A range past the end is reported by the apply.
+  return ok();
+}
+
 /** The error for an edit that suggestion mode can't turn into a suggestion yet. */
 export function suggestionUnsupported(what: string) {
   return fail("suggestion_unsupported", `Suggestion mode can't suggest ${what} yet.`, "Turn suggestion mode off to edit the structure of the document (run setSuggesting with { on: false }), or edit text only.", { edit: what });
