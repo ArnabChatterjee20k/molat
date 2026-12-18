@@ -167,7 +167,30 @@ const documents = createGitHubStore({
 </tbody>
 </table>
 </div>
-<p class="note">Not here yet: a history panel and branch and pull request controls in <code>&lt;molat-editor&gt;</code>, and a store for the browser's own storage (<a href="https://github.com/ArnabChatterjee20k/molat/issues/476">#476</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
+<p class="note">Not here yet: branch and pull request controls in <code>&lt;molat-editor&gt;</code>, and a store for the browser's own storage (<a href="https://github.com/ArnabChatterjee20k/molat/issues/476">#476</a>). The package's <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/packages/backend-git/README.md">README</a> has every limit and error rule.</p>
+</section>
+
+<section id="history" class="prose">
+<h2>The history panel</h2>
+<p><code>&lt;molat-history-panel&gt;</code> (in <code>@molat/elements</code>) lists a document's saved versions, newest first, and restores one. It takes any store with <code>listHistory</code> and <code>restore</code>, so both Git stores work.</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">history.ts</span><button type="button" class="copy-button" data-copy-target="code-52" data-js-only hidden>Copy</button></div>
+<pre id="code-52">import &quot;@molat/elements&quot;;
+
+const panel = document.querySelector(&quot;molat-history-panel&quot;)!;
+panel.history = documents;      <span class="c">// createGitDocumentStore(...) or createGitHubStore(...)</span>
+panel.documentId = id;
+panel.version = version;        <span class="c">// the version the editor has loaded; keep it current after each save</span>
+panel.addEventListener(&quot;molat-history-restore&quot;, async (event) =&gt; {
+  const loaded = await documents.load(event.detail.documentId);
+  editorDoc = loaded!.doc;      <span class="c">// continue from the restored document</span>
+  version = loaded!.version;
+});</pre>
+</div>
+<ul>
+<li>Restore asks first, then saves the old version as a new one on top of <code>version</code>, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.</li>
+<li>Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.</li>
+</ul>
 </section>
 
 <nav class="pager" aria-label="Previous and next">
@@ -183,6 +206,7 @@ const documents = createGitHubStore({
 <a href="#outside-edits">Edits made outside the editor</a>
 <a href="#github">A GitHub repository, without a clone</a>
 <a href="#errors">Errors and rate limits</a>
+<a href="#history">The history panel</a>
 </nav>
 </aside>
 </div>
