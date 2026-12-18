@@ -12,6 +12,27 @@ async function openLarge(page: import("@playwright/test").Page, inputMode: strin
   await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0, undefined, { timeout: 60_000 });
 }
 
+/** Presses Mod+A and times it from keydown: to the end of the key's handlers, and to the frame after the next one. */
+async function timeSelectAll(page: import("@playwright/test").Page): Promise<{ handlerMs: number; paintedMs: number }> {
+  await page.evaluate(() => {
+    const times = ((window as unknown as { keyTimes: { start: number; handled: number } }).keyTimes = { start: 0, handled: 0 });
+    document.addEventListener("keydown", () => (times.start = performance.now()), { capture: true, once: true });
+    document.addEventListener("keydown", () => (times.handled = performance.now()), { once: true });
+  });
+  await page.keyboard.press("ControlOrMeta+a");
+  return page.evaluate(
+    () =>
+      new Promise<{ handlerMs: number; paintedMs: number }>((resolve) =>
+        requestAnimationFrame(() =>
+          requestAnimationFrame(() => {
+            const times = (window as unknown as { keyTimes: { start: number; handled: number } }).keyTimes;
+            resolve({ handlerMs: Math.round(times.handled - times.start), paintedMs: Math.round(performance.now() - times.start) });
+          }),
+        ),
+      ),
+  );
+}
+
 test.describe("a large document", () => {
   test.setTimeout(120_000);
 
@@ -37,15 +58,19 @@ test.describe("a large document", () => {
       window.bench.view.focus();
       return document.querySelectorAll("#editor [data-molat-deferred]").length;
     });
-    let startedAt = Date.now();
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
-    const selectAllMs = Date.now() - startedAt;
-    startedAt = Date.now();
+    const selectAll = await timeSelectAll(page);
+    const startedAt = Date.now();
     await page.keyboard.press("ControlOrMeta+c");
     const copied = await page.evaluate(() => navigator.clipboard.readText());
     const copyMs = Date.now() - startedAt;
-    console.log(`${COPIED_BLOCKS} blocks (${inputMode}), ${placeholdersAtSelectAll} placeholders left: select-all and its frame ${selectAllMs} ms, copy and clipboard read ${copyMs} ms`);
+    // For comparison, the browser's own select-all on the same blocks, all drawn now.
+    await page.keyboard.press("ArrowLeft");
+    const nativeSelectAll = await timeSelectAll(page);
+    console.log(
+      `${COPIED_BLOCKS} blocks (${inputMode}), ${placeholdersAtSelectAll} placeholders left: select-all ${selectAll.handlerMs} ms in the key handler, ` +
+        `${selectAll.paintedMs} ms to the frame after; copy and clipboard read ${copyMs} ms; ` +
+        `the browser's select-all once all drawn ${nativeSelectAll.handlerMs} ms in the key handler, ${nativeSelectAll.paintedMs} ms to the frame after`,
+    );
     const expected = await page.evaluate(() => window.bench.editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")));
     expect(expected).toHaveLength(COPIED_BLOCKS);
     const copiedLines = copied.split(/\n+/).filter((line) => line !== "");
