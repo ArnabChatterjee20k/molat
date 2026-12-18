@@ -4,6 +4,7 @@ import type { Actor, Doc, Editor, EditorChange, Inline, Mark, Selection } from "
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
 import { deletion, insertion, outline } from "./suggest-doc.ts";
+import { anchoredTable, docWith } from "./table-doc.ts";
 
 const user: Actor = { kind: "user", id: "u1" };
 const agent: Actor = { kind: "agent", id: "writer", model: "m1", runId: "run-7" };
@@ -319,6 +320,55 @@ describe("replacing a selection", () => {
   });
 });
 
+describe("deleting a range across blocks (#446)", () => {
+  const range = (fromBlock: string, from: number, toBlock: string, to: number): Selection => ({ kind: "text", anchor: { blockId: fromBlock, offset: from }, head: { blockId: toBlock, offset: to } });
+
+  it("joining two blocks: the struck text, the join and the replacement typed over it are one suggestion, typed after the struck text", () => {
+    const editor = suggesting("<p>a[b</p><p>c]d</p>");
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["a{-1:b}{+1:X}", "{-1:c}d"]);
+    const ids = findSuggestions(editor.doc).map((found) => found.id);
+    expect(ids).toHaveLength(1);
+    expect(findBlockSuggestions(editor.doc).map((found) => [found.kind, found.suggestion])).toEqual([["join", ids[0]]]);
+    expect(editor.selection).toEqual(caretAt("b1", 3));
+  });
+
+  it("across a block the schema doesn't know: one deletion id, and the caret after the struck text in the first block", () => {
+    const doc: Doc = {
+      blocks: [
+        { id: "b1", type: "paragraph", content: [t("ab")] },
+        { id: "u", type: "callout_v9", children: [{ id: "up", type: "paragraph", content: [t("in")] }] },
+        { id: "b2", type: "paragraph", content: [t("cd")] },
+      ],
+    };
+    const deleted = editorOn(doc, range("b1", 1, "b2", 1));
+    expectOk(deleted.run("deleteSelection"));
+    expect(outline(deleted.doc)).toEqual(["a{-1:b}", "in", "{-1:c}d"]);
+    expect(deleted.selection).toEqual(caretAt("b1", 2));
+    // Typed over the range, the replacement is part of the same suggestion.
+    const editor = editorOn(doc, range("b1", 1, "b2", 1));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["a{-1:b}{+1:X}", "in", "{-1:c}d"]);
+    const id = findSuggestions(editor.doc)[0]!.id;
+    expect(findSuggestions(editor.doc)).toHaveLength(1);
+    const rejected = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(rejected.run("rejectSuggestion", { suggestion: id }));
+    expect(rejected.doc).toEqual(createEditor({ doc }).doc);
+  });
+
+  it("across table cells: one deletion id for every cell, and a replacement after the struck text", () => {
+    const doc = docWith(anchoredTable([["ab", "cd", "ef"]]));
+    const editor = editorOn(doc, range("pab", 1, "pef", 1));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["above", "a{-1:b}{+1:X}", "{-1:cd}", "{-1:e}f", "below"]);
+    expect(findSuggestions(editor.doc)).toHaveLength(1);
+    expect(editor.selection).toEqual(caretAt("pab", 3));
+    const accepted = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(accepted.run("acceptSuggestion", { suggestion: findSuggestions(editor.doc)[0]!.id }));
+    expect(outline(accepted.doc)).toEqual(["above", "aX", "", "f", "below"]);
+  });
+});
+
 describe("edits suggestion mode does not turn into suggestions", () => {
   it("refuses structure edits it can't suggest yet with suggestion_unsupported and changes nothing", () => {
     const attempts: [string, string, Record<string, unknown>?][] = [
@@ -444,6 +494,55 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     expect(findSuggestions(editor.doc)).toEqual([]);
   });
 
+  it("refuses a raw add_mark or remove_mark of a review mark; other marks stay direct and the review commands still work (#561)", () => {
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [t("ab"), t("cd", deletion("s9", agent))] }] };
+    const editor = editorOn(doc, caretAt("b1", 0));
+    const before = editor.doc;
+    const refused = [
+      { type: "add_mark", blockId: "b1", from: 0, to: 2, mark: insertion("s1", agent) },
+      { type: "add_mark", blockId: "b1", from: 0, to: 2, mark: deletion("s1", user) },
+      { type: "remove_mark", blockId: "b1", from: 2, to: 4, markType: "deletion" },
+      { type: "remove_mark", blockId: "b1", from: 0, to: 4, markType: "insertion", attrs: { suggestion: "s9" } },
+    ] as const;
+    for (const op of refused) {
+      const result = editor.apply({ ops: [op], actor: user });
+      expect(codeOf(result), `${op.type} ${"mark" in op ? op.mark.type : op.markType}`).toBe("suggestion_unsupported");
+      expect(editor.doc).toBe(before);
+    }
+    expectOk(editor.apply({ ops: [{ type: "add_mark", blockId: "b1", from: 0, to: 2, mark: { type: "bold" } }], actor: user }));
+    expectOk(editor.run("rejectSuggestion", { suggestion: "s9" }));
+    expect(outline(editor.doc)).toEqual(["abcd"]);
+    expect(render(editor.doc)).toBe("<p><b>ab</b>cd</p>");
+  });
+
+  it("suggests the ops passed as before even when the command after them stays direct (#446)", () => {
+    const editor = suggesting("<p>a[bc]d</p>");
+    expectOk(editor.run("insertText", { text: "X" }));
+    const id = findSuggestions(editor.doc)[0]!.id;
+    expectOk(editor.run("acceptSuggestion", { suggestion: id }, { before: { ops: [{ type: "insert_inline", blockId: "b1", offset: 0, inlines: [{ text: "Z" }] }] } }));
+    expect(outline(editor.doc)).toEqual(["{+1:Z}aXd"]);
+    expect(findSuggestions(editor.doc).map((found) => found.id)).not.toContain(id);
+    const removal = suggesting("<p>a</p><p>b</p>");
+    // The before ops go first, so their refusal is what comes back.
+    const result = removal.run("rejectSuggestion", { suggestion: "s-none" }, { before: { ops: [{ type: "remove_block", blockId: "b2" }] } });
+    expect(codeOf(result)).toBe("suggestion_unsupported");
+    expect(outline(removal.doc)).toEqual(["a", "b"]);
+  });
+
+  it("puts a divider in the actor's own new empty list item inside that item: moving the item out of its list can't be suggested (#309, #653)", () => {
+    const item = (id: string, content: Inline[]) => ({ id, type: "list_item", children: [{ id: `p${id}`, type: "paragraph", content }] });
+    const doc: Doc = { blocks: [{ id: "l", type: "bullet_list", children: [item("i1", [t("a")]), item("i3", [t("c")])] }] };
+    const editor = editorOn(doc, caretAt("pi1", 1));
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: "l", index: 1, block: item("i2", []) }], actor: user, selectionAfter: caretAt("pi2", 0) }));
+    expectOk(editor.run("insertAtom", { type: "horizontal_rule" }));
+    expect(editor.doc.blocks).toHaveLength(1);
+    const items = editor.doc.blocks[0]!.children!;
+    expect(items.map((found) => found.id)).toEqual(["i1", "i2", "i3"]);
+    expect(items[1]!.children!.map((found) => found.type)).toEqual(["horizontal_rule", "paragraph"]);
+    expect(findBlockSuggestions(editor.doc).map((found) => [found.kind, found.blockId])).toEqual([["insert", "i2"]]);
+    expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+  });
+
   it("is valid against the schema after every kind of edit", () => {
     const editor = suggesting("<p>a[bc]d|</p>");
     const steps: [string, Record<string, unknown>?][] = [["insertText", { text: "X" }], ["deleteBackward"], ["deleteBackward"], ["insertAtom", { type: "mention", attrs: { id: "m" } }]];
@@ -455,6 +554,36 @@ describe("edits suggestion mode does not turn into suggestions", () => {
 });
 
 describe("worst-case input", () => {
+  // 999 stretches: plain text, then struck text, in turn. Each plain one is its own deletion edit.
+  const stretches = (): Inline[] => Array.from({ length: 999 }, (_, i) => (i % 2 === 0 ? t("a") : t("b", deletion(`s${i}`, agent))));
+  const wholeStretches: Selection = { kind: "text", anchor: { blockId: "b1", offset: 0 }, head: { blockId: "b1", offset: 999 } };
+
+  it("suggests removing 999 separate stretches, just under the cap, within the time budget (#446)", () => {
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: stretches() }] };
+    const remove = () => {
+      const editor = editorOn(doc, wholeStretches);
+      return { editor, result: editor.run("deleteSelection") };
+    };
+    remove(); // warm-up
+    const { ms, value } = timeFastest(remove);
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expectOk(value.result);
+    // The 499 struck stretches keep their own suggestions; the 500 plain ones are one new deletion.
+    expect(findSuggestions(value.editor.doc)).toHaveLength(500);
+  });
+
+  it("refuses the same stretches in a block with 100,000 other inlines quickly, with its own error (#446)", () => {
+    const others = Array.from({ length: 100_000 }, (_, i) => t("x", { type: i % 2 === 0 ? "bold" : "italic" }));
+    const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [...stretches(), ...others] }] };
+    const editor = editorOn(doc, wholeStretches);
+    const before = editor.doc;
+    editor.run("deleteSelection"); // warm-up
+    const { ms, value: result } = timeFastest(() => editor.run("deleteSelection"));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    expect(codeOf(result)).toBe("suggestion_unsupported");
+    expect(editor.doc).toBe(before);
+  });
+
   it("refuses a range of thousands of separate suggestions quickly, with its own error", () => {
     const content = Array.from({ length: 6000 }, (_, i) => t("ab"[i % 2]!, ...(i % 2 === 0 ? [deletion(`s${i}`, agent)] : [])));
     const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content }] };

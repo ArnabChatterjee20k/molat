@@ -416,6 +416,19 @@ describe("typing over selected blocks", () => {
     expect(editor.selection).toEqual({ kind: "text", anchor: { blockId: "last", offset: 0 }, head: { blockId: "last", offset: 0 } });
   });
 
+  it("a table over a selected divider after a list takes its place, with the caret in its first cell; one undo restores it (#653)", () => {
+    const editor = editorOf(afterList, blocksSelected("rule"));
+    must(editor.run("insertTable", { rows: 1, columns: 2, headerRow: false }));
+    expect(editor.doc.blocks.map((b) => b.type)).toEqual(["bullet_list", "table", "paragraph"]);
+    expect(editor.doc.blocks[0]).toEqual(list);
+    expect(editor.doc.blocks[2]).toEqual(p("last", "Last"));
+    const row = editor.doc.blocks[1]!.children!.find((child) => child.type === "table_row")!;
+    const firstCellText = row.children![0]!.children![0]!.id;
+    expect(editor.selection).toEqual({ kind: "text", anchor: { blockId: firstCellText, offset: 0 }, head: { blockId: firstCellText, offset: 0 } });
+    must(editor.run("undo"));
+    expect(editor.doc.blocks).toEqual(afterList);
+  });
+
   it("Enter over a selected list item makes two items where it was", () => {
     const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [p(`${id}p`, text)] });
     const editor = editorOf([{ id: "l", type: "bullet_list", children: [item("a", "one"), item("b", "two")] }, p("after", "after")], blocksSelected("b"));

@@ -19,7 +19,7 @@ import type { RunOptions } from "./editor-state.ts";
 import { caret, checkSelectionIn, orderedRange, pointsEqual, wholeDocSelection } from "./selection.ts";
 import { Abort, abort, badArgs, block, notApplicable, step, view } from "./command-draft.ts";
 import { insertContentAt, readSlice } from "./insert-content.ts";
-import { directCommands, insertedAround, isOwnSuggestion, skipDeletedText, suggestionUnsupported } from "./suggest.ts";
+import { directCommands, endRangeDeletion, insertedAround, isOwnSuggestion, skipDeletedText, startRangeDeletion, suggestionUnsupported } from "./suggest.ts";
 import { insertTableCommand, tableCommands } from "./table-commands.ts";
 import { isTableCellType, isTableStructureType } from "./table.ts";
 import { addEdit, addOperation, finishDraft, newBlockId, startDraft } from "./state.ts";
@@ -509,7 +509,8 @@ function placeSubListsOfEmptiedItem(d: Draft, itemId: BlockId, targetId: BlockId
   if (subLists.length === 0) return;
   const place = placeOf(view(d), itemId)!;
   const listId = place.parentId!;
-  const previous = place.index > 0 ? block(d, listId).children![place.index - 1]! : undefined;
+  // The first item of a list has the last item of the list just before it as the item before.
+  const previous = place.index > 0 ? block(d, listId).children![place.index - 1]! : lastItemOfListBefore(d, listId);
   if (previous && isWithin(view(d), targetId, previous.id)) {
     const holding = childUnder(d, targetId, previous.id);
     if (specOf(d, block(d, holding).type)?.list) {
@@ -526,6 +527,15 @@ function placeSubListsOfEmptiedItem(d: Draft, itemId: BlockId, targetId: BlockId
     moveSubListItems(d, subLists, listId, place.index);
   }
   removeEmptyAncestors(d, itemId);
+}
+
+/** The last item of the list right before `listId` among its siblings, if that block is a list. */
+function lastItemOfListBefore(d: Draft, listId: BlockId): Block | undefined {
+  const place = placeOf(view(d), listId)!;
+  if (place.index === 0) return undefined;
+  const before = siblingsOf(view(d), place.parentId)[place.index - 1]!;
+  const items = specOf(d, before.type)?.list ? before.children ?? [] : [];
+  return items[items.length - 1];
 }
 
 /** Moves the items of `subLists` into `listId` from `index`, as that list's item type, and removes the emptied sub-lists. */
@@ -777,6 +787,8 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
     setCaret(d, d.suggest && hasRange ? { blockId: from.blockId, offset: to.offset - d.suggest.removedCount } : from);
     return;
   }
+  // While suggesting, the whole range is one suggestion: one deletion id, its join, and the text typed in its place.
+  const deletion = d.suggest ? startRangeDeletion(d.suggest) : undefined;
   if (to.offset > 0) removeInlineKeepingUnknownAtoms(d, to.blockId, 0, to.offset);
   const fromLength = lengthOf(d, from.blockId);
   if (fromLength > from.offset) removeInlineKeepingUnknownAtoms(d, from.blockId, from.offset, fromLength - from.offset);
@@ -825,6 +837,15 @@ function deleteRange(d: Draft, from: Point, to: Point, isExplicit = true): void 
     const seam = joinText(d, to.blockId, from.blockId);
     // The block the range started in was the actor's own suggested empty line, taken back.
     if (seam.blockId !== from.blockId) caretAt = seam;
+  }
+  if (d.suggest && deletion !== undefined) {
+    endRangeDeletion(d.suggest);
+    if (caretAt === from) {
+      // A suggested deletion leaves the text in place: the caret goes after what was struck in the
+      // first block, where a replacement typed next joins the same suggestion.
+      caretAt = { blockId: from.blockId, offset: lengthOf(d, from.blockId) };
+      d.suggest.run = { suggestion: deletion, blockId: from.blockId, offset: caretAt.offset, isInsertion: false };
+    }
   }
   setCaret(d, caretAt);
 }
@@ -2080,11 +2101,13 @@ export function runCommand(state: EditorState, name: string, args: unknown, acto
   const body = Object.prototype.hasOwnProperty.call(bodies, name) ? bodies[name as keyof typeof bodies] : undefined;
   if (!body) return fail("unknown_command", `Unknown command "${name}".`, `Use one of: ${commandNames.join(", ")}.`, { command: name });
   const draft = startDraft(state, actor);
-  if (suggesting && !directCommands.has(name)) draft.suggest = suggesting;
+  // Ops passed as `before` are the actor's own edits, so they are suggested even ahead of a command that stays direct.
+  if (suggesting) draft.suggest = suggesting;
   if (before !== undefined) {
     const applied = applyBefore(draft, before);
     if (!applied.ok) return applied;
   }
+  if (directCommands.has(name)) delete draft.suggest;
   try {
     body(draft, (args ?? {}) as Record<string, unknown>);
   } catch (error) {
