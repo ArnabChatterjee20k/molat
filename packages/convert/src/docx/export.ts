@@ -280,7 +280,10 @@ function endsInTable(xml: string): boolean {
  */
 const maxNesting = MAX_BLOCK_DEPTH;
 
-/** Blocks whose children are fixed parts of their parent (rows, cells, items): kept even past maxNesting, so tables and lists stay whole. */
+/**
+ * Blocks that are fixed parts of their parent (rows, cells, items): kept up to two levels past maxNesting, so a table
+ * or list at the limit stays whole. Deeper ones (only a malformed document nests them in each other) are flattened too.
+ */
 const structuralTypes = new Set(["table_row", "table_cell", "table_header", "list_item", "task_item"]);
 
 /**
@@ -298,11 +301,11 @@ function withNestingCapped(blocks: readonly Block[]): readonly Block[] {
   return isTooDeep ? cappedBlocks(blocks, 1) : blocks;
 }
 
-/** Recurses at most maxNesting levels, plus the structural levels kept below it. */
+/** Recurses at most maxNesting levels, plus the two structural levels kept below it. */
 function cappedBlocks(blocks: readonly Block[], depth: number): Block[] {
   return blocks.flatMap((block): Block[] => {
     if (!block.children) return [block];
-    if (depth < maxNesting || structuralTypes.has(block.type)) return [{ ...block, children: cappedBlocks(block.children, depth + 1) }];
+    if (depth < maxNesting || (structuralTypes.has(block.type) && depth < maxNesting + 2)) return [{ ...block, children: cappedBlocks(block.children, depth + 1) }];
     return blocksWithoutChildren(block.children);
   });
 }

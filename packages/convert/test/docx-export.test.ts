@@ -193,7 +193,8 @@ describe("DOCX export", () => {
       for (let level = 0; level < levels; level++) block = { id: `${type}${level}`, type, children: [block] };
       return block;
     };
-    for (const type of ["blockquote", "unknown_box", "bullet_list"]) {
+    // list_item in list_item is malformed, but must not recurse without bound either.
+    for (const type of ["blockquote", "unknown_box", "bullet_list", "list_item"]) {
       const input = doc(nested(type, 20_000), p(text("after")));
       const run = () => exportDocx(input);
       await run();
