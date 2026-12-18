@@ -164,7 +164,16 @@ describe("linear undo and redo (property)", () => {
         }
         for (let guard = 0; guard < 100 && historyOf(state.history, user).undo.length > 0; guard++) both("undo");
       }),
-      { numRuns: propertyRuns() },
+      {
+        numRuns: propertyRuns(),
+        // Counterexamples found by the property, kept as fixed cases: text put back at a merge's
+        // join point, where undoing the merge splits (#594).
+        examples: [
+          [814952453, 23],
+          [1379245753, 25],
+          [1277841658, 10], // a later insert where the split lands, after the step undid an earlier merge there (#610)
+        ],
+      },
     );
     console.log(`linear undo/redo: ${JSON.stringify(seen)}`);
     // The linear path ran often enough for the comparison to mean something.

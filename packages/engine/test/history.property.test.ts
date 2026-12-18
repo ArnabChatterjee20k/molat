@@ -215,6 +215,14 @@ describe("undo per actor (property)", () => {
     [1618573278, 19],
     [-1876227501, 11], // the user's redo of deleting a letter the agent has since undone: target_gone
     [605236693, 19], // invalid_operation: the agent's undo moved its split-off block past the end (#568)
+    [-1697904467, 15], // user text left behind: text restored at a merge's join point went after text merged in (#594)
+    [333353557, 53], // user text left behind: text removed after a split took it out of the block merged into counted as before the join point (#594)
+    [-1682063123, 42], // undo_conflict: text removed from a block that was split before the merge counted as before the join point (#594)
+    [1583786309, 38], // user text left behind: text put back at a join point an undone later merge had cleared (#594)
+    [-637314756, 66], // user text left behind: text from a merged block went before text put back from the block it joined, after a split moved both (#594)
+    [-1282794740, 62], // undo_conflict: text put back where a later merge joined at the same point stayed before an undone merge's split (#610)
+    [-1122019253, 60], // undo_conflict: the same, with the later merge undoing an agent's split (#610)
+    [-901118030, 26], // user text left behind: the same, after an agent's split moved both merges' text to another block (#610)
   ])("seed %i, %i steps, the agent undoes and redoes after the user edited around its text (#512)", (seed, steps) => checkUndoPerActor(seed, steps));
 });
 
