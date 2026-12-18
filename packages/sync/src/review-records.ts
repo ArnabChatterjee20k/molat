@@ -189,8 +189,11 @@ interface IdRange {
 /**
  * The attributes of one client's `ranges` (sorted by `from`, not overlapping) under its `spans`
  * (sorted by `from`): for each review mark key, the value of the latest record covering the
- * character. One pass over both: each span enters and leaves two heaps once, and a piece's
- * attributes are built only when a key's value changes. Undefined for a range no span covers.
+ * character. One pass over both: each span enters and leaves two heaps once. A piece's attributes
+ * are built again only when they would differ from the last ones built, across ranges too: text
+ * typed one character at a time is one range and one record per character, all with the same
+ * marks, and they share one attributes object, so the budget goes on distinct marks, not on
+ * characters. Undefined for a range no span covers.
  */
 function sweep(spans: readonly Span[], ranges: readonly IdRange[], budget: { work: number }): (Piece[] | undefined)[] {
   const result: (Piece[] | undefined)[] = new Array(ranges.length);
@@ -200,7 +203,12 @@ function sweep(spans: readonly Span[], ranges: readonly IdRange[], budget: { wor
   const winners = new Map<string, string>();
   const shown = new Map<string, unknown>();
   const touched = new Set<string>();
-  let version = 0;
+  // The attributes built last, from `builtFormatting` and the winners then (`builtWinners`), and
+  // the keys whose winner differs from then: while none does, those attributes are the ones.
+  let built: Attributes | null = null;
+  let builtFormatting: Attributes | null = null;
+  let builtWinners = new Map<string, string>();
+  const differs = new Set<string>();
   let next = 0;
   const enter = (span: Span): void => {
     ending.push(span);
@@ -223,7 +231,8 @@ function sweep(spans: readonly Span[], ranges: readonly IdRange[], budget: { wor
       const top = heap.peek();
       const now = top === undefined ? undefined : canonicalOf(top);
       if (winners.get(key) === now) continue;
-      version++;
+      if (builtWinners.get(key) === now) differs.delete(key);
+      else differs.add(key);
       if (top === undefined) {
         winners.delete(key);
         shown.delete(key);
@@ -236,6 +245,7 @@ function sweep(spans: readonly Span[], ranges: readonly IdRange[], budget: { wor
   };
   const attributesOf = (formatting: Attributes): Attributes => {
     if (shown.size === 0) return formatting;
+    if (built !== null && builtFormatting === formatting && differs.size === 0) return built;
     budget.work -= shown.size + 1;
     const attributes: Record<string, unknown> = { ...formatting };
     // Keys are review mark keys (see readRecord), never a name objects inherit.
@@ -243,6 +253,10 @@ function sweep(spans: readonly Span[], ranges: readonly IdRange[], budget: { wor
       if (value === null) delete attributes[key];
       else attributes[key] = value;
     }
+    built = attributes;
+    builtFormatting = formatting;
+    builtWinners = new Map(winners);
+    differs.clear();
     return attributes;
   };
   for (let r = 0; r < ranges.length && budget.work > 0; r++) {
@@ -251,18 +265,13 @@ function sweep(spans: readonly Span[], ranges: readonly IdRange[], budget: { wor
     if (shown.size === 0 && (next >= spans.length || spans[next]!.from >= to)) continue;
     const pieces: Piece[] = [];
     let point = from;
-    let builtAt = -1;
-    let attributes = formatting;
     while (point < to) {
       if (budget.work <= 0) {
         pieces.push({ length: to - point, attributes: formatting });
         break;
       }
       const stop = Math.min(next < spans.length ? spans[next]!.from : to, ending.size > 0 ? ending.peek()!.to : to, to);
-      if (builtAt !== version) {
-        attributes = attributesOf(formatting);
-        builtAt = version;
-      }
+      const attributes = attributesOf(formatting);
       const last = pieces[pieces.length - 1];
       if (last !== undefined && last.attributes === attributes) last.length += stop - point;
       else pieces.push({ length: stop - point, attributes });

@@ -1565,18 +1565,21 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       for (const value of item.content.getContent()) {
         const record = readRecord(value);
         for (let i = 0; record !== undefined && i < record.runs.length; i += 3) {
-          // Past a few thousand lookups, reading every text is cheaper.
-          if (++lookups > reviewLookupLimit) {
-            pendingReviewTexts = "all";
-            return;
-          }
           const client = record.runs[i]!;
-          const clock = record.runs[i + 1]!;
           // Characters not here yet are read when their text arrives.
-          if (clock >= Y.getState(ydoc.store, client)) continue;
-          const struct = Y.getItem(ydoc.store, Y.createID(client, clock));
-          const shared = struct instanceof Y.Item && struct.parent instanceof Y.Text ? byYText.get(struct.parent) : undefined;
-          if (shared !== undefined) pendingReviewTexts.add(shared);
+          const end = Math.min(record.runs[i + 1]! + record.runs[i + 2]!, Y.getState(ydoc.store, client));
+          // Every item the run reaches: its ids can go on into items of another shared text.
+          for (let clock = record.runs[i + 1]!; clock < end; ) {
+            // Past a few thousand lookups, reading every text is cheaper.
+            if (++lookups > reviewLookupLimit) {
+              pendingReviewTexts = "all";
+              return;
+            }
+            const struct = Y.getItem(ydoc.store, Y.createID(client, clock));
+            const shared = struct instanceof Y.Item && struct.parent instanceof Y.Text ? byYText.get(struct.parent) : undefined;
+            if (shared !== undefined) pendingReviewTexts.add(shared);
+            clock = struct.id.clock + struct.length;
+          }
         }
       }
     }

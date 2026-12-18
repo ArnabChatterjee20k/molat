@@ -41,11 +41,11 @@ interface Peer {
   readonly outbox: Uint8Array[];
 }
 
-/** A Y.Doc holding `blocks`, written by the binding. */
-function seededYDoc(blocks: readonly Block[]): Y.Doc {
+/** A Y.Doc holding `blocks`, written by the binding (`textCapacity` blocks to a shared text). */
+function seededYDoc(blocks: readonly Block[], textCapacity?: number): Y.Doc {
   const ydoc = new Y.Doc();
   ydoc.clientID = 99;
-  const writer = bindYDoc(ydoc, { schema, onRemoteTransaction: () => {} });
+  const writer = bindYDoc(ydoc, { schema, onRemoteTransaction: () => {}, textCapacity });
   writer.applyOperations(blocks.map((block, index) => ({ type: "insert_block", parentId: null, index, block })));
   writer.destroy();
   return ydoc;
@@ -192,6 +192,32 @@ describe.each(clientOrders)("review marks under concurrent edits (ann is client 
   });
 });
 
+describe("suggestion typing at length", () => {
+  it("keeps every mark for a peer and after reload, well past 10,000 characters typed one at a time", () => {
+    const typed = 12_000;
+    const [a, b] = pair(seededYDoc([{ id: "p", type: "paragraph", content: [{ text: "keep" }] }]), [1, 2]);
+    run(a.editor, "setSuggesting", { on: true });
+    // One keystroke, one transaction and one record each, so no two typed characters share a Yjs item.
+    for (let i = 0; i < typed; i++) run(a.editor, "insertText", { text: "x" }, at("p", i));
+    // Then a suggested deletion of the seed text, which comes after all of them in the text.
+    run(a.editor, "deleteSelection", undefined, at("p", typed, typed + 4));
+    expect(reviewMarksOf(a.ydoc).length).toBeGreaterThan(typed);
+    // Delivered as one update: one read of the text on Ben's side.
+    Y.applyUpdate(b.ydoc, Y.mergeUpdates(a.outbox.splice(0)), network);
+    const doc = inStep(a, b);
+    const [suggestion] = findSuggestions(doc);
+    const marks = reviewMarksByChar(doc, "p");
+    expect(marks).toHaveLength(typed + 4);
+    const insertedKey = `${INSERTION_MARK}:${suggestion!.id}`;
+    expect(marks.filter(([char, keys]) => char === "x" && keys.length === 1 && keys[0] === insertedKey)).toHaveLength(typed);
+    expect(marks.slice(typed).map(([char, keys]) => [char, keys.map((key) => key.split(":")[0])])).toEqual([..."keep"].map((char) => [char, [DELETION_MARK]]));
+    // A reload reads the same marks from the stored records.
+    const reloaded = new Y.Doc();
+    Y.applyUpdate(reloaded, Y.encodeStateAsUpdate(a.ydoc));
+    expect(readDoc(reloaded, schema)).toEqual(doc);
+  });
+});
+
 // ---- Documents written before records ------------------------------------------------------------
 
 /** A Y.Doc as the binding wrote it before #527: review marks as Y.Text formatting on the text. */
@@ -309,6 +335,33 @@ describe("review mark records from peers", () => {
     run(editor, "insertText", { text: "!" }, at("p", 3));
     expect(reviewMarksByChar(editor.doc, "p")[3]).toEqual(["!", []]);
     expect(readDoc(ydoc, schema)).toEqual(editor.doc);
+  });
+
+  it("a record whose ids go on into another shared text changes both texts for a bound editor", () => {
+    // One block per shared text.
+    const seed = seededYDoc(
+      [
+        { id: "p", type: "paragraph", content: [{ text: "ab" }] },
+        { id: "q", type: "paragraph", content: [{ text: "cd" }] },
+      ],
+      1,
+    );
+    const [a] = pair(seed, [1, 2]);
+    const writer = new Y.Doc();
+    writer.clientID = 7;
+    Y.applyUpdate(writer, Y.encodeStateAsUpdate(seed));
+    const texts = [...textsOf(writer).values()];
+    expect(texts).toHaveLength(2);
+    // Ids 7:0 and 7:1, one in each text (each starts with its block's boundary).
+    writer.transact(() => {
+      for (const text of texts) text.insert(1, "x");
+    });
+    const deliver = (): void => Y.applyUpdate(a.ydoc, Y.encodeStateAsUpdate(writer, Y.encodeStateVector(a.ydoc)), network);
+    deliver();
+    reviewMarksOf(writer).push([{ key: commentKey("t0"), value: { thread: "t0" }, runs: [7, 0, 2] }]);
+    deliver();
+    expect(readDoc(a.ydoc, schema)).toEqual(a.editor.doc);
+    for (const blockId of ["p", "q"]) expect(reviewMarksByChar(a.editor.doc, blockId)[0]).toEqual(["x", ["comment:t0"]]);
   });
 
   it("many overlapping records on long text read within budget", () => {
