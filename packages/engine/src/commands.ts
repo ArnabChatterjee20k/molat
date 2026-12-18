@@ -1581,8 +1581,9 @@ function insertAtomCommand(d: Draft, args: Record<string, unknown>): void {
   if (target.type === "table_caption") return notApplicable("A caption holds only text and inline atoms.");
   const isEmpty = contentLength(target.content!) === 0;
   const itemId = parentOf(d, target.id);
-  if (isEmpty && itemId !== null && isItem(d, itemId) && block(d, itemId).children!.length === 1) {
+  if (isEmpty && !d.suggest && itemId !== null && isItem(d, itemId) && block(d, itemId).children!.length === 1) {
     // An empty list item becomes the atom: the item leaves its list (splitting it), so no item starts with an atom.
+    // Suggestion mode can't suggest the move, so there the atom stays in the item, as before.
     const itemPlace = placeOf(view(d), itemId)!;
     const listParent = parentOf(d, itemPlace.parentId!);
     if (canHold(d, listParent, type) && canHold(d, listParent, target.type)) moveItemsOutOfList(d, itemPlace.parentId!, itemPlace.index, itemPlace.index);
