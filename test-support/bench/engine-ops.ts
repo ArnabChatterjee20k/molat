@@ -6,9 +6,9 @@
 // seed, the same every time, and nothing is written to disk but the results in bench-results/.
 // Markdown and HTML are written and read as the whole document, with the readers' size and work caps lifted, so a cost
 // that grows faster than the document does shows up here (#593).
-// Budgets are 5 to 100 times the medians measured on a CI runner (about 23 ms to load, 145 ms to read and 100 ms to
-// write Markdown, 125 ms to read and 31 ms to write HTML, 0.02 ms per typed character), so shared-runner noise doesn't
-// fail a build.
+// Budgets are 7 to 100 times the medians measured on a CI runner in December 2026 (about 33 ms to load, 130 ms to read and
+// 115 ms to write Markdown, 110 ms to read and 38 ms to write HTML, 0.02 to 0.04 ms per typed character), so
+// shared-runner noise doesn't fail a build.
 // Each operation is run once to warm up and then RUNS times; the number compared with its budget is the median.
 import { createEditor, type Block, type Doc, type Editor } from "@molat/engine";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "@molat/format";
