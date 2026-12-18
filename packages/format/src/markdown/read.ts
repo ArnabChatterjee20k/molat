@@ -102,6 +102,9 @@ class MarkdownReader {
   /** The grid slots of every table in this read, pipe tables and raw HTML ones alike. */
   private readonly budget = new TableBudget();
 
+  /** How many text blocks written with the fallback syntax the reader is inside; lines are not offered to custom blocks there. */
+  private linesOff = 0;
+
   /** The custom blocks a paragraph of one line is offered to, in order. */
   private readonly lineBlocks: readonly BlockDefinition[];
 
@@ -195,10 +198,18 @@ class MarkdownReader {
         // An opener without a matching close reads as self-closing, so it never swallows what follows.
         const close = open.isSelfClosing ? undefined : closes.get(i);
         if (close !== undefined && close < end) {
-          const children = this.siblings(nodes, i + 1, close, closes);
-          i = close;
           // The schema says what a known type holds; for an unknown one, `text` in the opener does.
           const kind = own(this.schema?.blocks, open.type)?.kind;
+          // Inside a text block the lines are its content: they are never offered to custom blocks.
+          const isText = kind === "text" || (kind === undefined && open.isText);
+          if (isText) this.linesOff++;
+          let children: Draft[];
+          try {
+            children = this.siblings(nodes, i + 1, close, closes);
+          } finally {
+            if (isText) this.linesOff--;
+          }
+          i = close;
           if (kind === "text" || (kind === undefined && open.isText)) draft.content = joinContent(children);
           else draft.children = children;
         }
@@ -271,7 +282,7 @@ class MarkdownReader {
 
   /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */
   private customBlock(node: RootContent): Draft[] | null {
-    if (this.lineBlocks.length === 0) return null;
+    if (this.lineBlocks.length === 0 || this.linesOff > 0) return null;
     const found = this.paragraphLine(node);
     if (!found) return null;
     for (const definition of this.lineBlocks) {

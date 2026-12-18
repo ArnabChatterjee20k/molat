@@ -135,7 +135,8 @@ class MarkdownWriter {
         // A line a custom block would read as itself is written so it reads back as this text.
         if (lines.length === 1 && this.customBlocks.size > 0) {
           const text = lineForText(this.customBlocks.values(), lines[0]!);
-          if (text === null) return this.fallback(block, path);
+          // Written as text only when it reads back as the same inline content; else the fallback syntax, whose lines are never offered.
+          if (text === null || (text !== lines[0] && stableJson(readInlineMarkdown(text)) !== stableJson(readInlineMarkdown(lines[0]!)))) return this.fallback(block, path);
           lines[0] = text;
         }
         return id ? appendToLast(lines, id) : asParagraph(lines);

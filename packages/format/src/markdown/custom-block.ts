@@ -61,17 +61,19 @@ function withoutDefaults(definition: BlockDefinition, attrs: Attrs): Attrs {
 }
 
 /**
- * A paragraph's one written line, changed so no custom block reads it as itself: the first character as a numeric
- * character reference (a backslash escape as the escaped character), which reads back as the same text. The line
- * itself when no block takes it; null when a block still takes the changed line.
+ * A paragraph's one written line, changed so no custom block reads it as itself: a leading ASCII punctuation
+ * character backslash-escaped, any other first character as a numeric character reference. The line itself when
+ * no block takes it; null when a block still takes the changed line. The caller checks that the changed line
+ * reads back as the same inline content.
  */
 export function lineForText(definitions: Iterable<BlockDefinition>, line: string): string | null {
   const readers = [...definitions].filter(canReadLine);
   const isTaken = (text: string): boolean => readers.some((definition) => readBlockLine(definition, text) !== null);
   if (readers.length === 0 || line.length > maxCustomBlockLine || !isTaken(line)) return line;
-  // A backslash escape stands for the character after it; anything else for its first character.
+  // A backslash escape stands for the character after it: that one becomes the reference.
   const isEscape = /^\\[!-/:-@[-`{-~]/.test(line);
   const first = String.fromCodePoint(line.codePointAt(isEscape ? 1 : 0)!);
-  const changed = `&#${first.codePointAt(0)};${line.slice((isEscape ? 1 : 0) + first.length)}`;
+  const rest = line.slice((isEscape ? 1 : 0) + first.length);
+  const changed = !isEscape && /^[!-/:-@[-`{-~]$/.test(first) && first !== "\\" ? `\\${first}${rest}` : `&#${first.codePointAt(0)};${rest}`;
   return isTaken(changed) ? null : changed;
 }

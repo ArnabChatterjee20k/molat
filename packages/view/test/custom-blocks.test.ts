@@ -392,7 +392,10 @@ describe("controls inside a text custom block's element", () => {
   it("leaves events from a control in a closed shadow root to the control", () => {
     const { editor, element, input } = mountCallout("closed");
     const before = editor.doc;
-    // A closed root's inside is not in the path the view sees: the event arrives targeted at the element.
+    // Focus in a closed root's control makes the element the focused one, and events reach the view targeted at it.
+    element.tabIndex = 0;
+    element.focus();
+    expect(document.activeElement).toBe(element);
     for (const target of [input, element]) {
       const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true });
       target.dispatchEvent(enter);
@@ -402,6 +405,23 @@ describe("controls inside a text custom block's element", () => {
       expect(typed.defaultPrevented).toBe(false);
     }
     expect(editor.doc).toBe(before);
+  });
+
+  it("still handles paste and cut targeted at the element while the editor has focus", () => {
+    const { editor, element } = mountCallout();
+    const pasted = new Event("paste", { bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(pasted, "clipboardData", { value: { getData: (type: string) => (type === "text/plain" ? "X" : "") } });
+    element.dispatchEvent(pasted);
+    expect(pasted.defaultPrevented).toBe(true);
+    expect(editor.doc.blocks[0]!.content).toEqual([{ text: "aXb" }]);
+
+    const text = element.firstChild!;
+    document.getSelection()!.setBaseAndExtent(text, 0, text, 1);
+    const copied: Record<string, string> = {};
+    const cut = new Event("cut", { bubbles: true, composed: true, cancelable: true });
+    Object.defineProperty(cut, "clipboardData", { value: { getData: () => "", setData: (type: string, value: string) => (copied[type] = value) } });
+    element.dispatchEvent(cut);
+    expect(cut.defaultPrevented).toBe(true);
   });
 
   it("leaves events from a part marked contenteditable=false to that part", () => {

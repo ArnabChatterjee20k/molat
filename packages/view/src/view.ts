@@ -383,11 +383,20 @@ class View implements EditorView, InputHost {
       if (!(target instanceof Element)) continue;
       const id = target.getAttribute(BLOCK_ATTR);
       const entry = id === null ? undefined : this.tree.get(id);
-      // An event whose target is the element itself came from inside it where the path can't show it (a closed shadow root);
-      // typing in the block's own text targets the editing host or a node inside the element.
-      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom" || isOutsideContent || path[0] === target;
+      // Focus in a control the path can't show (inside a closed shadow root) makes the element the focused one. In the block's
+      // own text the editor keeps focus, even when the browser targets a clipboard event at the element.
+      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom" || isOutsideContent || (path[0] === target && this.#isFocusInside(target));
       if (target.getAttribute("contenteditable") === "false") isOutsideContent = true;
     }
+    return false;
+  }
+
+  /** Whether the focused element (looking into open shadow roots) is `host` or inside it, and is not the editor itself. */
+  #isFocusInside(host: Element): boolean {
+    let active: Element | null = this.root.ownerDocument.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (!active || active === this.root) return false;
+    for (let node: Node | null = active; node; node = node.parentNode ?? (node as ShadowRoot).host ?? null) if (node === host) return true;
     return false;
   }
 

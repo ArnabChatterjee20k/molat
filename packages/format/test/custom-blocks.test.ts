@@ -167,6 +167,41 @@ describe("custom blocks in Markdown", () => {
     }
   });
 
+  test("text a block would take stays text in every text block written with the fallback syntax", () => {
+    const word = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (/^[a-z]+$/.test(line) ? { url: `https://example.com/${line}` } : null) });
+    const note = defineBlock({ type: "note", spec: { kind: "text" } });
+    const noteSchema: SchemaSpec = { ...customSchema, blocks: { ...customSchema.blocks, note: note.spec }, topLevel: [...customSchema.topLevel, "note"] };
+    const text = (value: string) => [{ text: value }];
+    const doc: Doc = {
+      blocks: [
+        { id: "a1", type: "paragraph", attrs: { tone: "x" }, content: text("hello") },
+        { id: "a2", type: "paragraph", extra: { rev: 1 }, content: text("https://example.com/a") },
+        { id: "a3", type: "paragraph", content: text("hello") },
+        { id: "a4", type: "note", content: text("https://example.com/a") },
+        { id: "a5", type: "note", content: text("hello") },
+        { id: "a6", type: "table", children: [{ id: "a7", type: "table_caption", content: text("https://example.com/a") }] },
+      ],
+    };
+    for (const definitions of [[linkCard], [word], [linkCard, word]]) {
+      const written = toMarkdown(doc, { ids: true, blocks: definitions });
+      expect(unwrap(fromMarkdown(written, noteSchema, { blocks: definitions })), written).toEqual(doc);
+    }
+  });
+
+  test("a paragraph whose first character is Markdown syntax reads back as the same inline content", () => {
+    const anything = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (line.length > 0 ? { url: "https://example.com/x" } : null) });
+    const lines = ["!x", "[x", "*x", "#x", "1. x", "`x", "~x", "_x", "<x", "&x", "hello"];
+    for (const line of lines) {
+      const doc: Doc = { blocks: [paragraph("p1", line), paragraph("p2", `${line} ${line}`)] };
+      const written = toMarkdown(doc, { ids: true, blocks: [anything] });
+      expect(unwrap(fromMarkdown(written, customSchema, { blocks: [anything] })), written).toEqual(doc);
+    }
+    const figure = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (/^!?\[[^\]]*\]\([^)]*\)$/.test(line) ? { url: "https://example.com/x" } : null) });
+    const withImage: Doc = { blocks: [{ id: "p1", type: "paragraph", content: [{ text: "!" }, { text: "alt", marks: [{ type: "link", attrs: { href: "https://example.com/src" } }] }] }] };
+    const written = toMarkdown(withImage, { ids: true, blocks: [figure] });
+    expect(unwrap(fromMarkdown(written, customSchema, { blocks: [figure] }))).toEqual(withImage);
+  });
+
   test("a paragraph starting with a backslash escape is written so no block takes it", () => {
     const star = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (line.startsWith("\\*") ? { url: "https://example.com/s" } : null) });
     const doc: Doc = { blocks: [paragraph("p1", "*star")] };

@@ -16,7 +16,7 @@ const allowedTags: ReadonlySet<string> = new Set([
 ]);
 // A tag, closing tag or comment-free text up to the next `<`. Attributes may not contain `<` or `>`.
 const tag = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z][a-zA-Z0-9-]*(?:="[^"<>]*")?)*)\s*(\/?)>/y;
-const allowedAttributes: ReadonlySet<string> = new Set(["href", "src", "alt", "title", "class", "lang", "dir", "width", "height"]);
+const allowedAttributes: ReadonlySet<string> = new Set(["href", "src", "alt", "title", "lang", "dir", "width", "height"]);
 const attribute = /([a-zA-Z][a-zA-Z0-9-]*)(?:="([^"]*)")?/g;
 
 /** The rendition when it is safe to put inside an element, else null. One pass, linear in its length. */
