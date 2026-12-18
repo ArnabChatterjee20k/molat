@@ -91,7 +91,7 @@ describe("Bedrock adapter", () => {
             { toolUse: { toolUseId: "tu_1", name: "get_weather", input: { city: "Paris" } } },
           ],
         },
-        { role: "user", content: [{ toolResult: { toolUseId: "tu_1", content: [{ text: "Sunny" }], status: "error" } }] }],
+        { role: "user", content: [{ toolResult: { toolUseId: "tu_1", content: [{ text: "Sunny" }], status: "error" } }] },
       ],
     });
     expect(fake.calls[0]?.headers.accept).toBe("application/vnd.amazon.eventstream");
