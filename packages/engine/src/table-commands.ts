@@ -580,6 +580,12 @@ export const tableCommands = {
  */
 export const MAX_REPAIRED_BLOCKS = 5_000;
 
+/**
+ * Most captions repair folds into one. Concurrent toggleCaption calls leave a few; a table with
+ * more keeps them as they are (the first is shown), so folding stays cheap on hostile documents.
+ */
+const MAX_FOLDED_CAPTIONS = 64;
+
 function isEmptyCell(cell: Block): boolean {
   return cell.children!.every((child) => child.content !== undefined && child.content.length === 0);
 }
@@ -644,15 +650,19 @@ function replaceTable(d: Draft, tableId: BlockId, movedOut: number): void {
 /**
  * Repairs one table. Every hidden cell goes; its content moves into a shown cell of its row, the
  * one covering where it would start (for an orphan, whose column is gone: the shown cell before it
- * in the row, else after it), else any shown cell of the table, else out of the table. Text is
- * never dropped. Work is linear in the table and capped by MAX_REPAIRED_BLOCKS.
+ * in the row, else after it), else any shown cell of the table, else out of the table. Extra
+ * captions join the first. Text is never dropped. Work is linear in the table and capped by MAX_REPAIRED_BLOCKS.
  */
 function repairTable(d: Draft, tableId: BlockId): void {
   const first = gridOf(d, tableId);
-  if (first.isAnchored && !first.problems.some((problem) => problem.kind !== "gap")) return;
+  const captions = block(d, tableId).children!.filter((child) => child.type === "table_caption");
+  const foldsCaptions = captions.length > 1 && captions.length <= MAX_FOLDED_CAPTIONS;
+  if (first.isAnchored && !foldsCaptions && !first.problems.some((problem) => problem.kind !== "gap")) return;
   const original = new Map<BlockId, Block>();
   for (const row of first.rows) for (const child of row.children!) original.set(child.id, child);
   if (repairSize(block(d, tableId), first, original) === Infinity) return;
+  // Two people adding a caption at once leave two: the later ones' text joins the first, in order.
+  if (foldsCaptions && first.columnCount > 0) for (const extra of captions.slice(1)) step(d, { type: "merge_block", blockId: extra.id, intoBlockId: captions[0]!.id });
   const grid = first.columnCount > 0 && !first.isAnchored ? anchoredGrid(d, tableId) : first;
   const problemKind = new Map<BlockId, "orphan" | "overlap" | "outside">();
   for (const problem of grid.problems) if (problem.kind !== "gap") problemKind.set(problem.cellId, problem.kind);
@@ -717,8 +727,8 @@ function repairTable(d: Draft, tableId: BlockId): void {
 const repairActor: Actor = { kind: "system", id: "table-repair" };
 
 /**
- * Repairs every table in the doc that has orphans, overlaps or cells past the last column, and
- * anchors tables written without columns. Run it after remote transactions: the result is not
+ * Repairs every table in the doc that has orphans, overlaps, cells past the last column or a few
+ * captions (folded into the first), and anchors tables written without columns. Run it after remote transactions: the result is not
  * added to undo history. Hidden cells are removed and their content moves into a shown cell, so no
  * text is lost; gaps are left as they are. A table needing more than MAX_REPAIRED_BLOCKS changes is
  * left alone. Repairing a repaired doc changes nothing.
