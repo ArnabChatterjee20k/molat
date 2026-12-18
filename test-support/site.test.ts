@@ -30,7 +30,7 @@ describe("site", () => {
     const expected = [
       "index.html",
       "404.html",
-      ...["index", "quick-start", "agents", "connect-an-agent", "run-the-playground", "documents-and-blocks", "transactions-and-actors", "undo-per-author", "schema", "collaboration", "offline-sync", "bring-your-own-backend", "agents-and-markdown", "presentation-mode", "packages", "molat-server", "backend-contracts"].map((name) => `docs/${name}.html`),
+      ...["index", "quick-start", "agents", "connect-an-agent", "run-the-playground", "documents-and-blocks", "transactions-and-actors", "undo-per-author", "schema", "collaboration", "offline-sync", "bring-your-own-backend", "git-repo-or-obsidian-vault", "agents-and-markdown", "presentation-mode", "packages", "molat-server", "backend-contracts"].map((name) => `docs/${name}.html`),
     ];
     for (const path of expected) expect(htmlFiles, path).toContain(path);
     expect(existsSync(join(siteDir, ".nojekyll"))).toBe(true);

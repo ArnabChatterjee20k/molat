@@ -325,6 +325,33 @@ window.MOLAT_SEARCH_INDEX = [
   ]
  },
  {
+  "title": "Git repo or Obsidian vault",
+  "group": "Guides",
+  "href": "docs/git-repo-or-obsidian-vault.html",
+  "headings": [
+   {
+    "id": "on-disk",
+    "text": "On disk"
+   },
+   {
+    "id": "obsidian",
+    "text": "An Obsidian vault"
+   },
+   {
+    "id": "outside-edits",
+    "text": "Edits made outside the editor"
+   },
+   {
+    "id": "github",
+    "text": "A GitHub repository, without a clone"
+   },
+   {
+    "id": "errors",
+    "text": "Errors and rate limits"
+   }
+  ]
+ },
+ {
   "title": "Agents and Markdown",
   "group": "Guides",
   "href": "docs/agents-and-markdown.html",

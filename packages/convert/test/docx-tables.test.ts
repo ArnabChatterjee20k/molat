@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { defaultSchema, isTextRun, tableGrid, validateDoc, type Block, type Doc } from "@molat/engine";
 import { exportDocx, importDocx } from "../src/index.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
-import { buildDocx, code, codeBlock, doc, li, p, text, ul, unzipText, withoutIds } from "./kit.ts";
+import { buildDocx, code, codeBlock, doc, li, p, pngBytes, quote, text, ul, unzipText, withoutIds } from "./kit.ts";
 
 let counter = 0;
 const nextId = () => `t${++counter}`;
@@ -105,6 +105,15 @@ describe("DOCX tables: export", () => {
     expect(await documentXml(doc(one))).toMatch(/<\/w:tbl><w:p\/><w:sectPr/);
     const xml = await documentXml(doc(one, table([100], [{ cells: [cell(0, "y")] }]), p()));
     expect(xml).toContain("</w:tbl><w:p/><w:tbl>");
+  });
+
+  it("ends a cell, and the body, with a paragraph when a blockquote in it ends in a table (#478)", async () => {
+    const inner = table([100], [{ cells: [cell(0, "inner")] }]);
+    const input = doc(table([200], [{ cells: [{ column: 0, blocks: [quote(inner)] }] }]), quote(table([100], [{ cells: [cell(0, "last")] }])));
+    const xml = await documentXml(input);
+    expect(xml).toContain("</w:tbl></w:sdtContent></w:sdt><w:p/></w:tc>");
+    expect(xml).toMatch(/<\/w:tbl><\/w:sdtContent><\/w:sdt><w:p\/><w:sectPr/);
+    expectWellFormed(await roundTrip(input));
   });
 
   it("ends a cell that holds a table with a paragraph", async () => {
@@ -292,6 +301,24 @@ describe("DOCX tables: import", () => {
     expect(back.blocks.map((block) => block.type)).toEqual(["table", "paragraph", "paragraph"]);
     expect(back.blocks[0]!.children![0]).toMatchObject({ type: "table_caption", content: [{ text: "Table 1" }] });
     expect(back.blocks[1]).toMatchObject({ content: [{ text: "loose" }] });
+  });
+
+  it("keeps a Caption paragraph as a paragraph when the table after it has no rows (#478)", async () => {
+    const styles = `<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/></w:style>`;
+    const back = await importBody(`<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t>Table 1</w:t></w:r></w:p><w:tbl><w:tblGrid><w:gridCol w:w="1000"/></w:tblGrid></w:tbl>`, styles);
+    expect(withoutIds(back)).toEqual([
+      { type: "paragraph", content: [{ text: "Table 1" }] },
+      { type: "paragraph", content: [] },
+    ]);
+  });
+
+  it("keeps the picture of a Caption paragraph before a table, reading the paragraph as content (#478)", async () => {
+    const styles = `<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/></w:style>`;
+    const picture = `<w:r><w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="Logo"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    const body = `<w:p><w:pPr><w:pStyle w:val="Caption"/></w:pPr><w:r><w:t xml:space="preserve">Logo </w:t></w:r>${picture}</w:p>${tbl([1000], tr(tc("a")))}<w:p/>`;
+    const back = await importDocx(buildDocx({ body, styles, rels: { rIdImg: ["image", "media/image1.png"] }, media: { "word/media/image1.png": pngBytes } }));
+    expect(back.blocks.map((block) => block.type)).toEqual(["paragraph", "image", "table", "paragraph"]);
+    expect(back.blocks[2]!.children!.some((child) => child.type === "table_caption")).toBe(false);
   });
 
   it("makes ragged rows into a valid grid: empty cells fill short rows", async () => {

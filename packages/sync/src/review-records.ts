@@ -6,7 +6,7 @@
 import * as Y from "yjs";
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK } from "@molat/engine";
 import { canonicalJson, isMarkKey, markTypeOfKey, textsKey } from "./layout.ts";
-import { isPlainObject, reviewMarksKey, reviewRunsPerRecord } from "./peer-json.ts";
+import { isHighSurrogate, isLowSurrogate, isPlainObject, reviewMarksKey, reviewRunsPerRecord } from "./peer-json.ts";
 import type { Attributes, DeltaOp, Segment } from "./segments.ts";
 
 export { reviewMarksKey };
@@ -339,10 +339,16 @@ export function readContent(text: Y.Text, index: ReviewIndex): ContentInsert[] {
       out.push({ insert: content.getContent()[0] as object, attributes: parts[0]!.attributes });
       return;
     }
+    const { str } = content;
+    // A pair cut between two parts reads as two U+FFFD, as a pair cut in the Y.Text does (see SegmentedText).
+    const isCut = (at: number): boolean => at > 0 && at < str.length && isHighSurrogate(str.charCodeAt(at - 1)) && isLowSurrogate(str.charCodeAt(at));
     let at = 0;
     for (const part of parts) {
-      const text = content.str.slice(at, at + part.length);
-      at += part.length;
+      const end = at + part.length;
+      let text = str.slice(at, end);
+      if (text.length > 0 && isCut(at)) text = "\uFFFD" + text.slice(1);
+      if (text.length > 0 && isCut(end)) text = text.slice(0, -1) + "\uFFFD";
+      at = end;
       const last = out[out.length - 1];
       if (last !== undefined && typeof last.insert === "string" && last.attributes === part.attributes) last.insert += text;
       else out.push({ insert: text, attributes: part.attributes });

@@ -1,7 +1,7 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
-import type { Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { isTextRun, tableGrid, textFormOf, type GridCell, type TableGrid } from "@molat/engine";
+import type { Actor, Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, MAX_BLOCK_DEPTH, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, type GridCell, type TableGrid } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
@@ -22,7 +22,20 @@ import {
   type Relationship,
 } from "./parts.ts";
 import { chartForDocx, chartTitle, maxCharts, svgBlipNamespace, svgBlipUri, whitePixelPng } from "./chart.ts";
-import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageWidth } from "./conventions.ts";
+import {
+  commentsExtendedXml,
+  commentsXml,
+  paraIdOf,
+  peopleXml,
+  reviewContentTypes,
+  reviewRelTypes,
+  wordDate,
+  type DocxSuggestion,
+  type DocxThread,
+  type PeopleWritten,
+  type WrittenComment,
+} from "./review.ts";
+import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
   /**
@@ -35,6 +48,19 @@ export interface DocxExportOptions {
   readonly loadImage?: (src: string) => ImageBytes | null | Promise<ImageBytes | null>;
   /** Custom blocks (from `defineBlock`): each is written as a paragraph of its `toInlines`, e.g. an embed as a link. */
   readonly blocks?: readonly BlockDefinition[];
+  /**
+   * Comment threads, for the `comment` marks in the document: each thread whose id a mark carries is written as a Word
+   * comment with its replies (`comments.xml`), around the text from its first to its last mark. A `comment` mark whose
+   * thread is not here, or has no comments, is left out. `CommentStore.list()` from `@molat/backend` returns these.
+   */
+  readonly threads?: readonly DocxThread[];
+  /** When each suggestion was made, written as the date of its tracked changes. `SuggestionDetailsStore.list()` returns these. */
+  readonly suggestions?: readonly DocxSuggestion[];
+  /**
+   * The name Word shows for an author of a comment or a suggestion. Default: the author's id. The actor behind each name
+   * is kept in `people.xml`, so import gives the same authors back; when two authors share a name, the first keeps it.
+   */
+  readonly authorName?: (author: Actor) => string;
 }
 
 type ImagePart =
@@ -54,7 +80,28 @@ interface ExportContext {
   /** Charts written as pictures so far, and the relationship of the PNG stand-in they share (set by the first). */
   chartCount: number;
   chartStandInRelId: string | undefined;
+  readonly review: ReviewWriting;
 }
+
+/** Comments and tracked changes being written. */
+interface ReviewWriting {
+  readonly threads: ReadonlyMap<string, DocxThread>;
+  readonly suggestionDates: ReadonlyMap<string, number | null>;
+  readonly authorName: (author: Actor) => string;
+  readonly people: PeopleWritten;
+  readonly comments: WrittenComment[];
+  /** The Word comment ids of each thread whose range has started: its first comment's, then each reply's. */
+  readonly startedThreads: Map<string, readonly number[]>;
+  /** For each started thread, the end marker after its last run so far. */
+  readonly lastEndMarker: Map<string, number>;
+  endMarkerCount: number;
+  /** Ids of comments and tracked changes, one sequence for both. */
+  annotationCount: number;
+}
+
+/** Placeholder after a run with comment marks; only the last one of a thread becomes its range end. Escaped text never holds "<". */
+const endMarker = (index: number) => `<?molat-end ${index}?>`;
+const endMarkerPattern = /<\?molat-end (\d+)\?>/g;
 
 /** Where a block sits: how deep in blockquotes, and how far a list item's later blocks are indented. */
 interface Placement {
@@ -82,9 +129,21 @@ export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Pro
     drawingCount: 0,
     chartCount: 0,
     chartStandInRelId: undefined,
+    review: {
+      threads: threadsById(options.threads ?? []),
+      suggestionDates: new Map((options.suggestions ?? []).map((details) => [details.suggestion, details.createdAt])),
+      authorName: options.authorName ?? ((author) => author.id),
+      people: new Map(),
+      comments: [],
+      startedThreads: new Map(),
+      lastEndMarker: new Map(),
+      endMarkerCount: 0,
+      annotationCount: 0,
+    },
   };
-  await loadImages(doc.blocks, ctx, options.loadImage ?? fromDataUrl);
-  const parts = writeDocxParts(doc, ctx);
+  const blocks = withNestingCapped(doc.blocks);
+  await loadImages(blocks, ctx, options.loadImage ?? fromDataUrl);
+  const parts = writeDocxParts({ ...doc, blocks }, ctx);
 
   const files: Zippable = {};
   // Fixed timestamps make the same document produce the same bytes.
@@ -96,9 +155,9 @@ export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Pro
 
 /** The XML parts of the package, by path. */
 function writeDocxParts(doc: Doc, ctx: ExportContext): Record<string, string> {
-  let body = blocksXml(doc.blocks, topLevel, ctx);
-  // A body that ends in a table needs a paragraph after it.
-  if (!body || body.endsWith("</w:tbl>")) body += el("w:p");
+  let body = withCommentEnds(blocksXml(doc.blocks, topLevel, ctx), ctx.review);
+  // A body that ends in a table, even one inside a content control, needs a paragraph after it.
+  if (!body || endsInTable(body)) body += el("w:p");
   const sectPr = el(
     "w:sectPr",
     undefined,
@@ -122,16 +181,168 @@ function writeDocxParts(doc: Doc, ctx: ExportContext): Record<string, string> {
       },
       el("w:body", undefined, body + sectPr),
     );
+  const reviewParts: Record<string, string> = {};
+  const overrides: [string, string][] = [];
+  const addPart = (name: string, xml: string, relType: string, contentType: string) => {
+    ctx.relationships.push({ id: nextRelId(ctx), type: relType, target: name });
+    reviewParts[`word/${name}`] = xml;
+    overrides.push([`/word/${name}`, contentType]);
+  };
+  const { comments, people } = ctx.review;
+  if (comments.length > 0) {
+    addPart("comments.xml", commentsXml(comments, (line) => textRunXml(line, [])), reviewRelTypes.comments, reviewContentTypes.comments);
+    addPart("commentsExtended.xml", commentsExtendedXml(comments), reviewRelTypes.commentsExtended, reviewContentTypes.commentsExtended);
+  }
+  if (people.size > 0) addPart("people.xml", peopleXml(people), reviewRelTypes.people, reviewContentTypes.people);
   return {
-    "[Content_Types].xml": contentTypesXml(ctx.mediaExtensions),
+    "[Content_Types].xml": contentTypesXml(ctx.mediaExtensions, overrides),
     "_rels/.rels": relationshipsXml([{ id: "rId1", type: relTypes.officeDocument, target: "word/document.xml" }]),
     "word/document.xml": document,
     "word/_rels/document.xml.rels": relationshipsXml(ctx.relationships),
     "word/styles.xml": stylesXml(),
     "word/numbering.xml": numberingXml(ctx.lists),
     "word/settings.xml": settingsXml(),
+    ...reviewParts,
   };
 }
+
+function threadsById(threads: readonly DocxThread[]): Map<string, DocxThread> {
+  const byId = new Map<string, DocxThread>();
+  for (const thread of threads) if (isReviewId(thread.id) && thread.comments.length > 0 && !byId.has(thread.id)) byId.set(thread.id, thread);
+  return byId;
+}
+
+/** Replaces each thread's last end marker with its range ends and comment references, and drops the other markers. */
+function withCommentEnds(xml: string, review: ReviewWriting): string {
+  if (review.endMarkerCount === 0) return xml;
+  const endsAt = new Map<number, string>();
+  for (const [thread, marker] of review.lastEndMarker) {
+    let ends = endsAt.get(marker) ?? "";
+    for (const wordId of review.startedThreads.get(thread)!) {
+      ends += el("w:commentRangeEnd", { "w:id": wordId }) + el("w:r", undefined, el("w:commentReference", { "w:id": wordId }));
+    }
+    endsAt.set(marker, ends);
+  }
+  return xml.replace(endMarkerPattern, (_, index: string) => endsAt.get(Number(index)) ?? "");
+}
+
+/** The name written for an author, remembered with the actor for `people.xml`. */
+function authorNameOf(author: unknown, review: ReviewWriting): string {
+  if (!isAuthor(author)) return "Unknown";
+  const chosen = review.authorName(author);
+  const name = typeof chosen === "string" && chosen.trim() ? chosen : author.id;
+  if (!review.people.has(name)) review.people.set(name, author);
+  return name;
+}
+
+/** Starts a thread's range: one Word comment for its first comment and one per reply, all over the same text. */
+function startThread(thread: DocxThread, review: ReviewWriting): string {
+  const wordIds: number[] = [];
+  let rootParaId: string | undefined;
+  for (const comment of thread.comments) {
+    const wordId = review.annotationCount++;
+    const paraId = paraIdOf(review.comments.length);
+    review.comments.push({
+      wordId,
+      authorName: authorNameOf(comment.author, review),
+      comment,
+      paraId,
+      parentParaId: rootParaId,
+      isResolved: thread.isResolved,
+    });
+    rootParaId ??= paraId;
+    wordIds.push(wordId);
+  }
+  review.startedThreads.set(thread.id, wordIds);
+  return wordIds.map((wordId) => el("w:commentRangeStart", { "w:id": wordId })).join("");
+}
+
+function revisionAttrs(mark: Mark, review: ReviewWriting): Record<string, string | number | undefined> {
+  const suggestion = mark.attrs?.suggestion;
+  return {
+    "w:id": review.annotationCount++,
+    "w:author": authorNameOf(mark.attrs?.author, review),
+    "w:date": wordDate(typeof suggestion === "string" ? review.suggestionDates.get(suggestion) : undefined),
+  };
+}
+
+/** Whether written blocks end in a table, directly or as the last thing in content controls (a blockquote's). */
+function endsInTable(xml: string): boolean {
+  const controlEnd = "</w:sdtContent></w:sdt>";
+  let end = xml.length;
+  while (end >= controlEnd.length && xml.startsWith(controlEnd, end - controlEnd.length)) end -= controlEnd.length;
+  return end >= 8 && xml.startsWith("</w:tbl>", end - 8);
+}
+
+/**
+ * Blocks are written nested at most this deep; the writer recurses once per level. The engine refuses deeper documents,
+ * but `exportDocx` takes any Doc.
+ */
+const maxNesting = MAX_BLOCK_DEPTH;
+
+/**
+ * Blocks that are fixed parts of their parent (rows, cells, items): kept up to two levels past maxNesting, so a table
+ * or list at the limit stays whole. Deeper ones (only a malformed document nests them in each other) are flattened too.
+ */
+const structuralTypes = new Set(["table_row", "table_cell", "table_header", "list_item", "task_item"]);
+
+/**
+ * The blocks with every container nested past maxNesting replaced by the blocks without children inside it, in
+ * document order, so its text is written as flat paragraphs. The same blocks when nothing is that deep.
+ */
+function withNestingCapped(blocks: readonly Block[]): readonly Block[] {
+  const stack: [Block, number][] = blocks.map((block): [Block, number] => [block, 1]);
+  let isTooDeep = false;
+  while (stack.length > 0 && !isTooDeep) {
+    const [block, depth] = stack.pop()!;
+    if (depth > maxNesting) isTooDeep = true;
+    for (const child of block.children ?? []) stack.push([child, depth + 1]);
+  }
+  return isTooDeep ? cappedBlocks(blocks, 1) : blocks;
+}
+
+/** Recurses at most maxNesting levels, plus the two structural levels kept below it. */
+function cappedBlocks(blocks: readonly Block[], depth: number): Block[] {
+  return blocks.flatMap((block): Block[] => {
+    if (!block.children) return [block];
+    if (depth < maxNesting || (structuralTypes.has(block.type) && depth < maxNesting + 2)) return [{ ...block, children: cappedBlocks(block.children, depth + 1) }];
+    return blocksWithoutChildren(block.children);
+  });
+}
+
+function blocksWithoutChildren(blocks: readonly Block[]): Block[] {
+  const found: Block[] = [];
+  const stack: Block[] = [...blocks].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (!block.children) {
+      found.push(block);
+      continue;
+    }
+    for (let index = block.children.length - 1; index >= 0; index--) stack.push(block.children[index]!);
+  }
+  return found;
+}
+
+/**
+ * A picture's size in EMUs, finite and at least 1: scaled down, keeping its shape, to the page's text width and height.
+ * Sizes are divided before they are multiplied, so huge ones never overflow to Infinity.
+ */
+function pictureExtent(width: number, height: number): { cx: number; cy: number } {
+  let w = Math.min(width, Number.MAX_VALUE);
+  let h = Math.min(height, Number.MAX_VALUE);
+  if (w > maxImageWidth) {
+    h *= maxImageWidth / w;
+    w = maxImageWidth;
+  }
+  if (h > maxImageHeight) {
+    w *= maxImageHeight / h;
+    h = maxImageHeight;
+  }
+  return { cx: Math.max(1, Math.round(w * emuPerPixel)), cy: Math.max(1, Math.round(h * emuPerPixel)) };
+}
+
+const isPositiveSize = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
 function nextRelId(ctx: ExportContext): string {
   return `rId${ctx.relationships.length + 1}`;
@@ -215,7 +426,7 @@ function blockXml(block: Block, place: Placement, ctx: ExportContext): string {
     case "heading":
       return paragraphXml(block.content ?? [], { style: styleIds.heading(headingLevel(block)), place }, ctx);
     case "code_block":
-      return codeBlockXml(block, place);
+      return codeBlockXml(block, place, ctx);
     case "horizontal_rule":
       return el("w:p", undefined, paragraphPropsXml({ place, hasBottomBorder: true }));
     case "image":
@@ -319,8 +530,8 @@ function tableXml(table: Block, ctx: ExportContext): string | null {
       } else {
         const merge = cell.rowspan > 1 ? el("w:vMerge", { "w:val": "restart" }) : "";
         let content = blocksXml(cell.block.children ?? [], topLevel, ctx);
-        // A cell ends with a paragraph; a nested table is followed by an empty one.
-        if (!content || content.endsWith("</w:tbl>")) content += el("w:p");
+        // A cell ends with a paragraph; a nested table (also one at the end of a blockquote) is followed by an empty one.
+        if (!content || endsInTable(content)) content += el("w:p");
         cells += el("w:tc", undefined, el("w:tcPr", undefined, common + merge) + content);
       }
       column = cell.column + cell.colspan;
@@ -437,10 +648,17 @@ function sdtXml(tag: string, content: string): string {
   return el("w:sdt", undefined, props + el("w:sdtContent", undefined, content));
 }
 
-function codeBlockXml(block: Block, place: Placement): string {
+const isReviewMarkType = (type: string) => type === COMMENT_MARK || type === INSERTION_MARK || type === DELETION_MARK;
+
+function codeBlockXml(block: Block, place: Placement, ctx: ExportContext): string {
   const language = block.attrs?.language;
-  const text = (block.content ?? []).map((inline) => (isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : "")).join("");
-  const paragraph = el("w:p", undefined, paragraphPropsXml({ style: styleIds.code, place }) + (text ? textRunXml(text, []) : ""));
+  // Code is plain text: only comments and suggestions stay on it.
+  const content = (block.content ?? []).flatMap((inline): Inline[] => {
+    const text = isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : "";
+    const marks = (inline.marks ?? []).filter((mark) => isReviewMarkType(mark.type));
+    return text ? [marks.length > 0 ? { text, marks } : { text }] : [];
+  });
+  const paragraph = el("w:p", undefined, paragraphPropsXml({ style: styleIds.code, place }) + inlinesXml(content, ctx));
   return sdtXml(typeof language === "string" && language ? `${codeBlockTag}:${language}` : codeBlockTag, paragraph);
 }
 
@@ -457,7 +675,7 @@ function inlinesXml(content: readonly Inline[], ctx: ExportContext): string {
     const href = linkHref(content[index]!.marks);
     let runs = "";
     while (index < content.length && linkHref(content[index]!.marks) === href) {
-      runs += inlineXml(content[index]!);
+      runs += inlineXml(content[index]!, ctx);
       index++;
     }
     xml += href === undefined ? runs : hyperlinkXml(href, runs, ctx);
@@ -476,22 +694,47 @@ function hyperlinkXml(href: string, runs: string, ctx: ExportContext): string {
   return el("w:hyperlink", { "r:id": relId }, runs);
 }
 
-function inlineXml(inline: Inline): string {
-  if (isTextRun(inline)) return textRunXml(inline.text, inline.marks ?? []);
+/** An inline as a run, inside `w:ins` / `w:del` when suggested, with the range starts and end marker of its comments. */
+function inlineXml(inline: Inline, ctx: ExportContext): string {
+  const marks = inline.marks ?? [];
+  const review = ctx.review;
+  let starts = "";
+  const threads: string[] = [];
+  for (const mark of marks) {
+    const thread = mark.type === COMMENT_MARK ? mark.attrs?.thread : undefined;
+    if (typeof thread !== "string" || !review.threads.has(thread)) continue;
+    threads.push(thread);
+    if (!review.startedThreads.has(thread)) starts += startThread(review.threads.get(thread)!, review);
+  }
+  const deletion = marks.find((mark) => mark.type === DELETION_MARK);
+  const insertion = marks.find((mark) => mark.type === INSERTION_MARK);
+  let run = runXml(inline, deletion !== undefined);
+  if (run && deletion) run = el("w:del", revisionAttrs(deletion, review), run);
+  if (run && insertion) run = el("w:ins", revisionAttrs(insertion, review), run);
+  if (threads.length === 0) return starts + run;
+  const marker = ++review.endMarkerCount;
+  for (const thread of threads) review.lastEndMarker.set(thread, marker);
+  return starts + run + endMarker(marker);
+}
+
+function runXml(inline: Inline, isDeleted: boolean): string {
+  if (isTextRun(inline)) return textRunXml(inline.text, inline.marks ?? [], isDeleted);
   if (inline.type === "hard_break") return el("w:r", undefined, runPropsXml(inline.marks ?? []) + el("w:br"));
   const attrs = inline.attrs ?? {};
   const label = typeof attrs.text === "string" ? attrs.text : typeof attrs.label === "string" ? attrs.label : "";
   if (!label) return "";
-  return textRunXml(inline.type === "mention" ? `@${label}` : label, inline.marks ?? []);
+  return textRunXml(inline.type === "mention" ? `@${label}` : label, inline.marks ?? [], isDeleted);
 }
 
-function textRunXml(text: string, marks: readonly Mark[]): string {
+/** A run of text; deleted text is `w:delText`, as Word requires inside `w:del`. */
+function textRunXml(text: string, marks: readonly Mark[], isDeleted = false): string {
+  const textElement = isDeleted ? "w:delText" : "w:t";
   let body = "";
   for (const piece of text.split(/(\t|\r\n|\n|\r)/)) {
     if (!piece) continue;
     if (piece === "\t") body += el("w:tab");
     else if (piece === "\n" || piece === "\r" || piece === "\r\n") body += el("w:br");
-    else body += `<w:t xml:space="preserve">${escapeText(piece)}</w:t>`;
+    else body += `<${textElement} xml:space="preserve">${escapeText(piece)}</${textElement}>`;
   }
   return body ? el("w:r", undefined, runPropsXml(marks) + body) : "";
 }
@@ -546,14 +789,7 @@ function chartXml(block: Block, place: Placement, ctx: ExportContext): string {
   };
   ctx.chartStandInRelId ??= addMedia(whitePixelPng, "png", "image/png");
   const svgRelId = addMedia(strToU8(chart.svg), "svg", "image/svg+xml");
-  let width = chart.width;
-  let height = chart.height;
-  if (width > maxImageWidth) {
-    height = (height * maxImageWidth) / width;
-    width = maxImageWidth;
-  }
-  const cx = Math.round(width * emuPerPixel);
-  const cy = Math.round(height * emuPerPixel);
+  const { cx, cy } = pictureExtent(chart.width, chart.height);
   const id = ++ctx.drawingCount;
   const name = `${chartPictureName} ${id}`;
   const blip = el(
@@ -589,22 +825,23 @@ function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
   const part = src ? ctx.images.get(src) : undefined;
   if (!part) return "";
   const natural = ctx.imagePixelSizes.get(src) ?? null;
-  let width = typeof attrs.width === "number" && attrs.width > 0 ? attrs.width : undefined;
-  let height = typeof attrs.height === "number" && attrs.height > 0 ? attrs.height : undefined;
-  if (width === undefined && height === undefined) {
-    width = natural?.width || 300;
-    height = natural?.height || 150;
-  } else if (width === undefined) {
-    width = natural?.height ? (height! * natural.width) / natural.height : height!;
-  } else if (height === undefined) {
-    height = natural?.width ? (width * natural.height) / natural.width : width;
+  const ownWidth = isPositiveSize(attrs.width) ? attrs.width : undefined;
+  const ownHeight = isPositiveSize(attrs.height) ? attrs.height : undefined;
+  const naturalWidth = natural && isPositiveSize(natural.width) ? natural.width : undefined;
+  const naturalHeight = natural && isPositiveSize(natural.height) ? natural.height : undefined;
+  let width: number;
+  let height: number;
+  if (ownWidth === undefined && ownHeight === undefined) {
+    width = naturalWidth ?? 300;
+    height = naturalHeight ?? 150;
+  } else if (ownWidth === undefined) {
+    height = ownHeight!;
+    width = naturalWidth && naturalHeight ? height * (naturalWidth / naturalHeight) : height;
+  } else {
+    width = ownWidth;
+    height = ownHeight ?? (naturalWidth && naturalHeight ? width * (naturalHeight / naturalWidth) : width);
   }
-  if (width > maxImageWidth) {
-    height = (height! * maxImageWidth) / width;
-    width = maxImageWidth;
-  }
-  const cx = Math.round(width * emuPerPixel);
-  const cy = Math.round(height! * emuPerPixel);
+  const { cx, cy } = pictureExtent(width, height);
   const alt = typeof attrs.alt === "string" ? attrs.alt : undefined;
   const id = ++ctx.drawingCount;
   const name = `Picture ${id}`;

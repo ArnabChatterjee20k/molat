@@ -12,6 +12,7 @@ Y.Doc
 │       ├── type:     string                    block type, e.g. "paragraph"
 │       ├── attrs:    JSON object               all attrs ({} when none)
 │       ├── extra:    JSON object               `Block.extra`, only when the block has any (see "Extra fields")
+│       ├── suggestion: JSON object | null      `Block.suggestion`; null once cleared, absent on a new block without one (see "Block suggestions")
 │       ├── kind:     "text" | "container" | "atom"   written once, never changes
 │       ├── parent:   BlockId | null            null = top level
 │       ├── order:    string                    fractional order key among siblings
@@ -137,6 +138,51 @@ getArray("reviewMarks"): one record per element
 - Records of deleted text stay in the array (deleted characters never come back: undo inserts
   new ones).
 
+## Block suggestions
+
+`Block.suggestion` (a pending suggested split, join, type change or inserted block, #352) is stored
+as its JSON under the entry's `suggestion` key, so peers and a reload see it as pending, not as
+accepted (#540). `null` means none; so does no key on a block that never had one.
+
+- **Its own key.** `set_block` with `suggestion` writes it, and with `null` writes `null` (the key
+  is never deleted, see "Out-of-order updates" below). A new entry (`insert_block`) gets the key
+  only when its block has a suggestion; the key is set, never read, before the entry is in the
+  document (Yjs warns on every read of a type outside a document);
+  `set_block` without it leaves it alone, also when it changes the type. It is never written with
+  `type` and `attrs`, so setting or clearing a suggestion never undoes a peer's concurrent type
+  change, and a type change never brings back a suggestion a peer cleared at the same time.
+  Concurrent writes to the key keep one whole suggestion (Yjs settles the key), never a mix of two.
+- **Through the other operations.** `insert_block` writes it with the entry, for the blocks inside
+  too, so an undo that re-inserts a block brings its suggestion back. `split_block` never gives the
+  new block one. `merge_block` leaves the suggestion of the block merged into; the merged block's
+  goes with its entry, as with `remove_block`.
+- **Accept and reject are ordinary operations**, so concurrent ones converge like any others:
+  accepting a type change clears the key while rejecting it also writes the previous type and
+  attrs (the result: the previous type, no suggestion); accepting a join merges while rejecting it
+  clears the key (the result: merged); accepting an inserted block clears the key while rejecting
+  it removes the block (the result: removed).
+- **Read as peers' attrs are.** `readPeerSuggestion` (`peer-json.ts`) gives the whole value one
+  attr value's budget (depth at most 64 counting its own levels, 10,000 values), normalizes it as
+  attrs are, and keeps it only if it then passes the engine's `isBlockSuggestion`; anything else
+  reads as none, in the binding and in `readDoc`. Keys whose value is `undefined` count as absent
+  (in the suggestion, its author, its `previous` and the attrs there), as they do in attrs.
+  `isSafePeerUpdate` lets every value this budget accepts through (block entry values: one budget).
+- **Local values are stored the same way.** One that is not valid is stored as none (`null`,
+  or no key on a new entry); one that normalizes differently is stored normalized. Either way, after the batch the
+  writer's editor gets a `set_block` with the stored suggestion (or `null`), as it gets the stored
+  attrs (#184). The attrs correction carries no `suggestion` field, so it never touches the
+  suggestion; the suggestion's correction comes after it.
+- **Remote changes** come out as a `set_block` with only `suggestion` (and `previous`), after any
+  type change of the same block; a block that appears carries its suggestion in its `insert_block`.
+- **Out-of-order updates:** as for `type` and `attrs` (see "Operations in, operations out"), the
+  binding keeps the last value it saw while the key is missing on an entry it has already read: a
+  peer's update that replaces or clears a suggestion can delete the old value at once while its new
+  one waits for an earlier update. Shown as none in that gap, the block would read as accepted, and
+  a suggestion-mode type change made then would record the suggested type as `previous`, so
+  rejecting it could no longer bring back the original (#614). Clearing writes `null` so that a
+  missing key never means cleared. A new entry (a re-inserted id) is always read as it is.
+  `readDoc` reads the key as it is.
+
 ## Extra fields and content the schema does not know
 
 The binding never looks at what a name means, so a block type, mark type, atom type or attr name the
@@ -145,7 +191,7 @@ local schema lacks is stored like any other, and `extra` (fields from a newer cl
 
 | What | Where it is stored |
 |---|---|
-| `Block.extra` | the block entry's `extra` key, one JSON object, written together with the entry (`insert_block`, and `split_block` with `newBlockExtra`). `set_block` changes type and attrs only, so extra never changes after that; a peer rewriting the key of an existing entry changes nothing the editor shows |
+| `Block.extra` | the block entry's `extra` key, one JSON object, written together with the entry (`insert_block`, and `split_block` with `newBlockExtra`). `set_block` changes type, attrs and the block suggestion only, so extra never changes after that; a peer rewriting the key of an existing entry changes nothing the editor shows |
 | `TextRun.extra` | a formatting attribute named `"\u001eextra"` on that run's text (value: the JSON object). Runs with different extra are different runs; text inserted without extra carries no such attribute, so it never picks it up from a neighbour |
 | `InlineAtom.extra` | the embed's `extra` key |
 | `Mark.extra` | inside the mark's value, under the key `"\u001eextra"`. A mark's own attrs never use that key (it is left out of them) |
@@ -364,6 +410,12 @@ Anyone in a room can write any Yjs value anywhere, so every value is read defens
   different order from then on, after one ordinary edit. Deploy server and clients together.
   Documents stored by that version read the same as before (no block has the flag).
 - Concurrent inserts at one spot from two replicas interleave by block id, not by author.
+- A block suggestion has one value budget for all of it, and a type change's `previous.attrs` sit
+  three levels into it, so a suggestion whose previous attrs are near the attrs limits (deeper than
+  61 levels, or close to 10,000 values) is stored as none, and its writer's editor drops it too.
+- Replicas running a version from before #540 ignore the `suggestion` key: they show suggested
+  blocks as accepted, and a block they re-insert (undo) comes back without it. Deploy
+  server and clients together.
 - After a parent cycle is broken, a local move or removal of one of the cycle's blocks writes
   `parent: null` for the block shown at the top level. A concurrent move of that same block can
   lose to this write.

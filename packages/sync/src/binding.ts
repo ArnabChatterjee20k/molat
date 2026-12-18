@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type JsonValue, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Actor, type Attrs, type Block, type BlockId, type BlockSuggestion, type JsonValue, type Inline, type Mark, type Operation, type Point, type SchemaSpec, type Transaction } from "@molat/engine";
 import {
   attributesToMarks,
   blocksOf,
@@ -21,6 +21,7 @@ import {
   readParent,
   readShallowBlock,
   readSortsByText,
+  readSuggestion,
   readTextPlace,
   readType,
   runExtra,
@@ -31,15 +32,16 @@ import {
   textsOf,
   toStoredFields,
   writePosition,
+  writeSuggestion,
   writeTextPlace,
   writeTypeAndAttrs,
   type MarkEncoding,
   type TextPlace,
 } from "./layout.ts";
-import { isHighSurrogate, isLowSurrogate, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
+import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
 import { comesBefore, createPlacer, textSortKeys, type Placement, type Placer, type StoredPosition, type TextBlockPosition } from "./placement.ts";
-import { SegmentedText, boundaryEmbed, endEmbed, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
+import { SegmentedText, boundaryEmbed, endEmbed, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
 
 export interface BindingOptions {
@@ -170,6 +172,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const positions = new Map<BlockId, StoredPosition>();
   const storedChildren = new Map<BlockId | null, Set<BlockId>>();
   const typesAndAttrs = new Map<BlockId, TypeAndAttrs>();
+  // The pending suggestion (`Block.suggestion`) of each stored block as last seen (undefined: none),
+  // with the entry it was read from: a re-inserted block's new entry is read afresh.
+  const suggestions = new Map<BlockId, { readonly entry: Y.Map<unknown>; readonly suggestion: BlockSuggestion | undefined }>();
+  const suggestionOf = (id: BlockId): BlockSuggestion | undefined => suggestions.get(id)?.suggestion;
   // Where each stored text block's entry says its content is.
   const places = new Map<BlockId, TextPlace>();
   // Stored blocks split off another, which sort by their text; and the sort keys of those shown.
@@ -223,6 +229,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (position === undefined) {
       positions.delete(id);
       typesAndAttrs.delete(id);
+      suggestions.delete(id);
       places.delete(id);
       sortingByText.delete(id);
       textSortKey.delete(id);
@@ -253,16 +260,51 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       type: entry.has(field.type) || typed === undefined ? readType(entry) : typed.type,
       attrs: entry.has(field.attrs) || typed === undefined ? readAttrs(entry) : typed.attrs,
     });
+    // Cleared is stored as null, so a missing key on an entry already seen is a value still on its
+    // way (see above): keep the last one, or a waiting suggestion would read as accepted (#614).
+    const seen = suggestions.get(id);
+    const suggestion = entry.has(field.suggestion) || seen?.entry !== entry ? readSuggestion(entry) : seen.suggestion;
+    suggestions.set(id, { entry, suggestion });
   };
 
   /** Type and attrs of a shown block, as the editor's Doc has them. */
   const typeAndAttrsOf = (id: BlockId): TypeAndAttrs => typesAndAttrs.get(id) ?? { type: "", attrs: undefined };
 
   /**
+   * Blocks a local operation of the current batch gave attrs that are stored otherwise (see
+   * `readPeerAttrs`), with the type and attrs the editor's Doc has for them. After the batch the
+   * editor gets the stored ones, so it reads what its peers read (#184).
+   */
+  const editorTypesAndAttrs = new Map<BlockId, TypeAndAttrs>();
+
+  /** Records the type and attrs a local operation gave a block; its attrs are kept as stored. */
+  const storeTypeAndAttrs = (id: BlockId, type: string, attrs: Attrs | undefined): void => {
+    const stored = readPeerAttrs(attrs);
+    typesAndAttrs.set(id, { type, attrs: stored });
+    if (isSameJson(attrs ?? {}, stored ?? {})) editorTypesAndAttrs.delete(id);
+    else editorTypesAndAttrs.set(id, { type, attrs });
+  };
+
+  /**
    * Whether a shown block's entry has no stored type and the editor shows it with none: the
    * binding never saw its type, because a peer's type for it is still waiting for an earlier update.
    */
   const isTypeUnseen = (id: BlockId): boolean => entries.get(id)?.has(field.type) === false && typeAndAttrsOf(id).type === "";
+
+  /**
+   * Blocks a local operation of the current batch gave a suggestion that is stored otherwise (see
+   * `readPeerSuggestion`: one that isn't valid is stored as none), with the suggestion the editor's
+   * Doc has for them. After the batch the editor gets the stored one, as for attrs (#184).
+   */
+  const editorSuggestions = new Map<BlockId, BlockSuggestion | undefined>();
+
+  /** Records the suggestion a local operation gave a block, now written to its entry. */
+  const storeSuggestion = (id: BlockId, entry: Y.Map<unknown>, editor: BlockSuggestion | undefined): void => {
+    const stored = readSuggestion(entry);
+    suggestions.set(id, { entry, suggestion: stored });
+    if (isSameJson(editor ?? null, stored ?? null)) editorSuggestions.delete(id);
+    else editorSuggestions.set(id, editor);
+  };
 
   /** Split-off blocks stored with no type, by the block they were split from (see split_block). */
   const awaitingType = new Map<BlockId, { source: BlockId; attrs: Attrs | undefined }>();
@@ -313,7 +355,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       let nextAttrs: Attrs | undefined;
       if (from !== undefined && allowsChild(parent === null ? null : typeAndAttrsOf(parent).type, readType(from))) {
         type = readType(from);
-        nextAttrs = attrs !== undefined ? attrs : readAttrs(from);
+        nextAttrs = attrs !== undefined ? readPeerAttrs(attrs) : readAttrs(from);
       } else {
         const fallback = fallbackTypeFor(parent === null ? null : typeAndAttrsOf(parent).type);
         if (fallback === undefined) continue;
@@ -553,23 +595,23 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
   const edit = ({ text, segments }: SharedText, delta: readonly DeltaOp[]): TextChange => {
     const { formatting, writes } = splitReviewMarks(delta);
     const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
-    let at = 0;
-    for (const op of formatting) {
-      if ("insert" in op) {
-        // Explicit attributes: inserted content never picks up formatting from its neighbours.
-        const attributes = { ...(op.attributes ?? {}) };
-        if (typeof op.insert === "string") {
-          if (op.insert.length > 0) text.insert(at, op.insert, attributes);
-          at += op.insert.length;
-        } else {
-          text.insertEmbed(at, op.insert, attributes);
-          at += 1;
-        }
-      } else if ("delete" in op) {
-        if (op.delete > 0) text.delete(at, op.delete);
-      } else {
-        if (op.attributes !== undefined && op.retain > 0) text.format(at, op.retain, { ...op.attributes });
-        at += op.retain;
+    // A trailing plain retain changes nothing, and a walk over it would only split Yjs items.
+    let end = formatting.length;
+    while (end > 0 && isPlainRetain(formatting[end - 1]!)) end--;
+    const changes = formatting.slice(0, end).filter((op) => !("retain" in op && op.retain === 0) && !("delete" in op && op.delete === 0));
+    if (changes.some((op) => "insert" in op || ("retain" in op && op.attributes !== undefined))) {
+      // One walk of the text for the whole delta: Yjs finds the place of each insert or format
+      // from the start of the text (it uses its position cache only for plain deletes), so an
+      // edit per op is quadratic in the number of inserts (#228). Every insert carries explicit
+      // attributes (see splitReviewMarks), so it never picks up formatting from its neighbours.
+      text.applyDelta(changes);
+    } else {
+      // Only deletes: each finds its place through Yjs's position cache.
+      let at = 0;
+      for (const op of changes) {
+        if ("delete" in op) {
+          if (op.delete > 0) text.delete(at, op.delete);
+        } else if ("retain" in op) at += op.retain;
       }
     }
     writeReviewMarks(text, writes, clockBefore);
@@ -709,9 +751,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       // Re-inserting a removed id (undo): a hidden leftover with that id gives way.
       dropHidden(block.id);
     }
-    entries.set(block.id, createEntry(block, parent, order, textPlace, storesType));
+    const entry = createEntry(block, parent, order, textPlace, storesType);
+    entries.set(block.id, entry);
     setStored(block.id, { parent, order });
-    typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
+    storeSuggestion(block.id, entry, block.suggestion);
+    if (storesType) storeTypeAndAttrs(block.id, block.type, block.attrs);
+    else typesAndAttrs.set(block.id, { type: block.type, attrs: nonEmpty(block.attrs) });
     if (textPlace !== undefined) {
       places.set(block.id, textPlace);
       // Blocks after it in that text may take their key from it.
@@ -902,18 +947,22 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return;
       }
       case "set_block": {
-        // Only a block suggestion changed: it isn't stored yet (#540), and rewriting the type and
-        // attrs as they are here would outrank a peer's concurrent type change.
-        if (op.blockType === undefined && op.attrs === undefined) return;
         const entry = entryOf(op.blockId);
-        const current = typeAndAttrsOf(op.blockId);
+        if (op.suggestion !== undefined) {
+          writeSuggestion(entry, op.suggestion);
+          storeSuggestion(op.blockId, entry, op.suggestion ?? undefined);
+        }
+        // Only the suggestion changed: rewriting the type and attrs as they are here would
+        // outrank a peer's concurrent type change.
+        if (op.blockType === undefined && op.attrs === undefined) return;
+        const current = editorTypesAndAttrs.get(op.blockId) ?? typeAndAttrsOf(op.blockId);
         const type = op.blockType ?? current.type;
         const attrs = op.attrs !== undefined ? op.attrs : current.attrs;
         // The type shown for it was never stored (see isTypeUnseen): writing it would
         // outrank the peer's type that is still on its way.
         if ((op.blockType === undefined || op.blockType === "") && isTypeUnseen(op.blockId)) entry.set(field.attrs, toStoredFields(readPeerAttrs(attrs)));
         else writeTypeAndAttrs(entry, type, attrs);
-        typesAndAttrs.set(op.blockId, { type, attrs: nonEmpty(attrs) });
+        storeTypeAndAttrs(op.blockId, type, attrs);
         return;
       }
       case "split_block": {
@@ -946,7 +995,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
           textPlace = { text: fresh.key, token };
           order = keyAt(parent, indexOfShown(op.blockId) + 1);
         }
-        const current = typeAndAttrsOf(op.blockId);
+        // As the editor's Doc has them: the split-off block gets the same.
+        const current = editorTypesAndAttrs.get(op.blockId) ?? typeAndAttrsOf(op.blockId);
         const newBlock: Block = {
           id: op.newBlockId,
           type: op.newBlockType ?? current.type,
@@ -1015,8 +1065,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
    */
   const revealed = (id: BlockId, placer: Placer): Block => {
     const { type, attrs } = typeAndAttrsOf(id);
-    const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
-    const block: Block = { ...shallow, type, ...attrsField(attrs) };
+    const { attrs: _storedAttrs, suggestion: _storedSuggestion, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
+    const suggestion = suggestionOf(id);
+    const block: Block = { ...shallow, type, ...attrsField(attrs), ...(suggestion === undefined ? {} : { suggestion }) };
     if (block.children === undefined) return block;
     const shown: Sibling[] = [];
     for (const child of storedChildren.get(id) ?? []) {
@@ -1074,6 +1125,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (ops.length === 0) return;
     restacked = new Set();
     placedLocally = [];
+    editorTypesAndAttrs.clear();
+    editorSuggestions.clear();
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
@@ -1086,7 +1139,30 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }, origin ?? null);
     const moved = placedLocally;
     placedLocally = [];
+    giveStoredAttrs(origin ?? null);
     revealBelow(moved, origin ?? null);
+  };
+
+  /**
+   * Gives the editor the stored type and attrs of each block the batch gave attrs stored otherwise,
+   * and the stored suggestion of each block it gave a suggestion stored otherwise. The type and
+   * attrs correction leaves the suggestion as it is; the suggestion's goes after it.
+   */
+  const giveStoredAttrs = (origin: unknown): void => {
+    const ops: Operation[] = [];
+    for (const [id, editor] of editorTypesAndAttrs) {
+      const stored = typesAndAttrs.get(id);
+      if (!shownParent.has(id) || stored === undefined) continue;
+      ops.push({ type: "set_block", blockId: id, blockType: stored.type, attrs: stored.attrs ?? {}, previous: { blockType: editor.type, ...attrsField(editor.attrs) } });
+    }
+    for (const [id, editor] of editorSuggestions) {
+      if (!shownParent.has(id)) continue;
+      const { type, attrs } = typeAndAttrsOf(id);
+      ops.push({ type: "set_block", blockId: id, suggestion: suggestionOf(id) ?? null, previous: { blockType: type, ...attrsField(attrs), ...(editor === undefined ? {} : { suggestion: editor }) } });
+    }
+    editorTypesAndAttrs.clear();
+    editorSuggestions.clear();
+    if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, origin);
   };
 
   /**
@@ -1175,13 +1251,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         delta.push({ delete: 1 }, { insert: "\uFFFD", attributes: formatting });
         done = at + 1;
       }
-      // `applyDelta` walks the text once; `edit` would find each position from the start, since
-      // Yjs does not use its position cache for an insert with attributes.
-      const { formatting, writes } = splitReviewMarks(delta);
-      const clockBefore = Y.getState(ydoc.store, ydoc.clientID);
-      shared.text.applyDelta(formatting);
-      writeReviewMarks(shared.text, writes, clockBefore);
-      shared.segments.apply(delta);
+      edit(shared, delta);
     }
   };
 
@@ -1191,13 +1261,17 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const ops: Operation[] = [];
     const structural = new Set<BlockId>();
     const retyped = new Set<BlockId>();
+    const resuggested = new Set<BlockId>();
     const touched = new Set<BlockId>();
     for (const event of events) {
       if (event.target === entries && event instanceof Y.YMapEvent) {
         for (const key of event.keysChanged) structural.add(key);
         for (const [key, change] of event.changes.keys) {
           // Two replicas re-inserted the same removed id: one entry replaced the other.
-          if (change.action === "update") retyped.add(key);
+          if (change.action === "update") {
+            retyped.add(key);
+            resuggested.add(key);
+          }
         }
         continue;
       }
@@ -1205,6 +1279,7 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (typeof id !== "string" || !(event instanceof Y.YMapEvent) || event.path.length !== 1) continue;
       if (event.keysChanged.has(field.parent) || event.keysChanged.has(field.order) || event.keysChanged.has(field.sortsByText)) structural.add(id);
       if (event.keysChanged.has(field.type) || event.keysChanged.has(field.attrs)) retyped.add(id);
+      if (event.keysChanged.has(field.suggestion)) resuggested.add(id);
       if (event.keysChanged.has(field.boundary) || event.keysChanged.has(field.text)) touched.add(id);
     }
 
@@ -1277,8 +1352,10 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // 2. Entries.
     const previousTypes = new Map<BlockId, TypeAndAttrs | undefined>();
     for (const id of retyped) previousTypes.set(id, typesAndAttrs.get(id));
+    const previousSuggestions = new Map<BlockId, BlockSuggestion | undefined>();
+    for (const id of resuggested) previousSuggestions.set(id, suggestionOf(id));
     const previousPlaces = new Map<BlockId, TextPlace | undefined>();
-    for (const id of [...structural, ...retyped, ...touched]) previousPlaces.set(id, places.get(id));
+    for (const id of [...structural, ...retyped, ...resuggested, ...touched]) previousPlaces.set(id, places.get(id));
     // A block that leaves or joins a parent (shown or not) can leave it without shown children, or give it one (see createPlacer).
     const affectedParents = new Set<BlockId>();
     for (const id of previousPlaces.keys()) {
@@ -1455,8 +1532,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const snapshot = (id: BlockId): Block => {
       const { type, attrs } = typeAndAttrsOf(id);
       // Stored attrs may be briefly missing (see readStored), so use the last known ones.
-      const { attrs: _storedAttrs, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
-      const block: Block = { ...shallow, type, ...attrsField(attrs) };
+      const { attrs: _storedAttrs, suggestion: _storedSuggestion, ...shallow } = readShallowBlock(id, entries.get(id)!, segmentInlines(segmentOf(id)?.segment, encoding));
+      const suggestion = suggestionOf(id);
+      const block: Block = { ...shallow, type, ...attrsField(attrs), ...(suggestion === undefined ? {} : { suggestion }) };
       if (block.children === undefined) return block;
       const children = (newChildren.get(id) ?? []).map((child) => {
         place(child.id, id, child.order);
@@ -1531,6 +1609,15 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     for (const [id, kept] of settled) {
       if (!retyped.has(id) || inserted.has(id)) setBlock(id, kept);
+    }
+    // The suggestion on its own, after the type: a peer may have changed either one, or both.
+    for (const id of resuggested) {
+      if (!shownParent.has(id) || inserted.has(id)) continue;
+      const before = previousSuggestions.get(id);
+      const after = suggestionOf(id);
+      if (isSameJson(before ?? null, after ?? null)) continue;
+      const { type, attrs } = typeAndAttrsOf(id);
+      ops.push({ type: "set_block", blockId: id, suggestion: after ?? null, previous: { blockType: type, ...attrsField(attrs), ...(before === undefined ? {} : { suggestion: before }) } });
     }
     for (const [id, { before, after }] of textChanges) {
       if (!shownParent.has(id) || inserted.has(id)) continue;

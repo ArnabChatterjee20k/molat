@@ -172,7 +172,10 @@ class HtmlReader {
    * empty element without `data-container` is an atom block, anything else a container.
    */
   private typedBlock(type: string, element: Element, marks: readonly Mark[]): Draft {
-    const kind = own(this.schema?.blocks, type)?.kind ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
+    const known = own(this.schema?.blocks, type)?.kind;
+    // A custom block written with `data-rendition` holds a rendering of its attrs, not content: that is ignored.
+    if (element.attribs["data-rendition"] !== undefined && (known === undefined || known === "atom")) return { type };
+    const kind = known ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
     if (kind === "text") return { type, content: this.content(element.children, marks).inlines };
     if (kind === "atom") return { type };
     return { type, children: this.blocks(element.children, marks) };

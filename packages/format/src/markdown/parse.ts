@@ -55,8 +55,11 @@ class TreeBuilder {
 
   private block(block: Block): FlowNode {
     switch (block.kind) {
-      case "paragraph":
-        return { type: "paragraph", children: this.inlines([block.text])[0]! };
+      case "paragraph": {
+        const text = block.text;
+        const isOneLine = !text.includes("\n") && (this.options.prepareInline?.(text) ?? text) === text;
+        return { type: "paragraph", children: this.inlines([text])[0]!, sourceLine: isOneLine ? text : null };
+      }
       case "heading":
         return { type: "heading", depth: block.level, children: this.inlines([block.text])[0]! };
       case "thematicBreak":

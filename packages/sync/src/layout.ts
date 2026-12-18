@@ -1,8 +1,8 @@
 // How a Molat document is stored in a Y.Doc. LAYOUT.md describes the same thing for humans.
 import * as Y from "yjs";
-import type { Attrs, Block, BlockId, Inline, InlineAtom, JsonValue, Mark, SchemaSpec, TextRun } from "@molat/engine";
+import type { Attrs, Block, BlockId, BlockSuggestion, Inline, InlineAtom, JsonValue, Mark, SchemaSpec, TextRun } from "@molat/engine";
 import type { Segment } from "./segments.ts";
-import { canonicalJson, isPlainObject, readPeerAttrs } from "./peer-json.ts";
+import { canonicalJson, isPlainObject, readPeerAttrs, readPeerSuggestion } from "./peer-json.ts";
 import { isOrderKey } from "./order-key.ts";
 
 export { canonicalJson };
@@ -21,6 +21,8 @@ export const field = {
   attrs: "attrs",
   /** Fields this editor does not interpret (`Block.extra`): one JSON object, written with the entry. */
   extra: "extra",
+  /** `Block.suggestion`: a pending suggested change to the block's structure; absent when it has none. */
+  suggestion: "suggestion",
   kind: "kind",
   parent: "parent",
   order: "order",
@@ -90,6 +92,23 @@ export function readAttrs(entry: Y.Map<unknown>): Attrs | undefined {
   return readPeerAttrs(fromStoredFields(entry.get(field.attrs)));
 }
 
+/** A block's pending suggestion, or undefined when it has none or a peer wrote one that isn't valid. */
+export function readSuggestion(entry: Y.Map<unknown>): BlockSuggestion | undefined {
+  return readPeerSuggestion(entry.get(field.suggestion));
+}
+
+/**
+ * Stores a block's suggestion, in an entry that is in the document, as every reader reads it (see
+ * `readPeerSuggestion`). None (also one that isn't valid) is stored as `null`, never by deleting the
+ * key: a missing key then only ever means a value not seen yet (an update that waits for an earlier
+ * one), and readers that keep the last value seen don't take it for a cleared suggestion. Written on
+ * its own key, apart from type and attrs, so setting or clearing it never undoes a peer's concurrent
+ * type change, and a type change never brings back a suggestion a peer cleared at the same time.
+ */
+export function writeSuggestion(entry: Y.Map<unknown>, suggestion: BlockSuggestion | null | undefined): void {
+  entry.set(field.suggestion, readPeerSuggestion(suggestion) ?? null);
+}
+
 export function readParent(entry: Y.Map<unknown>): BlockId | null {
   const parent = entry.get(field.parent);
   return typeof parent === "string" ? parent : null;
@@ -141,6 +160,9 @@ export function createEntry(block: Block, parent: BlockId | null, order: string,
   if (storesType) writeTypeAndAttrs(entry, block.type, block.attrs);
   const extra = readPeerAttrs(block.extra);
   if (extra !== undefined) entry.set(field.extra, toStoredFields(extra));
+  // Only set, never read: the entry is not in a document yet (Yjs warns on a read), and it has no key yet.
+  const suggestion = readPeerSuggestion(block.suggestion);
+  if (suggestion !== undefined) entry.set(field.suggestion, suggestion);
   entry.set(field.kind, kindOf(block));
   writePosition(entry, parent, order);
   if (place !== undefined) writeTextPlace(entry, place);
@@ -367,11 +389,13 @@ export function sameMarks(a: readonly Mark[], b: readonly Mark[]): boolean {
 
 /** A block as stored, without children. `content` is its segment's inlines for a text block. */
 export function readShallowBlock(id: BlockId, entry: Y.Map<unknown>, content: readonly Inline[]): Block {
-  const block: { id: BlockId; type: string; attrs?: Attrs; extra?: Attrs; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
+  const block: { id: BlockId; type: string; attrs?: Attrs; extra?: Attrs; suggestion?: BlockSuggestion; content?: Inline[]; children?: Block[] } = { id, type: readType(entry) };
   const attrs = readAttrs(entry);
   if (attrs !== undefined) block.attrs = attrs;
   const extra = readExtra(entry);
   if (extra !== undefined) block.extra = extra;
+  const suggestion = readSuggestion(entry);
+  if (suggestion !== undefined) block.suggestion = suggestion;
   const kind = readKind(entry);
   if (kind === "text") block.content = [...content];
   if (kind === "container") block.children = [];

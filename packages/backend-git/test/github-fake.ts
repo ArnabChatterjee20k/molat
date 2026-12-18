@@ -132,6 +132,19 @@ export function createFakeGitHub(options: { readonly owner?: string; readonly re
       );
     }
 
+    const blob = /^\/git\/blobs\/(.+)$/.exec(rest);
+    if (blob && request.method === "GET") {
+      const wanted = decodeURIComponent(blob[1]!);
+      if (!/^[0-9a-f]{40}$/.test(wanted)) return jsonResponse(422, { message: "The sha parameter must be exactly 40 characters and contain only [0-9a-f]." });
+      for (const snapshot of [files, ...commits.map((entry) => entry.files)]) {
+        for (const bytes of snapshot.values()) {
+          if (blobId(bytes) !== wanted) continue;
+          return jsonResponse(200, { sha: wanted, size: bytes.length, encoding: "base64", content: wrap60(Buffer.from(bytes).toString("base64")) + "\n" });
+        }
+      }
+      return jsonResponse(404, { message: "Not Found" });
+    }
+
     const tree = /^\/git\/trees\/(.+)$/.exec(rest);
     if (tree && request.method === "GET") {
       if (decodeURIComponent(tree[1]!) !== branch) return jsonResponse(404, { message: "Not Found" });

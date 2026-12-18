@@ -2,7 +2,7 @@ import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
-import type { HistoryStep } from "./history.ts";
+import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
@@ -478,8 +478,37 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
     return { blockId: targetId, offset: joinOffset };
   }
   const joinOffset = mergeText(d, sourceId, targetId);
+  moveSubListsIntoTargetItem(d, parentId, targetId);
   removeEmptyAncestors(d, parentId);
   return { blockId: targetId, offset: joinOffset };
+}
+
+/** After a join, a list item left with only a sub-list gives it to the item the text joined into, so no item is left without text. */
+function moveSubListsIntoTargetItem(d: Draft, emptiedParentId: BlockId | null, targetId: BlockId): void {
+  const targetItemId = parentOf(d, targetId);
+  if (emptiedParentId === null || targetItemId === null || targetItemId === emptiedParentId) return;
+  if (!isItem(d, emptiedParentId) || !isItem(d, targetItemId)) return;
+  const remaining = block(d, emptiedParentId).children!;
+  if (remaining.length === 0 || !specOf(d, remaining[0]!.type)?.list) return;
+  const emptiedPlace = placeOf(view(d), emptiedParentId)!;
+  const targetPlace = placeOf(view(d), targetItemId)!;
+  if (emptiedPlace.parentId === targetPlace.parentId && emptiedPlace.index === targetPlace.index + 1) {
+    // The emptied item was the next one: its sub-list follows the joined text.
+    let index = block(d, targetItemId).children!.length;
+    for (const child of remaining.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId: targetItemId, index: index++ });
+    return;
+  }
+  // Otherwise the sub-list's items take the emptied item's place in its own list, so nothing after it passes them.
+  const listId = emptiedPlace.parentId!;
+  const itemType = d.state.schema.listItems.get(block(d, listId).type);
+  let at = emptiedPlace.index;
+  for (const subList of remaining.filter((found) => specOf(d, found.type)?.list)) {
+    for (const item of subList.children ?? []) {
+      step(d, { type: "move_block", blockId: item.id, parentId: listId, index: at++ });
+      if (itemType && item.type !== itemType) step(d, { type: "set_block", blockId: item.id, blockType: itemType, attrs: {} });
+    }
+    step(d, { type: "remove_block", blockId: subList.id });
+  }
 }
 
 /** The split suggestions made off each block: `from` -> the split blocks. */
@@ -855,6 +884,21 @@ function textOf(d: Draft, id: BlockId): string {
 
 // List structure.
 
+/** The attrs of the list that takes the items after the first `itemsBefore` of `list`: a numbered list goes on counting where it left off. */
+function tailListAttrs(d: Draft, list: Block, itemsBefore: number): Attrs | undefined {
+  if (!specOf(d, list.type)?.attrs?.start) return list.attrs;
+  const first = typeof list.attrs?.start === "number" ? list.attrs.start : 1;
+  // A list that starts at the default and had no `start` keeps having none.
+  return first + itemsBefore === 1 && list.attrs?.start === undefined ? list.attrs : { ...list.attrs, start: first + itemsBefore };
+}
+
+/** The attrs of a new list that starts a numbered list over: `list`'s attrs without its `start`. */
+function freshListAttrs(d: Draft, list: Block): Attrs | undefined {
+  if (!specOf(d, list.type)?.attrs?.start || list.attrs?.start === undefined) return list.attrs;
+  const { start: _start, ...rest } = list.attrs;
+  return Object.keys(rest).length > 0 ? rest : undefined;
+}
+
 /** Moves an item out of its list: one level up when nested, otherwise out of the list as plain blocks. */
 function liftItem(d: Draft, itemId: BlockId): void {
   const listId = parentOf(d, itemId)!;
@@ -867,7 +911,8 @@ function liftItem(d: Draft, itemId: BlockId): void {
   if (index < items.length - 1) {
     const tailId = newBlockId(d);
     const listPlace = placeOf(view(d), listId)!;
-    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
+    const tailAttrs = tailListAttrs(d, list, index);
+    step(d, { type: "insert_block", parentId: listParent, index: listPlace.index + 1, block: { id: tailId, type: list.type, ...(tailAttrs ? { attrs: tailAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     items.slice(index + 1).forEach((item, i) => step(d, { type: "move_block", blockId: item.id, parentId: tailId, index: i }));
   }
   const children = block(d, itemId).children!.map((child) => child.id);
@@ -888,7 +933,8 @@ function outdentItem(d: Draft, itemId: BlockId): void {
   if (following.length > 0) {
     const nestedId = newBlockId(d);
     const item = block(d, itemId);
-    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(list.attrs ? { attrs: list.attrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
+    const nestedAttrs = freshListAttrs(d, list);
+    step(d, { type: "insert_block", parentId: itemId, index: item.children!.length, block: { id: nestedId, type: list.type, ...(nestedAttrs ? { attrs: nestedAttrs } : {}), ...(list.extra ? { extra: list.extra } : {}), children: [] } });
     following.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: nestedId, index: i }));
   }
   const outerList = parentOf(d, parentItemId)!;
@@ -1101,6 +1147,17 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
+  }
+  if (exitsEmptyItem && !d.suggest && text.length === 0 && place.parentId !== null) {
+    // Enter in the empty last block of a quote leaves it, as in an empty list item (suggestion mode can't suggest a move).
+    const parent = block(d, place.parentId);
+    const parentPlace = placeOf(view(d), parent.id)!;
+    if (parent.children![parent.children!.length - 1]!.id === target.id && wrapperTypes(d).includes(parent.type) && canHold(d, parentPlace.parentId, target.type)) {
+      step(d, { type: "move_block", blockId: target.id, parentId: parentPlace.parentId, index: parentPlace.index + 1 });
+      removeEmptyAncestors(d, parent.id);
+      setCaret(d, { blockId: target.id, offset: 0 });
+      return;
+    }
   }
   if (offset === 0 && text.length > 0) {
     // Enter at the start keeps the block (and its id) and opens an empty one above it.
@@ -1344,27 +1401,52 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   if (selected) d.selection = { kind: "blocks", blockIds: [...new Set(selected.flatMap((id) => replaced.get(id) ?? [id]))].filter((id) => blockOf(view(d), id)) };
 }
 
-function indentCommand(d: Draft): void {
-  const owner = itemOf(d, focusPoint(d).blockId);
-  if (!owner) return notApplicable("The caret is not in a list item.");
-  const { item, list } = owner;
-  const index = placeOf(view(d), item.id)!.index;
-  if (index === 0) return notApplicable("The first item of a list cannot be indented.");
+/**
+ * The list items Tab and Shift-Tab act on: the item the selection starts in, and every other item
+ * of the same list that the selection touches, in list order. Items nested inside them move with
+ * them; selected items in other lists or levels are left alone.
+ */
+function selectedItems(d: Draft): BlockId[] | null {
+  const first = itemOf(d, focusPoint(d).blockId);
+  if (!first) return null;
+  const ids = new Set<BlockId>([first.item.id]);
+  for (const textId of selectedTextBlocks(d)) {
+    const owner = itemOf(d, textId);
+    if (owner && owner.list.id === first.list.id) ids.add(owner.item.id);
+  }
+  return [...ids].sort((a, b) => placeOf(view(d), a)!.index - placeOf(view(d), b)!.index);
+}
+
+/** Nests an item under the item before it. False for the first item of a list. */
+function indentItem(d: Draft, itemId: BlockId): boolean {
+  const list = block(d, parentOf(d, itemId)!);
+  const index = placeOf(view(d), itemId)!.index;
+  if (index === 0) return false;
   const previous = list.children![index - 1]!;
   const lastChild = previous.children?.[previous.children.length - 1];
   if (lastChild && lastChild.type === list.type) {
-    step(d, { type: "move_block", blockId: item.id, parentId: lastChild.id, index: lastChild.children!.length });
-    return;
+    step(d, { type: "move_block", blockId: itemId, parentId: lastChild.id, index: lastChild.children!.length });
+    return true;
   }
   const nestedId = newBlockId(d);
   step(d, { type: "insert_block", parentId: previous.id, index: previous.children?.length ?? 0, block: { id: nestedId, type: list.type, children: [] } });
-  step(d, { type: "move_block", blockId: item.id, parentId: nestedId, index: 0 });
+  step(d, { type: "move_block", blockId: itemId, parentId: nestedId, index: 0 });
+  return true;
+}
+
+function indentCommand(d: Draft): void {
+  const items = selectedItems(d);
+  if (!items) return notApplicable("The caret is not in a list item.");
+  // In list order, so each item joins the sub-list the one before it just went into. Leading first items stay.
+  const moved = items.filter((id) => indentItem(d, id));
+  if (moved.length === 0) return notApplicable("The first item of a list cannot be indented.");
 }
 
 function outdentCommand(d: Draft): void {
-  const owner = itemOf(d, focusPoint(d).blockId);
-  if (!owner) return notApplicable("The caret is not in a list item.");
-  outdentItem(d, owner.item.id);
+  const items = selectedItems(d);
+  if (!items) return notApplicable("The caret is not in a list item.");
+  // In list order: an item's later siblings, selected or not, follow it out, and a numbered list goes on counting after each.
+  for (const id of items) outdentItem(d, id);
 }
 
 function insertHardBreakCommand(d: Draft): void {
@@ -1719,7 +1801,7 @@ function replayUnmapped(
   const before = step.selection;
   const willReturn = new Set<number>();
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
-  const mapped = before.kind === "text" ? withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(later).result())) : null;
+  const mapped = before.kind === "text" ? withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(later).result()), loggedIn(state.history)) : null;
   const [anchor, head] = mapped ?? [];
   const selection: Selection | null = step.selection.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : step.selection;
   return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
@@ -1747,8 +1829,13 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
-  const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict));
+  const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict), loggedIn(history));
   return replayed ?? tooComplex(conflict);
+}
+
+/** Finds a link in the history's log by id; undefined once trimmed away or not logged yet. */
+function loggedIn(history: History): (id: number) => ChainLink | undefined {
+  return (id) => (id >= history.log.base && id < history.length ? logEntry(history, id) : undefined);
 }
 
 function tooComplex(conflict: (cause: MolatError) => Result<never>): Result<never> {
@@ -1788,16 +1875,16 @@ export function replayAroundLater(
     for (let i = own.length - 1; i >= 0; i--) {
       const inverse = invertOperation(own[i]!.applied.op);
       if (!inverse.ok) return conflict(inverse.error);
-      for (const op of new Rebase(inverse.value).through(edits.links(inverse.value)).result()) {
+      for (const op of new Rebase(inverse.value, own[i]).through(edits.links(inverse.value)).result()) {
         const applied = addOperation(draft, op);
         if (!applied.ok) return conflict(applied.error);
         undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
         mirrors.push(own[i]!.id);
       }
-      if (!edits.moveBefore(inverse.value)) return "unsupported";
+      if (!edits.moveBefore(inverse.value, own[i])) return "unsupported";
     }
     return "applied";
-  });
+  }, loggedIn(state.history));
   // Out of work, or not exact: mapping decides (and is bounded itself).
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
@@ -1815,7 +1902,7 @@ export function replayAroundLater(
   const follow = (chain: readonly (readonly ChainLink[])[], returning: ReadonlySet<number>) =>
     withReplayLimits(returning, REPLAY_WORK_LIMIT, () =>
       before.kind === "text" ? [before.anchor, before.head].map((point) => chain.reduce((rebase, links) => rebase.through(links), new PointRebase(point)).result()) : [],
-    );
+    loggedIn(state.history));
   let points: ReturnType<typeof follow> = null;
   if (before.kind === "text") {
     points = follow([own, later, undone], willReturn);
@@ -1839,7 +1926,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   for (let k = step.end - 1; k >= step.start; k--) {
     const inverse = invertOperation(logEntry(history, k).applied.op);
     if (!inverse.ok) return conflict(inverse.error);
-    pending.push(new Rebase(inverse.value).through(logRange(history, k + 1, step.end)));
+    pending.push(new Rebase(inverse.value, logEntry(history, k)).through(logRange(history, k + 1, step.end)));
   }
   // The selection before the step comes back too, carried through the same changes.
   const selected = step.selection.kind === "text" ? [new PointRebase(step.selection.anchor), new PointRebase(step.selection.head)] : [];

@@ -79,10 +79,15 @@ export async function* readServerSentEvents(body: ReadableStream<Uint8Array>): A
   }
 }
 
-/** Replaces every occurrence of the API key with a mask, so provider error text is safe to show or log. */
-export function redact(text: string, apiKey: string | undefined): string {
-  if (!apiKey) return text;
-  return text.split(apiKey).join("[redacted]");
+/** The most provider text one error message carries. Cut only after the secrets are masked. */
+export const maxErrorTextChars = 500;
+
+/** Replaces every occurrence of a secret with a mask, so provider error text is safe to show or log. */
+export function redact(text: string, secrets: string | undefined | ReadonlyArray<string | undefined>): string {
+  const list = typeof secrets === "string" || secrets === undefined ? [secrets] : secrets;
+  // Longest first, so a secret that contains another is masked whole.
+  const found = list.filter((secret): secret is string => !!secret).sort((a, b) => b.length - a.length);
+  return found.reduce((masked, secret) => masked.split(secret).join("[redacted]"), text);
 }
 
 /**
@@ -122,7 +127,7 @@ export async function postForEvents(options: {
       code: codeForStatus(response.status),
       provider: options.provider,
       status: response.status,
-      message: redact(`HTTP ${response.status}: ${errorMessageFrom(text)}`, options.apiKey),
+      message: `HTTP ${response.status}: ${redact(errorMessageFrom(text), options.apiKey).slice(0, maxErrorTextChars)}`,
     });
   }
   if (!response.body) {
@@ -131,7 +136,7 @@ export async function postForEvents(options: {
   return readServerSentEvents(response.body);
 }
 
-/** Reads the provider's error message out of a JSON error body, or a short prefix of a non-JSON one. */
+/** Reads the provider's error message out of a JSON error body, or the whole of a non-JSON one. Not cut: mask first, then cut. */
 export function errorMessageFrom(text: string): string {
   try {
     const parsed = JSON.parse(text) as unknown;
@@ -143,11 +148,11 @@ export function errorMessageFrom(text: string): string {
   } catch {
     // Not JSON.
   }
-  return text.slice(0, 500) || "no error body";
+  return text || "no error body";
 }
 
 /** Wraps a stream body read so an abort surfaces as the signal's reason, not a generic stream error. */
-export async function* guardAbort<T>(events: AsyncIterable<T>, signal: AbortSignal | undefined, provider: string, apiKey: string | undefined): AsyncGenerator<T> {
+export async function* guardAbort<T>(events: AsyncIterable<T>, signal: AbortSignal | undefined, provider: string, secrets: string | undefined | ReadonlyArray<string | undefined>): AsyncGenerator<T> {
   try {
     for await (const event of events) {
       signal?.throwIfAborted();
@@ -159,7 +164,7 @@ export async function* guardAbort<T>(events: AsyncIterable<T>, signal: AbortSign
     throw new ModelProviderError({
       code: "stream_interrupted",
       provider,
-      message: redact(`stream failed: ${error instanceof Error ? error.message : String(error)}`, apiKey),
+      message: redact(`stream failed: ${error instanceof Error ? error.message : String(error)}`, secrets),
     });
   }
 }

@@ -1,4 +1,4 @@
-import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import type { BlockDefinition, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { readColumnsComment, readIdComment } from "../ids.ts";
 import { maxTableCells, maxTableColumns, TableBudget, tableDraft, tableTooLarge, type ColumnAlign, type SourceCell, type SourceColumns, type SourceRow } from "../table.ts";
@@ -14,6 +14,7 @@ import { readBlockCloser, readBlockOpener } from "./block-comment.ts";
 import { isSafeHref, isSafeSrc } from "../url.ts";
 import { own } from "../own.ts";
 import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
+import { canReadLine, maxCustomBlockLine, readBlockLine } from "./custom-block.ts";
 
 /**
  * Reads Molat Markdown (or any CommonMark/GFM) into a document valid for `schema`, in time linear
@@ -21,7 +22,7 @@ import { chartFenceLanguage, readChartFence } from "./chart-fence.ts";
  * the input nests more than `maxDepth` levels. See SPEC.md §8 for the limits.
  */
 export function fromMarkdown(text: string, schema: SchemaSpec, options: ReadOptions = {}): Result<Doc> {
-  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork), schema, options));
+  return readDoc(text, options, () => finishDrafts(readMarkdownDrafts(text, schema, options.maxWork, options.blocks), schema, options));
 }
 
 /** Reads `text` with the review markup in it set aside (see dense.ts). */
@@ -30,12 +31,12 @@ function parse(text: string): { root: RootNode; tags: ReadonlyMap<string, SetAsi
   return { root: parseMarkdown(text, { maxDelimiters, prepareInline }), tags };
 }
 
-export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork): Draft[] {
+export function readMarkdownDrafts(text: string, schema?: SchemaSpec, maxWork = defaultMaxWork, blocks: readonly BlockDefinition[] = []): Draft[] {
   checkLineNesting(text);
   checkMarkdownWork(withoutInlineTags(text), maxWork, text);
   const { root, tags } = parse(text);
   if (treeDepth(root) > maxDepth) throw tooDeep("The Markdown");
-  return new MarkdownReader(schema, tags).flow(root.children);
+  return new MarkdownReader(schema, tags, lineBlocksOf(blocks, schema)).flow(root.children);
 }
 
 /**
@@ -55,6 +56,22 @@ export function readInlineMarkdown(text: string): Inline[] {
   return withRunExtras(new MarkdownReader(undefined, tags).inline(first.children).content);
 }
 
+/** The custom blocks a line of Markdown can become: atom blocks the schema has, with a `fromMarkdown`. */
+function lineBlocksOf(blocks: readonly BlockDefinition[], schema: SchemaSpec | undefined): BlockDefinition[] {
+  return blocks.filter((definition) => canReadLine(definition) && own(schema?.blocks, definition.type)?.kind === "atom");
+}
+
+/**
+ * Whether `text` (what the writer is about to write for a custom block) reads as one paragraph of exactly
+ * `line`, with or without a trailing id comment. Used to check the writer.
+ */
+export function readsAsParagraphLine(text: string, line: string): boolean {
+  const { root, tags } = parse(text);
+  const children = root.children;
+  const [only] = children;
+  return children.length === 1 && only!.type === "paragraph" && new MarkdownReader(undefined, tags).paragraphLine(only!)?.line === line;
+}
+
 const emptyParagraph = /^<p>\s*<\/p>\s*(<!--[\s\S]*-->)?$/i;
 
 class MarkdownReader {
@@ -64,7 +81,14 @@ class MarkdownReader {
   /** The grid slots of every table in this read, pipe tables and raw HTML ones alike. */
   private readonly budget = new TableBudget();
 
-  constructor(schema?: SchemaSpec, tags: ReadonlyMap<string, SetAside> = new Map()) {
+  /** How many text blocks written with the fallback syntax the reader is inside; lines are not offered to custom blocks there. */
+  private linesOff = 0;
+
+  /** The custom blocks a paragraph of one line is offered to, in order. */
+  private readonly lineBlocks: readonly BlockDefinition[];
+
+  constructor(schema?: SchemaSpec, tags: ReadonlyMap<string, SetAside> = new Map(), lineBlocks: readonly BlockDefinition[] = []) {
+    this.lineBlocks = lineBlocks;
     this.schema = schema;
     this.tags = tags;
   }
@@ -151,10 +175,18 @@ class MarkdownReader {
         // An opener without a matching close reads as self-closing, so it never swallows what follows.
         const close = open.isSelfClosing ? undefined : closes.get(i);
         if (close !== undefined && close < end) {
-          const children = this.siblings(nodes, i + 1, close, closes);
-          i = close;
           // The schema says what a known type holds; for an unknown one, `text` in the opener does.
           const kind = own(this.schema?.blocks, open.type)?.kind;
+          // Inside a text block the lines are its content: they are never offered to custom blocks.
+          const isText = kind === "text" || (kind === undefined && open.isText);
+          if (isText) this.linesOff++;
+          let children: Draft[];
+          try {
+            children = this.siblings(nodes, i + 1, close, closes);
+          } finally {
+            if (isText) this.linesOff--;
+          }
+          i = close;
           if (kind === "text" || (kind === undefined && open.isText)) draft.content = joinContent(children);
           else draft.children = children;
         }
@@ -179,7 +211,7 @@ class MarkdownReader {
   private block(node: FlowNode): Draft[] {
     switch (node.type) {
       case "paragraph":
-        return this.paragraph("paragraph", undefined, node.children);
+        return this.customBlock(node) ?? this.paragraph("paragraph", undefined, node.children);
       case "heading":
         return this.paragraph("heading", { level: node.depth }, node.children);
       case "thematicBreak":
@@ -208,6 +240,38 @@ class MarkdownReader {
       default:
         return [];
     }
+  }
+
+  /**
+   * The text of a paragraph that is one source line, without a trailing id comment, and that id path; null for
+   * anything longer than a custom block reads, or with inline tags, autolinks or review markup in it.
+   */
+  paragraphLine(node: FlowNode): { line: string; idPath?: string[] } | null {
+    if (node.type !== "paragraph" || node.sourceLine === null) return null;
+    const slice = node.sourceLine;
+    // Room for an id comment after the longest line.
+    if (slice.length > maxCustomBlockLine + 128) return null;
+    const open = slice.endsWith("-->") ? slice.lastIndexOf("<!--") : -1;
+    const idPath = open === -1 ? null : readIdComment(slice.slice(open));
+    const line = (idPath ? slice.slice(0, open) : slice).trim();
+    if (withoutInlineTags(line) !== line) return null;
+    return line === "" ? null : { line, ...(idPath ? { idPath } : {}) };
+  }
+
+  /** A paragraph of one line that a custom block reads (a bare URL for an embed), as that block; null when none does. */
+  private customBlock(node: FlowNode): Draft[] | null {
+    if (this.lineBlocks.length === 0 || this.linesOff > 0) return null;
+    const found = this.paragraphLine(node);
+    if (!found) return null;
+    for (const definition of this.lineBlocks) {
+      const attrs = readBlockLine(definition, found.line);
+      if (attrs) {
+        // The paragraph stays as the fallback until the schema says the block fits (see fitsSchema).
+        const asText = this.paragraph("paragraph", undefined, node.type === "paragraph" ? node.children : []);
+        return [{ type: definition.type, ...(Object.keys(attrs).length ? { attrs: attrs as Draft["attrs"] } : {}), ...(found.idPath ? { idPath: found.idPath } : {}), ...(asText.length === 1 ? { asText: asText[0]! } : {}) }];
+      }
+    }
+    return null;
   }
 
   private list(node: ListNode): Draft {

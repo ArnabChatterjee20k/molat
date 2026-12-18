@@ -107,7 +107,9 @@ describe("DOCX import: a realistic Word 365 document", () => {
       rels: { rIdLink: ["hyperlink", "https://example.com/site", true], rIdImg: ["image", "media/image1.png"] },
       media: { "word/media/image1.png": pngBytes },
     });
+    let reviewIds = 0;
     const result = await importDocx(file, {
+      createReviewId: () => `r${++reviewIds}`,
       uploadImage: (bytes, mime) => {
         uploads.push({ bytes, mime });
         return "https://cdn.example.com/logo.png";
@@ -127,7 +129,11 @@ describe("DOCX import: a realistic Word 365 document", () => {
       para(
         { text: "Sales " },
         { text: "grew", marks: [{ type: "bold" }] },
-        { text: " not bold inserted see " },
+        { text: " not bold" },
+        // A deletion next to an insertion by the same author at the same time is one suggestion: a replacement.
+        { text: " inserted", marks: [{ type: "insertion", attrs: { suggestion: "r1", author: { kind: "user", id: "A" } } }] },
+        { text: " deleted", marks: [{ type: "deletion", attrs: { suggestion: "r1", author: { kind: "user", id: "A" } } }] },
+        { text: " see " },
         { text: "site", marks: [{ type: "link", attrs: { href: "https://example.com/site" } }] },
         { text: " or " },
         { text: "field link", marks: [{ type: "link", attrs: { href: "https://example.org/field" } }] },

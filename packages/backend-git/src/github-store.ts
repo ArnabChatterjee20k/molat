@@ -4,7 +4,8 @@ import { defaultSchemaSpec, type Actor, type Doc, type SchemaSpec } from "@molat
 import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-message.ts";
 import { segmentsOfDocumentId } from "./document-id.ts";
 import { readMarkdownFile, writeMarkdownFile } from "./markdown-file.ts";
-import type { GitHistoryEntry } from "./store.ts";
+import { mergeIntoFile } from "./merge-file.ts";
+import type { GitHistoryEntry, GitSaveResult, SaveMerge } from "./store.ts";
 
 /** What the store accepts from the repository and from the API. Past a limit, saves reject with `too-large`; files over `maxFileBytes` also don't load. */
 export interface GitHubLimits {
@@ -58,10 +59,30 @@ export interface GitHubStoreOptions {
   readonly keepReviewMarks?: boolean;
   /** The clock, in milliseconds since 1970, used to turn the API's rate-limit reset time into a wait. Default `Date.now`. */
   readonly now?: () => number;
+  /**
+   * Default false: a save on a version that is no longer the file's is a `conflict`, as the DocumentStore rules say. When true,
+   * a save on a stale version merges the changes made outside the editor (a commit, a pull request) into the document block by
+   * block and saves the merge, as the local store's option of the same name does. The caller MUST replace its document with
+   * `result.merge.doc` and continue from the returned version; only turn this on in a host that does that.
+   */
+  readonly mergeOutsideEdits?: boolean;
+  /**
+   * With `mergeOutsideEdits`: what a save does when both sides changed the same block (or one changed and one deleted it).
+   * "reject" (default) fails the save with `conflict`. "keep-both" saves the merge with both texts and lists the conflicts.
+   */
+  readonly blockConflicts?: "reject" | "keep-both";
 }
 
 /** A DocumentStore that also lists documents, reads a document's history, and restores an old version as a new commit. */
 export interface GitHubDocumentStore extends DocumentStore {
+  /**
+   * Saves as a DocumentStore does: a save on a version that is no longer the file's is a `conflict`. With `mergeOutsideEdits`,
+   * a file changed outside the editor since `baseVersion` is merged block by block instead, and the caller must adopt
+   * `merge.doc`. The base text is the blob `baseVersion` names, from the store's recent loads and saves or else from the
+   * repository's blobs API; when it isn't there, has no block ids, or the sides can't be merged (or conflict, with
+   * `blockConflicts: "reject"`), the save is a `conflict`.
+   */
+  save(documentId: string, doc: Doc, baseVersion: string | null): Promise<GitSaveResult>;
   /** The ids of the documents in the folder, from the branch's file tree. `isTruncated` is true when there are more than the store lists. */
   listDocuments(): Promise<{ readonly documentIds: readonly string[]; readonly isTruncated: boolean }>;
   /** The commits that touched the document, newest first. Default 30, at most 100. A document with no commits has none. */
@@ -73,6 +94,8 @@ export interface GitHubDocumentStore extends DocumentStore {
 }
 
 const maxHistoryEntries = 100;
+/** How many recently loaded or saved file texts a store keeps as merge bases. */
+const maxKnownFiles = 32;
 const maxRedirects = 3;
 const maxErrorBodyBytes = 64 * 1024;
 const maxJsonDepth = 16;
@@ -206,7 +229,8 @@ interface FileAtRef {
  * `notes/ideas.md`. The file holds Molat Markdown with block ids, front matter kept as it is, as in the local Git store.
  * A save is one commit on the branch by the store's actor (the commit's author; the committer is the token's owner).
  * A document's version is the file's Git blob id, and a save sends it back so GitHub itself refuses it (409) when the file
- * changed since: edits made outside the editor change it, and the next save is a `conflict`. Saves of one store run in order.
+ * changed since: edits made outside the editor change it, and the next save is a `conflict`, or with `mergeOutsideEdits` a
+ * block-by-block merge (see `GitHubDocumentStore.save`). Saves of one store run in order.
  * A 409 where the file is still the version the caller sent means only the branch moved: that is `unavailable` with a short
  * `retryAfterMs` (the caller saves again), not a `conflict`.
  *
@@ -443,6 +467,11 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     if (!isRecord(json)) throw badAnswer("not a file");
     const type = field(json, "type");
     if (type !== "file") throw new BackendError("invalid", "a document path is not a regular file");
+    return fileOfAnswer(json);
+  }
+
+  /** The bytes of a contents or blobs answer: strict base64 of the size reported, whose Git blob id is the one reported. */
+  async function fileOfAnswer(json: Record<string, unknown>): Promise<FileAtRef> {
     const sha = field(json, "sha");
     const size = field(json, "size");
     const encoding = field(json, "encoding");
@@ -457,6 +486,38 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     if (bytes.length !== size) throw badAnswer("content and size differ");
     if ((await blobIdOf(bytes)) !== sha) throw badAnswer("content and file id differ");
     return { sha, bytes };
+  }
+
+  // The texts of files this store loaded or saved, newest last: the base of a later merge.
+  const knownFiles = new Map<string, Uint8Array>();
+  function remember(documentId: string, version: string, bytes: Uint8Array): void {
+    const key = `${documentId}\0${version}`;
+    knownFiles.delete(key);
+    knownFiles.set(key, bytes);
+    if (knownFiles.size > maxKnownFiles) knownFiles.delete(knownFiles.keys().next().value!);
+  }
+
+  /**
+   * The file a merge starts from: the blob `version` names, from the texts this store loaded or saved, else from the blobs
+   * API. Null when it isn't there or is over the file size cap. Any blob of the repository can be named, but the token
+   * can read those anyway, and a merge only takes blocks from the editor's side and from the file as it is now.
+   */
+  async function baseOf(documentId: string, version: string): Promise<Uint8Array | null> {
+    const known = knownFiles.get(`${documentId}\0${version}`);
+    if (known !== undefined) return known;
+    if (!objectId.test(version)) return null;
+    let file: FileAtRef;
+    try {
+      const answer = await send({ method: "GET", path: `${repositoryPath}/git/blobs/${version}`, allowsNotFound: true });
+      if (answer.status === 404) return null;
+      if (!isRecord(answer.json)) throw badAnswer("not a blob");
+      file = await fileOfAnswer(answer.json);
+    } catch (error) {
+      // GitHub answers 422 for an id that names no blob; a blob over the size cap is no base either.
+      if (isBackendError(error) && (error.kind === "invalid" || error.kind === "too-large")) return null;
+      throw error;
+    }
+    return file.sha === version ? file.bytes : null;
   }
 
   function parse(bytes: Uint8Array): Doc {
@@ -475,27 +536,55 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
       await assertBranchReachable();
       return null;
     }
-    return { doc: parse(file.bytes), version: file.sha };
+    const doc = parse(file.bytes);
+    remember(documentId, file.sha, file.bytes);
+    return { doc, version: file.sha };
   }
 
-  async function write(documentId: string, doc: Doc, baseVersion: string | null, subject?: string): Promise<{ readonly version: string }> {
+  interface SaveOptions {
+    readonly subject?: string;
+    /** The document replaces the file's content: a restore, which must not merge. */
+    readonly replaces?: boolean;
+  }
+
+  /** Merges the editor's document into the file as it is now, or null when it can't be done (see `GitHubDocumentStore.save`). */
+  async function mergeOutsideChanges(documentId: string, baseVersion: string, ours: Doc, current: FileAtRef): Promise<SaveMerge | null> {
+    const base = await baseOf(documentId, baseVersion);
+    if (base === null) return null;
+    return mergeIntoFile(textDecoder.decode(base), ours, textDecoder.decode(current.bytes), (text) => parse(textEncoder.encode(text)), limits.maxMarkdownWork);
+  }
+
+  async function write(documentId: string, ours: Doc, baseVersion: string | null, saveOptions: SaveOptions = {}): Promise<GitSaveResult> {
     const { path } = filePath(documentId);
     const existing = await readFile(path, branch);
     if (baseVersion === null) {
       if (existing !== null) throw new BackendError("conflict", "the document already exists");
     } else if (existing === null) {
       throw new BackendError("not-found", "the document doesn't exist");
-    } else if (existing.sha !== baseVersion) {
-      throw new BackendError("conflict", "the document changed since it was loaded");
+    }
+
+    let doc = ours;
+    let merge: SaveMerge | undefined;
+    if (baseVersion !== null && existing !== null && existing.sha !== baseVersion) {
+      if (options.mergeOutsideEdits !== true) throw new BackendError("conflict", "the document changed since it was loaded");
+      const merged = saveOptions.replaces === true ? null : await mergeOutsideChanges(documentId, baseVersion, ours, existing);
+      if (merged === null) throw new BackendError("conflict", "the document changed since it was loaded");
+      if (merged.conflicts.length > 0 && options.blockConflicts !== "keep-both") {
+        throw new BackendError("conflict", `the document changed since it was loaded, and ${merged.conflicts.length} blocks were changed on both sides`);
+      }
+      doc = merged.doc;
+      merge = merged;
     }
 
     const existingText = existing === null ? "" : textDecoder.decode(existing.bytes);
     const bytes = textEncoder.encode(writeMarkdownFile(doc, existingText, limits.maxMarkdownWork));
     if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);
-    if (existing !== null && bytes.length === existing.bytes.length && (await blobIdOf(bytes)) === existing.sha) return { version: existing.sha };
+    if (existing !== null && bytes.length === existing.bytes.length && (await blobIdOf(bytes)) === existing.sha) {
+      return { version: existing.sha, ...(merge ? { merge } : {}) };
+    }
 
-    const verb = existing === null ? "Create" : existingText.includes("<!-- b:") ? "Update" : "Add block ids to";
-    const message = `${subject ?? singleLine(`${verb} ${documentId}`)}\n\n${trailers}`;
+    const verb = existing === null ? "Create" : merge ? "Merge outside changes into" : existingText.includes("<!-- b:") ? "Update" : "Add block ids to";
+    const message = `${saveOptions.subject ?? singleLine(`${verb} ${documentId}`)}\n\n${trailers}`;
     // GitHub checks `sha` against the file's current id and answers 409 when it moved, so the check and the commit are one step.
     let answer: ApiAnswer;
     try {
@@ -518,7 +607,8 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
     const saved = isRecord(answer.json) ? field(answer.json, "content") : undefined;
     const version = isRecord(saved) ? field(saved, "sha") : undefined;
     if (typeof version !== "string" || !objectId.test(version)) throw badAnswer("no file id after the save");
-    return { version };
+    if ((await blobIdOf(bytes)) === version) remember(documentId, version, bytes);
+    return { version, ...(merge ? { merge } : {}) };
   }
 
   async function loadAt(documentId: string, commit: string): Promise<LoadedDocument | null> {
@@ -628,7 +718,7 @@ export function createGitHubStore(options: GitHubStoreOptions): GitHubDocumentSt
         inSaveOrder(async () => {
           const old = await loadAt(documentId, commit);
           if (old === null) throw new BackendError("not-found", "the commit has no such document");
-          return write(documentId, old.doc, baseVersion, singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`));
+          return write(documentId, old.doc, baseVersion, { subject: singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`), replaces: true });
         }),
       ),
   };

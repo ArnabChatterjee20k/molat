@@ -7,7 +7,8 @@ import { defaultSchemaSpec, type Actor, type Doc, type SchemaSpec } from "@molat
 import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-message.ts";
 import { backendErrorForGit, GitFailure, runGit } from "./git.ts";
 import { readMarkdownFile, writeMarkdownFile } from "./markdown-file.ts";
-import { mergeByBlock, type BlockConflict } from "./merge-blocks.ts";
+import type { BlockConflict } from "./merge-blocks.ts";
+import { mergeIntoFile } from "./merge-file.ts";
 import { assertPlainPath, locateDocument, resolveWorkspaceFolder, segmentsOfDocumentId, temporaryPrefix, type DocumentLocation } from "./paths.ts";
 
 /** What a workspace may hold. Past a limit, saves reject with `too-large`; files over `maxFileBytes` also don't load. */
@@ -337,19 +338,8 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
   /** Merges the editor's document into the file as it is now, or null when it can't be done (see `GitDocumentStore.save`). */
   async function mergeOutsideChanges(root: string, documentId: string, location: DocumentLocation, baseVersion: string, ours: Doc, current: Buffer): Promise<SaveMerge | null> {
     const baseBytes = await baseOf(root, documentId, location, baseVersion);
-    // A base without ids has no stable block ids to merge by.
-    if (baseBytes === null || !baseBytes.includes("<!-- b:")) return null;
-    let merged: ReturnType<typeof mergeByBlock>;
-    try {
-      // The editor's document is put in the form a file gives, so a block that only differs in detail (an empty `attrs`, split text runs) isn't a change.
-      const normalisedOurs = parse(Buffer.from(writeMarkdownFile(ours, "", limits.maxMarkdownWork), "utf8")).doc;
-      merged = mergeByBlock(parse(baseBytes).doc, normalisedOurs, parse(current).doc);
-    } catch (error) {
-      // A file that can't be read is no base for a merge.
-      if (isBackendError(error) && (error.kind === "invalid" || error.kind === "too-large")) return null;
-      throw error;
-    }
-    return merged;
+    if (baseBytes === null) return null;
+    return mergeIntoFile(baseBytes.toString("utf8"), ours, current.toString("utf8"), (text) => parse(Buffer.from(text, "utf8")).doc, limits.maxMarkdownWork);
   }
 
   /** Refuses a write that would take the workspace past its file count or total size. */

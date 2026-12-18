@@ -1,6 +1,6 @@
 // A block as a reader first builds it, before it is made to fit the schema and given ids.
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun } from "@molat/engine";
-import type { AttrSpec, Block, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
+import type { AttrSpec, Block, BlockDefinition, BlockId, BlockSpec, Doc, Inline, JsonValue, Mark, MolatError, Result, SchemaSpec } from "@molat/engine";
 import { isPortableId, randomBlockId } from "./ids.ts";
 import { hasAttrs, markKey, normalizeInlines, stableJson, withExtra, withMarks, withRunExtras, type Extra } from "./inline.ts";
 import { hasUnsafeUrl } from "./url.ts";
@@ -15,6 +15,8 @@ export interface Draft {
   idPath?: string[];
   id?: BlockId;
   extra?: Extra;
+  /** For a line a custom block took: the paragraph it stays when the block's attrs or place don't fit the schema. */
+  asText?: Draft;
 }
 
 export interface ReadOptions {
@@ -38,6 +40,13 @@ export interface ReadOptions {
    * doesn't pass the engine's checks is dropped.
    */
   readonly keepReviewMarks?: boolean;
+  /**
+   * Markdown only: the custom blocks of the schema. A paragraph of one line (at most 4096 characters) is offered to the
+   * `fromMarkdown` of each atom block that has one, in order, before it becomes a paragraph; a block that returns
+   * attrs takes the line. A block that throws or returns something that isn't a JSON object doesn't. HTML needs no
+   * option: a custom block is read from its `data-type` and `data-attrs` whatever its definition.
+   */
+  readonly blocks?: readonly BlockDefinition[];
 }
 
 const defaultMaxLength = 256 * 1024;
@@ -298,7 +307,8 @@ function assignReadIds(drafts: Draft[], used: Set<string>): void {
  */
 function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, schema: SchemaSpec): Draft[] {
   const result: Draft[] = [];
-  for (const draft of drafts) {
+  for (const read of drafts) {
+    const draft = read.asText && !fitsSchema(read, allowed, schema) ? { ...read.asText, ...(read.id !== undefined ? { id: read.id } : {}) } : read;
     for (const fitted of fitBlock(draft, schema)) {
       if (allowed === null || allowed.includes(fitted.type) || !own(schema.blocks, fitted.type)) {
         result.push(fitted);
@@ -313,6 +323,20 @@ function fitBlocks(drafts: readonly Draft[], allowed: readonly string[] | null, 
     }
   }
   return result;
+}
+
+/**
+ * Whether a draft for a block the schema has can stay as it is: its parent takes the type, every attr passes its
+ * `validate`, none is an unsafe URL and none that is required is missing.
+ */
+function fitsSchema(draft: Draft, allowed: readonly string[] | null, schema: SchemaSpec): boolean {
+  const spec = own(schema.blocks, draft.type);
+  if (!spec || (allowed !== null && !allowed.includes(draft.type)) || hasUnsafeUrl(draft.attrs)) return false;
+  for (const [name, attr] of Object.entries(spec.attrs ?? {})) {
+    const value = own(draft.attrs, name);
+    if (value === undefined ? attr.default === undefined : attr.validate !== undefined && !attr.validate(value)) return false;
+  }
+  return Object.entries(draft.attrs ?? {}).every(([name, value]) => isJson(value) && (own(spec.attrs, name)?.validate?.(value) ?? true));
 }
 
 /** One draft made to fit the schema; zero or several drafts when its type had to be dropped or unwrapped. */

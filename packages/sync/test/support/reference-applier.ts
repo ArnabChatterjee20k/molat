@@ -1,6 +1,6 @@
 // TEMPORARY: a minimal, test-only operation applier for plain Docs. It stands in for the engine's
 // `applyOperation` (issue 2) and will be replaced by it once the engine runtime lands.
-import { MAX_BLOCK_DEPTH, type Attrs, type Block, type BlockId, type Doc, type Inline, type InlineAtom, type Mark, type Operation, type SchemaSpec } from "@molat/engine";
+import { MAX_BLOCK_DEPTH, type Attrs, type Block, type BlockId, type BlockSuggestion, type Doc, type Inline, type InlineAtom, type Mark, type Operation, type SchemaSpec } from "@molat/engine";
 
 type Extra = NonNullable<Block["extra"]>;
 type Unit = { readonly char: string; marks: Mark[]; extra?: Extra } | { readonly atom: Omit<InlineAtom, "marks">; marks: Mark[]; extra?: Extra };
@@ -10,6 +10,7 @@ interface MutableBlock {
   type: string;
   attrs?: Attrs;
   extra?: Extra;
+  suggestion?: BlockSuggestion;
   content?: Unit[];
   children?: MutableBlock[];
 }
@@ -99,6 +100,9 @@ function applyOne(root: MutableBlock[], op: Operation, schema: SchemaSpec): void
       const { block } = find(root, op.blockId);
       if (op.blockType !== undefined) block.type = op.blockType;
       if (op.attrs !== undefined) block.attrs = op.attrs;
+      // As the engine: null clears the suggestion, omitted leaves it.
+      if (op.suggestion === null) delete block.suggestion;
+      else if (op.suggestion !== undefined) block.suggestion = op.suggestion;
       return;
     }
     case "split_block": {
@@ -155,6 +159,7 @@ function toMutable(block: Block): MutableBlock {
     type: block.type,
     ...(block.attrs ? { attrs: block.attrs } : {}),
     ...(block.extra ? { extra: block.extra } : {}),
+    ...(block.suggestion ? { suggestion: block.suggestion } : {}),
     ...(block.content ? { content: toUnits(block.content) } : {}),
     ...(block.children ? { children: block.children.map(toMutable) } : {}),
   };
@@ -166,6 +171,7 @@ function toBlock(block: MutableBlock): Block {
     type: block.type,
     ...(block.attrs ? { attrs: block.attrs } : {}),
     ...(block.extra ? { extra: block.extra } : {}),
+    ...(block.suggestion ? { suggestion: block.suggestion } : {}),
     ...(block.content ? { content: fromUnits(block.content) } : {}),
     ...(block.children ? { children: block.children.map(toBlock) } : {}),
   };
@@ -221,6 +227,7 @@ function canonicalBlock(block: Block): Block {
     type: block.type,
     ...(attrs ? { attrs: JSON.parse(canonicalJson(attrs)) as Attrs } : {}),
     ...(hasKeys(block.extra) ? { extra: JSON.parse(canonicalJson(block.extra)) as Extra } : {}),
+    ...(block.suggestion ? { suggestion: JSON.parse(canonicalJson(block.suggestion)) as BlockSuggestion } : {}),
     ...(block.content ? { content: canonicalInlines(block.content) } : {}),
     ...(block.children ? { children: block.children.map(canonicalBlock) } : {}),
   };

@@ -1,10 +1,7 @@
 // Usage metering per workspace, with a token budget that ends a run cleanly.
 
-import { ModelProviderError } from "./errors.ts";
+import { explainRejectedLimit, modelOutputLimit } from "./output-limit.ts";
 import type { ModelEvent, ModelProvider, ModelRequest, TokenUsage } from "./model.ts";
-
-/** The output limit, under a budget, for a model whose maximum is not configured. Every supported model accepts it. */
-const unknownModelOutputLimit = 8192;
 
 /** Tokens one model call used, and which provider and model used them. */
 export type UsageRecord = TokenUsage & { provider: string; model: string };
@@ -96,8 +93,7 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
     defaultOutputLimit: provider.defaultOutputLimit,
     async *stream(request: ModelRequest): AsyncGenerator<ModelEvent> {
       const model = request.model ?? provider.defaultModel;
-      const modelLimit =
-        outputLimits?.[model] ?? (model === provider.defaultModel ? provider.defaultOutputLimit : unknownModelOutputLimit);
+      const modelLimit = modelOutputLimit(provider, model, outputLimits);
       const wanted = Math.min(request.maxOutputTokens ?? modelLimit, modelLimit);
       const granted = budget ? await ledger.hold(workspaceId, wanted, budget.maxTokens) : 0;
       let held = granted;
@@ -149,22 +145,6 @@ export function meterProvider(provider: ModelProvider, options: MeteredProviderO
       }
     },
   };
-}
-
-/** Names the budget as the source of the output limit when a provider rejects the request. */
-async function* explainRejectedLimit(events: AsyncIterable<ModelEvent>, limit: number | undefined): AsyncGenerator<ModelEvent> {
-  try {
-    yield* events;
-  } catch (error) {
-    if (limit === undefined || !(error instanceof ModelProviderError) || error.code !== "bad_request") throw error;
-    throw new ModelProviderError({
-      code: "bad_request",
-      provider: error.provider,
-      ...(error.status !== undefined ? { status: error.status } : {}),
-      message: `${error.message.slice(error.provider.length + 2)} (the workspace budget set the output limit to ${limit})`,
-      fix: "Set the model's maximum in outputLimits (or the provider's defaultOutputLimit for its default model), or pass maxOutputTokens within it.",
-    });
-  }
 }
 
 function sum(usage: TokenUsage): number {

@@ -7,6 +7,11 @@ export type ColumnAlignment = "left" | "right" | "center" | null;
 export interface ParagraphNode {
   type: "paragraph";
   children: PhrasingNode[];
+  /**
+   * The paragraph's text as written, when it is one source line (after any container markers and
+   * definitions, trimmed) with no review markup set aside; null otherwise. Custom blocks read it.
+   */
+  sourceLine: string | null;
 }
 
 export interface HeadingNode {

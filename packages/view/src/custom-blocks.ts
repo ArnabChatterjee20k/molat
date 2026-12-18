@@ -11,7 +11,7 @@ const MAX_CHANGE_LENGTH = 256 * 1024;
 /** Longest pasted line that is offered to custom blocks. */
 const MAX_PASTED_LINE = 2048;
 
-/** What a custom block's element receives: the block's attrs, and its id. */
+/** What a custom block's element receives: the attrs its block declares, and its id. */
 export interface CustomBlockElement extends HTMLElement {
   attrs: Attrs;
   blockId: string;
@@ -28,11 +28,18 @@ function frozenCopy(attrs: Attrs): Attrs {
   return copy;
 }
 
-function show(element: HTMLElement, block: Block): void {
+/** The attrs the block's definition declares. Others in a stored block (from a newer client, a peer, an agent) are not for its element. */
+function declaredAttrs(definition: BlockDefinition, attrs: Attrs | undefined): Attrs {
+  const declared = definition.spec.attrs;
+  if (!attrs || !declared) return {};
+  return Object.fromEntries(Object.entries(attrs).filter(([name]) => Object.hasOwn(declared, name))) as Attrs;
+}
+
+function show(element: HTMLElement, block: Block, definition: BlockDefinition): void {
   const target = element as CustomBlockElement;
   try {
     target.blockId = block.id;
-    target.attrs = frozenCopy(block.attrs ?? {});
+    target.attrs = frozenCopy(declaredAttrs(definition, block.attrs));
   } catch (error) {
     // The element is app code: a failing setter is reported, and the rest of the document still renders.
     if (typeof globalThis.reportError === "function") globalThis.reportError(error);
@@ -48,11 +55,11 @@ export function customBlockRenderers(blocks: readonly BlockDefinition[]): Record
     if (tag === undefined) continue;
     renderers[definition.type] = (block, document) => {
       const element = document.createElement(tag);
-      show(element, block);
+      show(element, block, definition);
       return {
         dom: element,
         update: (next) => {
-          show(element, next);
+          show(element, next, definition);
           return true;
         },
       };
