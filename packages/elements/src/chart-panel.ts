@@ -112,7 +112,7 @@ export function specForType(table: Table, current: SpecDraft, type: ChartType): 
  * or Enter on a selected chart, and `edit()` opens it for the selected chart (or a block id).
  * The panel has a type picker with a preview of each type drawn from the chart's own data, column
  * mapping, style (title, axis titles, legend, palette, colours, labels) and a CSV editor that is
- * checked as it is typed. Apply sends everything to the `updateChart` command, so it is one undo
+ * checked as it is typed. Apply sends what was edited (the spec, the data or both) to the `updateChart` command, so it is one undo
  * step; Cancel, Escape and a press outside discard it. It grows from the chart and, opened from the
  * keyboard, appears without animation.
  */
@@ -126,8 +126,8 @@ export class MolatChartPanel extends EditorElement {
   #blockId: string | null = null;
   #csv = "";
   #spec: SpecDraft = {};
-  /** What the block held when the panel opened, to tell whether Apply has anything to do. */
-  #opened = "";
+  /** The spec and the data as the block held them when the panel opened: Apply sends only what differs, so a change a collaborator made meanwhile to the other one stays. */
+  #opened = { spec: "", csv: "" };
   #table: Table | null = null;
   #csvError: string | null = null;
   #specError: string | null = null;
@@ -190,7 +190,7 @@ export class MolatChartPanel extends EditorElement {
     this.#blockId = block.id;
     this.#csv = attrs.csv;
     this.#spec = copyOf(attrs.spec) as SpecDraft;
-    this.#opened = JSON.stringify({ spec: this.#spec, csv: this.#csv });
+    this.#opened = { spec: JSON.stringify(this.#spec), csv: this.#csv };
     this.#note = null;
     this.#applyError = null;
     this.#parts.csv.value = this.#csv;
@@ -353,7 +353,8 @@ export class MolatChartPanel extends EditorElement {
       return;
     }
     try {
-      this.#table = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+      // Data the person has not edited is what the block stores, which always starts with a header row.
+      this.#table = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH }, ...(csv === this.#opened.csv ? { header: true } : {}) });
     } catch (error) {
       if (!(error instanceof ChartError)) throw error;
       this.#csvError = error.message;
@@ -675,8 +676,11 @@ export class MolatChartPanel extends EditorElement {
     const controller = this.controller;
     const blockId = this.#blockId;
     if (!controller || blockId === null || this.#parts.apply.disabled) return;
-    if (JSON.stringify({ spec: this.#spec, csv: this.#csv }) !== this.#opened) {
-      const result = controller.run("updateChart", { blockId, spec: this.#spec, csv: this.#csv });
+    const edited: Record<string, unknown> = {};
+    if (JSON.stringify(this.#spec) !== this.#opened.spec) edited.spec = this.#spec;
+    if (this.#csv !== this.#opened.csv) edited.csv = this.#csv;
+    if (Object.keys(edited).length > 0) {
+      const result = controller.run("updateChart", { blockId, ...edited });
       if (!result.ok) {
         this.#applyError = result.error.message;
         this.#paint({});

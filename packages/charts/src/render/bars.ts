@@ -21,7 +21,7 @@ import {
   valueTicks,
   verticalGrid,
 } from "./axes.ts";
-import { addHoverMark, type Box, type ChartContext, type ChartPlan, emptyPlot, type HoverMark, type LegendItem, MAX_HOVER_ITEMS, MAX_TABLE_ROWS, TABULAR, type TableView } from "./frame.ts";
+import { addHoverMark, addHoverMarks, type Box, type ChartContext, type ChartPlan, emptyPlot, type HoverMark, type LegendItem, MAX_TABLE_ROWS, TABULAR, type TableView } from "./frame.ts";
 
 const MAX_BAR = 24;
 const GAP = 2;
@@ -212,17 +212,15 @@ function drawBars(box: Box, data: GroupedData, stack: NonNullable<ChartSpec["sta
       marks.push(el("path", { d, fill: color }, tooltip(text)));
       const valueText = `${context.formatValue(value, data.valueKind)}${share}`;
       const length = Math.abs(end - start);
-      if (hoverMarks.length < MAX_HOVER_ITEMS) {
-        hoverMarks.push({
-          c,
-          s,
-          mark: {
-            ...(vertical ? { x: cross - thickness / 2, y: Math.min(start, end), width: thickness, height: length } : { x: Math.min(start, end), y: cross - thickness / 2, width: length, height: thickness }),
-            heading: category,
-            lines: [{ text: seriesCount > 1 ? `${series.name}: ${valueText}` : valueText, color }],
-          },
-        });
-      }
+      hoverMarks.push({
+        c,
+        s,
+        mark: {
+          ...(vertical ? { x: cross - thickness / 2, y: Math.min(start, end), width: thickness, height: length } : { x: Math.min(start, end), y: cross - thickness / 2, width: length, height: thickness }),
+          heading: category,
+          lines: [{ text: seriesCount > 1 ? `${series.name}: ${valueText}` : valueText, color }],
+        },
+      });
       // A stack's total is labelled once, at the end it points to.
       const total = stack === "stacked" ? stackTotal(data, c) : value;
       const isTotalEnd = stack === "stacked" && s === (total >= 0 ? outermost[c]!.top : outermost[c]!.bottom);
@@ -244,7 +242,7 @@ function drawBars(box: Box, data: GroupedData, stack: NonNullable<ChartSpec["sta
   parts.push(el("g", {}, ...marks));
   // Reading order for keyboard users: category by category, series within each.
   hoverMarks.sort((a, b) => a.c - b.c || a.s - b.s);
-  for (const { mark } of hoverMarks) addHoverMark(context, mark);
+  addHoverMarks(context, hoverMarks.map(({ mark }) => mark));
   parts.push(el("line", vertical ? { x1: plot.x, x2: plot.x + plot.width, y1: zero, y2: zero, stroke: theme.axis, "stroke-width": 1, "shape-rendering": "crispEdges" } : { x1: zero, x2: zero, y1: plot.y, y2: plot.y + plot.height, stroke: theme.axis, "stroke-width": 1, "shape-rendering": "crispEdges" }));
   if (labels.length > 0) parts.push(el("g", { "aria-hidden": "true" }, ...labels));
 
@@ -355,7 +353,7 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
             if (!d) return;
             parts.push(el("path", { d, fill: color }, tooltip(`${labels[c]}, ${series.name}: ${context.formatValue(value, columnKind)}`)));
             const end = scale.map(value);
-            if (hoverMarks.length < MAX_HOVER_ITEMS) hoverMarks.push({ x: cross - thickness / 2, y: Math.min(zero, end), width: thickness, height: Math.abs(end - zero), heading: labels[c]!, lines: [{ text: `${series.name}: ${context.formatValue(value, columnKind)}`, color }] });
+            hoverMarks.push({ x: cross - thickness / 2, y: Math.min(zero, end), width: thickness, height: Math.abs(end - zero), heading: labels[c]!, lines: [{ text: `${series.name}: ${context.formatValue(value, columnKind)}`, color }] });
           });
         });
         for (const series of panel.lines) {
@@ -366,13 +364,13 @@ export function comboPlan(table: Table, spec: ChartSpec, context: ChartContext):
             if (value == null) return;
             const y = scale.map(value);
             parts.push(dot(centers[c]!, y, 4, color, context, `${labels[c]}, ${series.name}: ${context.formatValue(value, panel.kind)}`));
-            if (hoverMarks.length < MAX_HOVER_ITEMS) hoverMarks.push({ x: centers[c]! - 4, y: y - 4, width: 8, height: 8, heading: labels[c]!, lines: [{ text: `${series.name}: ${context.formatValue(value, panel.kind)}`, color }] });
+            hoverMarks.push({ x: centers[c]! - 4, y: y - 4, width: 8, height: 8, heading: labels[c]!, lines: [{ text: `${series.name}: ${context.formatValue(value, panel.kind)}`, color }] });
           });
         }
       });
       // Left to right, top to bottom.
       hoverMarks.sort((a, b) => a.x + a.width / 2 - (b.x + b.width / 2) || a.y - b.y);
-      for (const mark of hoverMarks) addHoverMark(context, mark);
+      addHoverMarks(context, hoverMarks);
       parts.push(bandLabels(labels, centers, band, lastPlot.y + lastPlot.height + 16, context));
       parts.push(axisTitles({ ...lastPlot, y: box.y, height: lastPlot.y + lastPlot.height - box.y }, box, context, xTitle, spec.axes?.y?.title));
       return parts.join("");

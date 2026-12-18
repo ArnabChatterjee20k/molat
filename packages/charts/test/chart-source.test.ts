@@ -2,7 +2,7 @@ import { createEditor } from "@molat/engine";
 import type { Block, Doc, Editor } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { chartBlock, isChartSource, parseChartSource, readChartSource, readChartSourceTable, type Table } from "../src/index.ts";
+import { chartBlock, isChartSource, parseChartSource, parseChartSourceInput, readChartSource, readChartSourceTable, type Table } from "../src/index.ts";
 
 const user = { kind: "user", id: "local" } as const;
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
@@ -114,6 +114,22 @@ describe("the source attr", () => {
     for (const value of hostile) expect(isChartSource(value as never), JSON.stringify(value)?.slice(0, 60)).toBe(false);
   });
 
+  it("refuses a column listed twice", () => {
+    expect(() => parseChartSourceInput({ tableId: "t", columns: ["Region", "Sales", "Region"] })).toThrow(/only once/);
+    expect(parseChartSourceInput({ tableId: "t", columns: ["Region", "region"] })).toEqual({ tableId: "t", columns: ["Region", "region"] });
+    const editor = editorWith(paragraph("p", "x"), sales);
+    expect(editor.run("insertChart", { after: "t", source: { tableId: "t", columns: ["Region", "Region"] }, spec })).toMatchObject({ ok: false, error: { code: "invalid_arguments" } });
+  });
+
+  it("opens a document that already holds a source with a column twice, and keeps drawing from it", () => {
+    const stored = { tableId: "t", columns: ["Region", "Sales", "Region"] };
+    expect(isChartSource(stored)).toBe(true);
+    expect(parseChartSource(stored)).toEqual(stored);
+    const editor = editorWith(sales, chart({ spec, csv: "Region,Sales\nNorth,10\n", source: stored }));
+    expect(readChartSource(editor.doc, parseChartSource(stored)).status).toBe("ok");
+    expect(editor.run("updateChart", { blockId: "c", spec: { ...spec, title: "T" } }).ok).toBe(true);
+  });
+
   it("is checked when a document carries it", () => {
     const attrs = { spec, csv: "Region,Sales\nNorth,10\n" };
     expect(() => editorWith(sales, chart({ ...attrs, source: { tableId: "t" } }))).not.toThrow();
@@ -160,6 +176,23 @@ describe("the chart commands with a source", () => {
     editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
     expect(editor.run("updateChart", { blockId: "c", spec: { ...spec, title: "Kept" } }).ok).toBe(true);
     expect(editor.doc.blocks.find((block) => block.type === "chart")!.attrs).toEqual({ spec: { ...spec, title: "Kept" }, csv: "Region,Sales\nNorth,10\n", source: { tableId: "t" } });
+  });
+});
+
+describe("a table whose header is only years", () => {
+  const years = table("y", [["2020", "2021"], ["1", "2"], ["3", "5"]]);
+  const yearsSpec = { version: 1, type: "scatter", x: "2020", y: ["2021"] };
+
+  it("is stored with its header names, kept when the chart is unlinked, and written to HTML with them", () => {
+    const editor = editorWith(paragraph("p", "x"), years);
+    expect(editor.run("insertChart", { after: "y", source: { tableId: "y" }, spec: yearsSpec }).ok).toBe(true);
+    const inserted = editor.doc.blocks.find((block) => block.type === "chart")!;
+    expect(inserted.attrs).toMatchObject({ csv: "2020,2021\n1,2\n3,5\n", source: { tableId: "y" } });
+    expect(editor.run("updateChart", { blockId: inserted.id, source: null }).ok).toBe(true);
+    const unlinked = editor.doc.blocks.find((block) => block.id === inserted.id)!;
+    expect(unlinked.attrs).toEqual({ spec: yearsSpec, csv: "2020,2021\n1,2\n3,5\n" });
+    expect(chartBlock.toHTML!(unlinked)).toContain("2021");
+    expect(chartBlock.toHTML!(unlinked)).not.toContain("Column 1");
   });
 });
 

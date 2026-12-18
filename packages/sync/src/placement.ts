@@ -30,14 +30,19 @@ export type Placement = { readonly isShown: true; readonly parent: BlockId | nul
  *   the chain. The usual cause is a container at MAX_BLOCK_DEPTH whose children all sit past the
  *   limit: the editor's schema refuses a container with no children, so the container goes
  *   with them and every replica (and `readDoc`) agrees on one tree the editor accepts. It shows
- *   again as soon as one of its children does. A block with no stored child is not
- *   affected, and a cycle's smallest block (shown at the top level, so not its stored parent's
- *   child) does not count as a child of that parent.
+ *   again as soon as one of its children does. A container of a type the schema knows with no
+ *   stored child left (peers removed its last children at once, such as the cells of a table
+ *   row) is not shown either, and it shows again once a child is stored in it. Other blocks with
+ *   no stored child (atoms, text blocks, containers of types the schema doesn't know) are not affected, and a cycle's smallest block (shown at the
+ *   top level, so not its stored parent's child) does not count as a child of that parent.
  * - Otherwise a block is shown under its stored parent.
  */
 
 /** The ids of the blocks stored with `id` as their parent (any order). */
 export type ChildrenLookup = (id: BlockId) => Iterable<BlockId>;
+
+/** Whether a stored block needs a child to be shown (a container the schema knows). */
+export type ContainerLookup = (id: BlockId) => boolean;
 
 /** Places many blocks against one unchanging stored state (see the rules above). */
 export interface Placer {
@@ -54,9 +59,9 @@ export interface Placer {
  * Works each block out once, from its parent's result, so placing n blocks takes O(n) steps
  * however long the chains and cycles are. The stored positions must not change while the placer
  * is in use; make a new one for each batch. Without `storedChildrenOf`, the rule about blocks left
- * without shown children is not applied.
+ * without shown children is not applied; without `isContainer`, a block with no stored child is shown.
  */
-export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup): Placer {
+export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: ChildrenLookup, isContainer?: ContainerLookup): Placer {
   interface Resolved {
     readonly level: number;
     readonly isInCycle: boolean;
@@ -109,7 +114,7 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
     }
     return known.get(id) ?? missing;
   };
-  // Whether a block with stored children has none shown. Recursion only goes down through blocks
+  // Whether a block with stored children (or a container) has none shown. Recursion only goes down through blocks
   // within MAX_BLOCK_DEPTH, each one level below the last, so it is at most that deep; each block
   // is worked out once and looks at each of its children once.
   const emptied = new Map<BlockId, boolean>();
@@ -129,7 +134,7 @@ export function createPlacer(positionOf: PositionLookup, storedChildrenOf?: Chil
         break;
       }
     }
-    const result = hasChild && !hasShownChild;
+    const result = !hasShownChild && (hasChild || isContainer?.(id) === true);
     emptied.set(id, result);
     return result;
   };

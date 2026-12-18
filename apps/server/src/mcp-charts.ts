@@ -13,15 +13,16 @@ export interface ChartAttrs {
 
 /**
  * The attrs for a chart drawn from CSV text and an optional spec (the best suggestion for the data when none is
- * given). The CSV is stored in `writeCsv`'s normal form, and the chart is drawn once from what is stored, so a spec
+ * given). The CSV is stored in `writeCsv`'s normal form with line feeds (the form the Markdown fence writes), and the chart is drawn once from what is stored, so a spec
  * that does not fit the data fails here with the charts package's own `ChartError`.
  */
 export function chartAttrs(csv: string, spec: unknown, header: boolean | "auto" = "auto"): ChartAttrs {
   // Size before parsing, so text past the cap is never scanned.
   if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${csv.length} characters; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
-  const normal = writeCsv(readCsv(csv, { header, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }));
+  const normal = writeCsv(readCsv(csv, { header, limits: { maxLength: MAX_INLINE_CSV_LENGTH } }), { newline: "\n" });
   if (normal.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The CSV is ${normal.length} characters in normal form; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`);
-  const table = readCsv(normal, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
+  // The normal form always starts with a header row, so it is read as one: years over numbers stay names.
+  const table = readCsv(normal, { header: true, limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
   let chosen;
   if (spec === undefined) {
     const best = suggestChart(table, { limit: 1 })[0];

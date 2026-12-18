@@ -27,7 +27,7 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
-import { ChartError, chartBlock, isChartSource, parseChartSource, type ChartSource } from "@molat/charts";
+import { ChartError, chartBlock, isChartSource, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
 import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, type ChartAttrs } from "./mcp-charts.ts";
@@ -653,7 +653,7 @@ function chartFrom(doc: Doc, csv: unknown, tableId: unknown, source: unknown, sp
   if (spec !== undefined && !isRecord(spec)) return invalid("spec must be an object.", "Pass a chart spec object, or leave it out.");
   try {
     if (source !== undefined) {
-      const followed = parseChartSource(source);
+      const followed = parseChartSourceInput(source);
       const checked = requireTableHash(doc, followed.tableId, expectedBlocks);
       if (checked) return checked;
       return chartAttrsFromSource(doc, followed, spec);
@@ -694,7 +694,7 @@ function chartFromKept(doc: Doc, csv: unknown, keptSource: unknown, spec: unknow
       if (live.ok) return live;
     }
     if (typeof csv !== "string") return { ok: false, error: { code: "invalid_request", message: "The chart has no data to check the spec against.", fix: "Pass csv, tableId or source." } };
-    const kept = chartAttrs(csv, spec, source ? true : "auto");
+    const kept = chartAttrs(csv, spec, true);
     return { ok: true, value: source ? { ...kept, source: keptSource as JsonValue } : kept };
   } catch (error) {
     if (error instanceof ChartError) return { ok: false, error: { code: error.code, message: error.message, fix: "Pass a CSV with a header row and a spec that follows the chart spec and names columns of the CSV." } };

@@ -175,7 +175,28 @@ table("insertAtom", [
   ["<p>|</p>", '<img src="x.png"/><p>|</p>', { type: "image", attrs: { src: "x.png" } }],
   ["<p>a|</p>", "<p>a</p><hr/><p>|</p>", { type: "horizontal_rule" }],
   ["<p>a|</p><p>b</p>", "<p>a</p><hr/><p>|b</p>", { type: "horizontal_rule" }],
+  // An empty list item becomes the divider outside its list, splitting it (#309).
+  ["<ul><li><p>a</p></li><li><p>|</p></li><li><p>c</p></li></ul>", "<ul><li><p>a</p></li></ul><hr/><p>|</p><ul><li><p>c</p></li></ul>", { type: "horizontal_rule" }],
+  ["<ul><li><p>|</p></li></ul>", "<hr/><p>|</p>", { type: "horizontal_rule" }],
+  ["<ul><li><p>|</p></li><li><p>b</p></li></ul>", "<hr/><p>|</p><ul><li><p>b</p></li></ul>", { type: "horizontal_rule" }],
+  ["<ol><li><p>a</p></li><li><p>|</p></li><li><p>c</p></li></ol>", "<ol><li><p>a</p></li></ol><hr/><p>|</p><ol start=2><li><p>c</p></li></ol>", { type: "horizontal_rule" }],
+  ["<ul><li><p>a</p><ul><li><p>|</p></li></ul></li></ul>", "<ul><li><p>a</p><hr/><p>|</p></li></ul>", { type: "horizontal_rule" }],
+  ["<ul><li><p>a</p></li><li><p>|</p></li></ul><p>b</p>", "<ul><li><p>a</p></li></ul><hr/><p>|b</p>", { type: "horizontal_rule" }],
+  ['<tl><ti><p>|</p></ti></tl>', '<img src="x.png"/><p>|</p>', { type: "image", attrs: { src: "x.png" } }],
+  // An item with text keeps the divider after its text, as before.
+  ["<ul><li><p>a|</p></li></ul>", "<ul><li><p>a</p><hr/><p>|</p></li></ul>", { type: "horizontal_rule" }],
 ]);
+
+describe("insertAtom in an empty list item", () => {
+  it("is one undo step", () => {
+    const state = stateOf("<ul><li><p>a</p></li><li><p>|</p></li><li><p>c</p></li></ul>");
+    const inserted = runCommand(state, "insertAtom", { type: "horizontal_rule" }, user);
+    if (!inserted.ok) throw new Error(inserted.error.message);
+    const undone = runCommand(inserted.value.state, "undo", undefined, user);
+    if (!undone.ok) throw new Error(undone.error.message);
+    expect(render(undone.value.state.doc, undone.value.state.selection)).toBe(render(state.doc, state.selection));
+  });
+});
 
 table("selectAll", [["<p>a|</p><ul><li><p>b</p></li></ul>", "<p>[a</p><ul><li><p>b]</p></li></ul>"]]);
 
@@ -349,6 +370,58 @@ describe("typing over selected blocks", () => {
     expect(codes).toEqual(["read_only_content", "read_only_content", "read_only_content"]);
     expect(editor.doc.blocks).toEqual(blocks);
     expect(editor.selection).toEqual(blocksSelected("c"));
+  });
+
+  // Enter, a hard break or an atom over selected blocks puts it where they were, as typing does (#359).
+  const list: Block = { id: "list", type: "bullet_list", children: [{ id: "li", type: "list_item", children: [p("lip", "Second item")] }] };
+  const afterList = [list, rule(), p("last", "Last")];
+
+  it("Enter over a selected divider after a list makes two paragraphs where it was, as typing a line break does; one undo restores it", () => {
+    const editor = editorOf(afterList, blocksSelected("rule"));
+    must(editor.run("splitBlock"));
+    expect(editor.doc.blocks.map((b) => [b.type, b.content])).toEqual([["bullet_list", undefined], ["paragraph", []], ["paragraph", []], ["paragraph", [{ text: "Last" }]]]);
+    const typed = editorOf(afterList, blocksSelected("rule"));
+    must(typed.run("insertText", { text: "\n" }));
+    expect(editor.doc.blocks.map((b) => [b.type, b.content])).toEqual(typed.doc.blocks.map((b) => [b.type, b.content]));
+    expect(editor.selection.kind === "text" && editor.selection.head.blockId).toBe(editor.doc.blocks[2]!.id);
+    must(editor.run("undo"));
+    expect(editor.doc.blocks).toEqual(afterList);
+  });
+
+  it("a paste that starts with a line break over a selected divider after a list stays where the divider was", () => {
+    const editor = editorOf(afterList, blocksSelected("rule"));
+    must(editor.run("insertText", { text: "\nfoo" }));
+    expect(editor.doc.blocks[0]).toEqual(list);
+    expect(editor.doc.blocks.slice(1).map((b) => b.content)).toEqual([[], [{ text: "foo" }], [{ text: "Last" }]]);
+  });
+
+  it("a hard break over a selected divider after a list goes in a paragraph where it was", () => {
+    const editor = editorOf(afterList, blocksSelected("rule"));
+    must(editor.run("insertHardBreak"));
+    expect(withNewId(editor)).toEqual([list, { id: "new", type: "paragraph", content: [{ type: "hard_break" }] }, p("last", "Last")]);
+    expect(selectionWithNewId(editor)).toEqual(atNew(1));
+  });
+
+  it("an inline atom over a selected divider after a list goes in a paragraph where it was", () => {
+    const editor = editorOf(afterList, blocksSelected("rule"));
+    must(editor.run("insertAtom", { type: "mention", attrs: { id: "u1" } }));
+    expect(withNewId(editor)).toEqual([list, { id: "new", type: "paragraph", content: [{ type: "mention", attrs: { id: "u1" } }] }, p("last", "Last")]);
+  });
+
+  it("a divider over a selected divider after a list takes its place", () => {
+    const editor = editorOf(afterList, blocksSelected("rule"));
+    must(editor.run("insertAtom", { type: "horizontal_rule" }));
+    expect(editor.doc.blocks.map((b) => b.type)).toEqual(["bullet_list", "horizontal_rule", "paragraph"]);
+    expect(editor.doc.blocks[0]).toEqual(list);
+    expect(editor.selection).toEqual({ kind: "text", anchor: { blockId: "last", offset: 0 }, head: { blockId: "last", offset: 0 } });
+  });
+
+  it("Enter over a selected list item makes two items where it was", () => {
+    const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [p(`${id}p`, text)] });
+    const editor = editorOf([{ id: "l", type: "bullet_list", children: [item("a", "one"), item("b", "two")] }, p("after", "after")], blocksSelected("b"));
+    must(editor.run("splitBlock"));
+    expect(editor.doc.blocks.map((b) => b.type)).toEqual(["bullet_list", "paragraph"]);
+    expect(editor.doc.blocks[0]!.children!.map((child) => child.children!.map((text) => text.content))).toEqual([[[{ text: "one" }]], [[]], [[]]]);
   });
 
   it("never removes content the schema doesn't know: typing over it is refused", () => {

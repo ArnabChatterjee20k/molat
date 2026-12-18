@@ -3,7 +3,7 @@ import { createEditor } from "@molat/engine";
 import type { Block, Doc, JsonValue, SchemaSpec } from "@molat/engine";
 import { describe, expect, test } from "vitest";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
-import { fromMarkdown, toMarkdown, validateDoc } from "../src/index.ts";
+import { fromMarkdown, toHTML, toMarkdown, validateDoc } from "../src/index.ts";
 import { block, code, doc, p, t, unwrap } from "./docs.ts";
 import { countingIds, schema as baseSchema } from "./schema.ts";
 
@@ -84,6 +84,41 @@ describe("a chart block in Markdown", () => {
       const d = doc(inserted);
       expect(read(toMarkdown(d)).blocks[0]!.attrs).toEqual(inserted.attrs);
     }
+  });
+
+const cell = (id: string, text: string, column: string, type = "table_cell"): Block => ({ id, type, attrs: { column }, children: [{ id: `${id}p`, type: "paragraph", content: [{ text }] }] });
+/** A table block whose first row is the header. */
+const tableBlock = (id: string, rows: readonly (readonly string[])[]): Block => ({
+  id,
+  type: "table",
+  children: [
+    ...rows[0]!.map((_, c): Block => ({ id: `${id}c${c}`, type: "table_column" })),
+    ...rows.map((row, r): Block => ({ id: `${id}r${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`${id}r${r}c${c}`, text, `${id}c${c}`, r === 0 ? "table_header" : "table_cell")) })),
+  ],
+});
+const linkedSales = (): Block[] => [
+  tableBlock("t", [["Region", "Sales"], ["North", "10"], ["South", "25"]]),
+  { id: "c", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"], alt: "Linked sales" } as JsonValue, csv: "Region,Sales\nStale,1\n", source: { tableId: "t" } } },
+];
+
+  test("a chart that follows a table is written with the table's data as it is now", () => {
+    const d = doc(...linkedSales());
+    const markdown = toMarkdown(d);
+    expect(markdown).toContain("Region,Sales\\nNorth,10\\nSouth,25\\n");
+    expect(markdown).not.toContain("Stale");
+    const html = toHTML(d, { blocks: [chartBlock] });
+    expect(html).toContain("North");
+    expect(html).not.toContain("Stale");
+    // A chart whose table is gone keeps its stored data.
+    expect(toMarkdown(doc(linkedSales()[1]!))).toContain("Stale,1");
+  });
+
+  test("a header of only years stays the header in the fence", () => {
+    const d = doc(chart("y", { type: "scatter", x: "2020", y: ["2021"] }, "2020,2021\n1,2\n3,5\n"));
+    const markdown = toMarkdown(d, { ids: true });
+    expect(markdown).toContain("\n2020,2021\n1,2\n3,5\n");
+    expect(markdown).not.toContain("Column 1");
+    expect(read(markdown)).toEqual(d);
   });
 
   test("a chart inside a quote and next to code is read back as written", () => {

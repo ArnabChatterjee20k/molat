@@ -5,7 +5,7 @@ import type { AttrSpec, Block, Doc, JsonValue } from "@molat/engine";
 import { ChartError } from "./error.ts";
 import { readCsv, writeCsv } from "./csv.ts";
 import { renderChart } from "./render.ts";
-import { chartSourceAttr, isChartSource, parseChartSource, readChartSource } from "./source.ts";
+import { chartSourceAttr, isChartSource, parseChartSource, parseChartSourceInput, readChartSource } from "./source.ts";
 import type { ChartSource } from "./source.ts";
 import { parseChartSpec } from "./spec.ts";
 import { suggestChart } from "./suggest.ts";
@@ -70,7 +70,7 @@ const chartAttrSpecs: Readonly<Record<string, AttrSpec>> = {
 function readSourceInput(command: string, doc: Doc, given: unknown): { source: ChartSource; csv: string } | ReturnType<typeof fail> {
   let source: ChartSource;
   try {
-    source = parseChartSource(given);
+    source = parseChartSourceInput(given);
   } catch (error) {
     if (error instanceof ChartError) return fail("invalid_arguments", `${command}: ${error.message}`, "Pass source: { tableId: the id of a table block, columns?: header names }.");
     throw error;
@@ -101,7 +101,8 @@ export const chartBlock = defineBlock({
   toHTML: (block) => {
     try {
       const { spec, csv } = block.attrs as { spec: JsonValue; csv: string };
-      return renderChart(readCsv(csv), spec).table;
+      // Stored data always starts with a header row.
+      return renderChart(readCsv(csv, { header: true }), spec).table;
     } catch {
       // A block read without the schema may hold anything: write its title instead of failing the export.
       return `<p>${escapeHtml(titleOf(block))}</p>`;
@@ -172,7 +173,8 @@ export const chartBlock = defineBlock({
           isStoredAsIs = false;
         }
       }
-      const checked = readChartInput("updateChart", data, args.spec === undefined ? current?.spec : args.spec, source ? true : "auto");
+      // Data the call did not change, and data read from a table, always start with a header row.
+      const checked = readChartInput("updateChart", data, args.spec === undefined ? current?.spec : args.spec, source || isStoredAsIs ? true : "auto");
       if ("error" in checked) return checked;
       // Data the call didn't change is kept as stored, so changing only the spec doesn't rewrite the CSV.
       const csv = isStoredAsIs && typeof current?.csv === "string" ? current.csv : checked.csv;

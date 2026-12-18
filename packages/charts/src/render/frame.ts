@@ -101,10 +101,28 @@ export const MAX_HOVER_ITEMS = 2_000;
 
 const tenth = (value: number): number => (Number.isFinite(value) ? Math.round(value * 10) / 10 : 0);
 
-/** Records a mark for the tooltip layer, rounding its box; marks past the cap are dropped. */
+/** Records a mark for the tooltip layer, rounding its box; marks past the cap are dropped (see addHoverMarks to thin evenly). */
 export function addHoverMark(context: ChartContext, mark: HoverMark): void {
   if (context.hover.marks.length >= MAX_HOVER_ITEMS) return;
   context.hover.marks.push({ ...mark, x: tenth(mark.x), y: tenth(mark.y), width: tenth(mark.width), height: tenth(mark.height) });
+}
+
+const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
+
+/**
+ * Records marks for the tooltip layer. Past MAX_HOVER_ITEMS it keeps exactly that many, spread over the whole list
+ * (mark i is kept when i times a step coprime to the count, modulo the count, falls under the budget), so a row,
+ * a column or a series is never dropped as a whole the way a fixed stride drops them.
+ */
+export function addHoverMarks(context: ChartContext, marks: readonly HoverMark[]): void {
+  const count = marks.length;
+  if (count <= MAX_HOVER_ITEMS) {
+    for (const mark of marks) addHoverMark(context, mark);
+    return;
+  }
+  let step = Math.max(1, Math.round(count * 0.6180339887));
+  while (gcd(step, count) !== 1) step++;
+  for (let i = 0; i < count; i++) if ((i * step) % count < MAX_HOVER_ITEMS) addHoverMark(context, marks[i]!);
 }
 
 /** The context every chart type draws with. */

@@ -30,7 +30,7 @@ export type ChartSourceState =
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The source an attr holds, checked; throws ChartError("invalid_spec") for anything else. */
+/** The source an attr holds, checked; throws ChartError("invalid_spec") for anything else. A column listed twice is accepted: documents saved before it was refused still open. */
 export function parseChartSource(input: unknown): ChartSource {
   const invalid = (message: string): ChartError => new ChartError("invalid_spec", `The chart source is not valid: ${message}`);
   if (!isPlainRecord(input)) throw invalid("it must be an object { tableId, columns? }.");
@@ -45,6 +45,15 @@ export function parseChartSource(input: unknown): ChartSource {
     if (typeof name !== "string" || name === "" || name.length > MAX_COLUMN_NAME_LENGTH) throw invalid(`a column name must be 1 to ${MAX_COLUMN_NAME_LENGTH} characters.`);
   }
   return { tableId, columns: columns.slice() as string[] };
+}
+
+/** The source a command or tool was given, checked as parseChartSource does, and a column may be listed only once. */
+export function parseChartSourceInput(input: unknown): ChartSource {
+  const source = parseChartSource(input);
+  if (source.columns && new Set(source.columns).size !== source.columns.length) {
+    throw new ChartError("invalid_spec", "The chart source is not valid: a column name may be listed only once.");
+  }
+  return source;
 }
 
 /** Whether an attr value is a source parseChartSource accepts. */
@@ -63,21 +72,25 @@ export function chartSourceAttr(source: ChartSource): JsonValue {
   return source.columns ? { tableId: source.tableId, columns: source.columns.slice() } : { tableId: source.tableId };
 }
 
+/** The chosen columns of a table read from a table block (all of them when `columns` is left out), or why it cannot be drawn from. */
+export function selectChartSourceColumns(whole: Table, columns?: readonly string[]): ChartSourceState {
+  if (!columns) return { status: "ok", table: whole };
+  const chosen: Column[] = [];
+  for (const name of columns) {
+    const column = whole.columns.find((candidate) => candidate.name === name);
+    if (!column) return { status: "invalid", message: `The table has no column "${name.slice(0, 60)}".` };
+    chosen.push(column);
+  }
+  return { status: "ok", table: { ...whole, columns: chosen } };
+}
+
 /** The table a source draws from, read from the table block itself: its first row names the columns. */
 export function readChartSourceTable(table: Block, columns?: readonly string[]): ChartSourceState {
   try {
     const cells = readTableBlockCells(table);
     if (!cells.ok) return { status: "invalid", message: cells.error.message };
     if (!cells.value.isWellFormed) return { status: "invalid", message: "The table has overlapping or missing cells." };
-    const whole = tableFromCells(cells.value.rows, { header: true });
-    if (!columns) return { status: "ok", table: whole };
-    const chosen: Column[] = [];
-    for (const name of columns) {
-      const column = whole.columns.find((candidate) => candidate.name === name);
-      if (!column) return { status: "invalid", message: `The table has no column "${name.slice(0, 60)}".` };
-      chosen.push(column);
-    }
-    return { status: "ok", table: { ...whole, columns: chosen } };
+    return selectChartSourceColumns(tableFromCells(cells.value.rows, { header: true }), columns);
   } catch (error) {
     if (error instanceof ChartError) return { status: "invalid", message: error.message };
     throw error;

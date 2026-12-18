@@ -102,7 +102,7 @@ describe("presence and hidden blocks", () => {
   it("a selection in a block the editor does not show resolves to null", () => {
     const [a, b] = room([alice, agent]);
     const bindingA = a!.binding;
-    bindingA.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "quote", children: [] } }]);
+    bindingA.applyOperations([{ type: "insert_block", parentId: null, index: 0, block: { id: "q", type: "quote", children: [{ id: "i", type: "image", attrs: { src: "i.png" } }] } }]);
     // A removes q while an offline copy of B adds a paragraph inside it; then A receives that.
     const stateA = Y.encodeStateVector(a!.ydoc);
     const offline = new Y.Doc();

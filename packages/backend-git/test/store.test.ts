@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isBackendError, type BackendError, type BackendErrorKind } from "@molat/backend";
 import type { Actor, Block, Doc } from "@molat/engine";
@@ -211,6 +211,14 @@ describe("what a save never runs", () => {
     repo.git("config", "filter.spy.clean", "cat");
     repo.git("config", "filter.spy.smudge", "cat");
     repo.git("config", "filter.spy.required", "true");
+    // A .md whose time is ahead of every index write, so each write re-reads it through the filter (Git's racy-entry check).
+    commitVault(repo, "recent.md", "Recent\n");
+    const ahead = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    utimesSync(join(repo.root, "recent.md"), ahead, ahead);
+    repo.git("update-index", "--refresh");
+    // In that state, an index write whose required filter has no command fails; the store's must not.
+    const blob = repo.git("rev-parse", "HEAD:recent.md").trim();
+    expect(() => repo.git("-c", "filter.spy.clean=", "-c", "filter.spy.smudge=", "update-index", "--add", "--cacheinfo", `100644,${blob},probe.md`)).toThrow();
     const notices: string[] = [];
     const store = createGitDocumentStore({ root: repo.root, actor: editor, onIndexNotUpdated: (error) => notices.push(error.message) });
     const { version } = await store.save("filtered", paragraphDoc("one"), null);
@@ -233,6 +241,17 @@ describe("what a save never runs", () => {
     expect(notices).toHaveLength(1);
     expect(notices[0]?.kind).toBe("unavailable");
     expect(notices[0]?.message).toContain("the index was not updated");
+  });
+
+  test("a locked index is reported without a retry hint, since nothing retries it", async () => {
+    const repo = newRepo();
+    const wrapper = join(repo.outside, "git-wrapper-lock.sh");
+    writeFileSync(wrapper, `#!/bin/sh\nfor argument in "$@"; do\n  if [ "$argument" = update-index ] && [ -z "$GIT_INDEX_FILE" ]; then echo "fatal: Unable to create 'index.lock': File exists." >&2; exit 128; fi\ndone\nexec git "$@"\n`);
+    chmodSync(wrapper, 0o755);
+    const notices: BackendError[] = [];
+    const store = createGitDocumentStore({ root: repo.root, actor: editor, gitPath: wrapper, onIndexNotUpdated: (error) => notices.push(error) });
+    await store.save("locked", paragraphDoc("one"), null);
+    expect(notices.map((notice) => [notice.kind, notice.retryAfterMs])).toEqual([["unavailable", undefined]]);
   });
 
   test("a split index in the repository's config leaves no shared index file from the temporary index", async () => {
@@ -432,6 +451,39 @@ describe("limits", () => {
     expect(saved.version).toBeTruthy();
     expect((await rejection(store.save("over", paragraphs(3_400), null))).kind).toBe("too-large");
     expect(existsSync(join(repo.root, "over.md"))).toBe(false);
+  });
+
+  test("a document nested too deeply to load again is refused at save, and every deep document that saves loads", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const quotes = (depth: number): Doc => {
+      let block: Block = { id: "leaf", type: "paragraph", content: [{ text: "deep" }] };
+      for (let level = 0; level < depth; level++) block = { id: `q${level}`, type: "blockquote", children: [block] };
+      return { blocks: [block] };
+    };
+    const lists = (depth: number): Doc => {
+      let block: Block = { id: "leaf", type: "paragraph", content: [{ text: "deep" }] };
+      for (let level = 0; level < depth; level += 2) block = { id: `l${level}`, type: "bullet_list", children: [{ id: `i${level}`, type: "list_item", children: [block] }] };
+      return { blocks: [block] };
+    };
+    const tooDeep = await rejection(store.save("quotes-150", quotes(150), null));
+    expect(tooDeep.kind).toBe("too-large");
+    expect(existsSync(join(repo.root, "quotes-150.md"))).toBe(false);
+    for (const [name, make] of [["quotes", quotes], ["lists", lists]] as const) {
+      for (const depth of [20, 49, 50, 51, 98, 99, 100, 101, 150]) {
+        const id = `${name}-${depth}`;
+        let saved = true;
+        try {
+          await store.save(id, make(depth), null);
+        } catch (error) {
+          if (!isBackendError(error)) throw error;
+          saved = false;
+          expect(["too-large", "invalid"]).toContain(error.kind);
+          expect(existsSync(join(repo.root, `${id}.md`))).toBe(false);
+        }
+        if (saved) expect((await store.load(id))?.doc.blocks).toHaveLength(1);
+      }
+    }
   });
 
   test("a file over the Markdown work limit is refused on load as too-large", async () => {

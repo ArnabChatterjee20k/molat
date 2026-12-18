@@ -348,6 +348,10 @@ window.MOLAT_SEARCH_INDEX = [
    {
     "id": "errors",
     "text": "Errors and rate limits"
+   },
+   {
+    "id": "history",
+    "text": "The history panel"
    }
   ]
  },

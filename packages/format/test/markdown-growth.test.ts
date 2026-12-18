@@ -1,5 +1,5 @@
-// Linear-time checks for the Markdown reader at sizes where micromark is too slow for an absolute
-// budget: they compare times, so they hold on any machine. limits.test.ts times the same shapes
+// Linear-time checks for the Markdown reader at sizes too large for an absolute budget when
+// micromark read Markdown: they compare times, so they hold on any machine. limits.test.ts times the same shapes
 // at 8-16 KB against timeBudgetMs(). Kept in their own file so each file's synchronous run stays
 // short; each test also ends with a macrotask break, so the worker reads Vitest's RPC replies (they
 // time out after a minute of tests that never leave the microtask queue).
@@ -8,7 +8,7 @@ import { timeFastest } from "../../../test-support/time-budget.ts";
 import { fromMarkdown } from "../src/index.ts";
 import { schema } from "./schema.ts";
 
-// These tests measure micromark and the reader themselves, so they lift the work limit (markdown/work.ts).
+// These tests measure the parser and the reader themselves, so they lift the work limit (markdown/work.ts).
 const noWorkLimit = { maxWork: Number.POSITIVE_INFINITY };
 
 /** `unit` repeated to `size` characters. */
@@ -76,7 +76,7 @@ describe("the Markdown reader grows linearly", () => {
     expect(growth(sized(unit, 16 * 1024), sized(unit, 128 * 1024))).toBeLessThan(LINEAR_LIMIT);
   });
 
-  // Block shapes cost more per character in micromark, so they are measured from 8 KB to 64 KB.
+  // Block shapes cost more per character, so they are measured from 8 KB to 64 KB.
   test.each(["a\n=\n", "- - x\n", `${"- ".repeat(99)}x\n`, "- a\n  - b\n    - c\n", "- *a\n", "|a|\n|-|\n", "[a]: x\n", "> > x\n"])(
     "a document of %j blocks grows linearly from 8 KB to 64 KB",
     (unit) => {

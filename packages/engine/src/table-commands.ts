@@ -586,6 +586,28 @@ export const MAX_REPAIRED_BLOCKS = 5_000;
  */
 const MAX_FOLDED_CAPTIONS = 64;
 
+/**
+ * The captions before the table's first row, up to one past MAX_FOLDED_CAPTIONS. Columns between
+ * them are skipped: concurrent inserts at the table's start can put a column between two captions,
+ * and columns hold no text, so the captions are still next to each other in the text. Only these
+ * fold: a caption after a row has other text between it and the first, so joining it would copy
+ * its text, which can duplicate it or lose a peer's typing into it.
+ */
+function leadingCaptions(table: Block): Block[] {
+  const captions: Block[] = [];
+  for (const child of table.children!) {
+    if (child.type === "table_column") continue;
+    if (child.type !== "table_caption" || captions.length > MAX_FOLDED_CAPTIONS) break;
+    captions.push(child);
+  }
+  return captions;
+}
+
+/** A span attr as tableGrid reads it: a whole number from 1, else 1. */
+function spanOf(value: unknown): number {
+  return Number.isInteger(value) && (value as number) >= 1 ? (value as number) : 1;
+}
+
 function isEmptyCell(cell: Block): boolean {
   return cell.children!.every((child) => child.content !== undefined && child.content.length === 0);
 }
@@ -605,133 +627,143 @@ function repairSize(table: Block, grid: TableGrid, cellsById: ReadonlyMap<BlockI
   for (const problem of grid.problems) {
     if (problem.kind === "gap") continue;
     const cell = cellsById.get(problem.cellId);
-    size += 1 + (cell && !isEmptyCell(cell) ? cell.children!.length : 0);
+    // An empty hidden cell is removed; one holding content is kept: re-anchored and moved to its row's end, at worst in a column of its own that every other row gets an empty cell in.
+    size += cell && !isEmptyCell(cell) ? 2 + grid.rows.length : 1;
     if (size > MAX_REPAIRED_BLOCKS) return Infinity;
   }
   return size > MAX_REPAIRED_BLOCKS ? Infinity : size;
 }
 
-/** For each column of a row, the shown cell covering it, else the nearest one to its left, else to its right. */
-function nearestCells(grid: TableGrid, row: number): (GridCell | null)[] {
-  const nearest: (GridCell | null)[] = new Array(grid.columnCount).fill(null);
-  let last: GridCell | null = null;
-  for (let c = 0; c < grid.columnCount; c++) {
-    last = grid.cellAt(row, c) ?? last;
-    nearest[c] = last;
-  }
-  let next: GridCell | null = null;
-  for (let c = grid.columnCount - 1; c >= 0; c--) {
-    const own = grid.cellAt(row, c);
-    if (own) next = own;
-    nearest[c] ??= next;
-  }
-  return nearest;
-}
-
 /**
- * Removes a table that has nothing left to show. Its captions become paragraphs and content of
- * hidden cells (already moved out, `movedOut` blocks just before it) stays where the table was;
- * when there is neither, an empty paragraph takes its place.
+ * Removes a table that has nothing left to show. Its captions become paragraphs; when it has none,
+ * an empty paragraph takes its place.
  */
-function replaceTable(d: Draft, tableId: BlockId, movedOut: number): void {
+function replaceTable(d: Draft, tableId: BlockId): void {
   const place = placeOf(view(d), tableId)!;
   // Two people adding a caption at once leave two: every one becomes a paragraph, in order.
   const captions = block(d, tableId).children!.filter((child) => child.type === "table_caption");
   captions.forEach((caption, i) => {
-    step(d, { type: "move_block", blockId: caption.id, parentId: place.parentId, index: place.index - movedOut + i });
+    step(d, { type: "move_block", blockId: caption.id, parentId: place.parentId, index: place.index + i });
     step(d, { type: "set_block", blockId: caption.id, blockType: d.state.schema.defaultBlock, attrs: {} });
   });
-  if (captions.length === 0 && movedOut === 0) {
+  if (captions.length === 0) {
     step(d, { type: "insert_block", parentId: place.parentId, index: place.index, block: { id: derivedId(d, `${tableId}p`), type: d.state.schema.defaultBlock, content: [] } });
   }
   step(d, { type: "remove_block", blockId: tableId });
 }
 
+/** A hidden cell repair keeps because it holds content, with the rows it is to cover. */
+interface KeptCell {
+  readonly id: BlockId;
+  readonly row: number;
+  readonly rowspan: number;
+}
+
 /**
- * Repairs one table. Every hidden cell goes; its content moves into a shown cell of its row, the
- * one covering where it would start (for an orphan, whose column is gone: the shown cell before it
- * in the row, else after it), else any shown cell of the table, else out of the table. Extra
- * captions join the first. Text is never dropped. Work is linear in the table and capped by
- * MAX_REPAIRED_BLOCKS.
+ * Shows the kept cells in new columns at the table's end: each in the first new column whose rows
+ * it would cover are free, one column wide. Every other row gets an empty cell in each new column,
+ * so no row is short. Kept cells and padding go to the end of their rows, in column order. Ids come
+ * from the cells' and rows' own, so replicas repairing the same table at once write the same blocks.
+ */
+function showKeptCells(d: Draft, tableId: BlockId, rows: readonly Block[], kept: readonly KeptCell[]): void {
+  const lanes: { readonly id: BlockId; readonly cellAt: (BlockId | undefined)[] }[] = [];
+  for (const cell of kept) {
+    let lane = lanes.find((other) => other.cellAt.slice(cell.row, cell.row + cell.rowspan).every((taken) => taken === undefined));
+    if (!lane) {
+      lane = { id: derivedId(d, `${cell.id}.column`), cellAt: new Array<BlockId | undefined>(rows.length) };
+      const children = block(d, tableId).children!;
+      let index = 0;
+      for (let i = 0; i < children.length; i++) if (children[i]!.type === "table_column" || children[i]!.type === "table_caption") index = i + 1;
+      step(d, { type: "insert_block", parentId: tableId, index, block: { id: lane.id, type: "table_column" } });
+      lanes.push(lane);
+    }
+    for (let r = cell.row; r < cell.row + cell.rowspan; r++) lane.cellAt[r] = cell.id;
+    patchAttrs(d, cell.id, { column: lane.id, colspan: 1, rowspan: cell.rowspan }, spanDefaults);
+  }
+  const keptIds = new Set(kept.map((cell) => cell.id));
+  rows.forEach((row, r) => {
+    for (const lane of lanes) {
+      const id = lane.cellAt[r];
+      const children = block(d, row.id).children!;
+      if (id !== undefined) {
+        // Covered from a row above by a kept cell's span: nothing to add.
+        if (!keptIds.has(id) || parentOf(d, id) !== row.id) continue;
+        step(d, { type: "move_block", blockId: id, parentId: row.id, index: children.length - 1 });
+        continue;
+      }
+      const padId = derivedId(d, `${row.id}.${lane.id}`);
+      const paragraphId = derivedId(d, `${padId}p`);
+      const ids = [padId, paragraphId];
+      step(d, { type: "insert_block", parentId: row.id, index: children.length, block: emptyCell(d, () => ids.shift()!, lane.id, isHeader(row)) });
+    }
+  });
+}
+
+/**
+ * Repairs one table. A hidden cell (an orphan, whose column is gone, or one overlapping another)
+ * that holds content is never removed or merged away: a peer may be moving text into it at the
+ * same time, which would go with it. It is shown in a new column instead (see showKeptCells). An
+ * empty hidden cell goes. Extra captions at the start of the table join the first. Text is never
+ * dropped. Work is linear in the table and capped by MAX_REPAIRED_BLOCKS.
  */
 function repairTable(d: Draft, tableId: BlockId): void {
   const first = gridOf(d, tableId);
-  const captions = block(d, tableId).children!.filter((child) => child.type === "table_caption");
+  const captions = leadingCaptions(block(d, tableId));
   const foldsCaptions = captions.length > 1 && captions.length <= MAX_FOLDED_CAPTIONS;
   if (first.isAnchored && !foldsCaptions && !first.problems.some((problem) => problem.kind !== "gap")) return;
   const original = new Map<BlockId, Block>();
   for (const row of first.rows) for (const child of row.children!) original.set(child.id, child);
   if (repairSize(block(d, tableId), first, original) === Infinity) return;
+  // Each kept cell may need a column of its own: a table that would pass the limits is left as it is.
+  let keeps = 0;
+  for (const problem of first.problems) if (problem.kind !== "gap" && !isEmptyCell(original.get(problem.cellId)!)) keeps++;
+  if (first.columnCount + keeps > MAX_TABLE_COLUMNS || first.rows.length * (first.columnCount + keeps) > MAX_TABLE_SLOTS) return;
   // Two people adding a caption at once leave two: the later ones' text joins the first, in order.
   if (foldsCaptions && first.columnCount > 0) for (const extra of captions.slice(1)) step(d, { type: "merge_block", blockId: extra.id, intoBlockId: captions[0]!.id });
   const grid = first.columnCount > 0 && !first.isAnchored ? anchoredGrid(d, tableId) : first;
-  const problemKind = new Map<BlockId, "orphan" | "overlap" | "outside">();
-  for (const problem of grid.problems) if (problem.kind !== "gap") problemKind.set(problem.cellId, problem.kind);
-  const columnOf = new Map<BlockId, number>();
-  grid.columns.forEach((column, c) => {
-    if (!columnOf.has(column.id)) columnOf.set(column.id, c);
-  });
-  const anyShown = grid.cells[0]?.block.id ?? null;
-  let movedOut = 0;
-  const moveContent = (cell: Block, targetId: BlockId | null): void => {
-    if (isEmptyCell(cell)) return;
-    for (const child of cell.children!) {
-      if (targetId !== null) {
-        step(d, { type: "move_block", blockId: child.id, parentId: targetId, index: block(d, targetId).children!.length });
-      } else {
-        const place = placeOf(view(d), tableId)!;
-        step(d, { type: "move_block", blockId: child.id, parentId: place.parentId, index: place.index });
-        movedOut++;
-      }
-    }
-  };
+  const hidden = new Set<BlockId>();
+  for (const problem of grid.problems) if (problem.kind !== "gap") hidden.add(problem.cellId);
+  const kept: KeptCell[] = [];
   for (let r = 0; r < grid.rows.length; r++) {
-    const row = block(d, grid.rows[r]!.id);
-    if (!row.children!.some((child) => problemKind.has(child.id))) continue;
-    let nearest: (GridCell | null)[] | null = null;
-    const nearestAt = (column: number): BlockId | null => {
-      nearest ??= nearestCells(grid, r);
-      return nearest[Math.max(0, Math.min(column, grid.columnCount - 1))]?.block.id ?? anyShown;
-    };
-    const shownInRow = row.children!.filter((child) => grid.placeOfCell(child.id)?.row === r);
-    let before: BlockId | null = null;
-    let shownSeen = 0;
-    let cursor = 0;
-    for (const child of row.children!) {
-      const placed = grid.placeOfCell(child.id);
-      if (placed && placed.row === r) {
-        before = child.id;
-        shownSeen++;
-        cursor = placed.column + placed.colspan;
-        continue;
-      }
-      const kind = problemKind.get(child.id);
-      if (kind === undefined) continue;
-      let target: BlockId | null;
-      if (kind === "orphan") {
-        target = before ?? shownInRow[shownSeen]?.id ?? nearestAt(grid.columnCount - 1);
-      } else {
-        const anchor = ownValue(child.attrs, "column");
-        // A cell without a column (an older table) would start where the row's cells so far end.
-        const column = kind === "outside" ? grid.columnCount - 1 : typeof anchor === "string" ? (columnOf.get(anchor) ?? cursor) : cursor;
-        target = nearestAt(column);
-      }
-      moveContent(child, target);
-      step(d, { type: "remove_block", blockId: child.id });
+    for (const child of block(d, grid.rows[r]!.id).children!) {
+      if (!hidden.has(child.id)) continue;
+      if (isEmptyCell(child)) step(d, { type: "remove_block", blockId: child.id });
+      else kept.push({ id: child.id, row: r, rowspan: Math.min(spanOf(ownValue(child.attrs, "rowspan")), grid.rows.length - r) });
     }
   }
-  if (grid.columnCount === 0 || !dropEmptyRows(d, grid.rows, grid.cells.map((cell) => ({ id: cell.block.id, row: cell.row, rowspan: cell.rowspan })))) {
-    return replaceTable(d, tableId, movedOut);
+  if (kept.length === 0) {
+    if (grid.columnCount === 0 || !dropEmptyRows(d, grid.rows, grid.cells.map((cell) => ({ id: cell.block.id, row: cell.row, rowspan: cell.rowspan })))) replaceTable(d, tableId);
+    return;
   }
+  // New columns go at the end: a cell whose stored colspan reaches past the last column (shown clipped) keeps its width.
+  for (const cell of grid.cells) {
+    if (spanOf(ownValue(cell.block.attrs, "colspan")) > cell.colspan) patchAttrs(d, cell.block.id, { colspan: cell.colspan }, spanDefaults);
+  }
+  const spans = [...grid.cells.map((cell) => ({ id: cell.block.id, row: cell.row, rowspan: cell.rowspan })), ...kept];
+  dropEmptyRows(d, grid.rows, spans);
+  // Rows and spans after the empty rows went: a kept cell's rowspan shrank with the rows it lost.
+  const rows = grid.rows.filter((row) => blockOf(view(d), row.id));
+  const rowOf = new Map(rows.map((row, r) => [row.id, r]));
+  showKeptCells(
+    d,
+    tableId,
+    rows,
+    kept.map((cell) => {
+      const row = rowOf.get(parentOf(d, cell.id)!)!;
+      return { id: cell.id, row, rowspan: Math.min(spanOf(ownValue(block(d, cell.id).attrs, "rowspan")), rows.length - row) };
+    }),
+  );
 }
 
 const repairActor: Actor = { kind: "system", id: "table-repair" };
 
 /**
  * Repairs every table in the doc that has orphans, overlaps, cells past the last column or a few
- * captions (folded into the first), and anchors tables written without columns. Run it after
- * remote transactions: the result is not added to undo history. Hidden cells are removed and their content moves into a shown cell, so no
- * text is lost; gaps are left as they are. A table needing more than MAX_REPAIRED_BLOCKS changes is
+ * captions in a row at its start (folded into the first), and anchors tables written without columns. Run it after
+ * remote transactions: the result is not added to undo history. An empty hidden cell is removed; one
+ * holding content is never removed or merged away (a peer may be moving text into it at the same
+ * time) but shown in a new column, other rows getting an empty cell there, so no text is lost; gaps
+ * are left as they are. A table needing more than MAX_REPAIRED_BLOCKS changes is
  * left alone. Repairing a repaired doc changes nothing.
  */
 export function repairTables(state: EditorState, actor: Actor = repairActor): Result<AppliedTransaction> {

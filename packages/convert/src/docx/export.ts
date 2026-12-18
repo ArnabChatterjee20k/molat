@@ -1,4 +1,5 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
+import { resolveChartSources } from "@molat/charts";
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
 import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, MAX_BLOCK_DEPTH, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, type GridCell, type TableGrid } from "@molat/engine";
@@ -112,7 +113,9 @@ interface Placement {
 const topLevel: Placement = { quoteDepth: 0, listIndent: 0 };
 
 /** Writes a Molat document as a .docx file. */
-export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Promise<Uint8Array> {
+export async function exportDocx(input: Doc, options: DocxExportOptions = {}): Promise<Uint8Array> {
+  // A chart that follows a table is written with the table's data as it is now.
+  const doc = resolveChartSources(input);
   const ctx: ExportContext = {
     relationships: [
       { id: "rId1", type: relTypes.styles, target: "styles.xml" },

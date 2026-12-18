@@ -281,7 +281,24 @@ describe("the hover layer", () => {
   });
 });
 
+describe("stored data", () => {
+  it("is drawn with its first row as the names, also when that row is only years", () => {
+    const element = chartElement({ spec: { version: 1, type: "scatter", x: "2020", y: ["2021"] }, csv: "2020,2021\n1,2\n3,5\n" });
+    const root = element.shadowRoot!;
+    expect(root.querySelector("svg")).not.toBeNull();
+    expect(root.querySelector(".message")).toBeNull();
+  });
+});
+
 describe("Edit chart", () => {
+  it("takes no taps while it is hidden, and takes them whenever it is shown", () => {
+    const css = chartElement({ spec, csv }).shadowRoot!.querySelector("style")!.textContent!;
+    expect(css).toMatch(/:host\(\[data-editable\]\) \.edit \{[^}]*opacity: 0; pointer-events: none;/);
+    const shown = css.split("\n").filter((line) => /\.edit[^{]*\{[^}]*opacity: 1/.test(line));
+    expect(shown.length).toBeGreaterThanOrEqual(2);
+    for (const line of shown) expect(line).toContain("pointer-events: auto");
+  });
+
   it("is offered only inside an editor's text box, and asks the editor's panel to open", () => {
     const element = chartElement({ spec, csv });
     element.setAttribute("data-block-id", "c");

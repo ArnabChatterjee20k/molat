@@ -89,7 +89,7 @@ describe("readers stay linear and never throw on hostile input", () => {
 /** `unit` repeated to exactly 16 KB. */
 const kb16 = (unit: string): string => unit.repeat(Math.ceil(16_384 / unit.length)).slice(0, 16_384);
 /**
- * `unit` repeated to exactly 8 KB, for block shapes: micromark spends several times more per
+ * `unit` repeated to exactly 8 KB, for block shapes: the parser spends several times more per
  * character on a line of containers than on text. markdown-growth.test.ts checks them to 64 KB.
  */
 const kb8 = (unit: string): string => unit.repeat(Math.ceil(8_192 / unit.length)).slice(0, 8_192);
