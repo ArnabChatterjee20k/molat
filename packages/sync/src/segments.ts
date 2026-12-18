@@ -45,8 +45,12 @@ export interface TextChange {
   readonly rebuilt: ReadonlyMap<Segment, readonly Piece[]>;
   /** Segments the change took apart. A segment not in here is unchanged. */
   readonly consumed: ReadonlySet<Segment>;
-  /** Each boundary token's segment before the change. */
-  readonly before: ReadonlyMap<string, Segment>;
+  /** The segment before the change of each boundary token whose segment the change replaced, added or removed (undefined: none). */
+  readonly before: ReadonlyMap<string, Segment | undefined>;
+  /** Ordinal of the first segment the change can have replaced: the segments before it are as they were. */
+  readonly from: number;
+  /** Ordinal just past the segments the change put in place of those it replaced. */
+  readonly to: number;
 }
 
 export type DeltaOp =
@@ -74,6 +78,11 @@ function asBoundary(embed: object): Boundary | undefined {
 
 function isEnd(embed: object): boolean {
   return (embed as { end?: unknown }).end === true;
+}
+
+/** Whether an insert is a boundary or an end marker: segments keep no attributes for them. */
+export function isMarker(insert: string | object): boolean {
+  return typeof insert === "object" && insert !== null && (asBoundary(insert) !== undefined || isEnd(insert));
 }
 
 type Item =
@@ -171,9 +180,33 @@ export function piecesOf(segment: Segment): Piece[] {
   return pieces;
 }
 
+/** Segments per chunk a `SegmentedText` aims for. */
+const chunkTarget = 64;
+
+/** A run of consecutive segments of a `SegmentedText`. */
+interface Chunk {
+  readonly segments: Segment[];
+  /** Sum of the segments' sizes. */
+  size: number;
+  /** Ordinal of the first segment, and Y.Text index where the chunk starts (see `SegmentedText.refresh`). */
+  first: number;
+  start: number;
+}
+
 export class SegmentedText {
-  private segments: Segment[] = [emptyLead];
+  // The segments in Y.Text order, in chunks of about `chunkTarget`. A change rewrites only the
+  // chunks it touches, and finding a segment's ordinal or Y.Text index walks the chunks and one
+  // chunk's segments, so many edits of one long shared text stay near-linear (#195).
+  private chunks: Chunk[] = [{ segments: [emptyLead], size: 0, first: 0, start: 0 }];
+  private chunkOf = new Map<Segment, Chunk>([[emptyLead, this.chunks[0]!]]);
+  private count = 1;
+  /** Whether the chunks' `first` and `start` are out of date. */
+  private stale = false;
+  /** `all()`, until the next change. */
+  private flat: Segment[] | null = null;
   private byToken = new Map<string, Segment>();
+  /** How many segments have each boundary token (more than one only from a broken or hostile peer). */
+  private tokenCounts = new Map<string, number>();
 
   /** Reads a whole Y.Text delta (from `toDelta()`). */
   static from(delta: readonly DeltaOp[]): SegmentedText {
@@ -192,29 +225,48 @@ export class SegmentedText {
     return this.byToken;
   }
 
-  /** All segments in Y.Text order. */
+  /** All segments in Y.Text order. Linear the first time after a change. */
   all(): readonly Segment[] {
-    return this.segments;
+    return (this.flat ??= this.chunks.flatMap((chunk) => chunk.segments));
   }
 
-  /** Index of a segment in Y.Text order; compares where two segments sit. Linear. */
+  /** How many segments there are, the first one (no boundary) included. */
+  get segmentCount(): number {
+    return this.count;
+  }
+
+  /** The segment at an ordinal (see `ordinal`). */
+  at(ordinal: number): Segment | undefined {
+    if (!(ordinal >= 0 && ordinal < this.count)) return undefined;
+    const chunk = this.chunks[this.chunkIndexAt(ordinal)]!;
+    return chunk.segments[ordinal - chunk.first];
+  }
+
+  /** Index of a segment in Y.Text order (-1 when it is not in the text); compares where two segments sit. */
   ordinal(segment: Segment): number {
-    return this.segments.indexOf(segment);
+    const chunk = this.chunkOf.get(segment);
+    if (chunk === undefined) return -1;
+    this.refresh();
+    return chunk.first + chunk.segments.indexOf(segment);
   }
 
-  /** Length of the whole Y.Text. Linear. */
+  /** Length of the whole Y.Text. */
   get size(): number {
-    let size = 0;
-    for (const segment of this.segments) size += segment.size;
-    return size;
+    this.refresh();
+    const last = this.chunks[this.chunks.length - 1]!;
+    return last.start + last.size;
   }
 
-  /** Y.Text index where a segment starts (at its boundary). Linear. */
+  /** Y.Text index where a segment starts (at its boundary). */
   startOf(segment: Segment): number {
-    let at = 0;
-    for (const each of this.segments) {
-      if (each === segment) return at;
-      at += each.size;
+    const chunk = this.chunkOf.get(segment);
+    if (chunk !== undefined) {
+      this.refresh();
+      let at = chunk.start;
+      for (const each of chunk.segments) {
+        if (each === segment) return at;
+        at += each.size;
+      }
     }
     throw new Error("sync: segment is not in the shared text");
   }
@@ -243,8 +295,10 @@ export class SegmentedText {
 
   /** Which segment a Y.Text index (a place between items) falls in, and the content offset there. An index right before a boundary belongs to the segment before it. */
   pointAt(index: number): { segment: Segment; offset: number } | undefined {
-    let start = 0;
-    for (const segment of this.segments) {
+    const chunk = this.chunks[this.chunkIndexEndingAtOrAfter(index)];
+    if (chunk === undefined) return undefined;
+    let start = chunk.start;
+    for (const segment of chunk.segments) {
       const end = start + segment.size;
       if (index <= end) {
         let at = start + (segment.boundary === null ? 0 : 1);
@@ -264,12 +318,24 @@ export class SegmentedText {
 
   /** Applies a Y.Text delta (a change event's, or one about to be applied to the Y.Text). */
   apply(delta: readonly DeltaOp[]): TextChange {
-    const old = this.segments;
+    const ops = joinedRetains(delta);
+    // Segments a leading plain retain passes over whole stay as they are. The walk starts at the
+    // last of them (kept unless content after a deleted boundary joins it, see `emit`), so its
+    // cost follows the change, not the text before it.
+    let base = 0;
+    const leading = ops[0];
+    if (leading !== undefined && isPlainRetain(leading) && this.at(0)!.size === 0) {
+      const passed = this.ordinalEndingAfter(leading.retain) - 1;
+      if (passed >= 1) {
+        base = passed;
+        ops[0] = { retain: leading.retain - this.startOf(this.at(base)!) };
+      }
+    }
     const out: Segment[] = [];
     const built = new Map<Segment, Item[]>();
     const consumed = new Set<Segment>();
     // An empty first segment has no position of its own; inserts at index 0 go before it.
-    let next = old[0]!.boundary === null && old[0]!.size === 0 ? 1 : 0;
+    let next = base > 0 ? base : this.at(0)!.boundary === null && this.at(0)!.size === 0 ? 1 : 0;
     let queue: Item[] = [];
     let builder: { boundary: Boundary | null; items: Item[] } | null = null;
 
@@ -302,13 +368,13 @@ export class SegmentedText {
       builder.items.push(item);
     };
     const take = (): void => {
-      const segment = old[next++];
+      const segment = this.at(next++);
       if (segment === undefined) throw new RangeError("sync: a text change goes past the end of the shared text");
       consumed.add(segment);
       queue = itemsOf(segment);
     };
 
-    for (const op of joinedRetains(delta)) {
+    for (const op of ops) {
       if ("insert" in op) {
         emit(newItem(op.insert, op.attributes));
         continue;
@@ -318,7 +384,7 @@ export class SegmentedText {
       let remaining = isDelete ? op.delete : op.retain;
       while (remaining > 0) {
         if (queue.length === 0) {
-          const segment = old[next];
+          const segment = this.at(next);
           if (segment !== undefined && segment.boundary !== null && !isDelete && changes === undefined && segment.size <= remaining) {
             // Untouched segment: keep it as it is.
             close();
@@ -347,21 +413,155 @@ export class SegmentedText {
     for (const item of queue) emit(item);
     queue = [];
     // The rest is unchanged, except that the first segment left joins an open builder when it has no boundary.
-    if (next < old.length && old[next]!.boundary === null) take();
+    if (next < this.count && this.at(next)!.boundary === null) take();
     for (const item of queue) emit(item);
     close();
-    while (next < old.length) out.push(old[next++]!);
-    if (out[0]?.boundary !== null) out.unshift(emptyLead);
-    this.segments = out;
+    if (base === 0) {
+      // The text's first segment has no boundary.
+      const first = out.length > 0 ? out[0] : this.at(next);
+      if (first?.boundary !== null) out.unshift(emptyLead);
+    }
+    this.splice(base, next - base, out);
 
     // A token seen twice (only a hostile or broken peer writes that) belongs to its first
     // segment in text order, whatever order the boundaries arrived in, as `from` reads it.
-    const before = this.byToken;
-    this.byToken = new Map();
-    for (const segment of out) if (segment.boundary !== null && !this.byToken.has(segment.boundary.token)) this.byToken.set(segment.boundary.token, segment);
+    // Net changes only: V8 slows down on a Map whose same key is deleted and set again over and over.
+    const steps = new Map<string, number>();
+    const fresh = new Map<string, Segment>();
+    for (const segment of consumed) if (segment.boundary !== null) steps.set(segment.boundary.token, (steps.get(segment.boundary.token) ?? 0) - 1);
+    for (const segment of out) {
+      if (segment.boundary === null || !built.has(segment)) continue;
+      steps.set(segment.boundary.token, (steps.get(segment.boundary.token) ?? 0) + 1);
+      if (!fresh.has(segment.boundary.token)) fresh.set(segment.boundary.token, segment);
+    }
+    const before = new Map<string, Segment | undefined>();
+    let isAmbiguous = false;
+    for (const [token, step] of steps) {
+      const current = this.byToken.get(token);
+      before.set(token, current);
+      const count = (this.tokenCounts.get(token) ?? 0) + step;
+      if (step !== 0) {
+        if (count > 0) this.tokenCounts.set(token, count);
+        else this.tokenCounts.delete(token);
+      }
+      if (count <= 0) this.byToken.delete(token);
+      else if (count > 1) isAmbiguous = true;
+      else if (current === undefined || consumed.has(current)) {
+        const segment = fresh.get(token);
+        if (segment !== undefined) this.byToken.set(token, segment);
+        else isAmbiguous = true;
+      }
+    }
+    if (isAmbiguous) {
+      this.byToken = new Map();
+      for (const segment of this.all()) if (segment.boundary !== null && !this.byToken.has(segment.boundary.token)) this.byToken.set(segment.boundary.token, segment);
+    }
     const rebuilt = new Map<Segment, readonly Piece[]>();
     for (const [segment, items] of built) rebuilt.set(segment, items.filter((item): item is Piece => item.kind === "text" || item.kind === "atom"));
-    return { rebuilt, consumed, before };
+    return { rebuilt, consumed, before, from: base, to: base + out.length };
+  }
+
+  /** Brings the chunks' `first` and `start` up to date. Linear in the number of chunks. */
+  private refresh(): void {
+    if (!this.stale) return;
+    let first = 0;
+    let start = 0;
+    for (const chunk of this.chunks) {
+      chunk.first = first;
+      chunk.start = start;
+      first += chunk.segments.length;
+      start += chunk.size;
+    }
+    this.stale = false;
+  }
+
+  /** Index of the chunk that holds an ordinal (0 <= ordinal < count). */
+  private chunkIndexAt(ordinal: number): number {
+    this.refresh();
+    let low = 0;
+    let high = this.chunks.length - 1;
+    while (low < high) {
+      const mid = (low + high + 1) >> 1;
+      if (this.chunks[mid]!.first <= ordinal) low = mid;
+      else high = mid - 1;
+    }
+    return low;
+  }
+
+  /** Index of the first chunk that ends at or after a Y.Text index (the chunk count when none does). */
+  private chunkIndexEndingAtOrAfter(index: number): number {
+    this.refresh();
+    let low = 0;
+    let high = this.chunks.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      const chunk = this.chunks[mid]!;
+      if (chunk.start + chunk.size < index) low = mid + 1;
+      else high = mid;
+    }
+    return low;
+  }
+
+  /** Ordinal of the first segment that ends after a Y.Text index (the segment count when none does). */
+  private ordinalEndingAfter(index: number): number {
+    const found = this.chunkIndexEndingAtOrAfter(index + 1);
+    const chunk = this.chunks[found];
+    if (chunk === undefined) return this.count;
+    let end = chunk.start;
+    for (let i = 0; i < chunk.segments.length; i++) {
+      end += chunk.segments[i]!.size;
+      if (end > index) return chunk.first + i;
+    }
+    return chunk.first + chunk.segments.length;
+  }
+
+  /** Replaces `removed` segments from ordinal `from` with `inserted`, rewriting only the chunks that hold them. */
+  private splice(from: number, removed: number, inserted: readonly Segment[]): void {
+    let firstChunk = this.chunkIndexAt(Math.max(0, Math.min(from, this.count - 1)));
+    let lastChunk = removed > 0 ? this.chunkIndexAt(from + removed - 1) : firstChunk;
+    this.count += inserted.length - removed;
+    this.stale = true;
+    this.flat = null;
+    const only = this.chunks[firstChunk]!;
+    const length = only.segments.length - removed + inserted.length;
+    if (firstChunk === lastChunk && length <= 2 * chunkTarget && (length >= chunkTarget / 2 || this.chunks.length === 1)) {
+      // Within one chunk that stays a fit size: change it in place.
+      const gone = only.segments.splice(from - only.first, removed, ...inserted);
+      const kept = new Set(inserted);
+      for (const segment of gone) {
+        if (!kept.has(segment)) this.chunkOf.delete(segment);
+        only.size -= segment.size;
+      }
+      for (const segment of inserted) {
+        this.chunkOf.set(segment, only);
+        only.size += segment.size;
+      }
+      return;
+    }
+    const region = this.chunks.slice(firstChunk, lastChunk + 1).flatMap((chunk) => chunk.segments);
+    const offset = from - this.chunks[firstChunk]!.first;
+    const kept = new Set(inserted);
+    for (let i = offset; i < offset + removed; i++) if (!kept.has(region[i]!)) this.chunkOf.delete(region[i]!);
+    let segments = region.slice(0, offset).concat(inserted, region.slice(offset + removed));
+    // A small run joins a neighbouring chunk, so there are about count / chunkTarget chunks.
+    if (segments.length < chunkTarget / 2) {
+      if (lastChunk + 1 < this.chunks.length) segments = segments.concat(this.chunks[++lastChunk]!.segments);
+      else if (firstChunk > 0) segments = this.chunks[--firstChunk]!.segments.concat(segments);
+    }
+    const pieces = segments.length <= 2 * chunkTarget ? 1 : Math.ceil(segments.length / chunkTarget);
+    const isWhole = firstChunk === 0 && lastChunk === this.chunks.length - 1;
+    const chunks: Chunk[] = [];
+    for (let piece = 0; piece < pieces; piece++) {
+      const run = segments.slice(Math.floor((piece * segments.length) / pieces), Math.floor(((piece + 1) * segments.length) / pieces));
+      // No empty chunks, but always one chunk.
+      if (run.length === 0 && !isWhole) continue;
+      let size = 0;
+      for (const segment of run) size += segment.size;
+      const chunk: Chunk = { segments: run, size, first: 0, start: 0 };
+      for (const segment of run) this.chunkOf.set(segment, chunk);
+      chunks.push(chunk);
+    }
+    this.chunks = this.chunks.slice(0, firstChunk).concat(chunks, this.chunks.slice(lastChunk + 1));
   }
 }
 
