@@ -276,7 +276,11 @@ class MarkdownReader {
     if (!found) return null;
     for (const definition of this.lineBlocks) {
       const attrs = readBlockLine(definition, found.line);
-      if (attrs) return [{ type: definition.type, ...(Object.keys(attrs).length ? { attrs: attrs as Draft["attrs"] } : {}), ...(found.idPath ? { idPath: found.idPath } : {}) }];
+      if (attrs) {
+        // The paragraph stays as the fallback until the schema says the block fits (see fitsSchema).
+        const asText = this.paragraph("paragraph", undefined, node.type === "paragraph" ? node.children : []);
+        return [{ type: definition.type, ...(Object.keys(attrs).length ? { attrs: attrs as Draft["attrs"] } : {}), ...(found.idPath ? { idPath: found.idPath } : {}), ...(asText.length === 1 ? { asText: asText[0]! } : {}) }];
+      }
     }
     return null;
   }

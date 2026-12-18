@@ -6,7 +6,7 @@ import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "..
 import { blockTypeToken } from "./block-comment.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
-import { blockLine } from "./custom-block.ts";
+import { blockLine, lineForText } from "./custom-block.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withReviewMarksResolved, type SuggestionsMode } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
@@ -132,6 +132,12 @@ class MarkdownWriter {
       case "paragraph": {
         if (!block.content!.length) return [joinSpace("<p></p>", id)];
         const lines = writeInline(block.content!, "block", false, this.writesReviewMarkup).split("\n");
+        // A line a custom block would read as itself is written so it reads back as this text.
+        if (lines.length === 1 && this.customBlocks.size > 0) {
+          const text = lineForText(this.customBlocks.values(), lines[0]!);
+          if (text === null) return this.fallback(block, path);
+          lines[0] = text;
+        }
         return id ? appendToLast(lines, id) : asParagraph(lines);
       }
       case "heading": {

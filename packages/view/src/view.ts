@@ -375,14 +375,17 @@ class View implements EditorView, InputHost {
   #isFromCustomElement(event: Event): boolean {
     if (this.#customTypes.size === 0) return false;
     let isOutsideContent = false;
-    for (const target of event.composedPath()) {
+    const path = event.composedPath();
+    for (const target of path) {
       if (target === this.root) return false;
       // A shadow root is a document fragment with a host; checked by shape so it works across windows.
       if ((target as Node).nodeType === 11 && "host" in target) isOutsideContent = true;
       if (!(target instanceof Element)) continue;
       const id = target.getAttribute(BLOCK_ATTR);
       const entry = id === null ? undefined : this.tree.get(id);
-      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom" || isOutsideContent;
+      // An event whose target is the element itself came from inside it where the path can't show it (a closed shadow root);
+      // typing in the block's own text targets the editing host or a node inside the element.
+      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom" || isOutsideContent || path[0] === target;
       if (target.getAttribute("contenteditable") === "false") isOutsideContent = true;
     }
     return false;

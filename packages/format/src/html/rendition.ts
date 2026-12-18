@@ -16,6 +16,7 @@ const allowedTags: ReadonlySet<string> = new Set([
 ]);
 // A tag, closing tag or comment-free text up to the next `<`. Attributes may not contain `<` or `>`.
 const tag = /<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:\s+[a-zA-Z][a-zA-Z0-9-]*(?:="[^"<>]*")?)*)\s*(\/?)>/y;
+const allowedAttributes: ReadonlySet<string> = new Set(["href", "src", "alt", "title", "class", "lang", "dir", "width", "height"]);
 const attribute = /([a-zA-Z][a-zA-Z0-9-]*)(?:="([^"]*)")?/g;
 
 /** The rendition when it is safe to put inside an element, else null. One pass, linear in its length. */
@@ -52,7 +53,7 @@ export function checkedRendition(html: unknown): string | null {
 function areSafeAttributes(attributes: string): boolean {
   for (const [, rawName, value] of attributes.matchAll(attribute)) {
     const name = rawName!.toLowerCase();
-    if (name.startsWith("on") || name === "style" || name === "srcset") return false;
+    if (!allowedAttributes.has(name)) return false;
     if (name === "href" && (value === undefined || !isSafeHref(value))) return false;
     if (name === "src" && (value === undefined || !isSafeSrc(value))) return false;
   }

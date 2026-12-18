@@ -127,12 +127,51 @@ describe("custom blocks in Markdown", () => {
     Object.setPrototypeOf(withPrototype, { polluted: true });
     const results: Record<string, unknown> = { a: { url: "javascript:alert(1)" }, b: { url: 5 }, c: [1], d: withPrototype };
     const hostile = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (results[line] ?? null) as Attrs | null });
-    for (const line of ["a", "b", "c", "d"]) {
+    for (const line of ["a", "b", "c"]) {
       const read = unwrap(fromMarkdown(`${line}\n`, customSchema, { blocks: [hostile] }));
+      // The paragraph's text stays when what the definition returned does not fit the schema.
+      expect(read.blocks).toEqual([{ id: expect.any(String), type: "paragraph", content: [{ text: line }] }]);
       expect(JSON.stringify(read)).not.toContain("javascript:");
-      expect(JSON.stringify(read)).not.toContain("polluted");
-      expect(({} as Record<string, unknown>).polluted).toBeUndefined();
     }
+    const read = unwrap(fromMarkdown("d\n", customSchema, { blocks: [hostile] }));
+    expect(read.blocks.map((block) => block.type)).toEqual(["embed"]);
+    expect(JSON.stringify(read)).not.toContain("polluted");
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  test("a line stays a paragraph where the parent does not take the block", () => {
+    const strict: SchemaSpec = { ...baseSchema, blocks: { ...baseSchema.blocks, embed: linkCard.spec } };
+    const read = unwrap(fromMarkdown("- https://example.com/a\n", strict, { blocks }));
+    expect(JSON.stringify(read)).toContain('"text":"https://example.com/a"');
+    expect(JSON.stringify(read)).not.toContain('"embed"');
+  });
+
+  test("a paragraph of text that a block would read as itself stays a paragraph through a round trip", () => {
+    const counter = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (/^\+\d+$/.test(line) ? { url: `https://example.com/${line.slice(1)}` } : null), toMarkdown: () => "+1" });
+    for (const [definition, text] of [[linkCard, "https://example.com/a"], [linkCard, "https://example.com/a?x=1&y=2"], [counter, "+7"]] as const) {
+      const text1 = (id: string): Block => paragraph(id, text);
+      const doc: Doc = {
+        blocks: [
+          text1("p1"),
+          { id: "q1", type: "blockquote", children: [text1("p2")] },
+          { id: "l1", type: "bullet_list", children: [{ id: "i1", type: "list_item", children: [text1("p3")] }] },
+        ],
+      };
+      for (const ids of [true, false]) {
+        const written = toMarkdown(doc, { ids, blocks: [definition] });
+        const read = unwrap(fromMarkdown(written, customSchema, { blocks: [definition], createId: ((n) => () => `g${++n}`)(0) }));
+        const types = JSON.stringify(read).match(/"type":"[a-z_]+"/g);
+        expect(types, written).toEqual(JSON.stringify(doc).match(/"type":"[a-z_]+"/g));
+        if (ids) expect(read).toEqual(doc);
+      }
+    }
+  });
+
+  test("a paragraph starting with a backslash escape is written so no block takes it", () => {
+    const star = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (line.startsWith("\\*") ? { url: "https://example.com/s" } : null) });
+    const doc: Doc = { blocks: [paragraph("p1", "*star")] };
+    const written = toMarkdown(doc, { ids: true, blocks: [star] });
+    expect(unwrap(fromMarkdown(written, customSchema, { blocks: [star] }))).toEqual(doc);
   });
 
   test("a block of a kind that is not an atom is never offered a line", () => {
@@ -176,6 +215,8 @@ describe("custom blocks in HTML", () => {
       "<div/>",
       "text > more",
       "<p>x</p></p>",
+      '<a href="https://example.com/" target="_blank" id="x">x</a>',
+      '<a href="https://example.com/" ping="https://example.org/">x</a>',
       `${"<b>".repeat(33)}x${"</b>".repeat(33)}`,
       "",
     ];

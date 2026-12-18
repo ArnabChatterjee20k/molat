@@ -361,7 +361,7 @@ describe("controls inside a text custom block's element", () => {
   if (!customElements.get("test-callout")) customElements.define("test-callout", TestCallout);
   const callout = defineBlock({ type: "callout_box", spec: { kind: "text" }, element: "test-callout" });
 
-  function mountCallout(): { el: HTMLElement; editor: Editor; input: HTMLInputElement; element: HTMLElement } {
+  function mountCallout(mode: "open" | "closed" = "open"): { el: HTMLElement; editor: Editor; input: HTMLInputElement; element: HTMLElement } {
     const editor = createEditor({ blocks: [callout], doc: { blocks: [{ id: "n", type: "callout_box", content: [{ text: "ab" }] }] } });
     const el = document.createElement("div");
     document.body.append(el);
@@ -369,7 +369,7 @@ describe("controls inside a text custom block's element", () => {
     caret(editor, "n", 1);
     const element = el.querySelector("test-callout") as HTMLElement;
     const input = document.createElement("input");
-    (element.shadowRoot ?? element.attachShadow({ mode: "open" })).append(input);
+    element.attachShadow({ mode }).append(input);
     return { el, editor, input, element };
   }
 
@@ -386,6 +386,21 @@ describe("controls inside a text custom block's element", () => {
     const typed = new InputEvent("beforeinput", { inputType: "insertText", data: "q", bubbles: true, composed: true, cancelable: true });
     input.dispatchEvent(typed);
     expect(typed.defaultPrevented).toBe(false);
+    expect(editor.doc).toBe(before);
+  });
+
+  it("leaves events from a control in a closed shadow root to the control", () => {
+    const { editor, element, input } = mountCallout("closed");
+    const before = editor.doc;
+    // A closed root's inside is not in the path the view sees: the event arrives targeted at the element.
+    for (const target of [input, element]) {
+      const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true, cancelable: true });
+      target.dispatchEvent(enter);
+      expect(enter.defaultPrevented).toBe(false);
+      const typed = new InputEvent("beforeinput", { inputType: "insertText", data: "q", bubbles: true, composed: true, cancelable: true });
+      target.dispatchEvent(typed);
+      expect(typed.defaultPrevented).toBe(false);
+    }
     expect(editor.doc).toBe(before);
   });
 

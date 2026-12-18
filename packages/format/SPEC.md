@@ -206,7 +206,9 @@ the block's attrs (defaults aside), that reads as a paragraph of exactly that li
 no content, children or `extra`; otherwise it uses the syntax above. The reader offers each
 single-line paragraph, in order, to the `fromMarkdown` of those blocks the schema has as atoms; a
 throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
-returns is checked like any attrs (the schema's `validate`, the URL checks of §7). Streaming reads
+returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
+or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
+as itself with its first character as a character reference, so it reads back as text. Streaming reads
 don't offer lines.
 
 ## 5. Schema
@@ -260,7 +262,7 @@ readers see a rendering. `fromHTML` ignores the inside of an element with `data-
 schema has the type as an atom or doesn't know it) and reads the block from its attributes, so no
 option is needed to read. The writer keeps a rendition only when it is at most 65,536 characters
 of well-formed HTML nested at most 32 deep: tags from a short list (`a`, `p`, `div`, `span`, `img`, `code`, headings, lists,
-…), double-quoted attributes, every tag closed in order, no `style`, `srcset` or `on…` attribute, and
+…), double-quoted attributes, every tag closed in order, only the attributes `href`, `src`, `alt`, `title`, `class`, `lang`, `dir`, `width` and `height`, and
 `href` and `src` passing the URL checks of §7. Otherwise, or if `toHTML` throws, the block is written
 without it.
 
