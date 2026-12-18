@@ -49,7 +49,11 @@ export class DocxImportError extends Error {
 /** A document read from a .docx file, with the comment threads and suggestions its review marks name. */
 export interface DocxReview {
   readonly doc: Doc;
-  /** Every comment of the file, as threads in the order of their first comment. A thread with no range in the text has no mark. */
+  /**
+   * Every comment of the file, as threads in the order of their first comment. A thread with no range in the text has
+   * no mark. Authors here and in the marks are what the file claims (a Word name, or an actor from `people.xml`), not
+   * verified identities: a store creating these threads should set authors from its own credentials.
+   */
   readonly threads: readonly DocxThread[];
   /** One per suggestion the document's `insertion` and `deletion` marks carry, with the date of its tracked changes. */
   readonly suggestions: readonly DocxSuggestion[];
@@ -601,6 +605,11 @@ function withRevision(element: XmlElement, type: typeof INSERTION_MARK | typeof 
   }
 }
 
+/** Whether the reader is inside a tracked deletion (or a move away). */
+function isInsideDeletion(review: ReviewReading): boolean {
+  return review.revisions.some((mark) => mark.type === DELETION_MARK);
+}
+
 /** Text outside any tracked change was read: the next tracked change starts a new suggestion. */
 function afterUntrackedText(review: ReviewReading): void {
   if (review.revisions.length === 0) review.lastRevision = null;
@@ -633,7 +642,8 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
   elements.forEach((element, index) => {
     switch (element.name) {
       case "w:p":
-        if (ctx.tableDepth < maxTableDepth && isCaptionParagraph(element, ctx) && nextBodyElement(elements, index + 1)?.name === "w:tbl") {
+        // A Caption paragraph that holds a picture stays a paragraph, so the picture is kept.
+        if (ctx.tableDepth < maxTableDepth && isCaptionParagraph(element, ctx) && nextBodyElement(elements, index + 1)?.name === "w:tbl" && !holdsPicture(element)) {
           caption = element;
           break;
         }
@@ -654,8 +664,12 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
           }
           break;
         }
-        const table = readTable(element, own, ctx);
+        // The caption is read before its table, in document order.
+        const captionContent = own ? readInlines(own, ctx).inlines : undefined;
+        const table = readTable(element, captionContent, ctx);
         if (table) lines.push({ block: table, role: "block" });
+        // A table with nothing to read leaves its caption as the paragraph it was.
+        else if (captionContent) lines.push({ block: textBlock(ctx, "paragraph", undefined, captionContent), role: "block" });
         break;
       }
       case "w:customXml":
@@ -709,6 +723,17 @@ function isCaptionParagraph(p: XmlElement, ctx: ReadContext): boolean {
   return names.some((name) => /^caption$/i.test(name));
 }
 
+/** Whether a paragraph holds a picture (DrawingML, VML or an embedded object), at any depth. */
+function holdsPicture(p: XmlElement): boolean {
+  const stack: XmlElement[] = [p];
+  while (stack.length > 0) {
+    const element = stack.pop()!;
+    if (element.name === "w:drawing" || element.name === "w:pict" || element.name === "w:object") return true;
+    for (const child of element.children) if (typeof child !== "string") stack.push(child);
+  }
+  return false;
+}
+
 /** The next element that is not a bookmark or proofing mark, which sit between a caption and its table. */
 function nextBodyElement(elements: readonly XmlElement[], from: number): XmlElement | undefined {
   for (let index = from; index < elements.length; index++) {
@@ -738,7 +763,7 @@ interface DraftCell {
  * above, and a span past the last column, are cut back so the grid has no overlap, and empty cells fill the slots a
  * short row leaves. Fails with `too_large` past maxTableColumns, maxTableRows and maxTableCells.
  */
-function readTable(tbl: XmlElement, captionParagraph: XmlElement | undefined, ctx: ReadContext): MutableBlock | undefined {
+function readTable(tbl: XmlElement, captionContent: Inline[] | undefined, ctx: ReadContext): MutableBlock | undefined {
   const trs = childElements(tbl, "w:tr");
   if (trs.length > maxTableRows) throw tableTooLarge(`it has more than ${maxTableRows} rows`);
   const gridWidths = childElements(firstChild(tbl, "w:tblGrid") ?? { name: "", attrs: {}, children: [] }, "w:gridCol").map((gridCol) => {
@@ -856,7 +881,7 @@ function readTable(tbl: XmlElement, captionParagraph: XmlElement | undefined, ct
     if (children.length > 0) rows.push({ id: ctx.createId(), type: "table_row", attrs: { header: rowIndex < headerEnd }, children });
   });
 
-  const caption = captionParagraph ? readInlines(captionParagraph, ctx).inlines : [];
+  const caption = captionContent ?? [];
   const parts: MutableBlock[] = caption.length > 0 ? [{ id: ctx.createId(), type: "table_caption", content: caption }] : [];
   return { id: ctx.createId(), type: "table", children: [...parts, ...columns, ...rows] };
 }
@@ -1169,12 +1194,15 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
         break;
       }
       case "w:drawing": {
+        // A picture deleted with Track Changes stays out: nothing can mark it as deleted yet (#598).
+        if (isInsideDeletion(ctx.review)) break;
         const image = readDrawing(child, ctx);
         if (image && !isInstruction()) sink.block(image);
         break;
       }
       case "w:pict":
       case "w:object": {
+        if (isInsideDeletion(ctx.review)) break;
         const block = readVml(child, ctx);
         if (block && !isInstruction()) sink.block(block);
         break;
