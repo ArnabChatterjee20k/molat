@@ -7,6 +7,7 @@ import { defaultSchemaSpec, type Actor, type Doc, type SchemaSpec } from "@molat
 import { actorFromMessage, authorOf, singleLine, trailersOf } from "./commit-message.ts";
 import { backendErrorForGit, GitFailure, runGit } from "./git.ts";
 import { readMarkdownFile, writeMarkdownFile } from "./markdown-file.ts";
+import { mergeByBlock, type BlockConflict } from "./merge-blocks.ts";
 import { assertPlainPath, locateDocument, resolveWorkspaceFolder, segmentsOfDocumentId, temporaryPrefix, type DocumentLocation } from "./paths.ts";
 
 /** What a workspace may hold. Past a limit, saves reject with `too-large`; files over `maxFileBytes` also don't load. */
@@ -58,6 +59,34 @@ export interface GitDocumentStoreOptions {
    * the branch and is not rolled back. Default: a warning on `console.warn`.
    */
   readonly onIndexNotUpdated?: (error: BackendError) => void;
+  /**
+   * Default false: a save on a version that is no longer the file's is a `conflict`, as the DocumentStore rules say.
+   * When true, a save on a stale version merges the changes made outside the editor (a commit, Obsidian) into the
+   * document block by block and saves the merge. That save writes a different document than the one it was given, so
+   * the caller MUST replace its document with `result.merge.doc` and continue from the returned version. A caller that
+   * keeps its own document would revert the outside changes with its next save. Only turn this on in a host that does that.
+   */
+  readonly mergeOutsideEdits?: boolean;
+  /**
+   * With `mergeOutsideEdits`: what a save does when both sides changed the same block (or one changed and one deleted
+   * it). Blocks only one side touched are always merged. "reject" (default) fails the save with `conflict`.
+   * "keep-both" saves the merge with both texts in it and lists the conflicts in the result's `merge`.
+   */
+  readonly blockConflicts?: "reject" | "keep-both";
+}
+
+/** What a save merged when the file had changed outside the editor since the document was loaded. */
+export interface SaveMerge {
+  /** The document as saved: the outside changes and ours. The caller continues from this document, not from the one it saved. */
+  readonly doc: Doc;
+  /** The blocks both sides touched; empty for a clean merge. */
+  readonly conflicts: readonly BlockConflict[];
+}
+
+/** What a save gives back. `merge` is there only when `mergeOutsideEdits` is on and the save merged outside changes into the document. */
+export interface GitSaveResult {
+  readonly version: string;
+  readonly merge?: SaveMerge;
 }
 
 /** One commit that touched a document. */
@@ -78,6 +107,14 @@ export interface GitHistoryEntry {
 
 /** A DocumentStore that also reads a document's history and restores an old version as a new commit. */
 export interface GitDocumentStore extends DocumentStore {
+  /**
+   * Saves as a DocumentStore does: a save on a version that is no longer the file's is a `conflict`. With the
+   * `mergeOutsideEdits` option, a file changed outside the editor since `baseVersion` (a commit, another tool) is
+   * merged block by block instead (see `mergeByBlock`), and the caller must adopt `merge.doc`. The base text is found
+   * in the store's recent loads and saves, else in the file's latest commits; when it is in neither, or the sides
+   * can't be merged (or conflict, with `blockConflicts: "reject"`), the save is a `conflict`.
+   */
+  save(documentId: string, doc: Doc, baseVersion: string | null): Promise<GitSaveResult>;
   /** The commits that touched the document, newest first. Default 50, at most 500. A document with no commits has none. */
   listHistory(documentId: string, options?: { readonly limit?: number }): Promise<readonly GitHistoryEntry[]>;
   /** The document as committed in `commit`, or null when that commit has no such file. The version is that file's version. */
@@ -89,6 +126,11 @@ export interface GitDocumentStore extends DocumentStore {
 const maxGitOutputBytes = 16 * 1024 * 1024;
 const maxHistoryEntries = 500;
 const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const versionPattern = /^[0-9a-f]{64}$/;
+/** How many of a file's latest commits are searched for the text a save was based on. */
+const maxBaseSearchCommits = 50;
+/** How many recently loaded or saved file texts a store keeps as merge bases. */
+const maxKnownFiles = 32;
 
 export function versionOfBytes(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
@@ -144,7 +186,8 @@ interface Workspace {
  * A DocumentStore over a Git working tree, with the `git` command line. A document id is a path without `.md`:
  * "notes/ideas" is `notes/ideas.md`. The file holds Molat Markdown with block ids; front matter is kept as it is.
  * A save is one commit by the store's actor. A document's version is the SHA-256 of its file, so edits made outside
- * the editor (Obsidian, a pull) change it and the next save is a `conflict`.
+ * the editor (Obsidian, a pull) change it, so the next save is a `conflict`, or with `mergeOutsideEdits` a block-by-block
+ * merge (see `GitDocumentStore.save`).
  *
  * Files and ids are untrusted: ids can't leave the workspace or pass a symbolic link, files are size-capped and
  * read with the Markdown reader's own caps, and the workspace's file count and total bytes are capped.
@@ -221,6 +264,15 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     }
   }
 
+  // The texts of files this store loaded or saved, newest last: the base of a later merge.
+  const knownFiles = new Map<string, Buffer>();
+  const remember = (documentId: string, bytes: Buffer): void => {
+    const key = `${documentId}\0${versionOfBytes(bytes)}`;
+    knownFiles.delete(key);
+    knownFiles.set(key, bytes);
+    if (knownFiles.size > maxKnownFiles) knownFiles.delete(knownFiles.keys().next().value!);
+  };
+
   function parse(bytes: Buffer): { readonly doc: Doc; readonly leading: string } {
     return readMarkdownFile(bytes.toString("utf8"), {
       schema,
@@ -242,7 +294,62 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     const { location } = await locate(documentId);
     const bytes = await readFileCapped(location);
     if (bytes === null) return null;
-    return { doc: parse(bytes).doc, version: versionOfBytes(bytes) };
+    const loaded = { doc: parse(bytes).doc, version: versionOfBytes(bytes) };
+    remember(documentId, bytes);
+    return loaded;
+  }
+
+  /** The text of the document's file with this version: from the store's memory, else from the latest commits of the file. Null when neither has it. */
+  async function baseOf(root: string, documentId: string, location: DocumentLocation, version: string): Promise<Buffer | null> {
+    const known = knownFiles.get(`${documentId}\0${version}`);
+    if (known !== undefined) return known;
+    if (!versionPattern.test(version)) return null;
+    let listing: string;
+    try {
+      listing = (await git(root, ["log", `--max-count=${maxBaseSearchCommits}`, "--no-color", "--format=%H", "--", location.relative])).toString("utf8");
+    } catch (error) {
+      if (error instanceof GitFailure && /does not have any commits/i.test(error.stderr)) return null;
+      throw error;
+    }
+    // One `cat-file --batch` process for all the candidates, with their total output kept under the output cap.
+    const searched = Math.max(1, Math.min(maxBaseSearchCommits, Math.floor(maxGitOutputBytes / 2 / limits.maxFileBytes)));
+    const commits = listing.split("\n").filter((commit) => commitId.test(commit)).slice(0, searched);
+    if (commits.length === 0) return null;
+    const request = Buffer.from(commits.map((commit) => `${commit}:./${location.relative}\n`).join(""), "utf8");
+    const answer = await git(root, ["cat-file", "--batch"], undefined, request);
+    let at = 0;
+    while (at < answer.length) {
+      const lineEnd = answer.indexOf(0x0a, at);
+      if (lineEnd === -1) break;
+      const header = answer.toString("utf8", at, lineEnd).split(" ");
+      at = lineEnd + 1;
+      // A line without a size ("<name> missing") has no content after it.
+      if (header[1] === "missing") continue;
+      const size = Number(header[2]);
+      if (!Number.isSafeInteger(size) || size < 0 || at + size > answer.length) break;
+      const bytes = answer.subarray(at, at + size);
+      at += size + 1;
+      if (header[1] === "blob" && size <= limits.maxFileBytes && versionOfBytes(bytes) === version) return Buffer.from(bytes);
+    }
+    return null;
+  }
+
+  /** Merges the editor's document into the file as it is now, or null when it can't be done (see `GitDocumentStore.save`). */
+  async function mergeOutsideChanges(root: string, documentId: string, location: DocumentLocation, baseVersion: string, ours: Doc, current: Buffer): Promise<SaveMerge | null> {
+    const baseBytes = await baseOf(root, documentId, location, baseVersion);
+    // A base without ids has no stable block ids to merge by.
+    if (baseBytes === null || !baseBytes.includes("<!-- b:")) return null;
+    let merged: ReturnType<typeof mergeByBlock>;
+    try {
+      // The editor's document is put in the form a file gives, so a block that only differs in detail (an empty `attrs`, split text runs) isn't a change.
+      const normalisedOurs = parse(Buffer.from(writeMarkdownFile(ours, "", limits.maxMarkdownWork), "utf8")).doc;
+      merged = mergeByBlock(parse(baseBytes).doc, normalisedOurs, parse(current).doc);
+    } catch (error) {
+      // A file that can't be read is no base for a merge.
+      if (isBackendError(error) && (error.kind === "invalid" || error.kind === "too-large")) return null;
+      throw error;
+    }
+    return merged;
   }
 
   /** Refuses a write that would take the workspace past its file count or total size. */
@@ -298,9 +405,11 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
 
   interface SaveOptions {
     readonly subject?: string;
+    /** The document replaces the file's content: a restore, which must not merge. */
+    readonly replaces?: boolean;
   }
 
-  async function write(documentId: string, doc: Doc, baseVersion: string | null, saveOptions: SaveOptions = {}): Promise<{ readonly version: string }> {
+  async function write(documentId: string, ours: Doc, baseVersion: string | null, saveOptions: SaveOptions = {}): Promise<GitSaveResult> {
     const { root, location } = await locate(documentId);
     return inOrder(root, async () => {
       const existing = await readFileCapped(location);
@@ -308,14 +417,25 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
         if (existing !== null) throw new BackendError("conflict", "the document already exists");
       } else if (existing === null) {
         throw new BackendError("not-found", "the document doesn't exist");
-      } else if (versionOfBytes(existing) !== baseVersion) {
-        throw new BackendError("conflict", "the document changed since it was loaded");
+      }
+
+      let doc = ours;
+      let merge: SaveMerge | undefined;
+      if (baseVersion !== null && existing !== null && versionOfBytes(existing) !== baseVersion) {
+        if (options.mergeOutsideEdits !== true) throw new BackendError("conflict", "the document changed since it was loaded");
+        const merged = saveOptions.replaces === true ? null : await mergeOutsideChanges(root, documentId, location, baseVersion, ours, existing);
+        if (merged === null) throw new BackendError("conflict", "the document changed since it was loaded");
+        if (merged.conflicts.length > 0 && options.blockConflicts !== "keep-both") {
+          throw new BackendError("conflict", `the document changed since it was loaded, and ${merged.conflicts.length} blocks were changed on both sides`);
+        }
+        doc = merged.doc;
+        merge = merged;
       }
 
       const existingText = existing === null ? "" : existing.toString("utf8");
       const bytes = Buffer.from(writeMarkdownFile(doc, existingText, limits.maxMarkdownWork), "utf8");
       if (bytes.length > limits.maxFileBytes) throw new BackendError("too-large", `the document is over ${limits.maxFileBytes} bytes as Markdown`);
-      if (existing !== null && bytes.equals(existing)) return { version: versionOfBytes(existing) };
+      if (existing !== null && bytes.equals(existing)) return { version: versionOfBytes(existing), ...(merge ? { merge } : {}) };
 
       // All the slow checks come before the write, so the version is re-checked as late as possible.
       await assertNotIgnored(root, location);
@@ -324,7 +444,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       await assertPlainPath(root, location);
       await replaceFile(location, bytes, existing);
 
-      const verb = existing === null ? "Create" : existingText.includes("<!-- b:") ? "Update" : "Add block ids to";
+      const verb = existing === null ? "Create" : merge ? "Merge outside changes into" : existingText.includes("<!-- b:") ? "Update" : "Add block ids to";
       const subject = saveOptions.subject ?? singleLine(`${verb} ${documentId}`);
       try {
         await commitFile(await workspace(), location, bytes, subject);
@@ -332,7 +452,8 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
         await undoWrite(location, existing);
         throw error;
       }
-      return { version: versionOfBytes(bytes) };
+      remember(documentId, bytes);
+      return { version: versionOfBytes(bytes), ...(merge ? { merge } : {}) };
     });
   }
 
@@ -441,9 +562,8 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     }
   }
 
-  async function loadAt(documentId: string, commit: string): Promise<LoadedDocument | null> {
-    if (typeof commit !== "string" || !commitId.test(commit)) throw new BackendError("invalid", "a commit is a full lowercase hexadecimal commit id");
-    const { root, location } = await locate(documentId);
+  /** The file as committed in `commit`, or null when the commit or the file isn't there. Refuses a file over the size cap. */
+  async function blobAt(root: string, location: DocumentLocation, commit: string): Promise<Buffer | null> {
     const object = `${commit}:./${location.relative}`;
     let size: number;
     try {
@@ -454,13 +574,19 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       throw error;
     }
     if (!Number.isSafeInteger(size) || size > limits.maxFileBytes) throw new BackendError("too-large", `a document file is over ${limits.maxFileBytes} bytes`);
-    let bytes: Buffer;
     try {
-      bytes = await git(root, ["cat-file", "blob", object]);
+      return await git(root, ["cat-file", "blob", object]);
     } catch (error) {
       if (error instanceof GitFailure && error.reason === "exit" && error.exitCode === 128) return null;
       throw error;
     }
+  }
+
+  async function loadAt(documentId: string, commit: string): Promise<LoadedDocument | null> {
+    if (typeof commit !== "string" || !commitId.test(commit)) throw new BackendError("invalid", "a commit is a full lowercase hexadecimal commit id");
+    const { root, location } = await locate(documentId);
+    const bytes = await blobAt(root, location, commit);
+    if (bytes === null) return null;
     return { doc: parse(bytes).doc, version: versionOfBytes(bytes) };
   }
 
@@ -517,7 +643,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       asBackendError(async () => {
         const old = await loadAt(documentId, commit);
         if (old === null) throw new BackendError("not-found", "the commit has no such document");
-        return write(documentId, old.doc, baseVersion, { subject: singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`) });
+        return write(documentId, old.doc, baseVersion, { subject: singleLine(`Restore ${documentId} to ${commit.slice(0, 8)}`), replaces: true });
       }),
   };
 }
