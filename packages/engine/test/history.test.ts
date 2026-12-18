@@ -718,3 +718,48 @@ describe("text restored just before a range the undo removes (#214)", () => {
     expect(show(state)).toBe("<p>cd|</p>");
   });
 });
+
+describe("text put back at a merge's join point (#594)", () => {
+  const agent2: Actor = { kind: "agent", id: "editor", model: "m", runId: "r2" };
+  const apply = (state: EditorState, actor: Actor, op: Operation, time: number) => must(applyTransaction(state, { ops: [op], actor }, { time })).state;
+  const removeB = (state: EditorState, time: number) => apply(state, agent2, { type: "remove_inline", blockId: "b1", offset: 1, length: 1 }, time);
+  const merge = (state: EditorState, actor: Actor, time: number) => apply(state, actor, { type: "merge_block", blockId: "b2", intoBlockId: "b1" }, time);
+
+  // Text removed from the end of a block before another block was merged into it belongs before
+  // the join point. When its removal is undone it comes back there, and both the split that undoes
+  // the merge and text that came from the merged block go after it.
+  it.each(["auto", "mapped"] as const)("undoing the merge splits after it (%s)", (path) => {
+    let state = stateOf("<p>ab</p><p>xy</p>");
+    state = removeB(state, 0);
+    state = merge(state, ann, 1000);
+    state = must(undo(state, agent2, { time: 2000 })).state;
+    expect(render(state.doc)).toBe("<p>abxy</p>");
+    state = must(replay(state, ann, "undo", { time: 3000 }, path)).state;
+    expect(render(state.doc)).toBe("<p>ab</p><p>xy</p>");
+  });
+
+  it.each(["auto", "mapped"] as const)("text from the merged block that undo puts back goes after it (%s)", (path) => {
+    let state = stateOf("<p>ab</p><p>xy</p>");
+    state = apply(state, ann, { type: "remove_inline", blockId: "b2", offset: 0, length: 1 }, 0);
+    state = removeB(state, 1000);
+    state = merge(state, agent, 2000);
+    state = must(undo(state, agent2, { time: 3000 })).state;
+    expect(render(state.doc)).toBe("<p>aby</p>");
+    state = must(replay(state, ann, "undo", { time: 4000 }, path)).state;
+    expect(render(state.doc)).toBe("<p>abxy</p>");
+  });
+
+  // Text a later merge brought in at the join point is past it: when the first merge is undone,
+  // text put back at the start of that later block goes with it into the split-off block (#610).
+  it.each(["auto", "mapped"] as const)("text from a block merged in later at the same point goes with the split-off block (%s)", (path) => {
+    let state = stateOf("<p>ab</p><p></p><p>xy</p>");
+    state = merge(state, ann, 0);
+    state = apply(state, agent2, { type: "remove_inline", blockId: "b3", offset: 0, length: 1 }, 1000);
+    state = apply(state, agent, { type: "merge_block", blockId: "b3", intoBlockId: "b1" }, 2000);
+    expect(render(state.doc)).toBe("<p>aby</p>");
+    state = must(replay(state, ann, "undo", { time: 3000 }, path)).state;
+    expect(render(state.doc)).toBe("<p>ab</p><p>y</p>");
+    state = must(replay(state, agent2, "undo", { time: 4000 }, path)).state;
+    expect(render(state.doc)).toBe("<p>ab</p><p>xy</p>");
+  });
+});

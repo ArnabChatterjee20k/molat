@@ -2,7 +2,7 @@ import type { AppliedOperation } from "./apply-operation.ts";
 import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
-import type { HistoryStep } from "./history.ts";
+import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
 import { followTogether, isAffectedByLater, LaterTextEdits, PointRebase, Rebase, withReplayLimits } from "./rebase.ts";
 import type { ChainLink } from "./rebase.ts";
@@ -1801,7 +1801,7 @@ function replayUnmapped(
   const before = step.selection;
   const willReturn = new Set<number>();
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
-  const mapped = before.kind === "text" ? withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(later).result())) : null;
+  const mapped = before.kind === "text" ? withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => [before.anchor, before.head].map((point) => new PointRebase(point).through(later).result()), loggedIn(state.history)) : null;
   const [anchor, head] = mapped ?? [];
   const selection: Selection | null = step.selection.kind === "text" ? (anchor && head ? { kind: "text", anchor, head } : null) : step.selection;
   return finishDraft(draft, { ...options, mode, mirrors, ...(selection ? { preferredSelection: selection } : {}) });
@@ -1829,8 +1829,13 @@ export function replay(state: EditorState, actor: Actor, mode: "undo" | "redo", 
   const willReturn = new Set<number>();
   for (const link of own) willReturn.add(link.id);
   for (const link of later) if (link.mirror !== undefined) willReturn.add(link.mirror);
-  const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict));
+  const replayed = withReplayLimits(willReturn, REPLAY_WORK_LIMIT, () => replayMapped(state, actor, mode, options, step, conflict), loggedIn(history));
   return replayed ?? tooComplex(conflict);
+}
+
+/** Finds a link in the history's log by id; undefined once trimmed away or not logged yet. */
+function loggedIn(history: History): (id: number) => ChainLink | undefined {
+  return (id) => (id >= history.log.base && id < history.length ? logEntry(history, id) : undefined);
 }
 
 function tooComplex(conflict: (cause: MolatError) => Result<never>): Result<never> {
@@ -1870,16 +1875,16 @@ export function replayAroundLater(
     for (let i = own.length - 1; i >= 0; i--) {
       const inverse = invertOperation(own[i]!.applied.op);
       if (!inverse.ok) return conflict(inverse.error);
-      for (const op of new Rebase(inverse.value).through(edits.links(inverse.value)).result()) {
+      for (const op of new Rebase(inverse.value, own[i]).through(edits.links(inverse.value)).result()) {
         const applied = addOperation(draft, op);
         if (!applied.ok) return conflict(applied.error);
         undone.push({ id: state.history.length + undone.length, applied: applied.value, mirror: own[i]!.id });
         mirrors.push(own[i]!.id);
       }
-      if (!edits.moveBefore(inverse.value)) return "unsupported";
+      if (!edits.moveBefore(inverse.value, own[i])) return "unsupported";
     }
     return "applied";
-  });
+  }, loggedIn(state.history));
   // Out of work, or not exact: mapping decides (and is bounded itself).
   if (done === null || done === "unsupported") return null;
   if (done !== "applied") return done;
@@ -1897,7 +1902,7 @@ export function replayAroundLater(
   const follow = (chain: readonly (readonly ChainLink[])[], returning: ReadonlySet<number>) =>
     withReplayLimits(returning, REPLAY_WORK_LIMIT, () =>
       before.kind === "text" ? [before.anchor, before.head].map((point) => chain.reduce((rebase, links) => rebase.through(links), new PointRebase(point)).result()) : [],
-    );
+    loggedIn(state.history));
   let points: ReturnType<typeof follow> = null;
   if (before.kind === "text") {
     points = follow([own, later, undone], willReturn);
@@ -1921,7 +1926,7 @@ function replayMapped(state: EditorState, actor: Actor, mode: "undo" | "redo", o
   for (let k = step.end - 1; k >= step.start; k--) {
     const inverse = invertOperation(logEntry(history, k).applied.op);
     if (!inverse.ok) return conflict(inverse.error);
-    pending.push(new Rebase(inverse.value).through(logRange(history, k + 1, step.end)));
+    pending.push(new Rebase(inverse.value, logEntry(history, k)).through(logRange(history, k + 1, step.end)));
   }
   // The selection before the step comes back too, carried through the same changes.
   const selected = step.selection.kind === "text" ? [new PointRebase(step.selection.anchor), new PointRebase(step.selection.head)] : [];
