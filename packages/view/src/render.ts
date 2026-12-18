@@ -54,6 +54,17 @@ export const MAX_SHOWN_TYPE_LENGTH = 60;
 export const MAX_SHOWN_TEXT_LENGTH = 300;
 /** Set on a placeholder cell drawn where a table's grid has empty slots (a row and a column inserted at once). */
 export const GAP_ATTR = "data-molat-gap";
+/**
+ * Set on the element that holds the place of top-level blocks not drawn yet (a large document's
+ * first render draws only what is near the viewport). It holds no content of its own.
+ */
+export const DEFERRED_ATTR = "data-molat-deferred";
+/** Top-level blocks not drawn yet share one placeholder per this many. */
+const BLOCKS_PER_PLACEHOLDER = 100;
+/** A block's estimated height stops counting after this many blocks inside it. */
+const MAX_ESTIMATED_BLOCKS = 10_000;
+/** Characters on one estimated line of text. */
+const CHARS_PER_LINE = 80;
 /** Widest a column is drawn, in CSS pixels (as `setColumnWidth` allows). */
 const MAX_COLUMN_WIDTH = 100_000;
 const ALIGNMENTS: ReadonlySet<string> = new Set(["left", "center", "right"]);
@@ -370,6 +381,63 @@ function textPreview(block: Block, max: number): string {
   return shownText(text.trim(), max);
 }
 
+/**
+ * About how tall a block is drawn, in em: a line per CHARS_PER_LINE characters of each text block
+ * inside it, plus a margin per block. A placeholder takes this height so the scrollbar is about right
+ * before the block is drawn. Walks with a stack and stops counting after MAX_ESTIMATED_BLOCKS.
+ */
+export function estimatedHeight(block: Block): number {
+  let em = 0;
+  let visited = 0;
+  const pending: Block[] = [block];
+  while (pending.length > 0 && visited < MAX_ESTIMATED_BLOCKS) {
+    const current = pending.pop()!;
+    visited++;
+    if (Array.isArray(current.content)) {
+      let chars = 0;
+      for (const inline of current.content) chars += isTextRun(inline) ? inline.text.length : 1;
+      em += 1.5 * Math.max(1, Math.ceil(chars / CHARS_PER_LINE)) + 1;
+    } else if (Array.isArray(current.children)) {
+      for (const child of current.children) pending.push(child);
+    } else {
+      em += 3;
+    }
+  }
+  return em;
+}
+
+/** The first or last text block in `blocks` (searched depth first), with the length of its text. */
+function textEnd(blocks: readonly Block[], end: "first" | "last", kindOf: (block: Block) => BlockKind): { id: BlockId; length: number } | null {
+  const pending: Block[] = end === "first" ? [...blocks].reverse() : [...blocks];
+  while (pending.length > 0) {
+    const block = pending.pop()!;
+    const kind = kindOf(block);
+    if (kind === "text") return { id: block.id, length: blockText(block).length };
+    if (kind !== "container") continue;
+    const children = block.children ?? [];
+    if (end === "first") for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!);
+    else for (const child of children) pending.push(child);
+  }
+  return null;
+}
+
+/** Whether `id` is `block` or a block inside it. */
+function holds(block: Block, id: BlockId): boolean {
+  const pending: Block[] = [block];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    if (current.id === id) return true;
+    if (current.children) for (const child of current.children) pending.push(child);
+  }
+  return false;
+}
+
+/** What watches placeholders come near the viewport (an IntersectionObserver). */
+export interface PlaceholderWatcher {
+  observe(target: Element): void;
+  unobserve(target: Element): void;
+}
+
 /** Sets a <td>/<th>'s spans; other elements (a custom renderer's) are left alone. */
 function setCellSpans(el: HTMLElement, rowspan: number, colspan: number): void {
   if (el.tagName !== "TD" && el.tagName !== "TH") return;
@@ -397,6 +465,16 @@ export class BlockTree {
   readonly #tableParts = new WeakMap<HTMLElement, { readonly colgroup: HTMLElement; readonly tbody: HTMLElement }>();
   /** Blocks re-rendered by the last `update`, for tests and the composition guard. */
   lastRendered: BlockId[] = [];
+  /** Top-level blocks not drawn yet: a placeholder holds their place until they are drawn. */
+  readonly #deferred = new Set<BlockId>();
+  /** The placeholders in the root, by the id of the first block each holds the place of. */
+  #placeholders = new Map<BlockId, HTMLElement>();
+  /** The run of top-level blocks each placeholder stands for: its first block and how many. */
+  readonly #placeholderRuns = new WeakMap<HTMLElement, { readonly first: BlockId; readonly count: number }>();
+  /** Blocks were drawn in place of a placeholder since the last `update`. */
+  #isStale = false;
+  /** Told when a placeholder is added or removed, so blocks are drawn as they come near the viewport. */
+  placeholderWatcher: PlaceholderWatcher | undefined;
 
   constructor(root: HTMLElement, renderers: Renderers, schema: SchemaSpec | undefined) {
     this.#root = root;
@@ -408,11 +486,111 @@ export class BlockTree {
   reset(): void {
     this.#rendered.clear();
     this.#blocks = undefined;
+    for (const el of this.#placeholders.values()) this.placeholderWatcher?.unobserve(el);
+    this.#placeholders = new Map();
     this.#root.replaceChildren();
   }
 
   get(id: BlockId): RenderedBlock | undefined {
     return this.#rendered.get(id);
+  }
+
+  /** Whether some top-level blocks are not drawn yet. */
+  get hasDeferred(): boolean {
+    return this.#deferred.size > 0;
+  }
+
+  /** Leaves these top-level blocks undrawn, behind placeholders, until they are materialized. Blocks already drawn stay. */
+  defer(ids: Iterable<BlockId>): void {
+    for (const id of ids) {
+      if (this.#rendered.has(id)) continue;
+      this.#deferred.add(id);
+      this.#isStale = true;
+    }
+  }
+
+  /** Marks the top-level blocks holding these blocks to be drawn on the next `update`. Returns whether any was undrawn. */
+  materialize(blocks: readonly Block[], ids: readonly BlockId[]): boolean {
+    let changed = false;
+    for (const id of ids) {
+      if (this.#deferred.size === 0 || this.#rendered.has(id)) continue;
+      const index = this.#topLevelIndex(blocks, id);
+      if (index >= 0) changed = this.#undefer(blocks[index]!.id) || changed;
+    }
+    return changed;
+  }
+
+  /**
+   * Marks the top-level blocks from the one holding `fromId` to the one holding `toId` (either order),
+   * and `margin` more on each side, to be drawn on the next `update`. Returns whether any was undrawn.
+   */
+  materializeBetween(blocks: readonly Block[], fromId: BlockId, toId: BlockId, margin: number): boolean {
+    if (this.#deferred.size === 0) return false;
+    const from = this.#topLevelIndex(blocks, fromId);
+    const to = fromId === toId ? from : this.#topLevelIndex(blocks, toId);
+    if (from < 0 && to < 0) return false;
+    const start = Math.max(0, Math.min(from < 0 ? to : from, to < 0 ? from : to) - margin);
+    const end = Math.min(blocks.length - 1, Math.max(from, to) + margin);
+    let changed = false;
+    for (let i = start; i <= end; i++) changed = this.#undefer(blocks[i]!.id) || changed;
+    return changed;
+  }
+
+  /** Marks up to `count` undrawn top-level blocks, first in document order, to be drawn on the next `update`. */
+  materializeNext(blocks: readonly Block[], count: number): boolean {
+    let left = count;
+    for (let i = 0; i < blocks.length && left > 0 && this.#deferred.size > 0; i++) {
+      if (this.#undefer(blocks[i]!.id)) left--;
+    }
+    if (left === count && this.#deferred.size > 0) {
+      // None of them is in the document any more.
+      this.#deferred.clear();
+      this.#isStale = true;
+      return true;
+    }
+    return left < count;
+  }
+
+  /** Marks the blocks a placeholder holds the place of to be drawn on the next `update`. */
+  materializePlaceholder(placeholder: Element): boolean {
+    let changed = false;
+    for (const block of this.blocksBehind(placeholder)) changed = this.#undefer(block.id) || changed;
+    return changed;
+  }
+
+  /** The top-level blocks a placeholder holds the place of (none for any other element). */
+  blocksBehind(placeholder: Element): readonly Block[] {
+    const run = this.#placeholderRuns.get(placeholder as HTMLElement);
+    const blocks = this.#blocks;
+    if (!run || !blocks || this.#placeholders.get(run.first) !== placeholder) return [];
+    const start = blocks.findIndex((block) => block.id === run.first);
+    return start < 0 ? [] : blocks.slice(start, start + run.count);
+  }
+
+  /** The first or last text block behind a placeholder, with the length of its text, or null. */
+  textEndBehind(placeholder: Element, end: "first" | "last"): { id: BlockId; length: number } | null {
+    return textEnd(this.blocksBehind(placeholder), end, (block) => (isUnknownBlock(block, this.#renderers, this.#schema) ? "atom" : blockKind(block, this.#schema)));
+  }
+
+  #undefer(id: BlockId): boolean {
+    if (!this.#deferred.delete(id)) return false;
+    this.#isStale = true;
+    return true;
+  }
+
+  /** Index in `blocks` of the top-level block that is or holds `id`, or -1. */
+  #topLevelIndex(blocks: readonly Block[], id: BlockId): number {
+    const entry = this.#rendered.get(id);
+    let topId = id;
+    if (entry) {
+      let el: HTMLElement = entry.dom;
+      while (el.parentElement && el.parentElement !== this.#root) el = el.parentElement;
+      topId = el.getAttribute(BLOCK_ATTR) ?? id;
+    }
+    const index = blocks.findIndex((block) => block.id === topId);
+    if (index >= 0 || entry) return index;
+    // Not drawn and not top-level: inside a block not drawn yet.
+    return blocks.findIndex((block) => this.#deferred.has(block.id) && holds(block, id));
   }
 
   /**
@@ -425,9 +603,11 @@ export class BlockTree {
     preview?: { blockId: BlockId; composition: CompositionPreview },
   ): void {
     this.lastRendered = [];
-    if (blocks === this.#blocks && force.size === 0 && !preview) return;
+    if (blocks === this.#blocks && force.size === 0 && !preview && !this.#isStale) return;
+    this.#isStale = false;
     const dropped: RenderedBlock[] = [];
-    this.#reconcile(this.#root, blocks, true, force, preview, dropped);
+    if (this.#deferred.size > 0 || this.#placeholders.size > 0) this.#reconcileTopLevel(blocks, force, preview, dropped);
+    else this.#reconcile(this.#root, blocks, true, force, preview, dropped);
     this.#blocks = blocks;
     for (const entry of dropped) {
       if (!entry.dom.isConnected || !this.#root.contains(entry.dom)) this.#forget(entry);
@@ -454,6 +634,75 @@ export class BlockTree {
     for (const block of blocks) wanted.push(this.#renderBlock(block, force, preview, dropped).dom);
     for (const el of wanted) el.classList.toggle("molat-top", isTopLevel);
     this.#place(parent, wanted, dropped);
+  }
+
+  /**
+   * Reconciles the top level when some blocks are not drawn yet: each run of them is held by
+   * placeholders of up to BLOCKS_PER_PLACEHOLDER blocks, sized to their estimated height. A block
+   * forced or previewed is drawn.
+   */
+  #reconcileTopLevel(
+    blocks: readonly Block[],
+    force: ReadonlySet<BlockId>,
+    preview: { blockId: BlockId; composition: CompositionPreview } | undefined,
+    dropped: RenderedBlock[],
+  ): void {
+    const wanted: HTMLElement[] = [];
+    const placeholders = new Map<BlockId, HTMLElement>();
+    let runStart = -1;
+    let skipped = 0;
+    const endRun = (end: number) => {
+      for (let start = runStart; start < end; start += BLOCKS_PER_PLACEHOLDER) {
+        wanted.push(this.#placeholderFor(blocks, start, Math.min(BLOCKS_PER_PLACEHOLDER, end - start), placeholders));
+      }
+      runStart = -1;
+    };
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i]!;
+      if (this.#deferred.has(block.id)) {
+        if (!force.has(block.id) && preview?.blockId !== block.id) {
+          skipped++;
+          if (runStart < 0) runStart = i;
+          continue;
+        }
+        this.#deferred.delete(block.id);
+      }
+      if (runStart >= 0) endRun(i);
+      const el = this.#renderBlock(block, force, preview, dropped).dom;
+      el.classList.add("molat-top");
+      wanted.push(el);
+    }
+    if (runStart >= 0) endRun(blocks.length);
+    for (const [first, el] of this.#placeholders) {
+      if (placeholders.get(first) !== el) this.placeholderWatcher?.unobserve(el);
+    }
+    this.#placeholders = placeholders;
+    // Undrawn blocks that were removed, or moved inside another block (where they are drawn), are forgotten.
+    if (skipped !== this.#deferred.size) {
+      const present = new Set(blocks.map((block) => block.id));
+      for (const id of [...this.#deferred]) if (!present.has(id)) this.#deferred.delete(id);
+    }
+    this.#place(this.#root, wanted, dropped);
+  }
+
+  /** The placeholder for `count` undrawn top-level blocks from `start`: the one already there for that run, else a new one. */
+  #placeholderFor(blocks: readonly Block[], start: number, count: number, placeholders: Map<BlockId, HTMLElement>): HTMLElement {
+    const first = blocks[start]!.id;
+    let el = this.#placeholders.get(first);
+    if (!el || this.#placeholderRuns.get(el)?.count !== count) {
+      if (!el) {
+        el = element(this.#root.ownerDocument, "div");
+        el.setAttribute(DEFERRED_ATTR, "");
+        el.contentEditable = "false";
+        this.placeholderWatcher?.observe(el);
+      }
+      let em = 0;
+      for (let i = start; i < start + count; i++) em += estimatedHeight(blocks[i]!);
+      el.style.height = `${Math.round(em * 100) / 100}em`;
+      this.#placeholderRuns.set(el, { first, count });
+    }
+    placeholders.set(first, el);
+    return el;
   }
 
   /**

@@ -108,13 +108,15 @@ export function buildBenchDoc(targetWords: number, seed = 1): BenchDoc {
 
 /** A document of `blockCount` one-word paragraphs, the worst case for per-block cost (first render, #181). */
 export function buildManyBlocksDoc(blockCount: number): BenchDoc {
+  // At least one block, a whole number of them.
+  const count = Math.max(1, Math.floor(blockCount) || 1);
   const blocks: Block[] = [];
-  for (let n = 0; n < blockCount; n++) blocks.push({ id: `b${n}`, type: "paragraph", content: [{ text: WORDS[n % WORDS.length]! }] });
+  for (let n = 0; n < count; n++) blocks.push({ id: `b${n}`, type: "paragraph", content: [{ text: WORDS[n % WORDS.length]! }] });
   return {
     doc: { blocks },
-    wordCount: blockCount,
-    blockCount,
-    middleParagraphId: blocks[Math.floor(blockCount / 2)]!.id,
-    endParagraphId: blocks[blockCount - 5]!.id,
+    wordCount: count,
+    blockCount: count,
+    middleParagraphId: blocks[Math.floor(count / 2)]!.id,
+    endParagraphId: blocks[Math.max(0, count - 5)]!.id,
   };
 }
