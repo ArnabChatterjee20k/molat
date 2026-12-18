@@ -12,33 +12,72 @@ async function openLarge(page: import("@playwright/test").Page, inputMode: strin
   await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0, undefined, { timeout: 60_000 });
 }
 
-/** Presses Mod+A and times it from keydown: to the end of the key's handlers, and to the frame after the next one. */
-async function timeSelectAll(page: import("@playwright/test").Page): Promise<{ handlerMs: number; paintedMs: number; setSelectionMs: number }> {
+interface SelectAllTimes {
+  /** From the letter's keydown to the end of its handlers. */
+  handlerMs: number;
+  /** From the letter's keydown to the frame after the next one. */
+  paintedMs: number;
+  /** From the letter's keydown to the end of the editor's change listeners (the command, the view's render and selection). */
+  changedMs: number;
+  /** Spent in setBaseAndExtent (with the style and layout it forces), insertBefore and remove. */
+  setSelectionMs: number;
+  insertMs: number;
+  removeMs: number;
+}
+
+/** Presses Mod+A and times its parts, to show where the time of a select-all goes. */
+async function timeSelectAll(page: import("@playwright/test").Page): Promise<SelectAllTimes> {
   await page.evaluate(() => {
-    const times = ((window as unknown as { keyTimes: { start: number; handled: number; setSelection: number } }).keyTimes = { start: 0, handled: 0, setSelection: 0 });
-    // How much of the handler is the browser placing the DOM selection (and the style and layout that forces).
-    const native = Selection.prototype.setBaseAndExtent;
-    Selection.prototype.setBaseAndExtent = function (this: Selection, ...args: Parameters<Selection["setBaseAndExtent"]>) {
-      const startedAt = performance.now();
-      native.apply(this, args);
-      times.setSelection += performance.now() - startedAt;
+    const times = { start: 0, handled: 0, changed: 0, setSelection: 0, insert: 0, remove: 0 };
+    (window as unknown as { keyTimes: typeof times }).keyTimes = times;
+    const timed = (proto: object, name: string, key: "setSelection" | "insert" | "remove") => {
+      const target = proto as Record<string, (...args: unknown[]) => unknown>;
+      const native = target[name]!;
+      target[name] = function (this: unknown, ...args: unknown[]) {
+        const startedAt = performance.now();
+        try {
+          return native.apply(this, args);
+        } finally {
+          times[key] += performance.now() - startedAt;
+        }
+      };
+      return () => (target[name] = native);
     };
+    const restore = [timed(Selection.prototype, "setBaseAndExtent", "setSelection"), timed(Node.prototype, "insertBefore", "insert"), timed(Element.prototype, "remove", "remove")];
     // Only the letter's keydown: the modifier is pressed first and fires its own.
-    document.addEventListener("keydown", (event) => {
+    const onStart = (event: KeyboardEvent) => {
       if (event.key === "a") times.start = performance.now();
-    }, { capture: true });
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "a") times.handled = performance.now();
+    };
+    const onHandled = (event: KeyboardEvent) => {
+      if (event.key !== "a") return;
+      times.handled = performance.now();
+      for (const undo of restore) undo();
+      document.removeEventListener("keydown", onStart, { capture: true });
+      document.removeEventListener("keydown", onHandled);
+      stopListening();
+    };
+    const stopListening = window.bench.editor.subscribe(() => {
+      if (times.start > 0 && times.changed === 0) times.changed = performance.now();
     });
+    document.addEventListener("keydown", onStart, { capture: true });
+    document.addEventListener("keydown", onHandled);
   });
   await page.keyboard.press("ControlOrMeta+a");
   return page.evaluate(
     () =>
-      new Promise<{ handlerMs: number; paintedMs: number; setSelectionMs: number }>((resolve) =>
+      new Promise<SelectAllTimes>((resolve) =>
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            const times = (window as unknown as { keyTimes: { start: number; handled: number; setSelection: number } }).keyTimes;
-            resolve({ handlerMs: Math.round(times.handled - times.start), paintedMs: Math.round(performance.now() - times.start), setSelectionMs: Math.round(times.setSelection) });
+            const t = (window as unknown as { keyTimes: { start: number; handled: number; changed: number; setSelection: number; insert: number; remove: number } }).keyTimes;
+            const ms = (n: number) => Math.round(n);
+            resolve({
+              handlerMs: ms(t.handled - t.start),
+              paintedMs: ms(performance.now() - t.start),
+              changedMs: t.changed ? ms(t.changed - t.start) : -1,
+              setSelectionMs: ms(t.setSelection),
+              insertMs: ms(t.insert),
+              removeMs: ms(t.remove),
+            });
           }),
         ),
       ),
@@ -78,11 +117,7 @@ test.describe("a large document", () => {
     // For comparison, the browser's own select-all on the same blocks, all drawn now.
     await page.keyboard.press("ArrowLeft");
     const nativeSelectAll = await timeSelectAll(page);
-    console.log(
-      `${COPIED_BLOCKS} blocks (${inputMode}), ${placeholdersAtSelectAll} placeholders left: select-all ${selectAll.handlerMs} ms in the key handler (${selectAll.setSelectionMs} ms of it setting the DOM selection), ` +
-        `${selectAll.paintedMs} ms to the frame after; copy and clipboard read ${copyMs} ms; ` +
-        `the browser's select-all once all drawn ${nativeSelectAll.handlerMs} ms in the key handler, ${nativeSelectAll.paintedMs} ms to the frame after`,
-    );
+    console.log(`${COPIED_BLOCKS} blocks (${inputMode}), ${placeholdersAtSelectAll} placeholders left: select-all ${JSON.stringify(selectAll)}; copy and clipboard read ${copyMs} ms; the browser's select-all once all drawn ${JSON.stringify(nativeSelectAll)}`);
     const expected = await page.evaluate(() => window.bench.editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")));
     expect(expected).toHaveLength(COPIED_BLOCKS);
     const copiedLines = copied.split(/\n+/).filter((line) => line !== "");
