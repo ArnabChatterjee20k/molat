@@ -143,6 +143,39 @@ test.describe("a large document", () => {
     expect(copiedLines).toEqual(expected);
   });
 
+  // Diagnostic (temporary): where the time of drawing every block at once goes, and how long idle drawing takes.
+  for (const withSelection of [true, false]) {
+    test(`diagnose drawing all at once (${withSelection ? "with" : "without"} a caret)`, async ({ page, inputMode }) => {
+      await openLarge(page, inputMode, COPIED_BLOCKS);
+      const result = await page.evaluate((hasCaret) => {
+        const view = window.bench.view as unknown as { tree: { materializeNext(blocks: unknown, count: number): boolean }; render(): void };
+        if (hasCaret) window.bench.view.focus();
+        else document.getSelection()?.removeAllRanges();
+        const placeholders = document.querySelectorAll("#editor [data-molat-deferred]").length;
+        let t = performance.now();
+        view.tree.materializeNext(window.bench.editor.doc.blocks, 1e9);
+        view.render();
+        const drawMs = performance.now() - t;
+        t = performance.now();
+        void document.documentElement.offsetHeight;
+        const layoutMs = performance.now() - t;
+        t = performance.now();
+        void document.getSelection()?.isCollapsed;
+        const selectionReadMs = performance.now() - t;
+        return { placeholders, drawMs: Math.round(drawMs), layoutMs: Math.round(layoutMs), selectionReadMs: Math.round(selectionReadMs) };
+      }, withSelection);
+      console.log(`diagnose ${COPIED_BLOCKS} (${inputMode}, ${withSelection ? "caret" : "no selection"}): ${JSON.stringify(result)}`);
+    });
+  }
+
+  test("diagnose how long idle drawing takes", async ({ page, inputMode }) => {
+    await openLarge(page, inputMode);
+    const startedAt = await page.evaluate(() => performance.now());
+    await page.waitForFunction(() => document.querySelectorAll("#editor [data-molat-deferred]").length === 0, undefined, { timeout: 90_000, polling: 250 });
+    const doneAt = await page.evaluate(() => performance.now());
+    console.log(`diagnose idle drawing of ${BLOCKS} (${inputMode}): done ${Math.round(doneAt - startedAt)} ms after first paint`);
+  });
+
   test("draws the blocks where it is scrolled to", async ({ page, inputMode }) => {
     await openLarge(page, inputMode);
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight / 2));
