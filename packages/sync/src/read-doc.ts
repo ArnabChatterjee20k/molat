@@ -1,6 +1,6 @@
 import type { Block, BlockId, Doc, SchemaSpec } from "@molat/engine";
 import * as Y from "yjs";
-import { blocksOf, markEncodingFor, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
+import { blocksOf, markEncodingFor, needsChild, readKind, readOrder, readParent, readShallowBlock, readSortsByText, readTextPlace, segmentInlines, textsOf } from "./layout.ts";
 import { comesBefore, createPlacer, textSortKeys, type StoredPosition, type TextBlockPosition } from "./placement.ts";
 import { SegmentedText, type Segment } from "./segments.ts";
 import { ReviewIndex, readContent, reviewMarksOf } from "./review-records.ts";
@@ -41,6 +41,7 @@ export function readDoc(ydoc: Y.Doc, schema?: SchemaSpec): Doc {
   const placer = createPlacer(
     (other) => positions.get(other),
     (parent) => storedChildren.get(parent) ?? [],
+    (id) => needsChild(entries.get(id), schema),
   );
   const sortKeys = new Map<BlockId, string>();
   for (const [key, text] of texts) {

@@ -4,7 +4,7 @@ import { own } from "./own.ts";
 
 // URL checks for documents, using the engine's allowlist. Readers drop unsafe URLs, writers never
 // output them, validateDoc reports them. The parsers decode most character references before a
-// check (mdast in link destinations, htmlparser2 in attributes), but some stay literal: Markdown
+// check (the Markdown parser in link destinations, htmlparser2 in attributes), but some stay literal: Markdown
 // leaves numeric ones without a `;`, block comments and JSON leave all of them. A browser would
 // still decode those, so a URL must pass the engine's isSafeHref / isSafeSrc, which check it both
 // as written and with references decoded.

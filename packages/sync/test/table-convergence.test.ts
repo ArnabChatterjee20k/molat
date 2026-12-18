@@ -11,9 +11,6 @@ import { bindYDoc, readDoc, type YDocBinding } from "../src/index.ts";
 
 const fromNetwork = Symbol("network");
 
-/** The editor refused a remote transaction that leaves a container with no children (#618). */
-class EmptyContainerRefused extends Error {}
-
 interface Replica {
   readonly name: string;
   readonly actor: Actor;
@@ -45,7 +42,6 @@ class Network {
     (replica as { binding: YDocBinding }).binding = bindYDoc(ydoc, {
       onRemoteTransaction: (transaction: Transaction) => {
         const result = applyTransaction(replica.state, transaction, { origin: "remote" });
-        if (!result.ok && result.error.code === "schema_violation" && / has no children\./.test(result.error.message)) throw new EmptyContainerRefused(result.error.message);
         if (!result.ok) throw new Error(`${name} refused a remote transaction (${result.error.code}): ${result.error.message}`);
         replica.state = result.value.state;
       },
@@ -212,16 +208,48 @@ describe("concurrent table edits (property)", () => {
     fc.assert(
       fc.property(fc.integer({ min: 2, max: 3 }), fc.array(stepArbitrary, { maxLength: 24 }), fc.integer(), (count, steps, seed) => {
         vi.restoreAllMocks();
-        try {
-          runReplicas(count, steps, seed);
-        } catch (error) {
-          // Peers removing a container's last children at once is #618 (sync, any container):
-          // such a run stops there. Remove this once #618 lands.
-          if (!(error instanceof EmptyContainerRefused)) throw error;
-        }
+        runReplicas(count, steps, seed);
       }),
       { numRuns: propertyRuns() },
     );
+    // CI's 1000 runs take several seconds; the same allowance as the engine's history properties.
+  }, 60_000);
+});
+
+describe("peers removing a container's last children at once (#618)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("deleting a table's last columns on two replicas at once leaves no empty row, and the empty table goes", () => {
+    seedIds(1);
+    const net = new Network(startingDoc());
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    expect(commit(a, runCommand(a.state, "deleteColumn", { cellId: "x10" }, a.actor))).toBe(true);
+    expect(commit(a, runCommand(a.state, "deleteColumn", { cellId: "x11" }, a.actor))).toBe(true);
+    expect(commit(b, runCommand(b.state, "deleteColumn", { cellId: "x12" }, b.actor))).toBe(true);
+    // Before #618 the editor refused the peer's change here: its rows would have had no cells.
+    net.settle();
+    const expected = readDoc(a.ydoc);
+    for (const replica of [a, b]) {
+      expect(readDoc(replica.ydoc), `${replica.name} Y.Doc`).toEqual(expected);
+      expect(replica.state.doc, `${replica.name} editor doc`).toEqual(expected);
+    }
+    expect(validateDoc(expected, a.state.schema).ok).toBe(true);
+    expect(expected.blocks.map((block) => block.id)).toEqual(["above", "below"]);
+  });
+
+  it("two replicas deleting one column each keep the column neither deleted", () => {
+    seedIds(2);
+    const net = new Network(startingDoc());
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    expect(commit(a, runCommand(a.state, "deleteColumn", { cellId: "x10" }, a.actor))).toBe(true);
+    expect(commit(b, runCommand(b.state, "deleteColumn", { cellId: "x12" }, b.actor))).toBe(true);
+    net.settle();
+    const expected = readDoc(a.ydoc);
+    for (const replica of [a, b]) expect(replica.state.doc, `${replica.name} editor doc`).toEqual(expected);
+    const grid = tableGrid(findBlock(expected, "t")!);
+    expect(grid.ok && grid.value.cells.map((cell) => cell.block.id)).toEqual(["x01", "x11", "x21"]);
   });
 });
 
@@ -270,6 +298,34 @@ describe("captions added at once (#361)", () => {
     for (const replica of replicas) {
       expect(captionsOf(replica)).toEqual([""]);
       expect(replica.state.doc).toEqual(replicas[0]!.state.doc);
+    }
+  });
+
+  it("a caption after the rows is left as it is while the captions at the start fold, and a peer's typing in it stays (#636)", () => {
+    seedIds(10);
+    const start = startingDoc();
+    const table = start.blocks[1]!;
+    const net = new Network({ blocks: [start.blocks[0]!, { ...table, children: [...table.children!, { id: "capZ", type: "table_caption", content: [{ text: "Z" }] }] }, start.blocks[2]!] });
+    const [a, b] = [net.add("a", 1), net.add("b", 2)];
+    const insertCaption = (replica: Replica, id: string, text: string): void => {
+      expect(commit(replica, applyTransaction(replica.state, { ops: [{ type: "insert_block", parentId: "t", index: 0, block: { id, type: "table_caption", content: [{ text }] } }], actor: replica.actor }))).toBe(true);
+    };
+    insertCaption(a, "capA", "A");
+    insertCaption(b, "capB", "B");
+    net.settle();
+    // a folds the two captions at the start while b types into the caption after the rows.
+    expect(repair(a)).toBe(true);
+    expect(commit(b, applyTransaction(b.state, { ops: [{ type: "insert_inline", blockId: "capZ", offset: 1, inlines: [{ text: " typed" }] }], actor: b.actor }))).toBe(true);
+    net.settle();
+    for (let round = 0; [a, b].map(repair).some(Boolean); round++) {
+      net.settle();
+      if (round >= 5) throw new Error("repair keeps changing the doc");
+    }
+    net.settle();
+    for (const replica of [a, b]) {
+      expect(replica.state.doc, replica.name).toEqual(readDoc(a.ydoc));
+      const captions = captionsOf(replica);
+      expect([["AB", "Z typed"], ["BA", "Z typed"]]).toContainEqual(captions);
     }
   });
 });

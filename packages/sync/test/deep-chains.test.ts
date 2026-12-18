@@ -15,10 +15,12 @@ import { Network, editorDoc, storedDoc, type Replica } from "./support/replicas.
 import { testSchema } from "./support/schema.ts";
 
 const quote = (id: string): Block => ({ id, type: "quote", children: [] });
+/** A block with no children: a quote left with no stored child is not shown (#618), an image is. */
+const leaf = (id: string): Block => ({ id, type: "image", attrs: { src: "leaf.png" } });
 
 /**
  * Stores `count` quotes, each the parent of the next: q0 at the top, q1 inside it, and so on.
- * The first MAX_BLOCK_DEPTH of them also hold a leaf quote `l<i>` beside the next one. A quote whose
+ * The first MAX_BLOCK_DEPTH of them also hold a leaf image `l<i>` beside the next one. A quote whose
  * children all sit past the limit is not shown (nor are the quotes above it that have no other
  * child), so the leaves are what keep the chain's levels shown.
  */
@@ -27,7 +29,7 @@ function storeChain(ydoc: Y.Doc, count: number, first = 0, parentOfFirst: string
     const blocks = blocksOf(ydoc);
     for (let i = first; i < first + count; i++) {
       blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === first ? parentOfFirst : `q${i - 1}`, "a", undefined));
-      if (i < first + MAX_BLOCK_DEPTH) blocks.set(`l${i}`, createEntry(quote(`l${i}`), `q${i}`, "b", undefined));
+      if (i < first + MAX_BLOCK_DEPTH) blocks.set(`l${i}`, createEntry(leaf(`l${i}`), `q${i}`, "b", undefined));
     }
   });
 }
@@ -174,6 +176,7 @@ describe("deep parent chains from a peer", () => {
       storeChain(b.ydoc, 60);
       const blocks = blocksOf(b.ydoc);
       for (let i = 0; i < 60; i++) blocks.set(`x${i}`, createEntry(quote(`x${i}`), i === 0 ? null : `x${i - 1}`, "b", undefined));
+      blocks.set("xl", createEntry(leaf("xl"), "x59", "b", undefined));
     });
     net.settle();
     expectInStep(a, b);
@@ -283,11 +286,11 @@ describe("ops the binding sends stay within the limit one at a time", () => {
 });
 
 describe("local writes around blocks hidden past the limit", () => {
-  /** A quote holding a leaf quote, as it sits in the chain (the leaf is `l` plus the quote's number unless named). */
-  const withLeaf = (id: string, leaf = `l${id.slice(1)}`): Block => ({ ...quote(id), children: [quote(leaf)] });
+  /** A quote holding a leaf image, as it sits in the chain (the leaf is `l` plus the quote's number unless named). */
+  const withLeaf = (id: string, leafId = `l${id.slice(1)}`): Block => ({ ...quote(id), children: [leaf(leafId)] });
 
   /**
-   * Two replicas sharing a chain of 102 quotes, q0…q101, each of the first 100 with a leaf l<i>:
+   * Two replicas sharing a chain of 102 quotes, q0…q101, each of the first 100 with a leaf l<i> and q101 with the leaf `end`:
    * q99 (level 100) has only children past the limit, so q99, q100 and q101 are hidden; q98 and l98 are the deepest shown.
    */
   function sharedChain(): [Replica, Replica, Network] {
@@ -297,6 +300,8 @@ describe("local writes around blocks hidden past the limit", () => {
       storeChain(b.ydoc, MAX_BLOCK_DEPTH + 2);
       const key = keyBetween(null, null);
       for (let i = 0; i < MAX_BLOCK_DEPTH + 2; i++) writePosition(blocksOf(b.ydoc).get(`q${i}`)!, i === 0 ? null : `q${i - 1}`, key);
+      // The last quote holds a leaf too, so it shows once a move brings it within the limit.
+      blocksOf(b.ydoc).set("end", createEntry(leaf("end"), `q${MAX_BLOCK_DEPTH + 1}`, key, undefined));
     });
     net.settle();
     return [a, b, net];
@@ -327,8 +332,8 @@ describe("local writes around blocks hidden past the limit", () => {
       const key = keyBetween(null, null);
       for (let i = 0; i <= last; i++) blocks.set(`q${i}`, createEntry(quote(`q${i}`), i === 0 ? `q${last}` : `q${i - 1}`, key, undefined));
       // A leaf at level MAX_BLOCK_DEPTH keeps the cycle shown: the last member's only child is t, past the limit.
-      blocks.set("leaf", createEntry(quote("leaf"), `q${last - 1}`, keyBetween(key, null), undefined));
-      blocks.set("t", createEntry(quote("t"), `q${last}`, keyBetween(key, null), undefined));
+      blocks.set("leaf", createEntry(leaf("leaf"), `q${last - 1}`, keyBetween(key, null), undefined));
+      blocks.set("t", createEntry(leaf("t"), `q${last}`, keyBetween(key, null), undefined));
     });
     net.settle();
     expect(a.binding.isShown("t")).toBe(false);
@@ -366,7 +371,7 @@ describe("local writes around blocks hidden past the limit", () => {
 describe("blocks below a stored parent cycle, near the limit", () => {
   /**
    * Replicas sharing a 2-cycle c0 ↔ c1 (c0 shown at the top, c1 inside it), a chain t1…t(length)
-   * below `under`, and a top-level quote x. With `under` = c0, t(n) sits at level n + 1.
+   * below `under` (its last a leaf image), and a top-level image x. With `under` = c0, t(n) sits at level n + 1.
    */
   function cycleWithTail(under: "c0" | "c1", length: number): [Replica, Replica, Network] {
     const net = new Network();
@@ -376,8 +381,8 @@ describe("blocks below a stored parent cycle, near the limit", () => {
       const key = keyBetween(null, null);
       blocks.set("c0", createEntry(quote("c0"), "c1", key, undefined));
       blocks.set("c1", createEntry(quote("c1"), "c0", key, undefined));
-      for (let i = 1; i <= length; i++) blocks.set(`t${i}`, createEntry(quote(`t${i}`), i === 1 ? under : `t${i - 1}`, key, undefined));
-      blocks.set("x", createEntry(quote("x"), null, keyBetween(key, null), undefined));
+      for (let i = 1; i <= length; i++) blocks.set(`t${i}`, createEntry((i === length ? leaf : quote)(`t${i}`), i === 1 ? under : `t${i - 1}`, key, undefined));
+      blocks.set("x", createEntry(leaf("x"), null, keyBetween(key, null), undefined));
     });
     net.settle();
     return [a, b, net];
@@ -391,17 +396,17 @@ describe("blocks below a stored parent cycle, near the limit", () => {
   }
 
   it("a local insert at the deepest level the editor allows shows on every replica", () => {
-    const [a, b, net] = cycleWithTail("c0", MAX_BLOCK_DEPTH - 2);
+    const [a, b, net] = cycleWithTail("c0", MAX_BLOCK_DEPTH - 1);
     const deepest = `t${MAX_BLOCK_DEPTH - 2}`;
     expect(a.binding.isShown(deepest)).toBe(true);
-    a.edit([{ type: "insert_block", parentId: deepest, index: 0, block: quote("new") }]);
+    a.edit([{ type: "insert_block", parentId: deepest, index: 0, block: leaf("new") }]);
     net.settle();
     expect([a.binding.isShown("new"), b.binding.isShown("new")]).toEqual([true, true]);
     expectConverged(net);
   });
 
   it("a local move to the deepest level the editor allows shows on every replica", () => {
-    const [a, b, net] = cycleWithTail("c0", MAX_BLOCK_DEPTH - 2);
+    const [a, b, net] = cycleWithTail("c0", MAX_BLOCK_DEPTH - 1);
     a.edit([{ type: "move_block", blockId: "x", parentId: `t${MAX_BLOCK_DEPTH - 2}`, index: 0, from: { parentId: null, index: 1 } }]);
     net.settle();
     expect([a.binding.isShown("x"), b.binding.isShown("x")]).toEqual([true, true]);

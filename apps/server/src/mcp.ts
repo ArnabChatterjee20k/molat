@@ -27,7 +27,7 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
-import { ChartError, chartBlock, isChartSource, parseChartSource, type ChartSource } from "@molat/charts";
+import { ChartError, chartBlock, isChartSource, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
 import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, type ChartAttrs } from "./mcp-charts.ts";
@@ -652,7 +652,7 @@ function chartFrom(doc: Doc, csv: unknown, tableId: unknown, source: unknown, sp
   if (spec !== undefined && !isRecord(spec)) return invalid("spec must be an object.", "Pass a chart spec object, or leave it out.");
   try {
     if (source !== undefined) {
-      const followed = parseChartSource(source);
+      const followed = parseChartSourceInput(source);
       const checked = requireTableHash(doc, followed.tableId, expectedBlocks);
       if (checked) return checked;
       return chartAttrsFromSource(doc, followed, spec);

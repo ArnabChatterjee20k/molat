@@ -115,6 +115,27 @@ describe("repairTables", () => {
     expect(again.ok && again.value.transaction.ops).toEqual([]);
   });
 
+  it("folds only the captions in a row at the table's start: one after the rows stays as it is (#636)", () => {
+    const table = anchoredTable([["a", "b"]]);
+    const children: Block[] = [
+      { id: "capA", type: "table_caption", content: [{ text: "A" }] },
+      { id: "capB", type: "table_caption", content: [{ text: "B" }] },
+      ...table.children!,
+      { id: "capZ", type: "table_caption", content: [{ text: "Z" }] },
+    ];
+    const state = repaired(docWith({ ...table, children }));
+    const kept = findBlock(state.doc, "t")!.children!.filter((child) => child.type === "table_caption");
+    expect(kept).toEqual([
+      { id: "capA", type: "table_caption", content: [{ text: "AB" }] },
+      { id: "capZ", type: "table_caption", content: [{ text: "Z" }] },
+    ]);
+    // A lone caption at the start and one after the rows: nothing to fold, so nothing changes.
+    const again = repairTables(state);
+    expect(again.ok && again.value.transaction.ops).toEqual([]);
+    const notLeading = repairTables(createState({ doc: docWith({ ...table, children: [...table.children!, { id: "capY", type: "table_caption", content: [{ text: "Y" }] }, { id: "capZ", type: "table_caption", content: [{ text: "Z" }] }] }) }));
+    expect(notLeading.ok && notLeading.value.transaction.ops).toEqual([]);
+  });
+
   it("folds captions while it repairs the cells of the same table", () => {
     const table = edit(anchoredTable([["a", "b"], ["c", "d"]]), (block) => (block.id === "c1" ? null : block));
     const captions: Block[] = [

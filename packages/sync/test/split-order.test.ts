@@ -30,7 +30,7 @@ describe("blocks split off another", () => {
     const b = net.add("b", 2);
     a.edit([
       { type: "insert_block", parentId: null, index: 0, block: { id: "A", type: "paragraph", content: [{ text: "abc" }] } },
-      { type: "insert_block", parentId: null, index: 1, block: { id: "Q", type: "quote", children: [] } },
+      { type: "insert_block", parentId: null, index: 1, block: { id: "Q", type: "quote", children: [{ id: "I", type: "image", attrs: { src: "i.png" } }] } },
     ]);
     a.edit([{ type: "split_block", blockId: "A", offset: 1, newBlockId: "S" }]);
     a.edit([{ type: "split_block", blockId: "A", offset: 1, newBlockId: "M" }]);
@@ -60,11 +60,13 @@ describe("blocks split off another", () => {
   it("a block hidden past the depth limit sorts by its text when a local move shows it again", () => {
     const net = new Network();
     const [a, b] = [net.add("a", 1), net.add("b", 2)];
-    // A chain c0 > c1 > … holding MAX_BLOCK_DEPTH - 1 levels (c97 also holds a quote `keep`, so the chain stays
-    // shown when what is below it is not), and a quote Q at the top level with A and Z in it.
-    let chain: Block = { id: `c${MAX_BLOCK_DEPTH - 2}`, type: "quote", children: [] };
+    // A chain c0 > c1 > … holding MAX_BLOCK_DEPTH - 1 levels and the image `end` in the last (c97 also holds an image
+    // `keep`, so the chain stays shown when what is below it is not, and c0 the image `top`, so c0 keeps a child
+    // when c1 moves out), and a quote Q at the top level with A and Z in it.
+    const image = (id: string): Block => ({ id, type: "image", attrs: { src: `${id}.png` } });
+    let chain: Block = { id: `c${MAX_BLOCK_DEPTH - 2}`, type: "quote", children: [image("end")] };
     for (let i = MAX_BLOCK_DEPTH - 3; i >= 0; i--) {
-      chain = { id: `c${i}`, type: "quote", children: i === MAX_BLOCK_DEPTH - 3 ? [chain, { id: "keep", type: "quote", children: [] }] : [chain] };
+      chain = { id: `c${i}`, type: "quote", children: i === MAX_BLOCK_DEPTH - 3 ? [chain, image("keep")] : i === 0 ? [chain, image("top")] : [chain] };
     }
     a.edit([
       { type: "insert_block", parentId: null, index: 0, block: chain },

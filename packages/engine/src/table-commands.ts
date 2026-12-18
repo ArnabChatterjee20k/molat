@@ -586,6 +586,20 @@ export const MAX_REPAIRED_BLOCKS = 5_000;
  */
 const MAX_FOLDED_CAPTIONS = 64;
 
+/**
+ * The captions at the start of a table, one after another, up to one past MAX_FOLDED_CAPTIONS.
+ * Only these fold: a caption elsewhere (after the rows) has other text between it and the first,
+ * so joining it would copy its text, which can duplicate it or lose a peer's typing into it.
+ */
+function leadingCaptions(table: Block): Block[] {
+  const captions: Block[] = [];
+  for (const child of table.children!) {
+    if (child.type !== "table_caption" || captions.length > MAX_FOLDED_CAPTIONS) break;
+    captions.push(child);
+  }
+  return captions;
+}
+
 function isEmptyCell(cell: Block): boolean {
   return cell.children!.every((child) => child.content !== undefined && child.content.length === 0);
 }
@@ -651,12 +665,12 @@ function replaceTable(d: Draft, tableId: BlockId, movedOut: number): void {
  * Repairs one table. Every hidden cell goes; its content moves into a shown cell of its row, the
  * one covering where it would start (for an orphan, whose column is gone: the shown cell before it
  * in the row, else after it), else any shown cell of the table, else out of the table. Extra
- * captions join the first. Text is never dropped. Work is linear in the table and capped by
+ * captions at the start of the table join the first. Text is never dropped. Work is linear in the table and capped by
  * MAX_REPAIRED_BLOCKS.
  */
 function repairTable(d: Draft, tableId: BlockId): void {
   const first = gridOf(d, tableId);
-  const captions = block(d, tableId).children!.filter((child) => child.type === "table_caption");
+  const captions = leadingCaptions(block(d, tableId));
   const foldsCaptions = captions.length > 1 && captions.length <= MAX_FOLDED_CAPTIONS;
   if (first.isAnchored && !foldsCaptions && !first.problems.some((problem) => problem.kind !== "gap")) return;
   const original = new Map<BlockId, Block>();
@@ -729,7 +743,7 @@ const repairActor: Actor = { kind: "system", id: "table-repair" };
 
 /**
  * Repairs every table in the doc that has orphans, overlaps, cells past the last column or a few
- * captions (folded into the first), and anchors tables written without columns. Run it after
+ * captions in a row at its start (folded into the first), and anchors tables written without columns. Run it after
  * remote transactions: the result is not added to undo history. Hidden cells are removed and their content moves into a shown cell, so no
  * text is lost; gaps are left as they are. A table needing more than MAX_REPAIRED_BLOCKS changes is
  * left alone. Repairing a repaired doc changes nothing.

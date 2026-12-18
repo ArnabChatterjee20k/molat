@@ -1,5 +1,5 @@
 // Every place a format reader takes a link href or image src checks it with character references
-// decoded: the HTML tokenizer decodes attributes and mdast decodes link destinations before the
+// decoded: the HTML tokenizer decodes attributes and the Markdown parser decodes link destinations before the
 // engine's check sees them. Writers keep any reference that is left in a URL literal (`&` is
 // escaped), so no later HTML or Markdown consumer can decode it into a scheme.
 import { describe, expect, test } from "vitest";

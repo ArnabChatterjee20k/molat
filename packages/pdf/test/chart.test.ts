@@ -45,6 +45,11 @@ async function fastest<T>(run: () => Promise<T>): Promise<{ result: T; ms: numbe
 }
 
 describe("PDF export of a chart block", () => {
+  it("draws stored data whose header is only years with its header as the names", async () => {
+    const bytes = await exportPdf(doc(chart({ type: "scatter", alt: "Years chart", x: "2020", y: ["2021"] }, "2020,2021\n1,2\n3,5\n")));
+    expect((await readPdf(bytes)).figureAlts).toEqual(["Years chart"]);
+  });
+
   it.each(Object.entries(specs))("draws a %s chart as vector shapes and text, tagged as a figure with its alternative text", async (type, spec) => {
     const bytes = await exportPdf(doc(p(text("Before")), chart({ type, title: `A ${type} chart`, alt: `Alt of the ${type} chart`, ...spec }), p(text("After"))));
     const read = await readPdf(bytes);

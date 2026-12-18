@@ -30,3 +30,32 @@ test("inserts the sample chart, opens its panel, changes the type and applies it
   await page.evaluate(() => window.molatDemo.a.run("undo"));
   expect(await chartType()).toBe("line");
 });
+
+test("a keystroke in a 1,000-column table redraws the panel within the time budget", async ({ page, inputMode }) => {
+  await page.goto(`/?input=${inputMode}`);
+  await page.waitForFunction(() => !!window.molatDemo);
+  await page.evaluate(() => {
+    const editor = window.molatDemo.a;
+    const caret = { blockId: "start", offset: 0 };
+    editor.apply({ ops: [], actor: editor.actor, addToHistory: false, selectionAfter: { kind: "text", anchor: caret, head: caret } });
+    editor.run("insertChart", { sample: true });
+  });
+  await page.locator("#pane-a molat-chart button.edit").click();
+  const panel = page.locator(".molat-chart-panel-content:visible");
+  await expect(panel).toBeVisible();
+  // The most data the panel checks as it is typed (20,000 characters): 1,000 columns and a few rows.
+  const milliseconds = await panel.locator("textarea").evaluate((field: HTMLTextAreaElement) => {
+    const header = ["Name", ...Array.from({ length: 999 }, (_, i) => `m${i}`)].join(",");
+    const rows = Array.from({ length: 6 }, (_, r) => [`r${r}`, ...Array.from({ length: 999 }, () => "1")].join(","));
+    const text = [header, ...rows].join("\n");
+    let fastest = Number.POSITIVE_INFINITY;
+    for (let run = 0; run < 4; run++) {
+      field.value = text.slice(0, text.length - run);
+      const start = performance.now();
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+      fastest = Math.min(fastest, performance.now() - start);
+    }
+    return fastest;
+  });
+  expect(milliseconds).toBeLessThan(500);
+});
