@@ -431,8 +431,14 @@ describe("withLocalCopy: compacting saved updates", () => {
       peek.close();
     }
 
-    const exported = new Y.Doc();
-    Y.applyUpdate(exported, (await copy.exportLocalCopy()).update);
+    // The backend updates are stored in the background too: wait until the copy holds all of them.
+    const exportedDoc = async (): Promise<Y.Doc> => {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, (await copy.exportLocalCopy()).update);
+      return doc;
+    };
+    await waitFor(async () => (await exportedDoc()).getText("u").length === "r0;r1;r2;r3;r4;".length, "the backend updates to be stored");
+    const exported = await exportedDoc();
     expect(exported.getText("t").toString()).toBe(texts.join("") + "unsent");
     expect(exported.getText("u").toString()).toBe("r0;r1;r2;r3;r4;");
 
