@@ -8,6 +8,11 @@
     ".": "./src/index.ts",
     "./memory": "./src/memory-backend.ts"
   },
+  "files": [
+    "src",
+    "skills",
+    "README.md"
+  ],
   "sideEffects": false,
   "dependencies": {
     "@molat/backend": "*",

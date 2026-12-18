@@ -1,12 +1,15 @@
-// The adapter skill (skills/molat-backend-adapter) names kit rules, roles, error kinds, kit exports and docs pages.
-// They must exist, so the skill can't send a coding agent after something renamed or removed.
+// The adapter skill (packages/backend-conformance/skills/molat-backend-adapter) names kit rules, roles, error kinds, kit
+// exports, docs pages, example and package paths, and the failure phrase of a known gap. They must exist, so the skill
+// can't send a coding agent after something renamed or removed.
 import { existsSync, readFileSync } from "node:fs";
 import { backendErrorKinds } from "@molat/backend";
 import { describe, expect, it } from "vitest";
+import { checkRule } from "../src/describe.ts";
 import * as kit from "../src/index.ts";
+import { memorySubjects } from "./subjects.ts";
 
 const root = new URL("../../../", import.meta.url);
-const skill = readFileSync(new URL("skills/molat-backend-adapter/SKILL.md", root), "utf8");
+const skill = readFileSync(new URL("packages/backend-conformance/skills/molat-backend-adapter/SKILL.md", root), "utf8");
 const ruleIds = [...kit.updateChannelRules, ...kit.presenceChannelRules, ...kit.documentStoreRules].map((rule) => rule.id);
 const roles: readonly kit.Role[] = ["editor", "reader", "outsider", "signed-out"];
 const knownNames = new Set<string>([...ruleIds, ...roles, ...backendErrorKinds]);
@@ -20,18 +23,51 @@ const subjectFieldNames = new Set([
 ]);
 /**
  * The keys of the object literal whose `{` ends just before `start`, leaving out keys of objects nested in it
- * (`knownGaps: { "rule-id": ... }`). One pass that stops at the object's closing brace.
+ * (`knownGaps: { "rule-id": ... }`). One pass that stops at the object's closing brace. Comments, strings and
+ * regular-expression literals are skipped, so a comma or brace inside one doesn't count. A key is a name, a quoted
+ * name, or a shorthand name (`{ settleMs }`).
  */
 function topLevelKeys(source: string, start: number): string[] {
   let depth = 1;
-  let topLevel = "";
-  for (let i = start; i < source.length && depth > 0; i++) {
+  const entries: string[] = [];
+  let entry = "";
+  let i = start;
+  while (i < source.length && depth > 0) {
     const char = source[i]!;
+    const next = source[i + 1];
+    if (char === "/" && next === "/") {
+      while (i < source.length && source[i] !== "\n") i++;
+      continue;
+    }
+    if (char === "/" && next === "*") {
+      const end = source.indexOf("*/", i + 2);
+      i = end === -1 ? source.length : end + 2;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`" || char === "/") {
+      // A string or a regular expression literal, up to its closing mark (on the same line, except a template).
+      let end = i + 1;
+      while (end < source.length && source[end] !== char && (char === "`" || source[end] !== "\n")) end += source[end] === "\\" ? 2 : 1;
+      end++;
+      if (depth === 1) entry += source.slice(i, end);
+      i = end;
+      continue;
+    }
+    const isBracket = "{[()]}".includes(char);
     if ("{[(".includes(char)) depth++;
     else if ("}])".includes(char)) depth--;
-    else if (depth === 1) topLevel += char;
+    if (depth === 1 && char === ",") {
+      entries.push(entry);
+      entry = "";
+    } else if (depth === 1 && !isBracket) entry += char;
+    i++;
   }
-  return [...topLevel.matchAll(/(?:^|,)\s*(\w+)\s*:/g)].map((match) => match[1]!);
+  entries.push(entry);
+  return entries.flatMap((text) => {
+    const match = /^\s*(?:(\w+)|"([^"]*)"|'([^']*)')\s*(?::|$)/.exec(text);
+    const name = match?.[1] ?? match?.[2] ?? match?.[3];
+    return name === undefined ? [] : [name];
+  });
 }
 
 /** The skill's prose, without its code samples. */
@@ -82,5 +118,55 @@ describe("the backend adapter skill", () => {
       expect(line, `${options.join(", ")} and ${fields.join(", ")}`).toMatch(/kit option/);
       expect(line, `${options.join(", ")} and ${fields.join(", ")}`).toMatch(/subject/);
     }
+  });
+
+  it("points at the example and package paths that exist", () => {
+    // Backticked paths from the repo root (files or directories); a glob such as `packages/x/src/*.ts` names no one path.
+    const paths = [...skill.matchAll(/`((?:examples|packages)\/[\w./-]+)`/g)].map((match) => match[1]!);
+    expect(paths.length).toBeGreaterThan(5);
+    for (const path of paths) expect(existsSync(new URL(path, root)), path).toBe(true);
+  });
+
+  it("quotes the failure phrase of a known gap as the rule really fails", async () => {
+    // The flawed memory backend that breaks each quoted rule the way the skill's example describes.
+    const flawFor: Record<string, "beyond-accepted"> = { "cursors-checked": "beyond-accepted" };
+    const quoted = [...skill.matchAll(/"([a-z]+(?:-[a-z]+)*)":\s*\{[^}]*?failsWith:\s*\/((?:\\.|[^/\\])+)\/([a-z]*)/g)];
+    expect(quoted.length).toBeGreaterThan(0);
+    for (const [, ruleId, pattern, flags] of quoted) {
+      const flaw = flawFor[ruleId!];
+      expect(flaw, `add a flawed backend for the quoted rule ${ruleId} to flawFor`).toBeDefined();
+      const rule = kit.updateChannelRules.find((candidate) => candidate.id === ruleId)!;
+      const gap = { reason: "tracked", failsWith: new RegExp(pattern!, flags) };
+      // checkRule passes only when the rule fails and its own message matches the phrase.
+      await checkRule(rule, memorySubjects(flaw!).updates, { timeoutMs: 500 }, gap);
+    }
+  });
+
+  it("ships the skill with the package, and keeps a pointer at skills/", () => {
+    const manifest = JSON.parse(readFileSync(new URL("packages/backend-conformance/package.json", root), "utf8")) as { files?: string[] };
+    expect(manifest.files).toContain("skills");
+    const pointer = readFileSync(new URL("skills/molat-backend-adapter/SKILL.md", root), "utf8");
+    const descriptionOf = (text: string) => /^description: (.+)$/m.exec(text)?.[1];
+    expect(descriptionOf(pointer)).toBe(descriptionOf(skill));
+    expect(pointer).toContain("packages/backend-conformance/skills/molat-backend-adapter/SKILL.md");
+  });
+});
+
+describe("topLevelKeys", () => {
+  const keysOf = (object: string) => topLevelKeys(object, object.indexOf("{") + 1);
+
+  it("reads a key that follows a line comment", () => {
+    expect(keysOf("{ timeoutMs: 5000, // kit options\n  settleMs: 1000 });")).toEqual(["timeoutMs", "settleMs"]);
+  });
+
+  it("reads quoted and shorthand keys", () => {
+    expect(keysOf(`{ "timeoutMs": 1, 'seed': 2, knownGaps, ...rest });`)).toEqual(["timeoutMs", "seed", "knownGaps"]);
+    expect(keysOf("{ settleMs });")).toEqual(["settleMs"]);
+  });
+
+  it("leaves out nested keys, and is not thrown by brackets, commas or apostrophes in strings, comments and patterns", () => {
+    const source = `{ seed: 1, /* a, } comment */ knownGaps: { "rule-id": { reason: "a, b }", failsWith: /backend's, {position/ } }, // it's, here }
+      timeoutMs: 1 });`;
+    expect(keysOf(source)).toEqual(["seed", "knownGaps", "timeoutMs"]);
   });
 });
