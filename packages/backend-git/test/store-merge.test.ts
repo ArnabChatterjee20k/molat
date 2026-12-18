@@ -16,7 +16,7 @@ afterEach(() => {
   for (const repo of repos.splice(0)) repo.remove();
 });
 
-const storeFor = (repo: TestRepo, extra: Partial<GitDocumentStoreOptions> = {}) => createGitDocumentStore({ root: repo.root, actor: editor, ...extra });
+const storeFor = (repo: TestRepo, extra: Partial<GitDocumentStoreOptions> = {}) => createGitDocumentStore({ root: repo.root, actor: editor, mergeOutsideEdits: true, ...extra });
 const para = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
 const notes = (a: string, b: string, c: string): Doc => ({ blocks: [para("a", a), para("b", b), para("c", c)] });
 const textsOf = (doc: Doc): string[] => doc.blocks.map((block) => (block.content?.[0] as { text: string }).text);
@@ -160,5 +160,51 @@ describe("a save after the file changed outside the editor", () => {
     const history = await store.listHistory("note");
     editOutside(repo, "note.md", "alpha", "alpha from a commit");
     expect((await failure(store.restore("note", history[1]!.commit, second.version))).kind).toBe("conflict");
+  });
+});
+
+describe("merging is opt-in", () => {
+  test("by default a stale save is a conflict, even when the outside edit and the editor's edit are in different blocks", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo, { mergeOutsideEdits: false });
+    const { version } = await store.save("note", notes("alpha", "beta", "gamma"), null);
+    editOutside(repo, "note.md", "alpha", "alpha from a commit");
+    const before = readFileSync(join(repo.root, "note.md"), "utf8");
+
+    expect((await failure(store.save("note", notes("alpha", "beta", "gamma from the editor"), version))).kind).toBe("conflict");
+    expect(readFileSync(join(repo.root, "note.md"), "utf8")).toBe(before);
+  });
+
+  test("a client that adopts merge.doc keeps the outside edit through its next save", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", notes("alpha", "beta", "gamma"), null);
+    editOutside(repo, "note.md", "alpha", "alpha from a commit");
+
+    const merged = await store.save("note", notes("alpha", "beta", "gamma from the editor"), version);
+    const adopted = merged.merge!.doc;
+    const next: Doc = { blocks: adopted.blocks.map((block) => (block.id === "c" ? para("c", "gamma, edited again") : block)) };
+    await store.save("note", next, merged.version);
+    expect(textsOf((await store.load("note"))!.doc)).toEqual(["alpha from a commit", "beta", "gamma, edited again"]);
+  });
+});
+
+describe("the editor's document is compared in the form a file gives", () => {
+  test("an empty attrs and split text runs on a block nobody changed are no change", async () => {
+    const repo = newRepo();
+    const store = storeFor(repo);
+    const { version } = await store.save("note", notes("alpha", "beta", "gamma"), null);
+    editOutside(repo, "note.md", "alpha", "alpha from a commit");
+
+    const ours: Doc = {
+      blocks: [
+        { id: "a", type: "paragraph", attrs: {}, content: [{ text: "alp" }, { text: "ha" }] },
+        para("b", "beta"),
+        para("c", "gamma from the editor"),
+      ],
+    };
+    const saved = await store.save("note", ours, version);
+    expect(saved.merge?.conflicts).toEqual([]);
+    expect(textsOf(saved.merge!.doc)).toEqual(["alpha from a commit", "beta", "gamma from the editor"]);
   });
 });

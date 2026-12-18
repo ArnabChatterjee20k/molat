@@ -60,23 +60,30 @@ export interface GitDocumentStoreOptions {
    */
   readonly onIndexNotUpdated?: (error: BackendError) => void;
   /**
-   * What a save does when the file changed outside the editor and both sides changed the same block (or one changed
-   * and one deleted it). Blocks only one side touched are always merged. "reject" (default) fails the save with
-   * `conflict`, as for any stale version. "keep-both" saves the merge with both texts in it and lists the conflicts in
-   * the result's `merge`.
+   * Default false: a save on a version that is no longer the file's is a `conflict`, as the DocumentStore rules say.
+   * When true, a save on a stale version merges the changes made outside the editor (a commit, Obsidian) into the
+   * document block by block and saves the merge. That save writes a different document than the one it was given, so
+   * the caller MUST replace its document with `result.merge.doc` and continue from the returned version. A caller that
+   * keeps its own document would revert the outside changes with its next save. Only turn this on in a host that does that.
+   */
+  readonly mergeOutsideEdits?: boolean;
+  /**
+   * With `mergeOutsideEdits`: what a save does when both sides changed the same block (or one changed and one deleted
+   * it). Blocks only one side touched are always merged. "reject" (default) fails the save with `conflict`.
+   * "keep-both" saves the merge with both texts in it and lists the conflicts in the result's `merge`.
    */
   readonly blockConflicts?: "reject" | "keep-both";
 }
 
 /** What a save merged when the file had changed outside the editor since the document was loaded. */
 export interface SaveMerge {
-  /** The document as saved: the outside changes and ours. The editor shows this one. */
+  /** The document as saved: the outside changes and ours. The caller continues from this document, not from the one it saved. */
   readonly doc: Doc;
   /** The blocks both sides touched; empty for a clean merge. */
   readonly conflicts: readonly BlockConflict[];
 }
 
-/** What a save gives back. `merge` is there only when the save merged outside changes into the document. */
+/** What a save gives back. `merge` is there only when `mergeOutsideEdits` is on and the save merged outside changes into the document. */
 export interface GitSaveResult {
   readonly version: string;
   readonly merge?: SaveMerge;
@@ -101,10 +108,11 @@ export interface GitHistoryEntry {
 /** A DocumentStore that also reads a document's history and restores an old version as a new commit. */
 export interface GitDocumentStore extends DocumentStore {
   /**
-   * Saves as a DocumentStore does. When the file changed outside the editor since `baseVersion` (a commit, another
-   * tool), the save merges block by block instead of failing: see `mergeByBlock`. The base text is found in the
-   * store's recent loads and saves, else in the file's last 50 commits; when it is in neither, or the sides can't be
-   * merged (or conflict, with `blockConflicts: "reject"`), the save is a `conflict`.
+   * Saves as a DocumentStore does: a save on a version that is no longer the file's is a `conflict`. With the
+   * `mergeOutsideEdits` option, a file changed outside the editor since `baseVersion` (a commit, another tool) is
+   * merged block by block instead (see `mergeByBlock`), and the caller must adopt `merge.doc`. The base text is found
+   * in the store's recent loads and saves, else in the file's latest commits; when it is in neither, or the sides
+   * can't be merged (or conflict, with `blockConflicts: "reject"`), the save is a `conflict`.
    */
   save(documentId: string, doc: Doc, baseVersion: string | null): Promise<GitSaveResult>;
   /** The commits that touched the document, newest first. Default 50, at most 500. A document with no commits has none. */
@@ -178,8 +186,8 @@ interface Workspace {
  * A DocumentStore over a Git working tree, with the `git` command line. A document id is a path without `.md`:
  * "notes/ideas" is `notes/ideas.md`. The file holds Molat Markdown with block ids; front matter is kept as it is.
  * A save is one commit by the store's actor. A document's version is the SHA-256 of its file, so edits made outside
- * the editor (Obsidian, a pull) change it. The next save then merges them with the editor's changes block by block
- * (see `GitDocumentStore.save`), and is a `conflict` only when that can't be done.
+ * the editor (Obsidian, a pull) change it, so the next save is a `conflict`, or with `mergeOutsideEdits` a block-by-block
+ * merge (see `GitDocumentStore.save`).
  *
  * Files and ids are untrusted: ids can't leave the workspace or pass a symbolic link, files are size-capped and
  * read with the Markdown reader's own caps, and the workspace's file count and total bytes are capped.
@@ -303,16 +311,25 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       if (error instanceof GitFailure && /does not have any commits/i.test(error.stderr)) return null;
       throw error;
     }
-    for (const commit of listing.split("\n")) {
-      if (!commitId.test(commit)) continue;
-      let bytes: Buffer | null;
-      try {
-        bytes = await blobAt(root, location, commit);
-      } catch (error) {
-        if (isBackendError(error) && error.kind === "too-large") continue;
-        throw error;
-      }
-      if (bytes !== null && versionOfBytes(bytes) === version) return bytes;
+    // One `cat-file --batch` process for all the candidates, with their total output kept under the output cap.
+    const searched = Math.max(1, Math.min(maxBaseSearchCommits, Math.floor(maxGitOutputBytes / 2 / limits.maxFileBytes)));
+    const commits = listing.split("\n").filter((commit) => commitId.test(commit)).slice(0, searched);
+    if (commits.length === 0) return null;
+    const request = Buffer.from(commits.map((commit) => `${commit}:./${location.relative}\n`).join(""), "utf8");
+    const answer = await git(root, ["cat-file", "--batch"], undefined, request);
+    let at = 0;
+    while (at < answer.length) {
+      const lineEnd = answer.indexOf(0x0a, at);
+      if (lineEnd === -1) break;
+      const header = answer.toString("utf8", at, lineEnd).split(" ");
+      at = lineEnd + 1;
+      // A line without a size ("<name> missing") has no content after it.
+      if (header[1] === "missing") continue;
+      const size = Number(header[2]);
+      if (!Number.isSafeInteger(size) || size < 0 || at + size > answer.length) break;
+      const bytes = answer.subarray(at, at + size);
+      at += size + 1;
+      if (header[1] === "blob" && size <= limits.maxFileBytes && versionOfBytes(bytes) === version) return Buffer.from(bytes);
     }
     return null;
   }
@@ -324,7 +341,9 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
     if (baseBytes === null || !baseBytes.includes("<!-- b:")) return null;
     let merged: ReturnType<typeof mergeByBlock>;
     try {
-      merged = mergeByBlock(parse(baseBytes).doc, ours, parse(current).doc);
+      // The editor's document is put in the form a file gives, so a block that only differs in detail (an empty `attrs`, split text runs) isn't a change.
+      const normalisedOurs = parse(Buffer.from(writeMarkdownFile(ours, "", limits.maxMarkdownWork), "utf8")).doc;
+      merged = mergeByBlock(parse(baseBytes).doc, normalisedOurs, parse(current).doc);
     } catch (error) {
       // A file that can't be read is no base for a merge.
       if (isBackendError(error) && (error.kind === "invalid" || error.kind === "too-large")) return null;
@@ -403,6 +422,7 @@ export function createGitDocumentStore(options: GitDocumentStoreOptions): GitDoc
       let doc = ours;
       let merge: SaveMerge | undefined;
       if (baseVersion !== null && existing !== null && versionOfBytes(existing) !== baseVersion) {
+        if (options.mergeOutsideEdits !== true) throw new BackendError("conflict", "the document changed since it was loaded");
         const merged = saveOptions.replaces === true ? null : await mergeOutsideChanges(root, documentId, location, baseVersion, ours, existing);
         if (merged === null) throw new BackendError("conflict", "the document changed since it was loaded");
         if (merged.conflicts.length > 0 && options.blockConflicts !== "keep-both") {
