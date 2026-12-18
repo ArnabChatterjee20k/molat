@@ -170,4 +170,15 @@ describe("Anthropic adapter", () => {
     }
     expect(fake.bodyCancelled).toBe(true);
   });
+  it("masks an API key that crosses the 500-character cut of an error body", async () => {
+    const longKey = `sk-ant-${"Zq9".repeat(40)}`;
+    const text = `${"x".repeat(450)}${longKey}${"y".repeat(100)}`;
+    for (const body of [JSON.stringify({ error: { message: text } }), text]) {
+      const provider = createAnthropicProvider({ apiKey: longKey, fetch: fakeFetch(body, { status: 400 }).fetch });
+      const failure = await collect(provider.stream({ messages: [{ role: "user", content: "Hi" }] })).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ModelProviderError);
+      expect((failure as ModelProviderError).message).toContain("[redacted]");
+      expect((failure as ModelProviderError).message).not.toContain(longKey.slice(0, 12));
+    }
+  });
 });

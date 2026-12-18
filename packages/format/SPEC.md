@@ -196,6 +196,21 @@ in the blocks after it.
 JSON attr values are written exactly; text uses backslash escapes only where Markdown needs them,
 plus `&#32;` for a leading or trailing space.
 
+**Custom blocks** (`defineBlock`, passed as `blocks` to `toMarkdown` and `fromMarkdown`). Every custom
+block, defined or not, can be written with the syntax above, which keeps its declared attrs and
+`extra`; a block the reader's `blocks` doesn't list reads the same way, so it is never dropped.
+An atom block with `toMarkdown` and `fromMarkdown` has a second form: one line (at most 4096
+characters) that is a paragraph of its own, e.g. a bare URL for an embed, with the id comment after
+it. The writer uses the line only when `toMarkdown` gives one line that `fromMarkdown` reads back as
+the block's attrs (defaults aside), that reads as a paragraph of exactly that line, and the block has
+no content, children or `extra`; otherwise it uses the syntax above. The reader offers each
+single-line paragraph, in order, to the `fromMarkdown` of those blocks the schema has as atoms; a
+throw, a result that isn't a JSON object, or a line over the limit means "not this block". What it
+returns is checked like any attrs (the schema's `validate`, the URL checks of §7). The definition gets the line as written in the file, not as Markdown would read it (a backslash escape
+or `&amp;` reaches it unchanged). The writer writes a paragraph of text that a block would read
+as itself with its first character escaped (a backslash before punctuation, else a character reference) so it reads back as the same text, or with the fallback syntax when that doesn't. Lines inside a text block written with the fallback syntax are its content and are never offered to blocks. Streaming reads
+don't offer lines.
+
 ## 5. Schema
 
 Reading takes the schema and returns a document the engine loads for it. Names the schema doesn't
@@ -240,6 +255,16 @@ Elsewhere it is a `<p data-type>` when it is a text block and a `<div data-type>
 shape is in the markup: a text block written as anything but `<p>` has `data-text`; an empty element
 is an atom block, unless it has `data-container` (a container with no children). Types are any
 string, `""` included, and so are mark (`data-mark`) and atom (`data-atom`) types.
+
+**Custom blocks.** `toHTML(doc, { blocks })` writes an atom block that has a `toHTML` as the usual element
+(`data-type`, `data-attrs`) with `data-rendition` and, inside it, what `toHTML` returned, so other
+readers see a rendering. `fromHTML` ignores the inside of an element with `data-rendition` (when the
+schema has the type as an atom or doesn't know it) and reads the block from its attributes, so no
+option is needed to read. The writer keeps a rendition only when it is at most 65,536 characters
+of well-formed HTML nested at most 32 deep: tags from a short list (`a`, `p`, `div`, `span`, `img`, `code`, headings, lists,
+…), double-quoted attributes, every tag closed in order, only the attributes `href`, `src`, `alt`, `title`, `lang`, `dir`, `width` and `height`, and
+`href` and `src` passing the URL checks of §7. Otherwise, or if `toHTML` throws, the block is written
+without it.
 
 A `data-type` the schema doesn't know is kept as an unknown block only on an element with
 `data-block-id`, as `toHTML` writes it. Other editors use `data-type` for their own names, so

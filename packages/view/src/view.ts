@@ -367,18 +367,36 @@ class View implements EditorView, InputHost {
   }
 
   /**
-   * Whether an event comes from inside an atom custom block's element (its own controls), which
-   * handles it itself. Text and container custom blocks hold editable content: the view handles those.
+   * Whether an event comes from a custom block's element's own controls, which handle it themselves: any event inside an
+   * atom block's element, and in a text or container block's element one that passes a shadow root or a part marked
+   * `contenteditable="false"` on its way up. The rest of a text or container block's element is its editable content,
+   * which the view handles.
    */
   #isFromCustomElement(event: Event): boolean {
     if (this.#customTypes.size === 0) return false;
-    for (const target of event.composedPath()) {
+    let isOutsideContent = false;
+    const path = event.composedPath();
+    for (const target of path) {
       if (target === this.root) return false;
+      // A shadow root is a document fragment with a host; checked by shape so it works across windows.
+      if ((target as Node).nodeType === 11 && "host" in target) isOutsideContent = true;
       if (!(target instanceof Element)) continue;
       const id = target.getAttribute(BLOCK_ATTR);
       const entry = id === null ? undefined : this.tree.get(id);
-      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom";
+      // Focus in a control the path can't show (inside a closed shadow root) makes the element the focused one. In the block's
+      // own text the editor keeps focus, even when the browser targets a clipboard event at the element.
+      if (entry?.dom === target && this.#customTypes.has(entry.block.type)) return entry.kind === "atom" || isOutsideContent || (path[0] === target && this.#isFocusInside(target));
+      if (target.getAttribute("contenteditable") === "false") isOutsideContent = true;
     }
+    return false;
+  }
+
+  /** Whether the focused element (looking into open shadow roots) is `host` or inside it, and is not the editor itself. */
+  #isFocusInside(host: Element): boolean {
+    let active: Element | null = this.root.ownerDocument.activeElement;
+    while (active?.shadowRoot?.activeElement) active = active.shadowRoot.activeElement;
+    if (!active || active === this.root) return false;
+    for (let node: Node | null = active; node; node = node.parentNode ?? (node as ShadowRoot).host ?? null) if (node === host) return true;
     return false;
   }
 

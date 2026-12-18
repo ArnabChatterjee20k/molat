@@ -1,12 +1,33 @@
 import { isTextRun } from "@molat/engine";
-import type { Attrs, Block, BlockId, Doc, Inline } from "@molat/engine";
+import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline } from "@molat/engine";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines } from "../inline.ts";
 import { withSafeUrls } from "../url.ts";
+import { checkedRendition } from "./rendition.ts";
 import { atomHtml, dataAttrs, dataExtra, escapeHtmlAttr, escapeHtmlText, markHtml, reviewMarkHtml, runExtraHtml } from "../tags.ts";
 
+export interface HtmlWriteOptions {
+  /**
+   * The custom blocks of the document. An atom block with `toHTML` is written with what `toHTML` gives as the content of its
+   * element, marked `data-rendition`; `fromHTML` ignores that content and reads the block from `data-type` and `data-attrs`.
+   * Output that isn't well-formed HTML from a short list of tags (see rendition.ts) is left out, and so is output that throws.
+   */
+  readonly blocks?: readonly BlockDefinition[];
+}
+
 /** Writes a document as semantic HTML with `data-block-id` on every block. `fromHTML` reads it back exactly. */
-export function toHTML(doc: Doc): string {
-  return withSafeUrls(doc.blocks).map((block) => writeBlock(block, undefined)).join("");
+export function toHTML(doc: Doc, options: HtmlWriteOptions = {}): string {
+  const customBlocks = new Map((options.blocks ?? []).filter((definition) => definition.toHTML !== undefined && definition.spec.kind === "atom").map((definition) => [definition.type, definition]));
+  return withSafeUrls(doc.blocks).map((block) => writeBlock(block, undefined, undefined, customBlocks)).join("");
+}
+
+/** What a custom block's `toHTML` gives for the block, or null when it gives nothing the writer may keep. */
+function renditionOf(definition: BlockDefinition | undefined, block: Block): string | null {
+  if (!definition?.toHTML || block.content || block.children) return null;
+  try {
+    return checkedRendition(definition.toHTML(block));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -133,7 +154,7 @@ function elementOf(block: Block, parentType: string | undefined, table?: TableCo
   return { tag, attributes: ` data-type="${escapeHtmlAttr(type)}"${shape}`, rest: (block.attrs ?? {}) as Attrs };
 }
 
-function writeBlock(block: Block, parentType: string | undefined, table?: TableContext): string {
+function writeBlock(block: Block, parentType: string | undefined, table: TableContext | undefined, customBlocks: ReadonlyMap<string, BlockDefinition>): string {
   if (block.type === "code_block" && block.content?.every(isTextRun) && (block.attrs?.language === undefined || typeof block.attrs.language === "string" || block.attrs.language === null)) {
     const { language, ...rest } = block.attrs ?? {};
     const code = block.content.map((run) => (run as { text: string }).text).join("");
@@ -146,12 +167,13 @@ function writeBlock(block: Block, parentType: string | undefined, table?: TableC
     }
   }
   const { tag, attributes, rest } = block.type === "code_block" ? { tag: "pre", attributes: ` data-type="code_block"`, rest: block.attrs ?? {} } : elementOf(block, parentType, table);
-  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}>`;
+  const rendition = renditionOf(customBlocks.get(block.type), block);
+  const open = `<${tag} data-block-id="${escapeHtmlAttr(block.id)}"${attributes}${rendition === null ? "" : " data-rendition"}${dataAttrs(hasAttrs(rest) ? rest : undefined)}${dataExtra(block.extra)}>`;
   if (tag === "img" || tag === "hr" || tag === "col") return open;
-  let inner = "";
+  let inner = rendition ?? "";
   if (block.content) inner = writeInlineHtml(block.content);
-  else if (block.type === "table" && block.children) inner = writeTableChildren(block.children);
-  else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type, block.type === "table_row" ? table : undefined)).join("");
+  else if (block.type === "table" && block.children) inner = writeTableChildren(block.children, customBlocks);
+  else if (block.children) inner = block.children.map((child) => writeBlock(child, block.type, block.type === "table_row" ? table : undefined, customBlocks)).join("");
   if (block.type === "task_item") inner = `<input type="checkbox" disabled${block.attrs?.checked === true ? " checked" : ""}>${inner}`;
   return `${open}${inner}</${tag}>`;
 }
@@ -161,7 +183,7 @@ function writeBlock(block: Block, parentType: string | undefined, table?: TableC
  * row in a `<thead>`. Every row says whether it is a header row in its own attrs, so the groups
  * are for HTML readers; toHTML's reader takes the table as the children are ordered.
  */
-function writeTableChildren(children: readonly Block[]): string {
+function writeTableChildren(children: readonly Block[], customBlocks: ReadonlyMap<string, BlockDefinition>): string {
   const columns = new Map<BlockId, Block>();
   for (const child of children) if (child.type === "table_column") columns.set(child.id, child);
   let out = "";
@@ -182,7 +204,7 @@ function writeTableChildren(children: readonly Block[]): string {
       group = wanted;
     }
     if (child.type === "table_row" && !isHeaderRow) canHead = false;
-    out += writeBlock(child, "table", { columns, isHeaderRow });
+    out += writeBlock(child, "table", { columns, isHeaderRow }, customBlocks);
   }
   closeGroup();
   return out;

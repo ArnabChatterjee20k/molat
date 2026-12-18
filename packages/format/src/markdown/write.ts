@@ -1,11 +1,12 @@
 import { isTextRun } from "@molat/engine";
-import type { Attrs, Block, BlockId, Doc, Inline, Mark } from "@molat/engine";
+import type { Attrs, Block, BlockDefinition, BlockId, Doc, Inline, Mark } from "@molat/engine";
 import { isPortableId, writeColumnsComment, writeIdComment } from "../ids.ts";
 import { hasAttrs, headingLevelOf, markKey, normalizeInlines, sameExtra, sameMarkSet, stableJson } from "../inline.ts";
 import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "../tags.ts";
 import { blockTypeToken } from "./block-comment.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
-import { readInlineMarkdown } from "./read.ts";
+import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
+import { blockLine, lineForText } from "./custom-block.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withReviewMarksResolved, type SuggestionsMode } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
@@ -25,6 +26,12 @@ export interface MarkdownWriteOptions {
   readonly suggestions?: SuggestionsMode;
   /** Write comment anchors with their thread ids, as `{==anchored==}{>>t:ID<<}`. Default false without `ids`, true with it: the commented text is written plain when false. `fromMarkdown` reads them back with `keepReviewMarks`. */
   readonly commentAnchors?: boolean;
+  /**
+   * The custom blocks of the document. An atom block with `toMarkdown` and `fromMarkdown` is written as the line
+   * `toMarkdown` gives, when `fromMarkdown` reads that line back as the same attrs and it reads as a paragraph of its own;
+   * any other custom block is written with the fallback syntax, which keeps every attr, as for a block of unknown type.
+   */
+  readonly blocks?: readonly BlockDefinition[];
 }
 
 /**
@@ -36,7 +43,7 @@ export function toMarkdown(doc: Doc, options: MarkdownWriteOptions = {}): string
   const withIds = options.ids ?? false;
   const reviewOptions = { suggestions: options.suggestions ?? (withIds ? "markup" : "original"), commentAnchors: options.commentAnchors ?? withIds };
   const writesReviewMarkup = reviewOptions.suggestions === "markup" || reviewOptions.commentAnchors;
-  const lines = new MarkdownWriter(withIds, writesReviewMarkup).blocks(withReviewMarksResolved(withSafeUrls(doc.blocks), reviewOptions), null, []);
+  const lines = new MarkdownWriter(withIds, writesReviewMarkup, new Map((options.blocks ?? []).map((definition) => [definition.type, definition]))).blocks(withReviewMarksResolved(withSafeUrls(doc.blocks), reviewOptions), null, []);
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
 
@@ -65,7 +72,11 @@ class MarkdownWriter {
   /** Whether review markup may be written, so a `{` that could start or end a span in text is escaped. */
   private readonly writesReviewMarkup: boolean;
 
-  constructor(withIds: boolean, writesReviewMarkup: boolean) {
+  /** The custom blocks by type. */
+  private readonly customBlocks: ReadonlyMap<string, BlockDefinition>;
+
+  constructor(withIds: boolean, writesReviewMarkup: boolean, customBlocks: ReadonlyMap<string, BlockDefinition>) {
+    this.customBlocks = customBlocks;
     this.withIds = withIds;
     this.writesReviewMarkup = writesReviewMarkup;
   }
@@ -109,12 +120,25 @@ class MarkdownWriter {
       const fence = "`".repeat(Math.max(3, longestRun + 1));
       return [joinSpace(`${fence}${chartFenceLanguage}`, this.idComment(path)), ...body, fence];
     }
+    const definition = this.customBlocks.get(block.type);
+    if (definition) {
+      const line = blockLine(definition, block);
+      const text = line === null ? null : joinSpace(line, this.idComment(path));
+      if (line !== null && text !== null && (isPlainLine(line) || readsAsParagraphLine(text, line))) return [text];
+    }
     if (!isNative(block, parentType)) return this.fallback(block, path);
     const id = this.idComment(path);
     switch (block.type) {
       case "paragraph": {
         if (!block.content!.length) return [joinSpace("<p></p>", id)];
         const lines = writeInline(block.content!, "block", false, this.writesReviewMarkup).split("\n");
+        // A line a custom block would read as itself is written so it reads back as this text.
+        if (lines.length === 1 && this.customBlocks.size > 0) {
+          const text = lineForText(this.customBlocks.values(), lines[0]!);
+          // Written as text only when it reads back as the same inline content; else the fallback syntax, whose lines are never offered.
+          if (text === null || (text !== lines[0] && stableJson(readInlineMarkdown(text)) !== stableJson(readInlineMarkdown(lines[0]!)))) return this.fallback(block, path);
+          lines[0] = text;
+        }
         return id ? appendToLast(lines, id) : asParagraph(lines);
       }
       case "heading": {
@@ -344,6 +368,14 @@ function gfmTable(table: Block): { columns: readonly Block[]; rows: readonly Blo
  */
 function asParagraph(lines: string[]): string[] {
   return /^<[^<>]*>$/.test(lines[0]!) ? [`${lines[0]}<!-- -->`, ...lines.slice(1)] : lines;
+}
+
+/**
+ * Whether a line is certainly a paragraph of its own that the reader hands over unchanged: it starts with a letter (so no
+ * block syntax), has no tag, review markup or stand-in character, and is too short for the reader's escapes of dense text.
+ */
+function isPlainLine(line: string): boolean {
+  return line.length <= maxDelimiters && /^[A-Za-z][^<{\u2E2E]*$/.test(line);
 }
 
 function joinSpace(text: string, id: string): string {
