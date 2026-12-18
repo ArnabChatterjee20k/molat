@@ -49,7 +49,7 @@ export const MAX_LISTED_VERSIONS = 50;
 /** The most characters of a subject or a name the panel shows. Both come from the repository, so anyone could have written them. */
 const MAX_SHOWN_LENGTH = 120;
 
-type AlertDialogElement = HTMLElement & { api: { getPayload(): unknown } };
+type AlertDialogElement = HTMLElement & { open: boolean; api: { getPayload(): unknown } };
 type AlertDialogTrigger = HTMLElement & { payload: unknown };
 type ActionEvent = CustomEvent<{ waitUntil(promise: Promise<unknown>): void }>;
 
@@ -114,7 +114,8 @@ function restoreFailure(error: unknown): string {
  * `version`, the version the editor has loaded. Restore asks first, then saves the old version as a new one on top
  * of `version`; once it is saved the panel fires `molat-history-restore` with the new version, and the host loads
  * the document again. A restore the store refuses (the document changed meanwhile) keeps the question open with
- * the reason. Subjects and names come from the repository, so they are shown as text only, cut to one short line.
+ * the reason. Changing `documentId` or `history` closes the question, and a restore that ends after the change
+ * leaves `version` alone and isn't reported. Subjects and names come from the repository, so they are shown as text only, cut to one short line.
  */
 export class MolatHistoryPanel extends ElementBase {
   #history: DocumentHistory | null = null;
@@ -126,6 +127,8 @@ export class MolatHistoryPanel extends ElementBase {
   #rows = new Map<string, HTMLElement>();
   /** Counts loads, so an answer for an earlier document or store is dropped. */
   #loads = 0;
+  /** Counts switches of document or store, so a restore that ends after one leaves the panel as it is. */
+  #switches = 0;
 
   get history(): DocumentHistory | null {
     return this.#history;
@@ -199,7 +202,11 @@ export class MolatHistoryPanel extends ElementBase {
 
   /** Takes the versions of another document or store out of the page at once, so none of them can be restored into this one. */
   #forgetVersions(): void {
-    if (this.#parts) this.#show([], "");
+    this.#switches++;
+    if (!this.#parts) return;
+    this.#show([], "");
+    // A question about the previous document must not be answered for this one.
+    this.#parts.dialog.open = false;
   }
 
   #show(entries: readonly HistoryEntry[], status: string): void {
@@ -314,17 +321,23 @@ export class MolatHistoryPanel extends ElementBase {
       parts.error.textContent = "There is no version to restore.";
       throw new Error("no version to restore");
     }
+    const switches = this.#switches;
+    // The page may have moved to another document or store while the store worked: then the restore is not this one's.
+    const isSwitched = (): boolean => switches !== this.#switches || history !== this.#history || documentId !== this.#documentId;
     let saved: { readonly version: string };
     try {
       saved = await history.restore(documentId, entry.commit, this.#version);
     } catch (error) {
+      if (isSwitched()) return;
       parts.error.textContent = restoreFailure(error);
       throw error;
     }
+    if (isSwitched()) return;
     this.#version = saved.version;
     const detail: HistoryRestoreDetail = { documentId, commit: entry.commit, version: saved.version };
     this.dispatchEvent(new CustomEvent<HistoryRestoreDetail>(HISTORY_RESTORE_EVENT, { detail, bubbles: true, composed: true }));
-    await this.refresh();
+    // The question closes now; the new version joins the list when it comes.
+    void this.refresh();
   }
 }
 

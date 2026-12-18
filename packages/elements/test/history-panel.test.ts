@@ -183,6 +183,49 @@ describe("<molat-history-panel>", () => {
     expect(panel.version).toBe("v0");
   });
 
+  test("a document switched to while a restore is saved closes the question and leaves the new document as it is", async () => {
+    const history = new FakeHistory();
+    const panel = await mountPanel(history);
+    const reported: HistoryRestoreDetail[] = [];
+    panel.addEventListener(HISTORY_RESTORE_EVENT, (event) => reported.push((event as CustomEvent<HistoryRestoreDetail>).detail));
+    let finish!: () => void;
+    const restore = history.restore.bind(history);
+    history.restore = (documentId, restoredCommit, baseVersion) => new Promise((resolve) => (finish = () => resolve(restore(documentId, restoredCommit, baseVersion))));
+
+    await chooseRestore(rows(panel)[1]!);
+    confirmPart(".molat-history-confirm-restore button").click();
+    await settled();
+    expect(dialogOf(panel).open).toBe(true);
+
+    panel.documentId = "other";
+    panel.version = "other-v0";
+    expect(dialogOf(panel).open).toBe(false);
+    finish();
+    await settled();
+    expect(history.restored).toEqual([{ documentId: "notes", commit: commit(2), baseVersion: "v0" }]);
+    expect(reported).toEqual([]);
+    expect(panel.version).toBe("other-v0");
+    expect(dialogOf(panel).open).toBe(false);
+    expect(history.listed.map((listed) => listed.documentId)).toEqual(["notes", "other"]);
+
+    // A restore chosen now is about the document shown, from its own list.
+    await chooseRestore(rows(panel)[0]!);
+    expect(dialogOf(panel).open).toBe(true);
+    expect(confirmPart(".molat-history-error").textContent).toBe("");
+  });
+
+  test("a restore that closes the question doesn't wait for the list to load again", async () => {
+    const history = new FakeHistory();
+    const panel = await mountPanel(history);
+    await chooseRestore(rows(panel)[2]!);
+    history.listHistory = () => new Promise<readonly HistoryEntry[]>(() => {});
+    confirmPart(".molat-history-confirm-restore button").click();
+    await settled();
+    expect(history.restored).toHaveLength(1);
+    expect(panel.version).toBe("v1");
+    expect(dialogOf(panel).open).toBe(false);
+  });
+
   test("Cancel restores nothing", async () => {
     const history = new FakeHistory();
     const panel = await mountPanel(history);
