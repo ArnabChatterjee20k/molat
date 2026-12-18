@@ -76,8 +76,8 @@ export function isSafeSrc(src: string): boolean {
  * URL: scheme and path separators, `@`, `?`, `#`, brackets, and so on), decoded the way
  * a browser does in an attribute: any letter case, any number of digits (so leading zeros cannot hide
  * one), and zero, surrogate or out-of-range code points as U+FFFD. `;` is optional for numeric
- * references and for `amp`, the only one of these names on HTML's legacy list; every other name needs
- * it, so `foo&colon=bar` stays a relative URL. One pass.
+ * references and for `amp`; every other name needs it, so `foo&colon=bar` stays a relative URL. (`quot`,
+ * `lt` and `gt` are on HTML's legacy list too; they are decoded only with their `;`.) One pass.
  */
 export function decodeCharacterReferences(text: string): string {
   if (!text.includes("&")) return text;
@@ -104,5 +104,5 @@ const namedReferences = new Map([
   ["grave", "`"], ["lcub", "{"], ["lbrace", "{"], ["rcub", "}"], ["rbrace", "}"], ["verbar", "|"], ["vert", "|"],
 ]);
 
-// Every name above needs its `;`, except `amp`, which a browser also reads without one.
+// Every name above needs its `;`, except `amp`, which is also read without one.
 const referencePattern = new RegExp(`&(?:#[xX]([0-9a-fA-F]+);?|#([0-9]+);?|(${[...namedReferences.keys()].filter((name) => name !== "amp").join("|")});|(amp);?)`, "gi");

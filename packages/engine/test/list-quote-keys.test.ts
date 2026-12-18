@@ -10,7 +10,7 @@
 //  - A numbered list that a lifted item splits goes on counting after it.
 //  - Tab nests an item under the item before it; Shift-Tab moves it up one level.
 import { describe, expect, it } from "vitest";
-import { canRunCommand, createState, runCommand } from "../src/index.ts";
+import { canRunCommand, createEditor, createState, runCommand } from "../src/index.ts";
 import type { Actor, EditorState } from "../src/index.ts";
 import { parse, render } from "./doc-text.ts";
 
@@ -74,6 +74,7 @@ describe("lists and quotes: key behaviour", () => {
     ["an empty nested item keeps the items after it below it", "<ul><li><p>a</p><ul><li><p>|</p></li><li><p>c</p></li></ul></li></ul>", "<ul><li><p>a</p></li><li><p>|</p><ul><li><p>c</p></li></ul></li></ul>"],
     ["an empty middle numbered item: the numbers after it go on", "<ol><li><p>a</p></li><li><p>|</p></li><li><p>c</p></li></ol>", "<ol><li><p>a</p></li></ol><p>|</p><ol start=2><li><p>c</p></li></ol>"],
     ["an empty middle numbered item in a list that starts at 3", "<ol start=3><li><p>a</p></li><li><p>|</p></li><li><p>c</p></li></ol>", "<ol start=3><li><p>a</p></li></ol><p>|</p><ol start=4><li><p>c</p></li></ol>"],
+    ["an empty middle numbered item in a list that starts at 0: the tail says where it starts", "<ol start=0><li><p>a</p></li><li><p>|</p></li><li><p>c</p></li></ol>", "<ol start=0><li><p>a</p></li></ol><p>|</p><ol start=1><li><p>c</p></li></ol>"],
     ["an empty first numbered item leaves the others counting from the start", "<ol><li><p>|</p></li><li><p>b</p></li></ol>", "<p>|</p><ol><li><p>b</p></li></ol>"],
 
     ["middle of a paragraph in a quote splits it inside the quote", "<bq><p>ab|cd</p></bq>", "<bq><p>ab</p><p>|cd</p></bq>"],
@@ -122,6 +123,7 @@ describe("lists and quotes: key behaviour", () => {
     ["the next item's sub-list follows its text", "<ul><li><p>a|</p></li><li><p>b</p><ul><li><p>c</p></li></ul></li></ul>", "<ul><li><p>a|b</p><ul><li><p>c</p></li></ul></li></ul>"],
     ["the end of a nested item joins the next outer item", "<ul><li><p>a</p><ul><li><p>b|</p></li></ul></li><li><p>c</p></li></ul>", "<ul><li><p>a</p><ul><li><p>b|c</p></li></ul></li></ul>"],
     ["end of the first paragraph of an item joins the second", "<ul><li><p>a|</p><p>b</p></li></ul>", "<ul><li><p>a|b</p></li></ul>"],
+    ["the sub-list stays between the joined item and the item after it", "<ul><li><p>a|</p></li><li><p>b</p><ul><li><p>c</p></li></ul></li><li><p>d</p></li></ul>", "<ul><li><p>a|b</p><ul><li><p>c</p></li></ul></li><li><p>d</p></li></ul>"],
     ["the end of the document does nothing", "<ul><li><p>a|</p></li></ul>", null],
     ["a paragraph before a list takes the first item's text", "<p>a|</p><ul><li><p>b</p></li><li><p>c</p></li></ul>", "<p>a|b</p><ul><li><p>c</p></li></ul>"],
 
@@ -154,12 +156,31 @@ describe("lists and quotes: key behaviour", () => {
     ["a nested item goes up one level", "<ul><li><p>a</p><ul><li><p>b|</p></li></ul></li></ul>", "<ul><li><p>a</p></li><li><p>b|</p></li></ul>"],
     ["a nested item takes the items after it below it", "<ul><li><p>a</p><ul><li><p>b|</p></li><li><p>c</p></li></ul></li></ul>", "<ul><li><p>a</p></li><li><p>b|</p><ul><li><p>c</p></li></ul></li></ul>"],
     ["a doubly nested item goes up one level only", "<ul><li><p>a</p><ul><li><p>b</p><ul><li><p>c|</p></li></ul></li></ul></li></ul>", "<ul><li><p>a</p><ul><li><p>b</p></li><li><p>c|</p></li></ul></li></ul>"],
+    ["the items after it start a new numbered list at 1", "<ol><li><p>a</p><ol start=5><li><p>b|</p></li><li><p>c</p></li></ol></li></ol>", "<ol><li><p>a</p></li><li><p>b|</p><ol><li><p>c</p></li></ol></li></ol>"],
     ["an item in a quote leaves the list, not the quote", "<bq><ul><li><p>a|</p></li></ul></bq>", "<bq><p>a|</p></bq>"],
     ["a paragraph outside a list does nothing", "<p>a|</p>", null],
     ["a paragraph in a quote does nothing", "<bq><p>a|</p></bq>", null],
   ]);
 
-  // Tab and Shift-Tab act on the item the selection starts in, not on every selected item (filed as #596).
-  it.todo("Tab with several items selected nests all of them");
-  it.todo("Shift-Tab with several items selected moves all of them up");
+  conform("Tab", [
+    ["a selection over two items nests both", "<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li></ul>", "<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li></ul></li></ul>"],
+    ["a selection that starts in the first item nests the others", "<ul><li><p>a[</p></li><li><p>b]</p></li><li><p>c</p></li></ul>", "<ul><li><p>a[</p><ul><li><p>b]</p></li></ul></li><li><p>c</p></li></ul>"],
+    ["each selected item takes its own sub-list along", "<ul><li><p>a</p></li><li><p>b[</p><ul><li><p>n</p></li></ul></li><li><p>c]</p></li></ul>", "<ul><li><p>a</p><ul><li><p>b[</p><ul><li><p>n</p></li></ul></li><li><p>c]</p></li></ul></li></ul>"],
+    ["a selected item inside a selected item moves with it, once", "<ul><li><p>a</p></li><li><p>b[</p><ul><li><p>n]</p></li></ul></li></ul>", "<ul><li><p>a</p><ul><li><p>b[</p><ul><li><p>n]</p></li></ul></li></ul></li></ul>"],
+  ]);
+
+  conform("Shift-Tab", [
+    ["a selection over two top-level items moves both out", "<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p></li><li><p>d</p></li></ul>", "<ul><li><p>a</p></li></ul><p>b[</p><p>c]</p><ul><li><p>d</p></li></ul>"],
+    ["a selection over two nested items moves both up one level", "<ul><li><p>a</p><ul><li><p>b[</p></li><li><p>c]</p></li><li><p>d</p></li></ul></li></ul>", "<ul><li><p>a</p></li><li><p>b[</p></li><li><p>c]</p><ul><li><p>d</p></li></ul></li></ul>"],
+  ]);
+
+  it("Enter in the empty last block of a quote, while suggesting, adds a block as in any text (the move out of the quote can't be suggested)", () => {
+    const { doc, selection } = parse("<bq><p>a</p><p>|</p></bq>");
+    const editor = createEditor({ doc, ...(selection ? { selection } : {}), actor: user, now: () => 0 });
+    const suggesting = editor.run("setSuggesting", { on: true });
+    expect(suggesting.ok).toBe(true);
+    const result = editor.run("splitBlock");
+    expect(result.ok ? "ok" : result.error.code).toBe("ok");
+    expect(editor.doc.blocks.map((block) => block.type)).toEqual(["blockquote"]);
+  });
 });
