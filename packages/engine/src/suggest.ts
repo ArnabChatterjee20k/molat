@@ -3,21 +3,31 @@
 //   insert_inline  -> the same insert, with an `insertion` mark by the editor's actor
 //   remove_inline  -> `deletion` mark on the text; text inside the actor's own pending insertion is removed for real
 //   replacing text -> both marks under one suggestion id (a removal, then an insert at the end of what it covered)
-//   structure edits (split, join, block type, move, insert or remove a block) -> refused: `suggestion_unsupported`
+//   split_block    -> the split, and a "split" block suggestion on the new block (inside a pending
+//                     inserted block, anyone's, the new block is part of that insertion instead)
+//   merge_block    -> a "join" block suggestion on the block that would join (nothing moves)
+//   set_block      -> the change, and a "set" block suggestion holding the type and attrs before
+//                     (one that sets or clears `suggestion` itself is refused)
+//   insert_block   -> the block, with an "insert" block suggestion
+//   remove_block, move_block -> refused: `suggestion_unsupported`
+// Everything in the actor's own pending inserted block is new, so edits inside it stay direct; so is
+// undoing an own pending split by joining it back. All block suggestions of one transaction share one id.
 //
 // Which typed text joins one suggestion ("consecutive typing"): text inserted at the point where the
 // previous edit of this actor ended, when nothing else changed the document since (any other
 // transaction that changes it, a peer's included, ends the run), and text typed between two pieces
 // of one of the actor's own pending insertions. Anything else starts a new suggestion.
 import { createBlockId } from "./block-id.ts";
-import { blockOf } from "./doc-index.ts";
+import { blockOf, placeOf, previousTextBlock } from "./doc-index.ts";
+import type { DocView } from "./doc-index.ts";
 import { contentLength, inlineAt, inlineLength, withMarks } from "./inline.ts";
-import { isPlainObject } from "./json.ts";
+import { attrsEqual, isPlainObject } from "./json.ts";
 import { isTextRun } from "./model.ts";
-import type { Actor, Attrs, BlockId, Inline, Mark } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
 import type { Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { DELETION_MARK, INSERTION_MARK, withoutSuggestionMarks } from "./review.ts";
+import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, withoutSuggestionMarks } from "./review.ts";
+import { isTableStructureType } from "./table.ts";
 import { addOperation } from "./state.ts";
 import type { Draft, SuggestionMode, SuggestionRun } from "./state.ts";
 
@@ -90,9 +100,209 @@ function rewriteOperation(d: Draft, op: Operation): Result {
       // Formatting stays a direct edit; it ends a run of typing.
       mode.run = null;
       return plain(d, op);
+    case "split_block":
+      mode.run = null;
+      return suggestSplit(d, mode, op);
+    case "merge_block":
+      mode.run = null;
+      return suggestJoin(d, mode, op);
+    case "set_block":
+      mode.run = null;
+      // Block suggestions are written by suggestion mode itself and cleared by the review commands
+      // (which are direct): a raw op could clear another author's suggestion or claim another author.
+      if (op.suggestion !== undefined) return fail("suggestion_unsupported", "An edit can't set or clear a block suggestion in suggestion mode.", "Accept or reject suggestions with acceptSuggestion or rejectSuggestion, and leave suggestion out of set_block.");
+      return suggestBlockChange(d, mode, op);
+    case "insert_block":
+      mode.run = null;
+      return suggestInsertedBlock(d, mode, op);
+    case "remove_block": {
+      const block = typeof op.blockId === "string" ? blockOf(d.run.view, op.blockId) : undefined;
+      if (!block || ownInsertedAround(d.run.view, block.id, mode.actor)) return plain(d, op);
+      return suggestionUnsupported("removing a block");
+    }
+    case "move_block": {
+      const view = d.run.view;
+      const block = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
+      if (!block) return plain(d, op);
+      // An own inserted block moves with its suggestion; anything else may move only within own new blocks.
+      const isOwnInsert = block.suggestion?.kind === "insert" && isOwnSuggestion(block.suggestion, mode.actor);
+      const staysNew = typeof op.parentId === "string" && ownInsertedAround(view, block.id, mode.actor) !== undefined && ownInsertedAround(view, op.parentId, mode.actor) !== undefined;
+      return isOwnInsert || staysNew ? plain(d, op) : suggestionUnsupported("moving a block");
+    }
     default:
-      return suggestionUnsupported(op.type === "set_block" ? "a change of block type" : op.type === "split_block" ? "splitting a block" : op.type === "merge_block" ? "joining blocks" : op.type === "move_block" ? "moving a block" : "adding or removing a block");
+      return plain(d, op);
   }
+}
+
+// Block suggestions.
+
+/** Whether a block suggestion is by `actor` (same kind and id). */
+export function isOwnSuggestion(suggestion: BlockSuggestion, actor: Actor): boolean {
+  const author: unknown = suggestion.author;
+  return isPlainObject(author) && author.kind === actor.kind && author.id === actor.id;
+}
+
+/** The actor's own pending inserted block that is `id` or holds it, if any: everything in it is the actor's new content. */
+function ownInsertedAround(view: DocView, id: BlockId, actor: Actor): Block | undefined {
+  const inserted = insertedAround(view, id);
+  return inserted && isOwnSuggestion(inserted.suggestion!, actor) ? inserted : undefined;
+}
+
+/**
+ * The pending inserted block (by anyone) that is `id` or holds it, if any. Rejecting it removes
+ * everything in it, so text from outside must never move into it unmarked.
+ */
+export function insertedAround(view: DocView, id: BlockId): Block | undefined {
+  let current: BlockId | null = id;
+  while (current !== null) {
+    const block = blockOf(view, current);
+    if (!block) return undefined;
+    if (block.suggestion?.kind === "insert") return block;
+    current = placeOf(view, current)?.parentId ?? null;
+  }
+  return undefined;
+}
+
+/** A new block suggestion by the mode's actor, under the id shared by this transaction's block suggestions. */
+function blockSuggestionOf(mode: SuggestionMode, kind: BlockSuggestion["kind"], details: { from?: BlockId; previous?: BlockSuggestion["previous"] } = {}): BlockSuggestion {
+  mode.blockSuggestion ??= newSuggestionId();
+  return { kind, suggestion: mode.blockSuggestion, author: authorOf(mode.actor) as unknown as Actor, ...details };
+}
+
+function pendingChange(blockId: BlockId) {
+  return fail("suggestion_unsupported", `Block "${blockId}" already has a pending suggested change.`, "Accept or reject that suggestion first (findBlockSuggestions lists it).", { blockId });
+}
+
+/** The block `block` would be part of once every join is accepted: the text block before a run of suggested joins. */
+function joinHost(view: DocView, block: Block): Block | undefined {
+  let current: Block | undefined = block;
+  while (current && current.suggestion?.kind === "join") current = previousTextBlock(view, current.id);
+  return current;
+}
+
+function suggestSplit(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "split_block" }>): Result {
+  const view = d.run.view;
+  const target = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
+  if (!target?.content) return plain(d, op);
+  // Inside a pending new block (anyone's) the new block is new content too: rejecting that block
+  // removes both, and no split of it can be left behind holding its text.
+  const inserted = insertedAround(view, target.id);
+  let split = op;
+  // Text that joins the block before once accepted splits off as that block's type, as it would there.
+  if (!inserted && op.newBlockType === undefined && target.suggestion?.kind === "join") {
+    const host = joinHost(view, target);
+    if (host && (host.type !== target.type || !attrsEqual(host.attrs, target.attrs))) split = { ...op, newBlockType: host.type, newBlockAttrs: host.attrs ?? {} };
+  }
+  const result = plain(d, split);
+  if (!result.ok) return result;
+  // Splits made off this block before now follow its tail, which the new block holds.
+  const repointed = repointSplits(d, target.id, op.newBlockId);
+  if (!repointed.ok) return repointed;
+  // Inside a new container the new block is new already; split off a new block it is part of that block's suggestion.
+  if (inserted && inserted.id !== target.id) return ok();
+  const suggestion = inserted ? inserted.suggestion! : blockSuggestionOf(mode, "split", { from: target.id });
+  return plain(d, { type: "set_block", blockId: op.newBlockId, suggestion });
+}
+
+/** Points every split suggestion made off `from` at `to` instead. */
+function repointSplits(d: Draft, from: BlockId, to: BlockId): Result {
+  for (const found of findBlockSuggestions(d.run.view.doc)) {
+    if (found.kind !== "split" || found.from !== from || found.blockId === to) continue;
+    const { blockId, ...suggestion } = found;
+    const moved = plain(d, { type: "set_block", blockId, suggestion: { ...suggestion, from: to } });
+    if (!moved.ok) return moved;
+  }
+  return ok();
+}
+
+/** A join made for real: split suggestions that point at the joined block now point at the block it joined. */
+function joinForReal(d: Draft, op: Extract<Operation, { type: "merge_block" }>): Result {
+  const result = plain(d, op);
+  return result.ok ? repointSplits(d, op.blockId, op.intoBlockId) : result;
+}
+
+function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "merge_block" }>): Result {
+  const view = d.run.view;
+  const source = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
+  const into = typeof op.intoBlockId === "string" ? blockOf(view, op.intoBlockId) : undefined;
+  if (!source?.content || !into?.content || source.id === into.id) return plain(d, op);
+  const sourceInserted = ownInsertedAround(view, source.id, mode.actor);
+  if (sourceInserted && ownInsertedAround(view, into.id, mode.actor)) return joinForReal(d, op);
+  const pending = source.suggestion;
+  const isOwn = pending !== undefined && isOwnSuggestion(pending, mode.actor);
+  // Joining an own suggested split back to where it came from takes the suggestion back.
+  if (isOwn && pending.kind === "split" && pending.from === into.id) return joinForReal(d, op);
+  if (sourceInserted) {
+    // Own new text joins the block before as a suggested insertion there, so rejecting still takes it out.
+    const length = contentLength(source.content);
+    if (length > 0) {
+      const mark: Mark = { type: INSERTION_MARK, attrs: { suggestion: sourceInserted.suggestion!.suggestion, author: authorOf(mode.actor) } };
+      const marked = plain(d, { type: "add_mark", blockId: source.id, from: 0, to: length, mark });
+      if (!marked.ok) return marked;
+    }
+    return joinForReal(d, op);
+  }
+  if (isOwn && pending.kind === "join") return ok();
+  if (previousTextBlock(view, source.id)?.id !== into.id) return suggestionUnsupported("joining blocks that are not next to each other");
+  // Accepting the join moves the text into the block before. Into a suggested new block itself that
+  // is safe (see mergeText in commands.ts); inside a suggested new container it is not.
+  const intoInserted = insertedAround(view, into.id);
+  if (intoInserted && intoInserted.id !== into.id && intoInserted.id !== insertedAround(view, source.id)?.id) return suggestionUnsupported("joining text into a block inside a suggested new block");
+  if (isOwn && pending.kind === "set" && pending.previous) {
+    // The suggested type change goes with the join: rejecting the join gives back the block as it was.
+    return plain(d, { type: "set_block", blockId: source.id, blockType: pending.previous.blockType, attrs: pending.previous.attrs ?? {}, suggestion: blockSuggestionOf(mode, "join") });
+  }
+  if (pending !== undefined) return pendingChange(source.id);
+  return plain(d, { type: "set_block", blockId: source.id, suggestion: blockSuggestionOf(mode, "join") });
+}
+
+function suggestBlockChange(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "set_block" }>): Result {
+  const view = d.run.view;
+  const block = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
+  // Whatever the edit lacks is reported by the plain apply.
+  if (!block || (op.blockType !== undefined && typeof op.blockType !== "string") || (op.attrs !== undefined && !isPlainObject(op.attrs))) return plain(d, op);
+  if (ownInsertedAround(view, block.id, mode.actor)) return plain(d, op);
+  const pending = block.suggestion;
+  const isOwn = pending !== undefined && isOwnSuggestion(pending, mode.actor);
+  // An own suggested split is a new block: its type is the actor's to set.
+  if (isOwn && pending.kind === "split") return plain(d, op);
+  const type = op.blockType ?? block.type;
+  const attrs = op.attrs !== undefined ? op.attrs : block.attrs;
+  if (isOwn && pending.kind === "set" && pending.previous) {
+    // Changing it again keeps the type from before the first change; changing it back takes the suggestion back.
+    const isBack = pending.previous.blockType === type && attrsEqual(pending.previous.attrs, attrs);
+    return plain(d, isBack ? { ...op, suggestion: null } : op);
+  }
+  if (type === block.type && attrsEqual(attrs, block.attrs)) return plain(d, op);
+  if (pending !== undefined) return pendingChange(block.id);
+  const previous = { blockType: block.type, ...(block.attrs !== undefined && Object.keys(block.attrs).length > 0 ? { attrs: block.attrs } : {}) };
+  return plain(d, { ...op, suggestion: blockSuggestionOf(mode, "set", { previous }) });
+}
+
+/** Whether a block tree holds a `suggestion` field anywhere. Iterative, and visits each object once, so any input ends. */
+function holdsBlockSuggestion(root: unknown): boolean {
+  const stack: unknown[] = [root];
+  const seen = new Set<object>();
+  while (stack.length > 0) {
+    const item = stack.pop();
+    if (!isPlainObject(item) || seen.has(item)) continue;
+    seen.add(item);
+    if (item.suggestion !== undefined) return true;
+    const children = item.children;
+    if (Array.isArray(children)) for (let i = 0; i < children.length; i++) stack.push(children[i]);
+  }
+  return false;
+}
+
+function suggestInsertedBlock(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "insert_block" }>): Result {
+  const block: unknown = op.block;
+  if (!isPlainObject(block)) return plain(d, op);
+  // A suggestion arriving inside new content would claim another author or suggestion.
+  if (holdsBlockSuggestion(block)) return fail("suggestion_unsupported", "An inserted block can't bring block suggestions of its own in suggestion mode.", "Insert the blocks without suggestion fields.");
+  const parentId: unknown = op.parentId;
+  if (typeof parentId === "string" && ownInsertedAround(d.run.view, parentId, mode.actor)) return plain(d, op);
+  if (typeof block.type === "string" && isTableStructureType(block.type)) return suggestionUnsupported("changing the structure of a table");
+  return plain(d, { ...op, block: { ...(block as unknown as Block), suggestion: blockSuggestionOf(mode, "insert") } });
 }
 
 /** The id of the suggestion that text inserted at `offset` joins, if any. */
@@ -113,6 +323,11 @@ function suggestInsertion(d: Draft, mode: SuggestionMode, op: Extract<Operation,
   const content = target?.content;
   // Whatever the edit lacks to be a suggestion is reported by the plain apply.
   if (!content || !Number.isInteger(op.offset) || !Array.isArray(op.inlines) || op.inlines.length === 0 || !op.inlines.every((inline: Inline) => isPlainObject(inline) && isMarkList(inline.marks))) return plain(d, op);
+  if (ownInsertedAround(d.run.view, op.blockId, mode.actor)) {
+    // Text in an own new block is new with it: no mark of its own, and none brought in.
+    mode.run = null;
+    return plain(d, { ...op, inlines: op.inlines.map((inline: Inline) => withMarks(inline, withoutSuggestionMarks(inline.marks ?? []))) });
+  }
   const id = joinedSuggestion(mode, content, op.blockId, op.offset) ?? newSuggestionId();
   const mark: Mark = { type: INSERTION_MARK, attrs: { suggestion: id, author: authorOf(mode.actor) } };
   // Inserted text never brings suggestion marks of its own: it would forge another suggestion or author.
@@ -132,8 +347,8 @@ interface Piece {
   insertion?: string;
 }
 
-/** The part of [from, to) in each kind of treatment, in order, with neighbours of one kind joined. */
-function piecesOf(content: readonly Inline[], from: number, to: number, actor: Actor, isKnownAtom: (type: string) => boolean): Piece[] {
+/** The part of [from, to) in each kind of treatment, in order, with neighbours of one kind joined. In an own new block (`isNew`) everything known goes for real. */
+function piecesOf(content: readonly Inline[], from: number, to: number, actor: Actor, isKnownAtom: (type: string) => boolean, isNew: boolean): Piece[] {
   const pieces: Piece[] = [];
   let pos = 0;
   for (const inline of content) {
@@ -143,8 +358,8 @@ function piecesOf(content: readonly Inline[], from: number, to: number, actor: A
     if (start >= to) break;
     const own = ownInsertionIds(inline, actor);
     // An inline atom the schema doesn't know is never struck or removed.
-    const kind: PieceKind = !isTextRun(inline) && !isKnownAtom(inline.type) ? "skip" : own.length > 0 ? "remove" : isDeleted(inline) ? "skip" : "mark";
-    const piece: Piece = { from: Math.max(from, start), to: Math.min(to, pos), kind, ...(kind === "remove" ? { insertion: own[0]! } : {}) };
+    const kind: PieceKind = !isTextRun(inline) && !isKnownAtom(inline.type) ? "skip" : isNew || own.length > 0 ? "remove" : isDeleted(inline) ? "skip" : "mark";
+    const piece: Piece = { from: Math.max(from, start), to: Math.min(to, pos), kind, ...(kind === "remove" && own.length > 0 ? { insertion: own[0]! } : {}) };
     const last = pieces[pieces.length - 1];
     if (last && last.kind === kind && last.to === piece.from) {
       last.to = piece.to;
@@ -162,7 +377,7 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
   const content = target?.content;
   mode.removedCount = 0;
   if (!content || !Number.isInteger(op.offset) || !Number.isInteger(op.length) || op.offset < 0 || op.length <= 0 || op.offset + op.length > contentLength(content)) return plain(d, op);
-  const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor, (type) => d.state.schema.atoms.has(type));
+  const pieces = piecesOf(content, op.offset, op.offset + op.length, mode.actor, (type) => d.state.schema.atoms.has(type), ownInsertedAround(d.run.view, op.blockId, mode.actor) !== undefined);
   if (pieces.length > MAX_REMOVAL_PIECES) {
     return fail("suggestion_unsupported", `The range holds more than ${MAX_REMOVAL_PIECES} separate stretches of suggested and plain text, too many to suggest removing at once.`, "Delete a smaller range, or resolve some suggestions first.", { pieces: pieces.length });
   }
@@ -185,7 +400,10 @@ function suggestRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, {
   mode.removedCount = removed;
   const end = op.offset + op.length - removed;
   if (deletion !== undefined) mode.run = { suggestion: deletion, blockId: op.blockId, offset: end, isInsertion: false };
-  else if (removals.length > 0) mode.run = { suggestion: removals[removals.length - 1]!.insertion!, blockId: op.blockId, offset: end, isInsertion: true };
+  else if (removals.length > 0) {
+    const insertion = removals[removals.length - 1]!.insertion;
+    mode.run = insertion !== undefined ? { suggestion: insertion, blockId: op.blockId, offset: end, isInsertion: true } : null;
+  }
   return ok();
 }
 

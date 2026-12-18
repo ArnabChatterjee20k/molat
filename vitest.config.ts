@@ -21,7 +21,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "molat",
-          include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts", "examples/backends/*/test/**/*.test.ts"],
+          include: ["packages/*/test/**/*.test.ts", "apps/*/test/**/*.test.ts", "examples/backends/*/test/**/*.test.ts", "test-support/*.test.ts"],
           exclude: ["**/node_modules/**", frameworkTests],
         },
       },

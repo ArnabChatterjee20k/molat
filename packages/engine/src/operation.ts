@@ -1,4 +1,4 @@
-import type { Actor, Attrs, Block, BlockId, Inline, JsonValue, Mark, Selection } from "./model.ts";
+import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, JsonValue, Mark, Selection } from "./model.ts";
 
 /** A mark on the span [from, to) of one text block. */
 export interface MarkSpan {
@@ -73,13 +73,15 @@ export type Operation =
        * to change one key pass the merged object), so the inverse is exact.
        */
       readonly type: "set_block"; readonly blockId: BlockId; readonly blockType?: string; readonly attrs?: Attrs;
+      /** Sets the block's pending suggestion; `null` clears it; omitted leaves it as it is. */
+      readonly suggestion?: BlockSuggestion | null;
       /** Filled in by apply. */
-      readonly previous?: { readonly blockType: string; readonly attrs?: Attrs };
+      readonly previous?: { readonly blockType: string; readonly attrs?: Attrs; readonly suggestion?: BlockSuggestion };
     }
   | {
       /** Splits a text block at `offset`; the new block holds the content after it and goes right after the original. */
       readonly type: "split_block"; readonly blockId: BlockId; readonly offset: number; readonly newBlockId: BlockId;
-      /** Defaults to the original block's type and attrs. The new block gets `newBlockExtra` (default none). */
+      /** Defaults to the original block's type and attrs. The new block gets `newBlockExtra` (default none) and no suggestion. */
       readonly newBlockType?: string; readonly newBlockAttrs?: Attrs; readonly newBlockExtra?: { readonly [key: string]: JsonValue };
     }
   | {
@@ -87,7 +89,7 @@ export type Operation =
       readonly type: "merge_block"; readonly blockId: BlockId; readonly intoBlockId: BlockId;
       /** Filled in by apply: where the joined content starts in `intoBlockId`, and what the removed block was. */
       readonly joinOffset?: number;
-      readonly removed?: BlockPlace & { readonly blockType: string; readonly attrs?: Attrs; readonly extra?: { readonly [key: string]: JsonValue } };
+      readonly removed?: BlockPlace & { readonly blockType: string; readonly attrs?: Attrs; readonly extra?: { readonly [key: string]: JsonValue }; readonly suggestion?: BlockSuggestion };
     };
 
 /** Key in `Transaction.expectedBlocks` that guards the order of top-level blocks. Block ids never start with "$". */

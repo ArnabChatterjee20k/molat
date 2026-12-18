@@ -70,6 +70,8 @@ export interface SuggestionMode {
   run: SuggestionRun | null;
   /** How many characters the latest rewritten removal really removed (text of the actor's own pending insertions). */
   removedCount: number;
+  /** The id every block suggestion of this transaction shares; set by the first one. */
+  blockSuggestion?: string;
   /** Applies an op as a suggestion. */
   readonly rewrite: (draft: Draft, op: Operation) => Result;
 }
@@ -106,12 +108,13 @@ function isMarkShaped(mark: unknown): boolean {
 /** Canonical form of a block tree: normalized content, no empty attrs. Leaves malformed parts for validateDoc to report. */
 function canonicalBlock(block: Block): Block {
   if (typeof block !== "object" || block === null) return block;
-  const out: { id: string; type: string; attrs?: Block["attrs"]; content?: Block["content"]; children?: Block["children"]; extra?: Block["extra"] } = { id: block.id, type: block.type };
+  const out: { id: string; type: string; attrs?: Block["attrs"]; content?: Block["content"]; children?: Block["children"]; extra?: Block["extra"]; suggestion?: Block["suggestion"] } = { id: block.id, type: block.type };
   if (block.attrs && Object.keys(block.attrs).length > 0) out.attrs = block.attrs;
   // Forward-compatible fields stay exactly as they came: an empty object is dropped like empty attrs.
   if (block.extra !== null && typeof block.extra === "object" && Object.keys(block.extra).length > 0) out.extra = block.extra;
   else if (block.extra !== undefined && (block.extra === null || typeof block.extra !== "object")) out.extra = block.extra;
   // Content with items that aren't objects is left for validateDoc to report.
+  if (block.suggestion !== undefined) out.suggestion = block.suggestion;
   if (block.content !== undefined) out.content = Array.isArray(block.content) && isListOf(block.content, isInlineShaped) ? normalizeContent(block.content) : block.content;
   if (block.children !== undefined) out.children = Array.isArray(block.children) ? block.children.map(canonicalBlock) : block.children;
   return out;

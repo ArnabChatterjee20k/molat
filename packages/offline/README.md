@@ -20,7 +20,7 @@ await reencryptLocalData("doc-1", { from: keyA, to: keyB });
 - Edits not yet confirmed by the server stay unsent, each as its own record; the sync counts are kept. Confirmed updates are merged into records of at most `maxRecordBytes` (default 512 KiB).
 - Throws `LocalStoreError`:
   - `unreadable`: `from` is not the key the copy is stored under. Nothing is changed.
-  - `in-use`: a provider has the document open (the call takes the document's Web Lock, as the provider does), or Web Locks are not available. Close the editor and try again. A provider that elects its leader without Web Locks cannot be seen, so close those first.
+  - `in-use`: a provider has the document open (the call takes the document's Web Lock, as the provider does), or Web Locks are not available. Close the editor and try again. A provider that elects its leader without Web Locks, and a copy open through `withLocalCopy` (which takes no lock), cannot be seen, so close those first. A store left open anyway finds the copy cleared on its next write (the swap gives the copy a new id) and stops, rather than writing records under the old key.
   - `unavailable` / `storage-full`: IndexedDB failed; the old copy is untouched.
 - Options also take `databaseName`, `indexedDB`, `locks` and `maxRecordBytes` for tests and non-default setups.
 - Call it once per document. A copy with no local data is just given the new key.

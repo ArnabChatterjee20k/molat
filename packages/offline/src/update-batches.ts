@@ -127,7 +127,9 @@ const deleteClientBytes = 14;
 /**
  * Splits one update into updates of at most `maxUpdateBytes` that together say the same, so a whole document
  * can be stored as records a catch-up can send. Structs go in consecutive runs per client, in the order they
- * were in, then the delete set in pieces of its own; applied in that order nothing stays pending.
+ * were in, then the delete set in pieces of its own. A piece can depend on structs in another piece (Yjs keeps
+ * those pending until it arrives), so the state is complete only once every piece is applied, in any order;
+ * applying them in the order returned just keeps the pending set small.
  * Work and memory are linear in the update. A piece is only over the limit when one struct is: a struct is
  * the smallest part of an update.
  */

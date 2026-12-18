@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: Packages</title>
+<meta name="description" content="Every package in the Molat repository: the engine, formats, view, elements, sync, backends, conversion, charts, presentation, AI and auth.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html">Bring your own backend</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html" aria-current="page">Packages</a>
+<a href="molat-server.html">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">Reference <span aria-hidden="true">/</span> <span>Packages</span></p>
+<div class="page-head">
+<h1>Packages</h1>
+<p class="lede">Molat is a set of packages in one repository. Take the parts you need: the engine alone runs anywhere, and each layer above it adds what a browser editor needs. None is on npm yet.</p>
+</div>
+
+<section id="editor" class="prose">
+<h2>The editor</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/engine"><code>@molat/engine</code></a></td><td data-label="What it does">Molat's document model, operations and commands. No DOM, no UI.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/format"><code>@molat/format</code></a></td><td data-label="What it does">Molat Markdown (Markdown with block ids), HTML and JSON: parsing, serializing and validating documents.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/view"><code>@molat/view</code></a></td><td data-label="What it does">Renders a Molat Doc to the DOM, maps selection, and turns browser input into editor commands.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/elements"><code>@molat/elements</code></a></td><td data-label="What it does">Molat's editor UI as custom elements built on @ui-sdk/web.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="sync" class="prose">
+<h2>Collaboration and backends</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/sync"><code>@molat/sync</code></a></td><td data-label="What it does">Keeps a Molat Doc and a Yjs Y.Doc in step, plus presence and remote cursors.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/offline"><code>@molat/offline</code></a></td><td data-label="What it does">Offline-first sync for a Y.Doc: IndexedDB persistence, a reconnecting WebSocket provider and one connection shared by every tab.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend"><code>@molat/backend</code></a></td><td data-label="What it does">What the editor needs from a backend: small, optional contracts for documents, realtime updates, presence, identity, comments, assets and link previews.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-conformance"><code>@molat/backend-conformance</code></a></td><td data-label="What it does">Checks that a backend adapter keeps the @molat/backend rules, in-process with Vitest, plus an in-memory reference backend that keeps them all.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-molat"><code>@molat/backend-molat</code></a></td><td data-label="What it does">The @molat/backend UpdateChannel and PresenceChannel over molat-server's WebSocket.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/backend-git"><code>@molat/backend-git</code></a></td><td data-label="What it does">The @molat/backend DocumentStore over a local Git working tree: one Markdown file per document, one commit per save. Also over the GitHub REST API.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="content" class="prose">
+<h2>Content and output</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/convert"><code>@molat/convert</code></a></td><td data-label="What it does">Document conversion for Molat: DOCX import and export, PPTX export. Runs in Node and web workers.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/pdf"><code>@molat/pdf</code></a></td><td data-label="What it does">PDF export for Molat documents: layout, embedded subset fonts, outline, links and tags. Runs in Node, Bun, workers and browsers.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/charts"><code>@molat/charts</code></a></td><td data-label="What it does">Charts for Molat: a CSV reader, a versioned chart spec and an accessible SVG renderer. No DOM; runs in Node, Bun, workers and browsers.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/present"><code>@molat/present</code></a></td><td data-label="What it does">Presentation mode for Molat: turns a document into slides. No DOM; runs in Node, workers and browsers.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/embeds"><code>@molat/embeds</code></a></td><td data-label="What it does">Paste a URL, get an embed: provider registry, <code>&lt;molat-embed&gt;</code> element and a server unfurl handler.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="services" class="prose">
+<h2>AI and auth</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Package</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/ai"><code>@molat/ai</code></a></td><td data-label="What it does">Molat's model providers (bring your own key), encrypted key storage and usage budgets. No document logic.</td></tr>
+<tr><td data-label="Package"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/packages/auth"><code>@molat/auth</code></a></td><td data-label="What it does">Molat enterprise auth: OIDC and SAML sign-in, SCIM provisioning, roles for people and agents, audit log.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="apps" class="prose">
+<h2>Apps and examples</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Folder</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td data-label="Folder"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/apps/server"><code>@molat/server</code></a></td><td data-label="What it is">molat-server: real-time collaboration rooms with Postgres and S3-compatible persistence, the MCP endpoint and image uploads.</td></tr>
+<tr><td data-label="Folder"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/apps/playground"><code>@molat/playground</code></a></td><td data-label="What it is">A Vite app with every feature, for manual testing, demos and the browser tests.</td></tr>
+<tr><td data-label="Folder"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/apps/writer"><code>@molat/writer</code></a></td><td data-label="What it is">Molat Writer: an agent drafts with you, then checks the document with suggestions you accept or reject.</td></tr>
+<tr><td data-label="Folder"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest"><code>@molat/example-backend-rest</code></a></td><td data-label="What it is">The DocumentStore over plain REST, with a small Node server on SQLite.</td></tr>
+<tr><td data-label="Folder"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/rest-sse"><code>@molat/example-backend-rest-sse</code></a></td><td data-label="What it is">The UpdateChannel and PresenceChannel over REST and Server-Sent Events, with a small Node server on SQLite.</td></tr>
+<tr><td data-label="Folder"><a href="https://github.com/ArnabChatterjee20k/molat/tree/main/examples/backends/appwrite"><code>@molat/example-backend-appwrite</code></a></td><td data-label="What it is">The backend contracts on Appwrite Databases, Realtime and Storage, through Appwrite's public web SDK.</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Each package's <code>exports</code> point at its TypeScript source, so there is no build step during development. The layout and the rules for changing each package are in <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/AGENTS.md">AGENTS.md</a>.</p>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+<a href="presentation-mode.html"><span class="pager-kind">Previous</span><span class="pager-title">Presentation mode</span></a>
+<a class="pager-next" href="molat-server.html"><span class="pager-kind">Next</span><span class="pager-title">molat-server</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#editor">The editor</a>
+<a href="#sync">Collaboration and backends</a>
+<a href="#content">Content and output</a>
+<a href="#services">AI and auth</a>
+<a href="#apps">Apps and examples</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

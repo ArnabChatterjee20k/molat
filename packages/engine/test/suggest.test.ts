@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createEditor, findSuggestions, validateDoc } from "../src/index.ts";
+import { createEditor, findBlockSuggestions, findSuggestions, validateDoc } from "../src/index.ts";
 import type { Actor, Doc, Editor, EditorChange, Inline, Mark, Selection } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -320,18 +320,13 @@ describe("replacing a selection", () => {
 });
 
 describe("edits suggestion mode does not turn into suggestions", () => {
-  it("refuses structure edits with suggestion_unsupported and changes nothing", () => {
+  it("refuses structure edits it can't suggest yet with suggestion_unsupported and changes nothing", () => {
     const attempts: [string, string, Record<string, unknown>?][] = [
-      ["<p>a|b</p>", "splitBlock"],
-      ["<p>a|b</p>", "insertText", { text: "x\ny" }],
-      ["<p>a</p><p>|b</p>", "joinBackward"],
-      ["<p>a|</p><p>b</p>", "joinForward"],
-      ["<p>a|</p><p>b</p>", "deleteForward"],
-      ["<p>a|b</p>", "setBlockType", { type: "heading", attrs: { level: 2 } }],
       ["<p>a|b</p>", "toggleList", { type: "bullet_list" }],
-      ["<p>a[b</p><p>c]d</p>", "deleteSelection"],
-      ["<p>a[b</p><p>c]d</p>", "insertText", { text: "x" }],
-      ["<p>a|b</p>", "insertTable"],
+      ["<ul><li><p>a|b</p></li></ul>", "splitBlock"],
+      ["<ul><li><p>a</p></li><li><p>|b</p></li></ul>", "indent"],
+      ["<p>a[b</p><p>c</p><p>d]e</p>", "deleteSelection"],
+      ["<p>a<b>b|</b></p>", "setBlockType", { type: "code_block" }],
     ];
     for (const [text, command, args] of attempts) {
       const editor = suggesting(text);
@@ -342,15 +337,11 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     }
   });
 
-  it("refuses structure operations applied directly, and says what to do", () => {
+  it("refuses moving and removing blocks applied directly, and says what to do", () => {
     const editor = suggesting("<p>a</p><p>b</p>");
     const ops = [
-      { type: "split_block", blockId: "b1", offset: 0, newBlockId: "n1" },
-      { type: "merge_block", blockId: "b2", intoBlockId: "b1" },
       { type: "move_block", blockId: "b2", parentId: null, index: 0 },
-      { type: "set_block", blockId: "b1", blockType: "heading", attrs: { level: 1 } },
       { type: "remove_block", blockId: "b2" },
-      { type: "insert_block", parentId: null, index: 2, block: { id: "n2", type: "paragraph", content: [] } },
     ] as const;
     for (const op of ops) {
       const result = editor.apply({ ops: [op], actor: user });
@@ -363,7 +354,7 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     expect(outline(editor.doc)).toEqual(["a", "b"]);
   });
 
-  it("refuses a paste of several blocks and takes one block's text", () => {
+  it("suggests a paste of several blocks: text into the block, and inserted blocks", () => {
     const editor = suggesting("<p>a|</p>");
     const several = editor.apply({
       ops: [
@@ -372,29 +363,29 @@ describe("edits suggestion mode does not turn into suggestions", () => {
       ],
       actor: user,
     });
-    expect(several.ok ? "ok" : several.error.code).toBe("suggestion_unsupported");
-    expect(outline(editor.doc)).toEqual(["a"]);
-    const one = editor.apply({ ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "x" }] }], actor: user });
-    expect(one.ok).toBe(true);
-    expect(outline(editor.doc)).toEqual(["a{+1:x}"]);
+    expect(several.ok).toBe(true);
+    // Text in a suggested new block is new with it: it has no mark of its own.
+    expect(outline(editor.doc)).toEqual(["a{+1:x}", "y"]);
+    expect(findBlockSuggestions(editor.doc).map(({ blockId, kind }) => ({ blockId, kind }))).toEqual([{ blockId: "n1", kind: "insert" }]);
   });
 
-  it("insertContent: one block's text becomes a suggestion, several blocks are refused", () => {
+  it("insertContent: one block's text becomes a suggestion, several blocks become inserted blocks", () => {
     const editor = suggesting("<p>a|b</p>");
     const block = (id: string, text: string) => ({ id, type: "paragraph", content: [{ text }] });
     expectOk(editor.run("insertContent", { blocks: [block("x1", "ZZ")] }));
     expect(outline(editor.doc)).toEqual(["a{+1:ZZ}b"]);
-    const before = editor.doc;
-    expect(codeOf(editor.run("insertContent", { blocks: [block("x2", "one"), block("x3", "two")] }))).toBe("suggestion_unsupported");
-    expect(editor.doc).toBe(before);
+    expectOk(editor.run("insertContent", { blocks: [block("x2", "one"), block("x3", "two")] }));
+    expect(findBlockSuggestions(editor.doc).map((found) => found.kind)).toEqual(["insert"]);
+    expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
   });
 
   it("can() says what would be refused", () => {
     const editor = suggesting("<p>a|b</p>");
     expect(editor.can("insertText", { text: "x" })).toBe(true);
-    expect(editor.can("splitBlock")).toBe(false);
-    expectOk(editor.run("setSuggesting", { on: false }));
     expect(editor.can("splitBlock")).toBe(true);
+    expect(editor.can("toggleList", { type: "bullet_list" })).toBe(false);
+    expectOk(editor.run("setSuggesting", { on: false }));
+    expect(editor.can("toggleList", { type: "bullet_list" })).toBe(true);
   });
 
   it("never rewrites a remote transaction", () => {

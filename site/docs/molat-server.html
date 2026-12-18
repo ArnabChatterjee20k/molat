@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: molat-server</title>
+<meta name="description" content="molat-server: collaboration rooms over WebSocket with Postgres and S3-compatible storage, plus MCP for agents, image uploads, link previews and restore points.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html">Bring your own backend</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html">Packages</a>
+<a href="molat-server.html" aria-current="page">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">Reference <span aria-hidden="true">/</span> <span>molat-server</span></p>
+<div class="page-head">
+<h1>molat-server</h1>
+<p class="lede">molat-server hosts a collaboration room for each document, stores documents in Postgres and S3-compatible storage, and serves the MCP endpoint agents edit through, image uploads and link previews.</p>
+</div>
+
+<section id="run" class="prose">
+<h2>Run it</h2>
+<p>With Docker Compose, the server starts with Postgres and MinIO:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-30" data-js-only hidden>Copy</button></div>
+<pre id="code-30">docker compose -f deploy/compose/docker-compose.yml up</pre>
+</div>
+<p>Every port binds to <code>127.0.0.1</code> by default: the server on 8080 (<code>MOLAT_SERVER_PORT</code>), Postgres on 5432 and MinIO on 9000. Without <code>MOLAT_AUTH_SECRET</code> set, the compose file uses a development secret, so set your own before you expose the server. <code>MOLAT_SERVER_ADDRESS</code> changes the address the server's port binds to.</p>
+<p>Without Docker, give it a Postgres database and a bucket, and start it with Node:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-31" data-js-only hidden>Copy</button></div>
+<pre id="code-31">MOLAT_DATABASE_URL=postgres://molat:molat@127.0.0.1:5432/molat \
+MOLAT_S3_BUCKET=molat MOLAT_S3_ENDPOINT=http://127.0.0.1:9000 \
+MOLAT_S3_ACCESS_KEY_ID=molat MOLAT_S3_SECRET_ACCESS_KEY=molat-dev-password \
+MOLAT_AUTH_SECRET=&lt;at least 32 characters&gt; \
+  npm start -w @molat/server</pre>
+</div>
+<p>It applies its database migrations on start, and stops cleanly on SIGTERM or SIGINT, saving what is in memory first. A missing or invalid setting stops it with one message that names every problem.</p>
+</section>
+
+<section id="routes" class="prose">
+<h2>What it serves</h2>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Route</th><th scope="col">What it is</th></tr></thead>
+<tbody>
+<tr><td data-label="Route"><code>/collab/&lt;documentId&gt;</code></td><td data-label="What it is">The document's room, over WebSocket. The token goes in the <code>molat.token.&lt;token&gt;</code> subprotocol, next to <code>molat</code>.</td></tr>
+<tr><td data-label="Route"><code>POST /mcp/&lt;documentId&gt;</code></td><td data-label="What it is">The MCP endpoint for agents. <code>MOLAT_MCP=off</code> removes it. See <a href="connect-an-agent.html">Connect an agent over MCP</a>.</td></tr>
+<tr><td data-label="Route"><code>POST /assets/&lt;documentId&gt;</code></td><td data-label="What it is">Image uploads (PNG, JPEG, GIF, WebP, AVIF, checked by their first bytes), stored in the bucket. Needs <code>edit</code> access. <code>MOLAT_ASSETS=off</code> removes it.</td></tr>
+<tr><td data-label="Route"><code>GET /assets/&lt;documentId&gt;/&lt;name&gt;</code></td><td data-label="What it is">Serves an uploaded image. The random name is what grants reading, so treat the address as a secret link.</td></tr>
+<tr><td data-label="Route"><code>GET /unfurl</code></td><td data-label="What it is">Link previews for signed-in clients, fetched from public addresses only. <code>MOLAT_UNFURL=off</code> removes it.</td></tr>
+<tr><td data-label="Route"><code>GET /image</code></td><td data-label="What it is">Serves provider and unfurled images from the server's own origin. <code>MOLAT_IMAGES=off</code> removes it.</td></tr>
+<tr><td data-label="Route"><code>GET /healthz, /readyz</code></td><td data-label="What it is">Liveness, and readiness: <code>/readyz</code> answers 503 while the store is not ready or the server is shutting down.</td></tr>
+<tr><td data-label="Route"><code>GET /metrics</code></td><td data-label="What it is">Metrics in the Prometheus text format; behind <code>MOLAT_METRICS_TOKEN</code> as a bearer token when it is set.</td></tr>
+<tr><td data-label="Route"><code>/admin/…</code></td><td data-label="What it is"><code>POST /admin/reauthorize</code>, and <code>GET /admin/documents/&lt;id&gt;/restore-points</code> and <code>POST /admin/documents/&lt;id&gt;/restore</code>, served only when <code>MOLAT_ADMIN_TOKEN</code> is set.</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section id="tokens" class="prose">
+<h2>Tokens and access</h2>
+<p>The shipped server checks HMAC-signed tokens made with <code>MOLAT_AUTH_SECRET</code>. A token's claims are <code>sub</code> (the actor id), <code>doc</code> (a document id, or <code>*</code> for every document), <code>access</code>, <code>exp</code> (expiry, epoch seconds) and an optional <code>kind</code> (<code>user</code>, <code>agent</code> or <code>system</code>; <code>user</code> when absent). For development, the token script prints one:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-32" data-js-only hidden>Copy</button></div>
+<pre id="code-32"><span class="c"># &lt;actor&gt; &lt;documentId|*&gt; [read|comment|suggest|edit] [ttlSeconds] [user|agent|system]</span>
+MOLAT_AUTH_SECRET=&lt;the server's secret&gt; npm run token -w @molat/server -- ana doc-42 edit 3600</pre>
+</div>
+<ul>
+<li>Access is <code>read</code>, <code>comment</code>, <code>suggest</code> or <code>edit</code>. Only <code>edit</code> may change the document today.</li>
+<li>Open connections are authorized again every minute (<code>MOLAT_REAUTHORIZE_INTERVAL_MS</code>), so a revoked token stops working on connections already open.</li>
+<li>For your own sign-in, embed the server and pass an <code>authorize(token, documentId)</code> function to <code>createCollabServer</code>: a session lookup, OIDC, or an API call. It resolves who is connecting and their access, or <code>null</code> to refuse.</li>
+</ul>
+</section>
+
+<section id="settings" class="prose">
+<h2>Settings</h2>
+<p>The server reads <code>MOLAT_*</code> environment variables. The main ones:</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Variable</th><th scope="col">Default</th><th scope="col">What it sets</th></tr></thead>
+<tbody>
+<tr><td data-label="Variable"><code>MOLAT_DATABASE_URL</code></td><td data-label="Default">required</td><td data-label="What it sets">The Postgres connection string.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_BUCKET</code></td><td data-label="Default">required</td><td data-label="What it sets">The bucket for snapshots, restore points and uploaded images.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_AUTH_SECRET</code></td><td data-label="Default">required</td><td data-label="What it sets">The secret tokens are signed with. At least 32 characters.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_ENDPOINT</code></td><td data-label="Default">AWS</td><td data-label="What it sets">An S3-compatible endpoint, such as MinIO. Path-style addressing is on when it is set (<code>MOLAT_S3_FORCE_PATH_STYLE</code>).</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_REGION</code></td><td data-label="Default"><code>us-east-1</code></td><td data-label="What it sets">The bucket's region.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_S3_ACCESS_KEY_ID, MOLAT_S3_SECRET_ACCESS_KEY</code></td><td data-label="Default">unset</td><td data-label="What it sets">Credentials, set together. Unset, the AWS SDK's own credential chain is used.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_HOST, MOLAT_PORT</code></td><td data-label="Default"><code>0.0.0.0</code>, <code>8080</code></td><td data-label="What it sets">Where the server listens.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_MAX_MESSAGE_BYTES</code></td><td data-label="Default">1 MiB</td><td data-label="What it sets">The largest WebSocket message.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_MAX_DOCUMENT_BYTES</code></td><td data-label="Default">8 MiB</td><td data-label="What it sets">The largest document, encoded. A heavily edited document can use about 45 times its encoded size in memory.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_MCP, MOLAT_ASSETS, MOLAT_UNFURL, MOLAT_IMAGES</code></td><td data-label="Default"><code>on</code></td><td data-label="What it sets"><code>off</code> removes the route.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_ASSETS_MAX_BYTES</code></td><td data-label="Default">10 MiB</td><td data-label="What it sets">The largest uploaded image.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_METRICS_TOKEN</code></td><td data-label="Default">unset</td><td data-label="What it sets">When set (at least 16 characters), <code>/metrics</code> asks for it.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_ADMIN_TOKEN</code></td><td data-label="Default">unset</td><td data-label="What it sets">When set (at least 32 characters), serves the admin and restore routes.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_RESTORE_POINT_INTERVAL_MS</code></td><td data-label="Default">1 hour</td><td data-label="What it sets">How far apart restore points of an edited document are written.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_RESTORE_POINT_DAYS</code></td><td data-label="Default">30</td><td data-label="What it sets">How long restore points are kept.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_TRUSTED_PROXIES</code></td><td data-label="Default">0</td><td data-label="What it sets">How many proxies in front of the server append to <code>X-Forwarded-For</code>.</td></tr>
+<tr><td data-label="Variable"><code>MOLAT_ACCEPT_QUERY_TOKEN</code></td><td data-label="Default"><code>true</code></td><td data-label="What it sets">Accept the deprecated <code>?token=</code> query parameter. Set <code>false</code> to require the subprotocol.</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Rate limits, room and cache sizes have their own variables too. Every one is read, with its default and range, in <a href="https://github.com/ArnabChatterjee20k/molat/blob/main/apps/server/src/config.ts">apps/server/src/config.ts</a>.</p>
+</section>
+
+<section id="embedding" class="prose">
+<h2>Embedding the server</h2>
+<p><code>@molat/server</code> exports <code>createCollabServer</code> and its parts, so you can run the server inside your own Node process with your own store and sign-in:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">server.ts</span><button type="button" class="copy-button" data-copy-target="code-33" data-js-only hidden>Copy</button></div>
+<pre id="code-33">import { createCollabServer } from &quot;@molat/server&quot;;
+
+const server = createCollabServer({
+  store,                                   <span class="c">// where documents are kept</span>
+  authorize: async (token, documentId) =&gt; checkSession(token, documentId),
+  maxMessageBytes: 1024 * 1024,            <span class="c">// largest WebSocket message a client may send</span>
+  flushIntervalMs: 200,                    <span class="c">// how long updates are batched before one write</span>
+  compactAfterUpdates: 500,                <span class="c">// write a snapshot after this many updates</span>
+  mcp: {},                                 <span class="c">// off until you pass it</span>
+});
+await server.listen(8080, &quot;127.0.0.1&quot;);</pre>
+</div>
+<p><code>createPersistentStore</code> and <code>migrate</code> give you the Postgres and S3 store the shipped server uses. The MCP endpoint and image uploads are off until you pass <code>mcp</code> and <code>assets</code>.</p>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+<a href="packages.html"><span class="pager-kind">Previous</span><span class="pager-title">Packages</span></a>
+<a class="pager-next" href="backend-contracts.html"><span class="pager-kind">Next</span><span class="pager-title">Backend contracts</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#run">Run it</a>
+<a href="#routes">What it serves</a>
+<a href="#tokens">Tokens and access</a>
+<a href="#settings">Settings</a>
+<a href="#embedding">Embedding the server</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>

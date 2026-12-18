@@ -902,6 +902,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
         return;
       }
       case "set_block": {
+        // Only a block suggestion changed: it isn't stored yet (#540), and rewriting the type and
+        // attrs as they are here would outrank a peer's concurrent type change.
+        if (op.blockType === undefined && op.attrs === undefined) return;
         const entry = entryOf(op.blockId);
         const current = typeAndAttrsOf(op.blockId);
         const type = op.blockType ?? current.type;

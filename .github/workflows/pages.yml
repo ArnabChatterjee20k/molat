@@ -1,0 +1,53 @@
+# Publishes site/ (the landing page and the docs) to GitHub Pages.
+# The repository's Pages source must be set to "GitHub Actions" (Settings → Pages).
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "apps/writer/**"
+      # Every package the writer imports, directly or through another package.
+      - "packages/**"
+      - "package.json"
+      - "package-lock.json"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      # Molat Writer is served at /molat/writer/. Its build uses relative asset URLs, so any folder works.
+      - run: npm run build -w @molat/writer
+      - name: Assemble the site
+        run: |
+          mkdir _site
+          cp -R site/. _site/
+          mkdir _site/writer
+          cp -R apps/writer/dist/. _site/writer/
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

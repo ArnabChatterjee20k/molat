@@ -173,6 +173,24 @@ describe("reencryptLocalData", () => {
     expect(textOf((await read(databaseName, key)).updates)).toBe("typed");
   });
 
+  it("stops a store that was left open under the old key, so no old-key record lands in the new copy", async () => {
+    const databaseName = newDatabaseName();
+    const [keyA, keyB] = [await generateKey(), await generateKey()];
+    await write(databaseName, keyA, ["one ", "two"], 1);
+    // An editor on withLocalCopy takes no Web Lock, so it is still open when the key changes.
+    const stale = await LocalStore.open("doc", { indexedDB, databaseName, encryptionKey: keyA });
+    await reencryptLocalData("doc", { from: keyA, to: keyB, indexedDB, databaseName, locks: fakeLocks() });
+    const before = await rawRecords(databaseName);
+
+    const [late] = textUpdates([" late"]);
+    await expect(stale.appendRecord(late!, false)).rejects.toMatchObject({ code: "cleared" });
+    await expect(stale.markSaved([1])).rejects.toMatchObject({ code: "cleared" });
+    stale.close();
+
+    expect(await rawRecords(databaseName)).toEqual(before);
+    expect(textOf((await read(databaseName, keyB)).updates)).toBe("one two");
+  });
+
   it("refuses when Web Locks are missing", async () => {
     const databaseName = newDatabaseName();
     await write(databaseName, null, ["x"]);

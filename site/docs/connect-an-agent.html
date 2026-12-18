@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en" data-site-root="../">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Molat docs: Connect an agent over MCP</title>
+<meta name="description" content="molat-server's MCP endpoint: how an agent reads and edits a document while people have it open, with tokens, tools, errors and limits.">
+<meta name="color-scheme" content="dark">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Inter:wght@400;500;600&amp;family=Geist+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+<a class="skip-link" href="#content">Skip to content</a>
+<header class="topbar">
+<nav class="nav" aria-label="Main">
+<a class="brand" href="../index.html"><svg width="22" height="22" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="20" height="22" rx="3" fill="none" stroke="#fcfdff" stroke-width="2"></rect><path d="M8 2v22" stroke="#fcfdff" stroke-width="2"></path></svg><span class="brand-name">molat</span><span class="docs-badge">Docs</span></a>
+<div class="docs-search" data-js-only hidden>
+<label><span class="visually-hidden">Search the docs</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg><input id="docs-search-input" type="search" placeholder="Search the docs" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>
+<ul id="docs-search-results" class="search-results" aria-label="Search results" hidden></ul>
+</div>
+<a class="docs-nav-link" href="quick-start.html">Quick start</a>
+<a class="docs-nav-link" href="agents.html">For agents</a>
+<a class="docs-nav-link menu-link" href="#docs-nav">Menu</a>
+<span class="nav-spacer"></span>
+<a class="nav-github" href="https://github.com/ArnabChatterjee20k/molat">GitHub</a>
+</nav>
+</header>
+<div class="docs-shell">
+<nav class="docs-sidebar" id="docs-nav" aria-label="Docs sections">
+<div class="docs-group">
+<p class="docs-group-title">Get started</p>
+<a href="index.html">Introduction</a>
+<a href="quick-start.html">Quick start</a>
+<a href="run-the-playground.html">Run the playground</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">For agents</p>
+<a href="agents.html">Molat for agents</a>
+<a href="agents.html#prompts">Copy a prompt</a>
+<a href="connect-an-agent.html" aria-current="page">Connect an agent over MCP</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Concepts</p>
+<a href="documents-and-blocks.html">Documents and blocks</a>
+<a href="transactions-and-actors.html">Transactions and actors</a>
+<a href="undo-per-author.html">Undo per author</a>
+<a href="schema.html">Schema</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Guides</p>
+<a href="collaboration.html">Collaboration</a>
+<a href="offline-sync.html">Offline sync</a>
+<a href="bring-your-own-backend.html">Bring your own backend</a>
+<a href="agents-and-markdown.html">Agents and Markdown</a>
+<a href="presentation-mode.html">Presentation mode</a>
+</div>
+<div class="docs-group">
+<p class="docs-group-title">Reference</p>
+<a href="packages.html">Packages</a>
+<a href="molat-server.html">molat-server</a>
+<a href="backend-contracts.html">Backend contracts</a>
+</div>
+</nav>
+<main id="content" class="docs-main">
+<p class="breadcrumb">For agents <span aria-hidden="true">/</span> <span>Connect an agent over MCP</span></p>
+<div class="page-head">
+<h1>Connect an agent over MCP</h1>
+<p class="lede">molat-server serves a small MCP endpoint for each document, so an agent can read it and edit it while people have it open. Edits go through the same room as every editor’s changes: connected editors see them as they happen.</p>
+</div>
+
+<section id="endpoint" class="prose">
+<h2>Endpoint</h2>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">HTTP</span><button type="button" class="copy-button" data-copy-target="code-5" data-js-only hidden>Copy</button></div>
+<pre id="code-5">POST /mcp/&lt;documentId&gt;
+Authorization: Bearer &lt;token&gt;
+Content-Type: application/json</pre>
+</div>
+<ul>
+<li>Streamable HTTP, JSON responses only (no event stream). <code>GET</code> and <code>DELETE</code> answer 405.</li>
+<li><code>MCP-Protocol-Version</code> is optional; when sent it must be <code>2025-06-18</code>, <code>2025-03-26</code> or <code>2024-11-05</code>, or the call fails with 400. <code>initialize</code> answers with the version it speaks.</li>
+<li>JSON-RPC 2.0, one request per call: a batch (a JSON array) is refused. Methods: <code>initialize</code>, <code>ping</code>, <code>tools/list</code>, <code>tools/call</code>. Notifications get 202.</li>
+<li>The server is stateless: there is no session id, and each call is checked on its own.</li>
+<li>Optional headers name the agent in the edits it makes: <code>Molat-Agent-Model</code> (for example <code>claude-sonnet-5-5</code>) and <code>Molat-Run-Id</code>. Each is at most 128 printable ASCII characters.</li>
+</ul>
+</section>
+
+<section id="auth" class="prose">
+<h2>Tokens and access</h2>
+<p>The token goes to the server’s <code>Authorize</code> hook with the document id, like a WebSocket client’s. A missing, invalid, expired or wrong-document token gets HTTP 401 with <code>WWW-Authenticate: Bearer</code>. An edit is made by the actor the hook returns. Its <code>kind</code> is the token’s own (a token with none is a <code>user</code>): a client cannot make itself an agent, so issue agent tokens with <code>kind: "agent"</code>.</p>
+<p>With the shipped server’s development authorizer, the token script makes one. This one lets <code>notes-bot</code> edit <code>doc-42</code> for an hour, as an agent:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-6" data-js-only hidden>Copy</button></div>
+<pre id="code-6">MOLAT_AUTH_SECRET=&lt;the server's secret&gt; \
+  npm run token -w @molat/server -- notes-bot doc-42 edit 3600 agent</pre>
+</div>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Tool</th><th scope="col">Needs access</th></tr></thead>
+<tbody>
+<tr><td data-label="Tool"><code>read_document</code>, <code>search_document</code>, <code>slides_outline</code>, <code>slides_read</code></td><td data-label="Needs access"><code>read</code> (or any higher level)</td></tr>
+<tr><td data-label="Tool"><code>insert_blocks</code>, <code>replace_text</code>, <code>slides_update</code>, <code>patch_document</code>, <code>create_chart</code>, <code>update_chart</code>, each block command</td><td data-label="Needs access"><code>edit</code></td></tr>
+</tbody>
+</table>
+</div>
+<p class="note"><code>tools/list</code> shows only the tools the token may call. Comment and suggestion tools are not part of this endpoint yet.</p>
+</section>
+
+<section id="tools" class="prose">
+<h2>Tools</h2>
+<p>Inputs are JSON Schemas in <code>tools/list</code>; the rules are those of the engine’s agent operations (<code>readDoc</code>, <code>searchDoc</code>, <code>runAgentEdit</code> in <code>@molat/engine</code>).</p>
+<div class="table-wrap">
+<table>
+<thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
+<tbody>
+<tr><td data-label="Tool"><code>read_document</code></td><td data-label="What it does">Blocks by id, or a page of blocks in document order. Every block comes with a <code>hash</code>; the result’s <code>rootHash</code> stands for the top level.</td></tr>
+<tr><td data-label="Tool"><code>search_document</code></td><td data-label="What it does">Finds plain text, with a block id, an offset range and the block’s hash for each hit.</td></tr>
+<tr><td data-label="Tool"><code>insert_blocks</code></td><td data-label="What it does">Inserts blocks <code>after</code> or <code>before</code> a block, or at an <code>index</code> of a parent.</td></tr>
+<tr><td data-label="Tool"><code>replace_text</code></td><td data-label="What it does">Replaces a range of one text block.</td></tr>
+<tr><td data-label="Tool"><code>patch_document</code></td><td data-label="What it does">Applies a list of engine operations in one step.</td></tr>
+<tr><td data-label="Tool"><code>slides_outline</code></td><td data-label="What it does">The document as a deck: each slide’s index, title, block ids and whether it has speaker notes. A heading at <code>headingLevel</code> (default 1) or a horizontal rule starts a slide.</td></tr>
+<tr><td data-label="Tool"><code>slides_read</code></td><td data-label="What it does">One slide’s blocks, with the <code>expectedBlocks</code> an update needs.</td></tr>
+<tr><td data-label="Tool"><code>slides_update</code></td><td data-label="What it does">Replaces one slide’s <code>title</code> text, its <code>body</code> blocks, or both, in one undoable step.</td></tr>
+<tr><td data-label="Tool"><code>create_chart</code></td><td data-label="What it does">Inserts a chart block from <code>csv</code> (at most 262,144 characters) or from <code>tableId</code>, a table whose first row names the columns. Leave out <code>spec</code> to get the best chart for the data.</td></tr>
+<tr><td data-label="Tool"><code>update_chart</code></td><td data-label="What it does">Changes a chart’s data, its spec, or both, in one undoable step.</td></tr>
+<tr><td data-label="Tool"><code>block_&lt;command&gt;</code></td><td data-label="What it does">One tool for each command of each custom block the server was given (<code>mcp.blocks</code>).</td></tr>
+</tbody>
+</table>
+</div>
+<p>Every edit tool takes <code>expectedBlocks</code>, the hashes from <code>read_document</code> or <code>search_document</code> of each block the edit addresses (and <code>$root</code>’s <code>rootHash</code> when it gives a top-level index), and an optional <code>dryRun</code>. A dry run checks the edit and returns the operations it would make, and changes nothing.</p>
+<p>An applied edit returns <code>blocks</code> (as they are now), <code>rootHash</code> and <code>saved</code>. <code>saved: true</code> means the edit is stored. <code>saved: false</code> means it was applied and sent to connected editors, but writing it to storage failed; the server keeps it and retries, so do not repeat the edit.</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">Terminal</span><button type="button" class="copy-button" data-copy-target="code-7" data-js-only hidden>Copy</button></div>
+<pre id="code-7">curl -X POST http://127.0.0.1:8080/mcp/doc-42 \
+  -H &quot;Authorization: Bearer $AGENT_TOKEN&quot; \
+  -H &quot;Content-Type: application/json&quot; \
+  -H &quot;Molat-Agent-Model: claude-sonnet-5-5&quot; \
+  -d '{&quot;jsonrpc&quot;:&quot;2.0&quot;,&quot;id&quot;:2,&quot;method&quot;:&quot;tools/call&quot;,&quot;params&quot;:{&quot;name&quot;:&quot;replace_text&quot;,&quot;arguments&quot;:{&quot;blockId&quot;:&quot;p1&quot;,&quot;text&quot;:&quot;Shipped.&quot;,&quot;expectedBlocks&quot;:{&quot;p1&quot;:&quot;&lt;hash from read_document&gt;&quot;}}}}'</pre>
+</div>
+</section>
+
+<section id="errors" class="prose">
+<h2>Errors</h2>
+<p>A bad call is a tool result with <code>isError: true</code>. Its <code>structuredContent.error</code> is the engine’s error as it is: <code>{ code, message, fix?, details? }</code>. Codes include <code>invalid_request</code>, <code>too_large</code>, <code>too_deep</code>, <code>block_not_found</code>, <code>offset_out_of_range</code>, <code>version_conflict</code>, <code>expected_blocks_missing</code> and <code>forbidden</code> (the token’s access is too low).</p>
+<p>The server adds <code>document_unavailable</code> (the document could not be loaded), <code>document_unreadable</code> (it holds content the server cannot edit), <code>document_too_large</code> (no room left under the size limit), <code>command_failed</code> (a custom block command threw or returned no operations) and <code>internal_error</code>, which is worth a retry or a report to the operator.</p>
+<p>If a block changed since it was read, the call fails with <code>version_conflict</code>; read again and retry. <code>expected_blocks_missing</code> lists the hashes the edit still needs.</p>
+<p>Protocol problems are JSON-RPC errors: <code>-32700</code> (not JSON), <code>-32600</code> (not a request, a batch, too large or too deeply nested), <code>-32601</code> (unknown method), <code>-32602</code> (unknown tool, bad parameters), <code>-32000</code> (unauthorized, rate limited or shutting down).</p>
+</section>
+
+<section id="limits" class="prose">
+<h2>Limits</h2>
+<ul>
+<li>Request bodies: 1 MiB by default (<code>mcp.maxBodyBytes</code>), answered with HTTP 413. JSON nested deeper than the engine allows is refused before it is parsed.</li>
+<li>Calls per actor: 20 a second sustained, 100 at once (<code>mcp.rate</code>); past it, HTTP 429 with <code>Retry-After</code>.</li>
+<li>An edit that would take the document past <code>maxDocumentBytes</code> fails with <code>document_too_large</code>.</li>
+</ul>
+</section>
+
+<section id="on-off" class="prose">
+<h2>Turning it on or off</h2>
+<p>The shipped molat-server serves the endpoint unless it is started with <code>MOLAT_MCP=off</code>. When you embed the server yourself, it is off until you pass <code>mcp</code>:</p>
+<div class="code-panel">
+<div class="code-head"><span class="code-label">server.ts</span><button type="button" class="copy-button" data-copy-target="code-8" data-js-only hidden>Copy</button></div>
+<pre id="code-8">createCollabServer({ /* ... */, mcp: { blocks: [pollBlock] } }); <span class="c">// `mcp: {}` for the built-in tools only</span></pre>
+</div>
+</section>
+
+<nav class="pager" aria-label="Previous and next">
+<a href="agents.html"><span class="pager-kind">Previous</span><span class="pager-title">Molat for agents</span></a>
+<a class="pager-next" href="documents-and-blocks.html"><span class="pager-kind">Next</span><span class="pager-title">Documents and blocks</span></a>
+</nav>
+</main>
+<aside class="docs-rail" aria-label="On this page">
+<nav>
+<p class="rail-title">On this page</p>
+<a href="#endpoint">Endpoint</a>
+<a href="#auth">Tokens and access</a>
+<a href="#tools">Tools</a>
+<a href="#errors">Errors</a>
+<a href="#limits">Limits</a>
+<a href="#on-off">Turning it on or off</a>
+</nav>
+</aside>
+</div>
+<script src="../assets/search-index.js" defer></script>
+<script src="../assets/site.js" defer></script>
+</body>
+</html>
