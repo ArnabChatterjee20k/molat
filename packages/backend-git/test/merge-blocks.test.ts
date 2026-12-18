@@ -141,6 +141,124 @@ describe("blocks both sides touched", () => {
   });
 });
 
+describe("inside lists and tables", () => {
+  const item = (id: string, text: string): Block => ({ id, type: "list_item", children: [para(`${id}-p`, text)] });
+  const list = (...items: Block[]): Block => ({ id: "l", type: "bullet_list", children: items });
+  const cell = (id: string, text: string): Block => ({ id, type: "table_cell", children: [para(`${id}-p`, text)] });
+  const row = (id: string, ...cells: Block[]): Block => ({ id, type: "table_row", children: cells });
+  const column = (id: string): Block => ({ id, type: "table_column" });
+  const table = (...children: Block[]): Block => ({ id: "t", type: "table", children });
+  /** Every paragraph's text, in document order. */
+  const allTexts = (merged: Doc): string[] => {
+    const found: string[] = [];
+    const walk = (blocks: readonly Block[]): void => {
+      for (const block of blocks) {
+        if (block.type === "paragraph") found.push((block.content?.[0] as { text: string }).text);
+        walk(block.children ?? []);
+      }
+    };
+    walk(merged.blocks);
+    return found;
+  };
+  const listBase = doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two"), item("i3", "three")));
+  const grid = (cellTexts: readonly string[], ...extraRows: Block[]): Doc =>
+    doc(table(column("c1"), column("c2"), row("r1", cell("r1c1", cellTexts[0]!), cell("r1c2", cellTexts[1]!)), row("r2", cell("r2c1", cellTexts[2]!), cell("r2c2", cellTexts[3]!)), ...extraRows));
+  const gridBase = grid(["a1", "b1", "a2", "b2"]);
+
+  test("a different item changed on each side merges cleanly", () => {
+    const ours = doc(para("a", "alpha"), list(item("i1", "one ours"), item("i2", "two"), item("i3", "three")));
+    const theirs = doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two"), item("i3", "three theirs")));
+    const result = merge(listBase, ours, theirs);
+    expect(result.conflicts).toEqual([]);
+    expect(allTexts(result.doc)).toEqual(["alpha", "one ours", "two", "three theirs"]);
+    expect(merge(listBase, theirs, ours).doc).toEqual(result.doc);
+  });
+
+  test("an item changed on one side and items added, deleted or moved on the other merge cleanly", () => {
+    const edited = doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two edited"), item("i3", "three")));
+    const restructured = doc(para("a", "alpha"), list(item("i3", "three"), item("i2", "two"), item("i4", "four")));
+    for (const [ours, theirs] of [[edited, restructured], [restructured, edited]] as const) {
+      const result = merge(listBase, ours, theirs);
+      expect(result.conflicts).toEqual([]);
+      expect(allTexts(result.doc)).toEqual(["alpha", "three", "two edited", "four"]);
+    }
+  });
+
+  test("the list's own attrs from one side and an item from the other both stay", () => {
+    const ordered = (items: Block[], start: number): Doc => doc({ id: "l", type: "ordered_list", attrs: { start }, children: items });
+    const start = ordered([item("i1", "one"), item("i2", "two")], 1);
+    const result = merge(start, ordered([item("i1", "one"), item("i2", "two")], 5), ordered([item("i1", "one theirs"), item("i2", "two")], 1));
+    expect(result.conflicts).toEqual([]);
+    expect(result.doc.blocks[0]!.attrs).toEqual({ start: 5 });
+    expect(allTexts(result.doc)).toEqual(["one theirs", "two"]);
+  });
+
+  test("a different item of a nested list changed on each side merges cleanly", () => {
+    const nested = (a: string, b: string): Doc => doc(list({ id: "i1", type: "list_item", children: [para("i1-p", "outer"), { id: "n", type: "bullet_list", children: [item("n1", a), item("n2", b)] }] }));
+    const result = merge(nested("x", "y"), nested("x ours", "y"), nested("x", "y theirs"));
+    expect(result.conflicts).toEqual([]);
+    expect(allTexts(result.doc)).toEqual(["outer", "x ours", "y theirs"]);
+  });
+
+  test("the same item changed differently on both sides is a block conflict of the list, and no text is lost", () => {
+    const ours = doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two ours"), item("i3", "three")));
+    const theirs = doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two theirs"), item("i3", "three")));
+    const result = merge(listBase, ours, theirs);
+    expect(result.conflicts).toEqual([{ blockId: "l", kind: "edited-on-both-sides", ourCopyId: result.doc.blocks[2]!.id }]);
+    expect(allTexts(result.doc)).toEqual(["alpha", "one", "two theirs", "three", "one", "two ours", "three"]);
+  });
+
+  test("an item deleted on one side and changed on the other is a conflict, and the change is kept", () => {
+    const withoutTwo = doc(para("a", "alpha"), list(item("i1", "one"), item("i3", "three")));
+    const twoChanged = doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two changed"), item("i3", "three")));
+    for (const [ours, theirs] of [[withoutTwo, twoChanged], [twoChanged, withoutTwo]] as const) {
+      const result = merge(listBase, ours, theirs);
+      expect(result.conflicts.map((conflict) => conflict.blockId)).toEqual(["l"]);
+      expect(allTexts(result.doc)).toContain("two changed");
+    }
+  });
+
+  test("items added to the same list on both sides are a conflict, with both additions kept", () => {
+    const result = merge(listBase, doc(para("a", "alpha"), list(item("i1", "one"), item("i2", "two"), item("i3", "three"), item("x", "ours new"))), doc(para("a", "alpha"), list(item("y", "theirs new"), item("i1", "one"), item("i2", "two"), item("i3", "three"))));
+    expect(result.conflicts.map((conflict) => conflict.blockId)).toEqual(["l"]);
+    expect(allTexts(result.doc)).toEqual(expect.arrayContaining(["ours new", "theirs new"]));
+  });
+
+  test("the list's own attrs changed differently on both sides are a conflict", () => {
+    const ordered = (start: number, text: string): Doc => doc({ id: "l", type: "ordered_list", attrs: { start }, children: [item("i1", text)] });
+    expect(merge(ordered(1, "one"), ordered(2, "one ours"), ordered(3, "one")).conflicts.map((conflict) => conflict.blockId)).toEqual(["l"]);
+  });
+
+  test("a different cell changed on each side merges cleanly; the same cell is a conflict", () => {
+    const clean = merge(gridBase, grid(["a1 ours", "b1", "a2", "b2"]), grid(["a1", "b1", "a2", "b2 theirs"]));
+    expect(clean.conflicts).toEqual([]);
+    expect(allTexts(clean.doc)).toEqual(["a1 ours", "b1", "a2", "b2 theirs"]);
+    const sameCell = merge(gridBase, grid(["a1", "b1 ours", "a2", "b2"]), grid(["a1", "b1 theirs", "a2", "b2"]));
+    expect(sameCell.conflicts.map((conflict) => conflict.blockId)).toEqual(["t"]);
+    expect(allTexts(sameCell.doc)).toEqual(expect.arrayContaining(["b1 ours", "b1 theirs"]));
+  });
+
+  test("a row added on one side and a cell changed on the other merge cleanly", () => {
+    const result = merge(gridBase, grid(["a1", "b1", "a2", "b2"], row("r3", cell("r3c1", "a3"), cell("r3c2", "b3"))), grid(["a1", "b1", "a2 theirs", "b2"]));
+    expect(result.conflicts).toEqual([]);
+    expect(allTexts(result.doc)).toEqual(["a1", "b1", "a2 theirs", "b2", "a3", "b3"]);
+  });
+
+  test("a column added on one side and a row added on the other are a conflict, so the grid can't come out ragged", () => {
+    const withColumn = doc(table(column("c1"), column("c2"), column("c3"), row("r1", cell("r1c1", "a1"), cell("r1c2", "b1"), cell("r1c3", "c1")), row("r2", cell("r2c1", "a2"), cell("r2c2", "b2"), cell("r2c3", "c2"))));
+    const withRow = grid(["a1", "b1", "a2", "b2"], row("r3", cell("r3c1", "a3"), cell("r3c2", "b3")));
+    const result = merge(gridBase, withColumn, withRow);
+    expect(result.conflicts.map((conflict) => conflict.blockId)).toEqual(["t"]);
+    expect(allTexts(result.doc)).toEqual(expect.arrayContaining(["c1", "c2", "a3", "b3"]));
+  });
+
+  test("a block moved out of a list on one side and changed in it on the other can't be merged", () => {
+    const moved = doc(para("a", "alpha"), list(item("i1", "one"), item("i3", "three")), item("i2", "two"));
+    const changed = doc(para("a", "alpha"), list(item("i1", "one ours"), item("i2", "two theirs"), item("i3", "three")));
+    expect(mergeByBlock(listBase, moved, changed)).toBeNull();
+  });
+});
+
 describe("documents that can't be merged", () => {
   test("a repeated id in any of the three", () => {
     const repeated = doc(para("a", "one"), para("a", "two"));
@@ -191,6 +309,22 @@ describe("hostile documents", () => {
   test("more blocks than a merge takes", () => {
     const huge = doc(...Array.from({ length: 100_001 }, (_, index) => para(`b${index}`, "x")));
     within(() => expect(mergeByBlock(huge, huge, huge)).toBeNull());
+  });
+
+  test("a long list with a different item changed on each side", () => {
+    const count = 20_000;
+    const make = (changed: (index: number) => boolean, text: string): Doc =>
+      doc({ id: "l", type: "bullet_list", children: Array.from({ length: count }, (_, index) => ({ id: `i${index}`, type: "list_item", children: [para(`p${index}`, changed(index) ? text : "same")] })) });
+    within(() => expect(merge(make(() => false, ""), make((index) => index % 2 === 0, "ours"), make((index) => index % 2 === 1, "theirs")).conflicts).toEqual([]));
+  });
+
+  test("nesting at the depth limit, changed at the bottom on both sides", () => {
+    const chain = (leaves: readonly string[]): Doc => {
+      let block: Block = { id: "bottom", type: "blockquote", children: leaves.map((text, index) => para(`leaf${index}`, text)) };
+      for (let level = 0; level < 98; level++) block = { id: `n${level}`, type: "blockquote", children: [block, para(`side${level}`, "x".repeat(200))] };
+      return doc(block);
+    };
+    within(() => expect(merge(chain(["a", "b"]), chain(["a ours", "b"]), chain(["a", "b theirs"])).conflicts).toEqual([]));
   });
 
   test("nesting past the depth limit", () => {

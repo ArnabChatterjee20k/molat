@@ -51,6 +51,7 @@ version = result.version;
 ```
 
 - A block only one side changed takes that side; blocks added or deleted on one side are added or deleted.
+- Lists, tables and quotes are merged inside: a different item or cell changed on each side merges cleanly, and one side can add, delete or move items, rows or columns while the other edits. The same item or cell changed on both sides, or items added, deleted or moved in the same list on both sides, is a conflict of the whole list or table.
 - A block both sides changed (or one changed and the other deleted) is a `conflict` and nothing is written. With `blockConflicts: "keep-both"` the save goes through: their block stays and yours follows it as a copy with a new id, and `result.merge.conflicts` lists each one.
 - The save writes a different document than the one it was given, so the caller must replace its document with `result.merge.doc`. A caller that keeps its own document would revert the outside changes with its next save. That is why merging is off by default.
 - The merge needs the text the editor loaded. The store keeps its last 32 loaded or saved files, and otherwise looks for that version in the file's latest commits. If it can't be found, or the file had no block ids, the save is a `conflict`.
