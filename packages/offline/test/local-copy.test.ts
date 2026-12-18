@@ -3,7 +3,7 @@ import { BackendError, defaultMaxUpdateBytes, type ChannelLimits, type ChannelSt
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { LocalStoreError } from "../src/local-store.ts";
+import { LocalStore, LocalStoreError } from "../src/local-store.ts";
 import { withLocalCopy, type LocalCopyChannel, type LocalCopyOptions } from "../src/local-copy.ts";
 
 let databaseCount = 0;
@@ -183,6 +183,19 @@ describe("withLocalCopy: sending under the limit", () => {
     expect(copy.copyStatus.unsentCount).toBe(2);
   });
 
+  it("sends the small offline edits before an oversized one, then stops at it", async () => {
+    const channel = new FakeChannel(1000);
+    const copy = await open(channel);
+    const [first, second, big] = editsOf(["one", "two", "z".repeat(1500)]);
+    for (const update of [first!, second!]) await expect(copy.send(update)).rejects.toMatchObject({ kind: "offline" });
+
+    channel.setState("online");
+    await expect(copy.send(big!)).rejects.toMatchObject({ kind: "too-large" });
+    expect(textOf(channel.sent)).toBe("onetwo");
+    expect(channel.sent.some((update) => update.byteLength > 1000)).toBe(false);
+    expect(copy.copyStatus).toMatchObject({ isSendingStopped: true, oversizedCount: 1, unsentCount: 1 });
+  });
+
   it("sends nothing over the limit when the backend answers too-large, and keeps the copy", async () => {
     const channel = new FakeChannel();
     channel.setState("online");
@@ -356,6 +369,80 @@ describe("withLocalCopy: restore recovery", () => {
 
     const exported = await copy.exportLocalCopy();
     expect(textOf([exported.update])).toBe("a" + "b".repeat(1500) + "c");
+  });
+});
+
+describe("withLocalCopy: restore recovery in the send queue", () => {
+  it("does not resend an update that a send in progress delivers while recovery waits", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    class HeldChannel extends FakeChannel {
+      override async send(update: Uint8Array): Promise<void> {
+        await gate;
+        await super.send(update);
+      }
+    }
+    const channel = new HeldChannel();
+    channel.setState("online");
+    const copy = await open(channel);
+    const [edit] = editsOf(["held"]);
+
+    const sending = copy.send(edit!);
+    await waitFor(() => copy.copyStatus.unsentCount === 1, "the edit to be stored");
+    const recovering = copy.recoverFromRestore();
+    release();
+    await sending;
+    const recovery = await recovering;
+
+    expect(recovery.isRestored).toBe(true);
+    expect(channel.sent).toHaveLength(1);
+    expect(copy.copyStatus.unsentCount).toBe(0);
+  });
+});
+
+describe("withLocalCopy: compacting saved updates", () => {
+  it("merges saved updates into fewer records, and keeps the whole document and the unsent update", async () => {
+    const name = newDatabaseName();
+    const channel = new FakeChannel();
+    channel.setState("online");
+    const copy = await open(channel, { databaseName: name });
+    copy.subscribe(() => undefined);
+
+    const texts = Array.from({ length: 70 }, (_, i) => `l${i};`);
+    const edits = editsOf([...texts, "unsent"]);
+    for (const update of edits.slice(0, 70)) await copy.send(update);
+
+    const remote = new Y.Doc();
+    const remoteUpdates: Uint8Array[] = [];
+    remote.on("update", (update: Uint8Array) => remoteUpdates.push(update));
+    for (let i = 0; i < 5; i++) remote.getText("u").insert(remote.getText("u").length, `r${i};`);
+    channel.emit(remoteUpdates);
+
+    channel.setState("offline");
+    await expect(copy.send(edits[70]!)).rejects.toMatchObject({ kind: "offline" });
+
+    const peek = await LocalStore.open("doc", { indexedDB, databaseName: name, encryptionKey: null });
+    try {
+      await waitFor(async () => (await peek.recordCount()) <= 15, "the saved updates to be merged");
+      expect(await peek.recordCount()).toBeLessThan(70);
+    } finally {
+      peek.close();
+    }
+
+    const exported = new Y.Doc();
+    Y.applyUpdate(exported, (await copy.exportLocalCopy()).update);
+    expect(exported.getText("t").toString()).toBe(texts.join("") + "unsent");
+    expect(exported.getText("u").toString()).toBe("r0;r1;r2;r3;r4;");
+
+    copy.close();
+    const later = new FakeChannel();
+    const reopened = await open(later, { databaseName: name });
+    expect(reopened.copyStatus.unsentCount).toBe(1);
+    later.setState("online");
+    await waitFor(() => reopened.copyStatus.unsentCount === 0, "the unsent update to be sent");
+    expect(textOf(later.sent)).toBe("unsent");
   });
 });
 

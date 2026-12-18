@@ -1612,6 +1612,23 @@ describe("saved counts", () => {
     expect(server.acceptedConnections).toBe(1);
   });
 
+  it("destroy() does not wait for the reply timeout when the count has arrived before the confirm delay ends", async () => {
+    const setup = newSetup();
+    const server = await serve({ savedCounts: true });
+    const timing = { ...fastTiming, confirmDelayMs: 1_000, replyTimeoutMs: 4_000 };
+    const provider = open({ ...setup, url: server.url, timing });
+    await waitFor(() => provider.status === "synced", "synced");
+    type(provider, "quick close");
+    await waitFor(() => serverText(server, setup.documentId) === "quick close", "the server applied the edit");
+    // The server's count is in; the confirm delay (1 s) has not ended.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(provider.pendingChanges).toBe(1);
+
+    const started = Date.now();
+    await closeProvider(provider);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
   it("doesn't let a count the client never earned start counting mode", async () => {
     const setup = newSetup();
     const server = await serve();

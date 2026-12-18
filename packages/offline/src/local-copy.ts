@@ -261,6 +261,18 @@ class LocalCopy implements LocalCopyChannel {
   }
 
   async recoverFromRestore(): Promise<RestoreRecovery> {
+    if (this.isClosed) throw new BackendError("offline", "the channel is closed");
+    // In the send queue: a retry or another send never overlaps it, and it reads the backend and the copy once the
+    // sends before it are done, so it never resends what they just sent.
+    const run = this.flushQueue.then(() => this.sendRecovered());
+    this.flushQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async sendRecovered(): Promise<RestoreRecovery> {
     const loaded = await this.loadSince(null);
     if (this.isDiscarded) throw new BackendError("unavailable", "the local copy was discarded: reload the document");
     await this.storeQueue;
@@ -281,11 +293,10 @@ class LocalCopy implements LocalCopyChannel {
       this.emitAll();
       return { ...result, isRestored: false };
     }
-    await this.flushQueue;
     for (const batch of batched.batches) await this.sendToChannel(batch);
-    const unsentKeys = records.filter((record) => !record.isSaved).map((record) => record.key);
-    this.unsent = this.unsent.filter((update) => !unsentKeys.includes(update.key));
-    await this.store.markSaved(unsentKeys).catch((error) => this.noteStorageError(error));
+    const sentKeys = new Set(records.filter((record) => !record.isSaved).map((record) => record.key));
+    this.unsent = this.unsent.filter((update) => !sentKeys.has(update.key));
+    await this.store.markSaved([...sentKeys]).catch((error) => this.noteStorageError(error));
     this.isExportAdvised = false;
     this.emitCopy();
     return { ...result, isRestored: true };
@@ -351,22 +362,27 @@ class LocalCopy implements LocalCopyChannel {
     return run;
   }
 
-  /** Sends every unsent update, in order, in groups whose merged batches are at most the limit. */
+  /**
+   * Sends every unsent update, in order, in groups whose merged batches are at most the limit. The first update over
+   * the limit is the stop point: everything before it is sent, then sending stops there.
+   */
   private async sendUnsent(): Promise<void> {
     for (;;) {
       if (this.isClosed) throw new BackendError("offline", "the channel is closed");
       if (this.isDiscarded) throw new BackendError("unavailable", "the local copy was discarded: reload the document");
-      if (this.isSendingStopped) throw this.stoppedError();
-      const first = this.unsent[0];
-      if (!first) return;
       const limit = this.limit();
-      if (first.bytes.byteLength > limit) {
+      const stopIndex = this.unsent.findIndex((update) => update.bytes.byteLength > limit);
+      if (stopIndex === 0) {
         await this.stopSending();
         throw this.stoppedError();
       }
+      // Stopped with no update over the limit here: the backend refused one, or another tab stopped.
+      if (this.isSendingStopped && stopIndex === -1) throw this.stoppedError();
+      const sendable = stopIndex === -1 ? this.unsent.length : stopIndex;
+      if (sendable === 0) return;
       let end = 0;
       let bytes = 0;
-      while (end < this.unsent.length && bytes + this.unsent[end]!.bytes.byteLength <= limit) {
+      while (end < sendable && bytes + this.unsent[end]!.bytes.byteLength <= limit) {
         bytes += this.unsent[end]!.bytes.byteLength;
         end += 1;
       }
@@ -376,11 +392,9 @@ class LocalCopy implements LocalCopyChannel {
         limit,
       );
       if (unreadable) throw new BackendError("invalid", "an update in the local copy could not be read", { cause: unreadable });
-      for (const batch of batches) {
-        if (this.isSendingStopped) throw this.stoppedError();
-        await this.sendToChannel(batch);
-      }
-      this.unsent.splice(0, end);
+      for (const batch of batches) await this.sendToChannel(batch);
+      const sentKeys = new Set(group.map((update) => update.key));
+      this.unsent = this.unsent.filter((update) => !sentKeys.has(update.key));
       this.emitCopy();
       this.keepSaved(group.map((update) => update.key));
     }
