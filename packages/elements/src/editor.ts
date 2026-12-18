@@ -1,5 +1,6 @@
 import { createEditor, createSchema, findUnknownContent, type Doc, type Editor, type EditorChange, type EditorController, type Schema, type SchemaSpec } from "@molat/engine";
 import { mountView, type EditorView, type ViewOptions } from "@molat/view";
+import { type ChartSourceFollower, followChartSources } from "./chart-sources.ts";
 import type { ImageUploader } from "./image-upload.ts";
 import { readPastedHtml } from "./paste-html.ts";
 import { adoptEarlyProperties, define } from "./editor-element.ts";
@@ -139,6 +140,8 @@ export class MolatEditor extends ElementBase {
   /** The document the view was mounted in: its listeners and styles live there. */
   #mountedIn: Document | null = null;
   #unsubscribe: (() => void) | null = null;
+  /** Gives charts the tables they follow. */
+  #chartSources: ChartSourceFollower | null = null;
   /** Where formatting toggles are announced to screen readers, beside the text box. */
   #announcements: HTMLElement | null = null;
   #announce: ((change: EditorChange) => void) | null = null;
@@ -479,6 +482,7 @@ export class MolatEditor extends ElementBase {
     listenForSuggestionShortcuts(surface, controller);
     listenForMenuShortcut(this, surface, controller);
     this.#unsubscribe = controller.subscribe((change) => this.#onChange(change));
+    this.#chartSources = followChartSources(surface, controller);
     this.#scheduleNotice(NOTICE_FILL_DELAY);
   }
 
@@ -514,6 +518,8 @@ export class MolatEditor extends ElementBase {
     if (!this.#view) return null;
     this.#unsubscribe?.();
     this.#unsubscribe = null;
+    this.#chartSources?.stop();
+    this.#chartSources = null;
     if (this.#controller) stopShowing(this.#controller, this.#view);
     this.#announce = null;
     this.#announcements?.remove();
@@ -535,6 +541,7 @@ export class MolatEditor extends ElementBase {
     this.#announce?.(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
+      this.#chartSources?.update();
       // Checked once the document settles, not on every keystroke: it reads the whole document.
       this.#scheduleNotice(this.docChangeDelay);
       clearTimeout(this.#docChangeTimer);

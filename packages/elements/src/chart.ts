@@ -1,4 +1,4 @@
-import { type ChartHover, ChartError, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type ThemeName } from "@molat/charts";
+import { type ChartHover, ChartError, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
 import type { Attrs } from "@molat/engine";
 import { define, setMarkup } from "./editor-element.ts";
 
@@ -30,6 +30,8 @@ const STYLE = `
 .edit:focus-visible { outline: 2px solid var(--molat-chart-focus, Highlight); outline-offset: 1px; }
 :host([theme="dark"]) { color-scheme: dark; }
 :host([theme="light"]) { color-scheme: light; }
+.source-note { margin: 0 0 6px; padding: 6px 10px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 6px; font-size: 13px; }
+.source-note[hidden] { display: none; }
 .message { margin: 0; padding: 12px 14px; border: 1px solid var(--molat-chart-border, rgb(128 128 128 / 0.35)); border-radius: 8px; font-size: 14px; }
 details { margin-top: 8px; font-size: 14px; }
 summary { cursor: pointer; width: fit-content; padding: 4px 0; }
@@ -84,6 +86,7 @@ export class MolatChart extends ElementBase {
   static observedAttributes = ["theme", "data-block-id"];
   readonly #stage: HTMLElement;
   readonly #chart: HTMLElement;
+  readonly #sourceNote: HTMLElement;
   readonly #crosshair: HTMLElement;
   readonly #dots: HTMLElement;
   readonly #ring: HTMLElement;
@@ -92,6 +95,11 @@ export class MolatChart extends ElementBase {
   readonly #id = `molat-chart-${chartCount++}`;
   #attrs: Attrs = {};
   #drawn = "";
+  /** What reading the chart's source table gave, set by the editor that shows the chart; null for a chart with no source. */
+  #sourceState: ChartSourceState | null = null;
+  #sourceVersion = 0;
+  /** The last table the source drew, for when it can't be read any more. */
+  #lastSourceTable: Table | null = null;
   #scheme: MediaQueryList | null = null;
   readonly #schemeChanged = () => this.#draw();
   #hover: ChartHover | null = null;
@@ -126,7 +134,10 @@ export class MolatChart extends ElementBase {
     edit.className = "edit";
     edit.textContent = "Edit chart";
     edit.addEventListener("click", () => this.#askToEdit());
-    this.#stage.append(this.#chart, overlay, edit);
+    this.#sourceNote = document.createElement("p");
+    this.#sourceNote.className = "source-note";
+    this.#sourceNote.hidden = true;
+    this.#stage.append(this.#sourceNote, this.#chart, overlay, edit);
     const details = document.createElement("details");
     const summary = document.createElement("summary");
     summary.textContent = "Show data";
@@ -151,6 +162,23 @@ export class MolatChart extends ElementBase {
 
   set attrs(attrs: Attrs) {
     this.#attrs = attrs;
+    this.#draw();
+  }
+
+  /**
+   * What reading the chart's source table gave (see `readChartSource`). While it is "ok" the chart
+   * draws that table; otherwise it keeps the last data it drew, with a note saying why. The editor
+   * sets this when the block has a `source` attr and sets null when it has none.
+   */
+  get sourceState(): ChartSourceState | null {
+    return this.#sourceState;
+  }
+
+  set sourceState(state: ChartSourceState | null) {
+    if (state === this.#sourceState) return;
+    this.#sourceState = state;
+    this.#sourceVersion++;
+    if (state === null) this.#lastSourceTable = null;
     this.#draw();
   }
 
@@ -192,16 +220,37 @@ export class MolatChart extends ElementBase {
     const { spec, csv } = this.#attrs;
     const theme = this.#theme();
     // Drawing again for the same data is skipped, so an update that changed nothing keeps the disclosure and focus.
-    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}`;
+    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}\n${this.#sourceVersion}`;
     if (key === this.#drawn) return;
     this.#drawn = key;
     this.#hideTooltip();
     this.#active = -1;
+    let sourceNote = "";
     try {
-      if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
-      if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
-      const table = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH } });
-      const rendered = renderChart(table, spec, { theme, id: this.#id });
+      const source = this.#sourceState;
+      let rendered: ReturnType<typeof renderChart> | undefined;
+      if (source?.status === "ok") {
+        try {
+          rendered = renderChart(source.table, spec, { theme, id: this.#id });
+          this.#lastSourceTable = source.table;
+        } catch (error) {
+          if (!(error instanceof ChartError)) throw error;
+          sourceNote = `The source table does not fit this chart (${error.message}). Showing the last data.`;
+        }
+      } else if (source?.status === "missing") {
+        sourceNote = "The source table is missing. Showing the last data.";
+      } else if (source?.status === "invalid") {
+        sourceNote = `The source table can't be used: ${source.message} Showing the last data.`;
+      }
+      if (!rendered) {
+        let table = source ? this.#lastSourceTable : null;
+        if (!table) {
+          if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
+          if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
+          table = readCsv(csv, { limits: { maxLength: MAX_INLINE_CSV_LENGTH }, ...(source ? { header: true } : {}) });
+        }
+        rendered = renderChart(table, spec, { theme, id: this.#id });
+      }
       setMarkup(this.#chart, rendered.svg);
       setMarkup(this.#data, rendered.table);
       this.#data.parentElement!.hidden = false;
@@ -218,6 +267,8 @@ export class MolatChart extends ElementBase {
       this.#data.parentElement!.hidden = true;
       this.#hover = null;
     }
+    this.#sourceNote.textContent = sourceNote;
+    this.#sourceNote.hidden = sourceNote === "";
     // One tab stop for the marks; a press on it still selects the block.
     if (this.#hover) {
       this.#stage.tabIndex = 0;
