@@ -48,7 +48,12 @@ import { ReviewIndex, cellsOf, effectiveDelta, readContent, readRecord, recordsF
 export interface BindingOptions {
   /** Called once per Y.Doc transaction this binding did not make, with the same change as Molat operations. */
   readonly onRemoteTransaction: (transaction: Transaction, origin: unknown) => void;
-  /** Mark types with `allowsOverlap` are stored so that several of them can cover the same text. */
+  /**
+   * The editor's schema. Mark types with `allowsOverlap` are stored so that several of them can
+   * cover the same text. It also decides which containers are hidden when left with no stored child
+   * (types it knows as containers; see LAYOUT.md): with none, the engine's default schema decides
+   * that, though elsewhere no schema means every type is allowed anywhere.
+   */
   readonly schema?: SchemaSpec;
   /** Actor given to remote transactions. Yjs updates do not say who made them. */
   readonly remoteActor?: Actor;
@@ -288,6 +293,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // An update that arrives before one it depends on can delete a key's old value while its new
     // value waits, so a key can be missing for a while. Keep the last value seen until it lands.
     const known = positions.get(id);
+    // A block first seen without its parent (always stored, null at the top) is not placed until it lands.
+    if (known === undefined && !entry.has(field.parent)) return setStored(id, undefined);
     const parent = entry.has(field.parent) || known === undefined ? readParent(entry) : known.parent;
     const order = entry.has(field.order) || known === undefined ? readOrder(entry) : known.order;
     setStored(id, { parent, order });

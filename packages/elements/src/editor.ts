@@ -541,7 +541,7 @@ export class MolatEditor extends ElementBase {
     this.#announce?.(change);
     // Armed before molat-change, so a listener that swaps the controller still gets this document reported.
     if (change.docChanged) {
-      this.#chartSources?.update();
+      this.#chartSources?.update(change);
       // Checked once the document settles, not on every keystroke: it reads the whole document.
       this.#scheduleNotice(this.docChangeDelay);
       clearTimeout(this.#docChangeTimer);

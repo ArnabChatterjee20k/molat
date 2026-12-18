@@ -72,21 +72,25 @@ export function chartSourceAttr(source: ChartSource): JsonValue {
   return source.columns ? { tableId: source.tableId, columns: source.columns.slice() } : { tableId: source.tableId };
 }
 
+/** The chosen columns of a table read from a table block (all of them when `columns` is left out), or why it cannot be drawn from. */
+export function selectChartSourceColumns(whole: Table, columns?: readonly string[]): ChartSourceState {
+  if (!columns) return { status: "ok", table: whole };
+  const chosen: Column[] = [];
+  for (const name of columns) {
+    const column = whole.columns.find((candidate) => candidate.name === name);
+    if (!column) return { status: "invalid", message: `The table has no column "${name.slice(0, 60)}".` };
+    chosen.push(column);
+  }
+  return { status: "ok", table: { ...whole, columns: chosen } };
+}
+
 /** The table a source draws from, read from the table block itself: its first row names the columns. */
 export function readChartSourceTable(table: Block, columns?: readonly string[]): ChartSourceState {
   try {
     const cells = readTableBlockCells(table);
     if (!cells.ok) return { status: "invalid", message: cells.error.message };
     if (!cells.value.isWellFormed) return { status: "invalid", message: "The table has overlapping or missing cells." };
-    const whole = tableFromCells(cells.value.rows, { header: true });
-    if (!columns) return { status: "ok", table: whole };
-    const chosen: Column[] = [];
-    for (const name of columns) {
-      const column = whole.columns.find((candidate) => candidate.name === name);
-      if (!column) return { status: "invalid", message: `The table has no column "${name.slice(0, 60)}".` };
-      chosen.push(column);
-    }
-    return { status: "ok", table: { ...whole, columns: chosen } };
+    return selectChartSourceColumns(tableFromCells(cells.value.rows, { header: true }), columns);
   } catch (error) {
     if (error instanceof ChartError) return { status: "invalid", message: error.message };
     throw error;
