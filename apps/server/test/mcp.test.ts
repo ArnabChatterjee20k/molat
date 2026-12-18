@@ -425,7 +425,7 @@ describe("MCP tools", () => {
 });
 
 const monthly = "Month,Revenue\r\n2024-01,100\r\n2024-02,120\r\n2024-03,90";
-const monthlyNormal = writeCsv(readCsv(monthly));
+const monthlyNormal = writeCsv(readCsv(monthly), { newline: "\n" });
 const cell = (id: string, text: string, type = "table_cell") => ({ id, type, children: [paragraph(`${id}p`, text)] });
 const salesTable = {
   id: "t1",
@@ -537,7 +537,7 @@ describe("MCP chart tools", () => {
     const fromTable = await tool(base, "d1", "create_chart", { at: { after: "t1" }, tableId: "t1", expectedBlocks: { t1: hashes.t1 } });
     expect(fromTable.isError).toBe(false);
     await waitFor(() => chartsOf(editor).length === 1);
-    expect(chartsOf(editor)[0]!.attrs!.csv).toBe(writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25")));
+    expect(chartsOf(editor)[0]!.attrs!.csv).toBe(writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25"), { newline: "\n" }));
     expect(chartsOf(editor)[0]!.attrs!.spec).toMatchObject({ version: 1, x: "Region" });
 
     const noHash = await tool(base, "d1", "create_chart", { at: { after: "p1" }, tableId: "t1", expectedBlocks: { p1: hashes.p1 } });
@@ -568,7 +568,7 @@ describe("MCP chart tools", () => {
     const made = await tool(base, "d1", "create_chart", { at: { after: "t1" }, source: { tableId: "t1", columns: ["Region", "Sales"] }, expectedBlocks: { t1: hashes.t1 } });
     expect(made.isError).toBe(false);
     await waitFor(() => chartsOf(editor).length === 1);
-    expect(chartsOf(editor)[0]!.attrs).toMatchObject({ csv: writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25")), source: { tableId: "t1", columns: ["Region", "Sales"] } });
+    expect(chartsOf(editor)[0]!.attrs).toMatchObject({ csv: writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25"), { newline: "\n" }), source: { tableId: "t1", columns: ["Region", "Sales"] } });
 
     const noHash = await tool(base, "d1", "create_chart", { at: { after: "p1" }, source: { tableId: "t1" }, expectedBlocks: { p1: hashes.p1 } });
     expect(noHash.value.error.code).toBe("expected_blocks_missing");
@@ -629,7 +629,7 @@ describe("MCP chart tools", () => {
     const linked = await tool(base, "d1", "update_chart", { blockId: id, source: { tableId: "t1" }, expectedBlocks: await hashOf(id, "t1") });
     expect(linked.isError).toBe(false);
     await waitFor(() => (chartsOf(editor)[0]!.attrs as { source?: unknown }).source !== undefined);
-    expect(chartsOf(editor)[0]!.attrs).toMatchObject({ csv: writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25")), source: { tableId: "t1" } });
+    expect(chartsOf(editor)[0]!.attrs).toMatchObject({ csv: writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25"), { newline: "\n" }), source: { tableId: "t1" } });
 
     const retitled = await tool(base, "d1", "update_chart", { blockId: id, spec: { version: 1, type: "bar", x: "Region", y: ["Sales"], title: "Titled" }, expectedBlocks: await hashOf(id) });
     expect(retitled.isError).toBe(false);
@@ -639,7 +639,7 @@ describe("MCP chart tools", () => {
     const unlinked = await tool(base, "d1", "update_chart", { blockId: id, source: null, expectedBlocks: await hashOf(id) });
     expect(unlinked.isError).toBe(false);
     await waitFor(() => (chartsOf(editor)[0]!.attrs as { source?: unknown }).source === undefined);
-    expect(chartsOf(editor)[0]!.attrs!.csv).toBe(writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25")));
+    expect(chartsOf(editor)[0]!.attrs!.csv).toBe(writeCsv(readCsv("Region,Sales\nNorth,10\nSouth,25"), { newline: "\n" }));
 
     await tool(base, "d1", "update_chart", { blockId: id, source: { tableId: "t1" }, expectedBlocks: await hashOf(id, "t1") });
     await waitFor(() => (chartsOf(editor)[0]!.attrs as { source?: unknown }).source !== undefined);
@@ -680,7 +680,7 @@ describe("MCP chart tools", () => {
 
     const dataOnly = await tool(base, "d1", "update_chart", { blockId: id, csv: "Month,Revenue\n2024-04,5\n2024-05,6", expectedBlocks: { [id]: await hashOf() } });
     expect(dataOnly.isError).toBe(false);
-    await waitFor(() => chartsOf(editor)[0]!.attrs!.csv === writeCsv(readCsv("Month,Revenue\n2024-04,5\n2024-05,6")));
+    await waitFor(() => chartsOf(editor)[0]!.attrs!.csv === writeCsv(readCsv("Month,Revenue\n2024-04,5\n2024-05,6"), { newline: "\n" }));
     expect(chartsOf(editor)[0]!.attrs!.spec).toMatchObject({ type: "line", title: "Second" });
 
     const both = await tool(base, "d1", "update_chart", { blockId: id, csv: "Day,Visits\nMon,3\nTue,4", spec: { version: 1, type: "bar", x: "Day", y: ["Visits"] }, expectedBlocks: { [id]: await hashOf() } });

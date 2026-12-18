@@ -342,6 +342,10 @@ describe("<molat-chart-panel>", () => {
       expect(timeFastest(() => typeCsv(text)).ms).toBeLessThan(timeBudgetMs());
       expect(errorLine().hidden).toBe(true);
     }
+    // Past 48 columns the types are chosen without previews.
+    typeCsv(wide);
+    expect(content().querySelectorAll(".molat-chart-preview svg")).toHaveLength(0);
+    expect(typeButton("bar").disabled).toBe(false);
   });
 
   it("checks large data after a short pause, with Apply off meanwhile, and refuses data over the cap", async () => {
