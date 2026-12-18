@@ -295,9 +295,14 @@ function assignReadIds(drafts: Draft[], used: Set<string>): void {
         depth--;
       }
     }
-    for (const child of draft.children ?? []) visit(child, [...ancestors, draft]);
+    if (!draft.children) return;
+    // One ancestor list for the whole walk: copying it for each child costs the depth per block.
+    ancestors.push(draft);
+    for (const child of draft.children) visit(child, ancestors);
+    ancestors.pop();
   };
-  for (const draft of drafts) visit(draft, []);
+  const ancestors: Draft[] = [];
+  for (const draft of drafts) visit(draft, ancestors);
 }
 
 /**

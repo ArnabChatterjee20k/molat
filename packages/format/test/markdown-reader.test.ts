@@ -56,6 +56,15 @@ describe("GFM extension examples", () => {
   test("extended autolinks are off unless asked for", () => {
     expect(html("www.commonmark.org")).toBe("<p>www.commonmark.org</p>\n");
   });
+
+  // #658: a checkbox must open the item's first paragraph as written, not the text left after
+  // its link reference definitions.
+  test.each([
+    ["- [a]: /u\n  [ ] foo", "<ul>\n<li>[ ] foo</li>\n</ul>\n"],
+    ["- [a]: /u\n  [x] foo", "<ul>\n<li>[x] foo</li>\n</ul>\n"],
+  ])("a list item that opens with a definition is not a task item: %j", (markdown, expected) => {
+    expect(html(markdown)).toBe(expected);
+  });
 });
 
 describe("where the reader follows the spec and micromark did not", () => {
@@ -88,8 +97,7 @@ describe("hostile Markdown at 1 MB reads within budget", () => {
 
   // Block shapes: unclosed blocks, definitions, setext headings, nesting.
   test.each([
-    "[a]: x\n", "[a]:\n", "[a]: <b\n", "```\n", "<div>\n", "<!--\n", "    a\n", "\t- a\n", "> > x\n", "* * *\n", "a\n=\n", "- - x\n",
-    "- a\n  - b\n    - c\n", `${"- ".repeat(99)}x\n`,
+    "[a]: x\n", "[a]:\n", "[a]: <b\n", "```\n", "<div>\n", "<!--\n", "    a\n", "\t- a\n", "> > x\n", "* * *\n",
   ])("a document of %j", (unit) => {
     const markdown = megabyte(unit);
     const read = () => parseMarkdown(markdown, { maxDelimiters });
@@ -98,13 +106,44 @@ describe("hostile Markdown at 1 MB reads within budget", () => {
   });
 
   test.each([
-    ["table rows of `*_`", "|a|\n|-|\n" + megabyte(`|${"*_".repeat(20)}|\n`)],
     ["a paragraph of lazy lines of `*_` under list markers", "a\n" + megabyte(`    - ${"*_".repeat(499)}\n`)],
     ["blank lines under 99 nested list items", `${"- ".repeat(99)}x\n` + "\n".repeat(1_048_576)],
   ])("%s", (_name, markdown) => {
     const read = () => parseMarkdown(markdown, { maxDelimiters });
     read();
     expect(timeFastest(read).ms).toBeLessThan(budget);
+  });
+
+  // These make a block (or a table cell) every few characters, so a 1 MB read is mostly the
+  // garbage collector tracing the tree being built: on slow CI runners they took 500-680 ms of the
+  // 500 ms budget (#665). Each is read at 128 KB and at 1 MB, both past the collector's young
+  // generation, and the time may grow at most twice as fast as the input, as in
+  // markdown-growth.test.ts: a rescan per line or per block grows 64x.
+  const sized = (unit: string, size: number): string => unit.repeat(Math.ceil(size / unit.length)).slice(0, size);
+  const blockShapes: [string, (size: number) => string][] = [
+    ...["a\n=\n", "- - x\n", "- a\n  - b\n    - c\n", `${"- ".repeat(99)}x\n`].map(
+      (unit): [string, (size: number) => string] => [`a document of ${JSON.stringify(unit)}`, (size) => sized(unit, size)],
+    ),
+    ["table rows of `*_`", (size) => "|a|\n|-|\n" + sized(`|${"*_".repeat(20)}|\n`, size)],
+  ];
+  test.each(blockShapes)("%s grows linearly from 128 KB to 1 MB", (_name, shape) => {
+    // Each read keeps nothing, so the last tree isn't traced during the next read.
+    const readMs = (markdown: string): number => timeFastest(() => void parseMarkdown(markdown, { maxDelimiters })).ms;
+    const small = shape(131_072);
+    const large = shape(1_048_576);
+    readMs(small);
+    const start = performance.now();
+    let smallMs = Infinity;
+    let largeMs = Infinity;
+    let ratio = Infinity;
+    // A loaded runner can slow every read of one size in a round; a rescan is slow in every round.
+    for (let round = 0; round < 3 && ratio >= 16; round++) {
+      if (round > 0 && performance.now() - start > 6_000) break;
+      smallMs = Math.min(smallMs, readMs(small));
+      largeMs = Math.min(largeMs, readMs(large));
+      ratio = largeMs / Math.max(smallMs, 1);
+    }
+    expect(ratio).toBeLessThan(16);
   });
 
   // A closer that finds no opener remembers where its search stopped, by position, so the next
