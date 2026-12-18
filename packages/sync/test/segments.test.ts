@@ -105,7 +105,11 @@ describe("segmented shared text", () => {
   });
 });
 
-type Unit = { readonly kind: "char" | "atom"; readonly attributes: Attributes } | { readonly kind: "boundary"; readonly token: string } | { readonly kind: "end" };
+type Unit =
+  | { readonly kind: "char"; readonly attributes: Attributes }
+  | { readonly kind: "atom"; readonly attributes: Attributes }
+  | { readonly kind: "boundary"; readonly token: string }
+  | { readonly kind: "end" };
 
 /** The delta that inserts these units, as Yjs gives a whole Y.Text. */
 function deltaOf(units: readonly Unit[]): DeltaOp[] {
