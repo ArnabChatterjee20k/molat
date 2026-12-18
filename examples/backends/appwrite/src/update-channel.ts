@@ -52,6 +52,9 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
   // Rows Realtime delivered that the poll hasn't passed yet, so the poll doesn't deliver them again.
   const deliveredLive = new Set<string>();
   let stopPolling: (() => void) | undefined;
+  // The last seq the channel's own loadSince returned. A row that lands after it and before the poll's first look
+  // reaches the editor through the poll instead of waiting for the editor's next periodic loadSince.
+  let loadedSeq: number | undefined;
 
   function setStatus(next: ChannelStatus): void {
     if (status.state === "closed") return;
@@ -104,7 +107,7 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
     deliver(row);
   });
 
-  /** Polls while subscribed. Its mark moves only by what it lists, which has no gaps, so it never passes a missed row. */
+  /** Polls while subscribed, from where the channel's last loadSince ended (or the newest row, with no load). Its mark moves only by what it lists, which has no gaps, so it never passes a missed row. */
   function startPolling(): () => void {
     let isStopped = false;
     let mark: number | undefined;
@@ -113,7 +116,7 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
     void (async () => {
       while (!isStopped && !isClosed) {
         try {
-          if (mark === undefined) mark = await tracked(session.run(() => lastSeq()));
+          if (mark === undefined) mark = loadedSeq ?? (await tracked(session.run(() => lastSeq())));
           else {
             const page = await tracked(session.run(() => tables.listRows<UpdateRow>(ofDocument(updatesTable, Query.greaterThan("seq", mark!), Query.orderAsc("seq"), Query.limit(pageRows)))));
             for (const row of page.rows) {
@@ -257,6 +260,7 @@ export function createAppwriteUpdateChannel(project: AppwriteProject & AppwriteU
             }
             if (page.rows.length < pageRows) break;
           }
+          loadedSeq = since;
           return { updates, cursor: current === undefined ? emptyCursor : `${current}:${since}` };
         })),
       );

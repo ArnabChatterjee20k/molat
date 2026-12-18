@@ -23,7 +23,7 @@ Pair it with a `DocumentStore` (the [REST example](../rest/README.md), for insta
 
 `hello` is `{ peerId, isReadOnly, maxUpdateBytes }`, so the editor knows the access and the limit before anyone types. The adapter reads the stream with `fetch`, not `EventSource`, because `EventSource` can't send the `Authorization` header and the token must never go in a URL.
 
-Refusals: `401` signed out, `403` no access or read-only, `413` over a limit, `400` a malformed request or a cursor the server didn't issue (the adapter reports it as `invalid`), `410` a presence `peerId` whose stream is gone (the adapter reports it as `offline`; the reconnected stream's `hello` brings a new id and the adapter publishes again), `429` and `5xx` with an optional `Retry-After`.
+Refusals: `401` signed out, `403` no access or read-only, `413` over a limit, `400` a malformed request or a cursor the server didn't issue (the adapter reports it as `invalid`), `410` a presence `peerId` whose stream is gone (the adapter reports it as `offline`; the reconnected stream's `hello` brings a new id and the adapter publishes again), `429` (too many open streams, or writes too fast; always with `Retry-After`, in seconds) and `5xx` with an optional `Retry-After`.
 
 The adapter doesn't trust the server's paging either. `loadSince` refuses a page that says `hasMore` without moving the cursor (`invalid`), and stops after 1024 pages or 256 MiB of updates (`too-large`; the byte cap is the `maxLoadBytes` option). An event on the update stream is at most 6 MiB, one 4 MiB update as base64.
 
@@ -40,6 +40,19 @@ This is the table-plus-pub/sub shape from [`docs/backend/update-channel.md`](../
 A stream that stops reading is cut once 8 MiB waits unsent, and the adapter treats a stream silent for 45 s (the server pings every 15 s) as dropped; either way it reconnects and catches up with `loadSince`.
 
 One server process relays to its own streams. With several processes behind a load balancer, publish each committed update to a shared pub/sub (Postgres `LISTEN/NOTIFY`, Redis), and let every process relay what it hears. Presence needs the same.
+
+## Limits per user
+
+The server caps what one signed-in user can hold or send, so a copy of it has the pattern to build on. Each is an option (`limits`) with a default (`defaultLimits`):
+
+| Limit | Default | Over it |
+|---|---|---|
+| open event streams per user (`maxStreamsPerUser`) | 20 | `GET /events` answers `429`, `Retry-After: 1` |
+| open event streams per user on one document (`maxStreamsPerUserPerDocument`) | 8 | the same |
+| writes per second on average (`writesPerSecond`), over `POST` updates, presence and compact | 20 | `429`, `Retry-After` the seconds until the next write is allowed |
+| writes at once (`writeBurst`), the size of the token bucket | 100 | the same |
+
+A stream counts until its connection closes. The write allowance is a token bucket per user, on the server's own monotonic clock (not the injected `clock`). The adapters report a `429` as `rate-limited` with `retryAfterMs`, and the stream reader waits at least that long before it connects again. The allowances are in memory, per process: behind a load balancer, keep them in the shared store, or cap at the proxy. They don't cover `GET /updates` or a stream's own traffic, and limit nothing by IP address: put a proxy limit in front for that, and for users who haven't signed in.
 
 ## Presence
 

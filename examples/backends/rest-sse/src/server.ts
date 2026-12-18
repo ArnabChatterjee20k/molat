@@ -7,7 +7,8 @@
 //   POST /documents/:id/compact?upTo=<cursor>          body: the merged bytes -> 204
 //   POST /documents/:id/presence                       { peerId, state } -> 204 (state null leaves)
 //
-// Every request needs `Authorization: Bearer <token>`.
+// Every request needs `Authorization: Bearer <token>`. Refusals include 429 with `Retry-After` (seconds) when a user
+// has too many open streams, or writes faster than the rate limit (see `SyncServerLimits`).
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { DatabaseSync } from "node:sqlite";
@@ -44,7 +45,25 @@ export interface SyncServerOptions {
    */
   readonly maxCompactedBytes?: number;
   readonly clock?: ServerClock;
+  /** Per-user caps on open streams and on writes. Every field has a default; see `defaultLimits`. */
+  readonly limits?: Partial<SyncServerLimits>;
 }
+
+export interface SyncServerLimits {
+  /** Event streams one user may hold open at once, across documents. */
+  readonly maxStreamsPerUser: number;
+  /** Event streams one user may hold open on one document (an editor with a few tabs). */
+  readonly maxStreamsPerUserPerDocument: number;
+  /** Writes a user may make per second on average (`POST` updates, presence and compact). */
+  readonly writesPerSecond: number;
+  /** Writes a user may make at once before the average applies. */
+  readonly writeBurst: number;
+}
+
+/** Generous for people, and a hard stop for a script. Real time, not the injected clock, so tests that move the clock don't refill it. */
+export const defaultLimits: SyncServerLimits = { maxStreamsPerUser: 20, maxStreamsPerUserPerDocument: 8, writesPerSecond: 20, writeBurst: 100 };
+/** What a refused stream is told to wait, in seconds. */
+const streamRetryAfterSeconds = 1;
 
 export const defaultMaxUpdateBytes = 512 * 1024;
 /** A peer not heard from for this long is dropped (`presenceTiming.staleAfterMs` in @molat/backend). */
@@ -70,9 +89,12 @@ const encoder = new TextEncoder();
 
 class Refusal extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** For a 429: how long to wait, in whole seconds. */
+  readonly retryAfterSeconds: number | undefined;
+  constructor(status: number, message: string, retryAfterSeconds?: number) {
     super(message);
     this.status = status;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -123,6 +145,10 @@ export function createSyncServer(options: SyncServerOptions): Server {
   const clock = options.clock ?? systemClock;
   const database = openDatabase(options.databasePath);
   const rooms = new Map<string, Room>();
+  const limits = { ...defaultLimits, ...options.limits };
+  // Open streams per user, in total and per document, and each user's write allowance (a token bucket).
+  const openStreams = new Map<string, { total: number; byDocument: Map<string, number> }>();
+  const writeBuckets = new Map<string, { tokens: number; at: number }>();
 
   const ensureDocument = database.prepare("INSERT INTO documents (id, incarnation, seq) VALUES (?, ?, 0) ON CONFLICT (id) DO NOTHING");
   const position = database.prepare("SELECT incarnation, seq FROM documents WHERE id = ?");
@@ -154,6 +180,36 @@ export function createSyncServer(options: SyncServerOptions): Server {
       throw new Refusal(400, "this cursor wasn't issued for the document's current incarnation");
     }
     return Number(match[2]);
+  }
+
+  /** Takes one write from the user's bucket, or refuses with 429 and the seconds until the bucket has one. */
+  function takeWrite(user: User): void {
+    const now = performance.now();
+    const bucket = writeBuckets.get(user.id) ?? { tokens: limits.writeBurst, at: now };
+    bucket.tokens = Math.min(limits.writeBurst, bucket.tokens + ((now - bucket.at) / 1000) * limits.writesPerSecond);
+    bucket.at = now;
+    writeBuckets.set(user.id, bucket);
+    if (bucket.tokens < 1) throw new Refusal(429, "too many writes, slow down", Math.max(1, Math.ceil((1 - bucket.tokens) / limits.writesPerSecond)));
+    bucket.tokens -= 1;
+  }
+
+  /** Counts a new stream for the user, or refuses with 429. The returned function counts it out again. */
+  function countStream(user: User, documentId: string): () => void {
+    const own = openStreams.get(user.id) ?? { total: 0, byDocument: new Map<string, number>() };
+    const onDocument = own.byDocument.get(documentId) ?? 0;
+    if (own.total >= limits.maxStreamsPerUser || onDocument >= limits.maxStreamsPerUserPerDocument) {
+      throw new Refusal(429, "too many open streams", streamRetryAfterSeconds);
+    }
+    own.total++;
+    own.byDocument.set(documentId, onDocument + 1);
+    openStreams.set(user.id, own);
+    return () => {
+      own.total--;
+      const remaining = (own.byDocument.get(documentId) ?? 1) - 1;
+      if (remaining > 0) own.byDocument.set(documentId, remaining);
+      else own.byDocument.delete(documentId);
+      if (own.total === 0) openStreams.delete(user.id);
+    };
   }
 
   function userOf(request: IncomingMessage): User {
@@ -189,11 +245,17 @@ export function createSyncServer(options: SyncServerOptions): Server {
     for (const room of rooms.values()) {
       for (const peer of room.peers.values()) if (peer.state !== null && now - peer.updatedAt > staleAfterMs) leave(room, peer);
     }
+    // A bucket that has refilled holds nothing worth keeping.
+    const refilled = performance.now();
+    for (const [userId, bucket] of writeBuckets) {
+      if (bucket.tokens + ((refilled - bucket.at) / 1000) * limits.writesPerSecond >= limits.writeBurst) writeBuckets.delete(userId);
+    }
   });
 
   function openStream(request: IncomingMessage, response: ServerResponse, documentId: string, user: User, access: Access): void {
-    const kind = new URL(request.url ?? "/", "http://localhost").searchParams.get("for");
+    const kind = urlOf(request).searchParams.get("for");
     if (kind !== "updates" && kind !== "presence") throw new Refusal(400, "ask for=updates or for=presence");
+    const countOut = countStream(user, documentId);
     const room = roomOf(documentId);
     response.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", "X-Accel-Buffering": "no" });
     const peerId = randomUUID();
@@ -213,6 +275,7 @@ export function createSyncServer(options: SyncServerOptions): Server {
       room.peers.set(peerId, peer);
     }
     response.on("close", () => {
+      countOut();
       clearInterval(ping);
       room.updateStreams.delete(response);
       const peer = room.peers.get(peerId);
@@ -226,7 +289,7 @@ export function createSyncServer(options: SyncServerOptions): Server {
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
-    const url = new URL(request.url ?? "/", "http://localhost");
+    const url = urlOf(request);
     const [root, documentId, resource, ...rest] = url.pathname.split("/").filter((part) => part !== "");
     if (root !== "documents" || documentId === undefined || resource === undefined || rest.length > 0) throw new Refusal(404, "no such route");
     if (!documentIdPattern.test(documentId)) throw new Refusal(400, "malformed document id");
@@ -270,6 +333,7 @@ export function createSyncServer(options: SyncServerOptions): Server {
 
     if (route === "POST updates") {
       accessTo(user, documentId, "edit");
+      takeWrite(user);
       const bytes = await bodyOf(request, maxUpdateBytes);
       ensureDocument.run(documentId, randomUUID());
       inTransaction(database, () => {
@@ -285,6 +349,7 @@ export function createSyncServer(options: SyncServerOptions): Server {
 
     if (route === "POST compact") {
       accessTo(user, documentId, "edit");
+      takeWrite(user);
       const merged = await bodyOf(request, maxCompactedBytes);
       const upTo = url.searchParams.get("upTo") ?? "";
       inTransaction(database, () => {
@@ -300,6 +365,7 @@ export function createSyncServer(options: SyncServerOptions): Server {
 
     if (route === "POST presence") {
       accessTo(user, documentId, "read");
+      takeWrite(user);
       const body = parseJson(new TextDecoder().decode(await bodyOf(request, maxPresenceStateBytes + 1024)));
       // Not JSON, too deep, or not `{ peerId, state }`: malformed, so 400 (`invalid`).
       if (typeof body !== "object" || body === null || Array.isArray(body)) throw new Refusal(400, "a presence body is { peerId, state }");
@@ -330,6 +396,7 @@ export function createSyncServer(options: SyncServerOptions): Server {
       const status = error instanceof Refusal ? error.status : 500;
       if (status === 500) console.error(error);
       response.setHeader("Connection", "close");
+      if (error instanceof Refusal && error.retryAfterSeconds !== undefined) response.setHeader("Retry-After", String(error.retryAfterSeconds));
       send(response, status, { error: error instanceof Refusal ? error.message : "internal error" });
     });
   });
@@ -338,6 +405,15 @@ export function createSyncServer(options: SyncServerOptions): Server {
     database.close();
   });
   return server;
+}
+
+/** The request target as a URL, or a 400 when it isn't one (for example `//`). */
+function urlOf(request: IncomingMessage): URL {
+  try {
+    return new URL(request.url ?? "/", "http://localhost");
+  } catch {
+    throw new Refusal(400, "malformed request target");
+  }
 }
 
 async function bodyOf(request: IncomingMessage, maxBytes: number): Promise<Uint8Array> {
