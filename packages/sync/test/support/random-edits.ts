@@ -57,6 +57,11 @@ function isInside(doc: Doc, id: BlockId, ancestor: BlockId): boolean {
   return found !== undefined && locate({ blocks: found.block.children ?? [] }).some((l) => l.block.id === id);
 }
 
+/** Whether `at` is the only child of a container (the top level does not count). */
+function isOnlyChild(doc: Doc, at: Located): boolean {
+  return at.parentId !== null && childCount(doc, at.parentId) === 1;
+}
+
 const words = ["a", "b", "xy", "hello", " ", "zz", "é", "Ω"];
 const marks: Mark[] = [
   { type: "bold" },
@@ -206,7 +211,11 @@ export function randomOperation(doc: Doc, pick: (n: number) => number, ids: IdSo
       }
       break;
     case 4:
-      if (all.length > 1) return { type: "remove_block", blockId: all[pick(all.length)]!.block.id };
+      if (all.length > 1) {
+        const removing = all[pick(all.length)]!;
+        // The engine refuses a change that leaves a container with no children; so does this generator.
+        if (!isOnlyChild(doc, removing)) return { type: "remove_block", blockId: removing.block.id };
+      }
       break;
     case 5:
       if (all.length > 0) {
@@ -215,8 +224,11 @@ export function randomOperation(doc: Doc, pick: (n: number) => number, ids: IdSo
         const moving = pool[pick(pool.length)]!.block.id;
         const targets = parents.filter((p) => p !== moving && (p === null || !isInside(doc, p, moving)));
         const parentId = targets[pick(targets.length)]!;
-        const siblings = childCount(doc, parentId) - (all.find((l) => l.block.id === moving)!.parentId === parentId ? 1 : 0);
-        return { type: "move_block", blockId: moving, parentId, index: pick(siblings + 1) };
+        const from = all.find((l) => l.block.id === moving)!;
+        const siblings = childCount(doc, parentId) - (from.parentId === parentId ? 1 : 0);
+        const index = pick(siblings + 1);
+        // Moving a container's only child elsewhere would leave it empty, which the engine refuses.
+        if (from.parentId === parentId || !isOnlyChild(doc, from)) return { type: "move_block", blockId: moving, parentId, index };
       }
       break;
     case 6: {

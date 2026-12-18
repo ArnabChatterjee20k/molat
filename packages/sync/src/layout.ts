@@ -1,6 +1,6 @@
 // How a Molat document is stored in a Y.Doc. LAYOUT.md describes the same thing for humans.
 import * as Y from "yjs";
-import type { Attrs, Block, BlockId, BlockSuggestion, Inline, InlineAtom, JsonValue, Mark, SchemaSpec, TextRun } from "@molat/engine";
+import { defaultSchemaSpec, type Attrs, type Block, type BlockId, type BlockSuggestion, type Inline, type InlineAtom, type JsonValue, type Mark, type SchemaSpec, type TextRun } from "@molat/engine";
 import type { Segment } from "./segments.ts";
 import { canonicalJson, isPlainObject, readPeerAttrs, readPeerSuggestion } from "./peer-json.ts";
 import { isOrderKey } from "./order-key.ts";
@@ -56,6 +56,18 @@ export function readKind(entry: Y.Map<unknown>): BlockKind {
 export function readType(entry: Y.Map<unknown>): string {
   const type = entry.get(field.type);
   return typeof type === "string" ? type : "";
+}
+
+/**
+ * Whether a stored block needs a child to be shown: a container of a type the schema knows, which
+ * the editor refuses with no children. With no schema, the engine's default one decides (the one an
+ * editor created without a schema uses). Types the schema doesn't know hold whatever they hold, none included.
+ */
+export function needsChild(entry: unknown, schema: SchemaSpec | undefined): boolean {
+  if (!(entry instanceof Y.Map) || readKind(entry) !== "container") return false;
+  const blocks = (schema ?? defaultSchemaSpec).blocks;
+  const type = readType(entry);
+  return Object.hasOwn(blocks, type) && blocks[type]!.kind === "container";
 }
 
 /**

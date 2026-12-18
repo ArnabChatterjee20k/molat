@@ -159,6 +159,33 @@ describe("range deletes across cells clear content and keep cells", () => {
     const bothForward = run(stateOf(grid(), { kind: "blocks", blockIds: ["tr0", "tr1"] }), "deleteSelection");
     expect(bothForward.selection).toEqual(caretAt(at("pgh", 0)));
   });
+
+  it("a blocks selection of a row in a table nested in a cell keeps the caret in that row (#636)", () => {
+    // Table n (cells ij, kl / mn, op, columns nc0 and nc1) sits in cell cd of table t, after its paragraph.
+    const inner = anchoredTable([["ij", "kl"], ["mn", "op"]], "n");
+    const renamed = (column: unknown): string => `n${String(column)}`;
+    const nested: Block = {
+      ...inner,
+      children: inner.children!.map((child) =>
+        child.type === "table_column"
+          ? { ...child, id: renamed(child.id) }
+          : { ...child, children: child.children!.map((cell) => ({ ...cell, attrs: { ...cell.attrs, column: renamed(cell.attrs!.column) } })) },
+      ),
+    };
+    const doc = grid();
+    const outer = doc.blocks[1]!;
+    const withNested: Doc = {
+      blocks: [
+        doc.blocks[0]!,
+        { ...outer, children: outer.children!.map((row) => (row.type !== "table_row" ? row : { ...row, children: row.children!.map((cell) => (cell.id === "cd" ? { ...cell, children: [...cell.children!, nested] } : cell)) })) },
+        doc.blocks[2]!,
+      ],
+    };
+    const backspace = run(stateOf(withNested, { kind: "blocks", blockIds: ["nr1"] }), "deleteBackward");
+    expect(backspace.selection).toEqual(caretAt(at("pmn", 0)));
+    const del = run(stateOf(withNested, { kind: "blocks", blockIds: ["nr0"] }), "deleteForward");
+    expect(del.selection).toEqual(caretAt(at("pkl", 0)));
+  });
 });
 
 describe("other text commands keep the table", () => {
