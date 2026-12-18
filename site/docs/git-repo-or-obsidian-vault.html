@@ -183,13 +183,17 @@ panel.history = documents;      <span class="c">// createGitDocumentStore(...) o
 panel.documentId = id;
 panel.version = version;        <span class="c">// the version the editor has loaded; keep it current after each save</span>
 panel.addEventListener(&quot;molat-history-restore&quot;, async (event) =&gt; {
-  const loaded = await documents.load(event.detail.documentId);
-  editorDoc = loaded!.doc;      <span class="c">// continue from the restored document</span>
-  version = loaded!.version;
+  const { documentId } = event.detail;
+  if (documentId !== id) return;  <span class="c">// the page shows another document now</span>
+  const loaded = await documents.load(documentId);
+  if (documentId !== id || !loaded) return;  <span class="c">// it switched while the document loaded</span>
+  editorDoc = loaded.doc;       <span class="c">// continue from the restored document</span>
+  version = loaded.version;
 });</pre>
 </div>
 <ul>
 <li>Restore asks first, then saves the old version as a new one on top of <code>version</code>, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.</li>
+<li>Changing <code>documentId</code> or <code>history</code> closes the question. A restore that finishes after the change doesn't touch <code>version</code> and isn't reported, because the panel shows another document now.</li>
 <li>Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.</li>
 </ul>
 </section>
