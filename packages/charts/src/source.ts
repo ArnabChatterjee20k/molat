@@ -30,7 +30,7 @@ export type ChartSourceState =
 
 const isPlainRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The source an attr holds, checked; throws ChartError("invalid_spec") for anything else. */
+/** The source an attr holds, checked; throws ChartError("invalid_spec") for anything else. A column listed twice is accepted: documents saved before it was refused still open. */
 export function parseChartSource(input: unknown): ChartSource {
   const invalid = (message: string): ChartError => new ChartError("invalid_spec", `The chart source is not valid: ${message}`);
   if (!isPlainRecord(input)) throw invalid("it must be an object { tableId, columns? }.");
@@ -44,8 +44,16 @@ export function parseChartSource(input: unknown): ChartSource {
   for (const name of columns) {
     if (typeof name !== "string" || name === "" || name.length > MAX_COLUMN_NAME_LENGTH) throw invalid(`a column name must be 1 to ${MAX_COLUMN_NAME_LENGTH} characters.`);
   }
-  if (new Set(columns).size !== columns.length) throw invalid("a column name may be listed only once.");
   return { tableId, columns: columns.slice() as string[] };
+}
+
+/** The source a command or tool was given, checked as parseChartSource does, and a column may be listed only once. */
+export function parseChartSourceInput(input: unknown): ChartSource {
+  const source = parseChartSource(input);
+  if (source.columns && new Set(source.columns).size !== source.columns.length) {
+    throw new ChartError("invalid_spec", "The chart source is not valid: a column name may be listed only once.");
+  }
+  return source;
 }
 
 /** Whether an attr value is a source parseChartSource accepts. */
