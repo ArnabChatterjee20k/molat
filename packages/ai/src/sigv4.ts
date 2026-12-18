@@ -69,8 +69,9 @@ function canonicalPath(pathname: string): string {
 }
 
 function canonicalQuery(params: URLSearchParams): string {
-  return [...params.entries()]
-    .map(([name, value]) => [uriEncode(name), uriEncode(value)] as const)
+  const pairs: Array<readonly [string, string]> = [];
+  params.forEach((value, name) => pairs.push([uriEncode(name), uriEncode(value)] as const));
+  return pairs
     .sort(([a, av], [b, bv]) => (a < b ? -1 : a > b ? 1 : av < bv ? -1 : av > bv ? 1 : 0))
     .map(([name, value]) => `${name}=${value}`)
     .join("&");
