@@ -43,8 +43,6 @@ const UNSPLIT_TYPES: readonly string[] = ["histogram", "kpi", "sparkline", "tabl
 /** Data longer than this is checked as it is typed only after a short pause, and gets no type previews. */
 const LIVE_LIMIT = 20_000;
 const PREVIEW_LIMIT = 50_000;
-/** Most columns a table may have for the type previews to be drawn; a wider one is picked from by name. */
-const PREVIEW_COLUMNS = 48;
 const PAUSE = 150;
 const MAX_COLOR_ROWS = 8;
 const LEGENDS = ["auto", "top", "bottom", "right", "none"];
@@ -518,7 +516,7 @@ export class MolatChartPanel extends EditorElement {
     const { types } = this.#parts;
     const table = this.#table;
     const current = this.#spec.type;
-    const showsPreviews = table !== null && this.#csv.length <= PREVIEW_LIMIT && table.columns.length <= PREVIEW_COLUMNS;
+    const showsPreviews = table !== null && this.#csv.length <= PREVIEW_LIMIT;
     if (types.children.length === 0) {
       for (const type of CHART_TYPES) {
         const button = document.createElement("button");
