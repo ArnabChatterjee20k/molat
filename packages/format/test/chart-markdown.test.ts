@@ -261,3 +261,22 @@ describe("reading a chart fence from anyone", () => {
     expect(unwrap(readBack.result)).toEqual(d);
   });
 });
+
+describe("a chart with an attached data file", () => {
+  const withFile = (): Doc => doc({ id: "f", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"] } as JsonValue, csv: "", file: { url: "https://files.example/big.csv", name: "big.csv" } } });
+
+  test("goes JSON → Markdown → JSON and JSON → HTML unchanged, keeping its address", () => {
+    const d = withFile();
+    expect(validateDoc(d, schema).ok).toBe(true);
+    const markdown = toMarkdown(d, { ids: true });
+    expect(markdown).toContain("https://files.example/big.csv");
+    expect(read(markdown)).toEqual(d);
+    // The writers can't fetch: the HTML carries the address as data and draws no chart from it.
+    expect(() => toHTML(d, { blocks: [chartBlock] })).not.toThrow();
+  });
+
+  test("a file address that is not http or https is refused when the document is read", () => {
+    const d = doc({ id: "f", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"] } as JsonValue, csv: "", file: { url: "javascript:alert(1)" } } });
+    expect(validateDoc(d, schema).ok).toBe(false);
+  });
+});

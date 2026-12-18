@@ -1,9 +1,10 @@
-import { CHART_TYPES, ChartError, LIGHT_THEME, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, suggestChart, type ChartType, type Table } from "@molat/charts";
+import { CHART_TYPES, ChartError, DATA_FILE_LIMITS, fetchChartData, LIGHT_THEME, MAX_INLINE_CSV_LENGTH, parseChartDataFile, readCsv, renderChart, suggestChart, type ChartDataFile, type ChartType, type Table } from "@molat/charts";
 import type { EditorController } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { CHART_EDIT_EVENT } from "./chart.ts";
 import { findBlock } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup, uniqueId } from "./editor-element.ts";
+import type { ImageUploader } from "./image-upload.ts";
 import { markInstant } from "./input-modality.ts";
 import { screenRectOf, focusText } from "./shown-views.ts";
 
@@ -117,8 +118,10 @@ export function specForType(table: Table, current: SpecDraft, type: ChartType): 
  * keyboard, appears without animation.
  */
 export class MolatChartPanel extends EditorElement {
-  protected static override readonly earlyProperties = ["controller", "surface"];
+  protected static override readonly earlyProperties = ["controller", "surface", "assets", "documentId"];
 
+  #assets: ImageUploader | null = null;
+  #documentId = "";
   #surface: HTMLElement | null = null;
   #boundTo: HTMLElement | null = null;
   readonly #csvId = uniqueId("molat-chart-csv");
@@ -127,7 +130,13 @@ export class MolatChartPanel extends EditorElement {
   #csv = "";
   #spec: SpecDraft = {};
   /** The spec and the data as the block held them when the panel opened: Apply sends only what differs, so a change a collaborator made meanwhile to the other one stays. */
-  #opened = { spec: "", csv: "" };
+  #opened = { spec: "", csv: "", file: "" };
+  /** The data file the draft attaches, or null; the chart reads its data from it instead of the CSV text. */
+  #file: ChartDataFile | null = null;
+  /** What reading the attached file gave: the table, or why not; null while it is being read. */
+  #fileRead: { table: Table | null; message: string | null } | null = null;
+  #fileAbort: AbortController | null = null;
+  #isUploading = false;
   #table: Table | null = null;
   #csvError: string | null = null;
   #specError: string | null = null;
@@ -147,6 +156,10 @@ export class MolatChartPanel extends EditorElement {
     error: HTMLElement;
     note: HTMLElement;
     apply: HTMLButtonElement;
+    fileRow: HTMLElement;
+    fileName: HTMLElement;
+    attach: HTMLButtonElement;
+    fileInput: HTMLInputElement;
     settings: HTMLFieldSetElement;
     title: HTMLInputElement;
     axisX: HTMLInputElement;
@@ -155,6 +168,29 @@ export class MolatChartPanel extends EditorElement {
     palette: HTMLSelectElement;
     labels: HTMLInputElement;
   };
+
+  /** Where data files over the inline limit are uploaded (a backend's `assets`). Falls back to the `<molat-editor>`'s; without either, the panel offers no Attach a file. */
+  get assets(): ImageUploader | null {
+    return this.#assets ?? this.#editorElement()?.assets ?? null;
+  }
+
+  set assets(assets: ImageUploader | null | undefined) {
+    this.#assets = assets ?? null;
+    if (this.#parts) this.#paint({});
+  }
+
+  /** The id of the document, passed to `assets` with each upload. Falls back to the `<molat-editor>`'s. */
+  get documentId(): string {
+    return this.#documentId || this.#editorElement()?.documentId || "";
+  }
+
+  set documentId(documentId: string) {
+    this.#documentId = documentId;
+  }
+
+  #editorElement(): { assets: ImageUploader | null; documentId: string } | null {
+    return (this.surface?.closest?.("molat-editor") as unknown as { assets: ImageUploader | null; documentId: string } | null) ?? null;
+  }
 
   get surface(): HTMLElement | null {
     if (this.#surface) return this.#surface;
@@ -190,10 +226,14 @@ export class MolatChartPanel extends EditorElement {
     this.#blockId = block.id;
     this.#csv = attrs.csv;
     this.#spec = copyOf(attrs.spec) as SpecDraft;
-    this.#opened = { spec: JSON.stringify(this.#spec), csv: this.#csv };
+    this.#abortFile();
+    this.#file = fileOf(attrs.file);
+    this.#opened = { spec: JSON.stringify(this.#spec), csv: this.#csv, file: JSON.stringify(this.#file) };
     this.#note = null;
+    this.#isUploading = false;
     this.#applyError = null;
     this.#parts.csv.value = this.#csv;
+    if (this.#file) this.#readFile();
     this.#check();
     this.#paint({ types: true, mapping: true, style: true });
     markInstant(this.#parts.content);
@@ -231,6 +271,12 @@ export class MolatChartPanel extends EditorElement {
               </fieldset>
               <div class="molat-chart-data">
                 <label class="molat-chart-label" for="${this.#csvId}">Data (CSV)</label>
+                <div class="molat-chart-file" hidden>
+                  <span class="molat-chart-file-name"></span>
+                  <button type="button" class="molat-button molat-chart-text-button" data-action="detach">Remove file</button>
+                </div>
+                <button type="button" class="molat-button molat-chart-text-button molat-chart-attach" data-action="attach" hidden>Attach a file</button>
+                <input type="file" class="molat-chart-file-input" accept=".csv,.tsv,.txt,text/csv,text/plain" hidden tabindex="-1" />
                 <textarea id="${this.#csvId}" class="molat-chart-csv" rows="12" spellcheck="false" wrap="off" autocomplete="off"></textarea>
                 <p class="molat-chart-error" id="${this.#errorId}" hidden></p>
                 <p class="molat-chart-note" hidden></p>
@@ -257,6 +303,10 @@ export class MolatChartPanel extends EditorElement {
       error: this.querySelector(".molat-chart-error")!,
       note: this.querySelector(".molat-chart-note")!,
       apply: this.querySelector('[data-action="apply"]')!,
+      fileRow: this.querySelector(".molat-chart-file")!,
+      fileName: this.querySelector(".molat-chart-file-name")!,
+      attach: this.querySelector('[data-action="attach"]')!,
+      fileInput: this.querySelector(".molat-chart-file-input")!,
       settings: this.querySelector("fieldset")!,
       title: field("title") as HTMLInputElement,
       axisX: field("axisX") as HTMLInputElement,
@@ -272,6 +322,13 @@ export class MolatChartPanel extends EditorElement {
     });
     this.querySelector('[data-action="cancel"]')!.addEventListener("click", () => this.#close());
     csv.addEventListener("input", () => this.#onCsvInput());
+    this.#parts.attach.addEventListener("click", () => this.#parts.fileInput.click());
+    this.#parts.fileInput.addEventListener("change", () => {
+      const chosen = this.#parts.fileInput.files?.[0];
+      this.#parts.fileInput.value = "";
+      if (chosen) void this.#attachFile(chosen);
+    });
+    this.querySelector('[data-action="detach"]')!.addEventListener("click", () => this.#detachFile());
     types.addEventListener("click", (event) => {
       const button = (event.target as Element).closest<HTMLButtonElement>("button[data-type]");
       if (button && !button.disabled) this.#switchType(button.dataset.type as ChartType);
@@ -290,6 +347,7 @@ export class MolatChartPanel extends EditorElement {
       const { value, reason } = (event as CustomEvent).detail;
       if (value) return;
       clearTimeout(this.#timer);
+      this.#abortFile();
       this.#blockId = null;
       if (reason === "imperative") return;
       markInstant(content);
@@ -347,6 +405,13 @@ export class MolatChartPanel extends EditorElement {
     this.#table = null;
     this.#csvError = null;
     this.#specError = null;
+    if (this.#file) {
+      // The data is the attached file's: its rows, read when it was attached or the panel opened.
+      if (this.#fileRead?.table) this.#table = this.#fileRead.table;
+      else if (this.#fileRead?.message) this.#csvError = this.#fileRead.message;
+      if (this.#table) this.#specError = problemWith(this.#table, this.#spec);
+      return;
+    }
     const csv = this.#csv;
     if (csv.length > MAX_INLINE_CSV_LENGTH) {
       this.#csvError = `The data is ${csv.length} characters; a chart keeps at most ${MAX_INLINE_CSV_LENGTH}.`;
@@ -492,7 +557,13 @@ export class MolatChartPanel extends EditorElement {
 
   /** Shows the draft: errors, Apply's state, and the parts that depend on what changed. */
   #paint(parts: { types?: boolean; mapping?: boolean; style?: boolean; colors?: boolean }): void {
-    const { csv, error, note, apply, settings } = this.#parts;
+    const { csv, error, note, apply, settings, fileRow, fileName, attach } = this.#parts;
+    const hasFile = this.#file !== null;
+    csv.hidden = hasFile;
+    fileRow.hidden = !hasFile;
+    fileName.textContent = this.#file ? (this.#file.name ?? this.#file.url) : "";
+    attach.hidden = hasFile || this.assets === null;
+    attach.disabled = this.#isUploading;
     const message = this.#csvError ?? this.#specError ?? this.#applyError;
     error.hidden = message === null;
     error.textContent = message ?? "";
@@ -506,7 +577,7 @@ export class MolatChartPanel extends EditorElement {
     note.hidden = this.#note === null;
     note.textContent = this.#note ?? "";
     settings.disabled = this.#table === null;
-    apply.disabled = this.#isChecking || this.#csvError !== null || this.#specError !== null;
+    apply.disabled = this.#isChecking || this.#isUploading || (hasFile && this.#fileRead === null) || this.#csvError !== null || this.#specError !== null;
     if (parts.types) this.#paintTypes();
     if (parts.mapping) this.#paintMapping();
     if (parts.style) this.#paintStyle();
@@ -672,13 +743,111 @@ export class MolatChartPanel extends EditorElement {
     colors.replaceChildren(...rows);
   }
 
+  #abortFile(): void {
+    this.#fileAbort?.abort();
+    this.#fileAbort = null;
+    this.#fileRead = null;
+  }
+
+  /** Reads the attached file's rows for the settings and previews. */
+  #readFile(): void {
+    const file = this.#file;
+    this.#abortFile();
+    if (!file) return;
+    const abort = new AbortController();
+    this.#fileAbort = abort;
+    fetchChartData(file, { signal: abort.signal }).then(
+      (table) => {
+        if (this.#fileAbort !== abort) return;
+        this.#fileRead = { table, message: null };
+        this.#afterCsvChange();
+      },
+      (error: unknown) => {
+        if (this.#fileAbort !== abort) return;
+        this.#fileRead = { table: null, message: error instanceof ChartError ? error.message : "The data file could not be read." };
+        this.#afterCsvChange();
+      },
+    );
+  }
+
+  /**
+   * A file the person chose. Data that fits in the block goes into the CSV box as it is; larger data is
+   * uploaded to the backend's assets and the block keeps its address.
+   */
+  async #attachFile(chosen: File): Promise<void> {
+    const assets = this.assets;
+    if (!assets || this.#isUploading) return;
+    this.#applyError = null;
+    this.#note = null;
+    if (chosen.size > DATA_FILE_LIMITS.maxBytes) {
+      this.#applyError = `That file is over ${DATA_FILE_LIMITS.maxBytes / 1_000_000} MB. Choose a smaller one.`;
+      this.#paint({});
+      return;
+    }
+    const blockId = this.#blockId;
+    this.#isUploading = true;
+    this.#paint({});
+    let url: string;
+    try {
+      if (chosen.size <= MAX_INLINE_CSV_LENGTH) {
+        const text = await chosen.text();
+        if (this.#blockId === blockId && text.length <= MAX_INLINE_CSV_LENGTH) {
+          this.#isUploading = false;
+          this.#csv = text;
+          this.#parts.csv.value = text;
+          this.#afterCsvChange();
+          return;
+        }
+      }
+      url = (await assets.upload(chosen, { documentId: this.documentId, name: chosen.name })).url;
+    } catch (error) {
+      if (this.#blockId !== blockId) return;
+      const kind = typeof error === "object" && error !== null ? (error as { kind?: unknown }).kind : undefined;
+      this.#isUploading = false;
+      this.#applyError = kind === "too-large" ? "The server refused that file as too large. Choose a smaller one." : "Couldn't upload that file. Try again.";
+      this.#paint({});
+      return;
+    }
+    if (this.#blockId !== blockId) return;
+    this.#isUploading = false;
+    try {
+      // A server may answer with an address on its own origin; the chart keeps the full address.
+      const absolute = typeof url === "string" && /^\/(?!\/)/.test(url) && typeof location !== "undefined" ? new URL(url, location.href).href : url;
+      this.#file = parseChartDataFile({ url: absolute, name: chosen.name.slice(0, 200) });
+    } catch (error) {
+      if (!(error instanceof ChartError)) throw error;
+      this.#applyError = "The server returned a file address that can't be used.";
+      this.#paint({});
+      return;
+    }
+    this.#csv = "";
+    this.#readFile();
+    this.#check();
+    this.#paint({ types: true, mapping: true, style: true });
+  }
+
+  /** Takes the attached file off; the CSV box takes its place, empty. */
+  #detachFile(): void {
+    this.#abortFile();
+    this.#file = null;
+    this.#csv = "";
+    this.#parts.csv.value = "";
+    this.#applyError = null;
+    this.#afterCsvChange();
+  }
+
   #apply(): void {
     const controller = this.controller;
     const blockId = this.#blockId;
     if (!controller || blockId === null || this.#parts.apply.disabled) return;
     const edited: Record<string, unknown> = {};
     if (JSON.stringify(this.#spec) !== this.#opened.spec) edited.spec = this.#spec;
-    if (this.#csv !== this.#opened.csv) edited.csv = this.#csv;
+    if (this.#file) {
+      if (JSON.stringify(this.#file) !== this.#opened.file) edited.file = this.#file;
+    } else if (this.#csv !== this.#opened.csv || this.#opened.file !== "null") {
+      // Data typed in, or the attached file taken off: the text replaces it.
+      edited.csv = this.#csv;
+    }
     if (Object.keys(edited).length > 0) {
       const result = controller.run("updateChart", { blockId, ...edited });
       if (!result.ok) {
@@ -701,6 +870,17 @@ export class MolatChartPanel extends EditorElement {
     clearTimeout(this.#timer);
     this.#parts.popover.api.close();
     focusText(controller);
+  }
+}
+
+/** The data file a block's `file` attr holds, or null when it has none or it is not a usable one. */
+function fileOf(value: unknown): ChartDataFile | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return parseChartDataFile(value);
+  } catch (error) {
+    if (error instanceof ChartError) return null;
+    throw error;
   }
 }
 

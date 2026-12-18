@@ -1,4 +1,4 @@
-import { type ChartHover, ChartError, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
+import { type ChartHover, ChartError, fetchChartData, parseChartDataFile, type ChartDataFile, type ChartSourceState, MAX_INLINE_CSV_LENGTH, readCsv, renderChart, type HoverColumn, type HoverMark, type Table, type ThemeName } from "@molat/charts";
 import type { Attrs } from "@molat/engine";
 import { define, setMarkup } from "./editor-element.ts";
 
@@ -69,6 +69,22 @@ function isOverMark(mark: HoverMark, x: number, y: number): boolean {
   return x >= mark.x - room && x <= mark.x + mark.width + room && y >= mark.y - room && y <= mark.y + mark.height + room;
 }
 
+type ChartElementFile = { url: string; status: "loading" | "ok" | "error"; table?: Table; message?: string; abort?: AbortController } | null;
+
+/** The attached data file, or null when the attr is missing or is not a usable file. */
+function dataFileOf(value: unknown): ChartDataFile | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return parseChartDataFile(value);
+  } catch (error) {
+    if (error instanceof ChartError) return null;
+    throw error;
+  }
+}
+
+/** Thrown inside the draw to show that the data file has not arrived yet. */
+class LoadingData extends Error {}
+
 /**
  * Draws a chart block: `attrs` is `{ spec, csv }` (see `chartBlock` in @molat/charts). The SVG
  * comes from renderChart, which escapes every name and cell; the chart's values are also in a
@@ -100,6 +116,8 @@ export class MolatChart extends ElementBase {
   #sourceVersion = 0;
   /** The last table the source drew, for when it can't be read any more. */
   #lastSourceTable: Table | null = null;
+  /** What fetching the chart's attached data file gave, for the file the chart has now. */
+  #file: ChartElementFile = null;
   #scheme: MediaQueryList | null = null;
   readonly #schemeChanged = () => this.#draw();
   #hover: ChartHover | null = null;
@@ -186,12 +204,19 @@ export class MolatChart extends ElementBase {
     this.#markEditable();
     this.#scheme = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
     this.#scheme?.addEventListener?.("change", this.#schemeChanged);
+    if (this.#file === null && dataFileOf(this.#attrs.file)) this.#drawn = "";
     this.#draw();
   }
 
   disconnectedCallback(): void {
     this.#scheme?.removeEventListener?.("change", this.#schemeChanged);
     this.#scheme = null;
+    // A fetch still going stops; it starts again if the element is put back.
+    if (this.#file?.status === "loading") {
+      this.#file.abort?.abort();
+      this.#file = null;
+      this.#drawn = "";
+    }
   }
 
   attributeChangedCallback(): void {
@@ -216,11 +241,49 @@ export class MolatChart extends ElementBase {
     this.dispatchEvent(new CustomEvent(CHART_EDIT_EVENT, { bubbles: true, composed: true, detail: { blockId } }));
   }
 
+  /** Starts fetching the attached data file when the chart has a new one; returns what is known about it now. */
+  #fileNow(): NonNullable<ChartElementFile> | null {
+    const file = dataFileOf(this.#attrs.file);
+    if (!file) {
+      this.#file?.abort?.abort();
+      this.#file = null;
+      return null;
+    }
+    if (this.#file?.url === file.url) return this.#file;
+    this.#file?.abort?.abort();
+    if (!this.isConnected) {
+      this.#file = null;
+      return { url: file.url, status: "loading" };
+    }
+    const abort = new AbortController();
+    const state: NonNullable<ChartElementFile> = { url: file.url, status: "loading", abort };
+    this.#file = state;
+    fetchChartData(file, { signal: abort.signal }).then(
+      (table) => {
+        if (this.#file !== state) return;
+        state.status = "ok";
+        state.table = table;
+        this.#drawn = "";
+        this.#draw();
+      },
+      (error: unknown) => {
+        if (this.#file !== state) return;
+        state.status = "error";
+        state.message = error instanceof ChartError ? error.message : "The data file could not be read.";
+        this.#drawn = "";
+        this.#draw();
+      },
+    );
+    return state;
+  }
+
   #draw(): void {
     const { spec, csv } = this.#attrs;
     const theme = this.#theme();
+    const file = this.#fileNow();
+    const fileKey = file ? `${file.url} ${file.status}` : "";
     // Drawing again for the same data is skipped, so an update that changed nothing keeps the disclosure and focus.
-    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}\n${this.#sourceVersion}`;
+    const key = `${theme}\n${JSON.stringify(spec ?? null)}\n${typeof csv === "string" ? csv : ""}\n${this.#sourceVersion}\n${fileKey}`;
     if (key === this.#drawn) return;
     this.#drawn = key;
     this.#hideTooltip();
@@ -244,6 +307,11 @@ export class MolatChart extends ElementBase {
       }
       if (!rendered) {
         let table = source ? this.#lastSourceTable : null;
+        if (!table && file) {
+          if (file.status === "loading") throw new LoadingData();
+          if (file.status === "error") throw new ChartError("data_unavailable", file.message ?? "The data file could not be read.");
+          table = file.table ?? null;
+        }
         if (!table) {
           if (typeof csv !== "string") throw new ChartError("empty_table", "This chart has no data.");
           if (csv.length > MAX_INLINE_CSV_LENGTH) throw new ChartError("input_too_large", `The data is larger than the ${MAX_INLINE_CSV_LENGTH} characters a chart keeps inline.`);
@@ -257,11 +325,15 @@ export class MolatChart extends ElementBase {
       this.#hover = rendered.hover.columns.length > 0 || rendered.hover.marks.length > 0 ? rendered.hover : null;
       this.#size = { width: rendered.width, height: rendered.height };
     } catch (error) {
-      if (!(error instanceof ChartError)) throw error;
+      if (!(error instanceof ChartError) && !(error instanceof LoadingData)) throw error;
       const message = document.createElement("p");
       message.className = "message";
-      message.setAttribute("role", "alert");
-      message.textContent = `This chart can't be drawn: ${error.message}`;
+      if (error instanceof LoadingData) {
+        message.textContent = "Loading the chart's data…";
+      } else {
+        message.setAttribute("role", "alert");
+        message.textContent = `This chart can't be drawn: ${error.message}`;
+      }
       this.#chart.replaceChildren(message);
       this.#data.replaceChildren();
       this.#data.parentElement!.hidden = true;
