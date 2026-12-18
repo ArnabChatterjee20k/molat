@@ -72,6 +72,35 @@ describe("readDoc", () => {
     expect(last.next).toBeUndefined();
   });
 
+  it("pages from a nested block, from a last child and from the last block", () => {
+    const doc = sampleDoc();
+    expect(valueOf(readDoc(doc, { after: "lp1" })).blocks.map((block) => block.id)).toEqual(["li2", "lp2", "p2"]);
+    expect(valueOf(readDoc(doc, { after: "lp2" })).blocks.map((block) => block.id)).toEqual(["p2"]);
+    expect(valueOf(readDoc(doc, { after: "li1" })).blocks.map((block) => block.id)).toEqual(["lp1", "li2", "lp2", "p2"]);
+    expect(valueOf(readDoc(doc, { after: "p2" })).blocks).toEqual([]);
+    expect(valueOf(readDoc(doc, { after: "li2", limit: 1 })).blocks[0]).toMatchObject({ id: "lp2", parentId: "li2", index: 0 });
+  });
+
+  it("reading a whole document page by page returns every block once, in order", () => {
+    const doc: Doc = {
+      blocks: Array.from({ length: 40 }, (_, i): Block => ({
+        id: `l${i}`,
+        type: "bullet_list",
+        children: [{ id: `i${i}`, type: "list_item", children: [{ id: `p${i}`, type: "paragraph", content: [{ text: `item ${i}` }] }] }],
+      })),
+    };
+    const whole = valueOf(readDoc(doc, { limit: 500 })).blocks.map((block) => block.id);
+    const paged: string[] = [];
+    let after: string | undefined;
+    do {
+      const page = valueOf(readDoc(doc, { limit: 7, ...(after !== undefined ? { after } : {}) }));
+      paged.push(...page.blocks.map((block) => block.id));
+      after = page.next;
+    } while (after !== undefined);
+    expect(paged).toEqual(whole);
+    expect(whole).toHaveLength(120);
+  });
+
   it("reads blocks by id and lists the ids it did not find, including built-in object names", () => {
     const read = valueOf(readDoc(sampleDoc(), { blockIds: ["p2", "gone", "constructor", "__proto__"] }));
     expect(read.blocks.map((block) => block.id)).toEqual(["p2"]);
@@ -112,6 +141,14 @@ describe("searchDoc", () => {
   it("keeps offsets right after a letter whose lower case is longer", () => {
     const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "İİ x" }] }] };
     expect(valueOf(searchDoc(doc, { query: "X" })).hits[0]).toMatchObject({ from: 3, to: 4 });
+  });
+
+  it("finds text in either case for letters outside the Basic Multilingual Plane, with offsets in UTF-16 units", () => {
+    // U+10400 and U+10428 are the Deseret capital and small letter long I: two units each.
+    const doc: Doc = { blocks: [{ id: "p", type: "paragraph", content: [{ text: "x \u{10400}\u{10401} y" }] }] };
+    expect(valueOf(searchDoc(doc, { query: "\u{10428}\u{10429}" })).hits[0]).toMatchObject({ from: 2, to: 6 });
+    expect(valueOf(searchDoc(doc, { query: "\u{10428}", caseSensitive: true })).hits).toEqual([]);
+    expect(valueOf(searchDoc(doc, { query: "Y" })).hits[0]).toMatchObject({ from: 7, to: 8 });
   });
 
   it("returns hits that do not overlap, and stops at the limit", () => {

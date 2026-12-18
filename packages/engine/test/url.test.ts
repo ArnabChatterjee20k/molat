@@ -227,6 +227,10 @@ describe("decodeCharacterReferences", () => {
     ["foo&colon=bar", "foo&colon=bar"],
     ["a&amp;b&ampc", "a&b&c"],
     ["&#0;&#xD800;&#99999999;", "���"],
+    ["user&commat;example.com", "user@example.com"],
+    ["//&commat;example.com", "//@example.com"],
+    ["&COMMAT;&lpar;&rpar;&lsqb;&rsqb;&lbrace;&rbrace;&excl;&dollar;", "@()[]{}!$"],
+    ["a&commat=b", "a&commat=b"],
   ])("%j decodes to %j", (text, decoded) => {
     expect(decodeCharacterReferences(text)).toBe(decoded);
   });
