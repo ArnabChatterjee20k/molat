@@ -31,6 +31,8 @@ export const defaultHighlight = "yellow";
 export const emuPerPixel = 9525;
 /** Text width of a Letter page with 1-inch margins, in CSS pixels. Wider images are scaled down to fit. */
 export const maxImageWidth = 624;
+/** Text height of a Letter page with 1-inch margins, in CSS pixels. Taller images are scaled down to fit. */
+export const maxImageHeight = 864;
 
 /** Name (`wp:docPr`) of the picture of a chart: the importer leaves it out, since the data table after it holds the chart's data. */
 export const chartPictureName = "Molat chart";

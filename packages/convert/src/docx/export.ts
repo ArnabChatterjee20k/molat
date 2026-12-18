@@ -1,7 +1,7 @@
 // Molat Doc → .docx (WordprocessingML, ECMA-376 transitional).
 import { zipSync, strToU8, type Zippable } from "fflate";
 import type { Actor, Block, BlockDefinition, Doc, Inline, Mark } from "@molat/engine";
-import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, type GridCell, type TableGrid } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, MAX_BLOCK_DEPTH, isAuthor, isReviewId, isTextRun, tableGrid, textFormOf, type GridCell, type TableGrid } from "@molat/engine";
 import { el, escapeText, xmlDeclaration } from "../xml.ts";
 import { canonicalMime, extensionOf, fromDataUrl, pixelSizeOf, type ImageBytes } from "../image.ts";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
@@ -35,7 +35,7 @@ import {
   type PeopleWritten,
   type WrittenComment,
 } from "./review.ts";
-import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageWidth } from "./conventions.ts";
+import { blockquoteTag, chartPictureName, codeBlockTag, highlightNames, defaultHighlight, emuPerPixel, maxImageHeight, maxImageWidth } from "./conventions.ts";
 
 export interface DocxExportOptions {
   /**
@@ -141,8 +141,9 @@ export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Pro
       annotationCount: 0,
     },
   };
-  await loadImages(doc.blocks, ctx, options.loadImage ?? fromDataUrl);
-  const parts = writeDocxParts(doc, ctx);
+  const blocks = withNestingCapped(doc.blocks);
+  await loadImages(blocks, ctx, options.loadImage ?? fromDataUrl);
+  const parts = writeDocxParts({ ...doc, blocks }, ctx);
 
   const files: Zippable = {};
   // Fixed timestamps make the same document produce the same bytes.
@@ -155,8 +156,8 @@ export async function exportDocx(doc: Doc, options: DocxExportOptions = {}): Pro
 /** The XML parts of the package, by path. */
 function writeDocxParts(doc: Doc, ctx: ExportContext): Record<string, string> {
   let body = withCommentEnds(blocksXml(doc.blocks, topLevel, ctx), ctx.review);
-  // A body that ends in a table needs a paragraph after it.
-  if (!body || body.endsWith("</w:tbl>")) body += el("w:p");
+  // A body that ends in a table, even one inside a content control, needs a paragraph after it.
+  if (!body || endsInTable(body)) body += el("w:p");
   const sectPr = el(
     "w:sectPr",
     undefined,
@@ -264,6 +265,81 @@ function revisionAttrs(mark: Mark, review: ReviewWriting): Record<string, string
     "w:date": wordDate(typeof suggestion === "string" ? review.suggestionDates.get(suggestion) : undefined),
   };
 }
+
+/** Whether written blocks end in a table, directly or as the last thing in content controls (a blockquote's). */
+function endsInTable(xml: string): boolean {
+  const controlEnd = "</w:sdtContent></w:sdt>";
+  let end = xml.length;
+  while (end >= controlEnd.length && xml.startsWith(controlEnd, end - controlEnd.length)) end -= controlEnd.length;
+  return end >= 8 && xml.startsWith("</w:tbl>", end - 8);
+}
+
+/**
+ * Blocks are written nested at most this deep; the writer recurses once per level. The engine refuses deeper documents,
+ * but `exportDocx` takes any Doc.
+ */
+const maxNesting = MAX_BLOCK_DEPTH;
+
+/** Blocks whose children are fixed parts of their parent (rows, cells, items): kept even past maxNesting, so tables and lists stay whole. */
+const structuralTypes = new Set(["table_row", "table_cell", "table_header", "list_item", "task_item"]);
+
+/**
+ * The blocks with every container nested past maxNesting replaced by the blocks without children inside it, in
+ * document order, so its text is written as flat paragraphs. The same blocks when nothing is that deep.
+ */
+function withNestingCapped(blocks: readonly Block[]): readonly Block[] {
+  const stack: [Block, number][] = blocks.map((block): [Block, number] => [block, 1]);
+  let isTooDeep = false;
+  while (stack.length > 0 && !isTooDeep) {
+    const [block, depth] = stack.pop()!;
+    if (depth > maxNesting) isTooDeep = true;
+    for (const child of block.children ?? []) stack.push([child, depth + 1]);
+  }
+  return isTooDeep ? cappedBlocks(blocks, 1) : blocks;
+}
+
+/** Recurses at most maxNesting levels, plus the structural levels kept below it. */
+function cappedBlocks(blocks: readonly Block[], depth: number): Block[] {
+  return blocks.flatMap((block): Block[] => {
+    if (!block.children) return [block];
+    if (depth < maxNesting || structuralTypes.has(block.type)) return [{ ...block, children: cappedBlocks(block.children, depth + 1) }];
+    return blocksWithoutChildren(block.children);
+  });
+}
+
+function blocksWithoutChildren(blocks: readonly Block[]): Block[] {
+  const found: Block[] = [];
+  const stack: Block[] = [...blocks].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (!block.children) {
+      found.push(block);
+      continue;
+    }
+    for (let index = block.children.length - 1; index >= 0; index--) stack.push(block.children[index]!);
+  }
+  return found;
+}
+
+/**
+ * A picture's size in EMUs, finite and at least 1: scaled down, keeping its shape, to the page's text width and height.
+ * Sizes are divided before they are multiplied, so huge ones never overflow to Infinity.
+ */
+function pictureExtent(width: number, height: number): { cx: number; cy: number } {
+  let w = Math.min(width, Number.MAX_VALUE);
+  let h = Math.min(height, Number.MAX_VALUE);
+  if (w > maxImageWidth) {
+    h *= maxImageWidth / w;
+    w = maxImageWidth;
+  }
+  if (h > maxImageHeight) {
+    w *= maxImageHeight / h;
+    h = maxImageHeight;
+  }
+  return { cx: Math.max(1, Math.round(w * emuPerPixel)), cy: Math.max(1, Math.round(h * emuPerPixel)) };
+}
+
+const isPositiveSize = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value > 0;
 
 function nextRelId(ctx: ExportContext): string {
   return `rId${ctx.relationships.length + 1}`;
@@ -451,8 +527,8 @@ function tableXml(table: Block, ctx: ExportContext): string | null {
       } else {
         const merge = cell.rowspan > 1 ? el("w:vMerge", { "w:val": "restart" }) : "";
         let content = blocksXml(cell.block.children ?? [], topLevel, ctx);
-        // A cell ends with a paragraph; a nested table is followed by an empty one.
-        if (!content || content.endsWith("</w:tbl>")) content += el("w:p");
+        // A cell ends with a paragraph; a nested table (also one at the end of a blockquote) is followed by an empty one.
+        if (!content || endsInTable(content)) content += el("w:p");
         cells += el("w:tc", undefined, el("w:tcPr", undefined, common + merge) + content);
       }
       column = cell.column + cell.colspan;
@@ -710,14 +786,7 @@ function chartXml(block: Block, place: Placement, ctx: ExportContext): string {
   };
   ctx.chartStandInRelId ??= addMedia(whitePixelPng, "png", "image/png");
   const svgRelId = addMedia(strToU8(chart.svg), "svg", "image/svg+xml");
-  let width = chart.width;
-  let height = chart.height;
-  if (width > maxImageWidth) {
-    height = (height * maxImageWidth) / width;
-    width = maxImageWidth;
-  }
-  const cx = Math.round(width * emuPerPixel);
-  const cy = Math.round(height * emuPerPixel);
+  const { cx, cy } = pictureExtent(chart.width, chart.height);
   const id = ++ctx.drawingCount;
   const name = `${chartPictureName} ${id}`;
   const blip = el(
@@ -753,22 +822,23 @@ function imageXml(block: Block, place: Placement, ctx: ExportContext): string {
   const part = src ? ctx.images.get(src) : undefined;
   if (!part) return "";
   const natural = ctx.imagePixelSizes.get(src) ?? null;
-  let width = typeof attrs.width === "number" && attrs.width > 0 ? attrs.width : undefined;
-  let height = typeof attrs.height === "number" && attrs.height > 0 ? attrs.height : undefined;
-  if (width === undefined && height === undefined) {
-    width = natural?.width || 300;
-    height = natural?.height || 150;
-  } else if (width === undefined) {
-    width = natural?.height ? (height! * natural.width) / natural.height : height!;
-  } else if (height === undefined) {
-    height = natural?.width ? (width * natural.height) / natural.width : width;
+  const ownWidth = isPositiveSize(attrs.width) ? attrs.width : undefined;
+  const ownHeight = isPositiveSize(attrs.height) ? attrs.height : undefined;
+  const naturalWidth = natural && isPositiveSize(natural.width) ? natural.width : undefined;
+  const naturalHeight = natural && isPositiveSize(natural.height) ? natural.height : undefined;
+  let width: number;
+  let height: number;
+  if (ownWidth === undefined && ownHeight === undefined) {
+    width = naturalWidth ?? 300;
+    height = naturalHeight ?? 150;
+  } else if (ownWidth === undefined) {
+    height = ownHeight!;
+    width = naturalWidth && naturalHeight ? height * (naturalWidth / naturalHeight) : height;
+  } else {
+    width = ownWidth;
+    height = ownHeight ?? (naturalWidth && naturalHeight ? width * (naturalHeight / naturalWidth) : width);
   }
-  if (width > maxImageWidth) {
-    height = (height! * maxImageWidth) / width;
-    width = maxImageWidth;
-  }
-  const cx = Math.round(width * emuPerPixel);
-  const cy = Math.round(height! * emuPerPixel);
+  const { cx, cy } = pictureExtent(width, height);
   const alt = typeof attrs.alt === "string" ? attrs.alt : undefined;
   const id = ++ctx.drawingCount;
   const name = `Picture ${id}`;

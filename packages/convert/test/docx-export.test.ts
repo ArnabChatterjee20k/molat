@@ -3,7 +3,7 @@ import { unzipSync } from "fflate";
 import { defineBlock } from "@molat/engine";
 import type { Block } from "@molat/engine";
 import { exportDocx } from "../src/index.ts";
-import { bold, doc, image, link, p, prettyXml, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
+import { bold, doc, image, link, p, prettyXml, quote, text, unzipText, pngBytes, pngDataUrl } from "./kit.ts";
 import { sampleDoc } from "./sample.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
 
@@ -163,6 +163,49 @@ describe("DOCX export", () => {
   it("scales images wider than the text column down to fit, keeping the aspect ratio", async () => {
     const xml = unzipText(await exportDocx(doc(image(pngDataUrl, null, 1248, 200))))["word/document.xml"]!;
     expect(xml).toContain(`<wp:extent cx="${624 * 9525}" cy="${100 * 9525}"/>`);
+  });
+
+  it("writes finite picture sizes within the page for huge or non-finite image sizes (#186)", async () => {
+    const sizes: [number, number][] = [[100, 2000], [100, 1e308], [1e308, 1e308], [1e308, 100], [1e307, 1e308], [1e-300, 1e308], [100, Infinity], [NaN, 1e308], [-5, 1e308]];
+    const xml = unzipText(await exportDocx(doc(...sizes.map(([width, height]) => image(pngDataUrl, null, width, height)))))["word/document.xml"]!;
+    const extents = [...xml.matchAll(/<wp:extent cx="([^"]*)" cy="([^"]*)"\/>/g)].map((match) => [Number(match[1]), Number(match[2])] as const);
+    expect(extents).toHaveLength(sizes.length);
+    for (const [cx, cy] of extents) {
+      expect(Number.isSafeInteger(cx) && cx >= 1 && cx <= 624 * 9525).toBe(true);
+      expect(Number.isSafeInteger(cy) && cy >= 1 && cy <= 864 * 9525).toBe(true);
+    }
+    // A tall picture is scaled down to the page's text height, keeping its shape.
+    expect(extents[0]).toEqual([Math.round(100 * (864 / 2000) * 9525), 864 * 9525]);
+  });
+
+  it("links only absolute http(s) image sources it cannot embed: never relative, blob: or unsafe ones (#191)", async () => {
+    const sources = ["/x.png", "x.png", "../x.png", "blob:https://example.com/1", "javascript:alert(1)", "https://example.com/y.png"];
+    const parts = unzipText(await exportDocx(doc(...sources.map((src) => image(src, null, 10, 10))), { loadImage: () => null }));
+    const rels = parts["word/_rels/document.xml.rels"]!;
+    expect(rels).not.toMatch(/x\.png|blob:|javascript/);
+    expect(rels).toContain('Target="https://example.com/y.png" TargetMode="External"');
+    expect(parts["word/document.xml"]!.match(/<w:drawing>/g)).toHaveLength(1);
+  });
+
+  it("exports blocks nested 20 000 deep in budget, writing what lies past the depth limit flat (#313)", async () => {
+    const nested = (type: string, levels: number): Block => {
+      let block: Block = p(text("bottom"));
+      for (let level = 0; level < levels; level++) block = { id: `${type}${level}`, type, children: [block] };
+      return block;
+    };
+    for (const type of ["blockquote", "unknown_box", "bullet_list"]) {
+      const input = doc(nested(type, 20_000), p(text("after")));
+      const run = () => exportDocx(input);
+      await run();
+      const { ms, value } = await timeFastestAsync(run);
+      expect(ms, type).toBeLessThan(timeBudgetMs());
+      const xml = unzipText(value)["word/document.xml"]!;
+      expect(xml).toContain(">bottom</w:t>");
+      expect(xml).toContain(">after</w:t>");
+    }
+    // Within the engine's depth limit nothing changes.
+    const shallow = doc(quote(quote(p(text("deep")))));
+    expect(unzipText(await exportDocx(shallow))["word/document.xml"]).toContain('<w:ind w:left="1440"/>');
   });
 
   it("gives every list its own numbering instance so each one counts from 1", async () => {

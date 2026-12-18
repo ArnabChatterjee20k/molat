@@ -3,7 +3,7 @@ import { strToU8 } from "fflate";
 import type { Actor, Block, Doc, Mark } from "@molat/engine";
 import { exportDocx, importDocxWithReview, type DocxSuggestion, type DocxThread } from "../src/index.ts";
 import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
-import { bold, buildDocx, doc, p, text, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
+import { bold, buildDocx, doc, p, pngBytes, text, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
 
 const ana: Actor = { kind: "user", id: "u_ana" };
 const bot: Actor = { kind: "agent", id: "a_editor", model: "claude", runId: "run-7" };
@@ -169,6 +169,26 @@ describe("DOCX comments and tracked changes: files from Word", () => {
       { suggestion: "r4", createdAt: Date.UTC(2026, 2, 4) },
       { suggestion: "r5", createdAt: null },
     ]);
+  });
+
+  it("leaves out pictures deleted or moved away with Track Changes, and keeps inserted ones (#606)", async () => {
+    const drawing = `<w:drawing><wp:inline><wp:extent cx="9525" cy="9525"/><wp:docPr id="1" name="P"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdImg"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>`;
+    const vml = `<w:pict><v:shape style="width:10pt;height:10pt"><v:imagedata r:id="rIdImg"/></v:shape></w:pict>`;
+    const body =
+      `<w:p><w:r><w:t xml:space="preserve">Before </w:t></w:r><w:del w:id="1" w:author="Jane"><w:r>${drawing}</w:r><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>` +
+      `<w:p><w:ins w:id="2" w:author="Jane"><w:r>${drawing}</w:r></w:ins></w:p>` +
+      `<w:p><w:moveFrom w:id="3" w:author="Jane"><w:r>${vml}</w:r></w:moveFrom></w:p>`;
+    let uploads = 0;
+    const result = await importDocxWithReview(buildDocx({ body, rels: { rIdImg: ["image", "media/image1.png"] }, media: { "word/media/image1.png": pngBytes } }), {
+      createReviewId: counter(),
+      uploadImage: () => {
+        uploads++;
+        return "https://cdn.example.com/p.png";
+      },
+    });
+    expect(result.doc.blocks.map((block) => block.type)).toEqual(["paragraph", "image", "paragraph"]);
+    expect(result.doc.blocks[0]!.content).toEqual([text("Before "), text("gone", del("r1", { kind: "user", id: "Jane" }))]);
+    expect(uploads).toBe(1);
   });
 
   it("reads Molat's actors from people.xml and falls back to the name for anything else", async () => {
