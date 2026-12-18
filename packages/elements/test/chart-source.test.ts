@@ -39,7 +39,7 @@ function mount(): { editor: Editor; chartElement: () => MolatChart } {
   document.body.append(el);
   view = mountView(el, editor, { input: "contenteditable", schema: editor.schema.spec, customBlocks: [chartBlock] });
   follower = followChartSources(el, editor);
-  editor.subscribe((change) => change.docChanged && follower?.update());
+  editor.subscribe((change) => change.docChanged && follower?.update(change));
   return { editor, chartElement: () => el.querySelector<MolatChart>("molat-chart")! };
 }
 
@@ -82,6 +82,43 @@ describe("a chart that follows a table", () => {
     expect(element.shadowRoot!.querySelector(".chart svg")).not.toBeNull();
     editor.run("undo");
     expect(noteOf(chartElement()).isShown).toBe(false);
+  });
+
+  it("writes the table's last data into the chart when the table is deleted, in the same undo step", () => {
+    const { editor } = mount();
+    editor.apply({ ops: [{ type: "insert_inline", blockId: "bc1p", offset: 0, inlines: [{ text: "9" }] }], actor: user });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
+    const stored = () => editor.doc.blocks.find((block) => block.id === "c")!.attrs!.csv;
+    expect(stored()).toBe("Region,Sales\nNorth,10\nSouth,925\n");
+    // One undo brings the table back and the chart's data as it was before the delete.
+    editor.run("undo");
+    expect(editor.doc.blocks.some((block) => block.id === "t")).toBe(true);
+    expect(stored()).toBe("Region,Sales\nStale,1\n");
+  });
+
+  it("does not write a peer's delete down, and both documents agree once the writer's change arrives", () => {
+    const { editor } = mount();
+    const peerActor = { kind: "user", id: "peer" } as const;
+    const peer = createEditor({ blocks: [chartBlock], doc: { blocks: [sales, chart] }, actor: peerActor });
+    const peerElement = document.createElement("div");
+    document.body.append(peerElement);
+    const peerView = mountView(peerElement, peer, { input: "contenteditable", schema: peer.schema.spec, customBlocks: [chartBlock] });
+    const peerFollower = followChartSources(peerElement, peer);
+    const heard: string[] = [];
+    peer.subscribe((change) => {
+      heard.push(change.actor.id);
+      if (change.docChanged) peerFollower.update(change);
+    });
+    editor.subscribe((change) => {
+      if (change.actor.id === "local") peer.applyRemote(change.transaction);
+    });
+    editor.apply({ ops: [{ type: "remove_block", blockId: "t" }], actor: user });
+    // The delete and the writer's data change both arrive from "local"; the peer made none of its own.
+    expect(heard).toEqual(["local", "local"]);
+    expect(peer.doc).toEqual(editor.doc);
+    expect(peer.doc.blocks.find((block) => block.id === "c")!.attrs!.csv).toBe("Region,Sales\nNorth,10\nSouth,25\n");
+    peerFollower.stop();
+    peerView.destroy();
   });
 
   it("keeps the last data with a note when a chosen column leaves the header", () => {

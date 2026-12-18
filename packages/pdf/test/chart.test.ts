@@ -135,3 +135,24 @@ describe("PDF export of a chart block", () => {
     }
   });
 });
+
+const cell = (id: string, text: string, column: string, type = "table_cell"): Block => ({ id, type, attrs: { column }, children: [{ id: `${id}p`, type: "paragraph", content: [{ text }] }] });
+const salesTable = (): Block => ({
+  id: "t",
+  type: "table",
+  children: [
+    { id: "tc0", type: "table_column" },
+    { id: "tc1", type: "table_column" },
+    ...[["Region", "Sales"], ["North", "10"], ["South", "25"]].map((row, r): Block => ({ id: `tr${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`tr${r}c${c}`, text, `tc${c}`, r === 0 ? "table_header" : "table_cell")) })),
+  ],
+});
+
+describe("PDF export of a chart that follows a table", () => {
+  it("draws a chart that follows a table from the table's data as it is now", async () => {
+    const linked: Block = { id: "c", type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"], title: "Linked" } as JsonValue, csv: "Region,Sales\nStale,1\n", source: { tableId: "t" } } };
+    const read = await readPdf(await exportPdf(doc(salesTable(), linked)));
+    expect(read.text).toContain("Linked");
+    expect(read.text).toContain("South");
+    expect(read.text).not.toContain("Stale");
+  });
+});
