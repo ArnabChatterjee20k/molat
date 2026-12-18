@@ -1,7 +1,7 @@
 // Custom blocks in Markdown and HTML (#142): a block's own line and rendition, declared attrs kept, unknown blocks kept.
 import { describe, expect, test } from "vitest";
 import { defineBlock } from "@molat/engine";
-import type { Block, BlockDefinitionInput, Doc, SchemaSpec } from "@molat/engine";
+import type { Attrs, Block, BlockDefinitionInput, Doc, SchemaSpec } from "@molat/engine";
 import { fromHTML, fromMarkdown, toHTML, toMarkdown } from "../src/index.ts";
 import { unwrap } from "./docs.ts";
 import { schema as baseSchema } from "./schema.ts";
@@ -123,7 +123,10 @@ describe("custom blocks in Markdown", () => {
   });
 
   test("what fromMarkdown returns is checked like any attrs: an unsafe URL or an invalid value does not get in", () => {
-    const hostile = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (line === "a" ? { url: "javascript:alert(1)" } : line === "b" ? { url: 5 as unknown as string } : line === "c" ? ([1] as never) : { url: "https://example.com/ok", __proto__: { polluted: true } }) });
+    const withPrototype = JSON.parse('{"url":"https://example.com/ok"}') as Attrs;
+    Object.setPrototypeOf(withPrototype, { polluted: true });
+    const results: Record<string, unknown> = { a: { url: "javascript:alert(1)" }, b: { url: 5 }, c: [1], d: withPrototype };
+    const hostile = defineBlock({ type: "embed", spec: cardInput.spec, fromMarkdown: (line) => (results[line] ?? null) as Attrs | null });
     for (const line of ["a", "b", "c", "d"]) {
       const read = unwrap(fromMarkdown(`${line}\n`, customSchema, { blocks: [hostile] }));
       expect(JSON.stringify(read)).not.toContain("javascript:");
