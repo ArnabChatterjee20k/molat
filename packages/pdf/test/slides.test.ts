@@ -119,6 +119,9 @@ describe("exportSlidesPdf", () => {
     const custom = doc(h(1, text("Only")), { id: "c", type: "aside", children: [p(text("Aside words"))] });
     expect((await readPdf(await exportSlidesPdf(custom, { notesType: "aside", notesPages: true }))).pageTexts[1]).toContain("Aside words");
     expect((await readPdf(await exportSlidesPdf(custom, { notesType: "aside" }))).pageCount).toBe(1);
+    // A notes type that holds text, not blocks, shows its text.
+    const textNotes = doc(h(1, text("Only")), { id: "t", type: "aside", content: [text("Inline aside")] });
+    expect((await readPdf(await exportSlidesPdf(textNotes, { notesType: "aside", notesPages: true }))).pageTexts[1]).toContain("Inline aside");
   });
 });
 

@@ -108,9 +108,12 @@ export async function exportSlidesPdf(doc: Doc, options: SlidesPdfOptions = {}):
   });
 }
 
-/** What the slide's notes blocks hold, for its notes page. */
+/** What the slide's notes blocks hold, for its notes page: a container's blocks, or a text block's text as a paragraph. */
 function notesOf(slide: Slide): Block[] {
-  return slide.notes.flatMap((block) => block.children ?? []);
+  return slide.notes.flatMap((block): Block[] => {
+    if (block.children && block.children.length > 0) return [...block.children];
+    return block.content && block.content.length > 0 ? [{ id: block.id, type: "paragraph", content: block.content }] : [];
+  });
 }
 
 /** The title as a level 1 heading, so every deck's titles look alike, then the body. Notes are left out. */
