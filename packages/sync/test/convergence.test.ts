@@ -162,7 +162,10 @@ describe("recorded cases", () => {
     const [inserted, typed, moved] = net.inFlight.splice(0, 3);
     for (const message of [moved!, inserted!]) Y.applyUpdate(message.to.ydoc, message.update);
     expect(blocksOf(b.ydoc).get("n0")?.has(field.order)).toBe(false);
-    expect(b.doc.blocks.map((block) => block.id)).toEqual(["n0", "q0"]);
+    // n0 is first seen with its parent still on its way: it is not shown until that lands (#619's
+    // recorded case: at the top level, a table cell would be refused).
+    expect(blocksOf(b.ydoc).get("n0")?.has(field.parent)).toBe(false);
+    expect(b.doc.blocks.map((block) => block.id)).toEqual(["q0"]);
     b.edit([{ type: "insert_block", parentId: null, index: 0, block: { id: "n2", type: "paragraph", content: [{ text: "xy" }] } }]);
     Y.applyUpdate(typed!.to.ydoc, typed!.update);
     net.settle();
