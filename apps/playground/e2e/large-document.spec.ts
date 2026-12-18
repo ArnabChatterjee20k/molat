@@ -23,14 +23,19 @@ interface SelectAllTimes {
   setSelectionMs: number;
   insertMs: number;
   removeMs: number;
+  /** Spent in the editor's run (command and listeners), the view's render, its block tree's update, and its DOM selection sync. */
+  runMs: number;
+  renderMs: number;
+  treeUpdateMs: number;
+  syncSelectionMs: number;
 }
 
 /** Presses Mod+A and times its parts, to show where the time of a select-all goes. */
 async function timeSelectAll(page: import("@playwright/test").Page): Promise<SelectAllTimes> {
   await page.evaluate(() => {
-    const times = { start: 0, handled: 0, changed: 0, setSelection: 0, insert: 0, remove: 0 };
+    const times = { start: 0, handled: 0, changed: 0, setSelection: 0, insert: 0, remove: 0, run: 0, render: 0, treeUpdate: 0, syncSelection: 0 };
     (window as unknown as { keyTimes: typeof times }).keyTimes = times;
-    const timed = (proto: object, name: string, key: "setSelection" | "insert" | "remove") => {
+    const timed = (proto: object, name: string, key: "setSelection" | "insert" | "remove" | "run" | "render" | "treeUpdate" | "syncSelection") => {
       const target = proto as Record<string, (...args: unknown[]) => unknown>;
       const native = target[name]!;
       target[name] = function (this: unknown, ...args: unknown[]) {
@@ -43,7 +48,16 @@ async function timeSelectAll(page: import("@playwright/test").Page): Promise<Sel
       };
       return () => (target[name] = native);
     };
-    const restore = [timed(Selection.prototype, "setBaseAndExtent", "setSelection"), timed(Node.prototype, "insertBefore", "insert"), timed(Element.prototype, "remove", "remove")];
+    const view = window.bench.view as unknown as { tree: object };
+    const restore = [
+      timed(Selection.prototype, "setBaseAndExtent", "setSelection"),
+      timed(Node.prototype, "insertBefore", "insert"),
+      timed(Element.prototype, "remove", "remove"),
+      timed(window.bench.editor, "run", "run"),
+      timed(view, "render", "render"),
+      timed(view.tree, "update", "treeUpdate"),
+      timed(view, "syncDOMSelection", "syncSelection"),
+    ];
     // Only the letter's keydown: the modifier is pressed first and fires its own.
     const onStart = (event: KeyboardEvent) => {
       if (event.key === "a") times.start = performance.now();
@@ -68,7 +82,7 @@ async function timeSelectAll(page: import("@playwright/test").Page): Promise<Sel
       new Promise<SelectAllTimes>((resolve) =>
         requestAnimationFrame(() =>
           requestAnimationFrame(() => {
-            const t = (window as unknown as { keyTimes: { start: number; handled: number; changed: number; setSelection: number; insert: number; remove: number } }).keyTimes;
+            const t = (window as unknown as { keyTimes: Record<"start" | "handled" | "changed" | "setSelection" | "insert" | "remove" | "run" | "render" | "treeUpdate" | "syncSelection", number> }).keyTimes;
             const ms = (n: number) => Math.round(n);
             resolve({
               handlerMs: ms(t.handled - t.start),
@@ -77,6 +91,10 @@ async function timeSelectAll(page: import("@playwright/test").Page): Promise<Sel
               setSelectionMs: ms(t.setSelection),
               insertMs: ms(t.insert),
               removeMs: ms(t.remove),
+              runMs: ms(t.run),
+              renderMs: ms(t.render),
+              treeUpdateMs: ms(t.treeUpdate),
+              syncSelectionMs: ms(t.syncSelection),
             });
           }),
         ),
