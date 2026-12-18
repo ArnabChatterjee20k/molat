@@ -1,11 +1,25 @@
 // .docx (WordprocessingML) → Molat Doc.
 import type { BlockId, Doc, Inline, JsonValue, Mark, TextRun } from "@molat/engine";
-import { isTextRun } from "@molat/engine";
+import { COMMENT_MARK, DELETION_MARK, INSERTION_MARK, isTextRun } from "@molat/engine";
 import { isExportableHref, isExportableImageSrc } from "../url.ts";
 import { childElements, findDescendant, firstChild, parseXml, XmlSyntaxError, type XmlElement } from "../xml.ts";
 import { mimeOfExtension, toDataUrl } from "../image.ts";
 import { readZip, ZipError } from "../zip.ts";
 import { indentStep } from "./parts.ts";
+import {
+  authorAttrs,
+  maxComments,
+  maxOpenComments,
+  readCommentLinks,
+  readComments,
+  readPeople,
+  readWordDate,
+  type AuthorLookup,
+  type DocxComment,
+  type DocxSuggestion,
+  type DocxThread,
+  type ReadComment,
+} from "./review.ts";
 import { blockquoteTag, isChartPictureName, codeBlockTag, defaultHighlight, emuPerPixel, highlightNames } from "./conventions.ts";
 
 export interface DocxImportOptions {
@@ -13,6 +27,8 @@ export interface DocxImportOptions {
   readonly uploadImage?: (bytes: Uint8Array, mime: string) => string | Promise<string>;
   /** Makes a new block id. The default makes short random ids, unique within the document. */
   readonly createId?: () => BlockId;
+  /** Makes a new comment thread or suggestion id; it must pass `isReviewId`. The default makes short random ids. */
+  readonly createReviewId?: () => string;
   /** Largest total size of the parts we unpack, in bytes. Bigger files are refused. Default 256 MiB. */
   readonly maxUnpackedBytes?: number;
 }
@@ -30,8 +46,31 @@ export class DocxImportError extends Error {
   }
 }
 
-/** Reads a .docx file into a Molat document. */
+/** A document read from a .docx file, with the comment threads and suggestions its review marks name. */
+export interface DocxReview {
+  readonly doc: Doc;
+  /** Every comment of the file, as threads in the order of their first comment. A thread with no range in the text has no mark. */
+  readonly threads: readonly DocxThread[];
+  /** One per suggestion the document's `insertion` and `deletion` marks carry, with the date of its tracked changes. */
+  readonly suggestions: readonly DocxSuggestion[];
+}
+
+/**
+ * Reads a .docx file into a Molat document. Word comments become `comment` marks and tracked changes become
+ * `insertion` and `deletion` marks; `importDocxWithReview` also returns the comment threads and suggestion dates.
+ */
 export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxImportOptions = {}): Promise<Doc> {
+  return (await importDocxWithReview(file, options)).doc;
+}
+
+/**
+ * Reads a .docx file into a Molat document and its review: comments and their replies (from `comments.xml` and
+ * `commentsExtended.xml`) as threads anchored by `comment` marks, and tracked changes (`w:ins`, `w:del`, moves) as
+ * `insertion` and `deletion` marks. Neighbouring changes by the same author at the same time are one suggestion, so a
+ * deletion next to an insertion reads as a replacement. Authors Molat wrote come back as the same actors; other names
+ * become users whose id is the name.
+ */
+export async function importDocxWithReview(file: Uint8Array | ArrayBuffer, options: DocxImportOptions = {}): Promise<DocxReview> {
   const files = unzip(file instanceof Uint8Array ? file : new Uint8Array(file), options.maxUnpackedBytes ?? 256 * 1024 * 1024);
   const rootRels = readRelationships(files, "_rels/.rels", "");
   const mainPath = [...rootRels.values()].find((rel) => rel.type.endsWith("/officeDocument"))?.target ?? "word/document.xml";
@@ -46,6 +85,9 @@ export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxIm
     return rel ? readXml(files, rel.target) : undefined;
   };
 
+  const authorOf = readPeople(partOfType("/people"));
+  const createReviewId = options.createReviewId ?? randomIds();
+  const { threads, threadOf } = readThreads(partOfType("/comments"), partOfType("/commentsExtended"), authorOf, createReviewId);
   const ctx: ReadContext = {
     files,
     rels,
@@ -56,12 +98,90 @@ export async function importDocx(file: Uint8Array | ArrayBuffer, options: DocxIm
     createId: options.createId ?? randomIds(),
     tableDepth: 0,
     tableCellCount: 0,
+    review: {
+      authorOf,
+      createReviewId,
+      threadOf,
+      openComments: new Map(),
+      revisions: [],
+      marks: null,
+      lastRevision: null,
+      suggestions: new Map(),
+    },
   };
   const body = firstChild(documentXml, "w:body");
   const blocks = body ? readBody(body.children.filter(isElement), ctx, 0) : [];
   await uploadImages(ctx.pendingImages, options.uploadImage ?? ((bytes, mime) => toDataUrl({ bytes, mime })));
   if (blocks.length === 0) blocks.push(textBlock(ctx, "paragraph", undefined, []));
-  return { blocks };
+  const suggestions = [...ctx.review.suggestions].map(([suggestion, createdAt]) => ({ suggestion, createdAt }));
+  return { doc: { blocks }, threads, suggestions };
+}
+
+// ---- Comments and tracked changes ----
+
+/** Comment threads from `comments.xml`, replies joined to the thread of their first comment through `commentsExtended.xml`. */
+function readThreads(
+  commentsRoot: XmlElement | undefined,
+  extendedRoot: XmlElement | undefined,
+  authorOf: AuthorLookup,
+  createReviewId: () => string,
+): { threads: DocxThread[]; threadOf: Map<string, string> } {
+  const threadOf = new Map<string, string>();
+  if (!commentsRoot) return { threads: [], threadOf };
+  const elements = childElements(commentsRoot, "w:comment");
+  if (elements.length > maxComments) {
+    throw new DocxImportError("too_large", `The comments are refused: there are more than ${maxComments}.`, "Delete resolved comments in Word, then save again.");
+  }
+  const comments = readComments(elements, authorOf);
+  const links = readCommentLinks(extendedRoot);
+  const byParaId = new Map<string, ReadComment>();
+  for (const comment of comments) if (comment.paraId !== undefined && !byParaId.has(comment.paraId)) byParaId.set(comment.paraId, comment);
+  // The paragraph id of the first comment of each reply chain; a chain that loops stops where it would repeat.
+  const rootParaOf = new Map<string, string>();
+  const rootPara = (paraId: string): string => {
+    const path: string[] = [];
+    const onPath = new Set<string>();
+    let current = paraId;
+    for (;;) {
+      const known = rootParaOf.get(current);
+      if (known !== undefined) {
+        current = known;
+        break;
+      }
+      const parent = links.parentOf.get(current);
+      if (parent === undefined || !byParaId.has(parent) || onPath.has(parent)) break;
+      onPath.add(current);
+      path.push(current);
+      current = parent;
+    }
+    for (const step of path) rootParaOf.set(step, current);
+    rootParaOf.set(paraId, current);
+    return current;
+  };
+  type ThreadDraft = { id: string; comments: DocxComment[]; isResolved: boolean };
+  const threads: ThreadDraft[] = [];
+  const threadOfComment = new Map<ReadComment, ThreadDraft>();
+  const replies: [ReadComment, ReadComment][] = [];
+  // First comments make the threads, in file order; replies join them after, so a reply listed first still finds its thread.
+  for (const comment of comments) {
+    const root = comment.paraId === undefined ? comment : byParaId.get(rootPara(comment.paraId))!;
+    if (root !== comment && comment.paraId !== root.paraId) {
+      replies.push([comment, root]);
+      continue;
+    }
+    const thread = { id: createReviewId(), comments: [comment.comment], isResolved: comment.paraId !== undefined && links.isDone.get(comment.paraId) === true };
+    threads.push(thread);
+    threadOfComment.set(comment, thread);
+  }
+  for (const [reply, root] of replies) {
+    const thread = threadOfComment.get(root)!;
+    thread.comments.push(reply.comment);
+    threadOfComment.set(reply, thread);
+  }
+  for (const comment of comments) {
+    if (comment.wordId && !threadOf.has(comment.wordId)) threadOf.set(comment.wordId, threadOfComment.get(comment)!.id);
+  }
+  return { threads, threadOf };
 }
 
 // ---- Package ----
@@ -415,6 +535,75 @@ interface ReadContext {
   tableDepth: number;
   /** Cells read so far in the whole document, nested tables included. */
   tableCellCount: number;
+  readonly review: ReviewReading;
+}
+
+/** Where the reader is among comment ranges and tracked changes. */
+interface ReviewReading {
+  readonly authorOf: AuthorLookup;
+  readonly createReviewId: () => string;
+  /** The thread of each Word comment id; a reply's id names the thread of its first comment. */
+  readonly threadOf: ReadonlyMap<string, string>;
+  /** Comment ranges open here: Word comment id → thread id, in the order they opened. At most maxOpenComments. */
+  readonly openComments: Map<string, string>;
+  /** Tracked changes the reader is inside, as the marks they give, outermost first. */
+  readonly revisions: Mark[];
+  /** The review marks of text read here; rebuilt when a range or a tracked change opens or closes. */
+  marks: readonly Mark[] | null;
+  /** The last tracked change, until plain text follows it: the next change by the same author at the same time joins its suggestion. */
+  lastRevision: { readonly key: string; readonly suggestion: string } | null;
+  /** Each suggestion read, with its date. */
+  readonly suggestions: Map<string, number | null>;
+}
+
+/** The marks open comment ranges and tracked changes give the text read here: one per thread, then the innermost insertion and deletion. */
+function reviewMarks(review: ReviewReading): readonly Mark[] {
+  if (review.marks) return review.marks;
+  const marks: Mark[] = [...new Set(review.openComments.values())].map((thread) => ({ type: COMMENT_MARK, attrs: { thread } }));
+  for (const type of [INSERTION_MARK, DELETION_MARK]) {
+    const innermost = review.revisions.findLast((mark) => mark.type === type);
+    if (innermost) marks.push(innermost);
+  }
+  review.marks = marks;
+  return marks;
+}
+
+function openComment(element: XmlElement, review: ReviewReading): void {
+  const wordId = element.attrs["w:id"] ?? "";
+  const thread = review.threadOf.get(wordId);
+  if (thread === undefined || review.openComments.has(wordId) || review.openComments.size >= maxOpenComments) return;
+  review.openComments.set(wordId, thread);
+  review.marks = null;
+}
+
+function closeComment(element: XmlElement, review: ReviewReading): void {
+  if (review.openComments.delete(element.attrs["w:id"] ?? "")) review.marks = null;
+}
+
+/** Reads what a tracked change holds with its mark on; neighbouring changes by the same author at the same time share a suggestion. */
+function withRevision(element: XmlElement, type: typeof INSERTION_MARK | typeof DELETION_MARK, review: ReviewReading, read: () => void): void {
+  const name = element.attrs["w:author"];
+  const date = element.attrs["w:date"];
+  const key = `${name ?? ""}\u0000${date ?? ""}`;
+  let suggestion = review.lastRevision?.key === key ? review.lastRevision.suggestion : undefined;
+  if (suggestion === undefined) {
+    suggestion = review.createReviewId();
+    review.suggestions.set(suggestion, readWordDate(date));
+  }
+  review.lastRevision = { key, suggestion };
+  review.revisions.push({ type, attrs: { suggestion, author: authorAttrs(review.authorOf(name)) } });
+  review.marks = null;
+  try {
+    read();
+  } finally {
+    review.revisions.pop();
+    review.marks = null;
+  }
+}
+
+/** Plain text was read: the next tracked change starts a new suggestion. */
+function plainTextRead(review: ReviewReading): void {
+  if (review.revisions.length === 0) review.lastRevision = null;
 }
 
 /** One body-level item before lists, quotes and code lines are grouped. */
@@ -470,9 +659,21 @@ function collectLines(elements: readonly XmlElement[], ctx: ReadContext, quoteDe
         break;
       }
       case "w:customXml":
+        collectLines(element.children.filter(isElement), ctx, quoteDepth, lines);
+        break;
       case "w:ins":
       case "w:moveTo":
-        collectLines(element.children.filter(isElement), ctx, quoteDepth, lines);
+      case "w:del":
+      case "w:moveFrom": {
+        const type = element.name === "w:ins" || element.name === "w:moveTo" ? INSERTION_MARK : DELETION_MARK;
+        withRevision(element, type, ctx.review, () => collectLines(element.children.filter(isElement), ctx, quoteDepth, lines));
+        break;
+      }
+      case "w:commentRangeStart":
+        openComment(element, ctx.review);
+        break;
+      case "w:commentRangeEnd":
+        closeComment(element, ctx.review);
         break;
       case "mc:AlternateContent":
         collectLines(alternateContent(element), ctx, quoteDepth, lines);
@@ -670,7 +871,7 @@ function collectContentControl(sdt: XmlElement, ctx: ReadContext, quoteDepth: nu
   if (tag === codeBlockTag || tag.startsWith(`${codeBlockTag}:`)) {
     const language = tag.length > codeBlockTag.length + 1 ? tag.slice(codeBlockTag.length + 1) : null;
     const paragraphs = childElements({ name: "", attrs: {}, children: content }, "w:p");
-    const text = paragraphs.map((p) => plainText(readInlines(p, ctx).inlines)).join("\n");
+    const text = joinCodeLines(paragraphs.map((p) => codeContent(readInlines(p, ctx).inlines)));
     const indent = twips(directIndent(firstChild(paragraphs[0], "w:pPr")));
     lines.push({ block: codeBlock(ctx, text, language), role: "block", indent });
     return;
@@ -729,7 +930,7 @@ function readParagraph(p: XmlElement, ctx: ReadContext): Line[] {
   const lineRole = role.kind === "code" ? "code" : role.kind === "quote" ? "quote" : "block";
   const makeText = (parts: Inline[]): MutableBlock =>
     role.kind === "code"
-      ? codeBlock(ctx, plainText(parts), null)
+      ? codeBlock(ctx, codeContent(parts), null)
       : role.kind === "heading"
         ? textBlock(ctx, "heading", { level: role.level }, parts)
         : textBlock(ctx, "paragraph", undefined, parts);
@@ -764,12 +965,26 @@ function textBlock(ctx: ReadContext, type: string, attrs: Record<string, JsonVal
   return attrs ? { id: ctx.createId(), type, attrs, content } : { id: ctx.createId(), type, content };
 }
 
-function codeBlock(ctx: ReadContext, text: string, language: string | null): MutableBlock {
-  return { id: ctx.createId(), type: "code_block", attrs: { language }, content: text ? [{ text }] : [] };
+function codeBlock(ctx: ReadContext, content: Inline[], language: string | null): MutableBlock {
+  return { id: ctx.createId(), type: "code_block", attrs: { language }, content };
 }
 
-function plainText(content: readonly Inline[]): string {
-  return content.map((inline) => (isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : "")).join("");
+const isReviewMarkType = (type: string) => type === COMMENT_MARK || type === INSERTION_MARK || type === DELETION_MARK;
+
+/** Code is plain text: breaks become newlines, atoms are dropped, and only comments and suggestions stay marked. */
+function codeContent(content: readonly Inline[]): Inline[] {
+  return normalizeInlines(
+    content.flatMap((inline): Inline[] => {
+      const text = isTextRun(inline) ? inline.text : inline.type === "hard_break" ? "\n" : "";
+      const marks = (inline.marks ?? []).filter((mark) => isReviewMarkType(mark.type));
+      return text ? [marks.length > 0 ? { text, marks } : { text }] : [];
+    }),
+  );
+}
+
+/** Code lines, one per paragraph, joined by newlines. */
+function joinCodeLines(lines: readonly Inline[][]): Inline[] {
+  return normalizeInlines(lines.flatMap((line, index) => (index === 0 ? line : [{ text: "\n" }, ...line])));
 }
 
 // ---- Inline content ----
@@ -851,6 +1066,18 @@ function readParagraphChildren(elements: readonly XmlElement[], ctx: ReadContext
       }
       case "w:ins":
       case "w:moveTo":
+        withRevision(element, INSERTION_MARK, ctx.review, () => readParagraphChildren(element.children.filter(isElement), ctx, href, sink));
+        break;
+      case "w:del":
+      case "w:moveFrom":
+        withRevision(element, DELETION_MARK, ctx.review, () => readParagraphChildren(element.children.filter(isElement), ctx, href, sink));
+        break;
+      case "w:commentRangeStart":
+        openComment(element, ctx.review);
+        break;
+      case "w:commentRangeEnd":
+        closeComment(element, ctx.review);
+        break;
       case "w:smartTag":
       case "w:customXml":
       case "w:dir":
@@ -885,15 +1112,21 @@ function hyperlinkOf(instruction: string): string | undefined {
 function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, sink: InlineSink): void {
   const look = effectiveRunLook(ctx.styles, firstChild(run, "w:rPr"));
   const fieldHref = [...ctx.fields].reverse().find((field) => field.isShowingResult && field.href)?.href;
-  const marks = marksOf(look, href ?? fieldHref);
+  const formatting = marksOf(look, href ?? fieldHref);
+  const review = reviewMarks(ctx.review);
+  // Runs with only review marks share one array, so neighbours compare cheaply.
+  const marks = review.length === 0 ? formatting : formatting.length === 0 ? review : [...formatting, ...review];
   const isInstruction = () => ctx.fields.some((field) => !field.isShowingResult);
   const pushText = (text: string) => {
-    if (text && !isInstruction()) sink.push(marks.length > 0 ? { text, marks } : { text });
+    if (!text || isInstruction()) return;
+    sink.push(marks.length > 0 ? { text, marks } : { text });
+    plainTextRead(ctx.review);
   };
   for (const child of run.children) {
     if (typeof child === "string") continue;
     switch (child.name) {
       case "w:t":
+      case "w:delText":
         pushText(child.children.filter((node): node is string => typeof node === "string").join(""));
         break;
       case "w:tab":
@@ -911,7 +1144,10 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
       case "w:br":
       case "w:cr": {
         const type = child.attrs["w:type"];
-        if ((type === undefined || type === "textWrapping") && !isInstruction()) sink.push({ type: "hard_break" });
+        if ((type === undefined || type === "textWrapping") && !isInstruction()) {
+          sink.push(review.length > 0 ? { type: "hard_break", marks: review } : { type: "hard_break" });
+          plainTextRead(ctx.review);
+        }
         break;
       }
       case "w:fldChar": {
@@ -926,7 +1162,8 @@ function readRun(run: XmlElement, ctx: ReadContext, href: string | undefined, si
         } else if (type === "end") ctx.fields.pop();
         break;
       }
-      case "w:instrText": {
+      case "w:instrText":
+      case "w:delInstrText": {
         const field = ctx.fields[ctx.fields.length - 1];
         if (field && !field.isShowingResult) field.instruction += child.children.filter((node): node is string => typeof node === "string").join("");
         break;
@@ -972,7 +1209,7 @@ function marksOf(look: RunLook, href: string | undefined): Mark[] {
 }
 
 function sameMarks(a: readonly Mark[] | undefined, b: readonly Mark[] | undefined): boolean {
-  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+  return a === b || JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
 }
 
 /** Merges neighbouring runs with the same marks and drops empty ones. */
@@ -1082,8 +1319,7 @@ function assemble(lines: readonly Line[], ctx: ReadContext, quoteDepth: number):
   };
   const flushCode = () => {
     if (codeLines.length === 0) return;
-    const text = codeLines.map((block) => plainText(block.content ?? [])).join("\n");
-    out.push({ ...codeLines[0]!, content: text ? [{ text }] : [] });
+    out.push({ ...codeLines[0]!, content: joinCodeLines(codeLines.map((block) => block.content ?? [])) });
     codeLines = [];
   };
   const lastItem = (list: OpenList): MutableBlock & { children: MutableBlock[] } => {

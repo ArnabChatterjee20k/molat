@@ -1,0 +1,270 @@
+import { describe, expect, it } from "vitest";
+import { strToU8 } from "fflate";
+import type { Actor, Block, Doc, Mark } from "@molat/engine";
+import { exportDocx, importDocxWithReview, type DocxSuggestion, type DocxThread } from "../src/index.ts";
+import { timeBudgetMs, timeFastestAsync } from "../../../test-support/time-budget.ts";
+import { bold, buildDocx, doc, p, text, unzipText, withoutIds, wordNamespaces } from "./kit.ts";
+
+const ana: Actor = { kind: "user", id: "u_ana" };
+const bot: Actor = { kind: "agent", id: "a_editor", model: "claude", runId: "run-7" };
+const comment = (thread: string): Mark => ({ type: "comment", attrs: { thread } });
+const ins = (suggestion: string, author: Actor): Mark => ({ type: "insertion", attrs: { suggestion, author: { ...author } } });
+const del = (suggestion: string, author: Actor): Mark => ({ type: "deletion", attrs: { suggestion, author: { ...author } } });
+const authorName = (author: Actor) => (author.kind === "agent" ? "Molat Agent" : "Ana Lima");
+
+/** Review ids made one after another: r1, r2… */
+const counter = () => {
+  let n = 0;
+  return () => `r${++n}`;
+};
+
+/** The same value with thread and suggestion ids renamed. */
+function renamed<T>(value: T, names: Readonly<Record<string, string>>): T {
+  return JSON.parse(JSON.stringify(value), (key, field: unknown) =>
+    (key === "thread" || key === "suggestion" || key === "id") && typeof field === "string" && Object.hasOwn(names, field) ? names[field] : field,
+  ) as T;
+}
+
+const codeWithComment: Block = {
+  id: "code",
+  type: "code_block",
+  attrs: { language: "ts" },
+  content: [{ text: "let x = 1;", marks: [comment("t3")] }, { text: "\nlet y;" }],
+};
+
+const reviewed: Doc = doc(
+  p(text("Plain "), text("commented", comment("t1")), text(" text "), text("old", del("s1", ana)), text("new", ins("s1", ana)), text(".")),
+  p(text("Across ", comment("t2")), text("both", comment("t2"), ins("s2", bot))),
+  p(text("paragraphs", comment("t2")), text(" end")),
+  codeWithComment,
+);
+
+const threads: DocxThread[] = [
+  {
+    id: "t1",
+    isResolved: false,
+    comments: [
+      { author: ana, body: "Why this word?", createdAt: Date.UTC(2026, 0, 2, 3, 4, 5) },
+      { author: bot, body: "Suggested a better one.\nSee the change.", createdAt: Date.UTC(2026, 0, 2, 3, 5, 0, 250) },
+    ],
+  },
+  { id: "t2", isResolved: true, comments: [{ author: bot, body: "Spans two paragraphs\twith a tab", createdAt: null }] },
+  { id: "t3", isResolved: false, comments: [{ author: ana, body: "Code note", createdAt: Date.UTC(2026, 1, 1) }] },
+];
+const suggestions: DocxSuggestion[] = [
+  { suggestion: "s1", createdAt: Date.UTC(2026, 0, 3, 9) },
+  { suggestion: "s2", createdAt: Date.UTC(2026, 0, 4) },
+];
+
+describe("DOCX comments and tracked changes: round trip", () => {
+  it("keeps threads with replies, suggestions, authors, dates and ranges", async () => {
+    const file = await exportDocx(reviewed, { threads, suggestions, authorName });
+    const back = await importDocxWithReview(file, { createReviewId: counter() });
+    // Ids are made again on import: threads first, then suggestions in document order.
+    const names = { t1: "r1", t2: "r2", t3: "r3", s1: "r4", s2: "r5" };
+    expect(withoutIds(back.doc)).toEqual(withoutIds(renamed(reviewed, names)));
+    expect(back.threads).toEqual(renamed(threads, names));
+    expect(back.suggestions).toEqual(renamed(suggestions, names));
+  });
+
+  it("is stable: exporting the imported review gives the same bytes", async () => {
+    const first = await exportDocx(reviewed, { threads, suggestions, authorName });
+    const back = await importDocxWithReview(first);
+    const second = await exportDocx(back.doc, { threads: back.threads, suggestions: back.suggestions, authorName });
+    expect(second).toEqual(first);
+  });
+
+  it("writes Word's comment ranges, references and tracked changes", async () => {
+    const input = doc(p(text("Plain "), text("commented", comment("t1")), text(" "), text("old", del("s1", ana)), text("new", ins("s1", ana))));
+    const parts = unzipText(await exportDocx(input, { threads, suggestions, authorName }));
+    const body = parts["word/document.xml"]!;
+    expect(body).toContain(
+      '<w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t xml:space="preserve">commented</w:t></w:r>' +
+        '<w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>',
+    );
+    expect(body).toContain('<w:del w:id="2" w:author="Ana Lima" w:date="2026-01-03T09:00:00Z"><w:r><w:delText xml:space="preserve">old</w:delText></w:r></w:del>');
+    expect(body).toContain('<w:ins w:id="3" w:author="Ana Lima" w:date="2026-01-03T09:00:00Z"><w:r><w:t xml:space="preserve">new</w:t></w:r></w:ins>');
+    expect(body).not.toContain("molat-end");
+    expect(parts["word/comments.xml"]).toContain('<w:comment w:id="0" w:author="Ana Lima" w:date="2026-01-02T03:04:05Z" w:initials="AL">');
+    expect(parts["word/comments.xml"]).toContain('<w:comment w:id="1" w:author="Molat Agent" w:date="2026-01-02T03:05:00.250Z" w:initials="MA">');
+    expect(parts["word/commentsExtended.xml"]).toContain('<w15:commentEx w15:paraId="00000002" w15:paraIdParent="00000001" w15:done="0"/>');
+    expect(parts["[Content_Types].xml"]).toContain('PartName="/word/comments.xml"');
+    expect(parts["word/_rels/document.xml.rels"]).toContain('Target="comments.xml"');
+    expect(parts["word/people.xml"]).toContain('w15:author="Ana Lima"');
+  });
+
+  it("leaves out comment marks whose thread it was not given, and writes no comment parts", async () => {
+    const parts = unzipText(await exportDocx(doc(p(text("a", comment("missing")), text("b", ins("s1", ana))))));
+    expect(parts["word/document.xml"]).not.toContain("commentRange");
+    expect(parts["word/comments.xml"]).toBeUndefined();
+    // Without a name callback an author is written by id.
+    expect(parts["word/document.xml"]).toContain('<w:ins w:id="0" w:author="u_ana">');
+  });
+});
+
+const commentsNs = wordNamespaces;
+const w15 = 'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"';
+
+function reviewDocx(body: string, comments?: string, extended?: string, people?: string): Uint8Array {
+  const media: Record<string, Uint8Array> = {};
+  const rels: Record<string, readonly [string, string]> = {};
+  if (comments !== undefined) {
+    media["word/comments.xml"] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><w:comments ${commentsNs}>${comments}</w:comments>`);
+    rels.rIdComments = ["comments", "comments.xml"];
+  }
+  if (extended !== undefined) {
+    media["word/commentsExtended.xml"] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><w15:commentsEx ${w15}>${extended}</w15:commentsEx>`);
+    rels.rIdExtended = ["commentsExtended", "commentsExtended.xml"];
+  }
+  if (people !== undefined) {
+    media["word/people.xml"] = strToU8(`<?xml version="1.0" encoding="UTF-8"?><w15:people ${w15}>${people}</w15:people>`);
+    rels.rIdPeople = ["people", "people.xml"];
+  }
+  return buildDocx({ body, media, rels });
+}
+
+describe("DOCX comments and tracked changes: files from Word", () => {
+  it("reads comments, replies, resolved threads, replacements and moves", async () => {
+    const comments = `
+<w:comment w:id="0" w:author="Jane Doe" w:date="2026-03-01T10:00:00Z" w:initials="JD"><w:p w14:paraId="1A2B3C01" w14:textId="1"><w:pPr><w:pStyle w:val="CommentText"/></w:pPr><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:annotationRef/></w:r><w:r><w:t>Is this right?</w:t></w:r></w:p></w:comment>
+<w:comment w:id="1" w:author="Sam" w:date="2026-03-01T11:30:00Z"><w:p w14:paraId="1A2B3C02"><w:r><w:annotationRef/></w:r><w:r><w:t>Yes</w:t></w:r></w:p><w:p w14:paraId="1A2B3C03"><w:r><w:t>checked twice</w:t></w:r></w:p></w:comment>
+<w:comment w:id="2" w:author="Sam" w:date="2026-03-02T08:00:00"><w:p w14:paraId="1A2B3C04"><w:r><w:t>Point comment</w:t></w:r></w:p></w:comment>`;
+    const extended = `<w15:commentEx w15:paraId="1A2B3C01" w15:done="1"/><w15:commentEx w15:paraId="1A2B3C03" w15:paraIdParent="1A2B3C01" w15:done="0"/><w15:commentEx w15:paraId="1A2B3C04" w15:done="0"/>`;
+    const body = `
+<w:p><w:r><w:t xml:space="preserve">The </w:t></w:r><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:r><w:t>quick</w:t></w:r></w:p>
+<w:p><w:r><w:t>fox</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:rPr><w:rStyle w:val="CommentReference"/></w:rPr><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> jumps</w:t></w:r><w:r><w:commentReference w:id="2"/></w:r></w:p>
+<w:p><w:del w:id="10" w:author="Jane Doe" w:date="2026-03-03T09:00:00Z"><w:r><w:delText>slow</w:delText></w:r></w:del><w:ins w:id="11" w:author="Jane Doe" w:date="2026-03-03T09:00:00Z"><w:r><w:rPr><w:b/></w:rPr><w:t>fast</w:t></w:r></w:ins><w:r><w:t xml:space="preserve"> and </w:t></w:r><w:moveFrom w:id="12" w:author="Sam" w:date="2026-03-04T00:00:00Z"><w:r><w:delText>moved</w:delText></w:r></w:moveFrom><w:ins w:id="13" w:author="Sam"><w:r><w:t>!</w:t></w:r></w:ins><w:commentRangeStart w:id="99"/><w:commentRangeEnd w:id="5"/><w:r><w:t xml:space="preserve"> done</w:t></w:r></w:p>`;
+    const result = await importDocxWithReview(reviewDocx(body, comments, extended), { createReviewId: counter() });
+    const jane: Actor = { kind: "user", id: "Jane Doe" };
+    const sam: Actor = { kind: "user", id: "Sam" };
+    expect(withoutIds(result.doc)).toEqual([
+      { type: "paragraph", content: [text("The "), text("quick", comment("r1"))] },
+      { type: "paragraph", content: [text("fox", comment("r1")), text(" jumps")] },
+      {
+        type: "paragraph",
+        content: [
+          text("slow", del("r3", jane)),
+          text("fast", bold, ins("r3", jane)),
+          text(" and "),
+          text("moved", del("r4", sam)),
+          text("!", ins("r5", sam)),
+          text(" done"),
+        ],
+      },
+    ]);
+    expect(result.threads).toEqual([
+      {
+        id: "r1",
+        isResolved: true,
+        comments: [
+          { author: jane, body: "Is this right?", createdAt: Date.UTC(2026, 2, 1, 10) },
+          { author: sam, body: "Yes\nchecked twice", createdAt: Date.UTC(2026, 2, 1, 11, 30) },
+        ],
+      },
+      // A comment on a point has no range, so no text carries its mark.
+      { id: "r2", isResolved: false, comments: [{ author: sam, body: "Point comment", createdAt: Date.UTC(2026, 2, 2, 8) }] },
+    ]);
+    expect(result.suggestions).toEqual([
+      { suggestion: "r3", createdAt: Date.UTC(2026, 2, 3, 9) },
+      { suggestion: "r4", createdAt: Date.UTC(2026, 2, 4) },
+      { suggestion: "r5", createdAt: null },
+    ]);
+  });
+
+  it("reads Molat's actors from people.xml and falls back to the name for anything else", async () => {
+    const comments = `<w:comment w:id="0" w:author="Bot"><w:p><w:r><w:t>a</w:t></w:r></w:p></w:comment><w:comment w:id="1" w:author="Fake"><w:p><w:r><w:t>b</w:t></w:r></w:p></w:comment><w:comment w:id="2" w:author="${"n".repeat(300)}"><w:p><w:r><w:t>c</w:t></w:r></w:p></w:comment><w:comment w:id="3" w:author="  "><w:p/></w:comment>`;
+    const people =
+      `<w15:person w15:author="Bot"><w15:presenceInfo w15:providerId="Molat" w15:userId="{&quot;kind&quot;:&quot;agent&quot;,&quot;id&quot;:&quot;b1&quot;,&quot;model&quot;:&quot;m&quot;}"/></w15:person>` +
+      `<w15:person w15:author="Fake"><w15:presenceInfo w15:providerId="Molat" w15:userId="{&quot;kind&quot;:&quot;root&quot;,&quot;id&quot;:&quot;x&quot;}"/></w15:person>`;
+    const result = await importDocxWithReview(reviewDocx("<w:p/>", comments, undefined, people));
+    expect(result.threads.map((thread) => thread.comments[0]!.author)).toEqual([
+      { kind: "agent", id: "b1", model: "m" },
+      { kind: "user", id: "Fake" },
+      { kind: "user", id: "n".repeat(256) },
+      { kind: "user", id: "Unknown" },
+    ]);
+  });
+
+  it("keeps comments and suggestions on code", async () => {
+    const input = doc(codeWithComment, { id: "c2", type: "code_block", attrs: { language: null }, content: [text("a", del("s1", ana)), text("b", ins("s1", ana))] });
+    // Only the thread the document anchors is written, so it is the first id made on import.
+    const back = await importDocxWithReview(await exportDocx(input, { threads }), { createReviewId: counter() });
+    expect(withoutIds(back.doc)).toEqual(withoutIds(renamed(input, { t3: "r1", s1: "r2" })));
+  });
+});
+
+describe("DOCX comments and tracked changes: hostile files", () => {
+  const timed = async (file: Uint8Array) => {
+    // Warm up on the same input, so the timing measures the import rather than JIT start-up.
+    await importDocxWithReview(file).catch(() => undefined);
+    const { ms } = await timeFastestAsync(() => importDocxWithReview(file).catch((error: unknown) => error));
+    expect(ms).toBeLessThan(timeBudgetMs());
+  };
+
+  it("refuses more comments than maxComments, quickly", async () => {
+    const comments = Array.from({ length: 10_001 }, (_, i) => `<w:comment w:id="${i}"/>`).join("");
+    const file = reviewDocx("<w:p/>", comments);
+    await expect(importDocxWithReview(file)).rejects.toMatchObject({ name: "DocxImportError", code: "too_large" });
+    await timed(file);
+  });
+
+  it("reads a large comments part in bounded time and cuts long comment text", async () => {
+    const comments =
+      Array.from({ length: 9_000 }, (_, i) => `<w:comment w:id="${i}" w:author="A${i % 7}"><w:p><w:r><w:t>comment number ${i}</w:t></w:r></w:p></w:comment>`).join("") +
+      `<w:comment w:id="long"><w:p><w:r><w:t>${"x".repeat(300_000)}</w:t></w:r></w:p></w:comment>`;
+    const body = `<w:p>${Array.from({ length: 9_000 }, (_, i) => `<w:commentRangeStart w:id="${i}"/><w:r><w:t>t</w:t></w:r><w:commentRangeEnd w:id="${i}"/>`).join("")}</w:p>`;
+    const file = reviewDocx(body, comments);
+    const result = await importDocxWithReview(file);
+    expect(result.threads).toHaveLength(9_001);
+    expect(result.threads[9_000]!.comments[0]!.body).toHaveLength(10_000);
+    await timed(file);
+  });
+
+  it("caps open comment ranges when starts are never closed", async () => {
+    const comments = Array.from({ length: 5_000 }, (_, i) => `<w:comment w:id="${i}"><w:p><w:r><w:t>c</w:t></w:r></w:p></w:comment>`).join("");
+    const markers =
+      Array.from({ length: 5_000 }, (_, i) => `<w:commentRangeStart w:id="${i}"/>`).join("") +
+      Array.from({ length: 5_000 }, (_, i) => `<w:commentRangeStart w:id="u${i}"/><w:commentRangeEnd w:id="v${i}"/>`).join("");
+    const body = `<w:p>${markers}${'<w:r><w:t>x</w:t></w:r>'.repeat(20_000)}</w:p>`;
+    const file = reviewDocx(body, comments);
+    const result = await importDocxWithReview(file);
+    const content = result.doc.blocks[0]!.content!;
+    expect(content).toHaveLength(1);
+    expect(content[0]!.marks).toHaveLength(50);
+    await timed(file);
+  });
+
+  it("reads deeply nested tracked changes in bounded time, and refuses nesting past the XML depth limit", async () => {
+    const depth = 240;
+    const nested = (inner: string) => {
+      let xml = inner;
+      for (let level = 0; level < depth; level++) xml = level % 2 === 0 ? `<w:ins w:author="a">${xml}</w:ins>` : `<w:del w:author="b">${xml}</w:del>`;
+      return xml;
+    };
+    const body = `<w:p>${nested("<w:r><w:t>deep</w:t></w:r>")}</w:p>`.repeat(50);
+    const deepComment = `<w:comment w:id="0">${"<w:customXml>".repeat(200)}<w:p><w:r><w:t>inside</w:t></w:r></w:p>${"</w:customXml>".repeat(200)}</w:comment>`;
+    const file = reviewDocx(body, deepComment);
+    const result = await importDocxWithReview(file);
+    for (const block of result.doc.blocks) expect(block.content![0]!.marks!.map((mark) => mark.type)).toEqual(["insertion", "deletion"]);
+    expect(result.threads[0]!.comments[0]!.body).toBe("inside");
+    await timed(file);
+
+    const tooDeep = reviewDocx("<w:p/>", `<w:comment w:id="0">${"<w:customXml>".repeat(400)}${"</w:customXml>".repeat(400)}</w:comment>`);
+    await expect(importDocxWithReview(tooDeep)).rejects.toMatchObject({ name: "DocxImportError", code: "invalid_xml" });
+  });
+
+  it("joins long and looping reply chains in linear time", async () => {
+    const count = 10_000;
+    const paraId = (i: number) => (i + 1).toString(16).toUpperCase().padStart(8, "0");
+    const comments = Array.from({ length: count }, (_, i) => `<w:comment w:id="${i}"><w:p w14:paraId="${paraId(i)}"><w:r><w:t>${i}</w:t></w:r></w:p></w:comment>`).join("");
+    // Each comment replies to the one after it, so the first comment of the thread is listed last; the last two also loop.
+    const extended =
+      Array.from({ length: count - 1 }, (_, i) => `<w15:commentEx w15:paraId="${paraId(i)}" w15:paraIdParent="${paraId(i + 1)}"/>`).join("") +
+      `<w15:commentEx w15:paraId="${paraId(count - 1)}" w15:paraIdParent="${paraId(count - 2)}"/>`;
+    const file = reviewDocx("<w:p/>", comments, extended);
+    const result = await importDocxWithReview(file);
+    expect(result.threads).toHaveLength(1);
+    expect(result.threads[0]!.comments).toHaveLength(count);
+    await timed(file);
+  });
+});

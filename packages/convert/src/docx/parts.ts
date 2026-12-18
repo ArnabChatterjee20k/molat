@@ -54,7 +54,8 @@ export function relationshipsXml(relationships: readonly Relationship[]): string
   return xmlDeclaration + el("Relationships", { xmlns: ns.rel }, items);
 }
 
-export function contentTypesXml(mediaExtensions: ReadonlyMap<string, string>): string {
+/** `extraOverrides`: [part name, content type] of optional parts, such as comments. */
+export function contentTypesXml(mediaExtensions: ReadonlyMap<string, string>, extraOverrides: readonly (readonly [string, string])[] = []): string {
   const defaults = [
     el("Default", { Extension: "rels", ContentType: "application/vnd.openxmlformats-package.relationships+xml" }),
     el("Default", { Extension: "xml", ContentType: "application/xml" }),
@@ -66,6 +67,7 @@ export function contentTypesXml(mediaExtensions: ReadonlyMap<string, string>): s
     el("Override", { PartName: "/word/styles.xml", ContentType: `${wml}.styles+xml` }),
     el("Override", { PartName: "/word/numbering.xml", ContentType: `${wml}.numbering+xml` }),
     el("Override", { PartName: "/word/settings.xml", ContentType: `${wml}.settings+xml` }),
+    ...extraOverrides.map(([partName, contentType]) => el("Override", { PartName: partName, ContentType: contentType })),
   ];
   return xmlDeclaration + el("Types", { xmlns: ns.ct }, defaults.join("") + overrides.join(""));
 }
