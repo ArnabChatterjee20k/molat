@@ -559,9 +559,13 @@ export class BlockTree {
     return placeholder ? this.blocksBehind(placeholder) : [];
   }
 
-  /** Draws `blocks` into a new element outside the document, as this tree would (for the clipboard). This tree is left as it is. */
-  drawDetached(blocks: readonly Block[]): HTMLElement {
-    const holder = element(this.#root.ownerDocument, "div");
+  /**
+   * Draws `blocks` into a new element of `doc`, as this tree would (for the clipboard). Pass a
+   * document with no window (`implementation.createHTMLDocument`) so images don't load and custom
+   * elements don't upgrade. This tree is left as it is.
+   */
+  drawDetached(blocks: readonly Block[], doc: Document): HTMLElement {
+    const holder = element(doc, "div");
     new BlockTree(holder, this.#renderers, this.#schema).update(blocks);
     return holder;
   }

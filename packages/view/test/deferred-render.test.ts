@@ -2,7 +2,7 @@
 // A large document's first render draws only the blocks near the viewport (#515): the rest wait behind
 // placeholders until they come near the viewport or something needs their DOM.
 import type { Block, Doc } from "@molat/engine";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mountView, type EditorView } from "../src/index.ts";
 import { DEFERRED_ATTR, estimatedHeight } from "../src/render.ts";
 import { createTestEditor } from "./editor.ts";
@@ -279,6 +279,131 @@ describe("first render of a large document", () => {
     view!.destroy();
     view = undefined;
     expect(FakeObserver.instances[0]!.isDisconnected).toBe(true);
+  });
+});
+
+const textsOf = (doc: Doc): string[] => doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+
+describe("reading and editing across undrawn blocks", () => {
+  it("cuts exactly the blocks of a block selection across placeholders, after some of them were drawn", () => {
+    const blocks = [...words(BLOCK_COUNT).blocks];
+    blocks[1] = { id: "hr", type: "horizontal_rule" };
+    const { el, controller } = mount({ blocks });
+    el.focus();
+    // An atom and the 498 paragraphs after it, as blocks (an agent's selection, or a range between blocks).
+    const selected = blocks.slice(1, 500).map((block) => block.id);
+    controller.select({ kind: "blocks", blockIds: selected });
+    const inSelection = (placeholder: HTMLElement) => Number(placeholder.getAttribute(DEFERRED_ATTR)!.slice(1)) < 500;
+    // Scrolling draws one placeholder inside the selection; others in it stay undrawn.
+    FakeObserver.instances[0]!.near(placeholders(el).find(inSelection)!);
+    expect(placeholders(el).some(inSelection)).toBe(true);
+    // The browser's live range now runs from the atom to past p500, around the newly drawn blocks.
+    const children = [...el.childNodes];
+    const start = children.indexOf(el.querySelector('[data-block-id="hr"]')!);
+    const end = children.indexOf(el.querySelector('[data-block-id="p500"]')!) + 1;
+    document.getSelection()!.setBaseAndExtent(el, start, el, end);
+    expect(view!.selectionFromDOM()).toEqual({ kind: "blocks", blockIds: selected });
+
+    const { data, event } = clipboardEvent(el, "cut");
+    expect(event.defaultPrevented).toBe(true);
+    // The atom is an empty line, then p3…p500.
+    expect(data["text/plain"]!.split("\n")).toEqual(["", ...allWords(500).slice(2)]);
+    // The document loses exactly what was copied: the atom goes too, and p501 is left whole.
+    expect(controller.doc.blocks.map((block) => block.id)).toEqual(["p1", ...Array.from({ length: BLOCK_COUNT - 500 }, (_, i) => `p${i + 501}`)]);
+    expect(textsOf(controller.doc).slice(0, 2)).toEqual(["w1", "w501"]);
+  });
+
+  it.each([
+    ["locally", null],
+    ["by a collaborator", { kind: "user", id: "someone-else" } as const],
+  ])("keeps placeholders right when top-level blocks are inserted, split and moved inside undrawn runs (%s)", (_, collaborator) => {
+    const { el, controller, view } = mount(words(BLOCK_COUNT));
+    const result = controller.apply({
+      ops: [
+        { type: "insert_block", parentId: null, index: 1200, block: { id: "inserted", type: "paragraph", content: [{ text: "new" }] } },
+        { type: "split_block", blockId: "p1500", offset: 2, newBlockId: "p1500b" },
+        { type: "move_block", blockId: "p2500", parentId: null, index: 1300 },
+      ],
+      actor: collaborator ?? controller.actor,
+    });
+    expect(result.ok).toBe(true);
+    const ids = controller.doc.blocks.map((block) => block.id);
+    expect(ids.indexOf("p2500")).toBe(1300);
+    // New blocks are drawn where they are; the moved block stays undrawn in its new place.
+    expect(isDrawn(el, "inserted")).toBe(true);
+    expect(isDrawn(el, "p1500b")).toBe(true);
+    expect(isDrawn(el, "p1500")).toBe(false);
+    expect(isDrawn(el, "p2500")).toBe(false);
+    // Drawn blocks and placeholders are in document order, and each placeholder reads as its first block.
+    const order = new Map(ids.map((id, index) => [id, index]));
+    const sequence: number[] = [];
+    for (const child of el.children) {
+      const first = child.getAttribute(DEFERRED_ATTR);
+      const id = first ?? child.getAttribute("data-block-id");
+      if (id === null) continue;
+      if (first !== null) expect(view.pointFromDOM(child, 0)).toEqual({ blockId: first, offset: 0 });
+      sequence.push(order.get(id)!);
+    }
+    expect(sequence).toEqual([...sequence].sort((a, b) => a - b));
+    // A copy across all of it is the document's text, in order.
+    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p1"), 0, textNodeOf(el, `p${BLOCK_COUNT}`), `w${BLOCK_COUNT}`.length);
+    const { data } = clipboardEvent(el, "copy");
+    expect(data["text/plain"]!.split("\n")).toEqual(textsOf(controller.doc));
+    expect(textsOf(controller.doc)[ids.indexOf("p1500b")]).toBe("500");
+    // Scrolling through draws every block once, in document order.
+    drawAll();
+    expect(drawnIds(el)).toEqual(ids);
+  });
+
+  it("draws undrawn images for a copy in a document with no window, so they don't start loading", () => {
+    const blocks = [...words(BLOCK_COUNT).blocks];
+    blocks[1499] = { id: "img", type: "image", attrs: { src: "https://example.test/a.png", alt: "" } };
+    const { el } = mount({ blocks });
+    expect(isDrawn(el, "img")).toBe(false);
+    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "p1"), 0, textNodeOf(el, `p${BLOCK_COUNT}`), 1);
+    const createElement = vi.spyOn(document, "createElement");
+    const { data } = clipboardEvent(el, "copy");
+    const created = createElement.mock.calls.map(([tag]) => String(tag).toLowerCase());
+    createElement.mockRestore();
+    expect(created).not.toContain("img");
+    expect(data["text/html"]).toContain('src="https://example.test/a.png"');
+    expect(isDrawn(el, "img")).toBe(false);
+  });
+
+  it("ignores near-viewport entries the observer delivers after the view is destroyed", () => {
+    const { el } = mount(words(BLOCK_COUNT));
+    const observer = FakeObserver.instances[0]!;
+    const placeholder = placeholders(el)[0]!;
+    view!.destroy();
+    view = undefined;
+    // An entry queued before disconnect() still reaches the callback.
+    observer.near(placeholder);
+    expect(placeholder.isConnected).toBe(true);
+  });
+
+  it("reads the DOM selection before Mod+A, so a caret in a table cell selects the cell first", () => {
+    const blocks = [...words(BLOCK_COUNT).blocks];
+    blocks[1] = {
+      id: "t",
+      type: "table",
+      children: [
+        { id: "c0", type: "table_column" },
+        { id: "r0", type: "table_row", children: [{ id: "a", type: "table_cell", attrs: { column: "c0" }, children: [{ id: "pa", type: "paragraph", content: [{ text: "cell" }] }] }] },
+      ],
+    };
+    const el = document.createElement("div");
+    document.body.append(el);
+    const controller = createTestEditor({ blocks });
+    view = mountView(el, controller, { input: "contenteditable", schema: controller.schema.spec });
+    controller.view = view;
+    el.focus();
+    expect(placeholders(el).length).toBeGreaterThan(0);
+    // The caret is put in the cell, and Mod+A comes before the selectionchange that would report it.
+    document.getSelection()!.setBaseAndExtent(textNodeOf(el, "pa"), 1, textNodeOf(el, "pa"), 1);
+    const event = new KeyboardEvent("keydown", { key: "a", code: "KeyA", ctrlKey: true, bubbles: true, cancelable: true });
+    el.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(controller.selection).toEqual({ kind: "text", anchor: { blockId: "pa", offset: 0 }, head: { blockId: "pa", offset: 4 } });
   });
 });
 
