@@ -114,7 +114,7 @@ describe("GET /export/<documentId>/slides.pptx", () => {
     for (const query of ["?headingLevel=0", "?headingLevel=7", "?headingLevel=1.5", "?notesType=", "?notesType=a%20b", `?notesType=${"n".repeat(101)}`]) {
       const response = await download(base, "d1", query);
       expect(response.status, query).toBe(400);
-      expect((await response.json()).error.code).toBe("invalid_request");
+      expect(await response.json()).toMatchObject({ error: { code: "invalid_request" } });
     }
     expect((await download(base, "bad.id")).status).toBe(404);
   });
