@@ -248,6 +248,61 @@ describe("Bedrock adapter", () => {
       expect((failure as ModelProviderError).message).toContain("too many open content blocks");
     });
 
+    it("masks a session token that crosses the 500-character cut, in HTTP errors and exception frames", async () => {
+      const sessionToken = `tok${"Zq9".repeat(40)}`;
+      const key = encodeBedrockCredentials({ ...credentials, sessionToken });
+      const padded = `${"x".repeat(450)}${sessionToken}${"y".repeat(100)}`;
+      const messages: string[] = [];
+      for (const body of [JSON.stringify({ message: padded }), padded]) {
+        const failure = await collect(provider(body, { status: 403, key }).provider.stream(prompt)).catch((error: unknown) => error);
+        messages.push((failure as ModelProviderError).message);
+      }
+      const frame = concat(exceptionFrame("validationException", { message: padded }));
+      const failure = await collect(provider(frame, { key }).provider.stream(prompt)).catch((error: unknown) => error);
+      messages.push((failure as ModelProviderError).message);
+      for (const text of messages) {
+        expect(text).toContain("[redacted]");
+        expect(text).not.toContain(sessionToken.slice(0, 10));
+      }
+    });
+
+    it("masks the session token and access key id when the response body breaks mid-stream", async () => {
+      const sessionToken = `tok${"Zq9".repeat(40)}`;
+      const key = encodeBedrockCredentials({ ...credentials, sessionToken });
+      const breaking = (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.error(new Error(`reset ${sessionToken} ${credentials.accessKeyId}`));
+            },
+          }),
+          { status: 200 },
+        )) as unknown as typeof fetch;
+      const bedrock = createBedrockProvider({ apiKey: key, fetch: breaking, now });
+      const failure = await collect(bedrock.stream(prompt)).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(ModelProviderError);
+      expect((failure as ModelProviderError).message).not.toContain(sessionToken);
+      expect((failure as ModelProviderError).message).not.toContain(credentials.accessKeyId);
+    });
+
+    it("fails with stream_error when a tool call's id or name is not text", async () => {
+      for (const start of [{ toolUseId: { evil: true }, name: "n" }, { toolUseId: "t", name: ["n"] }, { toolUseId: 7, name: "n" }]) {
+        const stream = concat(converseEvent("contentBlockStart", { contentBlockIndex: 0, start: { toolUse: start } }));
+        const failure = await collect(provider(stream).provider.stream(prompt)).catch((error: unknown) => error);
+        expect((failure as ModelProviderError).code).toBe("stream_error");
+        expect((failure as ModelProviderError).message).toContain("not text");
+      }
+    });
+
+    it("fails with stream_error when a reasoning block's text or signature grows past the cap", async () => {
+      for (const field of ["text", "signature"]) {
+        const chunk = converseEvent("contentBlockDelta", { contentBlockIndex: 0, delta: { reasoningContent: { [field]: "a".repeat(600_000) } } });
+        const failure = await collect(provider(concat(chunk, chunk), { chunkSize: 65_536 }).provider.stream(prompt)).catch((error: unknown) => error);
+        expect((failure as ModelProviderError).code).toBe("stream_error");
+        expect((failure as ModelProviderError).message).toContain("reasoning block");
+      }
+    });
+
     it("throws the signal's reason when aborted before the call", async () => {
       const { fake, provider: bedrock } = provider(textStream);
       const controller = new AbortController();
