@@ -56,6 +56,15 @@ describe("GFM extension examples", () => {
   test("extended autolinks are off unless asked for", () => {
     expect(html("www.commonmark.org")).toBe("<p>www.commonmark.org</p>\n");
   });
+
+  // #658: a checkbox must open the item's first paragraph as written, not the text left after
+  // its link reference definitions.
+  test.each([
+    ["- [a]: /u\n  [ ] foo", "<ul>\n<li>[ ] foo</li>\n</ul>\n"],
+    ["- [a]: /u\n  [x] foo", "<ul>\n<li>[x] foo</li>\n</ul>\n"],
+  ])("a list item that opens with a definition is not a task item: %j", (markdown, expected) => {
+    expect(html(markdown)).toBe(expected);
+  });
 });
 
 describe("where the reader follows the spec and micromark did not", () => {
