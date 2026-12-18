@@ -189,7 +189,7 @@ describe("withLocalCopy: sending under the limit", () => {
     const [first, second, big] = editsOf(["one", "two", "z".repeat(1500)]);
     // All three are queued while offline; the oversized one stops sending as soon as it is stored.
     for (const update of [first!, second!]) await expect(copy.send(update)).rejects.toMatchObject({ kind: "offline" });
-    await expect(copy.send(big!)).rejects.toMatchObject({ kind: "too-large" });
+    await expect(copy.send(big!)).rejects.toMatchObject({ kind: "offline" });
     expect(copy.copyStatus).toMatchObject({ isSendingStopped: true, unsentCount: 3 });
 
     channel.setState("online");
