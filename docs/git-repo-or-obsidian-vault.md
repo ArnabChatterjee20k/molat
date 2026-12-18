@@ -99,8 +99,29 @@ Every failure is a `BackendError`:
 
 Answers are untrusted: each is size-capped, JSON depth is capped before parsing, and file content must match the size and blob id GitHub reports.
 
+## The history panel
+
+`<molat-history-panel>` (in `@molat/elements`) lists a document's saved versions, newest first, and restores one. It takes any store with `listHistory` and `restore`, so both Git stores work:
+
+```ts
+import "@molat/elements";
+
+const panel = document.querySelector("molat-history-panel")!;
+panel.history = documents;      // createGitDocumentStore(...) or createGitHubStore(...)
+panel.documentId = id;
+panel.version = version;        // the version the editor has loaded; keep it current after each save
+panel.addEventListener("molat-history-restore", async (event) => {
+  const loaded = await documents.load(event.detail.documentId);
+  editorDoc = loaded!.doc;      // continue from the restored document
+  version = loaded!.version;
+});
+```
+
+- Restore asks first, then saves the old version as a new one on top of `version`, so the versions after it stay in the history. A restore the store refuses (the document changed since it was loaded) keeps the question open with the reason.
+- Commit subjects and author names come from the repository, so the panel shows them as text only, on one short line. It shows at most 50 versions.
+
 ## Not here yet
 
-A history panel and branch and pull request controls in `<molat-editor>`, a store for the browser's own storage, and `isReadOnly` for a GitHub token that can only read (its saves are `forbidden`). See [#476](https://github.com/ArnabChatterjee20k/molat/issues/476).
+Branch and pull request controls in `<molat-editor>`, a store for the browser's own storage, and `isReadOnly` for a GitHub token that can only read (its saves are `forbidden`). See [#476](https://github.com/ArnabChatterjee20k/molat/issues/476).
 
 The package's [README](../packages/backend-git/README.md) has every detail: limits, what happens with several processes, and the full error rules.
