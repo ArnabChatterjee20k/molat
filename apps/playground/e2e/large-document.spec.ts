@@ -3,18 +3,19 @@
 import { test, expect } from "./fixtures.ts";
 
 const BLOCKS = 100_000;
+// Select-all and copy of 100,000 blocks took about 45 s on CI, too close to the test's time limit; 20,000 is still
+// far past the size whose first render is deferred. The test logs how the time splits between the two.
+const COPIED_BLOCKS = 20_000;
 
-async function openLarge(page: import("@playwright/test").Page, inputMode: string): Promise<void> {
-  await page.goto(`/bench.html?input=${inputMode}&blocks=${BLOCKS}`);
+async function openLarge(page: import("@playwright/test").Page, inputMode: string, blocks = BLOCKS): Promise<void> {
+  await page.goto(`/bench.html?input=${inputMode}&blocks=${blocks}`);
   await page.waitForFunction(() => !!window.bench && window.bench.mount.paintedAt > 0, undefined, { timeout: 60_000 });
 }
 
 test.describe("a large document", () => {
   test.setTimeout(120_000);
 
-  test("paints before every block is drawn, then select-all and copy return the whole text", async ({ page, context, inputMode, browserName }) => {
-    test.skip(browserName !== "chromium", "Only Chromium lets tests read the system clipboard");
-    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  test("paints before every block is drawn", async ({ page, inputMode }) => {
     await openLarge(page, inputMode);
     const atPaint = await page.evaluate(() => ({ ...window.bench.mount, mode: window.bench.view.inputMode }));
     if (inputMode !== "auto") expect(atPaint.mode).toBe(inputMode);
@@ -24,15 +25,31 @@ test.describe("a large document", () => {
     });
     expect(atPaint.blocksDrawnAtPaint).toBeGreaterThan(0);
     expect(atPaint.blocksDrawnAtPaint).toBeLessThan(BLOCKS / 20);
+  });
 
-    await page.evaluate(() => window.bench.view.focus());
+  test("select-all and copy return the whole text, though most blocks were not drawn", async ({ page, context, inputMode, browserName }) => {
+    test.skip(browserName !== "chromium", "Only Chromium lets tests read the system clipboard");
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openLarge(page, inputMode, COPIED_BLOCKS);
+    // Most blocks were not drawn at first paint (idle drawing may have caught up since: copy must be right either way).
+    expect(await page.evaluate(() => window.bench.mount.blocksDrawnAtPaint)).toBeLessThan(COPIED_BLOCKS / 20);
+    const placeholdersAtSelectAll = await page.evaluate(() => {
+      window.bench.view.focus();
+      return document.querySelectorAll("#editor [data-molat-deferred]").length;
+    });
+    let startedAt = Date.now();
     await page.keyboard.press("ControlOrMeta+a");
+    await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    const selectAllMs = Date.now() - startedAt;
+    startedAt = Date.now();
     await page.keyboard.press("ControlOrMeta+c");
     const copied = await page.evaluate(() => navigator.clipboard.readText());
+    const copyMs = Date.now() - startedAt;
+    console.log(`${COPIED_BLOCKS} blocks (${inputMode}), ${placeholdersAtSelectAll} placeholders left: select-all and its frame ${selectAllMs} ms, copy and clipboard read ${copyMs} ms`);
     const expected = await page.evaluate(() => window.bench.editor.doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join("")));
-    expect(expected).toHaveLength(BLOCKS);
+    expect(expected).toHaveLength(COPIED_BLOCKS);
     const copiedLines = copied.split(/\n+/).filter((line) => line !== "");
-    expect(copiedLines.length).toBe(BLOCKS);
+    expect(copiedLines.length).toBe(COPIED_BLOCKS);
     expect(copiedLines).toEqual(expected);
   });
 
