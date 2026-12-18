@@ -583,18 +583,18 @@ describe("<molat-slash-menu> asking for a URL", () => {
   });
 
   /** A bookmark whose command takes any url, so only the menu stands between a refused address and the doc. */
-  async function mountLenientBookmark(input: { name: string; label: string; isAddress?: boolean } = { name: "url", label: "Paste a link" }) {
+  async function mountLenientBookmark(spec: { name: string; label: string; isAddress?: boolean } = { name: "url", label: "Paste a link" }) {
     const received: unknown[] = [];
     const lenient = defineBlock({
       type: "bookmark",
       spec: { kind: "atom", attrs: { url: { default: "", validate: (value) => typeof value === "string" && value.length <= 200 } } },
-      menu: { label: "Bookmark", command: "insertBookmark", input },
+      menu: { label: "Bookmark", command: "insertBookmark", input: spec },
       commands: {
         insertBookmark: (context, args) => {
-          received.push(args[input.name]);
+          received.push(args[spec.name]);
           if (context.selection.kind !== "text") return fail("command_not_applicable", "insertBookmark needs a caret.");
           const place = findPlace(context.doc, context.selection.head.blockId)!;
-          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "bookmark", attrs: { url: String(args[input.name]) } } }] });
+          return ok({ ops: [{ type: "insert_block", parentId: place.parentId, index: place.index + 1, block: { id: context.createBlockId(), type: "bookmark", attrs: { url: String(args[spec.name]) } } }] });
         },
       },
     });
