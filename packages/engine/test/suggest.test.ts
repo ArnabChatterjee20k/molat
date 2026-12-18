@@ -169,6 +169,25 @@ describe("typing in suggestion mode", () => {
     expect(editor.doc.blocks[0]!.content).toEqual([{ text: "ab", marks: [{ type: "bold" }] }, { text: "c", marks: [{ type: "bold" }, expect.objectContaining({ type: "insertion" })] }]);
   });
 
+  it("refuses an inserted block whose text brings insertion or deletion marks, at any depth (#681)", () => {
+    const editor = suggesting("<p>a|</p>");
+    const before = editor.doc;
+    const paragraph = (marks: Mark[]) => ({ id: "n1", type: "paragraph", content: [t("x", ...marks)] });
+    const blocks = [
+      paragraph([insertion("s8", agent)]),
+      paragraph([deletion("s9", agent)]),
+      paragraph([insertion("s8", user)]),
+      { id: "q", type: "blockquote", children: [paragraph([{ type: "bold" }, deletion("s9", user)])] },
+    ];
+    for (const block of blocks) {
+      const result = editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block }], actor: user });
+      expect(codeOf(result), JSON.stringify(block)).toBe("suggestion_unsupported");
+      expect(editor.doc).toBe(before);
+    }
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: paragraph([{ type: "bold" }]) }], actor: user }));
+    expect(findBlockSuggestions(editor.doc).map((found) => found.kind)).toEqual(["insert"]);
+  });
+
   it("does not let inserted content bring suggestion marks of its own", () => {
     const editor = suggesting("<p>a|</p>");
     const forged = editor.apply({ ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "x", marks: [deletion("s9", agent), insertion("s8", agent)] }] }], actor: user });
@@ -331,6 +350,43 @@ describe("deleting a range across blocks (#446)", () => {
     expect(ids).toHaveLength(1);
     expect(findBlockSuggestions(editor.doc).map((found) => [found.kind, found.suggestion])).toEqual([["join", ids[0]]]);
     expect(editor.selection).toEqual(caretAt("b1", 3));
+  });
+
+  it("joining two blocks: accepting gives the direct edit, rejecting the original, and one undo takes it all back (#681)", () => {
+    const editor = suggesting("<p>a[b</p><p>c]d</p>");
+    const original = editor.doc;
+    const originalSelection = editor.selection;
+    expectOk(editor.run("insertText", { text: "X" }));
+    const id = findSuggestions(editor.doc)[0]!.id;
+    const accepted = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(accepted.run("acceptSuggestion", { suggestion: id }));
+    expect(outline(accepted.doc)).toEqual(["aXd"]);
+    expect(findBlockSuggestions(accepted.doc)).toEqual([]);
+    const rejected = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(rejected.run("rejectSuggestion", { suggestion: id }));
+    expect(rejected.doc).toEqual(original);
+    expectOk(editor.run("undo"));
+    expect(editor.doc).toEqual(original);
+    expect(editor.selection).toEqual(originalSelection);
+  });
+
+  it("ending in the actor's own suggested split: the join is made for real, and the replacement goes right after the struck text (#681)", () => {
+    const editor = suggesting("<p>hello| world</p>");
+    const original = editor.doc;
+    expectOk(editor.run("splitBlock"));
+    const split = editor.doc.blocks[1]!.id;
+    expectOk(editor.apply({ ops: [], actor: user, selectionAfter: range("b1", 3, split, 2) }));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["hel{-1:lo w}{+1:X}orld"]);
+    expect(editor.selection).toEqual(caretAt("b1", 8));
+    expect(findBlockSuggestions(editor.doc)).toEqual([]);
+    const id = findSuggestions(editor.doc)[0]!.id;
+    const rejected = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(rejected.run("rejectSuggestion", { suggestion: id }));
+    expect(rejected.doc).toEqual(original);
+    const accepted = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(accepted.run("acceptSuggestion", { suggestion: id }));
+    expect(outline(accepted.doc)).toEqual(["helXorld"]);
   });
 
   it("across a block the schema doesn't know: one deletion id, and the caret after the struck text in the first block", () => {
