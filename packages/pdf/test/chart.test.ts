@@ -160,4 +160,22 @@ describe("PDF export of a chart that follows a table", () => {
     expect(read.text).toContain("South");
     expect(read.text).not.toContain("Stale");
   });
+
+  it("checks the size with the table's data in: small linked charts over a large table are refused", async () => {
+    const rows = Array.from({ length: 5_000 }, (_, r) => [`${r}`.padStart(5, "0") + "a".repeat(20), "b".repeat(25)]);
+    const big: Block = {
+      id: "t",
+      type: "table",
+      children: [
+        { id: "tc0", type: "table_column" },
+        { id: "tc1", type: "table_column" },
+        ...[["Region", "Sales"], ...rows].map((row, r): Block => ({ id: `tr${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`tr${r}c${c}`, text, `tc${c}`, r === 0 ? "table_header" : "table_cell")) })),
+      ],
+    };
+    const linked = (i: number): Block => ({ id: `c${i}`, type: "chart", attrs: { spec: { version: 1, type: "table" } as JsonValue, csv: "Region,Sales\nStale,1\n", source: { tableId: "t" } } });
+    const blocks = [big, p(text("x".repeat(300_000))), ...Array.from({ length: 8 }, (_, i) => linked(i))];
+    await expect(exportPdf(doc(...blocks))).rejects.toMatchObject({ code: "too_large" });
+    // Without the linked charts the same document is within the size.
+    await expect(exportPdf(doc(...blocks.slice(0, 2)))).resolves.toBeInstanceOf(Uint8Array);
+  });
 });

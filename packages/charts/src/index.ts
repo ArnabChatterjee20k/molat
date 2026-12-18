@@ -37,4 +37,4 @@ export { type ChartTheme, DARK_THEME, LIGHT_THEME, type ThemeName } from "./them
 export { chartBlock, MAX_INLINE_CSV_LENGTH, SAMPLE_CSV } from "./chart-block.ts";
 export { type ChartSource, type ChartSourceState, chartSourceAttr, isChartSource, MAX_SOURCE_COLUMNS, parseChartSource, parseChartSourceInput, readChartSource, readChartSourceTable } from "./source.ts";
 export { findTableBlock, MAX_TABLE_BLOCK_TEXT_LENGTH, readTableBlockCells, type TableBlockCells } from "./table-block.ts";
-export { linkedChartData, resolveChartSources } from "./resolve-sources.ts";
+export { MAX_RESOLVED_CSV_LENGTH, type ResolveChartSourcesOptions, resolveChartSources } from "./resolve-sources.ts";

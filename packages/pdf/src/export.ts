@@ -84,9 +84,9 @@ export const lineCost = 20;
 
 /** Writes a Molat document as a PDF file. Runs in Node, Bun, browsers and workers. */
 export async function exportPdf(input: Doc, options: PdfExportOptions = {}): Promise<Uint8Array> {
-  checkSize(input);
-  // A chart that follows a table is drawn with the table's data as it is now.
-  const doc = resolveChartSources(input);
+  // A chart that follows a table is drawn with the table's data as it is now, so the size is checked with that data in.
+  const doc = resolveChartSources(input, { maxCharacters: maxTextLength });
+  checkSize(doc);
   const page = pageSizeOf(options.pageSize);
   const margins = marginsOf(options.margins, page);
   const fontSize = options.fontSize ?? 11;

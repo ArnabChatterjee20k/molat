@@ -2,7 +2,7 @@ import { MAX_NESTING } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { resolveChartSources } from "../src/index.ts";
+import { MAX_RESOLVED_CSV_LENGTH, resolveChartSources } from "../src/index.ts";
 
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
 const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
@@ -52,5 +52,32 @@ describe("resolveChartSources", () => {
     const { ms, value } = timeFastest(() => resolveChartSources(doc));
     expect(value).not.toBe(doc);
     expect(ms).toBeLessThan(timeBudgetMs());
+  });
+
+  it("stops at the character budget: charts past it keep their stored data, and nothing throws", () => {
+    const doc: Doc = { blocks: [sales, linked("a"), linked("b"), linked("c")] };
+    // One resolved chart is 32 characters.
+    const resolved = resolveChartSources(doc, { maxCharacters: 70 });
+    expect(resolved.blocks.slice(1).map(csvOf)).toEqual(["Region,Sales\nNorth,10\nSouth,25\n", "Region,Sales\nNorth,10\nSouth,25\n", "Region,Sales\nStale,1\n"]);
+    expect(resolveChartSources(doc, { maxCharacters: 0 })).toBe(doc);
+  });
+
+  it("reads one table and writes one CSV for thousands of linked charts, within the time budget", () => {
+    // One table near the most a table block holds (8 columns of 30-character cells), and charts that each choose other columns.
+    const names = Array.from({ length: 8 }, (_, c) => `c${c}`);
+    const rows = [names, ...Array.from({ length: 1_000 }, (_, r) => names.map((_, c) => `${r}`.padStart(4, "0") + "x".repeat(26) + (c % 10)))];
+    const big = table("t", rows.map((row) => row.map((text) => text.slice(0, 30))));
+    const lists: string[][] = [];
+    for (const a of names) for (const b of names) for (const c of names) for (const d of names) if (new Set([a, b, c, d]).size === 4 && lists.length < 3_000) lists.push([a, b, c, d]);
+    const charts = lists.map((columns, i) => linked(`k${i}`, { source: { tableId: "t", columns } }));
+    const doc: Doc = { blocks: [big, ...charts] };
+    resolveChartSources(doc); // warm-up
+    const { ms, value } = timeFastest(() => resolveChartSources(doc));
+    expect(ms).toBeLessThan(timeBudgetMs());
+    const resolved = value.blocks.slice(1).filter((block, i) => block !== charts[i]);
+    const written = resolved.reduce((sum, block) => sum + (csvOf(block) as string).length, 0);
+    expect(resolved.length).toBeGreaterThan(0);
+    expect(resolved.length).toBeLessThan(charts.length);
+    expect(written).toBeLessThanOrEqual(MAX_RESOLVED_CSV_LENGTH);
   });
 });

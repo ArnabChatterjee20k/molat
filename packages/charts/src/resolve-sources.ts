@@ -4,25 +4,14 @@
 import type { Block, Doc } from "@molat/engine";
 import { MAX_INLINE_CSV_LENGTH } from "./chart-block.ts";
 import { writeCsv } from "./csv.ts";
-import { type ChartSourceState, isChartSource, parseChartSource, readChartSource } from "./source.ts";
+import { type ChartSourceState, isChartSource, parseChartSource, readChartSourceTable, selectChartSourceColumns } from "./source.ts";
 
-/** The data a chart block should show in `doc`: the table's current data for a linked chart whose table can be read, else the block as it is. */
-export function linkedChartData(doc: Doc, block: Block, reads: Map<string, ChartSourceState> = new Map()): Block {
-  if (block.type !== "chart") return block;
-  const attr = block.attrs?.source;
-  if (attr === undefined || attr === null || !isChartSource(attr)) return block;
-  const source = parseChartSource(attr);
-  // Charts that follow the same columns of a table share one reading of it.
-  const key = JSON.stringify([source.tableId, source.columns ?? null]);
-  let state = reads.get(key);
-  if (!state) {
-    state = readChartSource(doc, source);
-    reads.set(key, state);
-  }
-  if (state.status !== "ok") return block;
-  const csv = writeCsv(state.table, { newline: "\n" });
-  if (csv.length > MAX_INLINE_CSV_LENGTH || csv === block.attrs?.csv) return block;
-  return { ...block, attrs: { ...block.attrs, csv } };
+/** Most characters of CSV one call writes in all, the size of the most text a writer takes (the PDF writer's `maxTextLength`). */
+export const MAX_RESOLVED_CSV_LENGTH = 2_000_000;
+
+export interface ResolveChartSourcesOptions {
+  /** Most characters of CSV written for all charts together. Charts past it keep their stored data. Defaults to MAX_RESOLVED_CSV_LENGTH. */
+  readonly maxCharacters?: number;
 }
 
 interface Frame {
@@ -36,13 +25,71 @@ interface Frame {
 
 const frameOf = (source: readonly Block[]): Frame => ({ source, out: [], index: 0, isChanged: false, child: null });
 
+/** The table blocks of a document by id, and whether any chart follows a table, from one walk with an explicit stack. */
+function tablesOf(doc: Doc): { tables: Map<string, Block>; hasLinkedChart: boolean } {
+  const tables = new Map<string, Block>();
+  let hasLinkedChart = false;
+  const stack: Block[] = [...doc.blocks].reverse();
+  while (stack.length > 0) {
+    const block = stack.pop()!;
+    if (block.type === "table" && !tables.has(block.id)) tables.set(block.id, block);
+    if (block.type === "chart" && block.attrs?.source != null) hasLinkedChart = true;
+    if (block.children) for (let i = block.children.length - 1; i >= 0; i--) stack.push(block.children[i]!);
+  }
+  return { tables, hasLinkedChart };
+}
+
 /**
  * The document with every linked chart holding its table's current data, for writers (Markdown, HTML, DOCX, PDF) to
  * draw from. A chart whose table is gone or cannot be read keeps the data it stores. The document itself is returned
- * when nothing changes. Walks with an explicit stack, so a deeply nested document cannot overflow it.
+ * when nothing changes.
+ *
+ * Bounded work: each table is read once, the CSV of each distinct (table, columns) pair is written once, and every
+ * character written counts against `maxCharacters`; once it is used up the remaining charts keep their stored data.
+ * Walks with explicit stacks, so a deeply nested document cannot overflow the call stack.
  */
-export function resolveChartSources(doc: Doc): Doc {
+export function resolveChartSources(doc: Doc, options: ResolveChartSourcesOptions = {}): Doc {
+  const { tables, hasLinkedChart } = tablesOf(doc);
+  if (!hasLinkedChart) return doc;
+  let remaining = options.maxCharacters ?? MAX_RESOLVED_CSV_LENGTH;
+  let isUsedUp = false;
   const reads = new Map<string, ChartSourceState>();
+  const written = new Map<string, string | null>();
+
+  const resolve = (block: Block): Block => {
+    if (isUsedUp || block.type !== "chart") return block;
+    const attr = block.attrs?.source;
+    if (attr === undefined || attr === null || !isChartSource(attr)) return block;
+    const source = parseChartSource(attr);
+    const table = tables.get(source.tableId);
+    if (!table) return block;
+    const key = JSON.stringify([source.tableId, source.columns ?? null]);
+    let csv = written.get(key);
+    if (csv === undefined) {
+      let whole = reads.get(source.tableId);
+      if (!whole) {
+        whole = readChartSourceTable(table);
+        reads.set(source.tableId, whole);
+      }
+      const state = whole.status === "ok" ? selectChartSourceColumns(whole.table, source.columns) : whole;
+      csv = state.status === "ok" ? writeCsv(state.table, { newline: "\n" }) : null;
+      if (csv !== null && csv.length > MAX_INLINE_CSV_LENGTH) {
+        // Written for nothing: still charged, so repeating it cannot cost more than the budget.
+        remaining -= csv.length;
+        if (remaining < 0) isUsedUp = true;
+        csv = null;
+      }
+      written.set(key, csv);
+    }
+    if (csv === null || isUsedUp) return block;
+    if (csv.length > remaining) {
+      isUsedUp = true;
+      return block;
+    }
+    remaining -= csv.length;
+    return csv === block.attrs?.csv ? block : { ...block, attrs: { ...block.attrs, csv } };
+  };
+
   const root = frameOf(doc.blocks);
   const stack: Frame[] = [root];
   while (stack.length > 0) {
@@ -52,7 +99,7 @@ export function resolveChartSources(doc: Doc): Doc {
       const done = frame.child;
       frame.child = null;
       const block = frame.source[frame.index]!;
-      const next = linkedChartData(doc, done.isChanged ? { ...block, children: done.out } : block, reads);
+      const next = resolve(done.isChanged ? { ...block, children: done.out } : block);
       frame.out.push(next);
       if (next !== block) frame.isChanged = true;
       frame.index++;
@@ -68,7 +115,7 @@ export function resolveChartSources(doc: Doc): Doc {
       stack.push(frame.child);
       continue;
     }
-    const next = linkedChartData(doc, block, reads);
+    const next = resolve(block);
     frame.out.push(next);
     if (next !== block) frame.isChanged = true;
     frame.index++;
