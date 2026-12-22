@@ -231,6 +231,11 @@ function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
   expect(refused).toEqual([]);
   const valid = validateDoc(editor.doc, editor.schema);
   expect(valid.ok ? "valid" : valid.error.message).toBe("valid");
+  // With no update held back, nothing is waiting: the docs are the same.
+  if (ydoc.store.pendingStructs === null && ydoc.store.pendingDs === null) {
+    expect(editor.doc).toEqual(readDoc(ydoc, schema));
+    return true;
+  }
   const entries = ydoc.getMap<Y.Map<unknown>>("blocks");
   for (const entry of entries.values()) if (!entry.has("parent") || !entry.has("order")) return false;
   const withoutWaiting = (blocks: readonly Block[]): unknown[] =>
