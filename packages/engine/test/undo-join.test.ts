@@ -107,7 +107,7 @@ describe.each(paths)("undo after someone else undid a join (%s)", (path) => {
     expect(session.lines).toEqual(["abcd", "efghijkl"]);
   });
 
-  it("splits a joined line in the right place after someone deleted across it and took that back", () => {
+  it("keeps the text in order when a join is undone after someone deleted across it and took that back", () => {
     const session = new Session(path, ["ana", "ben"], "abcd", "efgh", "ijkl");
     session.run(ana, "deleteBackward", [2, 0]);
     session.run(ben, "deleteBackward", [0, 0], [1, 5]);
@@ -115,6 +115,7 @@ describe.each(paths)("undo after someone else undid a join (%s)", (path) => {
     session.replay(ben, "undo");
     expect(session.lines).toEqual(["abcd", "efghijkl"]);
     session.replay(ana, "undo");
+    // The line comes apart where the deletion was, not where it was joined: that takes knowing where removed text sat (#682).
     expect(session.lines.join("")).toBe("abcdefghijkl");
   });
 
@@ -145,7 +146,7 @@ function firstProblem(seed: number, count: number, path: Path, withRedo: boolean
   const problemAfter = (what: string): string | null => {
     const text = session.lines.join("");
     for (const letter of start) if (!text.includes(letter)) return `${what} lost ${letter}: ${session.lines.join("/")}`;
-    // Redoing a join can still put a line past empty ones and the next text, rarely.
+    // A redo can put a letter back on the other side of one typed there since: either order is right.
     if (withRedo) return null;
     for (let i = 0; i < text.length; i++) {
       for (let j = i + 1; j < text.length; j++) {
