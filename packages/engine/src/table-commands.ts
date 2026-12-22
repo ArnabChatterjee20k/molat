@@ -8,6 +8,7 @@ import type { Result } from "./operation.ts";
 import { caret } from "./selection.ts";
 import { finishDraft, isIdTaken, startDraft } from "./state.ts";
 import type { AppliedTransaction, Draft, EditorState } from "./state.ts";
+import { insertedAround, isOwnSuggestion, suggestionUnsupported } from "./suggest.ts";
 import { isTableCellType, MAX_TABLE_COLUMNS, MAX_TABLE_SLOTS, tableGrid } from "./table.ts";
 import type { GridCell, TableGrid } from "./table.ts";
 
@@ -447,6 +448,9 @@ function mergeCellsCommand(d: Draft, args: Record<string, unknown>): void {
   }
   const covered = grid.cells.filter((cell) => cell.row >= top && cell.row <= bottom && cell.column >= left && cell.column <= right);
   if (covered.length < 2) return notApplicable("Select at least two cells to merge.");
+  const inserted = d.suggest && insertedAround(view(d), tableId);
+  // Merging moves blocks and removes cells, which can't be suggested as one change: only the author's own new table takes it.
+  if (d.suggest && !(inserted && isOwnSuggestion(inserted.suggestion!, d.suggest.actor))) throw new Abort(suggestionUnsupported("changing the structure of a table").error);
   let moving = covered.length;
   for (const cell of covered) if (!isEmptyCell(cell.block)) moving += cell.block.children!.length;
   if (moving > MAX_MERGED_BLOCKS) return notApplicable(`A merge may move at most ${MAX_MERGED_BLOCKS} cells and blocks.`, "Merge a smaller area.");

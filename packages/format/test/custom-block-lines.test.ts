@@ -78,9 +78,12 @@ describe("a custom block's line read back", () => {
   });
 
   test("a line that looks like a checkbox does not make its item a task", () => {
-    for (const text of ["[ ] a", "[x] a", "[X]\ta"]) {
+    for (const text of ["[ ] a", "[x] a", "[X]\ta", "[ ]", "[x]"]) {
       for (const doc of [{ blocks: [list(atom("a1", "any_line", text))] }, { blocks: [list(paragraph("p1", "x"), atom("a1", "any_line", text))] }, { blocks: [atom("a1", "any_line", text)] }]) {
         expect(through(doc, [anyLine])).toEqual(doc);
+        // The same words as text.
+        const asText: Doc = JSON.parse(JSON.stringify(doc).replace(/"type":"any_line","attrs":\{"value":("[^"]*")\}/g, '"type":"paragraph","content":[{"text":$1}]'));
+        expect(through(asText, [anyLine])).toEqual(asText);
       }
     }
   });
@@ -121,7 +124,9 @@ const pieces = ["a", "b", " ", "https://a.b/c", ")", "]", "[ ] ", "![x](y)", "<!
 const typeNames = ["constructor", "video", "card", "tostring", "x", "note_1"];
 const attrNames = ["value", "constructor", "toString", "hasOwnProperty", "title", "type"];
 
-const valueArb = fc.array(fc.constantFrom(...pieces), { maxLength: 5 }).map((parts) => parts.join(""));
+/** Lines that are Markdown syntax by themselves, or nearly. */
+const wholeLines = ["[ ]", "[x]", "[ ] a", "---", "- ", "-", "+", "1.", "#", "===", "```", "~~~", ">", "|a|", "|-|", "[a]: b", "[a]", "![x](y)", "<b>", "</b>", "\\", "&#32;", "{>>x<<}"];
+const valueArb = fc.oneof({ weight: 3, arbitrary: fc.array(fc.constantFrom(...pieces), { maxLength: 5 }).map((parts) => parts.join("")) }, { weight: 1, arbitrary: fc.constantFrom(...wholeLines) });
 const formArb = fc.record({ attr: fc.constantFrom(...attrNames), prefix: fc.constantFrom(...affixes), suffix: fc.constantFrom("", ")", "]", "!", "\\"), takes: fc.constantFrom("own", "prefix", "any", "short", "throws") });
 type Form = typeof formArb extends fc.Arbitrary<infer T> ? T : never;
 

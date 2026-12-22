@@ -24,7 +24,7 @@ describe("HTML as Chrome copies part of a line", () => {
 });
 
 test("reads text inside deeply nested elements named like blocks within the time budget", () => {
-  for (const name of [`figure data-type="image"`, `div data-type="image" data-attrs='{"src":"https://example.com/a.png"}'`, `span style="white-space: pre-wrap"`]) {
+  for (const name of [`figure data-type="image"`, `div data-type="image" data-attrs='{"src":"https://example.com/a.png"}'`, `div data-type="horizontal_rule"`, `span style="white-space: pre-wrap"`]) {
     const tag = name.split(" ")[0]!;
     const html = `<${name}>`.repeat(150) + "<p>a</p>".repeat(15_000) + `</${tag}>`.repeat(150);
     const { ms, value } = timeFastest(() => fromHTML(html, defaultSchemaSpec));
