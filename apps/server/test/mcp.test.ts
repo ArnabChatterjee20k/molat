@@ -636,6 +636,58 @@ describe("MCP chart tools", () => {
     expect(chartsOf(editor)[0]!.attrs).toEqual({ spec, csv: "2020,2021\n1,2\n3,5\n" });
   });
 
+  const followed = (id: string, attrs: object = {}) => ({ id, type: "chart", attrs: { spec: { version: 1, type: "column", x: "Region", y: ["Sales"] }, csv: "Region,Sales\nStale,1\n", source: { tableId: "t1" }, ...attrs } });
+  const salesCsv = "Region,Sales\nNorth,10\nSouth,25\n";
+  /** The hash of every block of a small document: removing a block needs those of the blocks inside it too. */
+  const hashesOf = async (base: string): Promise<Record<string, string>> =>
+    Object.fromEntries((await tool(base, "d1", "read_document", {})).value.blocks.map((block: { id: string; hash: string }) => [block.id, block.hash]));
+
+  it("stores a table's last data in the charts that followed it when an edit removes the table", async () => {
+    const edits: McpEdit[] = [];
+    const { base } = await start({ onEdit: (edit) => edits.push(edit) });
+    const editor = await editorWith(base, "d1", [paragraph("p1", "x"), { id: "box", type: "blockquote", children: [salesTable] }, followed("k1"), followed("k2", { source: { tableId: "gone" } })]);
+    // The table goes with the block that holds it.
+    const request = { ops: [{ type: "remove_block", blockId: "box" }], expectedBlocks: await hashesOf(base) };
+    const preview = await tool(base, "d1", "patch_document", { ...request, dryRun: true });
+    expect(preview.value.ops.map((op: Operation) => op.type)).toEqual(["remove_block", "set_block"]);
+    expect(chartsOf(editor)[0]!.attrs!.csv).toBe("Region,Sales\nStale,1\n");
+
+    const done = await tool(base, "d1", "patch_document", request);
+    expect(done.isError).toBe(false);
+    expect(done.value.opCount).toBe(2);
+    await waitFor(() => chartsOf(editor)[0]!.attrs!.csv === salesCsv);
+    expect(chartsOf(editor)[0]!.attrs!.source).toEqual({ tableId: "t1" });
+    // A chart that followed another table keeps its data.
+    expect(chartsOf(editor)[1]!.attrs!.csv).toBe("Region,Sales\nStale,1\n");
+    // The reply shows the chart as stored, with the hash a next edit needs.
+    const now = await tool(base, "d1", "read_document", {});
+    expect(done.value.blocks).toEqual(now.value.blocks.filter((block: { id: string }) => block.id === "k1"));
+    expect(done.value.rootHash).toBe(now.value.rootHash);
+    expect(edits.at(-1)!.blockIds).toEqual(["k1"]);
+  });
+
+  it("leaves alone a chart the same patch removes or unlinks", async () => {
+    const { base } = await start();
+    const editor = await editorWith(base, "d1", [paragraph("p1", "x"), salesTable, followed("k1"), followed("k2"), followed("k3")]);
+    const { source: _source, ...unlinked } = followed("k3").attrs;
+    const done = await tool(base, "d1", "patch_document", {
+      ops: [{ type: "remove_block", blockId: "k2" }, { type: "set_block", blockId: "k3", attrs: unlinked }, { type: "remove_block", blockId: "t1" }],
+      expectedBlocks: await hashesOf(base),
+    });
+    expect(done.isError).toBe(false);
+    await waitFor(() => chartsOf(editor).length === 2 && chartsOf(editor)[0]!.attrs!.csv === salesCsv);
+    expect(chartsOf(editor)[1]!.attrs!.csv).toBe("Region,Sales\nStale,1\n");
+  });
+
+  it("refuses the removal when the document has no room for the data its charts would keep", async () => {
+    const { base } = await start({}, { maxDocumentBytes: 40_000 });
+    const wide = { ...salesTable, children: [...salesTable.children.slice(0, 4), { id: "r3", type: "table_row", children: [{ ...cell("b1", "S".repeat(8_000)), attrs: { column: "c1" } }, { ...cell("b2", "25"), attrs: { column: "c2" } }] }] };
+    const editor = await editorWith(base, "d1", [wide, ...Array.from({ length: 5 }, (_, i) => followed(`k${i}`))]);
+    const refused = await tool(base, "d1", "patch_document", { ops: [{ type: "remove_block", blockId: "t1" }], expectedBlocks: await hashesOf(base) });
+    expect(refused.value.error.code).toBe("document_too_large");
+    expect(readDoc(editor.doc).blocks[0]!.id).toBe("t1");
+  });
+
   it("updates a chart's source: links it, keeps the link on a spec change, and unlinks it with csv, tableId or null", async () => {
     const { base } = await start();
     const editor = await editorWith(base, "d1", [paragraph("p1", "intro"), salesTable]);
@@ -697,6 +749,16 @@ describe("MCP chart tools", () => {
     expect(names).toContain("patch_document");
     expect(names).not.toContain("create_chart");
     expect(names).not.toContain("update_chart");
+  });
+
+  it("writes no table data into a deployer's own chart block when its table is removed", async () => {
+    const ownChart = defineBlock({ type: "chart", spec: { kind: "atom", attrs: { source: { default: null, validate: () => true } } } });
+    const { base } = await start({ blocks: [ownChart] });
+    const editor = await editorWith(base, "d1", [paragraph("p1", "x"), salesTable, { id: "k1", type: "chart", attrs: { source: { tableId: "t1" } } }]);
+    const done = await tool(base, "d1", "patch_document", { ops: [{ type: "remove_block", blockId: "t1" }], expectedBlocks: await hashesOf(base) });
+    expect(done.isError).toBe(false);
+    await waitFor(() => readDoc(editor.doc).blocks.length === 2);
+    expect(chartsOf(editor)[0]!.attrs).toEqual({ source: { tableId: "t1" } });
   });
 
   it("updates a chart's data and spec in one step, keeps what is left out, and refuses what does not fit", async () => {

@@ -79,7 +79,11 @@ export interface FetchChartDataOptions {
 
 const unavailable = (message: string): ChartError => new ChartError("data_unavailable", message);
 
-/** Content types a CSV file is served as; a host that names none, or a generic one, is trusted to the reader below. */
+/**
+ * Content types a data file is read from. Beyond CSV and plain text: tab-separated text, which the panel lets a person
+ * attach; `application/vnd.ms-excel`, which Windows labels .csv files; and `application/octet-stream`, the default of
+ * object stores. A host that names no type is accepted too. Whatever the type, the body is only ever read as capped CSV text.
+ */
 const TEXT_TYPES = /^(text\/(csv|plain|comma-separated-values|tab-separated-values)|application\/(csv|vnd\.ms-excel|octet-stream))$/i;
 
 /**

@@ -2,7 +2,7 @@ import { MAX_NESTING } from "@molat/engine";
 import type { Block, Doc } from "@molat/engine";
 import { describe, expect, it } from "vitest";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
-import { MAX_RESOLVED_CSV_LENGTH, resolveChartSources } from "../src/index.ts";
+import { keptChartDataOps, MAX_RESOLVED_CSV_LENGTH, resolveChartSources } from "../src/index.ts";
 
 const spec = { version: 1, type: "column", x: "Region", y: ["Sales"] };
 const paragraph = (id: string, text: string): Block => ({ id, type: "paragraph", content: [{ text }] });
@@ -79,5 +79,21 @@ describe("resolveChartSources", () => {
     expect(resolved.length).toBeGreaterThan(0);
     expect(resolved.length).toBeLessThan(charts.length);
     expect(written).toBeLessThanOrEqual(MAX_RESOLVED_CSV_LENGTH);
+  });
+});
+
+describe("keptChartDataOps", () => {
+  it("gives the charts of a removed table its last data, and leaves charts of a table that is still there", () => {
+    const other = table("u", [["Region", "Sales"], ["East", "7"]]);
+    const kept = linked("b", { source: { tableId: "u" } });
+    const before: Doc = { blocks: [sales, other, linked("a"), kept] };
+    expect(keptChartDataOps(before, { blocks: [other, linked("a"), kept] })).toEqual([{ type: "set_block", blockId: "a", attrs: { ...linked("a").attrs, csv: "Region,Sales\nNorth,10\nSouth,25\n" } }]);
+    expect(keptChartDataOps(before, before)).toEqual([]);
+  });
+
+  it("gives nothing for a chart whose data is already the table's, or whose columns the table lacks", () => {
+    const same = linked("a", { csv: "Region,Sales\nNorth,10\nSouth,25\n" });
+    const unknown = linked("b", { source: { tableId: "t", columns: ["Profit"] } });
+    expect(keptChartDataOps({ blocks: [sales, same, unknown] }, { blocks: [same, unknown] })).toEqual([]);
   });
 });

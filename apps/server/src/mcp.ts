@@ -6,6 +6,7 @@ import {
   createBlockId,
   createSchema,
   blockHash,
+  applyTransaction,
   createState,
   defaultSchemaSpec,
   findBlock,
@@ -15,7 +16,10 @@ import {
   runAgentEdit,
   schemaWithBlocks,
   searchDoc,
+  agentLimits,
   type Actor,
+  type AgentBlock,
+  type AgentEditResult,
   type BlockDefinition,
   type BlockEdit,
   type Doc,
@@ -27,7 +31,7 @@ import {
   type Schema,
   type Selection,
 } from "@molat/engine";
-import { ChartError, chartBlock, isChartSource, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
+import { ChartError, chartBlock, isChartSource, keptChartDataOps, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
 import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
 import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, type ChartAttrs } from "./mcp-charts.ts";
@@ -127,7 +131,7 @@ export function createMcpRoute(options: McpRouteOptions): McpRoute {
   // The chart tools write the chart block's own attrs; another "chart" block from a deployer may not take them.
   const ownChart = customBlocks.find((block) => block.type === chartBlock.type);
   const hasChartTools = ownChart === undefined || ownChart === chartBlock;
-  const tools = makeTools(schema, options).filter((tool) => hasChartTools || (tool.name !== "create_chart" && tool.name !== "update_chart"));
+  const tools = makeTools(schema, options, hasChartTools).filter((tool) => hasChartTools || (tool.name !== "create_chart" && tool.name !== "update_chart"));
   const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
   /** Per actor; an entry goes once its bucket is full again, which gives nobody extra tokens. */
   const buckets = new Map<string, TokenBucket>();
@@ -297,8 +301,30 @@ const slideOptionsSchema = {
   notesType: { type: "string", minLength: 1, maxLength: 100, description: 'Top-level blocks of this type are speaker notes. Default "notes".' },
 } as const;
 
-function makeTools(schema: Schema, options: McpOptions): Tool[] {
+function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): Tool[] {
   const readState = (room: Room): Doc => readSyncedDoc(room.doc, schema.spec);
+
+  /** An edit that removes a table, with the table's last data written into the charts that followed it. */
+  function withKeptChartData(before: Doc, edited: AgentEditResult, actor: Actor): Result<{ ops: readonly Operation[]; blocks: readonly AgentBlock[]; growth: number }> {
+    const { ops } = edited.transaction;
+    const kept = hasOwnCharts && ops.some((op) => op.type === "remove_block") ? keptChartDataOps(before, edited.state.doc) : [];
+    if (kept.length === 0) return { ok: true, value: { ops, blocks: edited.blocks, growth: 0 } };
+    const written = applyTransaction(edited.state, { ops: kept, actor });
+    if (!written.ok) return written;
+    const { doc } = written.value.state;
+    const chartIds = kept.map((op) => (op as Extract<Operation, { type: "set_block" }>).blockId);
+    const ids = [...new Set([...edited.blocks.map((block) => block.id), ...chartIds])];
+    const blocks: AgentBlock[] = [];
+    for (let i = 0; i < ids.length; i += agentLimits.readBlocks) {
+      const read = readAgentDoc(doc, { blockIds: ids.slice(i, i + agentLimits.readBlocks) });
+      if (!read.ok) return read;
+      blocks.push(...read.value.blocks);
+    }
+    // New data takes the place of the chart's old data, so only the difference counts as growth.
+    const csvBytes = (state: Doc, id: string): number => Buffer.byteLength(String(findBlock(state, id)?.attrs?.csv ?? ""));
+    const growth = chartIds.reduce((sum, id) => sum + Math.max(0, csvBytes(doc, id) - csvBytes(edited.state.doc, id)), 0);
+    return { ok: true, value: { ops: [...ops, ...written.value.transaction.ops], blocks, growth } };
+  }
 
   /** Checks and applies an edit to the room's document, or only previews it for a dry run. */
   async function edit(context: CallContext, toolName: string, plan: (doc: Doc, isUnopened: boolean) => Result<Planned>): Promise<ToolReply> {
@@ -329,14 +355,17 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
     }
     const planned = runAgentEdit(state.value.state, request, context.actor);
     if (!planned.ok) return failure(planned.error);
-    const { transaction, blocks, rootHash, dryRun } = planned.value;
+    const { rootHash, dryRun } = planned.value;
+    const withCharts = withKeptChartData(state.value.state.doc, planned.value, context.actor);
+    if (!withCharts.ok) return failure(withCharts.error);
+    const { ops, blocks, growth } = withCharts.value;
     const view = { dryRun, actor: context.actor, blocks, rootHash };
-    if (dryRun) return success({ ...view, ops: transaction.ops });
+    if (dryRun) return success({ ...view, ops });
     const origin = { mcp: context.actor };
-    const applied = await context.room.edit(origin, 2 * context.bodyBytes, (ydoc) => {
+    const applied = await context.room.edit(origin, 2 * context.bodyBytes + growth, (ydoc) => {
       const binding = bindYDoc(ydoc, { schema: schema.spec, onRemoteTransaction: () => {} });
       try {
-        binding.applyOperations(seed === undefined ? transaction.ops : [seed, ...transaction.ops], origin);
+        binding.applyOperations(seed === undefined ? ops : [seed, ...ops], origin);
       } finally {
         binding.destroy();
       }
@@ -345,13 +374,13 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
       return failure({ code: "document_too_large", message: "The document has no room for this edit.", fix: "Remove content first, or make the edit smaller." });
     }
     const blockIds = blocks.map((block) => block.id);
-    logEvent("info", "mcp.edit", { documentId: context.documentId, tool: toolName, actor: context.actor.id, model: context.actor.model, runId: context.actor.runId, ops: transaction.ops.length });
+    logEvent("info", "mcp.edit", { documentId: context.documentId, tool: toolName, actor: context.actor.id, model: context.actor.model, runId: context.actor.runId, ops: ops.length });
     try {
       options.onEdit?.({ documentId: context.documentId, tool: toolName, actor: context.actor, blockIds });
     } catch (error) {
       logEvent("warn", "mcp.on_edit_failed", { documentId: context.documentId, error });
     }
-    return success({ ...view, opCount: transaction.ops.length, saved: applied.isSaved });
+    return success({ ...view, opCount: ops.length, saved: applied.isSaved });
   }
 
   /** The edit as a request of the engine, with the state it is made against. */

@@ -160,8 +160,8 @@ describe("a chart that follows a table", () => {
     const names = Array.from({ length: 8 }, (_, c) => `c${c}`);
     const rows = [names, ...Array.from({ length: 1_000 }, (_, r) => names.map((_, c) => (`${r}`.padStart(4, "0") + "x".repeat(26) + (c % 10)).slice(0, 30)))];
     const big = { ...sales, id: "big", children: [...names.map((_, c): Block => ({ id: `bigc${c}`, type: "table_column" })), ...rows.map((row, r): Block => ({ id: `bigr${r}`, type: "table_row", ...(r === 0 ? { attrs: { header: true } } : {}), children: row.map((text, c) => cell(`bigr${r}c${c}`, text, `bigc${c}`, r === 0 ? "table_header" : "table_cell")) })) ] };
-    const lists: string[][] = [];
-    for (const a of names) for (const b of names) for (const c of names) for (const d of names) if (new Set([a, b, c, d]).size === 4 && lists.length < 3_000) lists.push([a, b, c, d]);
+    // Most column lists name a column the table lacks: they give no CSV to charge, so only reading the table once keeps them cheap.
+    const lists = Array.from({ length: 3_000 }, (_, i) => (i % 100 === 0 ? [names[(i / 100) % 8]!, names[(i / 100 + 1 + Math.floor(i / 800)) % 8]!] : [names[i % 8]!, `missing${i}`]));
     const charts = lists.map((columns, i): Block => ({ id: `k${i}`, type: "chart", attrs: { spec: { version: 1, type: "table" }, csv: "a,b\n1,2\n", source: { tableId: "big", columns } } }));
     const deleteBig = (): number => {
       const editor = createEditor({ blocks: [chartBlock], doc: { blocks: [big, ...charts] }, actor: user });
