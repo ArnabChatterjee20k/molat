@@ -29,7 +29,7 @@
 // of one of the actor's own pending insertions. Anything else starts a new suggestion.
 import { createBlockId } from "./block-id.ts";
 import { blockOf, isWithin, peekBlock, peekSiblings, placeOf, shellOf } from "./doc-index.ts";
-import type { BlockShell, DocView } from "./doc-index.ts";
+import type { DocView } from "./doc-index.ts";
 import { isFormerPlace } from "./former-place.ts";
 import { contentLength, inlineAt, inlineLength, withMarks } from "./inline.ts";
 import { attrsEqual, isPlainObject } from "./json.ts";
@@ -207,8 +207,11 @@ export function isOwnSuggestion(suggestion: BlockSuggestion, actor: Actor): bool
   return isPlainObject(author) && author.kind === actor.kind && author.id === actor.id;
 }
 
+/** What tells which suggestion a block carries. Not its content or children: those may change in place, and keeping them would make every edit copy them. */
+export type BlockWithSuggestion = Pick<Block, "id" | "type" | "suggestion">;
+
 /** The actor's own pending inserted block that is `id` or holds it, if any: everything in it is the actor's new content. */
-function ownInsertedAround(d: Draft, id: BlockId, actor: Actor): BlockShell | undefined {
+function ownInsertedAround(d: Draft, id: BlockId, actor: Actor): BlockWithSuggestion | undefined {
   const inserted = insertedAround(d, id);
   return inserted && isOwnSuggestion(inserted.suggestion!, actor) ? inserted : undefined;
 }
@@ -218,11 +221,11 @@ function ownInsertedAround(d: Draft, id: BlockId, actor: Actor): BlockShell | un
  * new in it. A block suggested to move into it, or split off one that was there before, isn't new with
  * it, and neither is anything else it `holdsKept` that carries no suggestion to insert it.
  */
-export function insertedAround(d: Draft, id: BlockId): BlockShell | undefined {
+export function insertedAround(d: Draft, id: BlockId): BlockWithSuggestion | undefined {
   const view = d.run.view;
   let isUnmarked = false;
   for (let current: BlockId | null = id; current !== null; current = placeOf(view, current)?.parentId ?? null) {
-    const block = shellOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) return undefined;
     if (block.suggestion?.kind === "insert") return block.suggestion.holdsKept && isUnmarked ? undefined : block;
     if (block.suggestion?.kind === "move" || block.suggestion?.kind === "split") return undefined;
@@ -232,7 +235,7 @@ export function insertedAround(d: Draft, id: BlockId): BlockShell | undefined {
 }
 
 /** Whether a block can stand on its own, unlike a list item or a table row, which only shape what is in them. */
-function standsAlone(d: Draft, block: BlockShell): boolean {
+function standsAlone(d: Draft, block: BlockWithSuggestion): boolean {
   return d.state.schema.topLevel.has(block.type);
 }
 
@@ -251,7 +254,7 @@ export function holdKept(d: Draft, parentId: BlockId | null): Result {
   return ok();
 }
 
-function holdKeptIn(d: Draft, around: BlockShell): Result {
+function holdKeptIn(d: Draft, around: BlockWithSuggestion): Result {
   const insert = around.suggestion!;
   const marked = markAsNew(d, peekBlock(d.run.view, around.id)!.children ?? [], insert);
   if (!marked.ok) return marked;
@@ -277,7 +280,7 @@ function markAsNew(d: Draft, blocks: readonly Block[], insert: BlockSuggestion):
 }
 
 /** The text at [from, to) of a block that is new with `inserted` isn't part of that suggestion: the rest becomes inserted text of that suggestion, and the block itself is kept. */
-export function keepText(d: Draft, id: BlockId, inserted: BlockShell, from: number, to: number): Result {
+export function keepText(d: Draft, id: BlockId, inserted: BlockWithSuggestion, from: number, to: number): Result {
   const { suggestion, author } = inserted.suggestion!;
   const mark = { type: INSERTION_MARK, attrs: { suggestion, author: author as unknown as Attrs } };
   // The stretches around it that no insertion covers yet.
@@ -310,18 +313,18 @@ export function keepText(d: Draft, id: BlockId, inserted: BlockShell, from: numb
 }
 
 /** Gives a block that was put in `around` as part of it that suggestion, where `around` holds blocks that are not. */
-function markNewIn(d: Draft, id: BlockId, around: BlockShell): Result {
+function markNewIn(d: Draft, id: BlockId, around: BlockWithSuggestion): Result {
   if (!around.suggestion!.holdsKept) return ok();
   const { holdsKept: _holdsKept, ...insert } = around.suggestion!;
   return markAsNew(d, [peekBlock(d.run.view, id)!], insert);
 }
 
 /** The outermost block suggested for removal (by anyone) that is `id` or holds it, if any. Accepting it removes everything in it. */
-export function removedAround(view: DocView, id: BlockId): BlockShell | undefined {
-  let found: BlockShell | undefined;
+export function removedAround(view: DocView, id: BlockId): BlockWithSuggestion | undefined {
+  let found: BlockWithSuggestion | undefined;
   let current: BlockId | null = id;
   while (current !== null) {
-    const block = shellOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) break;
     if (block.suggestion?.kind === "remove") found = block;
     current = placeOf(view, current)?.parentId ?? null;
@@ -333,7 +336,7 @@ export function removedAround(view: DocView, id: BlockId): BlockShell | undefine
 function isRemovedBy(view: DocView, id: BlockId, actor: Actor): boolean {
   let current: BlockId | null = id;
   while (current !== null) {
-    const block = shellOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) return false;
     if (block.suggestion?.kind === "remove" && isOwnSuggestion(block.suggestion, actor)) return true;
     current = placeOf(view, current)?.parentId ?? null;
@@ -398,7 +401,7 @@ function holdsUnreadable(block: Block): boolean {
   return block.suggestion !== undefined && pendingSuggestion(block) === undefined;
 }
 
-function pendingChange(block: BlockShell) {
+function pendingChange(block: BlockWithSuggestion) {
   const blockId = block.id;
   if (holdsUnreadable(block)) {
     return fail("suggestion_unsupported", `Block "${blockId}" holds a suggestion this version can't read, and a new one would replace it.`, "Resolve that suggestion in the newer app that made it, or turn suggestion mode off to edit the block directly.", { blockId });
@@ -776,7 +779,7 @@ function emptyStandIn(d: Draft, block: Block, parentId: BlockId | null): Block {
 }
 
 /** The block that keeps the former place of `block`, a block suggested to move, when it is still there. */
-function formerPlaceOf(view: DocView, block: BlockShell): Block | undefined {
+function formerPlaceOf(view: DocView, block: BlockWithSuggestion): Block | undefined {
   const from = block.suggestion?.kind === "move" ? block.suggestion.from : undefined;
   const spot = from === undefined ? undefined : blockOf(view, from);
   return spot?.suggestion?.kind === "remove" && spot.suggestion.moved === block.id ? spot : undefined;
@@ -879,7 +882,7 @@ function joinAcrossEdge(view: DocView, block: Block): Block | undefined {
  * of the move. A type changed with the move changes back too, unless `keepsType`. When the former place
  * is gone or can't take the block (a concurrent edit), the block stays where it is.
  */
-export function putBack(d: Draft, block: BlockShell, { suggestion = null, keepsType = false, spot = formerPlaceOf(d.run.view, block) }: { suggestion?: BlockSuggestion | null; keepsType?: boolean; spot?: Block | undefined } = {}): Result {
+export function putBack(d: Draft, block: BlockWithSuggestion, { suggestion = null, keepsType = false, spot = formerPlaceOf(d.run.view, block) }: { suggestion?: BlockSuggestion | null; keepsType?: boolean; spot?: Block | undefined } = {}): Result {
   const view = d.run.view;
   const previous = keepsType ? undefined : block.suggestion?.previous;
   if (spot && !isWithin(view, spot.id, block.id)) {

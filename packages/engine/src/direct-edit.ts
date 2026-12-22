@@ -1,22 +1,23 @@
 // Edits made directly (not as suggestions) inside blocks that are suggested new. Rejecting the new
 // block removes what its suggestion added, so what a direct edit puts in it is told apart as it is made:
 // the block then `holdsKept`, and suggested text in the block someone types in is marked as inserted.
-import { shellOf } from "./doc-index.ts";
-import type { BlockShell } from "./doc-index.ts";
+import { peekBlock } from "./doc-index.ts";
 import { contentLength } from "./inline.ts";
-import type { BlockId } from "./model.ts";
+import type { Block, BlockId } from "./model.ts";
 import type { Operation, Result } from "./operation.ts";
 import { ok } from "./result.ts";
 import { INSERTION_MARK } from "./review.ts";
 import { addOperation } from "./state.ts";
 import type { Draft } from "./state.ts";
 import { holdKept, insertedAround, joinsFormerPlace, keepText, removedAround } from "./suggest.ts";
+import type { BlockWithSuggestion } from "./suggest.ts";
 
 /** Applies an edit made directly, and keeps what it puts in a suggested new block apart from that block's suggestion. */
 export function addDirectEdit(d: Draft, op: Operation): Result {
   const view = d.run.view;
-  const known = (id: unknown): BlockShell | undefined => (typeof id === "string" ? shellOf(view, id) : undefined);
-  const around = (id: unknown): BlockShell | undefined => (known(id) ? insertedAround(d, id as BlockId) : undefined);
+  // To look at before the next operation only: reading the content for keeps would make every edit copy it.
+  const known = (id: unknown): Block | undefined => (typeof id === "string" ? peekBlock(view, id) : undefined);
+  const around = (id: unknown): BlockWithSuggestion | undefined => (known(id) ? insertedAround(d, id as BlockId) : undefined);
   switch (op.type) {
     case "insert_inline": {
       const inserted = around(op.blockId);
