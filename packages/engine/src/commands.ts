@@ -1247,6 +1247,23 @@ function selectBlock(d: Draft, id: BlockId): void {
   d.selection = { kind: "blocks", blockIds: [id] };
 }
 
+/** Whether all that is left in `child` is text suggested to join a block outside `containerId`. */
+function isJoinedOut(d: Draft, child: Block, containerId: BlockId | null): boolean {
+  if (containerId === null || isGone(child)) return false;
+  const stack: Block[] = [child];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (isGone(current)) continue;
+    if (current.children) {
+      for (const inner of current.children) stack.push(inner);
+      continue;
+    }
+    const host = current.suggestion?.kind === "join" ? joinHost(view(d), current) : undefined;
+    if (!host || isWithin(view(d), host.id, containerId)) return false;
+  }
+  return true;
+}
+
 function joinBackwardCommand(d: Draft): void {
   const point = requireCaret(d);
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
@@ -1257,10 +1274,8 @@ function joinBackwardCommand(d: Draft): void {
     // What is suggested for removal is gone already: Backspace reaches the block before it, or, with
     // nothing left before the caret's block, does what it does in the first block.
     const siblings = siblingsOf(view(d), place.parentId);
-    while (before >= 0 && isGone(siblings[before]!)) before--;
-    // So is text suggested to join a block outside this container, when nothing else is before the caret's block.
-    const host = before >= 0 && place.parentId !== null && siblings[before]!.suggestion?.kind === "join" ? joinHost(view(d), siblings[before]!) : undefined;
-    if (host && !isWithin(view(d), host.id, place.parentId!)) before = -1;
+    // So is text suggested to join a block outside this container.
+    while (before >= 0 && (isGone(siblings[before]!) || isJoinedOut(d, siblings[before]!, place.parentId))) before--;
   }
   const isFirst = before < 0;
   if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
@@ -1405,7 +1420,9 @@ function setBlockTypeCommand(d: Draft, args: Record<string, unknown>): void {
   if (!isAttrsArg(attrs)) return badArgs("setBlockType", "attrs must be an object.", "Pass attrs as a JSON object.");
   const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
   if (ids.length === 0) return notApplicable("No text block is selected.");
-  for (const id of ids) {
+  // While suggesting, text suggested to join a block takes that block's type, so that is the one to change.
+  const hosts = d.suggest ? new Set(ids.map((id) => joinHost(view(d), block(d, id))?.id ?? id)) : ids;
+  for (const id of hosts) {
     const current = block(d, id);
     if (current.type === type && attrsEqual(current.attrs, attrs)) continue;
     conformContent(d, id, type);
@@ -1417,7 +1434,7 @@ function toggleListCommand(d: Draft, args: Record<string, unknown>): void {
   const type = args.type;
   const itemType = typeof type === "string" ? d.state.schema.listItems.get(type) : undefined;
   if (typeof type !== "string" || !itemType) return badArgs("toggleList", `${JSON.stringify(type)} is not a list type.`, `Use one of: ${[...d.state.schema.listItems.keys()].join(", ")}.`);
-  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type));
+  const ids = selectedTextBlocks(d).filter((id) => !isTableStructureType(block(d, id).type) && isKept(d, id));
   if (ids.length === 0) return notApplicable("No text block is selected.");
   refuseJoinedElsewhere(d, ids);
   const owners = ids.map((id) => itemOf(d, id));
@@ -1576,7 +1593,7 @@ function toggleContainerCommand(d: Draft, args: Record<string, unknown>): void {
   if (typeof type !== "string" || !types.includes(type)) {
     return badArgs("toggleContainer", `${JSON.stringify(type)} is not a container type it can wrap blocks in.`, `Use one of: ${types.join(", ")}. Lists use toggleList.`);
   }
-  const ids = selectedBlocks(d);
+  const ids = selectedBlocks(d).filter((id) => isKept(d, id));
   if (ids.length === 0) return notApplicable("No block is selected.");
   refuseJoinedElsewhere(d, ids);
   const selected = d.selection?.kind === "blocks" ? d.selection.blockIds : null;
@@ -1968,8 +1985,9 @@ function refuseInNewContainer(d: Draft, id: BlockId, resolving: ReadonlySet<stri
 /** Before a suggested new container is removed: blocks moved into it go back, and text split off a block outside it joins that block again. */
 function keepWhatIsNotNew(d: Draft, container: Block, splits: SplitsByOrigin, resolving: ReadonlySet<string>): void {
   const kept = notNewIn(container);
-  for (const { id, suggestion } of kept) {
-    if (suggestion!.kind === "move") takeMoveBack(d, id);
+  // All moves first: one block may go back into another that is still to go back itself.
+  for (const { id, suggestion } of kept) if (suggestion!.kind === "move") takeMoveBack(d, id);
+  for (const { id } of kept) {
     const current = blockOf(view(d), id);
     const origin = current?.suggestion?.kind === "split" ? splitOrigin(d, current, current.suggestion.from) : undefined;
     if (origin) mergeText(d, id, origin.id, splits, resolving);

@@ -62,7 +62,7 @@ function resolveAll(doc: Doc, accept: boolean): Doc {
   return editor.doc;
 }
 
-/** One id at a time, in the order `picks` gives. What must wait for a new container it is in is tried again after the others. */
+/** One id at a time, in the order `picks` gives. What must wait for the container it is in or goes back to is tried again after the others. */
 function resolveOneByOne(doc: Doc, picks: readonly number[], accepts: (step: number) => boolean): Doc {
   const editor = createEditor({ doc, actor: reviewer });
   let refused = new Set<string>();
@@ -74,7 +74,7 @@ function resolveOneByOne(doc: Doc, picks: readonly number[], accepts: (step: num
     const id = open[(picks[step % Math.max(picks.length, 1)] ?? 0) % open.length]!;
     const result = editor.run(accepts(step) ? "acceptSuggestion" : "rejectSuggestion", { suggestion: id });
     if (!result.ok) {
-      expect(result.error).toMatchObject({ code: "command_not_applicable", message: expect.stringContaining("inside a suggested new block") });
+      expect(result.error).toMatchObject({ code: "command_not_applicable", message: expect.stringMatching(/inside a (suggested new block|block suggested for removal)/) });
       refused.add(id);
       continue;
     }
@@ -156,8 +156,11 @@ function run(doc: Doc, edit: Edit, accepted: Doc, actor: Actor, isSuggesting: bo
         return editor.run("setBlockType", edit.to % 2 === 0 ? { type: "heading", attrs: { level: 1 } } : { type: "paragraph" });
       case "removeBlock": {
         const targets = all(accepted.blocks).filter((block) => childrenOf(accepted, null).length > 1 || !accepted.blocks.includes(block));
-        const target = targets[edit.at % targets.length]!;
+        const target = targets[edit.at % targets.length];
         const parent = all(accepted.blocks).find((block) => block.children?.some((child) => child.id === target.id));
+        if (!target) return null;
+        // With all text gone, accepting adds an empty line for the caret, where depends on the order.
+        if ([...textBlocks({ blocks: [target] })].length === texts.length) return null;
         // A raw removal must leave its parent a child.
         if (parent ? parent.children!.length === 1 : accepted.blocks.length === 1) return null;
         // Text suggested to join the last block of a container isn't removed with the container.

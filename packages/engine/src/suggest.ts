@@ -453,7 +453,9 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
   const isNew = ownInsertedAround(view, block.id, mode.actor) !== undefined;
   if (!isNew) {
     // Suggested for removal already, by anyone, as with text already struck.
-    if (removedAround(view, block.id) || isGone(block)) return ok();
+    if (removedAround(view, block.id)) return ok();
+    // So is a container with nothing left in it; one suggested to move goes back, so it is not removed with what it moved into.
+    if (isGone(block)) return block.suggestion?.kind === "move" && isOwnSuggestion(block.suggestion, mode.actor) ? putBack(d, block) : ok();
     if (isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
   }
   const pending = pendingSuggestion(block);
@@ -486,6 +488,8 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
   if (block.type !== "table" && pending?.kind !== "move" && keepsFormerPlace(block)) {
     // A block moved out of it may still go back in: what is left in it is removed piece by piece, and it goes with the last.
     for (const child of block.children!) {
+      // What kept the place of a block in here goes when that block is put back to be removed.
+      if (!blockOf(view, child.id)) continue;
       const removed = suggestBlockRemoval(d, mode, { type: "remove_block", blockId: child.id });
       if (!removed.ok) return removed;
     }
