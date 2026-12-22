@@ -2,10 +2,12 @@
 // a lone surrogate becomes U+FFFD. The writer stores them that way too, so it and its peers read
 // the same document (#138).
 import { describe, expect, it } from "vitest";
+import fc from "fast-check";
 import type { Block, Operation } from "@molat/engine";
 import { readDoc } from "../src/index.ts";
 import { Network, editorDoc, storedDoc } from "./support/replicas.ts";
 import { testSchema } from "./support/schema.ts";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
 const lone = "\uD800";
@@ -173,6 +175,130 @@ describe("a stored surrogate pair cut by a later operation (#227)", () => {
     a.edit([{ type: "split_block", blockId: "x", offset: 2, newBlockId: "y" }]);
     net.settle();
     expect(editorDoc(b).blocks.map((block) => block.content)).toStrictEqual([[{ text: "a\uFFFD" }], [{ text: "\uFFFDb" }]]);
+  });
+});
+
+describe("a pair cut by a review mark stays cut (#227)", () => {
+  const textLength = (block: Block): number => (block.content ?? []).reduce((sum, inline) => sum + ("text" in inline && typeof inline.text === "string" ? inline.text.length : 1), 0);
+  const comment = (from: number, to: number, id = "c1"): Operation => ({ type: "add_mark", blockId: "x", from, to, mark: { type: "comment", attrs: { id } } });
+  const uncomment = (from: number, to: number): Operation => ({ type: "remove_mark", blockId: "x", from, to, markType: "comment", attrs: { id: "c1" } });
+  const later: Array<[string, Operation[]]> = [
+    ["the same comment extended over the whole text", [comment(0, 4)]],
+    ["the same comment added to the rest of the text", [comment(2, 4)]],
+    ["the comment removed from the whole text", [uncomment(0, 4)]],
+    ["the comment removed, then added over the whole text", [uncomment(0, 2), comment(0, 4)]],
+    ["another comment over the whole text", [comment(0, 4, "c2")]],
+    ["a split_block between the halves", [{ type: "split_block", blockId: "x", offset: 2, newBlockId: "y" }]],
+  ];
+
+  it.each(later)("%s: both Y.Docs, the peer's editor and a reload read the same", (_, ops) => {
+    const { net, a, b } = pair();
+    a.edit([insert({ id: "x", type: "paragraph", content: [{ text: "a\u{1F600}b" }] })]);
+    a.edit([comment(0, 2)]);
+    net.settle();
+    for (const op of ops) {
+      a.edit([op]);
+      net.settle();
+      const stored = readDoc(b.ydoc, testSchema);
+      expect(JSON.stringify(stored).split("\uFFFD").length - 1).toBe(2);
+      expect(readDoc(a.ydoc, testSchema)).toStrictEqual(stored);
+      expect(editorDoc(b)).toStrictEqual(storedDoc(b));
+    }
+    // A replica that joins now and gets a change made by the writer after it.
+    const c = net.add("c", 3);
+    expect(editorDoc(c)).toStrictEqual(storedDoc(b));
+    b.edit([comment(1, 2, "c3")]);
+    net.settle();
+    expect(editorDoc(b)).toStrictEqual(storedDoc(b));
+    expect(editorDoc(c)).toStrictEqual(storedDoc(b));
+  });
+
+  it("a comment removed from half of a pair it covers cuts the pair for good, with the marks it had", () => {
+    const { net, a, b } = pair();
+    a.edit([insert({ id: "x", type: "paragraph", content: [{ text: "a\u{1F600}b", marks: [{ type: "bold" }, { type: "comment", attrs: { id: "c1" } }] }] })]);
+    a.edit([uncomment(2, 4)]);
+    net.settle();
+    const bold = { type: "bold" };
+    expect(editorDoc(b).blocks[0]!.content).toStrictEqual([
+      { text: "a\uFFFD", marks: [bold, { type: "comment", attrs: { id: "c1" } }] },
+      { text: "\uFFFDb", marks: [bold] },
+    ]);
+    a.edit([comment(0, 4)]);
+    net.settle();
+    expect(editorDoc(b)).toStrictEqual(storedDoc(b));
+    expect(readDoc(a.ydoc, testSchema)).toStrictEqual(readDoc(b.ydoc, testSchema));
+  });
+
+  it("bold that cuts a pair already bold here changes no mark, and the peer's editor still reads the cut", () => {
+    const { net, a, b } = pair();
+    const c = net.add("c", 3);
+    a.edit([insert({ id: "x", type: "paragraph", content: [{ text: "a\u{1F600}b" }] })]);
+    net.settle();
+    a.edit([{ type: "add_mark", blockId: "x", from: 0, to: 4, mark: { type: "bold" } }]);
+    b.edit([{ type: "add_mark", blockId: "x", from: 2, to: 4, mark: { type: "bold" } }]);
+    net.settle([], true);
+    expect(editorDoc(c).blocks[0]!.content).toStrictEqual([{ text: "a\uFFFD\uFFFDb", marks: [{ type: "bold" }] }]);
+    expect(editorDoc(c)).toStrictEqual(storedDoc(c));
+  });
+
+  it("for any marks and edits at any offsets, a replica that only reads equals its Y.Doc", () => {
+    const at = fc.nat(7);
+    const step = fc.oneof(
+      fc.record({ kind: fc.constantFrom("comment" as const, "uncomment" as const, "bold" as const), from: at, to: at, id: fc.constantFrom("c1", "c2") }),
+      fc.record({ kind: fc.constantFrom("type" as const, "remove" as const), from: at, to: at, id: fc.constant("") }),
+    );
+    fc.assert(
+      fc.property(fc.array(fc.tuple(fc.nat(1), step), { maxLength: 8 }), fc.array(fc.nat(), { maxLength: 8 }), (steps, picks) => {
+        const net = new Network();
+        const writers = [net.add("a", 1), net.add("b", 2)];
+        const reader = net.add("c", 3);
+        writers[0]!.edit([insert({ id: "x", type: "paragraph", content: [{ text: "a\u{1F600}\u{1F601}b" }] })]);
+        net.settle();
+        steps.forEach(([writer, { kind, from, to, id }], i) => {
+          const replica = writers[writer]!;
+          const length = textLength(replica.doc.blocks[0]!);
+          const [start, end] = [Math.min(from, to, length), Math.min(Math.max(from, to), length)];
+          const ops: Record<typeof kind, Operation> = {
+            comment: { type: "add_mark", blockId: "x", from: start, to: end, mark: { type: "comment", attrs: { id } } },
+            uncomment: { type: "remove_mark", blockId: "x", from: start, to: end, markType: "comment", attrs: { id } },
+            bold: { type: "add_mark", blockId: "x", from: start, to: end, mark: { type: "bold" } },
+            type: { type: "insert_inline", blockId: "x", offset: start, inlines: [{ text: "-" }] },
+            remove: { type: "remove_inline", blockId: "x", offset: start, length: end - start },
+          };
+          replica.edit([ops[kind]]);
+          if (picks[i] !== undefined) net.deliver(picks[i]!, true);
+        });
+        net.settle(picks, true);
+        expect(editorDoc(reader)).toStrictEqual(storedDoc(reader));
+        for (const replica of writers) expect(storedDoc(replica)).toStrictEqual(storedDoc(reader));
+        expect(JSON.stringify(storedDoc(reader))).not.toMatch(/\\ud[89a-f]/i);
+      }),
+      { numRuns: propertyRuns() },
+    );
+  });
+
+  it("a comment whose edges are not inside a pair leaves the text alone", () => {
+    const { net, a, b } = pair();
+    a.edit([insert({ id: "x", type: "paragraph", content: [{ text: "a\u{1F600}b" }] })]);
+    a.edit([comment(1, 3)]);
+    net.settle();
+    expect(editorDoc(b).blocks[0]!.content).toStrictEqual([{ text: "a" }, { text: "\u{1F600}", marks: [{ type: "comment", attrs: { id: "c1" } }] }, { text: "b" }]);
+    expect(editorDoc(a)).toStrictEqual(storedDoc(a));
+  });
+});
+
+describe("the stored attrs of a block whose id is stored otherwise (#227)", () => {
+  it.each<[string, Operation[]]>([
+    ["insert_block", [insert({ id: `x${lone}`, type: "heading", attrs: { level: 2, title: `t${lone}` }, content: [] })]],
+    ["insert_block, on a child", [insert({ id: "q", type: "quote", children: [{ id: `x${lone}`, type: "heading", attrs: { level: 2, title: `t${lone}` }, content: [] }] })]],
+    ["set_block", [insert({ id: `x${lone}`, type: "paragraph", content: [] }), { type: "set_block", blockId: `x${lone}`, blockType: "heading", attrs: { level: 2, title: `t${lone}` } }]],
+    ["split_block", [insert({ id: "x", type: "paragraph", content: [] }), { type: "split_block", blockId: "x", offset: 0, newBlockId: `y${lone}`, newBlockAttrs: { title: `t${lone}` } }]],
+  ])("%s: the writer's editor gets no change to an id it doesn't have", (_, ops) => {
+    const { net, a, b } = pair();
+    for (const op of ops) a.edit([op]);
+    expect(a.received).toStrictEqual([]);
+    net.settle();
+    expect(editorDoc(b)).toStrictEqual(storedDoc(a));
   });
 });
 
