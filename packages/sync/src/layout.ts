@@ -300,14 +300,22 @@ export function marksToAttributes(marks: readonly Mark[] | undefined, encoding: 
  * every replica: the mark whose spec excludes the other, or on a tie the smaller type name.
  */
 export function attributesToMarks(attributes: Record<string, unknown> | undefined, encoding: MarkEncoding = noMarkRules): Mark[] {
-  const marks: Mark[] = [];
+  const marks: { readonly mark: Mark; readonly fields: string }[] = [];
+  const types = new Set<string>();
   for (const [key, value] of Object.entries(attributes ?? {})) {
     if (value === null || value === undefined || !isMarkKey(key)) continue;
-    marks.push(markFromAttribute(key, value));
+    const mark = markFromAttribute(key, value);
+    types.add(mark.type);
+    marks.push({ mark, fields: fieldsOf(mark) });
   }
-  const shown = encoding.conflicts.size === 0 ? marks : marks.filter((mark) => !marks.some((other) => beats(other.type, mark.type, encoding)));
+  // By type, not mark by mark: a peer can put thousands of marks on one text, but only the schema's types conflict.
+  const hidden = new Set<string>();
+  for (const type of types) {
+    for (const other of encoding.conflicts.get(type) ?? []) if (types.has(other) && beats(other, type, encoding)) hidden.add(type);
+  }
+  const shown = marks.filter(({ mark }) => !hidden.has(mark.type)).sort((a, b) => compareText(a.mark.type, b.mark.type) || compareText(a.fields, b.fields));
   // One mark can be stored under two keys: with its attrs, and by its type alone from a client that had no rule for it.
-  return shown.sort(compareMarks).filter((mark, i, sorted) => i === 0 || compareMarks(sorted[i - 1]!, mark) !== 0);
+  return shown.filter(({ mark, fields }, i) => i === 0 || shown[i - 1]!.mark.type !== mark.type || shown[i - 1]!.fields !== fields).map(({ mark }) => mark);
 }
 
 /** Whether a mark of type `a` hides a mark of type `b` on the same text. */
@@ -318,11 +326,13 @@ function beats(a: string, b: string, encoding: MarkEncoding): boolean {
   return aExcludesB === bExcludesA ? a < b : aExcludesB;
 }
 
+const compareText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+
+/** A mark's attrs and extra as one text, the same for equal ones. */
+const fieldsOf = (mark: Mark): string => canonicalJson(mark.attrs ?? {}) + "\u0000" + canonicalJson(mark.extra ?? {});
+
 export function compareMarks(a: Mark, b: Mark): number {
-  if (a.type !== b.type) return a.type < b.type ? -1 : 1;
-  const left = canonicalJson(a.attrs ?? {}) + "\u0000" + canonicalJson(a.extra ?? {});
-  const right = canonicalJson(b.attrs ?? {}) + "\u0000" + canonicalJson(b.extra ?? {});
-  return left < right ? -1 : left > right ? 1 : 0;
+  return compareText(a.type, b.type) || compareText(fieldsOf(a), fieldsOf(b));
 }
 
 // ---- Inlines ---------------------------------------------------------------------------------

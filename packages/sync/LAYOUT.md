@@ -101,7 +101,8 @@ block always stays in its text. Moving a block never touches its text.
   the engine's default schema gives the mark rules, as it does for an editor created without one
   (#729). Before that, clients with no schema stored `comment`, `insertion` and `deletion` by type
   alone, so a second one replaced the first. Such keys are still read, and removing the mark clears
-  them; a mark stored under both keys shows once.
+  them; a mark stored under both keys shows once. A tab still running that older code with no schema
+  deletes comments and suggestions stored the new way when it removes formatting from the same text.
 
 ## Review marks
 
