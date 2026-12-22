@@ -1,4 +1,4 @@
-// Someone else's Enter reaches an editor as a split, so what points into the text follows it (#720).
+// Someone else's Enter reaches an editor as a split (#720) and their join as a join (#730), so what points into the text follows it.
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -199,8 +199,118 @@ describe("someone else's Enter", () => {
   });
 });
 
+describe("someone else's join", () => {
+  const twoLines = [paragraph("p", "one"), paragraph("q", "two")];
+
+  it.each([
+    { where: "in the second line", line: "q", caretAt: 2, expected: "onetw|o" },
+    { where: "at the start of the second line", line: "q", caretAt: 0, expected: "one|two" },
+    { where: "at the end of the first line", line: "p", caretAt: 3, expected: "one|two" },
+    { where: "in the first line", line: "p", caretAt: 1, expected: "o|netwo" },
+  ])("$where keeps the caret between the same letters", ({ line, caretAt, expected }) => {
+    const { people, deliver } = together(twoLines, "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret(line, caretAt));
+    select(ben, caret("q", 0));
+    ben.editor.command("deleteBackward");
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["onetwo"]);
+    expect(shown(ana)).toEqual([expected, expected]);
+  });
+
+  it("keeps a selection across the two lines, in either direction", () => {
+    for (const isBackward of [false, true]) {
+      const { people, deliver } = together(twoLines, "ana", "ben");
+      const [ana, ben] = people as [Person, Person];
+      select(ana, isBackward ? range(at("q", 1), at("p", 1)) : range(at("p", 1), at("q", 1)));
+      select(ben, caret("q", 0));
+      ben.editor.command("deleteBackward");
+      deliver();
+      expect(shown(ana)).toEqual(isBackward ? ["onet|wo", "o|netwo"] : ["o|netwo", "onet|wo"]);
+    }
+  });
+
+  it("of two list items keeps the caret, and the item goes", () => {
+    const list: Block = { id: "l", type: "bullet_list", children: twoLines.map((block, i) => ({ id: `i${i}`, type: "list_item", children: [block] })) };
+    const { people, deliver } = together([list], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("q", 2));
+    select(ben, caret("p", 3));
+    ben.editor.command("deleteForward");
+    deliver();
+    expect(ana.editor.doc).toEqual(ben.editor.doc);
+    expect(findBlock(ana.editor.doc, "l")!.children).toHaveLength(1);
+    expect(shown(ana)[0]).toBe("onetw|o");
+  });
+
+  it("by deleting across several lines keeps a caret after the deletion, and puts one inside it where the ends meet", () => {
+    for (const [caretIn, expected] of [[caret("r", 4), "ofou|r"], [caret("q", 1), "o|four"]] as const) {
+      const { people, deliver } = together([...twoLines, paragraph("r", "xfour")], "ana", "ben");
+      const [ana, ben] = people as [Person, Person];
+      select(ana, caretIn);
+      select(ben, range(at("p", 1), at("r", 1)));
+      ben.editor.command("deleteBackward");
+      deliver();
+      expect(lines(ana.editor.doc)).toEqual(["ofour"]);
+      expect(shown(ana)[0]).toBe(expected);
+    }
+  });
+
+  it("and Enter elsewhere in the joined text, in one update", () => {
+    const { people, deliver } = together([...twoLines, paragraph("r", "three")], "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, range(at("q", 1), at("r", 3)));
+    select(ben, caret("q", 0));
+    ben.editor.command("deleteBackward");
+    select(ben, caret("r", 0));
+    ben.editor.command("deleteBackward");
+    select(ben, caret("p", 5));
+    ben.editor.command("splitBlock");
+    type(ben, "-");
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["onetw", "-othree"]);
+    expect(ana.editor.doc).toEqual(ben.editor.doc);
+    expect(shown(ana)).toEqual(["onet|w", "-othr|ee"]);
+  });
+
+  it("after text was typed in the second line: undo takes that text out of the joined one, and redo puts it back", () => {
+    const { people, deliver } = together(twoLines, "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("q", 1));
+    type(ana, "!!");
+    deliver();
+    select(ben, caret("q", 0));
+    ben.editor.command("deleteBackward");
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["onet!!wo"]);
+    expect(ana.editor.command("undo").ok).toBe(true);
+    deliver();
+    expect(lines(ben.editor.doc)).toEqual(["onetwo"]);
+    expect(ana.editor.command("redo").ok).toBe(true);
+    deliver();
+    expect(lines(ben.editor.doc)).toEqual(["onet!!wo"]);
+    expect(ana.editor.doc).toEqual(ben.editor.doc);
+    // The join itself is ben's to undo.
+    expect(ben.editor.command("undo").ok).toBe(true);
+    deliver();
+    expect(lines(ana.editor.doc)).toEqual(["one", "t!!wo"]);
+  });
+
+  it("while text is typed in the second line keeps that text and the caret after it", () => {
+    const { people, deliver } = together(twoLines, "ana", "ben");
+    const [ana, ben] = people as [Person, Person];
+    select(ana, caret("q", 1));
+    type(ana, "XY");
+    select(ben, caret("q", 0));
+    ben.editor.command("deleteBackward");
+    deliver();
+    expect(shown(ana)[0]).toBe("onetXY|wo");
+    expect(ben.editor.doc).toEqual(ana.editor.doc);
+  });
+});
+
 describe("any edits", () => {
-  const step = fc.record({ who: fc.nat(1), what: fc.constantFrom("split", "split", "type", "delete", "bold", "undo", "deliver", "indent", "list"), from: fc.nat(60), to: fc.nat(60) });
+  const step = fc.record({ who: fc.nat(1), what: fc.constantFrom("split", "split", "join", "join", "type", "delete", "bold", "undo", "deliver", "indent", "list"), from: fc.nat(60), to: fc.nat(60) });
 
   /** A selection between two places counted over the document's text. */
   const between = (doc: Doc, from: number, to: number): Selection | null => {
@@ -230,9 +340,10 @@ describe("any edits", () => {
           const selection = between(editor.doc, from, what === "delete" || what === "bold" ? to : from);
           if (selection) select(people[who]!, selection);
           // A command that doesn't apply here is refused, which is fine.
+          if (what === "join" && editor.selection.kind === "text") select(people[who]!, caret(editor.selection.head.blockId, 0));
           if (what === "split") editor.command("splitBlock");
           else if (what === "type") editor.command("insertText", { text: "xy" });
-          else if (what === "delete") editor.command("deleteBackward");
+          else if (what === "delete" || what === "join") editor.command("deleteBackward");
           else if (what === "bold") editor.command("toggleMark", { type: "bold" });
           else if (what === "undo") editor.command("undo");
           else if (what === "indent") editor.command("indent");
@@ -250,7 +361,7 @@ describe("any edits", () => {
   });
 });
 
-describe("many Enters in one block at once", () => {
+describe("many Enters or joins in one block at once", () => {
   it("are written within the time budget", () => {
     const build = (count: number): (() => void) => {
       const content = Array.from({ length: count * 2 }, (_, i) => ({ text: "ab", ...(i % 2 === 0 ? { marks: [{ type: "bold" }] } : {}) }));
@@ -270,4 +381,29 @@ describe("many Enters in one block at once", () => {
     deliverMany();
     expect(performance.now() - start).toBeLessThan(timeBudgetMs());
   });
+
+  it("joining them all again is written within the time budget", () => {
+    const build = (count: number): (() => void) => {
+      const content = (i: number) => [{ text: `a${i}` }, { text: "b", marks: [{ type: "bold" }] }];
+      const { people, deliver } = together([{ id: "p", type: "paragraph", content: content(0) }], "ana", "ben");
+      const [ana, ben] = people as [Person, Person];
+      const whole = Array.from({ length: count }, (_, i) => content(i)).flat();
+      expect(ben.editor.apply({ ops: [{ type: "insert_inline", blockId: "p", offset: 3, inlines: whole }], actor: ben.editor.actor }).ok).toBe(true);
+      const splits = Array.from({ length: count - 1 }, (_, i) => ({ type: "split_block" as const, blockId: "p", offset: (count - 1 - i) * 3, newBlockId: `n${count - 1 - i}` }));
+      expect(ben.editor.apply({ ops: splits, actor: ben.editor.actor }).ok).toBe(true);
+      deliver();
+      const joins = splits.map(({ newBlockId }) => newBlockId).reverse().map((blockId) => ({ type: "merge_block" as const, blockId, intoBlockId: "p" }));
+      expect(ben.editor.apply({ ops: joins, actor: ben.editor.actor }).ok).toBe(true);
+      return () => {
+        deliver();
+        expect(lines(ana.editor.doc)).toHaveLength(1);
+        expect(ana.editor.doc).toEqual(ben.editor.doc);
+      };
+    };
+    build(50)();
+    const deliverMany = build(2000);
+    const start = performance.now();
+    deliverMany();
+    expect(performance.now() - start).toBeLessThan(timeBudgetMs());
+  }, 60_000);
 });

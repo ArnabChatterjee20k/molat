@@ -307,10 +307,13 @@ gets `set_block` plus a full text replace for that block.
   `remove_block` and `set_block` (with `previous`); text changes as `insert_inline`,
   `remove_inline`, `add_mark` and `remove_mark`. A new block that takes over text of a
   shown block comes out as a `split_block` (then a `move_block` when it belongs somewhere else, as
-  after Enter in a list item), so carets, selections and undo steps follow the text (at most 100 splits of one block per change; past that, new blocks arrive with their text).
-  A remote `merge_block` arrives as the equivalent remove plus text ops. Each shared text's delta
-  is mapped onto its segments; other text that a boundary change hands from one block to another
-  comes out as a removal from one and an insertion into the other. A shown text block whose segment itself changed (its
+  after Enter in a list item), and a block whose text went to another block comes out as a
+  `merge_block`, so carets, selections and undo steps follow the text. One change has at most 100
+  splits of one block and 100 joins into one block; past that, new blocks arrive with their text
+  and joined text is removed and inserted. A merge that copied the text (see the table above) also
+  arrives as a removal and an insertion. Each shared text's delta is mapped onto its segments;
+  other text that a boundary change hands from one block to another comes out as a removal from one
+  and an insertion into the other. A shown text block whose segment itself changed (its
   entry names a new boundary, after two replicas re-inserted the same id) is removed and
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new

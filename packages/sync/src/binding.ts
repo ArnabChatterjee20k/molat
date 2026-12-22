@@ -107,12 +107,12 @@ interface Anchor {
   readonly position: unknown;
 }
 
-/** The offsets [from, to) of a segment as it was before a change: the text a block has in the editor's Doc. */
+/** The offsets [from, to) of a segment as it was before a change, and the block that has that text in the editor's Doc. */
 interface SegmentPart {
-  readonly blockId: BlockId;
+  blockId: BlockId;
   readonly segment: Segment;
   readonly from: number;
-  readonly to: number;
+  to: number;
 }
 
 /**
@@ -120,6 +120,9 @@ interface SegmentPart {
  * Each split costs the engine a copy of the block's inlines.
  */
 const maxSplitsPerSegment = 100;
+
+/** Most joins into one block that one remote change is written as, for the same reason; past that, the text is removed and inserted. */
+const maxJoinsPerBlock = 100;
 
 /** A shown text block as its shared text's sort keys were last worked out (see `sortText`). */
 interface ChainLink {
@@ -1706,10 +1709,60 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
       if (placeBefore?.token !== places.get(id)?.token || (had === undefined) !== (after === undefined)) retexted.push(id);
       else if (had !== undefined && after !== undefined && had !== after) textChanges.set(id, { before: had, after });
     }
+    // For each block that a split or join below takes text from or gives text to: the parts its text in the editor's
+    // Doc is made of, in order. And the same parts by the segment they are of.
+    const textOf = new Map<BlockId, SegmentPart[]>();
+    const partsOfSegment = new Map<Segment, SegmentPart[]>();
+    const trackText = (id: BlockId, segment: Segment): SegmentPart => {
+      const part = { blockId: id, segment, from: 0, to: segment.length };
+      textOf.set(id, [part]);
+      partsOfSegment.set(segment, [part]);
+      return part;
+    };
+    // A block that is gone, with text of it now in another block, is joined to that block, so carets, selections and
+    // undo steps follow the text (#730). After the removals: a caret in a block removed between the two goes to where
+    // they meet.
+    const joined = new Map<BlockId, { readonly into: BlockId; readonly segment: Segment }>();
+    const vanished = new Map<Segment, BlockId>();
     for (const id of retexted) {
+      const before = segmentBefore(id, previousPlaces.get(id));
+      if (before !== undefined && !entries.has(id)) vanished.set(before, id);
+    }
+    if (vanished.size > 0) {
+      const joinsInto = new Map<BlockId, number>();
+      for (const [segment, pieces] of rebuilt) {
+        const id = segment.boundary?.block;
+        let into = id !== undefined && textChanges.get(id)?.after === segment ? id : undefined;
+        for (const { origin } of pieces) {
+          if (origin === null) continue;
+          const from = origin.segment;
+          const gone = vanished.get(from);
+          if (gone === undefined || joined.has(gone)) {
+            // A new block has no text yet: what follows this piece joins the block the piece is in, which is split below.
+            const owner = gone === undefined ? from.boundary?.block : joined.get(gone)!.into;
+            if (into === undefined && owner !== undefined && (gone !== undefined || textChanges.get(owner)?.before === from)) into = owner;
+            continue;
+          }
+          const count = into === undefined ? 0 : (joinsInto.get(into) ?? 0);
+          if (into === undefined || count >= maxJoinsPerBlock) continue;
+          joinsInto.set(into, count + 1);
+          joined.set(gone, { into, segment: from });
+        }
+      }
+    }
+    for (const id of [...retexted.filter((each) => !joined.has(each)), ...joined.keys()]) {
       if (!shownParent.has(id)) continue;
       leaves(id);
-      ops.push({ type: "remove_block", blockId: id });
+      const join = joined.get(id);
+      if (join === undefined) ops.push({ type: "remove_block", blockId: id });
+      else {
+        ops.push({ type: "merge_block", blockId: id, intoBlockId: join.into });
+        if (!textOf.has(join.into)) trackText(join.into, textChanges.get(join.into)!.before);
+        const part = trackText(id, join.segment);
+        part.blockId = join.into;
+        textOf.delete(id);
+        textOf.get(join.into)!.push(part);
+      }
       for (const gone of shownSubtree(id).reverse()) {
         // By identity: its place among equal keys may have changed with its text.
         const list = siblingsOf(shownParent.get(gone) ?? null);
@@ -1862,14 +1915,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     // A new block that takes over text of a shown block is written as a split of it (then a move, when it belongs
     // somewhere else), so carets, selections and undo steps follow the text (#720).
     const splits = new Map<Segment, number>();
-    /** For each segment, the part of it that each block has in the editor's Doc at this point. */
-    const parts = new Map<Segment, SegmentPart[]>();
+    /** The parts of a segment that blocks in the editor's Doc have, or undefined when no shown block has its text. */
     const partsOf = (segment: Segment): SegmentPart[] | undefined => {
       const id = segment.boundary?.block;
-      if (!parts.has(segment) && id !== undefined && textChanges.get(id)?.before === segment && shownParent.has(id) && !inserted.has(id)) {
-        parts.set(segment, [{ blockId: id, segment, from: 0, to: segment.length }]);
-      }
-      return parts.get(segment);
+      if (!partsOfSegment.has(segment) && id !== undefined && textChanges.get(id)?.before === segment) trackText(id, segment);
+      const parts = partsOfSegment.get(segment);
+      return parts?.every(({ blockId }) => shownParent.has(blockId)) ? parts : undefined;
     };
     /** Where the first text a new block takes over was, or undefined when it takes none, or a split would cost too much. */
     const takenFrom = (id: BlockId): Origin | undefined => {
@@ -1884,21 +1935,29 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     };
     /** The ops that put a new block, already placed, where it belongs by splitting the block that has its text. */
     const splitInto = (block: Block, taken: Origin): Operation[] => {
-      const list = parts.get(taken.segment)!;
-      const at = list.findIndex((part) => taken.offset >= part.from && taken.offset < part.to);
-      const part = list[at]!;
-      list.splice(at, 1, { ...part, to: taken.offset }, { ...part, blockId: block.id, from: taken.offset });
+      const part = partsOfSegment.get(taken.segment)!.find(({ from, to }) => taken.offset >= from && taken.offset < to)!;
+      const original = part.blockId;
+      const text = textOf.get(original)!;
+      const at = text.indexOf(part);
+      const offset = text.slice(0, at).reduce((length, { from, to }) => length + to - from, taken.offset - part.from);
+      // The new block takes the rest of that part, and the parts after it.
+      const rest: SegmentPart = { ...part, from: taken.offset };
+      partsOfSegment.get(taken.segment)!.push(rest);
+      part.to = taken.offset;
+      const tail = [rest, ...text.splice(at + 1)];
+      for (const each of tail) each.blockId = block.id;
+      textOf.set(block.id, tail);
       const parentId = shownParent.get(block.id) ?? null;
       const index = indexOfShown(block.id);
-      const beside = shownParent.get(part.blockId) ?? null;
-      const original = indexOfShown(part.blockId);
+      const beside = shownParent.get(original) ?? null;
+      const place = indexOfShown(original);
       // The new block is in the list already, but not yet in the editor's Doc.
-      const from = { parentId: beside, index: (beside === parentId && index < original ? original - 1 : original) + 1 };
+      const from = { parentId: beside, index: (beside === parentId && index < place ? place - 1 : place) + 1 };
       const ops: Operation[] = [
         {
           type: "split_block",
-          blockId: part.blockId,
-          offset: taken.offset - part.from,
+          blockId: original,
+          offset,
           newBlockId: block.id,
           newBlockType: block.type,
           newBlockAttrs: block.attrs ?? {},
@@ -2013,11 +2072,12 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     for (const [id, { before, after }] of textChanges) {
       if (!shownParent.has(id) || inserted.has(id)) continue;
       // A segment this change did not build (a duplicate boundary that became the first): all new.
-      if (!parts.has(before)) ops.push(...textOperations({ blockId: id, segment: before, from: 0, to: before.length }, rebuilt.get(after) ?? piecesOf(after), encoding));
+      if (!textOf.has(id)) ops.push(...textOperations(id, [{ blockId: id, segment: before, from: 0, to: before.length }], rebuilt.get(after) ?? piecesOf(after), encoding));
     }
-    for (const part of [...parts.values()].flat()) {
-      const after = segmentOf(part.blockId)!.segment;
-      ops.push(...textOperations(part, rebuilt.get(after) ?? piecesOf(after), encoding));
+    for (const [id, parts] of textOf) {
+      if (!shownParent.has(id)) continue;
+      const after = segmentOf(id)!.segment;
+      ops.push(...textOperations(id, parts, rebuilt.get(after) ?? piecesOf(after), encoding));
     }
     ops.push(...settleAwaitingTypes());
     return ops;
@@ -2142,17 +2202,30 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
 }
 
 /**
- * Text ops that turn a block's text as it was (part of a segment) into its rebuilt segment's `pieces`.
- * Pieces from that part are kept, in order, with any change of marks; the rest is inserted:
- * new text, or text that joined from another block (a merge).
+ * Text ops that turn a block's text as the editor's Doc has it (`parts`, one after the other) into its rebuilt
+ * segment's `pieces`. Pieces from those parts are kept, in order, with any change of marks; the rest is inserted:
+ * new text, or text of another block that no split or join brought here.
  */
-function textOperations({ blockId, segment: before, from, to }: SegmentPart, pieces: readonly Piece[], encoding: MarkEncoding): Operation[] {
+function textOperations(blockId: BlockId, parts: readonly SegmentPart[], pieces: readonly Piece[], encoding: MarkEncoding): Operation[] {
+  /** Each part by its segment, with where it starts in the block. A block has at most one part of a segment. */
+  const starts = new Map<Segment, { readonly part: SegmentPart; readonly start: number }>();
+  let length = 0;
+  for (const part of parts) {
+    starts.set(part.segment, { part, start: length });
+    length += part.to - part.from;
+  }
+  /** Where a piece is in the block now, or undefined when it isn't. */
+  const offsetOf = ({ origin }: Piece, size: number): number | undefined => {
+    const found = origin === null ? undefined : starts.get(origin.segment);
+    if (!found || origin!.offset < found.part.from || origin!.offset + size > found.part.to) return undefined;
+    return found.start + origin!.offset - found.part.from;
+  };
   const ops: Operation[] = [];
   let markOps: MarkOperation[] = [];
   let inserting: Inline[] = [];
   let insertAt = 0;
   let at = 0;
-  let kept = from;
+  let kept = 0;
   const flush = (): void => {
     if (inserting.length > 0) ops.push({ type: "insert_inline", blockId, offset: insertAt, inlines: inserting });
     inserting = [];
@@ -2161,15 +2234,15 @@ function textOperations({ blockId, segment: before, from, to }: SegmentPart, pie
   };
   for (const piece of pieces) {
     const size = piece.kind === "text" ? piece.text.length : 1;
-    if (piece.origin?.segment === before && piece.origin.offset >= kept && piece.origin.offset + size <= to) {
-      if (inserting.length > 0 || piece.origin.offset > kept) flush();
-      if (piece.origin.offset > kept) {
-        ops.push({ type: "remove_inline", blockId, offset: at, length: piece.origin.offset - kept });
-        kept = piece.origin.offset;
+    const offset = offsetOf(piece, size);
+    if (offset !== undefined && offset >= kept) {
+      if (inserting.length > 0 || offset > kept) flush();
+      if (offset > kept) {
+        ops.push({ type: "remove_inline", blockId, offset: at, length: offset - kept });
+        kept = offset;
       }
-      if (!sameAttributes(piece.origin.attributes, piece.attributes)) {
-        markOps.push(...markChanges(blockId, at, at + size, piece.origin.attributes, piece.attributes, encoding));
-      }
+      const { attributes } = piece.origin!;
+      if (!sameAttributes(attributes, piece.attributes)) markOps.push(...markChanges(blockId, at, at + size, attributes, piece.attributes, encoding));
       at += size;
       kept += size;
       continue;
@@ -2182,7 +2255,7 @@ function textOperations({ blockId, segment: before, from, to }: SegmentPart, pie
     at += size;
   }
   flush();
-  if (kept < to) ops.push({ type: "remove_inline", blockId, offset: at, length: to - kept });
+  if (kept < length) ops.push({ type: "remove_inline", blockId, offset: at, length: length - kept });
   return ops;
 }
 
