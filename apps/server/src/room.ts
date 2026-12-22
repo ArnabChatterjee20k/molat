@@ -4,7 +4,7 @@ import * as awarenessProtocol from "y-protocols/awareness";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { canEdit, type Authorization } from "./auth.ts";
-import { continuesRemovedContent, isConflicting } from "./conflicting-update.ts";
+import { applicableTo, isConflicting } from "./conflicting-update.ts";
 import type { DocumentStore, StoredDocument } from "./document-store.ts";
 import { HeldUpdates, takeWaiting } from "./held-updates.ts";
 import { TokenBucket, type Rate } from "./limits.ts";
@@ -504,12 +504,12 @@ export class Room {
       this.refuse(peer, "document-too-large", closeCode.documentTooLarge, "document too large");
       return;
     }
-    if (isConflicting(this.doc, decoded.structs) || continuesRemovedContent(this.doc, decoded.structs)) {
+    if (isConflicting(this.doc, decoded.structs)) {
       logEvent("warn", "update.conflicting", { documentId: this.documentId, actor: peer.authorization.actor });
       this.refuse(peer, "conflicting-update", closeCode.malformedMessage, "change conflicts with the document");
       return;
     }
-    this.applyUpdate(update, peer, peer);
+    this.applyUpdate(applicableTo(this.doc, update, decoded.structs), peer, peer);
     this.applyReady();
   }
 
@@ -549,9 +549,8 @@ export class Room {
     for (let ready = this.held.takeReady(); ready.length > 0; ready = this.held.takeReady()) {
       for (const { update, row } of ready) {
         const { structs } = Y.decodeUpdate(update);
-        const isUnusable = continuesRemovedContent(this.doc, structs);
-        if (isUnusable || isConflicting(this.doc, structs)) this.setAside(row, new Error(conflictMessage));
-        if (!isUnusable) this.applyUpdate(update, fromHeld, undefined, row);
+        if (isConflicting(this.doc, structs)) this.setAside(row, new Error(conflictMessage));
+        this.applyUpdate(applicableTo(this.doc, update, structs), fromHeld, undefined, row);
       }
     }
   }

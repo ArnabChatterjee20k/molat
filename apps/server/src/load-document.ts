@@ -2,7 +2,7 @@
 // with everything else, and the row stays in the store.
 import * as Y from "yjs";
 import type { StoredDocument } from "./document-store.ts";
-import { continuesRemovedContent, isConflicting } from "./conflicting-update.ts";
+import { applicableTo, isConflicting } from "./conflicting-update.ts";
 import { HeldUpdates } from "./held-updates.ts";
 import { isStorable } from "./storable-update.ts";
 
@@ -24,13 +24,11 @@ export function loadDocument({ snapshot, updates }: Pick<StoredDocument, "snapsh
   for (;;) {
     /** Rows with content the document has something else for. Yjs skips that part, so only the row still has it. */
     const conflicting = new Map<number, Error>();
-    const findConflicts = (position: number, { structs }: ReturnType<typeof Y.decodeUpdate>): "none" | "some" | "unusable" => {
-      const isUnusable = continuesRemovedContent(doc, structs);
-      if (!isUnusable && !isConflicting(doc, structs)) return "none";
-      conflicting.set(position, new Error(conflictMessage));
-      return isUnusable ? "unusable" : "some";
-    };
     const doc = new Y.Doc();
+    const apply = (position: number, update: Uint8Array, { structs }: ReturnType<typeof Y.decodeUpdate>): void => {
+      if (isConflicting(doc, structs)) conflicting.set(position, new Error(conflictMessage));
+      Y.applyUpdate(doc, applicableTo(doc, update, structs));
+    };
     const held = new HeldUpdates(doc);
     if (snapshot) Y.applyUpdate(doc, snapshot);
     const fromSnapshot = new HeldUpdates(doc).take()?.update;
@@ -49,18 +47,16 @@ export function loadDocument({ snapshot, updates }: Pick<StoredDocument, "snapsh
           failed.set(position, { part: "row", error });
           return;
         }
-        if (findConflicts(position, decoded) === "unusable") return;
         current = { position, part: "row" };
-        Y.applyUpdate(doc, row);
+        apply(position, row, decoded);
         if (failure) new HeldUpdates(doc).take();
         else if (row === fromSnapshot) held.takeFromSnapshot(row);
         else held.take(row);
         for (let ready = held.takeReady(); ready.length > 0; ready = held.takeReady()) {
           for (const { update, row: source } of ready) {
             const position = positions.get(source)!;
-            if (findConflicts(position, Y.decodeUpdate(update)) === "unusable") continue;
             current = { position, part: "rest" };
-            Y.applyUpdate(doc, update);
+            apply(position, update, Y.decodeUpdate(update));
             held.take(source);
           }
         }

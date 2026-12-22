@@ -2,41 +2,54 @@
 //
 // Yjs trusts that a client never uses an id twice: it skips what it already knows without looking. Content under a used id
 // would then be confirmed and never be in the document. It happens when a client id is used in two places at once.
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
 import * as Y from "yjs";
 import { isSameValue } from "./restore.ts";
 
 type Structs = ReturnType<typeof Y.decodeUpdate>["structs"];
 
 /**
- * True when an item is partly known and the known part was removed for good: Yjs throws when it tries to attach the rest.
- * No editor sends that, since it would have had to split the item first.
+ * `update` as Yjs can apply it. When an item is partly known, and the known part was removed for good, Yjs throws as it
+ * tries to attach the rest. An editor sends that when it typed on in a block someone else removed, and sends all of it
+ * again. Then only what is new to the document is left in the update.
  */
-export function continuesRemovedContent(doc: Y.Doc, structs: Structs): boolean {
-  return structs.some((struct) => {
+export function applicableTo(doc: Y.Doc, update: Uint8Array, structs: Structs): Uint8Array {
+  const continuesRemoved = structs.some((struct) => {
     if (!(struct instanceof Y.Item)) return false;
     const { client, clock } = struct.id;
     const end = Y.getState(doc.store, client);
     return clock < end && end < clock + struct.length && !(doc.store.clients.get(client)!.at(-1) instanceof Y.Item);
   });
+  return continuesRemoved ? Y.diffUpdate(update, Y.encodeStateVector(doc)) : update;
 }
 
 /**
- * The update has passed `isStorable`, so its values are shallow enough to compare. Linear in the update, plus a log factor. Of content the document has deleted, only the place can be compared.
+ * True only when it is certain: whatever can't be compared passes. Of content deleted on either side, that is all but its
+ * place. The update has passed `isStorable`, so its values are shallow enough to compare. Linear in the update, plus a
+ * log factor.
  */
 export function isConflicting(doc: Y.Doc, structs: Structs): boolean {
+  return isConflictingWith(doc.store.clients, structs);
+}
+
+/** The same, against structs per client, in order and without gaps (a `Skip` is one). */
+export function isConflictingWith(knownStructs: ReadonlyMap<number, Structs>, structs: Structs): boolean {
   for (const struct of structs) {
     if (!(struct instanceof Y.Item)) continue;
-    const known = doc.store.clients.get(struct.id.client);
+    const known = knownStructs.get(struct.id.client);
     if (known === undefined) continue;
-    const end = Math.min(struct.id.clock + struct.length, Y.getState(doc.store, struct.id.client));
+    const last = known[known.length - 1]!;
+    const end = Math.min(struct.id.clock + struct.length, last.id.clock + last.length);
     if (struct.id.clock >= end) continue;
-    for (let index = Y.findIndexSS(known, struct.id.clock); index < known.length; index++) {
+    for (let index = Y.findIndexSS(known as (Y.Item | Y.GC)[], struct.id.clock); index < known.length; index++) {
       const stored = known[index]!;
       if (stored.id.clock >= end) break;
       if (!(stored instanceof Y.Item)) continue;
       const from = Math.max(stored.id.clock, struct.id.clock);
       if (!isSamePlace(stored, struct, from)) return true;
-      if (stored.deleted || struct.deleted) continue;
+      // Content its own client deleted arrives as `ContentDeleted`; only applying it marks the item as deleted.
+      if (stored.deleted || struct.deleted || struct.content instanceof Y.ContentDeleted) continue;
       const to = Math.min(stored.id.clock + stored.length, end);
       if (!isSameContent(stored.content, from - stored.id.clock, struct.content, from - struct.id.clock, to - from)) return true;
     }
@@ -56,14 +69,22 @@ function isSamePlace(a: Y.Item, b: Y.Item, clock: number): boolean {
 function isSameContent(a: Y.Item["content"], aFrom: number, b: Y.Item["content"], bFrom: number, length: number): boolean {
   if (a instanceof Y.ContentString && b instanceof Y.ContentString) return isSameText(a.str, aFrom, b.str, bFrom, length);
   if (isValues(a) && isValues(b)) {
-    for (let i = 0; i < length; i++) if (!isSameValue(a.arr[aFrom + i], b.arr[bFrom + i])) return false;
+    for (let i = 0; i < length; i++) if (!isSameOnceWritten(a.arr[aFrom + i], b.arr[bFrom + i], throughAny)) return false;
     return true;
   }
   if (a.constructor !== b.constructor) return false;
-  if (a instanceof Y.ContentFormat && b instanceof Y.ContentFormat) return a.key === b.key && isSameValue(a.value, b.value);
-  if (a instanceof Y.ContentEmbed && b instanceof Y.ContentEmbed) return isSameValue(a.embed, b.embed);
+  if (a instanceof Y.ContentFormat && b instanceof Y.ContentFormat) return a.key.length === b.key.length && isSameText(a.key, 0, b.key, 0, a.key.length) && isSameOnceWritten(a.value, b.value, throughJson);
+  if (a instanceof Y.ContentEmbed && b instanceof Y.ContentEmbed) return isSameOnceWritten(a.embed, b.embed, throughJson);
   if (a instanceof Y.ContentType && b instanceof Y.ContentType) return a.type.constructor === b.type.constructor;
   return true;
+}
+
+const throughJson = (value: unknown): unknown => JSON.parse(JSON.stringify(value) ?? "null");
+const throughAny = (value: unknown): unknown => decoding.readAny(decoding.createDecoder(encoding.encode((encoder) => encoding.writeAny(encoder, value as encoding.AnyEncodable))));
+
+/** The room keeps values of its own edits as they were made, with what is lost when they are written, such as `undefined` fields. */
+function isSameOnceWritten(a: unknown, b: unknown, writtenAndRead: (value: unknown) => unknown): boolean {
+  return isSameValue(a, b) || isSameValue(writtenAndRead(a), writtenAndRead(b));
 }
 
 const isValues = (content: Y.Item["content"]): content is Y.ContentAny | Y.ContentJSON => content instanceof Y.ContentAny || content instanceof Y.ContentJSON;

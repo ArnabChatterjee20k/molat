@@ -4,7 +4,7 @@
 // tells whose update failed: a harmless edit would fail because of what someone else left waiting, now and at every later
 // load. So they are taken out of the document and applied on their own, once what they wait for is there.
 import * as Y from "yjs";
-import { isConflicting } from "./conflicting-update.ts";
+import { isConflicting, isConflictingWith } from "./conflicting-update.ts";
 
 export interface HeldUpdate {
   /** What the document could not take yet. */
@@ -87,8 +87,9 @@ export class HeldUpdates {
   /** Whether everything in `update` is in what is held. */
   private isHolding(update: Uint8Array): boolean {
     if (this.held.length === 0) return false;
-    const all = rangesOf(this.held.length === 1 ? this.held[0]!.update : Y.mergeUpdates(this.updates()));
-    return [...rangesOf(update)].every(([key, ranges]) => {
+    const held = this.held.length === 1 ? this.held[0]!.update : Y.mergeUpdates(this.updates());
+    const all = rangesOf(held);
+    const isCovered = [...rangesOf(update)].every(([key, ranges]) => {
       const within = all.get(key) ?? [];
       let index = 0;
       return ranges.every(([from, to]) => {
@@ -96,6 +97,15 @@ export class HeldUpdates {
         return index < within.length && within[index]![0] <= from;
       });
     });
+    if (!isCovered) return false;
+    // Under the same ids there may be something else.
+    const known = new Map<number, ReturnType<typeof Y.decodeUpdate>["structs"]>();
+    for (const struct of Y.decodeUpdate(held).structs) {
+      const structs = known.get(struct.id.client);
+      if (structs === undefined) known.set(struct.id.client, [struct]);
+      else structs.push(struct);
+    }
+    return !isConflictingWith(known, Y.decodeUpdate(update).structs);
   }
 
   /** Stops holding every update that may be applied now, and returns them in the order in which they are likely to fit. */

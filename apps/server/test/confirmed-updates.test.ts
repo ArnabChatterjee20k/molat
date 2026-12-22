@@ -158,6 +158,7 @@ async function run(steps: readonly Step[], isChanged: boolean, compactAfterUpdat
       }
       room.receive(sender, updateMessage(update));
       if (sender.closedWith === null) sender.sent.push(update);
+      if (!isChanged) expect(sender.closedWith).toBeNull();
     } else if (one.do === "agent") {
       try {
         const body = room.doc.getText("body");

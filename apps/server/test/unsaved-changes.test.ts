@@ -234,6 +234,30 @@ describe("a change that could not be stored", () => {
     expect(room.doc.getText("body").toString()).toBe("one");
   });
 
+  it.each(["the room is behind the deletion", "someone else removed the block, and the editor typed on in it"])("is taken from an editor that sends its whole state again when %s", async (what) => {
+    const room = await Room.load("d", createMemoryStore(), options, createMetrics());
+    const [editor, other] = [fakePeer("editor"), fakePeer("other")];
+    room.join(editor);
+    room.join(other);
+    const doc = new Y.Doc();
+    doc.getMap<Y.Text>("blocks").set("a", new Y.Text("hello world"));
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(doc)));
+    const block = doc.getMap<Y.Text>("blocks").get("a")!;
+    if (what.startsWith("the room")) block.delete(2, 3);
+    else {
+      const theirs = new Y.Doc();
+      Y.applyUpdate(theirs, Y.encodeStateAsUpdate(doc));
+      theirs.getMap("blocks").delete("a");
+      room.receive(other, updateMessage(Y.encodeStateAsUpdate(theirs)));
+      block.insert(block.length, "!");
+    }
+    room.receive(editor, updateMessage(Y.encodeStateAsUpdate(doc)));
+    expect(editor.closedWith).toBeNull();
+    expect(room.isFailed).toBe(false);
+    expect(room.doc.getMap("blocks").toJSON()).toEqual(what.startsWith("the room") ? { a: "he world" } : {});
+    await room.close();
+  });
+
   it("is refused when it puts content the document has somewhere else", async () => {
     const room = await Room.load("d", createMemoryStore(), options, createMetrics());
     const [first, second] = [fakePeer("first"), fakePeer("second")];
