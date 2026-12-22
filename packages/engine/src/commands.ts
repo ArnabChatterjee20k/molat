@@ -2438,7 +2438,9 @@ function isMoveToSamePlace(op: Operation): boolean {
  * Blocks around them may have come and gone since, so it stays right after `origin` unless empty
  * lines were between them, and also when the place it had is past other text by now.
  */
-function moveBelow(draft: Draft, op: Extract<Operation, { type: "move_block" }>, origin: BlockId, emptyBetween: number, pasted: ReadonlySet<BlockId>): Operation {
+function moveBelow(draft: Draft, op: Extract<Operation, { type: "move_block" }>, origin: BlockId, emptyBetween: number, pastedBlocks: ReadonlySet<BlockId>): Operation {
+  // Someone may have put what they pasted in a quote or list since: then that holds the place.
+  const pasted = withContainers(draft, pastedBlocks);
   // Text that follows in the same container by now would end up above the line.
   let isPassing = false;
   for (let id: BlockId | null = origin; id !== null; ) {
@@ -2463,6 +2465,21 @@ function moveBelow(draft: Draft, op: Extract<Operation, { type: "move_block" }>,
     id = place.parentId;
   }
   return op;
+}
+
+/** The blocks that are still there, and every block they are in. */
+function withContainers(draft: Draft, ids: ReadonlySet<BlockId>): Set<BlockId> {
+  const all = new Set<BlockId>();
+  for (const start of ids) {
+    for (let id: BlockId | null = start; id !== null && !all.has(id); ) {
+      spendWork(1);
+      const place = placeOf(view(draft), id);
+      if (!place) break;
+      all.add(id);
+      id = place.parentId;
+    }
+  }
+  return all;
 }
 
 function takesText(op: Operation): boolean {

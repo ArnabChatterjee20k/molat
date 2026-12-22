@@ -84,6 +84,18 @@ describe("undo after someone else's command", () => {
     expect(session.shown).toBe(left);
   });
 
+  it.each([
+    { what: "a quote", command: "toggleContainer", args: { type: "blockquote" }, left: "heAA quote(BBllo) bye" },
+    { what: "a list", command: "toggleList", args: { type: "bullet_list" }, left: "heAA list(item(BBllo)) bye" },
+  ])("puts a deleted line back below a paste whose last line they put in $what", ({ command, args, left }) => {
+    const session = new Session(paragraph("a", "hello"), paragraph("b", "bye"));
+    session.run(ann, "deleteBackward", undefined, [0, 5], [1, 3]);
+    session.run(ben, "insertContent", lines("AA", "BB"), [0, 2]);
+    session.run(ben, command, args, [1, 0]);
+    expect(session.undo(ann)).toBe("done");
+    expect(session.shown).toBe(left);
+  });
+
   it("removes all of a paste after someone pressed Enter in it and took that back", () => {
     const session = new Session(paragraph("a", "hello"));
     session.run(ann, "insertContent", lines("AA", "BB", "CC"), [0, 2]);
