@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { createEditor, createSchema, defaultSchemaSpec, findBlock, validateDoc, type Block, type Editor, type Inline, type Operation, type SchemaSpec, type Selection } from "@molat/engine";
 import { bindEditor, bindYDoc, readDoc } from "../src/index.ts";
-import { blocksOf, segmentInlines, textsOf } from "../src/layout.ts";
+import { blocksOf, readTextPlace, segmentInlines, textsOf } from "../src/layout.ts";
 import { SegmentedText } from "../src/segments.ts";
 import { timeBudgetMs } from "../../../test-support/time-budget.ts";
 
@@ -65,11 +65,9 @@ const storedType = ({ ydoc }: Side, id: string): unknown => blocksOf(ydoc).get(i
 const storedAttrs = ({ ydoc }: Side, id: string): unknown => blocksOf(ydoc).get(id)!.get("attrs");
 /** A block's text with everything stored in it. */
 function storedContent({ ydoc }: Side, id: string): Inline[] {
-  for (const text of textsOf(ydoc).values()) {
-    const segments = SegmentedText.from((text as Y.Text).toDelta());
-    for (const segment of segments.all()) if (segment.boundary?.block === id) return segmentInlines(segment);
-  }
-  return [];
+  const { text, token } = readTextPlace(blocksOf(ydoc).get(id)!)!;
+  const segments = SegmentedText.from(textsOf(ydoc).get(text)!.toDelta());
+  return segmentInlines([...segments.all()].find((segment) => segment.boundary?.token === token)!);
 }
 const textOf = (block: Block | undefined | null): string => (block?.content ?? []).map((inline) => ("text" in inline ? inline.text : "?")).join("");
 const code = (id: string): Operation => ({ type: "set_block", blockId: id, blockType: "code_block", attrs: {} });
