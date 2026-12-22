@@ -892,6 +892,20 @@ function touchedBy(applied: AppliedOperation): readonly string[] {
   return ids;
 }
 
+/**
+ * A range's pieces, each block's from its end backwards, so removing one never shifts the next.
+ * They start in document order, but a split and a merge can put them in one block in another
+ * order (#697). Each piece costs one unit of work.
+ */
+function endBackwards(pieces: readonly Range[]): Range[] {
+  const reversed = [...pieces].reverse();
+  if (reversed.length < 2) return reversed;
+  if ((workLeft -= reversed.length) < 0) throw new WorkExhausted();
+  const blockOrder = new Map<BlockId, number>();
+  for (const { start } of reversed) if (!blockOrder.has(start.blockId)) blockOrder.set(start.blockId, blockOrder.size);
+  return reversed.sort((a, b) => blockOrder.get(a.start.blockId)! - blockOrder.get(b.start.blockId)! || b.start.offset - a.start.offset);
+}
+
 /** The positions one operation uses, followed through the chain, then turned back into operations. */
 class Tracked {
   readonly texts: TextPos[] = [];
@@ -992,10 +1006,7 @@ class Tracked {
       case "remove_inline":
       case "add_mark":
       case "remove_mark": {
-        const ranges = this.ranges
-          .filter((range) => !range.start.gone && !range.end.gone && range.start.blockId === range.end.blockId && range.end.offset > range.start.offset)
-          // Pieces in one block run from its end backwards, so removing one never shifts the next.
-          .reverse();
+        const ranges = endBackwards(this.ranges.filter((range) => !range.start.gone && !range.end.gone && range.start.blockId === range.end.blockId && range.end.offset > range.start.offset));
         return ranges.map((range): Operation => {
           const blockId = range.start.blockId;
           const from = range.start.offset;
