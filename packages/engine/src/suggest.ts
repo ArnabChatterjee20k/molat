@@ -32,7 +32,7 @@ import { isTextRun } from "./model.ts";
 import type { Actor, Attrs, Block, BlockId, BlockSuggestion, Inline, Mark } from "./model.ts";
 import type { Operation, Result } from "./operation.ts";
 import { fail, ok } from "./result.ts";
-import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, withoutSuggestionMarks } from "./review.ts";
+import { DELETION_MARK, findBlockSuggestions, INSERTION_MARK, pendingSuggestion, withoutSuggestionMarks } from "./review.ts";
 import { isTableStructureType } from "./table.ts";
 import { addOperation } from "./state.ts";
 import type { Draft, SuggestionMode, SuggestionRun } from "./state.ts";
@@ -342,7 +342,7 @@ function suggestJoin(d: Draft, mode: SuggestionMode, op: Extract<Operation, { ty
   if (removed) return goingAway(removed.id);
   const sourceInserted = ownInsertedAround(view, source.id, mode.actor);
   if (sourceInserted && ownInsertedAround(view, into.id, mode.actor)) return joinForReal(d, op);
-  const pending = source.suggestion;
+  const pending = pendingSuggestion(source);
   const isOwn = pending !== undefined && isOwnSuggestion(pending, mode.actor);
   // Joining an own suggested split back to where it came from takes the suggestion back.
   if (isOwn && pending.kind === "split" && pending.from === into.id) return joinForReal(d, op);
@@ -412,6 +412,23 @@ function originOf(view: DocView, split: Block): Block | undefined {
   return origin?.content && placeOf(view, origin.id)?.parentId === placeOf(view, split.id)?.parentId ? origin : undefined;
 }
 
+/**
+ * The first block in `block` (itself included, at any depth) with a pending change by someone else,
+ * which removing `block` would drop. What they suggested removing is no such change: it goes either way.
+ */
+function othersChangeIn(block: Block, actor: Actor): Block | undefined {
+  const stack: Block[] = [block];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    const pending = pendingSuggestion(current);
+    if (pending?.kind === "remove") continue;
+    if (pending && !isOwnSuggestion(pending, actor)) return current;
+    const children = current.children ?? [];
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+  }
+  return undefined;
+}
+
 function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "remove_block" }>): Result {
   const view = d.run.view;
   const block = typeof op.blockId === "string" ? blockOf(view, op.blockId) : undefined;
@@ -422,8 +439,11 @@ function suggestBlockRemoval(d: Draft, mode: SuggestionMode, op: Extract<Operati
     if (removedAround(view, block.id)) return ok();
     if (isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
   }
-  const pending = block.suggestion;
-  if (!isNew && pending !== undefined && !isOwnSuggestion(pending, mode.actor)) return pendingChange(block.id);
+  const pending = pendingSuggestion(block);
+  if (!isNew) {
+    const others = othersChangeIn(block, mode.actor);
+    if (others) return pendingChange(others.id);
+  }
   // Text suggested to join this block no longer does: it is not what is being removed.
   const after = keptTextNear(view, block.id, "after");
   if (after?.suggestion?.kind === "join") {
@@ -465,7 +485,7 @@ function suggestBlockChange(d: Draft, mode: SuggestionMode, op: Extract<Operatio
   if (!block || (op.blockType !== undefined && typeof op.blockType !== "string") || (op.attrs !== undefined && !isPlainObject(op.attrs))) return plain(d, op);
   if (isRemovedBy(view, block.id, mode.actor)) return ok();
   if (ownInsertedAround(view, block.id, mode.actor)) return plain(d, op);
-  const pending = block.suggestion;
+  const pending = pendingSuggestion(block);
   const isOwn = pending !== undefined && isOwnSuggestion(pending, mode.actor);
   // An own suggested split is a new block: its type is the actor's to set.
   if (isOwn && pending.kind === "split") return plain(d, op);

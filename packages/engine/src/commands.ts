@@ -1255,22 +1255,18 @@ function joinBackwardCommand(d: Draft): void {
   if (point.offset !== 0) return notApplicable("joinBackward needs the caret at the start of a block.");
   const id = point.blockId;
   const place = placeOf(view(d), id)!;
-  if (isTextRegion(block(d, id).type) || (place.index === 0 && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
-    return notApplicable("The caret is at the start of a table cell.");
-  }
-  if (place.index === 0 && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
   let before = place.index - 1;
   if (d.suggest) {
-    // What is suggested for removal is gone already: Backspace reaches the block before it.
+    // What is suggested for removal is gone already: Backspace reaches the block before it, or, with
+    // nothing left before the caret's block, does what it does in the first block.
     const siblings = siblingsOf(view(d), place.parentId);
     while (before >= 0 && isGone(siblings[before]!)) before--;
-    if (before < 0 && place.index > 0) {
-      const reached = keptTextNear(view(d), id, "before");
-      if (!reached || !specOf(d, reached.type) || regionOf(d, reached.id) !== regionOf(d, id)) return notApplicable("There is no text block before the caret to join with.");
-      setCaret(d, joinText(d, id, reached.id));
-      return;
-    }
   }
+  const isFirst = before < 0;
+  if (isTextRegion(block(d, id).type) || (isFirst && place.parentId !== null && isTableCellType(block(d, place.parentId).type))) {
+    return notApplicable("The caret is at the start of a table cell.");
+  }
+  if (isFirst && isItem(d, place.parentId)) return liftItem(d, place.parentId!);
   if (before >= 0) {
     const previous = siblingsOf(view(d), place.parentId)[before]!;
     if (specOf(d, previous.type)?.kind === "atom") {
