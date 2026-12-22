@@ -18,7 +18,10 @@ test("loads embed images through /image, and takes out the ones it refuses", asy
       ? route.fulfill({ status: 200, contentType: "image/png", body: png })
       : route.fulfill({ status: 404, contentType: "application/json", body: '{"error":"unknown-image"}' });
   });
+  await page.route("**/image", (route) => route.fulfill({ status: 400, contentType: "application/json", body: '{"error":"invalid-url"}' }));
   await page.goto("/embeds.html");
+  await expect(page.locator("molat-embed").first()).toBeVisible();
+  await expect(page.locator("#no-server")).toBeHidden();
 
   const youtube = page.locator("molat-embed").first();
   const thumbnail = youtube.locator("img.thumbnail");
@@ -38,4 +41,16 @@ test("loads embed images through /image, and takes out the ones it refuses", asy
   await expect(page.locator("#refused")).toContainText("A story");
   // Nothing loads from provider hosts directly.
   expect(outside).toEqual([]);
+});
+
+test("without molat-server the page says so and asks it for no images", async ({ page }) => {
+  const images: string[] = [];
+  page.on("request", (request) => void (request.url().includes("/image?") && images.push(request.url())));
+  // As a static host answers.
+  await page.route("**/image", (route) => route.fulfill({ status: 404, contentType: "text/html", body: "<h1>Not found</h1>" }));
+  await page.goto("/embeds.html");
+  await expect(page.locator("#no-server")).toBeVisible();
+  await expect(page.locator("molat-embed")).toHaveCount(4);
+  await expect(page.locator("molat-embed").first().getByRole("button")).toBeVisible();
+  expect(images).toEqual([]);
 });
