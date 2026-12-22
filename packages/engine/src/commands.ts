@@ -479,7 +479,9 @@ function joinText(d: Draft, sourceId: BlockId, targetId: BlockId): Point {
   const parentId = parentOf(d, sourceId);
   if (d.suggest) {
     const target = block(d, targetId);
-    if (target.suggestion?.kind === "insert" && isOwnSuggestion(target.suggestion, d.suggest.actor) && lengthOf(d, targetId) === 0) {
+    // Text already suggested to join stays on the line it joins: without the line it would join the block before that.
+    const joinsAlready = block(d, sourceId).suggestion?.kind === "join";
+    if (!joinsAlready && target.suggestion?.kind === "insert" && isOwnSuggestion(target.suggestion, d.suggest.actor) && lengthOf(d, targetId) === 0) {
       // Joining onto the actor's own suggested empty line takes that line back.
       const targetParent = parentOf(d, targetId);
       step(d, { type: "remove_block", blockId: targetId });
