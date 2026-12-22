@@ -16,6 +16,8 @@ export interface ChainLink {
   readonly mirror?: number;
   /** Whether `mirror` was worked out from what the op brings back: someone else's undo doesn't say it. */
   readonly isInferred?: boolean;
+  /** The first link of the change it came in with. */
+  readonly change?: number;
 }
 
 type Recovery =
@@ -554,7 +556,7 @@ function followAnchor(pos: TextPos, from: number, to: number, withJoins: boolean
 
 /** A link with only the mirror that it came with. */
 export function stated(link: ChainLink): ChainLink {
-  return link.isInferred ? { id: link.id, applied: link.applied } : link;
+  return link.isInferred ? { id: link.id, applied: link.applied, ...(link.change === undefined ? {} : { change: link.change }) } : link;
 }
 
 function mapText(pos: TextPos, link: ChainLink): void {

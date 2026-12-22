@@ -83,9 +83,9 @@ function append(history: History, applied: readonly AppliedOperation[], mirrors:
   if (log.base + log.entries.length !== history.length) log = logOf(log.entries.slice(0, history.length - log.base), log.base);
   applied.forEach((op, i) => {
     const known = mirrors?.[i];
-    const mirror = known ?? revertedBy(log, op.op, history.length, isFromElsewhere);
+    const mirror = known ?? revertedBy(log, op.op, applied[i + 1]?.op, history.length, isFromElsewhere);
     noteRemoval(log, op, history.length + i, mirror);
-    log.entries.push({ id: history.length + i, applied: op, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
+    log.entries.push({ id: history.length + i, applied: op, change: history.length, ...(mirror === undefined ? {} : { mirror }), ...(mirror !== known ? { isInferred: true } : {}) });
   });
   return log;
 }
@@ -106,15 +106,16 @@ const SAME_TEXT_LIMIT = 8;
  * saying what it reverts, but only undoing a join or a removal brings a block back by its id, and
  * the same text put back where it was removed is that text again. Then positions that were in it
  * go back with it (#741). Text is only looked for in edits from elsewhere: an undo made here
- * says what it reverts. The change starts at `start`.
+ * says what it reverts. The change starts at `start`, and `next` is what it does after `op`.
  */
-function revertedBy(log: OperationLog, op: Operation, start: number, isFromElsewhere: boolean): number | undefined {
+function revertedBy(log: OperationLog, op: Operation, next: Operation | undefined, start: number, isFromElsewhere: boolean): number | undefined {
   if (op.type === "split_block" || op.type === "insert_block") {
     const gone = log.gone.get(op.type === "split_block" ? op.newBlockId : op.block.id);
     const type = gone === undefined ? undefined : log.entries[gone - log.base]?.applied.op.type;
     return type === (op.type === "split_block" ? "merge_block" : "remove_block") ? gone : undefined;
   }
   if (!isFromElsewhere || op.type !== "insert_inline" || log.removed.size === 0) return undefined;
+  const split = splitJustBefore(log, op.blockId, start);
   let left = RETURN_LIMIT;
   for (const entry of [...(log.removed.get(textKey(op.inlines)) ?? [])].reverse()) {
     // Text moved within one change is not back.
@@ -124,9 +125,35 @@ function revertedBy(log: OperationLog, op: Operation, start: number, isFromElsew
     const inverse = invertOperation(link.applied.op);
     if (!inverse.ok) continue;
     const [back] = new Rebase(inverse.value, link).through(log.entries.slice(entry - log.base + 1)).result();
-    if (back?.type === "insert_inline" && back.blockId === op.blockId && back.offset === op.offset) return entry;
+    if (back?.type !== "insert_inline") continue;
+    // Taking back a join first moves the joined line away again, with the place next to it.
+    const offset = back.blockId === op.blockId ? back.offset : split?.newBlockId === back.blockId ? split.offset : null;
+    if (offset !== null && isSamePlace(op, offset, next)) return entry;
   }
   return undefined;
+}
+
+/** How many ops back a split is looked for: the line it makes may still be moved to its container. */
+const SPLIT_LIMIT = 8;
+
+/** The latest split of a block among the last few ops of the change that starts at `start`. */
+function splitJustBefore({ entries, base }: OperationLog, blockId: BlockId, start: number): Extract<Operation, { type: "split_block" }> | undefined {
+  for (let i = entries.length - 1; i >= Math.max(0, start - base, entries.length - SPLIT_LIMIT); i--) {
+    const { op } = entries[i]!.applied;
+    if (op.type === "split_block" && op.blockId === blockId) return op;
+  }
+  return undefined;
+}
+
+/**
+ * Whether text put in goes where `offset` was: right there, or next to it with only text between
+ * that the change takes out next. Undoing a replacement puts the old text beside the new one first.
+ */
+function isSamePlace(op: Extract<Operation, { type: "insert_inline" }>, offset: number, next: Operation | undefined): boolean {
+  if (offset === op.offset) return true;
+  if (next?.type !== "remove_inline" || next.blockId !== op.blockId) return false;
+  const from = offset > op.offset ? op.offset + contentLength(op.inlines) : offset;
+  return next.offset === from && next.length >= Math.abs(offset - op.offset);
 }
 
 function noteRemoval({ gone, removed }: OperationLog, { op }: AppliedOperation, id: number, mirror: number | undefined): void {
