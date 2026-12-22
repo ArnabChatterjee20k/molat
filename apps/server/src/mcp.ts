@@ -362,7 +362,7 @@ function makeTools(schema: Schema, options: McpOptions): Tool[] {
   const tools: Tool[] = [
     {
       name: "read_document",
-      description: "Reads blocks with their hashes: the blocks named in blockIds, or a page of blocks in document order (after, limit; next is the cursor for the following page). rootHash goes in expectedBlocks as $root. A block with a pending suggested change to its structure carries it as suggestion: { kind (insert, split, join or set), suggestion id, author, from (the block a split came from), previous (the type and attrs before a set) }.",
+      description: "Reads blocks with their hashes: the blocks named in blockIds, or a page of blocks in document order (after, limit; next is the cursor for the following page). rootHash goes in expectedBlocks as $root. A block with a pending suggested change to its structure carries it as suggestion: { kind (insert, split, join, remove or set), suggestion id, author, from (the block a split came from), previous (the type and attrs before a set) }.",
       access: "read",
       inputSchema: {
         type: "object",

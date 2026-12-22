@@ -142,7 +142,7 @@ getArray("reviewMarks"): one record per element
 
 ## Block suggestions
 
-`Block.suggestion` (a pending suggested split, join, type change or inserted block, #352) is stored
+`Block.suggestion` (a pending suggested split, join, type change, inserted or removed block, #352) is stored
 as its JSON under the entry's `suggestion` key, so peers and a reload see it as pending, not as
 accepted (#540). `null` means none; so does no key on a block that never had one.
 
