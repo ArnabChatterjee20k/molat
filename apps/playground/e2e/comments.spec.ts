@@ -81,3 +81,61 @@ test("Ana comments on a word, replies and resolves with the keyboard, and Ben se
   await expect(marked).toHaveText("Welcome");
   await expect(marked).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
+
+/** Makes Ana's comment service hold back every thread it is asked for, until `answerThreads`. */
+const slowThreads = (page: Page) =>
+  page.evaluate(() => {
+    const popover = document.getElementById("pane-a")!.closest(".pane")!.querySelector("molat-comment-popover")!;
+    const store = popover.store!;
+    let open!: () => void;
+    const opened = new Promise<void>((resolve) => (open = resolve));
+    popover.store = {
+      list: (document) => store.list(document),
+      get: async (thread) => (await opened, store.get(thread)),
+      create: (document, anchor, body) => store.create(document, anchor, body),
+      reply: (thread, body) => store.reply(thread, body),
+      resolve: (thread, isResolved) => store.resolve(thread, isResolved),
+    };
+    (window as unknown as { answerThreads: () => void }).answerThreads = open;
+  });
+const answerThreads = (page: Page) => page.evaluate(() => (window as unknown as { answerThreads: () => void }).answerThreads());
+
+for (const width of [1280, 375]) {
+  test(`what is typed right after the comment shortcut goes into the comment, also while a slow thread loads (${width} px wide)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 812 });
+    const title = page.locator('#pane-a [data-block-id="title"]');
+    const popover = page.locator(".molat-comment-popover-content:visible");
+    const reply = page.getByRole("textbox", { name: "Reply" });
+    await selectInAna(page, "title", 0, 7);
+    await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+    await page.keyboard.type("Rename?");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(title.locator("[data-comment-thread]")).toHaveText("Welcome");
+    await slowThreads(page);
+
+    await selectInAna(page, "title", 3);
+    await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+    await page.keyboard.type("Keep");
+    await expect(reply).toHaveValue("Keep");
+    await expect(popover).toContainText("Loading comments");
+    await expect(popover).toHaveAttribute("data-molat-instant", "");
+    const box = (await popover.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+
+    // Escape goes back to the text; the words are there the next time.
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden();
+    await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+    await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" it");
+    await answerThreads(page);
+    await expect(popover.locator(".molat-comment-body")).toHaveText(["Rename?"]);
+    await page.keyboard.type(".");
+    await expect(reply).toHaveValue("Keep it.");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(popover.locator(".molat-comment-body")).toHaveText(["Rename?", "Keep it."]);
+    await expect(title).toHaveText("Welcome to Molat");
+  });
+}
