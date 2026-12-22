@@ -59,7 +59,7 @@ describe("rendering", () => {
     const p = el.querySelector('[data-block-id="p"]')!;
     expect(p.innerHTML).toBe(
       'plain <strong data-mark="bold">bold</strong><strong data-mark="bold"><em data-mark="italic">both</em></strong>' +
-        '<span data-atom="mention" contenteditable="false">@ana</span>' +
+        '<span data-atom="mention" data-attrs="{&quot;id&quot;:&quot;u1&quot;,&quot;label&quot;:&quot;ana&quot;}" contenteditable="false">@ana</span>' +
         '<a href="https://example.com" data-mark="link">link</a><br data-atom="hard_break"><br data-molat-filler="">',
     );
   });

@@ -103,7 +103,9 @@ export function runExtraHtml(extra: Extra): { open: string; close: string } {
 export function markOfElement(name: string, attribs: Readonly<Record<string, string>>): Mark | null {
   const attrs = readJsonObject(attribs["data-attrs"]);
   const extra = readJsonObject(attribs["data-extra"]);
-  if (attribs["data-mark"] !== undefined) return mark(attribs["data-mark"], attrs, extra);
+  // The editor's own copy names the mark of a link too, and says where it goes in `href`.
+  const isLink = name === "a" && attribs.href !== undefined && attribs["data-mark"] === "link";
+  if (attribs["data-mark"] !== undefined && !isLink) return mark(attribs["data-mark"], attrs, extra);
   const review = reviewMarkOfElement(name, attribs, extra);
   if (review) return review;
   if (name === "a") {
