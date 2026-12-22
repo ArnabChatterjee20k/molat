@@ -90,6 +90,22 @@ block always stays in its text. Moving a block never touches its text.
 - **Inline atoms are embeds**: `{ type, attrs?, extra? }`, with their marks as formatting attributes.
 - Inserted text always carries an explicit attribute set, so it never picks up marks from its
   neighbours; marks are exactly what the operation said.
+- **Every edit ends formatting with its own markers** (`src/format-ends.ts`, #788). Yjs stores
+  formatting as markers between characters: a value holds until the next marker for its key. On its
+  own it leaves the end of a range to a marker that is already there, or restores the old value just before
+  one. A concurrent edit that deletes that marker then lets the value run on over text nobody
+  formatted, into the next block. So after an edit, for each key it formatted, and each key with a marker where
+  it deleted text:
+  - where its range ends, there is a marker the edit wrote itself;
+  - a value it writes that goes on after that has such an end too, where that value stopped before.
+
+  The text reads the same, and clients from before #788 read it the same way. They still write the old way, so
+  formatting can spread when one of them takes part. Text it has spread to in a stored document can't be
+  told from text someone formatted, so nothing repairs it.
+- **Reading a change writes nothing** (`src/text-delta.ts`). Yjs's `event.delta` deletes markers that
+  look redundant. While an update waits for one it builds on, Yjs has applied only its deletions, so a marker that is
+  needed can look so. Someone who edits in that state still stores the formatting they see at
+  that moment. That takes updates that arrive out of order, which Molat's server doesn't send.
 - **Marks that exclude each other.** `add_mark` removes conflicting marks (its `excludes`, and
   types that exclude it) on its range. Two replicas can still add `bold` and `code` to the same
   text at once, and both are stored. The text then shows only one, the same on every replica: the
