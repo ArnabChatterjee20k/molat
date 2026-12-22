@@ -118,7 +118,7 @@ describe("the order of text restored at one point stays bounded (#682)", () => {
     // before it, whose place depends on the text before that, all the way down.
     const count = 1000;
     const text = Array.from({ length: count }, (_, i) => String.fromCodePoint(0x4e00 + i)).join("");
-    let state = createState({ doc: { version: 1, blocks: [{ id: "p", type: "paragraph", attrs: {}, content: [] }] } });
+    let state = createState({ doc: { blocks: [{ id: "p", type: "paragraph", content: [] }] } });
     state = apply(state, ann, [{ type: "insert_inline", blockId: "p", offset: 0, inlines: [{ text }] }], 0);
     const actorOf = (i: number): Actor => ({ kind: "agent", id: `a${i}`, model: "m", runId: "r" });
     const removeAt = (i: number, offset: number) => (state = apply(state, actorOf(i), [{ type: "remove_inline", blockId: "p", offset, length: 1 }], 1000 * i));
