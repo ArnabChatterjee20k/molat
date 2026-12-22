@@ -1,4 +1,6 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import { propertyRuns } from "../../../test-support/property-runs.ts";
 import { applyTransaction, createState } from "../src/index.ts";
 import type { Actor, Block, EditorState, Operation, Result } from "../src/index.ts";
 import { replay } from "../src/commands.ts";
@@ -13,7 +15,7 @@ const quote = (...children: Block[]): Block => ({ id: "quote", type: "blockquote
 const item = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children });
 const list = (id: string, ...children: Block[]): Block => ({ id, type: "bullet_list", children });
 const insert = (block: Block): Operation => ({ type: "insert_block", parentId: null, index: 1, block });
-const move = (blockId: string, parentId: string, index: number): Operation => ({ type: "move_block", blockId, parentId, index });
+const move = (blockId: string, parentId: string | null, index: number): Operation => ({ type: "move_block", blockId, parentId, index });
 
 function must<T>(result: Result<T>): T {
   if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
@@ -63,5 +65,26 @@ describe.each(["auto", "mapped"] as const)("undoing an insertion others moved bl
     state = edit(state, bob, move("theirs", "quote", 1));
     state = edit(state, bob, { type: "move_block", blockId: "theirs", parentId: null, index: 0 });
     expect(outline(must(replay(state, ann, "undo", { time: (time += 5000) }, path)).state.doc.blocks)).toBe("theirs:text z:z");
+  });
+
+  it("never removes a block that was there before (property)", () => {
+    const names = ["a", "b", "c", "d"];
+    const moves = fc.array(fc.record({ block: fc.constantFrom(...names, "own", "two"), into: fc.constantFrom("quote", null), index: fc.nat(6) }), { minLength: 1, maxLength: 4 });
+    fc.assert(
+      fc.property(fc.array(fc.boolean(), { minLength: 4, maxLength: 4 }), moves, (hasText, steps) => {
+        let state = createState({ doc: { blocks: names.map((id, i) => paragraph(id, hasText[i] ? id : "")) } });
+        state = edit(state, ann, insert(quote(paragraph("own", "own"), paragraph("two"))));
+        for (const { block, into, index } of steps) {
+          const moved = applyTransaction(state, { ops: [move(block, into, index)], actor: bob }, { time: (time += 5000) });
+          if (moved.ok) state = moved.value.state;
+        }
+        const undone = replay(state, ann, "undo", { time: (time += 5000) }, path);
+        if (!undone.ok) return void expect(undone.error.code).toBe("undo_conflict");
+        const left = ` ${outline(undone.value.state.doc.blocks).replace(/[()]/g, " ")} `;
+        for (const [i, id] of names.entries()) expect(left).toContain(hasText[i] ? ` ${id}:${id} ` : ` ${id} `);
+        expect(left).not.toContain("own:own");
+      }),
+      { numRuns: propertyRuns() },
+    );
   });
 });
