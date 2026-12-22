@@ -3,7 +3,7 @@ import { findCommentThreads, type EditorChange, type EditorController } from "@m
 import { detachedSelection, threadSelection } from "./comment-text.ts";
 import { documentThreads, stopStylingResolvedThreads, styleResolvedThreads, type DocumentThreads } from "./comment-threads.ts";
 import { authorLabel, textElement, timeElement } from "./comment-view.ts";
-import { define, EditorElement, setMarkup } from "./editor-element.ts";
+import { define, EditorElement, findCommentPopover, setMarkup } from "./editor-element.ts";
 import { focusText } from "./shown-views.ts";
 
 /** The most threads one list shows; a document can hold far more, and one list stays quick to build. */
@@ -209,9 +209,12 @@ export class MolatCommentPanel extends EditorElement {
     const controller = this.controller;
     const thread = this.#source?.list.threads.find((listed) => listed.id === id);
     if (!controller || !thread) return;
-    const target = this.#anchored?.order.has(id) ? threadSelection(controller.doc, id) : detachedSelection(controller.doc, thread.anchor);
+    const isAnchored = this.#anchored?.order.has(id) ?? false;
+    const target = isAnchored ? threadSelection(controller.doc, id) : detachedSelection(controller.doc, thread.anchor);
     if (target) controller.apply({ ops: [], actor: controller.actor, selectionBefore: controller.selection, selectionAfter: target, addToHistory: false });
     focusText(controller);
+    // With its words gone, this list is the only way back to a reply that wasn't sent.
+    if (!isAnchored) findCommentPopover(this, controller, false)?.openUnsentReply(id);
   }
 }
 

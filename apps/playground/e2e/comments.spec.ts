@@ -163,6 +163,8 @@ const holdWrites = (page: Page, name: "create" | "reply" | "resolve") =>
       reply: async (thread, body) => (await turn("reply"), store.reply(thread, body)),
       resolve: async (thread, isResolved) => (await turn("resolve"), store.resolve(thread, isResolved)),
     };
+    // One service for the pane, as on any page: the panel hears of what the popover wrote.
+    document.querySelector<Element & { store: unknown }>("#pane-a-panel")!.store = popover.store;
     (window as unknown as { finishWrites: () => void }).finishWrites = finish;
   }, name);
 const finishWrites = (page: Page) => page.evaluate(() => (window as unknown as { finishWrites: () => void }).finishWrites());
@@ -301,4 +303,146 @@ test("when Ben deletes the commented words, Ana's half-written reply stays open 
   await page.keyboard.type("reply");
   await expect(reply(page)).toHaveValue("Half a reply");
   await expect(title(page)).toHaveText("to Molat");
+});
+
+/** Ben deletes "Welcome ", with whatever is commented on it. */
+const benDeletesWelcome = (page: Page) =>
+  page.evaluate(() => {
+    const ben = window.molatDemo.b;
+    ben.apply({ ops: [{ type: "remove_inline", blockId: "title", offset: 0, length: 8 }], actor: ben.actor });
+  });
+
+for (const width of [1280, 375]) {
+  test(`words added to a sent comment can still be sent when Ben deletes the commented words meanwhile (${width} px wide)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 812 });
+    await holdWrites(page, "create");
+    await commentOnWelcome(page);
+    await page.keyboard.type(" Or not.");
+    await benDeletesWelcome(page);
+    await expect(title(page)).toHaveText("to Molat");
+    await finishWrites(page);
+    await expect(popover(page)).toContainText("The commented words were removed from the text.");
+    await expect(reply(page)).toBeFocused();
+    await expect(reply(page)).toHaveValue(" Or not.");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(popover(page).locator(".molat-comment-body")).toHaveText(["Rename?", "Or not."]);
+    await expect(title(page)).toHaveText("to Molat");
+  });
+
+  test(`words added to a sent comment that was dismissed come back from the comments panel (${width} px wide)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 812 });
+    await holdWrites(page, "create");
+    await commentOnWelcome(page);
+    await page.keyboard.type(" Or not.");
+    await page.keyboard.press("Escape");
+    await benDeletesWelcome(page);
+    await finishWrites(page);
+    const item = page.locator("#pane-a-panel .molat-comment-item");
+    await expect(item).toContainText("Rename?");
+    await expect(popover(page)).toBeHidden();
+    await item.click();
+    await expect(reply(page)).toBeFocused();
+    await expect(reply(page)).toHaveValue(" Or not.");
+    await expectReplyFormInView(page);
+  });
+
+  test(`a reply that lands while another thread loads, which was deleted, leaves the focus in the popover (${width} px wide)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 812 });
+    await commentOnWelcome(page);
+    await expect(popover(page)).toBeHidden();
+    // A second thread, on "Molat", that the service no longer has.
+    await selectInAna(page, "title", 11, 16);
+    await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+    await page.keyboard.type("Name?");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await expect(popover(page)).toBeHidden();
+    await expect(title(page).locator("[data-comment-thread]")).toHaveText(["Welcome", "Molat"]);
+    await page.evaluate(async () => {
+      const element = document.getElementById("pane-a")!.closest(".pane")!.querySelector("molat-comment-popover")!;
+      const store = element.store!;
+      const gone = (await store.list("playground-welcome")).find((thread) => thread.anchor.quote === "Molat")!.id;
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => (answer = resolve));
+      element.store = {
+        list: (document) => store.list(document),
+        get: async (thread) => (thread === gone ? (await answered, null) : store.get(thread)),
+        create: (document, anchor, body) => store.create(document, anchor, body),
+        reply: (thread, body) => store.reply(thread, body),
+        resolve: (thread, isResolved) => store.resolve(thread, isResolved),
+      };
+      (window as unknown as { answerThreads: () => void }).answerThreads = answer;
+    });
+    await holdWrites(page, "reply");
+    await selectInAna(page, "title", 3);
+    await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+    await expect(popover(page).locator(".molat-comment-body")).toHaveText(["Rename?"]);
+    await page.keyboard.type("Keep it");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    await selectInAna(page, "title", 13);
+    await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+    await expect(popover(page)).toContainText("Loading comments");
+    await finishWrites(page);
+    await expect(page.locator("#pane-a-panel .molat-comment-item").first()).toContainText("1 reply");
+    await answerThreads(page);
+    await expect(popover(page)).toContainText("This comment thread no longer exists.");
+    expect(await page.evaluate(() => document.activeElement!.closest(".molat-comment-popover-content") !== null)).toBe(true);
+    await page.keyboard.type("x");
+    await expect(title(page)).toHaveText("Welcome to Molat");
+  });
+
+  test(`someone reading older comments stays there when their reply lands or the words are deleted (${width} px wide)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 812 });
+    await commentOnWelcome(page);
+    await expect(popover(page)).toBeHidden();
+    await page.evaluate(async () => {
+      const store = document.getElementById("pane-a")!.closest(".pane")!.querySelector("molat-comment-popover")!.store!;
+      const [thread] = await store.list("playground-welcome");
+      for (let count = 1; count <= 25; count++) await store.reply(thread!.id, `Reply number ${count}, long enough to take a line and then some more`);
+    });
+    await holdWrites(page, "reply");
+    await selectInAna(page, "title", 3);
+    await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+    await expect(popover(page).locator(".molat-comment-body")).toHaveCount(26);
+    await expectReplyFormInView(page);
+    await page.keyboard.type("Mine");
+    await page.keyboard.press("ControlOrMeta+Enter");
+    const top = () => popover(page).evaluate((element) => element.scrollTop);
+    // The answer can only be judged once the page has had a frame to scroll in.
+    const settled = () => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    await popover(page).hover();
+    await page.mouse.wheel(0, -5000);
+    await expect.poll(top).toBe(0);
+    await finishWrites(page);
+    await expect(popover(page).locator(".molat-comment-body")).toHaveCount(27);
+    await settled();
+    expect(await top()).toBe(0);
+    await expect(reply(page)).toBeFocused();
+    await benDeletesWelcome(page);
+    await expect(popover(page)).toContainText("The commented words were removed from the text.");
+    await settled();
+    expect(await top()).toBe(0);
+  });
+}
+
+test("a comment half written is there again when the same words are selected backwards", async ({ page }) => {
+  await selectInAna(page, "title", 0, 7);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await page.keyboard.type("Half a comment");
+  await page.keyboard.press("Escape");
+  await selectInAna(page, "title", 7, 0);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await expect(page.getByRole("textbox", { name: "Comment" })).toHaveValue("Half a comment");
+});
+
+test("after Resolve the next key goes after the commented words, not into them", async ({ page }) => {
+  await commentOnWelcome(page);
+  await expect(popover(page)).toBeHidden();
+  await selectInAna(page, "title", 3);
+  await page.keyboard.press("ControlOrMeta+Alt+KeyM");
+  await expect(popover(page).locator(".molat-comment-body")).toHaveText(["Rename?"]);
+  await page.getByRole("button", { name: "Resolve", exact: true }).click();
+  await expect(popover(page)).toBeHidden();
+  await expect(page.getByRole("textbox", { name: "Ana" })).toBeFocused();
+  await page.keyboard.type("k");
+  await expect(title(page)).toHaveText("Welcomek to Molat");
 });
