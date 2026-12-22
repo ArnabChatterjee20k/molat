@@ -172,39 +172,67 @@ export function writeTypeAndAttrs(entry: Y.Map<unknown>, type: string, attrs: At
 /**
  * The values Yjs holds back for keys of block entries, because they arrived before an update they
  * depend on: for a key of an entry whose own value is gone, the value that will be there once they
- * land, or undefined when none waits. Linear in what is held back and in the values the key ever
- * had; make a new one after the Y.Doc changes.
+ * land, or undefined when none waits. Make a new one after the Y.Doc changes.
  *
  * Yjs keeps a key's values in a list and shows the last one. Each names the value it replaced as its
  * origin, or none when it is the key's first; of two that replaced the same one, the one of the
  * higher client id comes last, with everything that replaced it.
+ *
+ * Yjs joins values of one client that replaced each other into one item, a run, and a peer can
+ * claim one of any length in a few bytes. So a run is never walked: the work is linear in the
+ * items held back and the items the key ever had (plus the sort of the first).
  */
 export function heldBackValues(ydoc: Y.Doc): (entry: Y.Map<unknown>, key: string) => unknown {
-  const nameOf = ({ client, clock }: Y.ID): string => `${client}:${clock}`;
-  const firstOf = (map: Y.ID, key: string): string => `${nameOf(map)}:${key}`;
-  // By the value each replaced, or by its map and key when it is the first.
-  const replacing = new Map<string, Y.Item>();
+  const firstOf = (map: Y.ID, key: string): string => `${map.client}:${map.clock}:${key}`;
+  // Of the values that are a key's first, the last in Yjs's order, by map and key.
+  const first = new Map<string, Y.Item>();
+  // The others, by the client whose value they replaced, in the order of those values.
+  const replacing = new Map<number, { readonly at: number; readonly by: Y.Item }[]>();
   const held = ydoc.store.pendingStructs;
   for (const struct of held === null ? [] : Y.decodeUpdateV2(held.update).structs) {
     if (!(struct instanceof Y.Item)) continue;
     const map: unknown = struct.parent;
-    const replaced = struct.origin !== null ? nameOf(struct.origin) : map instanceof Y.ID && struct.parentSub !== null ? firstOf(map, struct.parentSub) : undefined;
-    if (replaced === undefined) continue;
-    const other = replacing.get(replaced);
-    if (other === undefined || other.id.client < struct.id.client) replacing.set(replaced, struct);
+    if (struct.origin !== null) {
+      const list = replacing.get(struct.origin.client) ?? [];
+      list.push({ at: struct.origin.clock, by: struct });
+      replacing.set(struct.origin.client, list);
+    } else if (map instanceof Y.ID && struct.parentSub !== null) {
+      const name = firstOf(map, struct.parentSub);
+      const other = first.get(name);
+      if (other === undefined || other.id.client < struct.id.client) first.set(name, struct);
+    }
   }
+  for (const list of replacing.values()) list.sort((a, b) => a.at - b.at || b.by.id.client - a.by.id.client);
+
+  /** What comes after the values `from` to `to` of a client, which replaced each other: one that beats a later of them, or one that replaced the last. */
+  const after = (client: number, from: number, to: number): { readonly at: number; readonly by: Y.Item } | undefined => {
+    const list = replacing.get(client) ?? [];
+    let low = 0;
+    for (let high = list.length; low < high; ) {
+      const middle = (low + high) >> 1;
+      if (list[middle]!.at < from) low = middle + 1;
+      else high = middle;
+    }
+    for (; low < list.length && list[low]!.at <= to; low++) if (list[low]!.at === to || list[low]!.by.id.client > client) return list[low];
+    return undefined;
+  };
+
   return (entry, key) => {
-    if (replacing.size === 0 || entry._item === null) return undefined;
-    // The values the last stored one came from, itself included, latest first.
-    const stored: Y.ID[] = [];
+    if ((first.size === 0 && replacing.size === 0) || entry._item === null) return undefined;
+    // The runs the last stored value came from, up to the value the next of them replaced, latest first.
+    const stored: { readonly client: number; readonly from: number; readonly to: number }[] = [];
     for (let id: Y.ID | null | undefined = entry._map.get(key)?.lastId; id; ) {
       const item: Y.Item | Y.GC = Y.getItem(ydoc.store, id);
-      // Yjs joins values that were replaced one after the other into one item.
-      for (let clock = id.clock; clock >= item.id.clock; clock--) stored.push(Y.createID(id.client, clock));
+      stored.push({ client: id.client, from: item.id.clock, to: id.clock });
       id = item instanceof Y.Item ? item.origin : null;
     }
-    let next = replacing.get(firstOf(entry._item.id, key));
-    for (let i = stored.length - 1; i >= 0 && !(next !== undefined && next.id.client > stored[i]!.client); i--) next = replacing.get(nameOf(stored[i]!));
+    let next = first.get(firstOf(entry._item.id, key));
+    for (const { client, from, to } of stored.reverse()) {
+      if (next !== undefined && next.id.client > client) break;
+      const found = after(client, from, to);
+      next = found?.by;
+      if (found !== undefined && found.at < to) break;
+    }
     let value: unknown;
     // A broken peer can close the chain into a loop.
     const seen = new Set<Y.Item>();
@@ -212,7 +240,7 @@ export function heldBackValues(ydoc: Y.Doc): (entry: Y.Map<unknown>, key: string
       seen.add(next);
       // One replaced within the same update has lost its content, and leads to the next.
       value = next.content instanceof Y.ContentAny ? next.content.getContent().at(-1) : undefined;
-      next = replacing.get(nameOf(next.lastId));
+      next = after(next.id.client, next.id.clock, next.lastId.clock)?.by;
     }
     return value;
   };

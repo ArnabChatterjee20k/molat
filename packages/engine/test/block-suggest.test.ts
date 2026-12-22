@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlockSuggestions, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, textBlocks, validateDoc } from "../src/index.ts";
+import { applyOperation, blockHash, createEditor, createState, defaultSchema, findBlockSuggestions, findSuggestions, invertOperation, isBlockSuggestion, isUnknownBlockSuggestion, findUnknownContent, readDoc, tableGrid, textBlocks, validateDoc } from "../src/index.ts";
 import type { Actor, Block, BlockSuggestion, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { parse, render } from "./doc-text.ts";
@@ -192,6 +192,39 @@ describe("suggested removal of whole blocks (#543)", () => {
     expectOk(editor.run("deleteTable"));
     expect(removedIds(editor.doc)).toEqual(["t"]);
     expect(resolveAll(editor.doc, false)).toEqual(before);
+  });
+
+  it("a pasted or inserted table is one suggested new block: accepting keeps all of it, rejecting takes all of it", () => {
+    const pasted = anchoredTable([["x", "y"], ["z", "w"]]);
+    const inserts: [string, (editor: Editor) => unknown][] = [
+      ["insertContent", (editor) => expectOk(editor.run("insertContent", { blocks: [{ id: "s", type: "paragraph", content: [{ text: "S" }] }, pasted, { id: "e", type: "paragraph", content: [{ text: "E" }] }] }))],
+      ["insertTable", (editor) => expectOk(editor.run("insertTable", { rows: 2, columns: 2 }))],
+    ];
+    for (const [name, insert] of inserts) {
+      const editor = editorOn("<p>a|b</p>");
+      const original = editor.doc;
+      insert(editor);
+      const table = editor.doc.blocks.find((block) => block.type === "table")!;
+      expect(table.suggestion?.kind, name).toBe("insert");
+      expect(tableGrid(table).ok, name).toBe(true);
+      // Changes the author makes in it belong to it, its structure too.
+      const cellText = table.children!.find((child) => child.type === "table_row")!.children![0]!.children![0]!.id;
+      expectOk(editor.apply({ ops: [], actor: user, selectionAfter: { kind: "text", anchor: { blockId: cellText, offset: 0 }, head: { blockId: cellText, offset: 0 } } }));
+      expectOk(editor.run("insertText", { text: "new " }));
+      for (const command of ["insertRowAfter", "insertColumnAfter", "toggleHeaderRow", "deleteColumn"]) expectOk(editor.run(command));
+      expect(findBlockSuggestions(editor.doc).filter((found) => found.blockId !== table.id && found.blockId.startsWith(table.id)), name).toEqual([]);
+      expect(resolveAll(editor.doc, false), name).toEqual(original);
+      const accepted = resolveAll(editor.doc, true);
+      const { suggestion: _gone, ...kept } = editor.doc.blocks.find((block) => block.id === table.id)!;
+      expect(accepted.blocks.find((block) => block.id === table.id), name).toEqual(kept);
+      expect(suggestionIds(accepted), name).toEqual([]);
+      // Someone else can suggest text in it, but no rows or columns.
+      const other = createEditor({ doc: editor.doc, selection: caretAt(cellText, 0), actor: { kind: "user", id: "other" }, now: () => 0 });
+      expectOk(other.run("setSuggesting", { on: true }));
+      expect(codeOf(other.run("insertRowAfter")), name).toBe("suggestion_unsupported");
+      expectOk(other.run("insertText", { text: "o" }));
+      expect(resolveAll(other.doc, false), name).toEqual(original);
+    }
   });
 
   it("removing all of a cell's blocks leaves it a suggested empty line", () => {

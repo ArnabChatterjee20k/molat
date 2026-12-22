@@ -312,7 +312,7 @@ placeholder instead (`placeholder.ts`, #737): one empty block of the schema's de
   one client would leave replicas apart for good. The items also depend on the order in which Yjs
   writes a new `Y.Text` and `Y.Map`. That order is the same in every Yjs 13.6 release up to 13.6.33,
   so `@molat/sync` takes `~13.6.9`: check the pinned bytes in `emptied-doc.test.ts` before allowing
-  another minor version. Releases before 13.6.9 lack an export `isSafePeerUpdate` needs
+  another minor version. Every package here that depends on Yjs takes the same range. Releases before 13.6.9 lack an export `isSafePeerUpdate` needs
   (`Y.ContentDoc`), and Yjs 14 (pre-releases so far) does not work.
 - The reserved client can be worked out by anyone. Someone who may edit can write something else
   under it and so make others' text in the placeholder go, as they could by deleting the text or by

@@ -39,7 +39,7 @@ async function start(mcp: NonNullable<CollabServerOptions["mcp"]> = {}, extra: P
   });
   servers.push(server);
   const { port } = await server.listen(0, "127.0.0.1");
-  return { base: `127.0.0.1:${port}` };
+  return { base: `127.0.0.1:${port}`, metrics: server.metrics };
 }
 
 function token(doc: string, access: Access = "edit", sub = "writer-bot", kind: "user" | "agent" | "system" = "agent"): string {
@@ -393,6 +393,50 @@ describe("MCP tools", () => {
     const bad = await rpc(base, "d1", "ping", undefined, token("d1"), { "molat-agent-model": "x".repeat(300) });
     expect(bad.status).toBe(400);
     expect(bad.json.error.code).toBe(-32600);
+  });
+
+  it("reads the document out of the room once until it changes, and always shows the latest edit", async () => {
+    const { base, metrics } = await start({}, { roomIdleMs: 60_000 });
+    const editor = await editorWith(base, "d1", [paragraph("a", "one"), paragraph("b", "two")]);
+    const agentText = async () => (await tool(base, "d1", "read_document", {})).value.blocks.map((block: any) => block.content[0].text);
+    await agentText();
+    const before = metrics.documentReads;
+    const hash = (await tool(base, "d1", "read_document", { blockIds: ["a"] })).value.blocks[0].hash;
+    await tool(base, "d1", "search_document", { query: "one" });
+    await tool(base, "d1", "slides_outline", {});
+    await tool(base, "d1", "replace_text", { blockId: "a", text: "tried", expectedBlocks: { a: hash }, dryRun: true });
+    expect((await tool(base, "d1", "replace_text", { blockId: "a", text: "no", expectedBlocks: { a: "stale" } })).isError).toBe(true);
+    expect((await tool(base, "d1", "replace_text", { blockId: "a", text: "ONE", expectedBlocks: { a: hash } })).isError).toBe(false);
+    expect(metrics.documentReads).toBe(before);
+
+    // Its own edit, then someone else's.
+    expect(await agentText()).toEqual(["ONE", "two"]);
+    expect(metrics.documentReads).toBe(before + 1);
+    await waitFor(() => textOf(editor)[0] === "ONE");
+    const binding = bindYDoc(editor.doc, { onRemoteTransaction: () => {} });
+    binding.applyOperations([{ type: "insert_inline", blockId: "b", offset: 3, inlines: [{ text: "!" }] }]);
+    const received = metrics.updatesReceived;
+    await waitFor(() => metrics.updatesReceived > received);
+    expect(await agentText()).toEqual(["ONE", "two!"]);
+    expect(metrics.documentReads).toBe(before + 2);
+  });
+
+  it("keeps a custom block's command from changing the document other calls see", async () => {
+    const meddler = defineBlock({
+      type: "meddler",
+      spec: { kind: "atom", attrs: {} },
+      commands: {
+        meddle: (context) => {
+          (context.doc.blocks as unknown[]).length = 0;
+          return ok({ ops: [] });
+        },
+      },
+    });
+    const { base } = await start({ blocks: [meddler] }, { roomIdleMs: 60_000 });
+    await editorWith(base, "d1", [paragraph("a", "one")]);
+    const result = await tool(base, "d1", "block_meddle", { expectedBlocks: {} });
+    expect(result.value.error.code).toBe("command_failed");
+    expect((await tool(base, "d1", "read_document", {})).value.blocks).toHaveLength(1);
   });
 
   it("changes nothing on a dry run, and returns the operations it would make", async () => {
