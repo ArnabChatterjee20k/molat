@@ -344,26 +344,38 @@ function suggestBlockChange(d: Draft, mode: SuggestionMode, op: Extract<Operatio
   return plain(d, { ...op, suggestion: blockSuggestionOf(mode, "set", { previous }) });
 }
 
-/** Whether a block tree holds a `suggestion` field anywhere. Iterative, and visits each object once, so any input ends. */
-function holdsBlockSuggestion(root: unknown): boolean {
+/** Whether an inline (as given, unchecked) carries an insertion or deletion mark. */
+function hasReviewMark(inline: unknown): boolean {
+  return isPlainObject(inline) && Array.isArray(inline.marks) && inline.marks.some((mark: unknown) => isPlainObject(mark) && (mark.type === INSERTION_MARK || mark.type === DELETION_MARK));
+}
+
+/**
+ * What in a block tree would claim another suggestion or author: a `suggestion` field on a block,
+ * or an insertion or deletion mark on its text. Iterative, and visits each object once, so any input ends.
+ */
+function suggestionStateIn(root: unknown): "block suggestion" | "review mark" | null {
   const stack: unknown[] = [root];
   const seen = new Set<object>();
   while (stack.length > 0) {
     const item = stack.pop();
     if (!isPlainObject(item) || seen.has(item)) continue;
     seen.add(item);
-    if (item.suggestion !== undefined) return true;
+    if (item.suggestion !== undefined) return "block suggestion";
+    const content = item.content;
+    if (Array.isArray(content) && content.some(hasReviewMark)) return "review mark";
     const children = item.children;
     if (Array.isArray(children)) for (let i = 0; i < children.length; i++) stack.push(children[i]);
   }
-  return false;
+  return null;
 }
 
 function suggestInsertedBlock(d: Draft, mode: SuggestionMode, op: Extract<Operation, { type: "insert_block" }>): Result {
   const block: unknown = op.block;
   if (!isPlainObject(block)) return plain(d, op);
-  // A suggestion arriving inside new content would claim another author or suggestion.
-  if (holdsBlockSuggestion(block)) return fail("suggestion_unsupported", "An inserted block can't bring block suggestions of its own in suggestion mode.", "Insert the blocks without suggestion fields.");
+  // A suggestion arriving inside new content would claim another author or suggestion (as a raw review mark would, #561).
+  const found = suggestionStateIn(block);
+  if (found === "block suggestion") return fail("suggestion_unsupported", "An inserted block can't bring block suggestions of its own in suggestion mode.", "Insert the blocks without suggestion fields.");
+  if (found === "review mark") return fail("suggestion_unsupported", "An inserted block can't bring insertion or deletion marks in suggestion mode: its text is new with the block.", "Insert the blocks without insertion and deletion marks.");
   const parentId: unknown = op.parentId;
   if (typeof parentId === "string" && ownInsertedAround(d.run.view, parentId, mode.actor)) return plain(d, op);
   if (typeof block.type === "string" && isTableStructureType(block.type)) return suggestionUnsupported("changing the structure of a table");

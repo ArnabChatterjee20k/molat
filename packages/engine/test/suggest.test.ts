@@ -169,6 +169,25 @@ describe("typing in suggestion mode", () => {
     expect(editor.doc.blocks[0]!.content).toEqual([{ text: "ab", marks: [{ type: "bold" }] }, { text: "c", marks: [{ type: "bold" }, expect.objectContaining({ type: "insertion" })] }]);
   });
 
+  it("refuses an inserted block whose text brings insertion or deletion marks, at any depth (#681)", () => {
+    const editor = suggesting("<p>a|</p>");
+    const before = editor.doc;
+    const paragraph = (marks: Mark[]) => ({ id: "n1", type: "paragraph", content: [t("x", ...marks)] });
+    const blocks = [
+      paragraph([insertion("s8", agent)]),
+      paragraph([deletion("s9", agent)]),
+      paragraph([insertion("s8", user)]),
+      { id: "q", type: "blockquote", children: [paragraph([{ type: "bold" }, deletion("s9", user)])] },
+    ];
+    for (const block of blocks) {
+      const result = editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block }], actor: user });
+      expect(codeOf(result), JSON.stringify(block)).toBe("suggestion_unsupported");
+      expect(editor.doc).toBe(before);
+    }
+    expectOk(editor.apply({ ops: [{ type: "insert_block", parentId: null, index: 1, block: paragraph([{ type: "bold" }]) }], actor: user }));
+    expect(findBlockSuggestions(editor.doc).map((found) => found.kind)).toEqual(["insert"]);
+  });
+
   it("does not let inserted content bring suggestion marks of its own", () => {
     const editor = suggesting("<p>a|</p>");
     const forged = editor.apply({ ops: [{ type: "insert_inline", blockId: "b1", offset: 1, inlines: [{ text: "x", marks: [deletion("s9", agent), insertion("s8", agent)] }] }], actor: user });
@@ -333,6 +352,55 @@ describe("deleting a range across blocks (#446)", () => {
     expect(editor.selection).toEqual(caretAt("b1", 3));
   });
 
+  it("joining two blocks: accepting gives the direct edit, rejecting the original, and one undo takes it all back (#681)", () => {
+    const editor = suggesting("<p>a[b</p><p>c]d</p>");
+    const original = editor.doc;
+    const originalSelection = editor.selection;
+    expectOk(editor.run("insertText", { text: "X" }));
+    const id = findSuggestions(editor.doc)[0]!.id;
+    const accepted = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(accepted.run("acceptSuggestion", { suggestion: id }));
+    expect(outline(accepted.doc)).toEqual(["aXd"]);
+    expect(findBlockSuggestions(accepted.doc)).toEqual([]);
+    const rejected = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(rejected.run("rejectSuggestion", { suggestion: id }));
+    expect(rejected.doc).toEqual(original);
+    expectOk(editor.run("undo"));
+    expect(editor.doc).toEqual(original);
+    expect(editor.selection).toEqual(originalSelection);
+  });
+
+  it("ending in the actor's own suggested split: the join is made for real, and the replacement goes right after the struck text (#681)", () => {
+    const editor = suggesting("<p>hello| world</p>");
+    const original = editor.doc;
+    expectOk(editor.run("splitBlock"));
+    const split = editor.doc.blocks[1]!.id;
+    expectOk(editor.apply({ ops: [], actor: user, selectionAfter: range("b1", 3, split, 2) }));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["hel{-1:lo w}{+1:X}orld"]);
+    expect(editor.selection).toEqual(caretAt("b1", 8));
+    expect(findBlockSuggestions(editor.doc)).toEqual([]);
+    const id = findSuggestions(editor.doc)[0]!.id;
+    const rejected = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(rejected.run("rejectSuggestion", { suggestion: id }));
+    expect(rejected.doc).toEqual(original);
+    const accepted = createEditor({ doc: editor.doc, actor: agent });
+    expectOk(accepted.run("acceptSuggestion", { suggestion: id }));
+    expect(outline(accepted.doc)).toEqual(["helXorld"]);
+  });
+
+  it("ending in the actor's own suggested split, over text the actor typed there: that text goes, and the caret counts only what stays struck (#681)", () => {
+    const editor = suggesting("<p>hello| world</p>");
+    expectOk(editor.run("splitBlock"));
+    expectOk(editor.run("insertText", { text: "new" }));
+    const split = editor.doc.blocks[1]!.id;
+    expect(outline(editor.doc)).toEqual(["hello", "{+1:new} world"]);
+    expectOk(editor.apply({ ops: [], actor: user, selectionAfter: range("b1", 3, split, 5) }));
+    expectOk(editor.run("insertText", { text: "X" }));
+    expect(outline(editor.doc)).toEqual(["hel{-1:lo w}{+1:X}orld"]);
+    expect(editor.selection).toEqual(caretAt("b1", 8));
+  });
+
   it("across a block the schema doesn't know: one deletion id, and the caret after the struck text in the first block", () => {
     const doc: Doc = {
       blocks: [
@@ -422,14 +490,109 @@ describe("edits suggestion mode does not turn into suggestions", () => {
     expect(findBlockSuggestions(editor.doc).map(({ blockId, kind }) => ({ blockId, kind }))).toEqual([{ blockId: "n1", kind: "insert" }]);
   });
 
-  it("insertContent: one block's text becomes a suggestion, several blocks become inserted blocks", () => {
+  it("insertContent: one block's text becomes a suggestion, several blocks split the text they land in", () => {
     const editor = suggesting("<p>a|b</p>");
     const block = (id: string, text: string) => ({ id, type: "paragraph", content: [{ text }] });
     expectOk(editor.run("insertContent", { blocks: [block("x1", "ZZ")] }));
     expect(outline(editor.doc)).toEqual(["a{+1:ZZ}b"]);
     expectOk(editor.run("insertContent", { blocks: [block("x2", "one"), block("x3", "two")] }));
-    expect(findBlockSuggestions(editor.doc).map((found) => found.kind)).toEqual(["insert"]);
+    // The text after the caret is split off, as by Enter, so nothing of it is struck and copied.
+    expect(outline(editor.doc)).toEqual(["a{+1:ZZone}", "{+2:two}b"]);
+    expect(findBlockSuggestions(editor.doc).map((found) => found.kind)).toEqual(["split"]);
     expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+  });
+
+  describe("a paste of several blocks before text that carries suggestions (#681)", () => {
+    const paragraph = (text: string) => ({ id: "x", type: "paragraph", content: [{ text }] });
+    const list = { id: "l", type: "bullet_list", children: [{ id: "i", type: "list_item", children: [paragraph("item")] }] };
+    const rule = { id: "r", type: "horizontal_rule" };
+    const heading = { id: "h", type: "heading", attrs: { level: 2 }, content: [{ text: "H" }] };
+    const code = { id: "c", type: "code_block", content: [{ text: "C" }] };
+    const pastes: [string, unknown[], string, string][] = [
+      ["a list", [list], "", ""],
+      ["a rule", [rule], "", ""],
+      ["text and a rule", [paragraph("P"), rule], "P", ""],
+      ["two paragraphs", [paragraph("P"), paragraph("Q")], "P", "Q"],
+      ["text and a heading", [paragraph("P"), heading], "P", "H"],
+    ];
+    const tails: [string, Inline[], string][] = [
+      ["the actor's own insertion", [t("ab"), t(" one two", insertion("s1", user))], " two"],
+      ["another author's insertion", [t("ab one"), t(" two", insertion("s1", agent))], " two"],
+      ["another author's deletion", [t("ab one"), t(" t"), t("wo", deletion("s1", agent))], " t"],
+    ];
+    const allIds = (doc: Doc) => [...new Set([...findSuggestions(doc).map((found) => found.id), ...findBlockSuggestions(doc).map((found) => found.suggestion)])];
+    const resolved = (doc: Doc, command: "acceptSuggestions" | "rejectSuggestions"): Doc => {
+      const review = createEditor({ doc, actor: { kind: "user", id: "reviewer" } });
+      const ids = allIds(doc);
+      if (ids.length > 0) expectOk(review.run(command, { suggestions: ids }));
+      expect(validateDoc(review.doc, review.schema).ok).toBe(true);
+      return review.doc;
+    };
+
+    for (const [tailName, content, kept] of tails) {
+      const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content }] };
+      for (const [pasteName, blocks, head, joined] of pastes) {
+        it(`${pasteName}, before ${tailName}: accept all, reject all, one undo`, () => {
+          const editor = editorOn(doc, caretAt("b1", 6));
+          const before = editor.doc;
+          const marked = findSuggestions(before)[0]!;
+          expect(editor.can("insertContent", { blocks })).toBe(true);
+          expectOk(editor.run("insertContent", { blocks }));
+          expect(validateDoc(editor.doc, editor.schema).ok).toBe(true);
+          // The moved text is still the same author's suggestion.
+          expect(findSuggestions(editor.doc).find((found) => found.id === "s1")?.author).toEqual(marked.author);
+          // The caret is after the pasted text, before the text that was after it.
+          const last = editor.doc.blocks[editor.doc.blocks.length - 1]!;
+          expect(editor.selection).toEqual(caretAt(last.id, joined.length));
+          // Accepting all gives the same paste made directly into the text with its suggestions accepted.
+          const direct = createEditor({ doc: resolved(before, "acceptSuggestions"), selection: caretAt("b1", 6), actor: user, now: () => 0 });
+          expectOk(direct.run("insertContent", { blocks }));
+          const accepted = resolved(editor.doc, "acceptSuggestions");
+          expect(render(accepted)).toBe(render(direct.doc));
+          expect(outline(accepted)[0]).toBe(`ab one${head}`);
+          expect(outline(accepted).at(-1)).toBe(joined + kept);
+          expect(resolved(editor.doc, "rejectSuggestions")).toEqual(resolved(before, "rejectSuggestions"));
+          expectOk(editor.run("undo"));
+          expect(editor.doc).toEqual(before);
+          expect(editor.selection).toEqual(caretAt("b1", 6));
+        });
+
+        it(`${pasteName}, before ${tailName}, with suggestion mode off: the text keeps its marks`, () => {
+          const editor = createEditor({ doc, selection: caretAt("b1", 6), actor: user, now: () => 0 });
+          const marks = findSuggestions(editor.doc)[0]!;
+          expectOk(editor.run("insertContent", { blocks }));
+          expect(findBlockSuggestions(editor.doc)).toEqual([]);
+          const found = findSuggestions(editor.doc);
+          expect(found.map(({ id, author }) => ({ id, author }))).toEqual([{ id: marks.id, author: marks.author }]);
+          expectOk(editor.run("undo"));
+          expect(editor.doc).toEqual(createEditor({ doc }).doc);
+        });
+      }
+    }
+
+    it("before nothing but struck text: the struck text stays where it is, and no empty block is added", () => {
+      const doc: Doc = { blocks: [{ id: "b1", type: "paragraph", content: [t("ab"), t("cd", deletion("s1", agent))] }] };
+      const editor = editorOn(doc, caretAt("b1", 2));
+      expectOk(editor.run("insertContent", { blocks: [list] }));
+      expect(outline(editor.doc)).toEqual(["ab{-1:cd}", "item"]);
+      expect(outline(resolved(editor.doc, "acceptSuggestions"))).toEqual(["ab", "item"]);
+      expect(resolved(editor.doc, "rejectSuggestions")).toEqual({ blocks: [{ id: "b1", type: "paragraph", content: [t("abcd")] }] });
+    });
+
+    it("where the text can't be split off (a list item, or a last block that can't hold its formatting) it is copied, without text already struck", () => {
+      const content = [t("ab"), t("x", { type: "bold" }), t("cd", deletion("s1", agent))];
+      const inItem: Doc = { blocks: [{ id: "u", type: "bullet_list", children: [{ id: "li", type: "list_item", children: [{ id: "b1", type: "paragraph", content }] }] }] };
+      const cases: [Doc, unknown[], string[]][] = [
+        [inItem, [list], ["ab", "item", "x"]],
+        [{ blocks: [{ id: "b1", type: "paragraph", content }] }, [paragraph("P"), code], ["abP", "Cx"]],
+      ];
+      for (const [doc, blocks, expected] of cases) {
+        const editor = editorOn(doc, caretAt("b1", 2));
+        expectOk(editor.run("insertContent", { blocks }));
+        expect(outline(resolved(editor.doc, "acceptSuggestions"))).toEqual(expected);
+        expect(resolved(editor.doc, "rejectSuggestions")).toEqual(resolved(createEditor({ doc }).doc, "rejectSuggestions"));
+      }
+    });
   });
 
   it("can() says what would be refused", () => {
