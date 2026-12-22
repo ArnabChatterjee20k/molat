@@ -42,6 +42,7 @@ import {
 } from "./layout.ts";
 import { isHighSurrogate, isLowSurrogate, isSameJson, readPeerAttrs, wellFormed, wellFormedOperation } from "./peer-json.ts";
 import { isOrderKey, keyBetween, keysBetween } from "./order-key.ts";
+import { placeholderOf, storePlaceholder, type Placeholder } from "./placeholder.ts";
 import { comesBefore, createPlacer, type Placement, type Placer, type StoredPosition } from "./placement.ts";
 import { SegmentedText, boundaryEmbed, endEmbed, isMarker, isPlainRetain, piecesOf, sameAttributes, type Attributes, type DeltaOp, type Origin, type Piece, type Segment, type TextChange } from "./segments.ts";
 import { ReviewIndex, cellsOf, effectiveDelta, isReviewKey, readContent, readRecord, recordsFor, reviewLimits, reviewMarksOf, splitReviewMarks, type ReviewRecord, type ReviewWrite } from "./review-records.ts";
@@ -192,6 +193,32 @@ function blockIdsNamedBy(op: Operation): BlockId[] {
     for (const child of block.children ?? []) stack.push(child);
   }
   return ids;
+}
+
+/**
+ * The ops that bring the editor from showing only `placeholder` to the blocks `ops` puts in an empty
+ * document. The placeholder goes, unless a peer stored it: then it stays, with the caret in it, and
+ * gets what the peer gave it.
+ */
+function opsFromPlaceholder(placeholder: Block, ops: readonly Operation[]): Operation[] {
+  const { id } = placeholder;
+  const at = ops.findIndex((op) => blockIdsNamedBy(op).includes(id));
+  if (at === -1) return [...ops, { type: "remove_block", blockId: id }];
+  const own = ops[at]!;
+  const before = ops.slice(0, at);
+  if (own.type !== "insert_block" || own.block.id !== id || own.parentId !== null || own.block.content === undefined || own.block.extra !== undefined || before.some((op) => op.type !== "insert_block")) {
+    return [{ type: "remove_block", blockId: id }, ...ops];
+  }
+  // It stays last while the blocks before it come in, so their indices hold.
+  const last = before.filter((op) => op.type === "insert_block" && op.parentId === null).length;
+  const { type, attrs, content, suggestion } = own.block;
+  const changes: Operation[] = [];
+  if (own.index !== last) changes.push({ type: "move_block", blockId: id, parentId: null, index: own.index, from: { parentId: null, index: last } });
+  const previous = { blockType: placeholder.type, ...attrsField(placeholder.attrs) };
+  if (type !== placeholder.type || !isSameJson(attrs ?? {}, placeholder.attrs ?? {})) changes.push({ type: "set_block", blockId: id, blockType: type, attrs: attrs ?? {}, previous });
+  if (suggestion !== undefined) changes.push({ type: "set_block", blockId: id, suggestion, previous: { blockType: type, ...attrsField(attrs) } });
+  if (content.length > 0) changes.push({ type: "insert_inline", blockId: id, offset: 0, inlines: content });
+  return [...before, ...changes, ...ops.slice(at + 1)];
 }
 
 /** Whether a text change added or removed a block boundary (rather than only changing content). */
@@ -778,6 +805,42 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     if (placement.parent === null && positions.get(id)!.parent !== null) hoisted.add(id);
   }
   for (const list of childrenOf.values()) list.sort(sortSiblings);
+
+  // ---- Emptied documents (see placeholder.ts) -------------------------------------------------
+
+  /** The block shown because the document has none. In the shown tree, but not stored. */
+  let placeholder: Placeholder | undefined;
+
+  /** Takes the placeholder out of the shown tree and returns it. */
+  const takePlaceholder = (): Placeholder | undefined => {
+    const taken = placeholder;
+    placeholder = undefined;
+    if (taken !== undefined) unplace(taken.block.id);
+    return taken;
+  };
+
+  /** Shows a placeholder if no block is shown. */
+  const showPlaceholder = (): Placeholder | undefined => {
+    if (siblingsOf(null).length > 0) return undefined;
+    placeholder = placeholderOf(ydoc, options.schema);
+    if (placeholder !== undefined) place(placeholder.block.id, null, placeholder.order);
+    return placeholder;
+  };
+
+  /**
+   * Shows or drops the placeholder after a change, and returns the ops for the editor: `ops`, which
+   * leave the placeholder out, and what brings it in or takes it away. `taken` is the one the editor
+   * shows now, if any, and `rootsBefore` how many top-level blocks it shows otherwise.
+   */
+  const withPlaceholder = (ops: readonly Operation[], taken: Placeholder | undefined, rootsBefore: number): readonly Operation[] => {
+    const shown = showPlaceholder();
+    if (shown?.block.id === taken?.block.id) return ops;
+    // First and last in the list, so the editor never runs out of blocks and the indices of `ops` hold.
+    const arrival: Operation[] = shown === undefined ? [] : [{ type: "insert_block", parentId: null, index: rootsBefore, block: shown.block }];
+    return [...arrival, ...(taken === undefined ? ops : opsFromPlaceholder(taken.block, ops))];
+  };
+
+  showPlaceholder();
 
   // ---- Local operations → Y.Doc -------------------------------------------------------------
 
@@ -1395,6 +1458,14 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     const renamed = new Set<BlockId>();
     ydoc.transact((transaction) => {
       ownTransactions.add(transaction);
+      if (placeholder !== undefined && ops.some((op) => blockIdsNamedBy(op).includes(placeholder!.block.id))) {
+        const { block, textKey } = placeholder;
+        storePlaceholder(ydoc, placeholder);
+        placeholder = undefined;
+        const text = textsMap.get(textKey)!;
+        register(textKey, text, SegmentedText.from(readContent(text, currentReviewIndex())));
+        readStored(block.id);
+      }
       // Stored as Yjs encodes strings, so the writer and its peers agree on ids, types and text.
       for (const op of ops) {
         for (const id of blockIdsNamedBy(op)) if (wellFormed(id) !== id) renamed.add(wellFormed(id));
@@ -1417,6 +1488,8 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     }
     giveStoredAttrs(origin ?? null);
     revealBelow(moved, origin ?? null);
+    const changes = withPlaceholder([], takePlaceholder(), 0);
+    if (changes.length > 0) options.onRemoteTransaction({ ops: changes, actor: remoteActor, addToHistory: false }, origin ?? null);
   };
 
   /**
@@ -2076,7 +2149,9 @@ export function bindYDoc(ydoc: Y.Doc, options: BindingOptions): YDocBinding {
     pendingEntryEvents = [];
     pendingTextEvents = [];
     pendingReviewTexts = new Set();
-    const ops = operationsFromYEvents(events, textEvents, reviewTexts, textEvents.length === 0 ? new Set() : textsWithCutPairs(transaction));
+    const taken = takePlaceholder();
+    const rootsBefore = siblingsOf(null).length;
+    const ops = withPlaceholder(operationsFromYEvents(events, textEvents, reviewTexts, textEvents.length === 0 ? new Set() : textsWithCutPairs(transaction)), taken, rootsBefore);
     if (ops.length > 0) options.onRemoteTransaction({ ops, actor: remoteActor, addToHistory: false }, transaction.origin);
   };
   entries.observeDeep(entriesObserver);

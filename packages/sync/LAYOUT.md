@@ -290,6 +290,24 @@ within the limit.
 
 Removing a block deletes its entry and the entries of everything shown below it.
 
+**Emptied documents.** People can together remove or move away the last blocks, and the engine
+refuses a document with none. When no block is shown, `readDoc` and every binding show a
+placeholder instead (`placeholder.ts`, #737): one empty block of the schema's default type.
+- It is not stored while nobody edits it. Opening or watching the document writes nothing.
+- The first local operation that names it stores it, in the same transaction, as an ordinary block
+  entry and shared text. Those items are written as a reserved Yjs client (2^32 or above, where Yjs
+  never picks one) with fixed clocks, not as the person's client. So replicas that store it at once
+  write the very same items, Yjs merges them, and what each person types lands in one text.
+- The client and the block's id come from a hash of the block's type and attrs, the version of its
+  stored form (`storedForm`) and a round. The round is the first whose client has written nothing,
+  so a placeholder that was stored and removed is never used again, and one that was only shown is.
+  **Anything that changes the stored items has to change `storedForm`**: two different contents under
+  one client would leave replicas apart for good.
+- It goes when another block is shown and it was not stored: after an undo of a removal, for example.
+- A document that never had a block still reads as `{ blocks: [] }`; whoever opens it first writes its
+  starting content. The two are told apart by the keys of removed entries, which Yjs keeps.
+- Clients with different default blocks show different placeholders, and each one stored is a block.
+
 **Re-inserting a removed id** (undo of `remove_block` or `merge_block`): blocks a peer put under
 that id while it was removed are stored but hidden. The insert deletes them in the same
 transaction, so they do not come back on other replicas while the undoing editor never shows them.
