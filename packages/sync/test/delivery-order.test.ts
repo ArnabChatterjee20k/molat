@@ -227,7 +227,7 @@ function createReplicas(count: number, blocks: readonly Block[]): Replica[] {
  * The editor refused nothing, holds a valid doc, and holds what `readDoc` reads. The differences allowed
  * are by design (see LAYOUT.md, "Out-of-order updates"): while the new value of a block's type or attrs
  * waits for an earlier update, `readDoc` reads none and the editor may still show the last value it saw.
- * The same goes for its place, so then only the doc's validity is checked. Returns whether the docs were compared.
+ * That goes for the blocks inside it too, as their form follows its type. The same goes for its place, so then only the doc's validity is checked. Returns whether the docs were compared.
  */
 function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
   expect(refused).toEqual([]);
@@ -240,13 +240,17 @@ function expectInStep({ ydoc, editor, refused }: Replica | Receiver): boolean {
   }
   const entries = ydoc.getMap<Y.Map<unknown>>("blocks");
   for (const entry of entries.values()) if (entry instanceof Y.Map && (!entry.has("parent") || !entry.has("order"))) return false;
-  const withoutWaiting = (blocks: readonly Block[]): unknown[] =>
-    blocks.map(({ type, attrs, children, ...rest }) => ({
-      ...rest,
-      ...(entries.get(rest.id)!.has("type") ? { type } : {}),
-      ...(entries.get(rest.id)!.has("attrs") ? { attrs } : {}),
-      ...(children ? { children: withoutWaiting(children) } : {}),
-    }));
+  // What a block is shown as follows from the type shown for its parent, so it can differ below one that waits too.
+  const withoutWaiting = (blocks: readonly Block[], parentWaits = false): unknown[] =>
+    blocks.map(({ type, attrs, children, ...rest }) => {
+      const waits = parentWaits || !entries.get(rest.id)!.has("type");
+      return {
+        ...rest,
+        ...(waits ? {} : { type }),
+        ...(waits || !entries.get(rest.id)!.has("attrs") ? {} : { attrs }),
+        ...(children ? { children: withoutWaiting(children, waits) } : {}),
+      };
+    });
   expect(withoutWaiting(editor.doc.blocks)).toEqual(withoutWaiting(readDoc(ydoc, schema).blocks));
   return true;
 }
