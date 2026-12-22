@@ -234,6 +234,10 @@ export function readMarkAttrs(attrs: unknown): Attrs | undefined {
   return readPeerAttrs(attrs, undefined, extraKey);
 }
 
+/**
+ * How marks are stored under a schema. With none, the engine's default schema decides, as for an
+ * editor created without one: its editor stacks suggestions and comments, so they must stack here too (#729).
+ */
 export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
   const overlapping = new Set<string>();
   const conflicts = new Map<string, Set<string>>();
@@ -243,7 +247,7 @@ export function markEncodingFor(schema: SchemaSpec | undefined): MarkEncoding {
     if (set === undefined) conflicts.set(a, (set = new Set()));
     set.add(b);
   };
-  for (const [type, spec] of Object.entries(schema?.marks ?? {})) {
+  for (const [type, spec] of Object.entries((schema ?? defaultSchemaSpec).marks)) {
     if (spec.allowsOverlap) overlapping.add(type);
     excludes.set(type, new Set(spec.excludes ?? []));
     for (const excluded of spec.excludes ?? []) {
@@ -298,9 +302,9 @@ export function attributesToMarks(attributes: Record<string, unknown> | undefine
     if (value === null || value === undefined || !isMarkKey(key)) continue;
     marks.push(markFromAttribute(key, value));
   }
-  if (encoding.conflicts.size === 0) return marks.sort(compareMarks);
-  const shown = marks.filter((mark) => !marks.some((other) => beats(other.type, mark.type, encoding)));
-  return shown.sort(compareMarks);
+  const shown = encoding.conflicts.size === 0 ? marks : marks.filter((mark) => !marks.some((other) => beats(other.type, mark.type, encoding)));
+  // One mark can be stored under two keys: with its attrs, and by its type alone from a client that had no rule for it.
+  return shown.sort(compareMarks).filter((mark, i, sorted) => i === 0 || compareMarks(sorted[i - 1]!, mark) !== 0);
 }
 
 /** Whether a mark of type `a` hides a mark of type `b` on the same text. */

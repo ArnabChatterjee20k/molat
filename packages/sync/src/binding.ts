@@ -50,9 +50,10 @@ export interface BindingOptions {
   readonly onRemoteTransaction: (transaction: Transaction, origin: unknown) => void;
   /**
    * The editor's schema. Mark types with `allowsOverlap` are stored so that several of them can
-   * cover the same text. It also decides which containers are hidden when left with no stored child
-   * (types it knows as containers; see LAYOUT.md): with none, the engine's default schema decides
-   * that, though elsewhere no schema means every type is allowed anywhere.
+   * cover the same text. It also decides which marks exclude each other, and which containers are
+   * hidden when left with no stored child (types it knows as containers; see LAYOUT.md). With none,
+   * the engine's default schema decides these, though elsewhere no schema means every type is
+   * allowed anywhere.
    */
   readonly schema?: SchemaSpec;
   /** Actor given to remote transactions. Yjs updates do not say who made them. */
