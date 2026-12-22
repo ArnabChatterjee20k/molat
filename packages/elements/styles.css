@@ -281,6 +281,13 @@ molat-toolbar .molat-bar {
   text-underline-offset: 2px;
 }
 
+/* What a suggestion does to blocks, a line each. */
+.molat-suggestion-block-change {
+  display: block;
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
 .molat-suggestion-alternatives {
   padding: 0;
   list-style: none;

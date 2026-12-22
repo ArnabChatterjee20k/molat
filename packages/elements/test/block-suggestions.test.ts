@@ -1,0 +1,178 @@
+// @vitest-environment happy-dom
+// Suggestions on whole blocks in the panel, the card and the shortcuts, and how little a keystroke reads.
+import { findSuggestions, type Actor, type Block, type BlockSuggestion, type Doc } from "@molat/engine";
+import { afterEach, describe, expect, test } from "vitest";
+import "../src/index.ts";
+import type { MolatEditor, MolatSuggestionCard } from "../src/index.ts";
+import { suggestionAtCaret, suggestionsIn } from "../src/suggestion-reading.ts";
+import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
+import { cleanup, mount, settle } from "./dom.ts";
+import { caret, createTestEditor } from "./editor.ts";
+
+afterEach(cleanup);
+
+const ada: Actor = { kind: "user", id: "ada" };
+const bo: Actor = { kind: "user", id: "bo" };
+const on = (kind: BlockSuggestion["kind"], suggestion: string, extra: Partial<BlockSuggestion> = {}): BlockSuggestion => ({ kind, suggestion, author: ada, ...extra });
+const para = (id: string, text: string, suggestion?: BlockSuggestion): Block => ({ id, type: "paragraph", content: text ? [{ text }] : [], ...(suggestion ? { suggestion } : {}) });
+
+const everyKind = (): Doc => ({
+  blocks: [
+    para("a", "First."),
+    para("b", "Second.", on("split", "s-split", { from: "a" })),
+    para("c", "Third.", on("join", "s-join")),
+    { ...para("d", "Title", on("set", "s-set", { previous: { blockType: "paragraph" } })), type: "heading", attrs: { level: 2 } },
+    { id: "q", type: "blockquote", children: [para("q1", "Quoted.")], suggestion: on("insert", "s-new") },
+    { id: "hr", type: "horizontal_rule", suggestion: on("remove", "s-rule", { author: bo }) },
+    // One suggestion with a text part before its block part.
+    { id: "m", type: "paragraph", content: [{ text: "Mixed" }, { text: " more", marks: [{ type: "deletion", attrs: { suggestion: "s-mixed", author: { ...ada } } }] }] },
+    para("n", "Gone.", on("remove", "s-mixed")),
+    para("z", "Plain."),
+  ],
+});
+
+describe("the panel", () => {
+  test("lists suggestions that only change blocks, in words, with text and block parts of one id together", async () => {
+    const controller = createTestEditor({ doc: everyKind(), selection: caret("a", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    expect(root.querySelector(".molat-suggestions-title")!.textContent).toBe("Suggestions (6)");
+    expect([...root.querySelectorAll(".molat-suggestions-author-name")].map((name) => name.textContent)).toEqual(["ada (5)", "bo (1)"]);
+    const rows = [...root.querySelectorAll("[data-suggestion]")].map((row) => [row.closest("[data-block]")!.getAttribute("data-block"), row.getAttribute("data-suggestion"), [...row.querySelectorAll(".molat-suggestions-show > :not(.molat-suggestions-by)")].map((part) => part.textContent)]);
+    expect(rows).toEqual([
+      ["b", "s-split", ["New paragraph break"]],
+      ["c", "s-join", ["Remove paragraph break"]],
+      ["d", "s-set", ["Change Text to Heading 2"]],
+      ["q", "s-new", ["New block: Quote Quoted."]],
+      ["hr", "s-rule", ["Remove block: Divider"]],
+      ["m", "s-mixed", [" more", "Remove block: Text Gone."]],
+    ]);
+    expect(root.querySelector('[data-block="hr"] .molat-suggestions-block-heading')!.firstChild!.textContent).toBe("Divider");
+  });
+
+  test("Accept all makes every change and Reject all none of them", async () => {
+    for (const [action, ids] of [["accept-all", ["a", "b", "d", "q", "m", "z"]], ["reject-all", ["a", "c", "d", "hr", "m", "n", "z"]]] as const) {
+      const controller = createTestEditor({ doc: everyKind(), selection: caret("a", 0) });
+      const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+      root.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!.click();
+      await settle();
+      expect(controller.doc.blocks.map((block) => block.id), action).toEqual(ids);
+      expect(suggestionsIn(controller.doc)).toEqual([]);
+      expect(root.querySelector(".molat-suggestions-empty")).not.toBeNull();
+      await cleanup();
+    }
+  });
+
+  test("Show puts the caret at a text block's start, and selects a block without text", async () => {
+    const controller = createTestEditor({ doc: everyKind(), selection: caret("a", 3) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    const show = (id: string) => root.querySelector<HTMLButtonElement>(`[data-suggestion="${id}"] [data-action="show"]`)!.click();
+    show("s-join");
+    expect(controller.selection).toEqual(caret("c", 0));
+    show("s-rule");
+    expect(controller.selection).toEqual({ kind: "blocks", blockIds: ["hr"] });
+  });
+
+  test("a suggestion on many blocks shows the first few and counts the rest", async () => {
+    const blocks = [...Array.from({ length: 40 }, (_, i) => para(`g${i}`, `Line ${i}`, on("remove", "s-many"))), para("z", "Plain.")];
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, createTestEditor({ doc: { blocks }, selection: caret("z", 0) }));
+    const lines = [...root.querySelectorAll('[data-suggestion="s-many"] .molat-suggestion-block-change')].map((line) => line.textContent);
+    expect(lines).toEqual(["Remove block: Text Line 0", "Remove block: Text Line 1", "Remove block: Text Line 2", "and 37 more blocks"]);
+  });
+
+  test("follows text typed inside a block suggested for removal", async () => {
+    const doc: Doc = { blocks: [{ id: "q", type: "blockquote", children: [para("q1", "Old")], suggestion: on("remove", "s1") }, para("z", "Plain.")] };
+    const controller = createTestEditor({ doc, selection: caret("z", 0) });
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    controller.apply({ ops: [{ type: "insert_inline", blockId: "q1", offset: 3, inlines: [{ text: " words" }] }], actor: bo });
+    await settle();
+    expect(root.querySelector('[data-suggestion="s1"] del')!.textContent).toBe("Old words");
+  });
+});
+
+describe("the suggestion at the caret", () => {
+  test("is the block suggestion the caret's block has or is inside; a break only at its start", () => {
+    const doc = everyKind();
+    expect(suggestionAtCaret(doc, caret("b", 0))?.id).toBe("s-split");
+    expect(suggestionAtCaret(doc, caret("b", 2))).toBeNull();
+    expect(suggestionAtCaret(doc, caret("d", 3))?.id).toBe("s-set");
+    expect(suggestionAtCaret(doc, caret("q1", 4))?.id).toBe("s-new");
+    expect(suggestionAtCaret(doc, { kind: "blocks", blockIds: ["hr"] })?.id).toBe("s-rule");
+    expect(suggestionAtCaret(doc, { kind: "blocks", blockIds: ["hr", "n"] })).toBeNull();
+    expect(suggestionAtCaret(doc, caret("z", 0))).toBeNull();
+  });
+
+  test("the innermost wins, and suggested text wins over the block around it", () => {
+    const doc: Doc = {
+      blocks: [{ id: "q", type: "blockquote", suggestion: on("insert", "outer"), children: [para("q1", "in", on("remove", "inner")), { id: "q2", type: "paragraph", content: [{ text: "new", marks: [{ type: "insertion", attrs: { suggestion: "words", author: { ...bo } } }] }] }] }],
+    };
+    expect(suggestionAtCaret(doc, caret("q1", 1))?.id).toBe("inner");
+    expect(suggestionAtCaret(doc, caret("q2", 1))?.id).toBe("words");
+  });
+
+  test("the card opens for it and rejects it, and the shortcut accepts it", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    const card = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(element, card);
+    const controller = createTestEditor({ doc: everyKind(), selection: caret("n", 2) });
+    element.controller = card.controller = controller;
+    await settle();
+    expect(card.suggestion).toBe("s-mixed");
+    expect(document.querySelector(".molat-suggestion-card-content .molat-suggestion-change")!.textContent).toContain("Remove block: Text");
+
+    controller.select(caret("d", 1));
+    await settle();
+    expect(card.suggestion).toBe("s-set");
+    document.querySelector<HTMLButtonElement>('.molat-suggestion-card-content button[data-action="reject"]')!.click();
+    await settle();
+    expect(controller.doc.blocks.find((block) => block.id === "d")!.type).toBe("paragraph");
+
+    controller.select(caret("c", 0));
+    await settle();
+    element.view!.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, altKey: true, bubbles: true, cancelable: true }));
+    expect(controller.doc.blocks.map((block) => block.id)).not.toContain("c");
+  });
+
+  test("the pointer opens the card over a removed block, not over a block after a suggested break", async () => {
+    const element = document.createElement("molat-editor") as MolatEditor;
+    const card = document.createElement("molat-suggestion-card") as MolatSuggestionCard;
+    document.body.append(element, card);
+    element.controller = card.controller = createTestEditor({ doc: everyKind(), selection: caret("z", 2) });
+    await settle();
+    const over = async (id: string) => {
+      element.view!.dom.querySelector(`[data-block-id="${id}"]`)!.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+      await settle();
+    };
+    await over("b");
+    expect(card.suggestion).toBeNull();
+    await over("n");
+    expect(card.suggestion).toBe("s-mixed");
+  });
+});
+
+describe("reading suggestions", () => {
+  test("matches the engine's reading of the text parts", () => {
+    const doc = everyKind();
+    const texts = suggestionsIn(doc).filter((suggestion) => suggestion.insertions.length + suggestion.deletions.length > 0);
+    expect(texts.map(({ blocks: _, start: __, ...suggestion }) => suggestion)).toEqual(findSuggestions(doc));
+  });
+
+  test("typing in a block without suggestions reads only that block, and gives the same list back", () => {
+    let reads = 0;
+    const counted = (block: Block): Block => new Proxy(block, { get: (target, key, receiver) => (key === "content" && reads++, Reflect.get(target, key, receiver)) });
+    const blocks = [...everyKind().blocks, ...Array.from({ length: 500 }, (_, i) => para(`x${i}`, "text"))].map(counted);
+    const before = suggestionsIn({ blocks });
+    expect(before).toHaveLength(6);
+    reads = 0;
+    const after = suggestionsIn({ blocks: blocks.map((block) => (block.id === "x250" ? counted(para("x250", "texts")) : block)) });
+    expect(after).toBe(before);
+    expect(reads).toBeLessThanOrEqual(1);
+  });
+
+  test("stays within the time budget on many marked blocks, deep nesting and long text", () => {
+    let nested: Block = para("deep", "x".repeat(200_000), on("remove", "deep"));
+    for (let i = 0; i < 90; i++) nested = { id: `n${i}`, type: "blockquote", children: [nested], suggestion: on("insert", `n${i}`) };
+    const many = (): Doc => ({ blocks: [nested, ...Array.from({ length: 20_000 }, (_, i) => para(`b${i}`, "text", on("remove", i % 2 ? "same" : `s${i}`)))].map((block) => ({ ...block })) });
+    expect(suggestionsIn(many())).toHaveLength(10_092);
+    expect(timeFastest(() => suggestionsIn(many())).ms).toBeLessThan(timeBudgetMs());
+  });
+});

@@ -85,3 +85,74 @@ test("a hovered card stays beside its suggestion when the block is drawn again",
     })
     .toBe(true);
 });
+
+test("removing a block while suggesting marks it, and the panel accepts or rejects it", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const panel = page.locator("#panel");
+  const ids = () => page.evaluate(() => window.molatSuggestions.controller.doc.blocks.map((block) => block.id));
+  const before = await ids();
+  await page.getByRole("button", { name: "Suggest changes" }).click();
+
+  const suggestRemoval = async (id: string) => {
+    await page.evaluate((blockId) => {
+      const editor = window.molatSuggestions.controller;
+      editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "blocks", blockIds: [blockId] }, addToHistory: false });
+    }, id);
+    await surface.press("Delete");
+  };
+  const extra = surface.locator('[data-block-id="extra"]');
+  const row = panel.locator('[data-block="extra"] [data-suggestion]');
+
+  await suggestRemoval("extra");
+  await expect(extra).toHaveAttribute("data-suggested-change", "remove");
+  await expect(extra).toHaveCSS("text-decoration-line", "line-through");
+  await expect(row).toContainText("Remove block: Text");
+  await expect(row).toContainText("This whole paragraph can go.");
+  expect(await ids()).toEqual(before);
+
+  await row.getByRole("button", { name: "Reject", exact: true }).click();
+  await expect(extra).not.toHaveAttribute("data-suggested-change");
+  await expect(extra).toHaveCSS("text-decoration-line", "none");
+  await expect(row).toHaveCount(0);
+
+  await suggestRemoval("extra");
+  await row.getByRole("button", { name: "Accept", exact: true }).click();
+  await expect(extra).toHaveCount(0);
+  expect(await ids()).toEqual(before.filter((id) => id !== "extra"));
+
+  // A block without text, chosen with the pointer.
+  await surface.locator('[data-block-id="divider"]').click();
+  await page.keyboard.press("Delete");
+  await expect(surface.locator('[data-block-id="divider"]')).toHaveAttribute("data-suggested-change", "remove");
+  await expect(panel.locator('[data-block="divider"]')).toContainText("Remove block: Divider");
+});
+
+test("a suggested break shows a paragraph mark that the caret skips, and its card resolves it", async ({ page }) => {
+  const surface = page.locator(".molat-editor-surface");
+  const block = surface.locator('[data-block-id="second-half"]');
+  expect(await block.evaluate((element) => getComputedStyle(element, "::before").content)).toContain("¶");
+  await expect(surface.locator('[data-block-id="plan"]')).toHaveAttribute("data-suggested-from", "was: Heading 1");
+
+  // The mark is not text: typing at the start goes before the first letter.
+  await block.click();
+  await page.keyboard.press("Home");
+  const card = page.locator(".molat-suggestion-card-content");
+  await expect(card).toContainText("New paragraph break");
+  await page.keyboard.type("Then a");
+  await expect(block).toHaveText("Then aAnother starts here.");
+
+  await page.keyboard.press("Home");
+  await expect(card).toBeVisible();
+  await card.getByRole("button", { name: "Reject suggestion" }).click();
+  await expect(block).toHaveCount(0);
+  await expect(surface.locator('[data-block-id="first-half"]')).toHaveText("One thought ends here.Then aAnother starts here.");
+});
+
+test("pointing at a block suggested for removal opens its card", async ({ page }) => {
+  const list = page.locator('.molat-editor-surface [data-block-id="old-list"]');
+  await page.locator('.molat-editor-surface [data-block-id="old-1-text"]').hover();
+  const card = page.locator(".molat-suggestion-card-content");
+  await expect(card).toContainText("Remove block: Bulleted list");
+  await card.getByRole("button", { name: "Accept suggestion" }).click();
+  await expect(list).toHaveCount(0);
+});

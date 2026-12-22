@@ -25,6 +25,20 @@ const CSS = `
 .molat-view ins[data-mark="insertion"] { color: var(--molat-insertion-color, var(--molat-view-insertion-color)); background-color: var(--molat-insertion-background, var(--molat-view-insertion-background)); text-decoration-line: underline; text-decoration-style: solid; text-decoration-thickness: 2px; text-underline-offset: 2px; }
 .molat-view del[data-mark="deletion"] { color: var(--molat-deletion-color, var(--molat-view-deletion-color)); background-color: var(--molat-deletion-background, var(--molat-view-deletion-background)); text-decoration-line: line-through; text-decoration-thickness: 2px; }
 .molat-view ins[data-mark="insertion"] del[data-mark="deletion"], .molat-view del[data-mark="deletion"] ins[data-mark="insertion"] { text-decoration-line: underline line-through; }
+.molat-view [data-suggested-change] { --molat-suggested-color: var(--molat-insertion-color, var(--molat-view-insertion-color)); --molat-suggested-bar: -10px; position: relative; overflow-clip-margin: 2em; }
+.molat-view [data-suggested-change="remove"] { --molat-suggested-color: var(--molat-deletion-color, var(--molat-view-deletion-color)); color: var(--molat-suggested-color); background-color: var(--molat-deletion-background, var(--molat-view-deletion-background)); text-decoration-line: line-through; text-decoration-thickness: 2px; }
+.molat-view [data-suggested-change="remove"]:is(figure, [contenteditable="false"]) > * { opacity: 0.5; }
+.molat-view hr[data-suggested-change="insert"] { border-color: var(--molat-suggested-color); }
+.molat-view hr[data-suggested-change="remove"] { border: 0; border-top: 2px dashed var(--molat-suggested-color); background: none; }
+.molat-view [data-suggested-change]:is([data-suggested-change="insert"], [data-suggested-change="remove"]):not(tr, col, hr, .molat-table)::before { content: ""; position: absolute; inset-block: 0; inset-inline-start: var(--molat-suggested-bar); width: 3px; border-radius: 2px; background-color: var(--molat-suggested-color); pointer-events: none; }
+.molat-view li[data-suggested-change] { --molat-suggested-bar: -2.2em; }
+.molat-view :is(.molat-table, tr):is([data-suggested-change="insert"], [data-suggested-change="remove"]) { box-shadow: -3px 0 0 var(--molat-suggested-color); }
+.molat-view :is([data-suggested-change="split"], [data-suggested-change="join"])::before { content: "\\b6"; margin-inline-end: 0.2em; color: var(--molat-suggested-color); font-weight: 400; pointer-events: none; }
+.molat-view [data-suggested-change="join"] { --molat-suggested-color: var(--molat-deletion-color, var(--molat-view-deletion-color)); }
+.molat-view [data-suggested-change="join"]::before { text-decoration: line-through 2px; }
+.molat-view pre:is([data-suggested-change="split"], [data-suggested-change="join"])::before { display: block; }
+.molat-view [data-suggested-change="set"]:not(tr, col)::after { content: attr(data-suggested-from); margin-inline-start: 0.75em; padding: 0.1em 0.5em; border: 1px solid currentColor; border-radius: 4px; color: var(--molat-suggested-color); font: 500 12px/1.4 var(--molat-font, system-ui, sans-serif); white-space: nowrap; vertical-align: middle; pointer-events: none; }
+.molat-view [data-suggested-change="set"]:has(> [data-molat-filler], > code > [data-molat-filler])::after { position: absolute; inset-inline-start: 0; top: 50%; transform: translateY(-50%); }
 .molat-view.molat-cells-selected { caret-color: transparent; }
 .molat-view.molat-cells-selected *::selection { background-color: transparent; }
 `;

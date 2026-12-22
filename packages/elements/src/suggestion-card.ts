@@ -1,17 +1,20 @@
-import type { EditorController, Suggestion } from "@molat/engine";
+import type { EditorController } from "@molat/engine";
 import "@ui-sdk/web/popover";
 import { isRangeSelection } from "./doc-reading.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { markInstant } from "./input-modality.ts";
 import { focusText, isInText, screenRectOf } from "./shown-views.ts";
+import { BLOCK_SUGGESTION_ATTR, SUGGESTED_CHANGE_ATTR } from "@molat/view";
+import { appendBlockChanges } from "./suggestion-changes.ts";
 import {
   authorLabel,
   changeOf,
-  rangeSelectionOf,
+  placeOf,
   shortened,
   suggestionAtCaret,
   suggestionsIn,
   swapInsertionOperations,
+  type PendingSuggestion,
   type SuggestionDetailsLookup,
   type SuggestionDetailsView,
 } from "./suggestion-reading.ts";
@@ -30,6 +33,16 @@ const MAX_ALTERNATIVES = 8;
 /** How long after a failed details lookup the card asks again. */
 const DETAILS_RETRY_DELAY = 30_000;
 
+/**
+ * The elements a card opens over: suggested text, and blocks suggested new, removed or changed. A block
+ * after a suggested break is not one: only its paragraph mark is suggested, and the caret opens that.
+ */
+const HOVERABLE = `ins[data-suggestion], del[data-suggestion], [${BLOCK_SUGGESTION_ATTR}]:not([${SUGGESTED_CHANGE_ATTR}="split"], [${SUGGESTED_CHANGE_ATTR}="join"])`;
+
+function suggestionOfElement(element: Element): string | null {
+  return element.getAttribute("data-suggestion") ?? element.getAttribute(BLOCK_SUGGESTION_ATTR);
+}
+
 /** Where the card sits: the suggestion's own element when the pointer is over one, else the suggestion's text. */
 interface CardTarget {
   readonly id: string;
@@ -37,7 +50,8 @@ interface CardTarget {
 }
 
 /**
- * `<molat-suggestion-card>`: a small card beside the suggestion the caret is in or the pointer is over.
+ * `<molat-suggestion-card>`: a small card beside the suggestion the caret is in or the pointer is over,
+ * in the text or on a whole block.
  * It says who suggested what, why and with which other wordings (when `details` can find them), and
  * has Accept and Reject. It never takes focus from the text. Set `controller`, and `details` to look
  * up a suggestion's details (for example `(id) => backend.suggestionDetails.get(documentId, id)`).
@@ -161,8 +175,8 @@ export class MolatSuggestionCard extends EditorElement {
           clearTimeout(this.#leaveTimer);
           return;
         }
-        const element = target.closest("ins[data-suggestion], del[data-suggestion]");
-        const id = element?.getAttribute("data-suggestion");
+        const element = target.closest(HOVERABLE);
+        const id = element && suggestionOfElement(element);
         const controller = this.controller;
         if (element && id && controller && suggestionsIn(controller.doc).some((suggestion) => suggestion.id === id)) {
           clearTimeout(this.#leaveTimer);
@@ -188,7 +202,7 @@ export class MolatSuggestionCard extends EditorElement {
   }
 
   /** The suggestion to show: the hovered one, else the one at the caret. */
-  #targetFor(controller: EditorController): { suggestion: Suggestion; element: Element | null } | null {
+  #targetFor(controller: EditorController): { suggestion: PendingSuggestion; element: Element | null } | null {
     const suggestions = suggestionsIn(controller.doc);
     if (this.#hovered) {
       const hovered = suggestions.find((suggestion) => suggestion.id === this.#hovered!.id);
@@ -224,14 +238,14 @@ export class MolatSuggestionCard extends EditorElement {
    * The hovered element of the suggestion. When the view draws the block again the element is replaced:
    * the card then moves to the suggestion's new element, or to its text.
    */
-  #anchorAtHovered(controller: EditorController, suggestion: Suggestion, hovered: Element): { getBoundingClientRect(): DOMRect } {
+  #anchorAtHovered(controller: EditorController, suggestion: PendingSuggestion, hovered: Element): { getBoundingClientRect(): DOMRect } {
     const root = hovered.getRootNode() as ParentNode;
     let element = hovered;
     let atText: { getBoundingClientRect(): DOMRect } | null | undefined;
     return {
       getBoundingClientRect: () => {
         if (!element.isConnected) {
-          const again = [...root.querySelectorAll("ins[data-suggestion], del[data-suggestion]")].find((candidate) => candidate.getAttribute("data-suggestion") === suggestion.id);
+          const again = [...root.querySelectorAll(HOVERABLE)].find((candidate) => suggestionOfElement(candidate) === suggestion.id);
           if (again) {
             element = again;
             if (this.#hovered?.id === suggestion.id) this.#hovered = { id: suggestion.id, element: again };
@@ -245,10 +259,10 @@ export class MolatSuggestionCard extends EditorElement {
   }
 
   /** Something the popover can sit beside: the suggestion's text, as the view measures it. Null while it's off screen. */
-  #anchorAtText(controller: EditorController, suggestion: Suggestion): { getBoundingClientRect(): DOMRect } | null {
+  #anchorAtText(controller: EditorController, suggestion: PendingSuggestion): { getBoundingClientRect(): DOMRect } | null {
     const measure = () => {
       try {
-        return screenRectOf(controller, rangeSelectionOf(suggestion, controller.doc)) ?? screenRectOf(controller, controller.selection);
+        return screenRectOf(controller, placeOf(suggestion)) ?? screenRectOf(controller, controller.selection);
       } catch {
         return null; // the suggestion went away between two measurements
       }
@@ -264,7 +278,7 @@ export class MolatSuggestionCard extends EditorElement {
   }
 
   /** Looks the details up once per suggestion (again a while after a failure), then draws them if the card still shows it. */
-  async #loadDetails(controller: EditorController, suggestion: Suggestion): Promise<void> {
+  async #loadDetails(controller: EditorController, suggestion: PendingSuggestion): Promise<void> {
     const lookup = this.#details;
     if (!lookup || this.#found.has(suggestion.id) || this.#pending.has(suggestion.id)) return;
     const failedAt = this.#failedAt.get(suggestion.id);
@@ -292,7 +306,7 @@ export class MolatSuggestionCard extends EditorElement {
     }
   }
 
-  #render(controller: EditorController, suggestion: Suggestion): void {
+  #render(controller: EditorController, suggestion: PendingSuggestion): void {
     const doc = this.ownerDocument;
     const make = (tag: string, className: string, text?: string): HTMLElement => {
       const element = doc.createElement(tag);
@@ -311,6 +325,8 @@ export class MolatSuggestionCard extends EditorElement {
     if (deleted) change.append(make("del", "molat-suggestion-deleted", shortened(deleted)));
     if (deleted && inserted) change.append(" ");
     if (inserted) change.append(make("ins", "molat-suggestion-inserted", shortened(inserted)));
+
+    appendBlockChanges(change, controller.doc, suggestion);
 
     const parts: HTMLElement[] = [author, change];
     if (details?.reason) parts.push(make("p", "molat-suggestion-reason", shortened(details.reason, 400)));

@@ -1,22 +1,26 @@
-import { findBlock, type EditorController, type Suggestion } from "@molat/engine";
-import { blockText } from "./doc-reading.ts";
+import { findBlock, type Doc, type EditorController, type Suggestion } from "@molat/engine";
+import { blockTypeName, textPreview } from "@molat/view";
+import { appendBlockChanges } from "./suggestion-changes.ts";
 import { define, EditorElement, setMarkup } from "./editor-element.ts";
 import { escapeHtml } from "./formatting.ts";
 import { focusText } from "./shown-views.ts";
-import { authorLabel, changeOf, groupedByBlock, isSameAuthor, shortened, startOf, suggestionsIn } from "./suggestion-reading.ts";
+import { authorLabel, changeOf, groupedByBlock, isSameAuthor, shortened, startOf, suggestionsIn, type PendingSuggestion } from "./suggestion-reading.ts";
 
 /** The most characters of a block's text shown as its heading. */
 const BLOCK_HEADING_LENGTH = 48;
 
 /**
  * `<molat-suggestions-panel>`: every suggestion in the document, in order, grouped by the block it
- * starts in with a count for each block. "Accept all" and "Reject all" (and the same for each
+ * starts in with a count for each block. A suggestion that only adds, removes or changes blocks is
+ * listed too, in words. "Accept all" and "Reject all" (and the same for each
  * author) resolve what they cover in one transaction, so one undo takes it back. Pressing a
  * suggestion puts the caret at its start.
  */
 export class MolatSuggestionsPanel extends EditorElement {
-  /** The document the list was last drawn from. */
+  /** The suggestions the list was last drawn from. */
   #drawnFrom: unknown = null;
+  /** The document last looked at. */
+  #seenDoc: unknown = null;
   /** The markup the list was last drawn with. */
   #drawnHtml = "";
   #list!: HTMLElement;
@@ -36,20 +40,23 @@ export class MolatSuggestionsPanel extends EditorElement {
   }
 
   protected update(controller: EditorController): void {
-    // Selection moves don't change the list.
-    if (this.#drawnFrom === controller.doc) return;
-    this.#drawnFrom = controller.doc;
-    this.#draw(controller);
+    // Selection moves don't change the list, and neither does typing in a block without suggestions.
+    if (this.#seenDoc === controller.doc) return;
+    this.#seenDoc = controller.doc;
+    const suggestions = suggestionsIn(controller.doc);
+    if (this.#drawnFrom === suggestions) return;
+    this.#drawnFrom = suggestions;
+    this.#draw(controller.doc, suggestions);
   }
 
   protected override release(): void {
     this.#drawnFrom = null;
+    this.#seenDoc = null;
     this.#drawnHtml = "";
     this.#list?.replaceChildren();
   }
 
-  #draw(controller: EditorController): void {
-    const doc = controller.doc;
+  #draw(doc: Doc, suggestions: readonly PendingSuggestion[]): void {
     const owner = this.ownerDocument;
     const make = (tag: string, className: string, text?: string): HTMLElement => {
       const element = owner.createElement(tag);
@@ -65,7 +72,6 @@ export class MolatSuggestionsPanel extends EditorElement {
       return element;
     };
 
-    const suggestions = suggestionsIn(doc);
     const header = make("div", "molat-suggestions-header");
     header.append(make("h2", "molat-suggestions-title", `Suggestions (${suggestions.length})`));
     if (suggestions.length === 0) {
@@ -92,10 +98,10 @@ export class MolatSuggestionsPanel extends EditorElement {
     }
 
     const blocks = make("ol", "molat-suggestions-blocks");
-    for (const group of groupedByBlock(doc, suggestions)) {
+    for (const group of groupedByBlock(suggestions)) {
       const item = make("li", "molat-suggestions-block");
       item.setAttribute("data-block", group.blockId);
-      const heading = make("h3", "molat-suggestions-block-heading", shortened(blockText(findBlock(doc, group.blockId)).replace(/\s+/g, " ").trim() || "(empty block)", BLOCK_HEADING_LENGTH));
+      const heading = make("h3", "molat-suggestions-block-heading", headingOf(doc, group.blockId));
       heading.append(make("span", "molat-suggestions-count", String(group.suggestions.length)));
       const rows = make("ul", "molat-suggestions-items");
       for (const suggestion of group.suggestions) {
@@ -108,6 +114,7 @@ export class MolatSuggestionsPanel extends EditorElement {
         show.append(make("span", "molat-suggestions-by", authorLabel(suggestion.author)));
         if (deleted) show.append(make("del", "molat-suggestion-deleted", shortened(deleted, 80)));
         if (inserted) show.append(make("ins", "molat-suggestion-inserted", shortened(inserted, 80)));
+        appendBlockChanges(show, doc, suggestion);
         row.append(show, button("Accept", "accept"), button("Reject", "reject"));
         rows.append(row);
       }
@@ -159,6 +166,13 @@ export class MolatSuggestionsPanel extends EditorElement {
     if (ids.length === 0) return;
     controller.run(action.startsWith("accept") ? "acceptSuggestions" : "rejectSuggestions", { suggestions: ids });
   }
+}
+
+/** The start of a block's text (with that of the blocks in it), or what kind of block it is when it has none. */
+function headingOf(doc: Doc, blockId: string): string {
+  const block = findBlock(doc, blockId);
+  const text = block ? textPreview(block, BLOCK_HEADING_LENGTH).replace(/\s+/g, " ") : "";
+  return text || (block && !block.content ? blockTypeName(block.type, block.attrs) : "(empty block)");
 }
 
 /** The same button in a redrawn list: same action, in the row of the same suggestion or author. */

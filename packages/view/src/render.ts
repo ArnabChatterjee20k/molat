@@ -1,6 +1,8 @@
 import type { Attrs, Block, BlockId, BlockKind, Inline, InlineAtom, Mark, SchemaSpec } from "@molat/engine";
 import { isSafeImageUrl, isSafeLinkUrl, isTextRun } from "@molat/engine";
 import { nestingOrder, reviewMarkRenderers } from "./review-marks.ts";
+import { shownText, textPreview } from "./shown-text.ts";
+import { markSuggestedBlock } from "./suggested-blocks.ts";
 import { gridOf, layoutOf, type TableLayout } from "./table.ts";
 
 /** The DOM of one rendered block. `contentDOM` holds the inlines (text block) or the children (container). */
@@ -340,46 +342,6 @@ function unknownBlockView(block: Block, doc: Document, schema: SchemaSpec | unde
     dom.append(body);
   }
   return { dom };
-}
-
-/** `text` cut to at most `max` characters, with an ellipsis when cut. */
-function shownText(text: unknown, max: number): string {
-  const full = String(text);
-  if (full.length <= max) return full;
-  let end = max;
-  // Don't leave half of a surrogate pair behind.
-  const last = full.charCodeAt(end - 1);
-  if (last >= 0xd800 && last <= 0xdbff) end--;
-  return `${full.slice(0, end)}…`;
-}
-
-/**
- * The start of the text in a block and the blocks inside it, at most `max` characters (then an
- * ellipsis). Stops reading once it has enough, and doesn't trust the block's shape.
- */
-function textPreview(block: Block, max: number): string {
-  let text = "";
-  const pending: unknown[] = [block];
-  while (pending.length > 0 && text.length <= max) {
-    const current = pending.pop();
-    if (typeof current !== "object" || current === null) continue;
-    const { content, children } = current as { content?: unknown; children?: unknown };
-    if (Array.isArray(content)) {
-      // Text from separate blocks reads as separate words.
-      let needsSpace = text !== "" && !/\s$/.test(text);
-      for (const inline of content) {
-        if (text.length > max) break;
-        const run = (inline as { text?: unknown } | null)?.text;
-        if (typeof run !== "string" || run === "") continue;
-        if (needsSpace) text += " ";
-        needsSpace = false;
-        // At least one character past a separator, so text cut there still gets its ellipsis.
-        text += run.slice(0, Math.max(1, max + 1 - text.length));
-      }
-    }
-    if (Array.isArray(children)) for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
-  }
-  return shownText(text.trim(), max);
 }
 
 /**
@@ -773,6 +735,8 @@ export class BlockTree {
         this.lastRendered.push(block.id);
       }
     }
+    // A block just drawn has no marking yet; one kept is marked again only when its suggestion, type or attrs changed.
+    if (entry.block === block ? block.suggestion : entry.block.suggestion !== block.suggestion || attrsChanged) markSuggestedBlock(entry.dom, block);
     entry.block = block;
     if (kind === "container" && walksChildren) {
       if (block.type === "table" && entry.contentDOM.tagName === "TABLE") this.#layoutTable(entry.contentDOM, block, force, preview, dropped);
