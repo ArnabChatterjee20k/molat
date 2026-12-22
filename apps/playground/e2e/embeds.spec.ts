@@ -50,7 +50,28 @@ test("without molat-server the page says so and asks it for no images", async ({
   await page.route("**/image", (route) => route.fulfill({ status: 404, contentType: "text/html", body: "<h1>Not found</h1>" }));
   await page.goto("/embeds.html");
   await expect(page.locator("#no-server")).toBeVisible();
+  await expect(page.locator("#images-off")).toBeHidden();
   await expect(page.locator("molat-embed")).toHaveCount(4);
   await expect(page.locator("molat-embed").first().getByRole("button")).toBeVisible();
   expect(images).toEqual([]);
+});
+
+test("a molat-server with images turned off is not reported as missing, and still unfurls links", async ({ page }) => {
+  const asked: string[] = [];
+  // As molat-server answers with MOLAT_IMAGES=off: a bare 404 for the route it doesn't have.
+  await page.route("**/image*", (route) => {
+    asked.push(new URL(route.request().url()).search);
+    return route.fulfill({ status: 404 });
+  });
+  await page.route("**/unfurl*", (route) =>
+    route.request().headers()["authorization"] === "Bearer t"
+      ? route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ provider: "link", id: "", url: "https://en.wikipedia.org/wiki/Hypertext", title: "Hypertext, unfurled" }) })
+      : route.fulfill({ status: 401, contentType: "application/json", body: '{"error":"unauthorized"}' }),
+  );
+  await page.goto("/embeds.html#token=t");
+  await expect(page.locator("#images-off")).toBeVisible();
+  await expect(page.locator("#no-server")).toBeHidden();
+  await expect(page.locator("molat-embed").last()).toContainText("Hypertext, unfurled");
+  // Only the check itself.
+  expect(asked).toEqual([""]);
 });

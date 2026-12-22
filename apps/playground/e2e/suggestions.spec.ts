@@ -1,3 +1,5 @@
+import type { Block } from "@molat/engine";
+import type { Page } from "@playwright/test";
 import { expect, test } from "./fixtures.ts";
 
 test.beforeEach(async ({ page, inputMode, browserName }) => {
@@ -155,4 +157,115 @@ test("pointing at a block suggested for removal opens its card", async ({ page }
   await expect(card).toContainText("Remove block: Bulleted list");
   await card.getByRole("button", { name: "Accept suggestion" }).click();
   await expect(list).toHaveCount(0);
+});
+
+/** What the last paragraph's content is after its first words, marks included. */
+const pasted = (page: Page) => page.evaluate(() => window.molatSuggestions.controller.doc.blocks.find((block) => block.id === "last")!.content);
+
+/** Selects text through the model, with the editor focused. */
+async function select(page: Page, blockId: string, from: number, to: number): Promise<void> {
+  await page.evaluate(
+    ([id, anchor, head]) => {
+      const editor = window.molatSuggestions.controller;
+      document.querySelector<HTMLElement>(".molat-editor-surface")!.focus();
+      editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: id, offset: anchor }, head: { blockId: id, offset: head } }, addToHistory: false });
+    },
+    [blockId, from, to] as const,
+  );
+}
+
+for (const [what, blockId, from, to, text] of [
+  ["a block suggested for removal", "old-1-text", 3, 7, "item"],
+  ["suggested deletions and insertions", "fox", 20, 30, "jumpsleaps"],
+] as const) {
+  test(`text copied from ${what} pastes with its own formatting only`, async ({ page, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await select(page, blockId, from, to);
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+    await select(page, "last", 24, 24);
+    await page.keyboard.press("ControlOrMeta+v");
+    expect(await pasted(page)).toEqual([{ text: `Add your own words here:${text}` }]);
+  });
+}
+
+test("text dragged out of a suggestion carries its own formatting only", async ({ page }) => {
+  await page.evaluate(() => {
+    const target = document.createElement("div");
+    target.id = "drop";
+    target.textContent = "Drop here";
+    target.style.cssText = "position: fixed; top: 0; right: 0; width: 200px; height: 60px";
+    target.addEventListener("dragover", (event) => event.preventDefault());
+    target.addEventListener("drop", (event) => {
+      event.preventDefault();
+      target.dataset.html = event.dataTransfer!.getData("text/html");
+      target.dataset.text = event.dataTransfer!.getData("text/plain");
+    });
+    document.body.append(target);
+  });
+  await select(page, "tone", 3, 22);
+  const word = (await page.locator('del[data-suggestion="s-tone"]').boundingBox())!;
+  await page.mouse.move(word.x + word.width / 2, word.y + word.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(word.x + word.width / 2 + 20, word.y, { steps: 4 });
+  await page.locator("#drop").hover();
+  await page.mouse.up();
+  const drop = page.locator("#drop");
+  await expect(drop).toHaveAttribute("data-text", "think that weshould");
+  // The browser may put its own <meta> first.
+  expect((await drop.getAttribute("data-html"))!.replace(/^<meta[^>]*>/, "")).toBe("think that weshould");
+});
+
+test("accepting with the keyboard from the panel moves focus to the next suggestion", async ({ page }) => {
+  const panel = page.locator("#panel");
+  await panel.locator('[data-suggestion="s-leap"]').getByRole("button", { name: "Accept", exact: true }).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.locator('[data-suggestion="s-leap"]')).toHaveCount(0);
+  await expect(panel.locator('[data-suggestion="s-tone"]').getByRole("button", { name: "Accept", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.locator('[data-suggestion="s-filler"]').getByRole("button", { name: "Accept", exact: true })).toBeFocused();
+});
+
+test("blocks with an image, tasks, code, a table and a mention copied from the editor paste back as themselves", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await page.evaluate((address) => {
+    const editor = window.molatSuggestions.controller;
+    const blocks: Block[] = [
+      { id: "copy-title", type: "heading", attrs: { level: 3 }, content: [{ text: "Title" }] },
+      { id: "copy-image", type: "image", attrs: { src: address, alt: "A map", width: 20, height: 10 } },
+      { id: "copy-tasks", type: "task_list", children: [true, false].map((checked, i) => ({ id: `copy-task-${i}`, type: "task_item", attrs: { checked }, children: [{ id: `copy-task-${i}-text`, type: "paragraph", content: [{ text: "do" }] }] })) },
+      { id: "copy-code", type: "code_block", attrs: { language: "ts" }, content: [{ text: "if (a)\n  b();" }] },
+      { id: "copy-table", type: "table", children: [{ id: "copy-c", type: "table_column", attrs: { width: 120, header: true } }, { id: "copy-d", type: "table_column" }, { id: "copy-r", type: "table_row", children: ["copy-c", "copy-d"].map((column) => ({ id: `${column}-cell`, type: "table_cell", attrs: { column }, children: [{ id: `${column}-text`, type: "paragraph", content: [{ text: "in" }] }] })) }] },
+      { id: "copy-mention", type: "paragraph", content: [{ text: "ask " }, { type: "mention", attrs: { id: "u1", label: "Ana" } }, { text: " now" }] },
+      { id: "copy-text", type: "paragraph", content: [{ text: "see " }, { text: "it", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }] },
+      { id: "copy-target", type: "paragraph", content: [] },
+    ];
+    const from = editor.doc.blocks.length;
+    editor.apply({ ops: blocks.map((block, i) => ({ type: "insert_block", parentId: null, index: from + i, block })), actor: editor.actor });
+    document.querySelector<HTMLElement>(".molat-editor-surface")!.focus();
+    editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: { blockId: "copy-title", offset: 0 }, head: { blockId: "copy-text", offset: 6 } }, addToHistory: false });
+  }, src);
+  await page.keyboard.press("ControlOrMeta+c");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("A map");
+  await select(page, "copy-target", 0, 0);
+  await page.keyboard.press("ControlOrMeta+v");
+  const after = await page.evaluate(() => {
+    const blocks = window.molatSuggestions.controller.doc.blocks;
+    type Read = Pick<(typeof blocks)[number], "type" | "attrs" | "content" | "children">;
+    // Ids are new, and cells name their column by id.
+    const read = ({ type, attrs, content, children }: Read): object => ({ type, attrs: type === "table_cell" ? {} : (attrs ?? {}), content, children: children?.map(read) });
+    return blocks.slice(blocks.findIndex((block) => block.id === "copy-text") + 1).map(read);
+  });
+  const text = (value: string) => ({ type: "paragraph", attrs: {}, content: [{ text: value }] });
+  const cell = { type: "table_cell", attrs: {}, children: [text("in")] };
+  expect(after).toEqual([
+    { type: "heading", attrs: { level: 3 }, content: [{ text: "Title" }] },
+    { type: "image", attrs: { src, alt: "A map", width: 20, height: 10 } },
+    { type: "task_list", attrs: {}, children: [{ type: "task_item", attrs: { checked: true }, children: [text("do")] }, { type: "task_item", attrs: {}, children: [text("do")] }] },
+    { type: "code_block", attrs: { language: "ts" }, content: [{ text: "if (a)\n  b();" }] },
+    { type: "table", attrs: {}, children: [{ type: "table_column", attrs: { width: 120, header: true } }, { type: "table_column", attrs: {} }, { type: "table_row", attrs: {}, children: [cell, cell] }] },
+    { type: "paragraph", attrs: {}, content: [{ text: "ask " }, { type: "mention", attrs: { id: "u1", label: "Ana" } }, { text: " now" }] },
+    { type: "paragraph", attrs: {}, content: [{ text: "see " }, { text: "it", marks: [{ type: "link", attrs: { href: "https://example.com/" } }] }] },
+  ]);
 });

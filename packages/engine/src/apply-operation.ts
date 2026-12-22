@@ -17,6 +17,8 @@ export interface AppliedOperation {
   readonly relocation?: Point | null;
   /** For split_block: where the new block went. */
   readonly insertedAt?: BlockPlace;
+  /** For merge_block: how many empty lines were between the two blocks. Not set when text was, so that undoing the merge puts none there. */
+  readonly emptyBetween?: number;
 }
 
 /** What a run of operations changed, for schema checks after the run. */
@@ -359,6 +361,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       if (block.id === into.id) return invalidOp(`Cannot merge block "${block.id}" into itself.`, "Pass two different text blocks.");
       const joinOffset = contentLength(into.content!);
       const place = placeOf(view, block.id)!;
+      const emptyBetween = emptyLinesBetween(view, into.id, block);
       replaceBlock(view, withContent(into, normalizeContent([...into.content!, ...block.content!])));
       const siblings = siblingsOf(view, place.parentId).slice();
       siblings.splice(place.index, 1);
@@ -367,7 +370,7 @@ export function runOperation(run: OperationRun, op: Operation): Result<AppliedOp
       touched.blocks.add(into.id);
       touched.parents.add(place.parentId);
       const removed = { parentId: place.parentId, index: place.index, blockType: block.type, ...(block.attrs !== undefined ? { attrs: block.attrs } : {}), ...(block.extra !== undefined ? { extra: block.extra } : {}), ...(block.suggestion !== undefined ? { suggestion: block.suggestion } : {}) };
-      applied = ({ op: { type: "merge_block", blockId: block.id, intoBlockId: into.id, joinOffset, removed }, removedIds });
+      applied = ({ op: { type: "merge_block", blockId: block.id, intoBlockId: into.id, joinOffset, removed }, removedIds, ...(emptyBetween !== null ? { emptyBetween } : {}) });
       break;
     }
     default:
@@ -388,6 +391,17 @@ export function applyOperation(doc: Doc, op: Operation, schema: Schema): Result<
   if (!result.ok) return result;
   commitRun(run);
   return ok({ doc: run.view.doc, operation: result.value.op });
+}
+
+/** How many empty lines are between a block and a later one; null when there is text between them, or very many lines. */
+function emptyLinesBetween(view: DocView, id: BlockId, later: Block): number | null {
+  let next = nextTextBlock(view, id);
+  for (let count = 0; count < 100 && next; count++) {
+    if (next.id === later.id) return count;
+    if (next.content!.length > 0) return null;
+    next = nextTextBlock(view, next.id);
+  }
+  return null;
 }
 
 function notFilled(field: string, type: string) {

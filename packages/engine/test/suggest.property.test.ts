@@ -397,6 +397,27 @@ describe("suggestion mode with block edits (property)", () => {
     );
   });
 
+  it("deletes a range from an own suggested empty block into text someone else suggested joining, without losing the empty block (#732)", () => {
+    const atom: Unit = { atom: true, char: "a", bold: false };
+    const edits: BlockEdit[] = [
+      { kind: "insertBlock", block: 0, inlines: [{ text: "x" }] },
+      { kind: "insertBlock", block: 2, inlines: [{ type: "mention", attrs: { id: "m" } }] },
+      { kind: "split", block: 6, at: 0 },
+      { kind: "split", block: 0, at: 0 },
+      { kind: "join", block: 5 },
+    ];
+    const { original, suggested } = suggestBlockEdits([[], [atom]], edits, [false, false, false, false, true]);
+    // "", "x", "", the own empty block, the own mention, and the original one, suggested by the second author to join the mention.
+    const [from, , to] = suggested.blocks.slice(-3);
+    expect(to!.suggestion).toMatchObject({ kind: "join", author: second });
+    const editor = createEditor({ doc: suggested, selection: { kind: "text", anchor: { blockId: from!.id, offset: 0 }, head: { blockId: to!.id, offset: 1 } }, actor: user, now: () => 0 });
+    expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    expect(editor.run("deleteSelection").ok).toBe(true);
+    const accepted = resolveOneByOne(editor.doc, [], () => true);
+    expect(accepted.blocks.map((block) => block.content)).toEqual([[], [{ text: "x" }], [], []]);
+    expect(resolveOneByOne(editor.doc, [], () => false)).toEqual(original);
+  });
+
   it("deleting or typing over a range across blocks after them holds to the same, whatever the range covers (#543)", () => {
     fc.assert(
       fc.property(docArb, fc.array(blockEditArb, { maxLength: 10 }), fc.array(fc.boolean(), { maxLength: 10 }), fc.tuple(fc.nat(9), fc.nat(99)), fc.tuple(fc.nat(9), fc.nat(99)), fc.boolean(), fc.array(fc.nat(), { maxLength: 20 }), (blocks, edits, bySecond, a, b, isTyping, picks) => {

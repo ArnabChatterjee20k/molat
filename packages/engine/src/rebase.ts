@@ -932,6 +932,8 @@ export function isAffectedByLater(step: readonly ChainLink[], later: readonly Ch
   for (const link of step) {
     for (const id of touchedBy(link.applied)) ids.add(id);
     for (const id of link.applied.removedIds ?? []) ids.add(id);
+    // Undoing the insertion takes the blocks inside it too.
+    if (link.applied.op.type === "insert_block") subtreeIds(link.applied.op.block, ids);
   }
   const first = step[0]!.id;
   const last = step[step.length - 1]!.id;
@@ -941,6 +943,30 @@ export function isAffectedByLater(step: readonly ChainLink[], later: readonly Ch
     for (const id of link.applied.removedIds ?? []) if (ids.has(id)) return true;
   }
   return false;
+}
+
+const addsContent = new Set<Operation["type"]>(["insert_inline", "insert_block", "move_block", "split_block", "merge_block"]);
+
+/**
+ * The step's insertions of blocks that a later change, or a later op of the step, may have put
+ * something else in. Undoing one must not take that along, so what is left in it has to be looked
+ * at first (#741).
+ */
+export function insertionsAddedTo(step: readonly ChainLink[], later: readonly ChainLink[]): Set<number> {
+  const insertionOf = new Map<string, number>();
+  for (const { id, applied } of step) if (applied.op.type === "insert_block") for (const blockId of subtreeIds(applied.op.block, new Set())) insertionOf.set(blockId, id);
+  const found = new Set<number>();
+  if (insertionOf.size === 0) return found;
+  for (const links of [step, later]) {
+    for (const { applied } of links) {
+      if (!addsContent.has(applied.op.type)) continue;
+      for (const id of touchedBy(applied)) {
+        const insertion = insertionOf.get(id);
+        if (insertion !== undefined) found.add(insertion);
+      }
+    }
+  }
+  return found;
 }
 
 /** Blocks and parents (ROOT for the top level) an applied operation touches. */
@@ -993,6 +1019,8 @@ class Tracked {
   ranges: Range[] = [];
   /** For a move whose `from` is filled in: where the moved block sits now, so its target is mapped without it. */
   private readonly moved: MovedPlace | null;
+  /** For a merge: the merges its join point had come through before each split that took it along. */
+  private readonly joinsBeforeSplit = new Map<number, Join | undefined>();
 
   readonly op: Operation;
 
@@ -1031,7 +1059,8 @@ class Tracked {
         break;
       case "merge_block":
         this.block(op.blockId);
-        this.texts.push(followedPos(op.intoBlockId, 0, -1));
+        // Where the two blocks met. A split before it takes it along, so they join there again (#741).
+        this.texts.push(followedPos(op.intoBlockId, op.joinOffset ?? 0, 1));
         break;
     }
   }
@@ -1069,8 +1098,30 @@ class Tracked {
       else mapPlace(place, link);
     }
     for (const pos of this.blocks) mapBlock(pos, link);
-    for (const pos of this.texts) mapText(pos, link);
+    if (this.op.type === "merge_block") this.mapJoin(this.op, link);
+    else for (const pos of this.texts) mapText(pos, link);
     if (this.ranges.length) this.ranges = this.ranges.flatMap((range) => mapRange(range, link));
+  }
+
+  /**
+   * Maps the point where a merge joins its block. A split there takes the point along, so that
+   * text after the split stays before the joined block (#741). A split that undoes a merge only
+   * takes it back to where that merge brought it from, and never into the joined block itself.
+   */
+  private mapJoin(merge: Extract<Operation, { type: "merge_block" }>, link: ChainLink): void {
+    const op = link.applied.op;
+    let point = this.texts[0]!;
+    if (op.type === "split_block") {
+      if (op.newBlockId === merge.blockId) return;
+      const { blockId, joins } = point;
+      point = this.texts[0] = { ...point, bias: link.mirror === undefined ? 1 : -1 };
+      mapText(point, link);
+      if (point.blockId !== blockId) this.joinsBeforeSplit.set(link.id, joins);
+      return;
+    }
+    mapText(point, link);
+    // Undoing a split that took the point along is not one more merge it came through.
+    if (op.type === "merge_block" && link.mirror !== undefined && this.joinsBeforeSplit.has(link.mirror) && point.joins?.link === link.id) point.joins = this.joinsBeforeSplit.get(link.mirror);
   }
 
   /** The operations at the mapped positions; none when what they target is gone. */
@@ -1124,7 +1175,7 @@ class Tracked {
       }
       case "merge_block": {
         const into = this.texts[0]!;
-        if (blockGone || into.gone) return [];
+        if (blockGone || into.gone || into.blockId === op.blockId) return [];
         return [{ type: "merge_block", blockId: op.blockId, intoBlockId: into.blockId }];
       }
     }
@@ -1244,13 +1295,14 @@ interface LaterEdit {
   readonly end?: TextPos;
 }
 
-const blockOps = new Set<Operation["type"]>(["insert_block", "remove_block", "move_block", "split_block", "merge_block"]);
+/** Operations that add, remove or place blocks. */
+export const blockOps: ReadonlySet<Operation["type"]> = new Set<Operation["type"]>(["insert_block", "remove_block", "move_block", "split_block", "merge_block"]);
 
-function subtreeIds(block: Block, into: Set<BlockId>): Set<BlockId> {
+export function subtreeIds(block: Block, into: Set<BlockId>): Set<BlockId> {
   const stack = [block];
   for (let next = stack.pop(); next; next = stack.pop()) {
     into.add(next.id);
-    if (next.children) stack.push(...next.children);
+    for (const child of next.children ?? []) stack.push(child);
   }
   return into;
 }

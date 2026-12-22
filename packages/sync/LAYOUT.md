@@ -97,7 +97,12 @@ block always stays in its text. Moving a block never touches its text.
   touch such marks are sent as `remove_mark` + `add_mark` for the range, from what the text shows,
   and a local `remove_mark`, or an `add_mark` that clears a conflicting mark, also clears hidden
   marks on its range so they never reappear.
-  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both.
+  Because of this, `readDoc` and `bindYDoc` take the schema; pass the same one to both. With none,
+  the engine's default schema gives the mark rules, as it does for an editor created without one
+  (#729). Before that, clients with no schema stored `comment`, `insertion` and `deletion` by type
+  alone, so a second one replaced the first. Such keys are still read, and removing the mark clears
+  them; a mark stored under both keys shows once. A tab still running that older code with no schema
+  deletes comments and suggestions stored the new way when it removes formatting from the same text.
 
 ## Review marks
 
@@ -279,7 +284,7 @@ children at once, such as the cells of a table row deleted by two column deletes
 either, and the same goes for the blocks above it; it shows again once a child is stored in it.
 The schema passed to `readDoc` and `bindYDoc` decides which types those are; with none, the
 engine's default schema does (the one an editor created without a schema uses). This differs
-from the binding's other uses of the schema, where "no schema" means every type is allowed
+(like the mark rules above) from the binding's other uses of the schema, where "no schema" means every type is allowed
 anywhere. Other blocks with no stored child (atoms, text blocks, containers of types the schema
 doesn't know, which the editor accepts empty) are not affected, and neither is the smallest block
 of a parent cycle (it is shown at the top level, so it does not count as a child of its stored parent).
@@ -289,6 +294,36 @@ level and its children's results (`createPlacer`), and the recursion goes only t
 within the limit.
 
 Removing a block deletes its entry and the entries of everything shown below it.
+
+**Emptied documents.** People can together remove or move away the last blocks, and the engine
+refuses a document with none. When no block is shown, `readDoc` and every binding show a
+placeholder instead (`placeholder.ts`, #737): one empty block of the schema's default type.
+- It is not stored while nobody edits it. Opening or watching the document writes nothing.
+- The first local operation that names it stores it, in the same transaction, as an ordinary block
+  entry and shared text. Those items are written as a reserved Yjs client (2^32 or above, where Yjs
+  never picks one) with fixed clocks, not as the person's client. So replicas that store it at once
+  write the very same items, Yjs merges them, and what each person types lands in one text.
+- The client and the block's id come from a hash of the block's type and attrs, the version of its
+  stored form (`storedForm`) and a round. The round is the first whose client has written nothing,
+  so a placeholder that was stored and removed is never used again, and one that was only shown is.
+  A round is also passed over when something else is stored under its client, its block id or its
+  text's key.
+  **Anything that changes the stored items has to change `storedForm`**: two different contents under
+  one client would leave replicas apart for good. The items also depend on the order in which Yjs
+  writes a new `Y.Text` and `Y.Map`. That order is the same in every Yjs 13.6 release up to 13.6.33,
+  so `@molat/sync` takes `~13.6.9`: check the pinned bytes in `emptied-doc.test.ts` before allowing
+  another minor version. Releases before 13.6.9 lack an export `isSafePeerUpdate` needs
+  (`Y.ContentDoc`), and Yjs 14 (pre-releases so far) does not work.
+- The reserved client can be worked out by anyone. Someone who may edit can write something else
+  under it and so make others' text in the placeholder go, as they could by deleting the text or by
+  writing as any other client; it must only never make an editor throw.
+- Updates Yjs holds back can be waiting for the placeholder's items. They stay held back while the
+  edit stores it, and are applied right after in a transaction of their own, so the editor gets
+  them as a peer's change (#754).
+- It goes when another block is shown and it was not stored: after an undo of a removal, for example.
+- A document that never had a block still reads as `{ blocks: [] }`; whoever opens it first writes its
+  starting content. The two are told apart by the keys of removed entries, which Yjs keeps.
+- Clients with different default blocks show different placeholders, and each one stored is a block.
 
 **Re-inserting a removed id** (undo of `remove_block` or `merge_block`): blocks a peer put under
 that id while it was removed are stored but hidden. The insert deletes them in the same
@@ -303,12 +338,14 @@ gets `set_block` plus a full text replace for that block.
 - **Remote:** for every Yjs transaction the binding did not make, it emits a `Transaction` with
   `addToHistory: false`. It works from the Yjs events only and an index of where every block sits,
   so a remote keystroke costs one Y.Text delta, not a re-read of the document. Remote structural
-  changes come out as `insert_block` (a new subtree in one op), `move_block` (with `from`),
+  changes come out as `insert_block` (a new subtree in one op), `split_block`, `move_block` (with `from`),
   `remove_block` and `set_block` (with `previous`); text changes as `insert_inline`,
-  `remove_inline`, `add_mark` and `remove_mark`. A remote `split_block` or `merge_block` arrives as
-  the equivalent insert/remove plus text ops. Each shared text's delta is mapped onto its
-  segments; text that a boundary change hands from one block to another comes out as a removal
-  from one and an insertion into the other. A shown text block whose segment itself changed (its
+  `remove_inline`, `add_mark` and `remove_mark`. A new block that takes over text of a
+  shown block comes out as a `split_block` (then a `move_block` when it belongs somewhere else, as
+  after Enter in a list item), so carets, selections and undo steps follow the text (at most 100 splits of one block per change; past that, new blocks arrive with their text).
+  A remote `merge_block` arrives as the equivalent remove plus text ops. Each shared text's delta
+  is mapped onto its segments; other text that a boundary change hands from one block to another
+  comes out as a removal from one and an insertion into the other. A shown text block whose segment itself changed (its
   entry names a new boundary, after two replicas re-inserted the same id) is removed and
   inserted again.
 - **Out-of-order updates:** Yjs applies an update's deletions at once even when the update's new

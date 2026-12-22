@@ -147,6 +147,13 @@ describe("the suggestion at the caret", () => {
     await over("n");
     expect(card.suggestion).toBe("s-mixed");
   });
+
+  test("one this version can't read opens nothing, also when it shares its id with one it can (#727)", () => {
+    const newer = { kind: "glow", suggestion: "s1", author: bo } as unknown as BlockSuggestion;
+    const doc: Doc = { blocks: [para("a", "one", newer), para("b", "two", on("remove", "s1"))] };
+    expect(suggestionAtCaret(doc, caret("a", 1))).toBeNull();
+    expect(suggestionAtCaret(doc, caret("b", 1))?.id).toBe("s1");
+  });
 });
 
 describe("reading suggestions", () => {
