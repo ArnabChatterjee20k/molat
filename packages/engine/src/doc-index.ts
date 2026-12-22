@@ -41,7 +41,8 @@ function baseIndexOf(doc: Doc): BaseIndex {
  * A run of operations copies a children list once and then edits its own copy in place. Whoever reads
  * a block, a list or the doc from the view may keep it, and it must never change under them: so
  * reading one that is still edited in place ends that, and the next operation copies again.
- * `peekBlock` and `peekSiblings` don't, so what they return must be dropped before the next operation.
+ * `peekBlock` and `peekSiblings` don't, so what they return must be dropped before the next operation;
+ * `shellOf` and `childIdsOf` don't either, and what they return can be kept.
  */
 export interface DocView {
   /** The doc as it is now. It never changes: later operations make a new one. */
@@ -120,6 +121,19 @@ export function blockOf(view: DocView, id: BlockId): Block | undefined {
 /** The block, to look at before the next operation only: its children may change in place after that. */
 export function peekBlock(view: DocView, id: BlockId): Block | undefined {
   return entryOf(view, id)?.block;
+}
+
+/** A block apart from its children. */
+export type BlockShell = Omit<Block, "children">;
+
+/** The block apart from its children, for a reader that only needs its type, attrs, content or suggestion. */
+export function shellOf(view: DocView, id: BlockId): BlockShell | undefined {
+  return peekBlock(view, id);
+}
+
+/** The ids of a block's children, in order. */
+export function childIdsOf(view: DocView, id: BlockId): BlockId[] {
+  return peekSiblings(view, id).map((child) => child.id);
 }
 
 export function siblingsOf(view: DocView, parentId: BlockId | null): readonly Block[] {

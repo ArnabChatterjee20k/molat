@@ -1,6 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
-import type { DocView } from "./doc-index.ts";
+import { blockOf, childIdsOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, peekBlock, placeOf, previousTextBlock, shellOf, siblingsOf } from "./doc-index.ts";
+import type { BlockShell, DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
@@ -334,7 +334,7 @@ function itemOf(d: Draft, id: BlockId): { item: Block; list: Block } | null {
 function isItem(d: Draft, id: BlockId | null): boolean {
   if (id === null) return false;
   const parentId = parentOf(d, id);
-  return parentId !== null && specOf(d, block(d, parentId).type)?.list === true;
+  return parentId !== null && specOf(d, shellOf(view(d), parentId)!.type)?.list === true;
 }
 
 // Tables: text stays in its cell or caption. Joins, deletes, splits and wraps never cross a
@@ -348,7 +348,7 @@ function isTextRegion(type: string): boolean {
 /** The cell or caption a block is in (itself, for a caption), or null outside tables. */
 function regionOf(d: Draft, id: BlockId): BlockId | null {
   for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
-    if (isTextRegion(block(d, current).type)) return current;
+    if (isTextRegion(shellOf(view(d), current)!.type)) return current;
   }
   return null;
 }
@@ -419,7 +419,7 @@ function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
 
 function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
   while (parentId !== null) {
-    const parent = block(d, parentId);
+    const parent = peekBlock(view(d), parentId)!;
     if (d.suggest && parent.children && holdsOnlyRemoved(parent)) {
       // Accepting the removals removes the container too; a cell needs its text block now, to type in.
       if (removedAround(view(d), parentId)) return;
@@ -641,7 +641,7 @@ function markAsDeleted(d: Draft, blockId: BlockId, removal: BlockSuggestion): vo
  * Returns the offset where the source's text starts.
  */
 function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: SplitsByOrigin, resolving?: ReadonlySet<string>): number {
-  const pending = (found: Block | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
+  const pending = (found: BlockShell | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
   const sourceInserted = pending(insertedAround(view(d), sourceId));
   const sourceRemoved = pending(removedAround(view(d), sourceId));
   const targetRemoved = pending(removedAround(view(d), targetId));
@@ -1099,9 +1099,9 @@ function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: numbe
     tail.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: tailId, index: i }));
   }
   for (const itemId of items.slice(start, end + 1)) {
-    for (const child of block(d, itemId).children!.map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId, index: at++ });
+    for (const child of childIdsOf(view(d), itemId)) step(d, { type: "move_block", blockId: child, parentId, index: at++ });
   }
-  if (block(d, listId).children!.length === end - start + 1) {
+  if (childIdsOf(view(d), listId).length === end - start + 1) {
     // Only the emptied items are left: the list goes with them.
     step(d, { type: "remove_block", blockId: listId });
     removeEmptyAncestors(d, parentId);
@@ -1351,15 +1351,15 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
-    const item = block(d, itemId);
+    const itemType = shellOf(view(d), itemId)!.type;
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
-    if (exitsEmptyItem && text.length === 0 && item.children!.length === 1) return liftItem(d, itemId);
+    if (exitsEmptyItem && text.length === 0 && childIdsOf(view(d), itemId).length === 1) return liftItem(d, itemId);
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const listId = parentOf(d, itemId)!;
     const newItemId = newBlockId(d);
-    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, children: [] } });
-    const moving = block(d, itemId).children!.slice(place.index + 1).map((child) => child.id);
+    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, children: [] } });
+    const moving = childIdsOf(view(d), itemId).slice(place.index + 1);
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
@@ -1633,7 +1633,7 @@ function selectedItems(d: Draft): BlockId[] | null {
 
 /** Nests an item under the item before it. False for the first item of a list. */
 function indentItem(d: Draft, itemId: BlockId): boolean {
-  const list = block(d, parentOf(d, itemId)!);
+  const list = peekBlock(view(d), parentOf(d, itemId)!)!;
   const index = placeOf(view(d), itemId)!.index;
   if (index === 0) return false;
   const previous = list.children![index - 1]!;
