@@ -69,7 +69,7 @@ export interface BlockDefinitionInput {
   readonly spec: BlockSpec;
   /** Custom element name the view mounts for the block, e.g. "my-chart". It gets the block's attrs as its `attrs` property. */
   readonly element?: string;
-  /** The block as one or more lines of Markdown. */
+  /** The block as one line of plain Markdown. Markdown written with block ids names the block's type instead, and doesn't use it. */
   readonly toMarkdown?: (block: Block) => string;
   /** Attrs for a line of Markdown standing alone (a paragraph of its own), or null when the line isn't this block. */
   readonly fromMarkdown?: (line: string) => Attrs | null;

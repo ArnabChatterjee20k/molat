@@ -25,19 +25,20 @@ const many = (make: (index: number) => Omit<Block, "id">) => (count: number): Do
 const card = (value: string) => ({ type: "card", attrs: { value } });
 
 describe("documents of lines custom blocks look at, 250 then 2000 blocks", () => {
-  test.each<[string, (count: number) => Doc]>([
+  const shapes: [string, (count: number) => Doc][] = [
     ["lines one block takes", many((index) => card(`https://a.b/${index}`))],
     ["lines two blocks take", many((index) => card(`https://video/${index}`))],
     ["images a block takes", many((index) => ({ type: "image", attrs: { src: `${index}.png` } }))],
     ["text a block takes", many((index) => ({ type: "paragraph", content: [{ text: `https://a.b/${index}` }] }))],
     ["text of unclosed tags and comments", many(() => ({ type: "paragraph", content: [{ text: "https://<a <!-- ".repeat(20) }] }))],
     ["lines of unclosed comments and brackets", many(() => card(`https://${"[a](<!- ".repeat(50)}x`))],
-  ])("%s", (_name, docOf) => {
+  ];
+  test.each(shapes.flatMap(([name, docOf]) => [false, true].map((ids): [string, (count: number) => Doc, boolean] => [`${name}, ${ids ? "with" : "without"} ids`, docOf, ids])))("%s", (_name, docOf, ids) => {
     const small = docOf(250);
     const large = docOf(2000);
-    const writing = measureGrowth(() => toMarkdown(small, { ids: true, blocks }), () => toMarkdown(large, { ids: true, blocks }));
+    const writing = measureGrowth(() => toMarkdown(small, { ids, blocks }), () => toMarkdown(large, { ids, blocks }));
     expect(writing.ratio, writing.text).toBeLessThan(LINEAR_LIMIT);
-    const written = [small, large].map((doc) => toMarkdown(doc, { ids: true, blocks })) as [string, string];
+    const written = [small, large].map((doc) => toMarkdown(doc, { ids, blocks })) as [string, string];
     const read = (text: string) => () => {
       const result = fromMarkdown(text, schema, { blocks, maxLength: 4_000_000, maxWork: Number.POSITIVE_INFINITY });
       expect(result.ok).toBe(true);

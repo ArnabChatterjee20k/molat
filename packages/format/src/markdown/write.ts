@@ -7,7 +7,7 @@ import { dataAttrs, dataExtra, escapeHtmlAttr, markHtml, runExtraHtml } from "..
 import { blockTypeToken } from "./block-comment.ts";
 import { chartFenceBody, chartFenceLanguage } from "./chart-fence.ts";
 import { readInlineMarkdown, readsAsParagraphLine } from "./read.ts";
-import { blockLine, isTakenLine, lineForText, maxCustomBlockLine } from "./custom-block.ts";
+import { blockLine, isTakenLine, lineForText } from "./custom-block.ts";
 import { countDelimiters, maxDelimiters } from "./dense.ts";
 import { withReviewMarksResolved, type SuggestionsMode } from "../review-marks.ts";
 import { reviewMarkup } from "./review-markup.ts";
@@ -28,7 +28,8 @@ export interface MarkdownWriteOptions {
   /** Write comment anchors with their thread ids, as `{==anchored==}{>>t:ID<<}`. Default false without `ids`, true with it: the commented text is written plain when false. `fromMarkdown` reads them back with `keepReviewMarks`. */
   readonly commentAnchors?: boolean;
   /**
-   * The custom blocks of the document. An atom block with `toMarkdown` and `fromMarkdown` is written as the line
+   * The custom blocks of the document. With `ids`, each is written with the fallback syntax, which names its type, so any
+   * reader knows which block it is. Without, an atom block with `toMarkdown` and `fromMarkdown` is written as the line
    * `toMarkdown` gives, when `fromMarkdown` reads that line back as the same attrs, no other block listed here reads it as
    * something else and it reads as a paragraph of its own;
    * any other custom block is written with the fallback syntax, which keeps every attr, as for a block of unknown type.
@@ -124,13 +125,13 @@ class MarkdownWriter {
       const fence = "`".repeat(Math.max(3, longestRun + 1));
       return [joinSpace(`${fence}${chartFenceLanguage}`, this.idComment(path)), ...body, fence];
     }
-    const definition = this.customBlocksByType.get(block.type);
+    // A line doesn't name the block's type, so with ids, where a document reads back exactly, it isn't used.
+    const definition = this.withIds ? undefined : this.customBlocksByType.get(block.type);
     if (definition) {
       const line = blockLine(definition, block, this.customBlocks);
       // A list item's first line that starts with a checkbox makes it a task item.
       const isCheckbox = line !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(line);
-      const text = line === null || isCheckbox ? null : joinSpace(line, this.idComment(path));
-      if (line !== null && text !== null && (isPlainLine(text, line) || readsAsParagraphLine(text, line))) return [text];
+      if (line !== null && !isCheckbox && (isPlainLine(line) || readsAsParagraphLine(line))) return [line];
     }
     if (!isNative(block, parentType)) return this.fallback(block, path);
     const id = this.idComment(path);
@@ -380,12 +381,12 @@ function asParagraph(lines: string[]): string[] {
 }
 
 /**
- * Whether `text`, a line and its id comment, is certainly a paragraph of its own whose line the reader hands over
- * unchanged: the line starts with a letter (so no block syntax), has no tag, review markup, stand-in or NUL character
- * (read as U+FFFD), and is too short for the reader's escapes of dense text, as the id path is for its length limit.
+ * Whether a line is certainly a paragraph of its own that the reader hands over unchanged: it starts with a letter (so no
+ * block syntax), has no tag, review markup, stand-in or NUL character (read as U+FFFD), and is too short for the reader's
+ * escapes of dense text.
  */
-function isPlainLine(text: string, line: string): boolean {
-  return line.length <= maxDelimiters && text.length <= maxCustomBlockLine && /^[A-Za-z][^<{\u2E2E\0]*$/.test(line);
+function isPlainLine(line: string): boolean {
+  return line.length <= maxDelimiters && /^[A-Za-z][^<{\u2E2E\0]*$/.test(line);
 }
 
 function joinSpace(text: string, id: string): string {
