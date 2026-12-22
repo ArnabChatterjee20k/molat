@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { LINEAR_LIMIT, loadCounted, measureGrowth } from "../../../test-support/step-count.ts";
 import type { Actor, Block, EditorState, Result } from "../src/index.ts";
 
-const { createState, redo, runCommand, undo } = await loadCounted(() => import("../src/index.ts"));
+const { applyTransaction, createState, redo, runCommand, undo } = await loadCounted(() => import("../src/index.ts"));
 const { createSuggestionMode } = await loadCounted(() => import("../src/suggest.ts"));
 
 const user: Actor = { kind: "user", id: "u1" };
@@ -42,4 +42,13 @@ describe("deleting many selected blocks", () => {
       });
     }
   }
+
+  it("maps the selection in steps that grow linearly when half of the selected blocks merge into the others", () => {
+    const mergePairs = (state: EditorState) => must(applyTransaction(state, { ops: Array.from({ length: state.doc.blocks.length / 2 }, (_, i) => ({ type: "merge_block", blockId: `b${2 * i + 1}`, intoBlockId: `b${2 * i}` })), actor: user }));
+    const small = selected(200, paragraph);
+    const large = selected(1_600, paragraph);
+    expect(mergePairs(large).selection).toEqual({ kind: "blocks", blockIds: Array.from({ length: 800 }, (_, i) => `b${2 * i}`) });
+    const growth = measureGrowth(() => mergePairs(small), () => mergePairs(large));
+    expect(growth.ratio, growth.text).toBeLessThan(LINEAR_LIMIT);
+  });
 });

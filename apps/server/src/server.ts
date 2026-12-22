@@ -224,6 +224,7 @@ export function createCollabServer(options: CollabServerOptions): CollabServer {
             return { room: entry.room, release: () => releaseRoom(entry) };
           },
           onRateLimited: () => countLimitHit(metrics, "mcp-requests"),
+          onDocumentRead: () => (metrics.documentReads += 1),
         });
   const assets =
     options.assets === undefined

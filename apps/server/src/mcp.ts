@@ -35,9 +35,10 @@ import {
 } from "@molat/engine";
 import { ChartError, chartBlock, isChartSource, keptChartData, parseChartSource, parseChartSourceInput, type ChartSource } from "@molat/charts";
 import { planSlideUpdate, readSlide, slidesOutline } from "@molat/present";
-import { bindYDoc, readDoc as readSyncedDoc } from "@molat/sync";
+import { bindYDoc } from "@molat/sync";
 import { chartAttrs, chartAttrsFromSource, chartAttrsFromTable, type ChartAttrs } from "./mcp-charts.ts";
 import { canEdit, type Authorization, type Authorize } from "./auth.ts";
+import { createDocumentReads } from "./document-reads.ts";
 import { defaultLimits, TokenBucket, type Rate } from "./limits.ts";
 import { logEvent } from "./log.ts";
 import { readBody } from "./read-body.ts";
@@ -61,6 +62,11 @@ export interface McpOptions {
   maxBodyBytes?: number;
   /** Calls one actor may make, across documents. Past it: HTTP 429. Default `defaultLimits.mcpRate`. */
   rate?: Rate;
+  /**
+   * Documents kept between calls so an unchanged one is not read again, in bytes of their encoded size across rooms.
+   * Memory use is about four times that. Default `defaultLimits.keptDocumentBytes`.
+   */
+  maxKeptDocumentBytes?: number;
   /** Called after each applied edit (not a dry run), for audit logs. A throw is logged and ignored. */
   onEdit?: (edit: McpEdit) => void;
 }
@@ -73,6 +79,8 @@ export interface McpRouteOptions extends McpOptions {
   openRoom(documentId: string): { room: Promise<Room>; release(): void } | null;
   /** Called when a call is refused for its rate. */
   onRateLimited?(): void;
+  /** Called each time a whole document is read out of its Yjs state. */
+  onDocumentRead?(): void;
 }
 
 export interface McpRoute {
@@ -327,8 +335,12 @@ function textBytes(block: Block): number {
   return bytes;
 }
 
-function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): Tool[] {
-  const readState = (room: Room): Doc => readSyncedDoc(room.doc, schema.spec);
+function makeTools(schema: Schema, options: McpRouteOptions, hasOwnCharts: boolean): Tool[] {
+  const documents = createDocumentReads({
+    schema: schema.spec,
+    maxKeptBytes: options.maxKeptDocumentBytes ?? defaultLimits.keptDocumentBytes,
+    ...(options.onDocumentRead ? { onRead: options.onDocumentRead } : {}),
+  });
 
   /**
    * The charts that followed a table the edit removes, to be given its last data: at most `agentLimits.patchOps`, as
@@ -358,7 +370,7 @@ function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): 
   async function edit(context: CallContext, toolName: string, plan: (doc: Doc, isUnopened: boolean) => Result<Planned>): Promise<ToolReply> {
     // Read, plan and write without awaiting in between, so no other change comes between the document that was read and the edit.
     let state: Result<Planned>;
-    let doc = readState(context.room);
+    let doc = documents.read(context.room);
     // A document nobody has opened has no blocks, which no state can hold: it gets its empty first block, written with the edit.
     let seed: Operation | undefined;
     let emptyHash: string | undefined;
@@ -439,7 +451,7 @@ function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): 
         },
       },
       call: (context, args) => {
-        const result = readAgentDoc(readState(context.room), args);
+        const result = readAgentDoc(documents.read(context.room), args);
         return result.ok ? success(result.value) : failure(result.error);
       },
     },
@@ -457,7 +469,7 @@ function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): 
         required: ["query"],
       },
       call: (context, args) => {
-        const result = searchDoc(readState(context.room), args);
+        const result = searchDoc(documents.read(context.room), args);
         return result.ok ? success(result.value) : failure(result.error);
       },
     },
@@ -507,7 +519,7 @@ function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): 
       access: "read",
       inputSchema: { type: "object", properties: { ...slideOptionsSchema, from: { type: "integer", minimum: 0, description: "Page: first slide index (the next of the previous page)." }, limit: { type: "integer", minimum: 1, maximum: 500 } } },
       call: (context, args) => {
-        const result = slidesOutline(readState(context.room), args);
+        const result = slidesOutline(documents.read(context.room), args);
         return result.ok ? success(result.value) : failure(result.error);
       },
     },
@@ -517,7 +529,7 @@ function makeTools(schema: Schema, options: McpOptions, hasOwnCharts: boolean): 
       access: "read",
       inputSchema: { type: "object", properties: { index: { type: "integer", minimum: 0 }, ...slideOptionsSchema }, required: ["index"] },
       call: (context, args) => {
-        const result = readSlide(readState(context.room), args);
+        const result = readSlide(documents.read(context.room), args);
         return result.ok ? success(result.value) : failure(result.error);
       },
     },

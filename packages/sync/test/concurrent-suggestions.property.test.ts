@@ -45,7 +45,7 @@ function build(shapes: readonly Shape[], take: () => string): Block[] {
 }
 
 /** Makes one step; the text it typed, or "" when it typed none or was refused. */
-function make(editor: Editor, step: Step, take: () => string): string {
+function make(editor: Editor, step: Step, passing: ReadonlySet<string>, take: () => string): string {
   if (step.command === "accept" || step.command === "reject") {
     const ids = idsOf(editor.doc);
     if (ids.length > 0) editor.run(step.command === "accept" ? "acceptSuggestion" : "rejectSuggestion", { suggestion: ids[step.at % ids.length]! });
@@ -60,9 +60,7 @@ function make(editor: Editor, step: Step, take: () => string): string {
   if (!editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor, head } }).ok) return "";
   switch (step.command) {
     case "insertText": {
-      // Typed in an empty line that is removed at the same moment (a suggested new one, or a moved block's former place), text goes with it, as in any removed block.
-      const kind = texts[first]!.suggestion?.kind;
-      if (kind === "insert" || kind === "remove") return "";
+      if (passing.has(anchor.blockId)) return "";
       const text = take();
       return editor.run("insertText", { text }).ok ? text : "";
     }
@@ -92,16 +90,20 @@ function check(shapes: readonly Shape[], suggests: readonly [boolean, boolean], 
   pair.sides.forEach(({ editor }, i) => {
     if (suggests[i]) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
   });
+  // The lines suggested as new and the former places, also once someone accepted them: text typed in one while someone else
+  // removes it goes with it, as in any removed block, so nothing is typed there.
+  const passing = new Set<string>();
   for (const [at, step] of steps.entries()) {
     // What joins blocks (also accepting a join or rejecting Enter) is not at the same time as anything else: text joined
     // where someone else adds or removes a block at that moment can land in that block, and go with it (without any
     // suggested move or quote too: #786).
     const joins = step.command === "joinBackward" || ((step.command === "accept" || step.command === "reject") && findBlockSuggestions(pair.sides[step.side].editor.doc).some(({ kind }) => kind === "split" || kind === "join"));
     if (joins) pair.settle();
-    const typed = make(pair.sides[step.side].editor, step, take);
+    const typed = make(pair.sides[step.side].editor, step, passing, take);
     if (suggests[step.side]) suggested += typed;
     else kept += typed;
     if (step.command === "reject") rejects = true;
+    for (const { editor } of pair.sides) for (const { blockId, kind } of findBlockSuggestions(editor.doc)) if (kind === "insert" || kind === "remove") passing.add(blockId);
     for (let i = 0; i < (joins ? Infinity : step.delivers) && pair.isBusy; i++) pair.deliver(picks[(at + i) % Math.max(picks.length, 1)] ?? 0);
   }
   pair.settle();

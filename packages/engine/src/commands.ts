@@ -1,7 +1,7 @@
 import type { AppliedOperation } from "./apply-operation.ts";
-import { blockOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, placeOf, previousTextBlock, siblingsOf } from "./doc-index.ts";
+import { blockOf, childIdsOf, compareBlocks, firstTextIn, isWithin, lastTextIn, nextBlock, nextTextBlock, outermostOf, peekBlock, peekSiblings, placeOf, previousTextBlock, shellOf, siblingsOf } from "./doc-index.ts";
 import { isFormerPlace } from "./former-place.ts";
-import type { DocView } from "./doc-index.ts";
+import type { BlockShell, DocView } from "./doc-index.ts";
 import { dropTop, historyOf, logEntry, logRange } from "./history.ts";
 import type { History, HistoryStep } from "./history.ts";
 import { invertOperation } from "./apply-operation.ts";
@@ -335,7 +335,7 @@ function itemOf(d: Draft, id: BlockId): { item: Block; list: Block } | null {
 function isItem(d: Draft, id: BlockId | null): boolean {
   if (id === null) return false;
   const parentId = parentOf(d, id);
-  return parentId !== null && specOf(d, block(d, parentId).type)?.list === true;
+  return parentId !== null && specOf(d, shellOf(view(d), parentId)!.type)?.list === true;
 }
 
 // Tables: text stays in its cell or caption. Joins, deletes, splits and wraps never cross a
@@ -349,7 +349,7 @@ function isTextRegion(type: string): boolean {
 /** The cell or caption a block is in (itself, for a caption), or null outside tables. */
 function regionOf(d: Draft, id: BlockId): BlockId | null {
   for (let current: BlockId | null = id; current !== null; current = parentOf(d, current)) {
-    if (isTextRegion(block(d, current).type)) return current;
+    if (isTextRegion(shellOf(view(d), current)!.type)) return current;
   }
   return null;
 }
@@ -413,7 +413,7 @@ function stopAtRegion(d: Draft, id: BlockId, target: Point | null): void {
 
 function removeEmptyAncestors(d: Draft, parentId: BlockId | null): void {
   while (parentId !== null) {
-    const parent = block(d, parentId);
+    const parent = peekBlock(view(d), parentId)!;
     if (d.suggest && parent.children && holdsOnlyRemoved(parent)) {
       // Accepting the removals removes the container too; a cell needs its text block now, to type in.
       if (removedAround(view(d), parentId)) return;
@@ -637,7 +637,7 @@ function markAsDeleted(d: Draft, blockId: BlockId, removal: BlockSuggestion): vo
  * Returns the offset where the source's text starts.
  */
 function mergeText(d: Draft, sourceId: BlockId, targetId: BlockId, splits?: SplitsByOrigin, resolving?: ReadonlySet<string>): number {
-  const pending = (found: Block | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
+  const pending = (found: BlockShell | undefined) => (found && !resolving?.has(found.suggestion!.suggestion) ? found : undefined);
   const sourceInserted = pending(insertedAround(d, sourceId));
   const sourceRemoved = pending(removedAround(view(d), sourceId));
   const targetRemoved = pending(removedAround(view(d), targetId));
@@ -1069,6 +1069,7 @@ function liftItems(d: Draft, itemIds: readonly BlockId[]): void {
 
 /**
  * Moves the blocks of items `start`..`end` of a list out to the list's parent, where the items were.
+ * A block that sits in the list without being an item (unknown text, say) moves out whole.
  * The items after them stay a list of the same kind, and a numbered one goes on counting.
  */
 function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: number): void {
@@ -1095,18 +1096,22 @@ function moveItemsOutOfList(d: Draft, listId: BlockId, start: number, end: numbe
     step(d, { type: "insert_block", parentId, index: listIndex + 1, block: { id: tailId, type: list.type, ...(tailAttrs ? { attrs: tailAttrs } : {}), ...extra, children: [] } });
     tail.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: tailId, index: i }));
   }
+  const emptied: BlockId[] = [];
   for (const itemId of items.slice(start, end + 1)) {
-    for (const child of keptChildren(d, block(d, itemId)).map((found) => found.id)) step(d, { type: "move_block", blockId: child, parentId, index: at++ });
+    const item = peekBlock(view(d), itemId)!;
+    const children = item.children ? keptChildren(d, item).map((child) => child.id) : undefined;
+    if (children) emptied.push(itemId);
+    for (const id of children ?? [itemId]) step(d, { type: "move_block", blockId: id, parentId, index: at++ });
   }
-  if (block(d, listId).children!.length === end - start + 1) {
+  if (childIdsOf(view(d), listId)!.length === emptied.length) {
     // Only the emptied items are left: the list goes with them.
     // A suggested new item is empty now, and can't stay in a list that keeps its place while the change is pending.
-    if (d.suggest) for (const itemId of items) step(d, { type: "remove_block", blockId: itemId });
+    if (d.suggest) for (const itemId of emptied) step(d, { type: "remove_block", blockId: itemId });
     step(d, { type: "remove_block", blockId: listId });
     removeEmptyAncestors(d, parentId);
     return;
   }
-  for (const itemId of items.slice(start, end + 1)) step(d, { type: "remove_block", blockId: itemId });
+  for (const itemId of emptied) step(d, { type: "remove_block", blockId: itemId });
 }
 
 /**
@@ -1119,6 +1124,7 @@ function outdentItems(d: Draft, listId: BlockId, start: number, end: number): vo
   const moving = items.slice(start, end + 1);
   const tail = items.slice(end + 1);
   const last = moving[moving.length - 1]!;
+  if (tail.length > 0 && !block(d, last).children) return notApplicable("The items after this block can't become its sub-list: it can't hold blocks.", "Select the items after it too.");
   const parentItemId = parentOf(d, listId)!;
   const outerList = parentOf(d, parentItemId)!;
   const nestedAttrs = freshListAttrs(d, list);
@@ -1371,15 +1377,15 @@ function splitBlockCommand(d: Draft, exitsEmptyItem = true): void {
   const typeChange = newType !== target.type ? { newBlockType: newType, newBlockAttrs: {} } : {};
   if (isItem(d, place.parentId)) {
     const itemId = place.parentId!;
-    const item = block(d, itemId);
+    const itemType = shellOf(view(d), itemId)!.type;
     // Enter in an empty item that holds nothing else leaves the list (or moves up a level).
-    if (exitsEmptyItem && isEmptyLine && keptChildren(d, item).every((child) => child.id === target.id || isJoinedOut(d, child, itemId))) return liftItem(d, itemId);
+    if (exitsEmptyItem && isEmptyLine && keptChildren(d, peekBlock(view(d), itemId)!).every((child) => child.id === target.id || isJoinedOut(d, child, itemId))) return liftItem(d, itemId);
     const newTextId = newBlockId(d);
     step(d, { type: "split_block", blockId: target.id, offset, newBlockId: newTextId, ...typeChange });
     const listId = parentOf(d, itemId)!;
     const newItemId = newBlockId(d);
-    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: item.type, children: [] } });
-    const moving = block(d, itemId).children!.slice(place.index + 1).map((child) => child.id);
+    step(d, { type: "insert_block", parentId: listId, index: placeOf(view(d), itemId)!.index + 1, block: { id: newItemId, type: itemType, children: [] } });
+    const moving = childIdsOf(view(d), itemId)!.slice(place.index + 1);
     moving.forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId: newItemId, index: i }));
     setCaret(d, { blockId: newTextId, offset: 0 });
     return;
@@ -1573,7 +1579,7 @@ function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[], repl
   }
   const at = placeOf(view(d), containerId)!.index + 1;
   children.slice(start, end + 1).forEach((id, i) => step(d, { type: "move_block", blockId: id, parentId, index: at + i }));
-  if (block(d, containerId).children!.length === 0) {
+  if (childIdsOf(view(d), containerId)!.length === 0) {
     step(d, { type: "remove_block", blockId: containerId });
     replaced.set(containerId, children.slice(start, end + 1));
   }
@@ -1581,7 +1587,7 @@ function liftOutOf(d: Draft, containerId: BlockId, ids: readonly BlockId[], repl
 
 function canHold(d: Draft, containerId: BlockId | null, type: string): boolean {
   if (containerId === null) return d.state.schema.topLevel.has(type);
-  return specOf(d, block(d, containerId).type)?.children?.includes(type) ?? false;
+  return specOf(d, shellOf(view(d), containerId)!.type)?.children?.includes(type) ?? false;
 }
 
 /**
@@ -1673,7 +1679,7 @@ function selectedItems(d: Draft): BlockId[] | null {
 
 /** Nests an item under the item before it. False for the first item of a list. */
 function indentItem(d: Draft, itemId: BlockId): boolean {
-  const list = block(d, parentOf(d, itemId)!);
+  const list = peekBlock(view(d), parentOf(d, itemId)!)!;
   const index = placeOf(view(d), itemId)!.index;
   if (index === 0) return false;
   const previous = list.children![index - 1]!;
@@ -2016,7 +2022,7 @@ function placeNaming(d: Draft, id: BlockId, { places }: Rejecting): Block | unde
 }
 
 /** The new block that holds `id` and goes now that its suggestion is rejected, if any. */
-function goingContainer(d: Draft, id: BlockId, resolving: ReadonlySet<string>): Block | undefined {
+function goingContainer(d: Draft, id: BlockId, resolving: ReadonlySet<string>): BlockShell | undefined {
   const parentId = parentOf(d, id);
   const around = parentId === null ? undefined : insertedAround(d, parentId);
   return around && resolving.has(around.suggestion!.suggestion) ? around : undefined;
@@ -2101,8 +2107,8 @@ function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
   for (const id of ids) {
     const place = placeOf(view(d), id);
     if (!place) continue;
-    for (let around = place.parentId; around !== null; around = parentOf(d, around)) if (block(d, around).suggestion?.kind === "insert") emptying.add(around);
-    kept.push({ id, isOthersText: block(d, id).suggestion?.kind !== "insert" && insertedAround(d, id) !== undefined });
+    for (let around = place.parentId; around !== null; around = parentOf(d, around)) if (shellOf(view(d), around)!.suggestion?.kind === "insert") emptying.add(around);
+    kept.push({ id, isOthersText: shellOf(view(d), id)!.suggestion?.kind !== "insert" && insertedAround(d, id) !== undefined });
   }
   // All moves first: one block may go back into another that is still to go back itself.
   for (const { id } of kept) if (blockOf(view(d), id)?.suggestion?.kind === "move" || placeNaming(d, id, rejecting)) takeMoveBack(d, id, rejecting);
