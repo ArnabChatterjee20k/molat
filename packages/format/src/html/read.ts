@@ -1,6 +1,6 @@
 import { Parser } from "htmlparser2";
 import { DomHandler, isTag, type ChildNode, type Document, type Element } from "domhandler";
-import type { Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
+import type { AttrSpec, Doc, Inline, JsonValue, Mark, Result, SchemaSpec } from "@molat/engine";
 import { finishDrafts, maxDepth, readDoc, tooDeep, type Draft, type ReadOptions } from "../draft.ts";
 import { mark, normalizeInlines, withExtra, withMarks } from "../inline.ts";
 import { markOfElement, readJsonObject } from "../tags.ts";
@@ -176,8 +176,9 @@ class HtmlReader {
     // A custom block written with `data-rendition` holds a rendering of its attrs, not content: that is ignored.
     if (element.attribs["data-rendition"] !== undefined && (known === undefined || known === "atom")) return { type };
     const kind = known ?? (textBlocks.has(element.name) || element.attribs["data-text"] !== undefined ? "text" : element.children.length === 0 && element.attribs["data-container"] === undefined ? "atom" : "container");
-    if (kind === "text") return { type, content: this.content(element.children, marks).inlines };
-    if (kind === "atom") return { type };
+    const attrs = attrsFromTag(type, element);
+    if (kind === "text") return { type, ...attrs, content: this.content(element.children, marks).inlines };
+    if (kind === "atom") return { type, ...attrs };
     return { type, children: this.blocks(element.children, marks) };
   }
 
@@ -251,6 +252,12 @@ class HtmlReader {
       if (image) pieces.push({ image });
     } else if (attribs["data-atom"]) {
       const attrs = readJsonObject(attribs["data-attrs"]);
+      const specs: Readonly<Record<string, AttrSpec>> = own(this.schema?.atoms, attribs["data-atom"])?.attrs ?? {};
+      // An atom without an attr its type requires is read as its text.
+      if (Object.entries(specs).some(([key, spec]) => spec.default === undefined && own(attrs, key) === undefined)) {
+        node.children.forEach((child) => this.inline(child, marks, pieces));
+        return;
+      }
       const atom = withExtra(attrs ? { type: attribs["data-atom"], attrs } : { type: attribs["data-atom"] }, readJsonObject(attribs["data-extra"]));
       pieces.push(withMarks(atom, marks));
     } else {
@@ -337,9 +344,7 @@ class HtmlReader {
   }
 
   private codeBlock(element: Element): Draft {
-    const code = element.children.find((child): child is Element => isTag(child) && child.name === "code");
-    const classes = `${element.attribs.class ?? ""} ${code?.attribs.class ?? ""}`;
-    const language = element.attribs["data-language"] ?? /\b(?:language|lang)-([^\s]+)/.exec(classes)?.[1];
+    const language = codeLanguage(element);
     // A newline right after <pre> is not part of the content.
     const text = codeText(element.children).replace(/^\n/, "");
     const draft: Draft = { type: "code_block", content: text ? [{ text }] : [] };
@@ -394,7 +399,7 @@ class HtmlReader {
             if (!isTag(child) || (child.name !== "td" && child.name !== "th")) continue;
             cells.push(this.sourceCell(child, marks));
           }
-          rows.push({ isHeader: isHead, cells });
+          rows.push({ isHeader: isHead || saysHeader(node), cells });
         } else if (node.name === "caption") {
           const inlines = caption ? [] : this.content(node.children, marks).inlines;
           if (inlines.length) caption = { type: "table_caption", content: inlines };
@@ -486,6 +491,39 @@ function withIdentity(draft: Draft, element: Element): Draft {
   if (attrs) draft.attrs = { ...draft.attrs, ...attrs };
   if (extra) draft.extra = extra;
   return draft;
+}
+
+/**
+ * The attrs a block named by `data-type` has in its tags, as the editor's own copy writes them: a
+ * heading's level, a code block's language, and the image a figure is around.
+ */
+function attrsFromTag(type: string, element: Element): { attrs?: Record<string, JsonValue> } {
+  if (type === "heading") {
+    const level = /^h([1-6])$/.exec(element.name)?.[1];
+    return level ? { attrs: { level: Number(level) } } : {};
+  }
+  if (type === "code_block") {
+    const language = codeLanguage(element);
+    return language ? { attrs: { language } } : {};
+  }
+  if (type !== "image") return {};
+  const image = element.name === "img" ? element : firstImage(element);
+  const attrs = image && imageDraft(image)?.attrs;
+  return attrs ? { attrs } : {};
+}
+
+function firstImage(element: Element): Element | undefined {
+  for (const child of element.children) {
+    const image = !isTag(child) ? undefined : child.name === "img" ? child : firstImage(child);
+    if (image) return image;
+  }
+  return undefined;
+}
+
+function codeLanguage(pre: Element): string | undefined {
+  const code = pre.children.find((child): child is Element => isTag(child) && child.name === "code");
+  const classes = `${pre.attribs.class ?? ""} ${code?.attribs.class ?? ""}`;
+  return pre.attribs["data-language"] ?? code?.attribs["data-language"] ?? /\b(?:language|lang)-([^\s]+)/.exec(classes)?.[1];
 }
 
 function imageDraft(element: Element): Draft | null {
@@ -606,13 +644,19 @@ function columnAttrs(element: Element): { attrs?: Record<string, JsonValue> } {
   return Object.keys(attrs).length ? { attrs } : {};
 }
 
+/** Whether a `<tr>` or `<col>` says in its attrs that it is a header, as the editor's own copy does. */
+function saysHeader(element: Element): boolean {
+  return own(readJsonObject(element.attribs["data-attrs"]), "header") === true;
+}
+
 /** What a `<col>` (or a `<colgroup>` without `<col>`s) says about the columns it covers. */
 function columnRun(element: Element): SourceColumns {
   const width = widthOf(element);
   const align = alignOf(element.attribs.align ?? parseStyle(element.attribs.style)["text-align"]);
-  const run: { span: number; width?: number; align?: ColumnAlign } = { span: Math.min(spanOf(element.attribs.span), maxTableColumns) };
+  const run: { span: number; width?: number; align?: ColumnAlign; isHeader?: boolean } = { span: Math.min(spanOf(element.attribs.span), maxTableColumns) };
   if (width !== undefined) run.width = width;
   if (align) run.align = align;
+  if (saysHeader(element)) run.isHeader = true;
   return run;
 }
 

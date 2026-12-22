@@ -499,6 +499,21 @@ describe("<molat-suggestions-panel>", () => {
     expect(document.activeElement).toBe(root.querySelector('[data-suggestion="s2"] [data-action="show"]'));
   });
 
+  test("focus on an author's row stays with that author when someone else resolves suggestions, and never goes to another author's Accept", async () => {
+    const controller = setup();
+    const root = await mount(`<molat-suggestions-panel></molat-suggestions-panel>`, controller);
+    button(root, "Accept all from ada").focus();
+    // The writer's row comes first now.
+    controller.run("rejectSuggestion", { suggestion: "s1" });
+    await settle();
+    expect([...root.querySelectorAll(".molat-suggestions-author-name")].map((name) => name.textContent)).toEqual(["writer (m1) (1)", "ada (1)"]);
+    expect(document.activeElement).toBe(button(root, "Accept all from ada"));
+    // Ada's row is gone.
+    controller.run("rejectSuggestion", { suggestion: "s3" });
+    await settle();
+    expect(document.activeElement).toBe(root.querySelector('[data-suggestion="s2"] [data-action="show"]'));
+  });
+
   test("typing in a block draws only that block's suggestions again, however many others there are", async () => {
     const elementsMade = async (blockCount: number): Promise<number> => {
       const blocks = Array.from({ length: blockCount }, (_, n): Block => ({ id: `b${n}`, type: "paragraph", content: [{ text: "Some " }, { text: "old", marks: [deletion(`r${n}`, ada)] }, { text: "new", marks: [insertion(`r${n}`, ada)] }] }));
