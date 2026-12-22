@@ -660,29 +660,36 @@ interface KeptCell {
 }
 
 /**
+ * Which new column each kept cell goes in (by index), and how many there are: the first new column
+ * whose rows the cell would cover are free. Cells in different rows share one. Null as soon as more
+ * than `limit` new columns are needed. `kept` is in row order, so a column is free from the row its
+ * last cell ends at, and a row's cells never look at a column twice: work is bounded by the slots
+ * the new columns hold.
+ */
+function lanesFor(kept: readonly KeptCell[], limit: number): { readonly laneOf: number[]; readonly count: number } | null {
+  const freeFrom: number[] = [];
+  const laneOf: number[] = [];
+  let lane = 0;
+  for (const [k, cell] of kept.entries()) {
+    // In the same row, every column up to the last one used is taken.
+    lane = k > 0 && kept[k - 1]!.row === cell.row ? lane + 1 : 0;
+    while (lane < freeFrom.length && freeFrom[lane]! > cell.row) lane++;
+    if (lane >= limit) return null;
+    freeFrom[lane] = cell.row + cell.rowspan;
+    laneOf.push(lane);
+  }
+  return { laneOf, count: freeFrom.length };
+}
+
+/**
  * Shows the kept cells in new columns at the table's end: each in the first new column whose rows
  * it would cover are free, one column wide. Every other row gets an empty cell in each new column,
  * so no row is short. Kept cells and padding go to the end of their rows, in column order. Ids come
  * from the cells' and rows' own, so replicas repairing the same table at once write the same blocks.
  */
-/**
- * Which new column each kept cell goes in (by index), and how many there are: the first new column
- * whose rows the cell would cover are free. Cells in different rows share one.
- */
-function lanesFor(kept: readonly KeptCell[], rowCount: number): { readonly laneOf: number[]; readonly count: number } {
-  const taken: boolean[][] = [];
-  const laneOf = kept.map((cell) => {
-    let lane = taken.findIndex((rows) => rows.slice(cell.row, cell.row + cell.rowspan).every((isTaken) => !isTaken));
-    if (lane < 0) lane = taken.push(new Array<boolean>(rowCount).fill(false)) - 1;
-    for (let r = cell.row; r < cell.row + cell.rowspan; r++) taken[lane]![r] = true;
-    return lane;
-  });
-  return { laneOf, count: taken.length };
-}
-
 function showKeptCells(d: Draft, tableId: BlockId, rows: readonly Block[], kept: readonly KeptCell[]): void {
   const lanes: { readonly id: BlockId; readonly cellAt: (BlockId | undefined)[] }[] = [];
-  const { laneOf } = lanesFor(kept, rows.length);
+  const { laneOf } = lanesFor(kept, Infinity)!;
   for (const [k, cell] of kept.entries()) {
     // lanesFor numbers new columns in the order they are first needed, so this one is the next to make or made already.
     let lane = lanes[laneOf[k]!];
@@ -737,10 +744,12 @@ function repairTable(d: Draft, tableId: BlockId): void {
       if (hiddenIds.has(child.id) && !isEmptyCell(child)) keeping.push({ id: child.id, row: r, rowspan: Math.min(spanOf(ownValue(child.attrs, "rowspan")), first.rows.length - r) });
     }
   });
-  const newColumns = lanesFor(keeping, first.rows.length).count;
-  if (repairSize(block(d, tableId), first, keeping.length, newColumns) === Infinity) return;
+  // Each kept cell counts twice (see repairSize), so a table with this many is past the cap whatever its columns.
+  if (2 * keeping.length > MAX_REPAIRED_BLOCKS) return;
   // A table that would pass the limits with its new columns is left as it is.
-  if (first.columnCount + newColumns > MAX_TABLE_COLUMNS || first.rows.length * (first.columnCount + newColumns) > MAX_TABLE_SLOTS) return;
+  const mostColumns = Math.min(MAX_TABLE_COLUMNS, Math.floor(MAX_TABLE_SLOTS / Math.max(1, first.rows.length)));
+  const lanes = lanesFor(keeping, mostColumns - first.columnCount);
+  if (lanes === null || repairSize(block(d, tableId), first, keeping.length, lanes.count) === Infinity) return;
   // Two people adding a caption at once leave two: the later ones' text joins the first, in order.
   if (foldsCaptions && first.columnCount > 0) for (const extra of captions.slice(1)) step(d, { type: "merge_block", blockId: extra.id, intoBlockId: captions[0]!.id });
   const grid = first.columnCount > 0 && !first.isAnchored ? anchoredGrid(d, tableId) : first;

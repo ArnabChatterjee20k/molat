@@ -108,13 +108,10 @@ describe("table rendering", () => {
 
   it("draws one placeholder per run of empty slots, and hides cells the grid doesn't show", () => {
     // Row 1 lost its cells for c1 and c2 (a row inserted while columns were); row 0 has a cell of a deleted column.
-    // The editor repairs a damaged table it loads (#668), so the damage arrives as a local change, which it leaves as is.
-    const { el, editor } = mount(docWith(table(3, [[["a", 0], ["b", 1], ["c", 2]], [["d", 0], ["e", 1], ["f", 2]]])));
-    const damaged = editor.apply({
-      ops: [{ type: "remove_block", blockId: "e" }, { type: "remove_block", blockId: "f" }, { type: "insert_block", parentId: "r0", index: 3, block: cell("o", "gone") }],
-      actor: { kind: "user", id: "local" },
-    });
-    expect(damaged.ok).toBe(true);
+    const t = table(3, [[["a", 0], ["b", 1], ["c", 2]], [["d", 0]]]);
+    const orphan = cell("o", "gone");
+    const children = t.children!.map((child) => (child.id === "r0" ? { ...child, children: [...child.children!, orphan] } : child));
+    const { el } = mount(docWith({ ...t, children }));
     expect(rendered(el)).toEqual(["a b c", "d _:2"]);
     const hidden = el.querySelector('[data-block-id="o"]') as HTMLElement;
     expect(hidden.hidden).toBe(true);

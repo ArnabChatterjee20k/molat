@@ -89,7 +89,7 @@ const input = (new URLSearchParams(location.search).get("input") as InputMode | 
 function mountPane(id: string, ydoc: Y.Doc, actor: Actor): Editor {
   const element = document.getElementById(id) as MolatEditor;
   const editor = createEditor({ doc: readDoc(ydoc), actor, blocks: [chartBlock] });
-  bindEditor(ydoc, editor);
+  bindEditor(ydoc, editor, { canWrite: true });
   element.viewOptions = { actor, input, customBlocks: [chartBlock] };
   element.controller = editor;
   element.assets = assets;

@@ -42,19 +42,17 @@ export interface Editor extends EditorController {
    */
   applyRemote(transaction: Transaction): Result<Transaction>;
   /**
-   * The table repair this editor made to the doc it was created with (actor `system:table-repair`,
-   * not in undo history), while the editor still holds that doc; else null. A sync binding created
-   * now writes it to the shared doc (`bindEditor` does), so every replica sees the repaired tables.
+   * Repairs the tables whose cells concurrent edits or an outside merge left hidden, so their text can
+   * be reached, as a change by `system:table-repair` that undo leaves alone. Changes nothing, and tells
+   * no listener, when no table needs it. Call it after loading a doc that isn't shared; `bindEditor`
+   * calls it for a shared one, on the clients that can write to it.
    */
-  readonly loadRepair: Transaction | null;
+  repairTables(): Result;
   /** Typed form of `run`. */
   command<N extends CommandName>(name: N, ...args: CommandArgs[N] extends undefined ? [] : [CommandArgs[N]]): Result;
 }
 
 const localUser: Actor = { kind: "user", id: "local" };
-
-/** Ops that only change text or marks inside a block: they never break a table's grid. */
-const textOnlyOps: ReadonlySet<string> = new Set(["insert_inline", "remove_inline", "add_mark", "remove_mark"]);
 
 /** Creates a headless editor. Throws (with a code and fix) when the doc or selection is invalid. */
 export function createEditor(options: EditorOptions = {}): Editor {
@@ -62,14 +60,6 @@ export function createEditor(options: EditorOptions = {}): Editor {
   const schema = blocks.length ? createSchema(schemaWithBlocks(options.schema?.spec ?? defaultSchemaSpec, blocks)) : options.schema;
   const customCommands = blockCommands(blocks, [...commandNames, "paste"]);
   let state = createState({ ...(schema ? { schema } : {}), ...(options.doc ? { doc: options.doc } : {}), ...(options.selection ? { selection: options.selection } : {}) });
-  // Tables a loaded doc holds hidden cells in (concurrent edits, an outside merge) are repaired at
-  // once, so their text can be reached; a binding writes the repair to the shared doc (loadRepair).
-  let loadRepair: { readonly transaction: Transaction; readonly state: EditorState } | null = null;
-  const repairedOnLoad = repairTables(state);
-  if (repairedOnLoad.ok && repairedOnLoad.value.transaction.ops.length > 0) {
-    state = repairedOnLoad.value.state;
-    loadRepair = { transaction: repairedOnLoad.value.transaction, state };
-  }
   const actor = options.actor ?? localUser;
   const now = options.now ?? Date.now;
   const listeners = new Set<(change: EditorChange) => void>();
@@ -240,21 +230,7 @@ export function createEditor(options: EditorOptions = {}): Editor {
     if (!result.ok) return result;
     keepTypingRun(mode, result.value.state.doc);
     commit(previous, result.value);
-    if (origin === "remote") repairAfterRemote(result.value.transaction);
     return ok(result.value.transaction);
-  }
-
-  /**
-   * After a peer's change, repairs the tables it left with hidden cells, as a change of its own by
-   * `system:table-repair` that undo leaves alone. Writes only when a table needs it, so replicas
-   * that already agree write nothing; a change to text and marks alone can't break a table.
-   */
-  function repairAfterRemote(transaction: Transaction): void {
-    if (transaction.ops.every((op) => textOnlyOps.has(op.type))) return;
-    const previous = state;
-    const repaired = repairTables(previous);
-    if (!repaired.ok || repaired.value.transaction.ops.length === 0) return;
-    commit(previous, repaired.value);
   }
 
   const editor: Editor = {
@@ -272,9 +248,6 @@ export function createEditor(options: EditorOptions = {}): Editor {
     },
     get schema() {
       return state.schema;
-    },
-    get loadRepair() {
-      return loadRepair !== null && loadRepair.state.doc === state.doc ? loadRepair.transaction : null;
     },
     actor,
     run,
@@ -300,6 +273,13 @@ export function createEditor(options: EditorOptions = {}): Editor {
     },
     applyRemote(transaction: Transaction): Result<Transaction> {
       return applyFrom("remote", transaction);
+    },
+    repairTables(): Result {
+      const previous = state;
+      const repaired = repairTables(previous);
+      if (!repaired.ok) return repaired;
+      if (repaired.value.transaction.ops.length > 0) commit(previous, repaired.value);
+      return ok();
     },
     subscribe(listener) {
       listeners.add(listener);

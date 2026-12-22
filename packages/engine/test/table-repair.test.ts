@@ -296,6 +296,23 @@ describe("repairTables on hostile documents", () => {
     expect(skipped.ok && skipped.value.transaction.ops).toEqual([]);
   });
 
+  it("leaves a table with tens of thousands of orphans holding text alone, within budget (#688 review)", () => {
+    const orphan = (id: string) => cell(id, "gone", "x");
+    const unchanged = (doc: Doc) => {
+      const result = timed(doc);
+      expect(result.ok && result.value.transaction.ops).toEqual([]);
+    };
+    // One row, where each orphan needs a new column of its own.
+    unchanged(rowOf([cell("a", "c0"), cell("b", "c1"), ...Array.from({ length: 32_000 }, (_, i) => orphan(`o${i}`))]));
+    // Many rows, one orphan each.
+    const rows = (count: number, cells: (r: number) => Block[]): Block[] => Array.from({ length: count }, (_, r) => ({ id: `r${r}`, type: "table_row", children: cells(r) }));
+    const tableOf = (id: string, children: Block[]): Block => ({ id, type: "table", children: [{ id: `${id}c`, type: "table_column" }, ...children] });
+    unchanged({ blocks: [tableOf("t", rows(16_000, (r) => [cell(`a${r}`, "tc"), orphan(`o${r}`)])), paragraph("after")] });
+    // Many tables, each just under the cap on kept cells, whose orphans all reach the last row: no two share a new column.
+    const reaching = (t: number): Block => tableOf(`t${t}`, rows(1, () => []).concat(Array.from({ length: 1_200 }, (_, r) => ({ id: `t${t}r${r}`, type: "table_row", children: [0, 1].map((i) => cell(`t${t}o${r}_${i}`, "gone", "x", { rowspan: 1_200 })) }))));
+    unchanged({ blocks: [...Array.from({ length: 10 }, (_, t) => reaching(t)), paragraph("after")].map((block, t) => (block.type === "table" ? { ...block, children: block.children!.filter((child) => child.id !== "r0") } : { ...block, id: `after${t}` })) });
+  });
+
   it("folds a few dozen captions, and leaves a table with many more as it is, within budget", () => {
     const withCaptions = (count: number, broken = false): Doc => {
       const captions: Block[] = Array.from({ length: count }, (_, i) => ({ id: `cap${i}`, type: "table_caption", content: [{ text: "x", ...(i % 2 ? { marks: [{ type: "bold" }] } : {}) }] }));
