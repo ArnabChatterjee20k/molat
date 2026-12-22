@@ -74,7 +74,8 @@ describe.each(["forward", "backward"] as const)("concurrent edits, delivered %s"
       ],
       order,
     );
-    expect(doc.blocks).toEqual([]);
+    // Nothing is left, so the document shows an empty paragraph (#737).
+    expect(doc.blocks).toEqual([{ id: expect.stringMatching(/^empty-/), type: "paragraph", content: [] }]);
   });
 
   it("two containers moved into each other: no cycle, nothing lost", () => {
