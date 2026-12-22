@@ -1,6 +1,6 @@
 // Suggested moves (#543): both parts of a move resolve together, and what happens when one is gone.
 import { describe, expect, it } from "vitest";
-import { createEditor, findBlock, findBlockSuggestions, findPlace, readDoc, runAgentEdit, createState, defaultSchema, searchDoc, textBlocks, topLevelHash, validateDoc, withoutFormerPlaces } from "../src/index.ts";
+import { createEditor, findBlock, findBlockSuggestions, findPlace, findSuggestions, readDoc, runAgentEdit, createState, defaultSchema, searchDoc, textBlocks, topLevelHash, validateDoc, withoutFormerPlaces } from "../src/index.ts";
 import type { Actor, Block, Doc, Editor, Operation } from "../src/index.ts";
 import { timeBudgetMs, timeFastest } from "../../../test-support/time-budget.ts";
 import { render } from "./doc-text.ts";
@@ -39,7 +39,7 @@ function valid(doc: Doc): Doc {
   return doc;
 }
 
-const idsOf = (doc: Doc) => [...new Set(findBlockSuggestions(doc).map((found) => found.suggestion))];
+const idsOf = (doc: Doc) => [...new Set([...findBlockSuggestions(doc).map((found) => found.suggestion), ...findSuggestions(doc).map((found) => found.id)])];
 
 function resolve(doc: Doc, command: "acceptSuggestion" | "rejectSuggestion" | "acceptSuggestions" | "rejectSuggestions", ids = idsOf(doc)): Doc {
   const editor = createEditor({ doc, actor: reviewer });
@@ -230,4 +230,74 @@ it("moving 1,000 blocks in one edit, and resolving them, takes time in line with
   expect(timeFastest(make).ms).toBeLessThan(timeBudgetMs());
   expect(timeFastest(() => resolve(suggested, "rejectSuggestions")).ms).toBeLessThan(timeBudgetMs());
   expect(resolve(suggested, "rejectSuggestions")).toEqual(doc);
+});
+
+describe("rejecting keeps the text a suggestion did not add", () => {
+  const wrap = (doc: Doc, blockId: string, command: "toggleContainer" | "toggleList", type: string): Doc => {
+    const editor = createEditor({ doc, actor: user, now: () => 0, selection: { kind: "text", anchor: { blockId, offset: 0 }, head: { blockId, offset: 0 } } });
+    expectOk(editor.run("setSuggesting", { on: true }));
+    expectOk(editor.run(command, { type }));
+    return valid(editor.doc);
+  };
+  const direct = (doc: Doc, blockId: string, offset: number, command: string, args?: Record<string, unknown>): Doc => {
+    const editor = createEditor({ doc, actor: other, selection: { kind: "text", anchor: { blockId, offset }, head: { blockId, offset } } });
+    expectOk(editor.run(command, args));
+    return valid(editor.doc);
+  };
+  const shape = (doc: Doc) => doc.blocks.map((block) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : "")).join(""));
+
+  for (const [command, type] of [["toggleContainer", "blockquote"], ["toggleList", "bullet_list"]] as const) {
+    it(`Enter pressed directly in a paragraph suggested to go in a new ${type}: both halves come out, in order`, () => {
+      const doc = direct(wrap({ blocks: [p("a", "hello world"), p("z")] }, "a", command, type), "a", 5, "splitBlock");
+      expect(shape(resolve(doc, "rejectSuggestions"))).toEqual(["hello", " world", "z"]);
+      expect(texts(resolve(doc, "acceptSuggestions"))).toEqual([" world", "hello", "z"]);
+    });
+  }
+
+  it("a quote moved into a new one and taken apart directly: its paragraphs come out", () => {
+    const nested = suggest({ blocks: [quote("q", p("a"), p("b")), p("z")] }, [{ type: "insert_block", parentId: null, index: 1, block: quote("new", p("n", "new")) }, move("q", "new", 1)]);
+    const doc = edit(nested, [move("a", "new", 1), move("b", "new", 2), { type: "remove_block", blockId: "q" }]);
+    expect(shape(resolve(doc, "rejectSuggestions")).filter(Boolean)).toEqual(["a", "b", "z"]);
+  });
+
+  it("text typed directly in a suggested new paragraph stays, and only the suggested text around it goes", () => {
+    for (const block of [p("n", "suggested"), quote("new", p("n", "suggested"), p("m", "more"))]) {
+      const suggested = suggest({ blocks: [p("a")] }, [{ type: "insert_block", parentId: null, index: 1, block }]);
+      const doc = direct(suggested, "n", 3, "insertText", { text: "KEPT" });
+      expect(shape(resolve(doc, "rejectSuggestions"))).toEqual(["a", "KEPT"]);
+      expect(texts(resolve(doc, "acceptSuggestions"))).toEqual(["a", ...(block.children ? ["more"] : []), "sugKEPTgested"]);
+    }
+  });
+
+  it("text someone else suggested in a new quote stays a suggestion of theirs", () => {
+    const suggested = suggest({ blocks: [p("a")] }, [{ type: "insert_block", parentId: null, index: 1, block: quote("new", p("n", "suggested")) }]);
+    const doc = suggest(suggested, [{ type: "insert_inline", blockId: "n", offset: 3, inlines: [{ text: "THEIRS" }] }], other);
+    const [first] = idsOf(doc);
+    const left = resolve(doc, "rejectSuggestions", [first!]);
+    expect(shape(left)).toEqual(["a", "THEIRS"]);
+    expect(shape(resolve(left, "rejectSuggestions"))).toEqual(["a"]);
+    expect(shape(resolve(left, "acceptSuggestions"))).toEqual(["a", "THEIRS"]);
+  });
+
+  it("a block whose move was replaced by another suggestion on it goes back to its former place", () => {
+    const wrapped = wrap({ blocks: [p("a"), p("b"), p("z")] }, "b", "toggleContainer", "blockquote");
+    // As two people's concurrent suggestions arrive: the block holds one of them.
+    const replace = (suggestion: Block["suggestion"] | null) => edit(wrapped, [{ type: "set_block", blockId: "b", suggestion: suggestion ?? null }]);
+    const change = { suggestion: "s2", author: other } as const;
+    for (const suggestion of [{ kind: "set", ...change, previous: { blockType: "heading", attrs: { level: 1 } } }, { kind: "join", ...change }, { kind: "remove", ...change }, null] as const) {
+      const doc = replace(suggestion);
+      expect(resolve(doc, "rejectSuggestions").blocks.map((block) => block.id), suggestion?.kind).toEqual(["a", "b", "z"]);
+      for (const ids of [idsOf(doc), idsOf(doc).reverse()]) {
+        const oneByOne = ids.reduce((current, id) => resolve(current, "rejectSuggestions", [id]), doc);
+        expect(oneByOne.blocks.map((block) => block.id), suggestion?.kind).toEqual(["a", "b", "z"]);
+      }
+    }
+  });
+
+  it("an image that says it keeps a former place is content like any other", () => {
+    const image: Block = { id: "i", type: "image", attrs: { src: "https://example.com/a.png" }, suggestion: { kind: "remove", suggestion: "s1", author: other, moved: "a" } };
+    const doc: Doc = { blocks: [p("a"), image, p("z")] };
+    expect(withoutFormerPlaces(doc)).toBe(doc);
+    for (const command of ["acceptSuggestions", "rejectSuggestions"] as const) expect(resolve(doc, command).blocks.map((block) => block.id)).toEqual(["a", "i", "z"]);
+  });
 });

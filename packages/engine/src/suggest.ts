@@ -8,7 +8,8 @@
 //   merge_block    -> a "join" block suggestion on the block that would join (nothing moves)
 //   set_block      -> the change, and a "set" block suggestion holding the type and attrs before
 //                     (one that sets or clears `suggestion` itself is refused)
-//   insert_block   -> the block, with an "insert" block suggestion
+//   insert_block   -> the block, with an "insert" block suggestion (a table as a whole; rows, cells and
+//                     columns of a table that is there already are refused)
 //   remove_block   -> a "remove" block suggestion on the block (nothing goes); an own suggested split is
 //                     joined back with its text struck, and rows, cells and columns are refused
 //   move_block     -> the move, a "move" block suggestion on the block, and an empty block suggested for
@@ -908,7 +909,7 @@ function suggestInsertedBlock(d: Draft, mode: SuggestionMode, op: Extract<Operat
     const inserted = plain(d, op);
     return inserted.ok ? markNewIn(d, block.id as BlockId, own) : inserted;
   }
-  if (typeof block.type === "string" && isTableStructureType(block.type)) return suggestionUnsupported("changing the structure of a table");
+  if (typeof block.type === "string" && isTableStructureType(block.type) && block.type !== "table") return suggestionUnsupported("changing the structure of a table");
   return plain(d, { ...op, block: { ...(block as unknown as Block), suggestion: blockSuggestionOf(mode, "insert") } });
 }
 

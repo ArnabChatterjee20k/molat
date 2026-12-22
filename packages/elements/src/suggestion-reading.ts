@@ -40,7 +40,8 @@ export type SuggestionDetailsLookup = (suggestionId: string) => SuggestionDetail
 export interface PendingSuggestion extends Suggestion {
   /**
    * The blocks with a block suggestion of this id, in document order. A moved block stands for its
-   * move, so the empty block that keeps its former place is listed only when it is all there is.
+   * move, so the empty block that keeps its former place is listed only when it is all there is. New
+   * blocks inside a new one of this id are left out.
    */
   readonly blocks: readonly SuggestedBlock[];
   /** Where it starts: its first text, or its first block (`text` is null) when that comes earlier. */
@@ -51,6 +52,8 @@ const NONE: readonly PendingSuggestion[] = [];
 const suggestionsByDoc = new WeakMap<Doc, readonly PendingSuggestion[]>();
 /** The blocks with a suggestion in a top-level block, itself included, in document order. */
 const markedInside = new WeakMap<Block, readonly Block[]>();
+/** Suggested new blocks inside one that the same suggestion adds: it stands for them. */
+const newInsideNew = new WeakSet<Block>();
 /** What was last read from a run of marked blocks, by the first of them. */
 const readings = new WeakMap<Block, { readonly marked: readonly Block[]; readonly suggestions: readonly PendingSuggestion[] }>();
 
@@ -63,12 +66,15 @@ function markedBlocks(top: Block): readonly Block[] {
   let marked = markedInside.get(top);
   if (!marked) {
     const found: Block[] = [];
-    const pending: Block[] = [top];
+    // Each with the suggestion of the nearest new block around it.
+    const pending: [Block, string | undefined][] = [[top, undefined]];
     while (pending.length > 0) {
-      const block = pending.pop()!;
+      const [block, around] = pending.pop()!;
       if (hasSuggestion(block)) found.push(block);
+      const own = block.suggestion?.kind === "insert" ? block.suggestion.suggestion : undefined;
+      if (own !== undefined && own === around) newInsideNew.add(block);
       const children = block.children ?? [];
-      for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]!);
+      for (let i = children.length - 1; i >= 0; i--) pending.push([children[i]!, own ?? around]);
     }
     marked = found;
     markedInside.set(top, marked);
@@ -102,6 +108,7 @@ function readSuggestions(marked: readonly Block[]): readonly PendingSuggestion[]
   const order = new Map<BlockId, number>(marked.map((block, index) => [block.id, index]));
   const blocksById = new Map<string, SuggestedBlock[]>();
   for (const change of findBlockSuggestions(doc)) {
+    if (newInsideNew.has(marked[order.get(change.blockId)!]!)) continue;
     const known = blocksById.get(change.suggestion);
     if (known) known.push(change);
     else blocksById.set(change.suggestion, [change]);

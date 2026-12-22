@@ -254,3 +254,77 @@ describe("two people suggest moving the same block at the same time (#543)", () 
     expect(placedBlocks(first.editor.doc).map(({ block }) => block.id).sort()).toEqual(["a", "b", "c", "d", "q"]);
   });
 });
+
+describe("two people act on one block at the same time, and its text stays (#543)", () => {
+  const item = (id: string, ...children: Block[]): Block => ({ id, type: "list_item", children });
+  const textOf = (doc: Doc): string => placedBlocks(doc).flatMap(({ block }) => (block.content ?? []).map((inline) => ("text" in inline ? inline.text : ""))).join("|");
+  const caretIn = (editor: Editor, blockId: BlockId, offset = 0): void => {
+    const at = { blockId, offset };
+    expect(editor.apply({ ops: [], actor: editor.actor, selectionAfter: { kind: "text", anchor: at, head: at } }).ok).toBe(true);
+  };
+  const suggesting = (blocks: Block[]): Pair => {
+    const pair = new Pair(blocks);
+    for (const { editor } of pair.sides) expect(editor.run("setSuggesting", { on: true }).ok).toBe(true);
+    return pair;
+  };
+  const settled = (pair: Pair): Doc => {
+    pair.settle();
+    pair.expectEditorsMatch();
+    expect(pair.sides[1].editor.doc).toEqual(pair.sides[0].editor.doc);
+    return pair.sides[0].editor.doc;
+  };
+
+  for (const [name, container] of [
+    ["quote", { id: "c", type: "blockquote", children: [p("b", "b")] }],
+    ["list item", { id: "c", type: "bullet_list", children: [item("i", p("b", "b"))] }],
+  ] as const) {
+    it(`one accepts and the other rejects the move of the only block in a ${name}: the block stays`, () => {
+      for (const acceptor of [0, 1] as const) {
+        const pair = suggesting([p("a", "a"), container, p("d", "d")]);
+        const { editor } = pair.sides[0];
+        expect(editor.apply({ ops: [{ type: "move_block", blockId: "b", parentId: null, index: 0 }], actor: editor.actor }).ok).toBe(true);
+        const [suggestion] = suggestionIds(settled(pair));
+        expect(pair.sides[acceptor].editor.run("acceptSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+        expect(pair.sides[1 - acceptor]!.editor.run("rejectSuggestion", { suggestion: suggestion! }).ok).toBe(true);
+        const doc = settled(pair);
+        expect(textOf(doc).split("|").sort()).toEqual(["a", "b", "d"]);
+        expect(suggestionIds(doc)).toEqual([]);
+      }
+    });
+  }
+
+  const others: [string, (editor: Editor) => boolean][] = [
+    ["heading", (editor) => editor.run("setBlockType", { type: "heading", attrs: { level: 1 } }).ok],
+    ["join", (editor) => editor.run("joinBackward").ok],
+    ["list", (editor) => editor.run("toggleList", { type: "bullet_list" }).ok],
+  ];
+  for (const [name, change] of others) {
+    it(`a quote and a ${name} suggested on one paragraph: rejecting them, together or one by one, keeps it`, () => {
+      for (const quoting of [0, 1] as const) {
+        for (const how of ["together", "in order", "reversed"]) {
+          const pair = suggesting([p("a", "a"), p("b", "b"), p("d", "d")]);
+          for (const { editor } of pair.sides) caretIn(editor, "b");
+          expect(pair.sides[quoting].editor.run("toggleContainer", { type: "blockquote" }).ok).toBe(true);
+          expect(change(pair.sides[1 - quoting]!.editor)).toBe(true);
+          const ids = suggestionIds(settled(pair));
+          const { editor } = pair.sides[0];
+          if (how === "together") expect(editor.run("rejectSuggestions", { suggestions: ids }).ok).toBe(true);
+          else for (const suggestion of how === "reversed" ? ids.reverse() : ids) expect(editor.run("rejectSuggestion", { suggestion }).ok).toBe(true);
+          const doc = settled(pair);
+          expect(textOf(doc), how).toBe("a|b|d");
+          expect(suggestionIds(doc), how).toEqual([]);
+        }
+      }
+    });
+  }
+
+  it("a block moved into a quote at the moment the quote is emptied and removed stays, in the quote", () => {
+    const pair = new Pair([p("a", "a"), { id: "q", type: "blockquote", children: [p("b", "b")] }, p("d", "d")]);
+    const [first, second] = pair.sides;
+    expect(first.editor.apply({ ops: [{ type: "move_block", blockId: "b", parentId: null, index: 0 }, { type: "remove_block", blockId: "q" }], actor: first.editor.actor }).ok).toBe(true);
+    expect(first.editor.doc.blocks.map((block) => block.id)).toEqual(["b", "a", "d"]);
+    expect(second.editor.apply({ ops: [{ type: "move_block", blockId: "a", parentId: "q", index: 1 }], actor: second.editor.actor }).ok).toBe(true);
+    const doc = settled(pair);
+    expect(textOf(doc).split("|").sort()).toEqual(["a", "b", "d"]);
+  });
+});

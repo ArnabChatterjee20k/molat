@@ -306,8 +306,20 @@ placeholder instead (`placeholder.ts`, #737): one empty block of the schema's de
 - The client and the block's id come from a hash of the block's type and attrs, the version of its
   stored form (`storedForm`) and a round. The round is the first whose client has written nothing,
   so a placeholder that was stored and removed is never used again, and one that was only shown is.
+  A round is also passed over when something else is stored under its client, its block id or its
+  text's key.
   **Anything that changes the stored items has to change `storedForm`**: two different contents under
-  one client would leave replicas apart for good.
+  one client would leave replicas apart for good. The items also depend on the order in which Yjs
+  writes a new `Y.Text` and `Y.Map`. That order is the same in every Yjs 13.6 release up to 13.6.33,
+  so `@molat/sync` takes `~13.6.9`: check the pinned bytes in `emptied-doc.test.ts` before allowing
+  another minor version. Every package here that depends on Yjs takes the same range. Releases before 13.6.9 lack an export `isSafePeerUpdate` needs
+  (`Y.ContentDoc`), and Yjs 14 (pre-releases so far) does not work.
+- The reserved client can be worked out by anyone. Someone who may edit can write something else
+  under it and so make others' text in the placeholder go, as they could by deleting the text or by
+  writing as any other client; it must only never make an editor throw.
+- Updates Yjs holds back can be waiting for the placeholder's items. They stay held back while the
+  edit stores it, and are applied right after in a transaction of their own, so the editor gets
+  them as a peer's change (#754).
 - It goes when another block is shown and it was not stored: after an undo of a removal, for example.
 - A document that never had a block still reads as `{ blocks: [] }`; whoever opens it first writes its
   starting content. The two are told apart by the keys of removed entries, which Yjs keeps.

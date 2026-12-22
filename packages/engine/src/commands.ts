@@ -1902,10 +1902,18 @@ function resolveBlockSuggestions(d: Draft, found: readonly SuggestedBlock[], acc
   const resolving = new Set(found.map((suggestion) => suggestion.suggestion));
   // Splits made off a block merged away are re-pointed as they go, so a later reject still finds its origin.
   const splits = splitsByOrigin(d);
-  const rejecting: Rejecting = { resolving, splits, places: new Map(), emptying: new Set() };
+  const rejecting: Rejecting = { resolving, splits, places: new Map(), before: new Map(), emptying: new Set() };
   for (const { blockId, moved } of findBlockSuggestions(view(d).doc)) if (moved !== undefined && !rejecting.places.has(moved)) rejecting.places.set(moved, blockId);
   // Moved blocks go back first, so what else is suggested around them is resolved where it was made.
   if (!accept) {
+    for (const { blockId, kind } of found) {
+      if (kind !== "insert") continue;
+      let last: BlockId | undefined;
+      for (const { id } of notNewIn(d, block(d, blockId), resolving)) {
+        if (last !== undefined) rejecting.before.set(id, last);
+        last = id;
+      }
+    }
     const moved = new Set<BlockId>();
     for (const { blockId, kind, moved: named } of found) {
       if (kind === "move") moved.add(blockId);
@@ -1995,6 +2003,8 @@ interface Rejecting {
   readonly splits: SplitsByOrigin;
   /** Former places by the block each names, as found at the start: someone else's suggestion may have replaced the move of that block. */
   readonly places: Map<BlockId, BlockId>;
+  /** For each block that is taken out of a new container, the one taken out before it, which it stays after. */
+  readonly before: Map<BlockId, BlockId>;
   /** The new containers that blocks were taken out of. */
   readonly emptying: Set<BlockId>;
 }
@@ -2086,13 +2096,13 @@ function refuseInNewContainer(d: Draft, id: BlockId, resolving: ReadonlySet<stri
  * container was.
  */
 function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
-  const { resolving, splits, emptying } = rejecting;
-  const kept: { readonly id: BlockId; readonly after: BlockId | undefined; readonly isOthersText: boolean }[] = [];
+  const { resolving, splits, before, emptying } = rejecting;
+  const kept: { readonly id: BlockId; readonly isOthersText: boolean }[] = [];
   for (const id of ids) {
     const place = placeOf(view(d), id);
     if (!place) continue;
     for (let around = place.parentId; around !== null; around = parentOf(d, around)) if (block(d, around).suggestion?.kind === "insert") emptying.add(around);
-    kept.push({ id, isOthersText: block(d, id).suggestion?.kind !== "insert" && insertedAround(d, id) !== undefined, after: siblingsOf(view(d), place.parentId)[place.index - 1]?.id });
+    kept.push({ id, isOthersText: block(d, id).suggestion?.kind !== "insert" && insertedAround(d, id) !== undefined });
   }
   // All moves first: one block may go back into another that is still to go back itself.
   for (const { id } of kept) if (blockOf(view(d), id)?.suggestion?.kind === "move" || placeNaming(d, id, rejecting)) takeMoveBack(d, id, rejecting);
@@ -2104,13 +2114,13 @@ function takeOut(d: Draft, ids: Iterable<BlockId>, rejecting: Rejecting): void {
     mergeText(d, id, origin.id, splits, resolving);
     removeEmptyAncestors(d, parentId);
   }
-  for (const { id, after, isOthersText } of kept) {
+  for (const { id, isOthersText } of kept) {
     const current = blockOf(view(d), id);
     if (!current) continue;
     // One new container may be in another.
     for (let around = goingContainer(d, id, resolving); around; around = goingContainer(d, id, resolving)) {
       const from = parentOf(d, id);
-      const lifted = liftOut(d, id, around.id, after);
+      const lifted = liftOut(d, id, around.id, before.get(id));
       if (!lifted.ok) throw new Abort(lifted.error);
       if (!lifted.value) break;
       removeEmptyAncestors(d, from);

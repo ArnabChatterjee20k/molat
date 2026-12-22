@@ -201,7 +201,7 @@ export class MolatCommentPopover extends EditorElement {
               <button type="submit" class="molat-comment-button" data-primary>Comment</button>
             </div>
           </form>
-          <p class="molat-comment-error" data-load hidden></p>
+          <p class="molat-comment-error" data-load tabindex="-1" hidden></p>
           <div class="molat-comment-threads"></div>
         </ui-popover-content>
       </ui-popover>
@@ -418,6 +418,8 @@ export class MolatCommentPopover extends EditorElement {
     loadError.textContent = error ?? "";
     this.#shown = { kind: "threads", caretKey };
     this.#target = threads[0] ? threadSelection(controller.doc, threads[0].id) : null;
+    // With no reply box to go to, the message takes the focus: what the person types next must not land in the text.
+    loadError.toggleAttribute("data-autofocus", threads.length === 0);
     this.#showView("threads");
     this.#open(isFocused);
   }
@@ -426,7 +428,10 @@ export class MolatCommentPopover extends EditorElement {
     const { compose, threads, loadError, content, composeInput } = this.#parts;
     compose.hidden = view !== "compose";
     threads.hidden = view !== "threads";
-    if (view === "compose") loadError.hidden = true;
+    if (view === "compose") {
+      loadError.hidden = true;
+      loadError.removeAttribute("data-autofocus");
+    }
     content.dataset["view"] = view;
     composeInput.toggleAttribute("data-autofocus", view === "compose");
   }
@@ -440,7 +445,7 @@ export class MolatCommentPopover extends EditorElement {
     if (!wasOpen) markInstant(content);
     void popover.api.open({ anchor: this.#anchor });
     // Already open, so it won't focus anything itself.
-    if (isFocused && wasOpen) content.querySelector<HTMLElement>("textarea[data-autofocus]")?.focus();
+    if (isFocused && wasOpen) content.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }
 
   #close(): void {
