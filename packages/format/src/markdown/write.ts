@@ -127,10 +127,10 @@ class MarkdownWriter {
     const definition = this.customBlocksByType.get(block.type);
     if (definition) {
       const line = blockLine(definition, block, this.customBlocks);
-      // A list item's first line that starts with a checkbox makes it a task item.
-      const isCheckbox = line !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(line);
-      const text = line === null || isCheckbox ? null : joinSpace(line, this.idComment(path));
-      if (line !== null && text !== null && (isPlainLine(text, line) || readsAsParagraphLine(text, line))) return [text];
+      const text = line === null ? null : joinSpace(line, this.idComment(path));
+      // A list item's first line that starts with a checkbox and more, if only the id comment, makes it a task item.
+      const isCheckbox = text !== null && parentType === "list_item" && outer.length > 0 && /^\[[ \txX]\][ \t]/.test(text);
+      if (line !== null && text !== null && !isCheckbox && (isPlainLine(text, line) || readsAsParagraphLine(text, line))) return [text];
     }
     if (!isNative(block, parentType)) return this.fallback(block, path);
     const id = this.idComment(path);
