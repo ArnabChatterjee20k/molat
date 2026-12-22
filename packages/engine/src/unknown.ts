@@ -1,6 +1,6 @@
 import type { AppliedOperation } from "./apply-operation.ts";
 import type { Schema } from "./create-schema.ts";
-import { entryOf, shellOf } from "./doc-index.ts";
+import { entryOf, peekBlock, shellOf } from "./doc-index.ts";
 import type { DocView } from "./doc-index.ts";
 import { ownValue } from "./json.ts";
 import { isTextRun } from "./model.ts";
@@ -118,7 +118,7 @@ export function unknownNamesOf(doc: Doc, schema: Schema): ReadonlySet<string> {
 /** Whether a block, or any block it sits in, is of a type the schema doesn't know. */
 function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean {
   for (let current = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
-    const block = shellOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) return false;
     if (!schema.blocks.has(block.type)) return true;
   }
@@ -129,7 +129,7 @@ function isReadOnly(view: DocView, schema: Schema, id: BlockId | null): boolean 
 export function outermostUnknownBlock(view: DocView, schema: Schema, id: BlockId): BlockId | null {
   let found: BlockId | null = null;
   for (let current: BlockId | null = id; current !== null; current = entryOf(view, current)?.parentId ?? null) {
-    const block = shellOf(view, current);
+    const block = peekBlock(view, current);
     if (!block) break;
     if (!schema.blocks.has(block.type)) found = current;
   }

@@ -58,6 +58,14 @@ describe("a block in a list that is not an item", () => {
           expect(result.ok ? "ok" : result.error.code).toMatch(/^(read_only_content|command_not_applicable)$/);
         }
       });
+
+      // Only outdent reaches this one: selecting the items after the block too is refused as well.
+      if (command === "outdent" && place !== "last") {
+        it(`says what helps when it can't take the items after it along: ${place}`, () => {
+          const result = runCommand(inList(children, { kind: "blocks", blockIds: ["kept"] }, true), command, args, user);
+          expect(result.ok ? undefined : result.error.fix).toBe("Move or remove this block first.");
+        });
+      }
     }
 
     it(`keeps a paragraph that ops run before the command moved into the list: ${command}`, () => {
